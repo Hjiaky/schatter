@@ -24,6 +24,9 @@ but many everyday features are still missing. See the
 - **Drop-in voice.** Click a voice channel and you are talking. Opus audio is
   forwarded packet by packet, never mixed or buffered on the server. Voice
   activity or push-to-talk, per-person volume, mute and deafen.
+- **Screen sharing** inside voice channels, with the screen's sound where the
+  browser can capture it. Resolution and frame rate are your choice; the only
+  limit is bandwidth. Nobody receives a stream they did not click on.
 - **Text channels** with history, unread markers and signed messages: every
   message carries its author's signature, so a server cannot forge them.
 - **Invites and roles.** Join by link. Owner, admins, members.

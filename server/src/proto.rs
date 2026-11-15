@@ -114,6 +114,18 @@ pub struct VoiceState {
     pub channel: Option<String>,
     pub muted: bool,
     pub deafened: bool,
+    /// Whether the user is sharing their screen in this channel.
+    pub screen: bool,
+}
+
+/// Which m-lines of a `voice_offer` are waiting for the client's screen
+/// capture. The client attaches its tracks to the transceivers with these
+/// mids and answers `sendonly` for them.
+#[derive(Debug, Clone, Serialize)]
+pub struct ScreenSlots {
+    pub video: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -187,6 +199,20 @@ pub enum ClientMsg {
         muted: bool,
         deafened: bool,
     },
+    /// Start sharing a screen in the current voice channel. The server
+    /// answers with a `voice_offer` carrying `screen` slots. `audio` says
+    /// whether the capture has an audio track.
+    ScreenStart {
+        #[serde(default)]
+        audio: bool,
+    },
+    ScreenStop,
+    /// Start or stop receiving `user`'s screen. Nobody is sent video they
+    /// did not ask for.
+    ScreenWatch {
+        user: String,
+        watch: bool,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -245,9 +271,13 @@ pub enum ServerMsg {
     VoiceAnswer {
         sdp: String,
     },
-    /// Server-initiated renegotiation (participants joined or left).
+    /// Server-initiated renegotiation (participants or streams came or went).
+    /// Remote tracks are grouped into streams whose id says what they are:
+    /// `{user}` for a voice, `screen:{user}` for a screen (video and audio).
     VoiceOffer {
         sdp: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        screen: Option<ScreenSlots>,
     },
     /// The voice connection of this session ended.
     VoiceClosed {

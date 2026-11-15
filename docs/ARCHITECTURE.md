@@ -103,6 +103,32 @@ port to open. Behind NAT, set `--voice-ip` to the public address.
 Loss concealment, jitter buffering, echo cancellation and noise suppression
 happen in the clients (Opus in-band FEC and DTX are enabled).
 
+### Screen sharing
+
+A screen share is two more tracks on the sharer's existing voice connection:
+video (VP8 or H.264, the sharer's choice) and, where the browser can capture
+it, the screen's audio. The server forwards them like voice, with three
+differences:
+
+- **Opt-in.** Video is only sent to participants who asked to watch
+  (`screen_watch`). Server bandwidth is bitrate × viewers, not × channel size.
+- **Keyframes.** When someone starts watching, the server asks the sharer's
+  encoder for a keyframe so the picture appears at once; viewers' own
+  keyframe requests are passed on too (throttled).
+- **Retransmission.** Lost video packets are resent on request; lost audio
+  is not, because late audio is worthless.
+
+Negotiation stays server-driven: `screen_start` makes the server offer empty
+slots, which the client fills with its capture. The sharer's browser adapts
+its bitrate to its own uplink. A viewer on a weak downlink currently gets the
+same stream as everyone else; simulcast layers are **planned**.
+
+Why through the server rather than peer-to-peer: the sharer uploads once
+regardless of audience, nobody's IP address is exposed to other members, and
+it works through the one UDP port that is already open. The price is server
+bandwidth and that the server could see the stream until end-to-end
+encryption exists. A direct mode for small audiences is **planned**.
+
 ## Roles
 
 `owner` > `admin` > `member`. Admins manage channels and invites; the owner
@@ -132,7 +158,7 @@ What protects what today, and against whom:
 | | In transit | From the server operator | From a future quantum computer |
 |---|---|---|---|
 | Text, login, presence | TLS 1.3 | no — stored in plain text | yes, for recorded traffic: hybrid X25519MLKEM768 key exchange |
-| Voice | DTLS-SRTP, always | no — the SFU could decrypt | no — classical key exchange |
+| Voice and screen shares | DTLS-SRTP, always | no — the SFU could decrypt | no — classical key exchange |
 | Who said what | Ed25519 signatures | yes — cannot be forged | no — signatures could be forged once such a computer exists |
 
 Notes:
@@ -159,11 +185,12 @@ Notes:
 Roughly in order. Each step is usable on its own.
 
 1. **Now — the vertical slice.** Identity, multi-server client, invites,
-   text channels with history, drop-in voice, roles.
+   text channels with history, drop-in voice, screen sharing, roles,
+   built-in HTTPS.
 2. **Everyday completeness.** Message edit/delete/replies/reactions, file and
    image upload, mentions and notifications, direct messages, per-channel
-   permissions, moderation (kick/ban), push-to-talk and voice settings polish,
-   screen sharing and video (the SFU already forwards arbitrary RTP).
+   permissions, moderation (kick/ban), camera video, simulcast for screen
+   shares.
 3. **Desktop and mobile apps.** Tauri shell around the same client: global
    push-to-talk hotkeys, OS keychain for the identity key, no code loaded from
    servers, server keys verified directly instead of via certificate

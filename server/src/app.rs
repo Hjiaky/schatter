@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use crate::auth::ServerKey;
 use crate::config::Config;
 use crate::db::Db;
-use crate::proto::{Member, ServerInfo, ServerMsg, VoiceState};
+use crate::proto::{Member, ScreenSlots, ServerInfo, ServerMsg, VoiceState};
 use crate::voice::{self, SessionId, VoiceHandle};
 
 /// What a connection's writer task is asked to do.
@@ -33,6 +33,19 @@ struct VoicePresence {
     channel: String,
     muted: bool,
     deafened: bool,
+    screen: bool,
+}
+
+impl VoicePresence {
+    fn state(&self, user: &str) -> VoiceState {
+        VoiceState {
+            user: user.to_owned(),
+            channel: Some(self.channel.clone()),
+            muted: self.muted,
+            deafened: self.deafened,
+            screen: self.screen,
+        }
+    }
 }
 
 struct Hub {
@@ -156,12 +169,7 @@ impl App {
         self.hub()
             .voice
             .iter()
-            .map(|(user, p)| VoiceState {
-                user: user.clone(),
-                channel: Some(p.channel.clone()),
-                muted: p.muted,
-                deafened: p.deafened,
-            })
+            .map(|(user, p)| p.state(user))
             .collect()
     }
 
@@ -173,6 +181,7 @@ impl App {
                 channel: channel.to_owned(),
                 muted: false,
                 deafened: false,
+                screen: false,
             },
         );
         if let Some(prev) = previous {
@@ -201,6 +210,7 @@ impl App {
                 channel: Some(channel.to_owned()),
                 muted: false,
                 deafened: false,
+                screen: false,
             },
         });
     }
@@ -228,6 +238,7 @@ impl App {
                 channel: None,
                 muted: false,
                 deafened: false,
+                screen: false,
             },
         });
         true
@@ -241,16 +252,52 @@ impl App {
             };
             p.muted = muted;
             p.deafened = deafened;
-            VoiceState {
-                user: user.clone(),
-                channel: Some(p.channel.clone()),
-                muted,
-                deafened,
-            }
+            p.state(user)
         };
         self.voice
             .send(voice::Cmd::SetDeafened { session, deafened });
         self.broadcast(&ServerMsg::VoiceState { state });
+    }
+
+    /// Starts or stops this session's screen share. Returns whether the
+    /// session is in a voice channel at all.
+    pub fn screen_share(&self, session: SessionId, share: bool, audio: bool) -> bool {
+        let state = {
+            let mut hub = self.hub();
+            let Some((user, p)) = hub.voice.iter_mut().find(|(_, p)| p.session == session) else {
+                return false;
+            };
+            p.screen = share;
+            p.state(user)
+        };
+        self.voice.send(if share {
+            voice::Cmd::ScreenStart { session, audio }
+        } else {
+            voice::Cmd::ScreenStop { session }
+        });
+        self.broadcast(&ServerMsg::VoiceState { state });
+        true
+    }
+
+    /// Subscribes this session to `user`'s screen (or unsubscribes it).
+    /// Returns whether both are in the same voice channel.
+    pub fn screen_watch(&self, session: SessionId, user: &str, watch: bool) -> bool {
+        let origin = {
+            let hub = self.hub();
+            let Some(me) = hub.voice.values().find(|p| p.session == session) else {
+                return false;
+            };
+            match hub.voice.get(user) {
+                Some(them) if them.channel == me.channel && them.session != session => them.session,
+                _ => return false,
+            }
+        };
+        self.voice.send(voice::Cmd::Watch {
+            session,
+            origin,
+            watch,
+        });
+        true
     }
 
     pub fn voice_answer(&self, session: SessionId, sdp: String) {
@@ -287,8 +334,13 @@ impl App {
             voice::Event::Answer { session, sdp } => {
                 self.send_to(session, &ServerMsg::VoiceAnswer { sdp });
             }
-            voice::Event::Offer { session, sdp } => {
-                self.send_to(session, &ServerMsg::VoiceOffer { sdp });
+            voice::Event::Offer {
+                session,
+                sdp,
+                screen,
+            } => {
+                let screen = screen.map(|(video, audio)| ScreenSlots { video, audio });
+                self.send_to(session, &ServerMsg::VoiceOffer { sdp, screen });
             }
             voice::Event::Closed { session, reason } => {
                 if self.voice_leave(session) {

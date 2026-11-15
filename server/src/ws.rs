@@ -461,6 +461,26 @@ impl Conn {
                 app.voice_set_state(self.session, muted, deafened);
                 Ok(())
             }
+
+            ClientMsg::ScreenStart { audio } => {
+                if !app.screen_share(self.session, true, audio) {
+                    return Err(Reject::bad("Join a voice channel first."));
+                }
+                Ok(())
+            }
+
+            ClientMsg::ScreenStop => {
+                app.screen_share(self.session, false, false);
+                Ok(())
+            }
+
+            ClientMsg::ScreenWatch { user, watch } => {
+                // Unwatching someone who already left is not an error.
+                if !app.screen_watch(self.session, &user, watch) && watch {
+                    return Err(Reject::not_found("Screen"));
+                }
+                Ok(())
+            }
         }
     }
 

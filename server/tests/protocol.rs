@@ -454,12 +454,20 @@ async fn voice_membership_is_tracked_and_cleaned_up() {
         .await;
     assert_eq!(a.recv_t("error").await["code"], "not_found");
 
+    // Screens can only be shared or watched from inside a voice channel.
+    a.send(json!({"t": "screen_start", "audio": true})).await;
+    assert_eq!(a.recv_t("error").await["code"], "bad_request");
+    a.send(json!({"t": "screen_watch", "user": b.id, "watch": true}))
+        .await;
+    assert_eq!(a.recv_t("error").await["code"], "not_found");
+
     // A garbage offer is announced, then closed again by the engine.
     a.send(json!({"t": "voice_join", "channel": lounge, "sdp": "not sdp"}))
         .await;
     let joined = b.recv_t("voice_state").await;
     assert_eq!(joined["state"]["user"], a.id);
     assert_eq!(joined["state"]["channel"], lounge);
+    assert_eq!(joined["state"]["screen"], false);
     assert_eq!(
         a.recv_t("voice_closed").await["reason"],
         "negotiation_failed"
