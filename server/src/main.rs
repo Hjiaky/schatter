@@ -1,8 +1,8 @@
 use anyhow::Result;
 use clap::Parser;
 use schatter_server::Server;
-use schatter_server::config::Config;
-use tracing::info;
+use schatter_server::config::{Config, TlsMode};
+use tracing::{info, warn};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -26,6 +26,20 @@ async fn main() -> Result<()> {
     if let Some(token) = &server.claim_token {
         info!("this server has no owner yet. Open this link to claim it:");
         info!("    {base}/#claim={token}");
+    }
+
+    let cfg = &server.app.cfg;
+    if cfg.tls_mode() == TlsMode::Off && cfg.public_url.is_none() && !server.addr.ip().is_loopback()
+    {
+        warn!(
+            "HTTPS is off and no --public-url is set: unless a TLS proxy sits in front, \
+             everything except voice travels unencrypted. Use --domain for built-in HTTPS."
+        );
+    } else if cfg.public_host().is_none() {
+        warn!(
+            "no --domain or --public-url is set, so logins are not tied to this server's \
+             address. Set one of them before inviting people."
+        );
     }
 
     server

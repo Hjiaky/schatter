@@ -2,11 +2,11 @@
 //! is in which voice channel.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::Result;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 use crate::auth::ServerKey;
 use crate::config::Config;
@@ -21,11 +21,56 @@ pub enum Out {
     Close,
 }
 
-pub type OutTx = mpsc::UnboundedSender<Out>;
+/// How much unsent data may pile up for one connection before it is cut
+/// off. A client that does not read must not be able to exhaust memory.
+pub const MAX_BACKLOG_BYTES: usize = 8 * 1024 * 1024;
+
+/// A user's phone, laptop and a few tabs; not a way to multiply rate limits.
+pub const MAX_SESSIONS_PER_USER: usize = 8;
+
+/// The sending half of a connection's outbound queue, with a memory budget.
+#[derive(Clone)]
+pub struct Outbox {
+    tx: mpsc::UnboundedSender<Out>,
+    backlog: Arc<AtomicUsize>,
+    overflow: Arc<Notify>,
+}
+
+impl Outbox {
+    pub fn new() -> (Self, mpsc::UnboundedReceiver<Out>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let outbox = Self {
+            tx,
+            backlog: Arc::new(AtomicUsize::new(0)),
+            overflow: Arc::new(Notify::new()),
+        };
+        (outbox, rx)
+    }
+
+    fn push(&self, frame: Arc<str>) {
+        let len = frame.len();
+        if self.backlog.fetch_add(len, Ordering::Relaxed) + len > MAX_BACKLOG_BYTES {
+            self.backlog.fetch_sub(len, Ordering::Relaxed);
+            self.overflow.notify_one();
+            return;
+        }
+        let _ = self.tx.send(Out::Frame(frame));
+    }
+
+    /// The writer reports what it has put on the wire.
+    pub fn written(&self, bytes: usize) {
+        self.backlog.fetch_sub(bytes, Ordering::Relaxed);
+    }
+
+    /// Resolves once the backlog budget has been exceeded.
+    pub async fn overflowed(&self) {
+        self.overflow.notified().await;
+    }
+}
 
 struct Session {
     user: String,
-    tx: OutTx,
+    out: Outbox,
 }
 
 struct VoicePresence {
@@ -111,19 +156,23 @@ impl App {
     // ---- sessions ----
 
     /// Registers a connection. Returns its id and whether the user just came
-    /// online (had no other session).
-    pub fn register(&self, user: &str, tx: OutTx) -> (SessionId, bool) {
-        let id = self.next_session.fetch_add(1, Ordering::Relaxed);
+    /// online (had no other session), or `None` if the user already has too
+    /// many connections.
+    pub fn register(&self, user: &str, out: Outbox) -> Option<(SessionId, bool)> {
         let mut hub = self.hub();
-        let was_online = hub.sessions.values().any(|s| s.user == user);
+        let existing = hub.sessions.values().filter(|s| s.user == user).count();
+        if existing >= MAX_SESSIONS_PER_USER {
+            return None;
+        }
+        let id = self.next_session.fetch_add(1, Ordering::Relaxed);
         hub.sessions.insert(
             id,
             Session {
                 user: user.to_owned(),
-                tx,
+                out,
             },
         );
-        (id, !was_online)
+        Some((id, existing == 0))
     }
 
     /// Removes a connection. Returns whether the user went offline.
@@ -153,13 +202,13 @@ impl App {
     pub fn broadcast(&self, msg: &ServerMsg) {
         let frame = frame(msg);
         for s in self.hub().sessions.values() {
-            let _ = s.tx.send(Out::Frame(frame.clone()));
+            s.out.push(frame.clone());
         }
     }
 
     pub fn send_to(&self, session: SessionId, msg: &ServerMsg) {
         if let Some(s) = self.hub().sessions.get(&session) {
-            let _ = s.tx.send(Out::Frame(frame(msg)));
+            s.out.push(frame(msg));
         }
     }
 
@@ -352,7 +401,7 @@ impl App {
 
     pub fn shutdown(&self) {
         for s in self.hub().sessions.values() {
-            let _ = s.tx.send(Out::Close);
+            let _ = s.out.tx.send(Out::Close);
         }
     }
 }

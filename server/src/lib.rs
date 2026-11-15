@@ -5,6 +5,7 @@ pub mod app;
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod limits;
 pub mod proto;
 pub mod tls;
 pub mod voice;
@@ -16,6 +17,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use axum_server::accept::DefaultAcceptor;
+use axum_server::tls_rustls::RustlsAcceptor;
+use hyper_util::rt::TokioTimer;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
@@ -23,7 +27,37 @@ use crate::app::App;
 use crate::auth::ServerKey;
 use crate::config::Config;
 use crate::db::Db;
+use crate::limits::Limited;
 use crate::proto::ChannelKind;
+
+const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Creates the data directory readable by the server's user only. An
+/// existing directory is left as its owner set it up.
+fn create_private_dir(path: &std::path::Path) -> std::io::Result<()> {
+    if path.exists() {
+        return Ok(());
+    }
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
+fn restrict_to_owner(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
 
 /// A server that is bound and ready to [`serve`](Server::serve).
 pub struct Server {
@@ -38,9 +72,12 @@ pub struct Server {
 
 impl Server {
     pub async fn bind(mut cfg: Config) -> Result<Self> {
-        std::fs::create_dir_all(&cfg.data_dir)
+        create_private_dir(&cfg.data_dir)
             .with_context(|| format!("creating data directory {}", cfg.data_dir.display()))?;
-        let db = Db::open(&cfg.data_dir.join("schatter.db"))?;
+        let db_path = cfg.data_dir.join("schatter.db");
+        let db = Db::open(&db_path)?;
+        // The database holds the server's private key and every message.
+        restrict_to_owner(&db_path)?;
 
         // First start: create the server identity and some channels.
         let key = match db.meta("server_key")? {
@@ -92,6 +129,7 @@ impl Server {
         let voice = voice::start(
             cfg.voice_port.unwrap_or(addr.port()),
             voice::candidate_ips(&cfg.voice_ip),
+            cfg.screen_max_mbit,
             voice_tx,
         )
         .await?;
@@ -117,19 +155,15 @@ impl Server {
     /// Serves until `shutdown` resolves.
     pub async fn serve(self, shutdown: impl Future<Output = ()> + Send + 'static) -> Result<()> {
         let app = self.app.clone();
-        let router = web::router(self.app);
-        let acceptor = match self.tls {
-            tls::Tls::Off => {
-                axum::serve(self.listener, router)
-                    .with_graceful_shutdown(async move {
-                        shutdown.await;
-                        app.shutdown();
-                    })
-                    .await?;
-                return Ok(());
-            }
-            tls => tls,
-        };
+        let cfg = &self.app.cfg;
+
+        // Leave some descriptors for the database, voice socket and logs.
+        let descriptors = rlimit::increase_nofile_limit(u64::MAX).unwrap_or(1024) as usize;
+        let total = cfg
+            .max_connections
+            .min(descriptors.saturating_sub(64))
+            .max(16);
+        let limits = limits::Limits::new(total, cfg.per_ip_limit());
 
         let handle = axum_server::Handle::new();
         let stopper = handle.clone();
@@ -138,15 +172,35 @@ impl Server {
             app.shutdown();
             stopper.graceful_shutdown(Some(Duration::from_secs(5)));
         });
-        let server = axum_server::from_tcp(self.listener.into_std()?)?.handle(handle);
-        let service = router.into_make_service();
-        match acceptor {
-            tls::Tls::Static(config) => {
-                let acceptor = axum_server::tls_rustls::RustlsAcceptor::new(config);
+
+        let service = web::router(self.app).into_make_service();
+        // HTTP/1.1 only: it is all the app needs (three files and a
+        // WebSocket), and it keeps HTTP/2's own denial-of-service surface
+        // out of an internet-facing port.
+        let mut server = axum_server::from_tcp(self.listener.into_std()?)?
+            .handle(handle)
+            .http1_only();
+        // A client gets this long to send its request headers; connections
+        // that open and then stall are closed instead of piling up.
+        server
+            .http_builder()
+            .http1()
+            .timer(TokioTimer::new())
+            .header_read_timeout(HEADER_TIMEOUT);
+
+        match self.tls {
+            tls::Tls::Off => {
+                let acceptor = Limited::new(DefaultAcceptor::new(), limits);
                 server.acceptor(acceptor).serve(service).await?
             }
-            tls::Tls::Acme(acceptor) => server.acceptor(acceptor).serve(service).await?,
-            tls::Tls::Off => unreachable!("handled above"),
+            tls::Tls::Static(config) => {
+                let acceptor = Limited::new(RustlsAcceptor::new(config), limits);
+                server.acceptor(acceptor).serve(service).await?
+            }
+            tls::Tls::Acme(acceptor) => {
+                let acceptor = Limited::new(acceptor, limits);
+                server.acceptor(acceptor).serve(service).await?
+            }
         }
         Ok(())
     }

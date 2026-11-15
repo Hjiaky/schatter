@@ -62,6 +62,8 @@
     inset: 0;
     z-index: 100;
     display: grid;
+    /* A definite track, so a tall dialog scrolls inside instead of overflowing. */
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
     place-items: center;
     padding: var(--s4);
     background: var(--veil);

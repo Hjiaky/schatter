@@ -9,7 +9,8 @@
 //   node e2e/smoke.mjs --scheme dark   colour scheme for the screenshots
 //
 // Needs Playwright with Chromium, and a built server (cargo build) with the
-// client built (pnpm --dir client build).
+// client built (pnpm --dir client build). SCHATTER_BIN picks the binary;
+// by default the release build is used if there is one, else the debug build.
 
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
@@ -21,9 +22,9 @@ import { fileURLToPath } from 'node:url';
 const { chromium } = createRequire(import.meta.url)('playwright');
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const binary = ['release', 'debug']
-  .map((profile) => join(root, 'target', profile, 'schatter'))
-  .find(existsSync);
+const binary =
+  process.env.SCHATTER_BIN ??
+  ['release', 'debug'].map((profile) => join(root, 'target', profile, 'schatter')).find(existsSync);
 if (!binary) throw new Error('No server binary found. Run `cargo build` first.');
 
 const shotsAt = process.argv.indexOf('--shots');

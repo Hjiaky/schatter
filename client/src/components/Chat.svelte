@@ -80,6 +80,18 @@
     });
   });
 
+  // When the list itself changes size (a screen opens above it, the window
+  // resizes), someone following the conversation stays at its end.
+  $effect(() => {
+    const el = scroller;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (stick) el.scrollTop = el.scrollHeight;
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+
   // Remember unsent text per channel.
   $effect.pre(() => {
     const id = channel.id;

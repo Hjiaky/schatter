@@ -136,6 +136,8 @@ export class Voice {
   private shareConfirmed = false;
   /** Screens to ask for again after an automatic rejoin. */
   private rewatch: string[] = [];
+  /** Every screen stream the connection has delivered, watched or not. */
+  private knownScreens = new Map<string, MediaStream>();
 
   constructor(settings: Settings) {
     this.settings = settings;
@@ -292,6 +294,8 @@ export class Voice {
       if (user === conn.me?.id || !st?.screen || st.channel !== this.channelId) return;
       if (this.watching[user]) return;
       this.watching[user] = true;
+      // If its tracks are still flowing from a moment ago, show them at once.
+      this.showScreen(user);
     } else {
       if (!this.watching[user]) return;
       this.unwatchLocal(user);
@@ -578,6 +582,7 @@ export class Voice {
     this.watching = {};
     this.screens = {};
     this.screenHasAudio = {};
+    this.knownScreens.clear();
     this.notice = null;
     if (this.pc) {
       this.pc.ontrack = null;
@@ -643,9 +648,8 @@ export class Voice {
     if (stream.id.startsWith('screen:')) {
       // A screen: shown by the stage, never treated as a voice.
       const owner = stream.id.slice(7);
-      if (!this.watching[owner]) return;
-      if (this.screens[owner] !== stream) this.screens = { ...this.screens, [owner]: stream };
-      if (e.track.kind === 'audio') this.screenHasAudio[owner] = true;
+      this.knownScreens.set(owner, stream);
+      if (this.watching[owner]) this.showScreen(owner);
       return;
     }
     const user = stream.id;
@@ -673,6 +677,13 @@ export class Voice {
     r.el.pause();
     r.el.srcObject = null;
     if (this.speaking[user]) delete this.speaking[user];
+  }
+
+  private showScreen(user: string): void {
+    const stream = this.knownScreens.get(user);
+    if (!stream || !stream.getTracks().some((t) => t.readyState === 'live')) return;
+    if (this.screens[user] !== stream) this.screens = { ...this.screens, [user]: stream };
+    if (stream.getAudioTracks().length > 0) this.screenHasAudio[user] = true;
   }
 
   private unwatchLocal(user: string): void {

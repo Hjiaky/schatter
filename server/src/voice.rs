@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
+use str0m::config::DtlsCert;
 use str0m::format::{Codec, PayloadParams};
 use str0m::media::{Direction, KeyframeRequestKind, MediaKind, Mid, Pt};
 use str0m::net::{Protocol, Receive};
@@ -118,9 +119,17 @@ pub fn candidate_ips(configured: &[IpAddr]) -> Vec<IpAddr> {
 pub async fn start(
     port: u16,
     ips: Vec<IpAddr>,
+    screen_max_mbit: u32,
     events: mpsc::UnboundedSender<Event>,
 ) -> Result<VoiceHandle> {
-    str0m::crypto::from_feature_flags().install_process_default();
+    // One DTLS certificate for all connections. Generating one per join is
+    // slow enough that join requests alone could stall the engine.
+    let provider = str0m::crypto::from_feature_flags();
+    let dtls_cert = provider
+        .dtls_provider
+        .generate_certificate()
+        .context("generating the DTLS certificate")?;
+    provider.install_process_default();
 
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port))
         .await
@@ -148,6 +157,8 @@ pub async fn start(
         events,
         dirty: false,
         queue: Vec::new(),
+        dtls_cert,
+        video_rate: f64::from(screen_max_mbit.max(1)) * 125_000.0,
     };
     tokio::spawn(engine.run(rx));
     Ok(VoiceHandle { tx })
@@ -165,6 +176,9 @@ struct Engine {
     dirty: bool,
     /// Output of peers that still has to reach other peers.
     queue: Vec<Propagated>,
+    dtls_cert: DtlsCert,
+    /// Upstream budget for one screen share, in bytes per second.
+    video_rate: f64,
 }
 
 struct Peer {
@@ -182,6 +196,45 @@ struct Peer {
     outs: Vec<TrackOut>,
     deafened: bool,
     close_reason: Option<String>,
+    /// Upstream budgets, indexed by [`Kind`]. Whatever a participant sends
+    /// is multiplied by the number of listeners, so it is capped here.
+    budgets: [Budget; 3],
+}
+
+/// Byte budget for one upstream track (a token bucket).
+struct Budget {
+    /// Bytes per second.
+    rate: f64,
+    available: f64,
+    updated: Instant,
+}
+
+/// Opus tops out at 510 kbit/s; this is that, with headroom.
+const AUDIO_RATE: f64 = 80_000.0;
+
+impl Budget {
+    fn new(rate: f64, now: Instant) -> Self {
+        Self {
+            rate,
+            available: rate,
+            updated: now,
+        }
+    }
+
+    /// Whether a packet of `bytes` still fits. Bursts of up to one second's
+    /// worth are fine (video keyframes are bursty).
+    fn allow(&mut self, bytes: usize, now: Instant) -> bool {
+        let elapsed = now.duration_since(self.updated).as_secs_f64();
+        self.available = (self.available + elapsed * self.rate).min(self.rate);
+        self.updated = now;
+        let bytes = bytes as f64;
+        if self.available >= bytes {
+            self.available -= bytes;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 /// What a track carries.
@@ -193,6 +246,14 @@ enum Kind {
 }
 
 impl Kind {
+    fn index(self) -> usize {
+        match self {
+            Kind::Voice => 0,
+            Kind::ScreenVideo => 1,
+            Kind::ScreenAudio => 2,
+        }
+    }
+
     fn media(self) -> MediaKind {
         match self {
             Kind::ScreenVideo => MediaKind::Video,
@@ -287,31 +348,62 @@ impl Engine {
         let socket = self.socket.clone();
         let mut buf = vec![0u8; 2000];
         loop {
-            let deadline = self.drive();
+            let deadline = self
+                .guarded(|engine| engine.drive())
+                .unwrap_or_else(Instant::now);
             let sleep = tokio::time::sleep_until(deadline.into());
             tokio::select! {
                 cmd = rx.recv() => match cmd {
-                    Some(cmd) => self.handle_cmd(cmd),
+                    Some(cmd) => {
+                        self.guarded(|engine| engine.handle_cmd(cmd));
+                    }
                     None => break,
                 },
                 res = socket.recv_from(&mut buf) => {
-                    match res {
-                        Ok((n, source)) => self.handle_datagram(source, &buf[..n]),
-                        Err(e) => debug!("voice socket recv: {e}"),
-                    }
-                    // Drain what is already queued before doing a full drive.
-                    for _ in 1..MAX_BATCH {
-                        match socket.try_recv_from(&mut buf) {
-                            Ok((n, source)) => self.handle_datagram(source, &buf[..n]),
-                            Err(_) => break,
+                    self.guarded(|engine| {
+                        match res {
+                            Ok((n, source)) => engine.handle_datagram(source, &buf[..n]),
+                            Err(e) => debug!("voice socket recv: {e}"),
                         }
-                    }
+                        // Take what is already waiting before a full drive.
+                        for _ in 1..MAX_BATCH {
+                            match socket.try_recv_from(&mut buf) {
+                                Ok((n, source)) => engine.handle_datagram(source, &buf[..n]),
+                                Err(_) => break,
+                            }
+                        }
+                    });
                 }
                 _ = sleep => {}
             }
-            let now = Instant::now();
-            for peer in &mut self.peers {
-                peer.input(Input::Timeout(now));
+            self.guarded(|engine| {
+                let now = Instant::now();
+                for peer in &mut engine.peers {
+                    peer.input(Input::Timeout(now));
+                }
+            });
+        }
+    }
+
+    /// Runs a step of the engine. The engine parses whatever clients and the
+    /// network send it; should that ever hit a bug that panics, voice must
+    /// not stay dead until someone restarts the server. Everyone is
+    /// disconnected instead (clients rejoin by themselves) and the engine
+    /// carries on with a clean slate.
+    fn guarded<T>(&mut self, step: impl FnOnce(&mut Self) -> T) -> Option<T> {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(self))) {
+            Ok(value) => Some(value),
+            Err(_) => {
+                tracing::error!("voice engine hit an internal error; resetting all voice sessions");
+                self.queue.clear();
+                self.dirty = false;
+                for peer in std::mem::take(&mut self.peers) {
+                    self.emit(Event::Closed {
+                        session: peer.session,
+                        reason: "server_error".into(),
+                    });
+                }
+                None
             }
         }
     }
@@ -404,7 +496,10 @@ impl Engine {
         channel: String,
         offer: &str,
     ) -> Result<String> {
+        // Parse first: a request that is not even SDP should cost nothing.
+        let offer = SdpOffer::from_sdp_string(offer).context("parsing offer")?;
         let mut rtc = Rtc::builder()
+            .set_dtls_cert(self.dtls_cert.clone())
             .set_ice_lite(true)
             .set_rtp_mode(true)
             .clear_codecs()
@@ -416,7 +511,6 @@ impl Engine {
             let candidate = Candidate::host(*addr, "udp").context("creating host candidate")?;
             rtc.add_local_candidate(candidate);
         }
-        let offer = SdpOffer::from_sdp_string(offer).context("parsing offer")?;
         let answer = rtc
             .sdp_api()
             .accept_offer(offer)
@@ -434,6 +528,14 @@ impl Engine {
             outs: Vec::new(),
             deafened: false,
             close_reason: None,
+            budgets: {
+                let now = Instant::now();
+                [
+                    Budget::new(AUDIO_RATE, now),
+                    Budget::new(self.video_rate, now),
+                    Budget::new(AUDIO_RATE, now),
+                ]
+            },
         });
         self.dirty = true;
         Ok(answer.to_sdp_string())
@@ -660,7 +762,10 @@ impl Peer {
                         }
                     }
                     RtcEvent::RtpPacket(packet) => {
-                        if let Some((kind, params)) = self.classify(&packet) {
+                        if let Some((kind, params)) = self.classify(&packet)
+                            && self.budgets[kind.index()]
+                                .allow(packet.payload.len(), packet.timestamp)
+                        {
                             queue.push(Propagated::Rtp {
                                 session: self.session,
                                 kind,
@@ -996,4 +1101,153 @@ fn opus_pt(rtc: &Rtc, mid: Mid) -> Option<Pt> {
 fn video_pt(rtc: &Rtc, mid: Mid, params: PayloadParams) -> Option<Pt> {
     let pt = rtc.codec_config().match_params(params)?.pt();
     rtc.media(mid)?.remote_pts().contains(&pt).then_some(pt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OFFER: &str = include_str!("../tests/fixtures/chrome_offer.sdp");
+
+    async fn engine() -> Engine {
+        let provider = str0m::crypto::from_feature_flags();
+        let dtls_cert = provider.dtls_provider.generate_certificate().unwrap();
+        provider.install_process_default();
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        let (events, _) = mpsc::unbounded_channel();
+        Engine {
+            socket: Arc::new(socket),
+            candidates: vec![addr],
+            peers: Vec::new(),
+            events,
+            dirty: false,
+            queue: Vec::new(),
+            dtls_cert,
+            video_rate: 2_500_000.0,
+        }
+    }
+
+    /// Deterministic mutations: cut, splice in hostile fragments, truncate,
+    /// flip a byte.
+    fn mutate(input: &str, seed: &mut u64) -> String {
+        const JUNK: &[&str] = &[
+            "",
+            "\r\n",
+            "a=",
+            "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n",
+            "99999999999999999999",
+            "-1",
+            "a=mid:0\r\n",
+            "a=group:BUNDLE 0 1 2\r\n",
+            "a=ssrc-group:FID 1 2\r\n",
+            "a=simulcast:send a;b\r\n",
+            "a=rid:a send\r\n",
+            "a=extmap:99999 x\r\n",
+            "a=rtpmap:300 opus/0/0\r\n",
+            "a=fmtp:111 x=1;x=1;x=1;x=1;x=1;x=1;x=1;x=1\r\n",
+            "\u{10ffff}",
+        ];
+        let mut next = |n: usize| {
+            *seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((*seed >> 33) as usize) % n.max(1)
+        };
+        let mut bytes = input.as_bytes().to_vec();
+        for _ in 0..1 + next(4) {
+            let pos = next(bytes.len());
+            match next(4) {
+                0 => {
+                    let end = (pos + 1 + next(40)).min(bytes.len());
+                    bytes.drain(pos..end);
+                }
+                1 => {
+                    let junk = JUNK[next(JUNK.len())].as_bytes();
+                    bytes.splice(pos..pos, junk.iter().copied());
+                }
+                2 => bytes.truncate(pos),
+                _ => {
+                    if let Some(b) = bytes.get_mut(pos) {
+                        *b = next(256) as u8;
+                    }
+                }
+            }
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    #[tokio::test]
+    async fn a_real_browser_offer_is_accepted() {
+        let mut engine = engine().await;
+        let answer = engine.join(1, "u".into(), "c".into(), OFFER).unwrap();
+        assert!(answer.contains("a=ice-lite"));
+        assert!(answer.contains("opus"));
+        assert_eq!(engine.peers.len(), 1);
+    }
+
+    /// Whatever a client sends as SDP, the engine must reject or accept it,
+    /// never crash: this is the part of the server that parses the most
+    /// attacker-controlled input.
+    #[tokio::test]
+    async fn malformed_offers_and_answers_never_crash_the_engine() {
+        let mut engine = engine().await;
+        let mut seed = 42;
+        let mut accepted = 0;
+        for _ in 0..1500 {
+            let offer = mutate(OFFER, &mut seed);
+            if engine.join(1, "u".into(), "c".into(), &offer).is_ok() {
+                accepted += 1;
+                engine.drive();
+            }
+            engine.remove(1);
+        }
+        // The mutations are mild enough that a good share still parses, so
+        // the code behind the parser is exercised too.
+        assert!(
+            accepted > 100,
+            "only {accepted} mutated offers were accepted"
+        );
+
+        // A participant who asked to share a screen has a server offer
+        // pending; feed it garbage answers.
+        fn with_pending_offer(engine: &mut Engine) {
+            engine.remove(1);
+            engine.join(1, "a".into(), "c".into(), OFFER).unwrap();
+            engine.handle_cmd(Cmd::ScreenStart {
+                session: 1,
+                audio: true,
+            });
+            engine.drive();
+            assert!(engine.peers[0].pending.is_some());
+        }
+        with_pending_offer(&mut engine);
+        for _ in 0..800 {
+            let answer = mutate(OFFER, &mut seed);
+            engine.handle_cmd(Cmd::Answer {
+                session: 1,
+                sdp: answer,
+            });
+            engine.drive();
+            // A bad answer ends the session, a tolerable one consumes the
+            // offer; either way, set the stage again.
+            if engine.peers.first().is_none_or(|p| p.pending.is_none()) {
+                with_pending_offer(&mut engine);
+            }
+        }
+    }
+
+    #[test]
+    fn upstream_budget_caps_the_rate() {
+        let start = Instant::now();
+        let mut budget = Budget::new(1000.0, start);
+        // A burst of one second's worth passes, then it is cut off.
+        assert!(budget.allow(600, start));
+        assert!(budget.allow(400, start));
+        assert!(!budget.allow(1, start));
+        // Half a second later, half the budget is back.
+        let later = start + Duration::from_millis(500);
+        assert!(budget.allow(500, later));
+        assert!(!budget.allow(100, later));
+    }
 }

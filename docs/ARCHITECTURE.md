@@ -151,6 +151,41 @@ permissions are **planned**.
   needs no origin checks: a connection is worth exactly the key that signed
   its handshake.
 
+### Abuse resistance
+
+The server is on the open internet; members are invited but not trusted.
+
+- **Connections.** Capped in total and per client address before any
+  request is read. Request headers must arrive within 10 seconds, TLS
+  handshakes within 10, and a connection the client sends nothing on is
+  closed after 60. HTTP/1.1 only.
+- **Requests.** Every connection has a request budget; when it is used up
+  the server stops reading from it, so a flood backs up into the sender's own
+  buffers. Stricter budgets apply to what is stored or fans out to everyone:
+  messages, renames, voice joins. A user may hold at most 8 connections.
+- **Memory.** Unsent data per connection is capped at 8 MB; a client that
+  does not read what it is sent is disconnected.
+- **Voice.** Upstream media is capped per track (voice 640 kbit/s, screen
+  video `--screen-max-mbit`), because everything a participant sends is
+  multiplied by the number of listeners. Unauthenticated UDP packets are
+  never answered, so the voice port cannot be used to reflect traffic. The
+  engine contains its own failures: an internal error disconnects voice
+  sessions (clients rejoin) instead of leaving voice dead.
+- **Storage.** The data directory is created private to the server's user,
+  the database file is owner-only. It contains the server's private key.
+
+Known gaps, in the order they should be closed:
+
+1. There is no kick or ban, and invites cannot be listed or revoked. Invites
+   never expire unless the creator says so.
+2. On `--open` servers (and with an unlimited invite link in the wild)
+   nothing limits how many identities one person creates.
+3. A UDP flood at the voice port degrades voice for everyone; the engine is
+   a single task. This is inherent to any UDP service without upstream
+   filtering, but per-source limits would raise the bar.
+4. The server key and all messages are in the database in plain text; a
+   backup is as sensitive as the server.
+
 ## Encryption
 
 What protects what today, and against whom:

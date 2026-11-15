@@ -9,7 +9,7 @@ use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 
-use crate::app::{App, Out};
+use crate::app::{App, Out, Outbox};
 use crate::auth;
 use crate::db::InsertMessage;
 use crate::proto::*;
@@ -17,6 +17,7 @@ use crate::voice::SessionId;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const PING_INTERVAL: Duration = Duration::from_secs(25);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
 type Sink = SplitSink<WebSocket, WsMessage>;
 type Stream = SplitStream<WebSocket>;
@@ -83,18 +84,38 @@ pub async fn handle(app: Arc<App>, socket: WebSocket) {
         }
     };
 
-    let (tx, rx) = mpsc::unbounded_channel();
-    let (session, came_online) = app.register(&user.id, tx);
-    let writer = tokio::spawn(write_loop(sink, rx));
+    let (outbox, rx) = Outbox::new();
+    let Some((session, came_online)) = app.register(&user.id, outbox.clone()) else {
+        let reject = Reject::new(
+            "rate_limited",
+            "This identity is connected from too many places at once.",
+        );
+        let _ = send(&mut sink, &reject.into_msg()).await;
+        let _ = sink.close().await;
+        return;
+    };
+    let writer = tokio::spawn(write_loop(sink, rx, outbox.clone()));
 
     let conn = Conn {
         app: app.clone(),
         session,
         user: user.id.clone(),
-        bucket: TokenBucket::new(8.0, 2.0),
+        requests: TokenBucket::new(60.0, 30.0),
+        messages: TokenBucket::new(8.0, 2.0),
+        voice: TokenBucket::new(4.0, 0.5),
+        profile: TokenBucket::new(3.0, 0.2),
     };
-    if let Err(e) = conn.run(user, came_online, &mut stream).await {
-        tracing::error!("session {session}: {e:#}");
+    tokio::select! {
+        result = conn.run(user, came_online, &mut stream) => {
+            if let Err(e) = result {
+                tracing::error!("session {session}: {e:#}");
+            }
+        }
+        // A client that stops reading is disconnected instead of being
+        // allowed to make the server buffer without bound.
+        _ = outbox.overflowed() => {
+            tracing::warn!("session {session} dropped: it is not reading what it is sent");
+        }
     }
 
     let went_offline = app.unregister(session);
@@ -104,7 +125,7 @@ pub async fn handle(app: Arc<App>, socket: WebSocket) {
     }
 }
 
-async fn write_loop(mut sink: Sink, mut rx: mpsc::UnboundedReceiver<Out>) {
+async fn write_loop(mut sink: Sink, mut rx: mpsc::UnboundedReceiver<Out>, outbox: Outbox) {
     let mut ping = tokio::time::interval(PING_INTERVAL);
     ping.tick().await;
     loop {
@@ -114,6 +135,7 @@ async fn write_loop(mut sink: Sink, mut rx: mpsc::UnboundedReceiver<Out>) {
                     if sink.send(WsMessage::Text(frame.as_ref().into())).await.is_err() {
                         break;
                     }
+                    outbox.written(frame.len());
                 }
                 Some(Out::Close) | None => break,
             },
@@ -136,7 +158,12 @@ async fn send(sink: &mut Sink, msg: &ServerMsg) -> Result<()> {
 /// Next JSON frame from the client, `None` when the connection is over.
 async fn next_msg(stream: &mut Stream) -> Option<Result<ClientMsg, serde_json::Error>> {
     loop {
-        match stream.next().await? {
+        // Clients answer our pings, so silence this long means the peer is
+        // gone and the connection is only holding resources.
+        let frame = tokio::time::timeout(IDLE_TIMEOUT, stream.next())
+            .await
+            .ok()?;
+        match frame? {
             Ok(WsMessage::Text(text)) => return Some(serde_json::from_str(text.as_str())),
             Ok(WsMessage::Close(_)) | Err(_) => return None,
             Ok(_) => continue, // ping/pong/binary
@@ -228,7 +255,10 @@ fn admit(
     // The claim token turns whoever presents it first into the owner.
     let claims_ownership = match claim.as_deref() {
         Some(token) if !token.is_empty() => {
-            let valid = app.db.meta("claim_token")?.as_deref() == Some(token);
+            let valid = app
+                .db
+                .meta("claim_token")?
+                .is_some_and(|expected| constant_time_eq(expected.as_bytes(), token.as_bytes()));
             if !valid || app.db.has_owner()? {
                 return Err(Reject::new(
                     "forbidden",
@@ -280,7 +310,13 @@ struct Conn {
     app: Arc<App>,
     session: SessionId,
     user: String,
-    bucket: TokenBucket,
+    /// Everything a client sends. When exhausted, reading simply pauses, so
+    /// a flood backs up into the sender's own network buffers.
+    requests: TokenBucket,
+    /// Stricter budgets for things that are stored or fan out to everyone.
+    messages: TokenBucket,
+    voice: TokenBucket,
+    profile: TokenBucket,
 }
 
 impl Conn {
@@ -302,6 +338,7 @@ impl Conn {
         }
 
         while let Some(msg) = next_msg(stream).await {
+            self.requests.acquire().await;
             let result = match msg {
                 Ok(msg) => self.dispatch(msg),
                 Err(e) => Err(Reject::bad(format!("Malformed message: {e}"))),
@@ -311,6 +348,14 @@ impl Conn {
             }
         }
         Ok(())
+    }
+
+    fn limit(&self, bucket: &TokenBucket) -> Reply {
+        if bucket.take() {
+            Ok(())
+        } else {
+            Err(Reject::new("rate_limited", "Slow down a little."))
+        }
     }
 
     fn me(&self) -> Reply<Member> {
@@ -372,6 +417,7 @@ impl Conn {
             }
 
             ClientMsg::SetName { name } => {
+                self.limit(&self.profile)?;
                 let name = clean_name(&name, MAX_NAME_LEN)
                     .ok_or_else(|| Reject::bad("Names must be 1–32 characters."))?;
                 app.db.set_user_name(&self.user, &name)?;
@@ -435,6 +481,7 @@ impl Conn {
             }
 
             ClientMsg::VoiceJoin { channel, sdp } => {
+                self.limit(&self.voice)?;
                 self.me()?;
                 self.channel(&channel, ChannelKind::Voice)?;
                 if sdp.len() > 32 * 1024 {
@@ -463,6 +510,7 @@ impl Conn {
             }
 
             ClientMsg::ScreenStart { audio } => {
+                self.limit(&self.voice)?;
                 if !app.screen_share(self.session, true, audio) {
                     return Err(Reject::bad("Join a voice channel first."));
                 }
@@ -486,7 +534,7 @@ impl Conn {
 
     fn send_message(&self, channel: &str, id: &str, ts: i64, content: &str, sig: &str) -> Reply {
         let app = &self.app;
-        if !self.bucket.take() {
+        if !self.messages.take() {
             return Err(Reject::new(
                 "rate_limited",
                 "You are sending messages too quickly.",
@@ -536,10 +584,24 @@ impl Conn {
 fn clean_name(name: &str, max: usize) -> Option<String> {
     let name = name.trim();
     let len = name.chars().count();
-    if len == 0 || len > max || name.chars().any(char::is_control) {
+    if len == 0 || len > max || name.chars().any(|c| c.is_control() || is_invisible(c)) {
         return None;
     }
     Some(name.to_owned())
+}
+
+/// Characters that change how text is displayed without being visible:
+/// direction overrides and zero-width characters. They let one name be
+/// rendered as another, so they are not allowed in names.
+fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
+        | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// Compares secrets without revealing through timing where they differ.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// Simple per-connection rate limiter.
@@ -559,6 +621,11 @@ impl TokenBucket {
     }
 
     fn take(&self) -> bool {
+        self.try_take().is_ok()
+    }
+
+    /// Takes a token, or says how long until one is available.
+    fn try_take(&self) -> Result<(), Duration> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         let refill = now.duration_since(state.1).as_secs_f64() * self.per_second;
@@ -566,9 +633,18 @@ impl TokenBucket {
         state.1 = now;
         if state.0 >= 1.0 {
             state.0 -= 1.0;
-            true
+            Ok(())
+        } else if self.per_second > 0.0 {
+            Err(Duration::from_secs_f64((1.0 - state.0) / self.per_second))
         } else {
-            false
+            Err(Duration::MAX)
+        }
+    }
+
+    /// Waits until a token is available.
+    async fn acquire(&self) {
+        while let Err(wait) = self.try_take() {
+            tokio::time::sleep(wait).await;
         }
     }
 }
@@ -582,6 +658,9 @@ mod tests {
         assert_eq!(clean_name("  Ada  ", 32).as_deref(), Some("Ada"));
         assert_eq!(clean_name("   ", 32), None);
         assert_eq!(clean_name("a\nb", 32), None);
+        // Right-to-left override and zero-width space: spoofing tools.
+        assert_eq!(clean_name("admin\u{202E}nimda", 32), None);
+        assert_eq!(clean_name("Oli\u{200B}via", 32), None);
         assert_eq!(clean_name(&"x".repeat(33), 32), None);
         assert!(clean_name(&"ü".repeat(32), 32).is_some());
     }
@@ -593,5 +672,12 @@ mod tests {
         assert!(bucket.take());
         assert!(bucket.take());
         assert!(!bucket.take());
+    }
+
+    #[test]
+    fn secrets_compare_by_value() {
+        assert!(constant_time_eq(b"abc", b"abc"));
+        assert!(!constant_time_eq(b"abc", b"abd"));
+        assert!(!constant_time_eq(b"abc", b"abcd"));
     }
 }

@@ -137,7 +137,6 @@
     align-items: center;
     gap: var(--s2);
     min-height: 32px;
-    padding-left: var(--s1);
     font-size: var(--fs-s);
     color: var(--text-2);
   }

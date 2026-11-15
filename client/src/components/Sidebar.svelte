@@ -239,7 +239,12 @@
                         ? `Stop watching the screen of ${conn.memberName(o.user)}`
                         : `Watch the screen of ${conn.memberName(o.user)}`}
                       title={watching ? 'Stop watching' : 'Watch screen'}
-                      onclick={() => voice.watch(o.user, !watching)}
+                      onclick={() => {
+                        const open = !watching;
+                        voice.watch(o.user, open);
+                        // On a narrow screen, step aside so the screen can be seen.
+                        if (open) app.drawer = 'none';
+                      }}
                     >
                       <Icon name="screen" size={16} />
                     </button>

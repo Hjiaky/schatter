@@ -39,7 +39,7 @@ fn provider() -> Arc<CryptoProvider> {
 }
 
 fn alpn() -> Vec<Vec<u8>> {
-    vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+    vec![b"http/1.1".to_vec()]
 }
 
 pub fn setup(cfg: &Config) -> Result<Tls> {

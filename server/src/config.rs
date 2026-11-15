@@ -62,6 +62,20 @@ pub struct Config {
     /// Let anyone join without an invite.
     #[arg(long, env = "SCHATTER_OPEN")]
     pub open: bool,
+
+    /// Most simultaneous connections to the HTTP(S) port.
+    #[arg(long, env = "SCHATTER_MAX_CONNECTIONS", default_value_t = 4096)]
+    pub max_connections: usize,
+
+    /// Most simultaneous connections from one address; 0 for no limit.
+    /// Defaults to 64, or to no limit behind a reverse proxy (plain HTTP
+    /// with --public-url), where every connection comes from the proxy.
+    #[arg(long, env = "SCHATTER_MAX_CONNECTIONS_PER_IP")]
+    pub max_connections_per_ip: Option<u32>,
+
+    /// Highest bitrate accepted for one screen share, in Mbit/s.
+    #[arg(long, env = "SCHATTER_SCREEN_MAX_MBIT", default_value_t = 20)]
+    pub screen_max_mbit: u32,
 }
 
 /// Where the server's certificate comes from.
@@ -83,6 +97,18 @@ impl Config {
             _ if self.tls_self_signed => TlsMode::SelfSigned,
             _ if !self.domain.is_empty() => TlsMode::Acme,
             _ => TlsMode::Off,
+        }
+    }
+
+    /// Connections allowed per client address, `None` for unlimited.
+    pub fn per_ip_limit(&self) -> Option<u32> {
+        match self.max_connections_per_ip {
+            Some(0) => None,
+            Some(n) => Some(n),
+            None => {
+                let proxied = self.tls_mode() == TlsMode::Off && self.public_url.is_some();
+                (!proxied).then_some(64)
+            }
         }
     }
 
@@ -176,6 +202,18 @@ mod tests {
             custom.base_url(custom.listen_addr()),
             "https://chat.example.org:8443"
         );
+
+        // Directly exposed: per-address limit. Behind a proxy: none, unless asked.
+        assert_eq!(plain.per_ip_limit(), Some(64));
+        assert_eq!(acme.per_ip_limit(), Some(64));
+        let proxied = Config::parse_from(["schatter", "--public-url=https://chat.example.org"]);
+        assert_eq!(proxied.per_ip_limit(), None);
+        let forced = Config::parse_from([
+            "schatter",
+            "--public-url=https://chat.example.org",
+            "--max-connections-per-ip=500",
+        ]);
+        assert_eq!(forced.per_ip_limit(), Some(500));
 
         let own = Config::parse_from(["schatter", "--tls-self-signed"]);
         assert_eq!(own.tls_mode(), TlsMode::SelfSigned);

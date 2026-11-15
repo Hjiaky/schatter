@@ -100,6 +100,9 @@ See [what is and is not quantum-resistant](docs/ARCHITECTURE.md#encryption).
 | `--voice-port` | `SCHATTER_VOICE_PORT` | same as the HTTP(S) port | UDP port for voice |
 | `--voice-ip` | `SCHATTER_VOICE_IP` | all local IPv4 addresses | Address(es) clients reach voice on; set to your public IP behind NAT |
 | `--open` | `SCHATTER_OPEN` | off | Let anyone join without an invite |
+| `--max-connections` | `SCHATTER_MAX_CONNECTIONS` | `4096` | Most simultaneous connections |
+| `--max-connections-per-ip` | `SCHATTER_MAX_CONNECTIONS_PER_IP` | `64`; unlimited behind a proxy | Most simultaneous connections from one address (`0` = no limit) |
+| `--screen-max-mbit` | `SCHATTER_SCREEN_MAX_MBIT` | `20` | Highest bitrate accepted for one screen share |
 
 ### Docker
 
@@ -134,8 +137,8 @@ cargo test
 node e2e/smoke.mjs
 ```
 
-`cargo test` covers the protocol with real WebSocket clients and a real TLS
-handshake. The end-to-end script drives Chromium through claiming a server,
+`cargo test` covers the protocol with real WebSocket clients, a real TLS
+handshake, and thousands of malformed inputs to the voice engine. The end-to-end script drives Chromium through claiming a server,
 inviting, chatting and a three-person voice call, and checks that audio
 actually arrives (needs Playwright, a built client and a built server).
 
