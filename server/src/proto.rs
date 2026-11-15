@@ -273,7 +273,8 @@ pub enum ServerMsg {
     },
     /// Server-initiated renegotiation (participants or streams came or went).
     /// Remote tracks are grouped into streams whose id says what they are:
-    /// `{user}` for a voice, `screen:{user}` for a screen (video and audio).
+    /// `{user}` for a voice; `screen-` plus the user id as unpadded base64url
+    /// for a screen (its video and audio).
     VoiceOffer {
         sdp: String,
         #[serde(skip_serializing_if = "Option::is_none")]

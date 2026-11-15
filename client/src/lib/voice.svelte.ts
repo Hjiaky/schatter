@@ -645,9 +645,9 @@ export class Voice {
   private onTrack(e: RTCTrackEvent): void {
     const stream = e.streams[0];
     if (!stream) return;
-    if (stream.id.startsWith('screen:')) {
+    const owner = screenOwner(stream.id);
+    if (owner) {
       // A screen: shown by the stage, never treated as a voice.
-      const owner = stream.id.slice(7);
       this.knownScreens.set(owner, stream);
       if (this.watching[owner]) this.showScreen(owner);
       return;
@@ -938,5 +938,20 @@ export class Voice {
     } catch {
       /* sounds are best effort */
     }
+  }
+}
+
+/**
+ * Whose screen a stream is, or null if it is a voice. Screen streams are
+ * labelled `screen-` plus the user id as unpadded base64url (a stream id is
+ * limited to 64 characters, which rules out a prefix plus the hex id).
+ */
+function screenOwner(streamId: string): string | null {
+  if (!streamId.startsWith('screen-')) return null;
+  try {
+    const raw = atob(streamId.slice(7).replace(/-/g, '+').replace(/_/g, '/'));
+    return Array.from(raw, (c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('');
+  } catch {
+    return null;
   }
 }

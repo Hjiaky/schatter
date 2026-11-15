@@ -299,7 +299,7 @@ struct TrackOut {
     origin: SessionId,
     kind: Kind,
     /// Tells the receiving client what the track is: `{user}` for a voice,
-    /// `screen:{user}` for both tracks of a screen.
+    /// [`screen_stream_id`] for both tracks of a screen.
     stream_id: String,
     state: OutState,
     /// Payload type translation (incoming → this connection), cached.
@@ -696,7 +696,7 @@ impl TrackOut {
             kind,
             stream_id: match kind {
                 Kind::Voice => origin.user.clone(),
-                Kind::ScreenVideo | Kind::ScreenAudio => format!("screen:{}", origin.user),
+                Kind::ScreenVideo | Kind::ScreenAudio => screen_stream_id(&origin.user),
             },
             state: OutState::ToOpen,
             pt: None,
@@ -1085,6 +1085,30 @@ impl Peer {
     }
 }
 
+/// The stream id of a user's screen: `screen-` followed by the user id as
+/// unpadded base64url. A stream id may only be 64 characters from a small
+/// alphabet, which a prefix plus the 64 hex digits of a user id would
+/// exceed, so the id is packed.
+fn screen_stream_id(user: &str) -> String {
+    let bytes = hex::decode(user).unwrap_or_else(|_| user.as_bytes().to_vec());
+    format!("screen-{}", base64url(&bytes))
+}
+
+fn base64url(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+        for i in 0..=chunk.len() {
+            out.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char);
+        }
+    }
+    out
+}
+
 /// The payload type the remote side expects Opus on for the given m-line.
 fn opus_pt(rtc: &Rtc, mid: Mid) -> Option<Pt> {
     let media = rtc.media(mid)?;
@@ -1235,6 +1259,22 @@ mod tests {
                 with_pending_offer(&mut engine);
             }
         }
+    }
+
+    #[test]
+    fn screen_stream_ids_are_legal_and_reversible() {
+        assert_eq!(base64url(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64url(b"fo"), "Zm8");
+        assert_eq!(base64url(&[0xfb, 0xff]), "-_8");
+
+        let user = "ab".repeat(32);
+        let id = screen_stream_id(&user);
+        assert!(id.len() <= 64, "stream ids are limited to 64 characters");
+        assert!(
+            id.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        );
+        assert_eq!(id, format!("screen-{}", base64url(&[0xab; 32])));
     }
 
     #[test]

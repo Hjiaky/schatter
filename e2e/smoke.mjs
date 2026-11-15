@@ -1,8 +1,8 @@
 // End-to-end smoke test: a real server, real browsers.
 //
 // Two people claim a server, invite, chat and talk; a third joins the voice
-// channel. Passes only if signed messages arrive verified and audio actually
-// flows between browsers.
+// channel; one shares a screen. Passes only if signed messages arrive
+// verified and audio and video actually flow between browsers.
 //
 //   node e2e/smoke.mjs                 run the test
 //   node e2e/smoke.mjs --shots DIR     also save screenshots to DIR
@@ -67,6 +67,9 @@ async function person(name, url, viewport = { width: 1280, height: 800 }) {
     colorScheme,
     deviceScaleFactor: shots ? 2 : 1,
   });
+  // Headless browsers have no screen to capture; stand in a moving picture
+  // with sound for it.
+  await context.addInitScript(fakeScreenCapture);
   const page = await context.newPage();
   page.on('pageerror', (e) => {
     throw new Error(`[${name}] page error: ${e.message}`);
@@ -76,6 +79,35 @@ async function person(name, url, viewport = { width: 1280, height: 800 }) {
   await page.getByTestId('name-submit').click();
   await page.getByTestId('composer').waitFor();
   return page;
+}
+
+function fakeScreenCapture() {
+  navigator.mediaDevices.getDisplayMedia = async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1280;
+    canvas.height = 720;
+    const g = canvas.getContext('2d');
+    let frame = 0;
+    setInterval(() => {
+      frame++;
+      g.fillStyle = '#2b3a36';
+      g.fillRect(0, 0, 1280, 720);
+      g.fillStyle = '#d9d2bf';
+      g.beginPath();
+      g.arc(640 + 260 * Math.cos(frame / 40), 330 + 90 * Math.sin(frame / 40), 70, 0, 7);
+      g.fill();
+      g.font = '40px system-ui, sans-serif';
+      g.fillText('a shared screen', 500, 600);
+    }, 33);
+    const stream = canvas.captureStream(30);
+    const audio = new AudioContext();
+    const tone = audio.createOscillator();
+    const out = audio.createMediaStreamDestination();
+    tone.connect(out);
+    tone.start();
+    stream.addTrack(out.stream.getAudioTracks()[0]);
+    return stream;
+  };
 }
 
 async function say(page, text) {
@@ -170,6 +202,38 @@ try {
   await olivia.waitForTimeout(400);
   await shot(olivia, 'main');
   await shot(mei, 'main-member');
+
+  // --- screen sharing ---------------------------------------------------
+  const tile = (page, id) => page.getByTestId(`screen-tile-${id}`);
+  const playing = (page, id) =>
+    waitFor('the shared screen to play', () =>
+      page.evaluate((testId) => {
+        const video = document.querySelector(`[data-testid="${testId}"] video`);
+        return video && video.videoWidth > 0 && video.currentTime > 0.5
+          ? `${video.videoWidth}x${video.videoHeight}`
+          : null;
+      }, `screen-tile-${id}`),
+    );
+
+  await olivia.getByTestId('screen-share').click();
+  await olivia.locator('[data-testid="screen-share"][aria-pressed="true"]').waitFor();
+  await gus.getByTestId(`screen-watch-${oliviaId}`).click();
+  const size = await playing(gus, oliviaId);
+  const meiGetsVideo = await mei.evaluate(() => Object.keys(window.__schatter.voice.screens).length);
+  if (meiGetsVideo !== 0) throw new Error('someone who did not ask received the screen');
+  step(`a shared screen plays for the person who clicked watch (${size}), and only for them`);
+
+  await mei.getByTestId(`screen-watch-${oliviaId}`).click();
+  await playing(mei, oliviaId);
+  step('a second viewer joining later gets the picture too');
+  await gus.waitForTimeout(600);
+  await shot(gus, 'screen-share');
+
+  await olivia.getByTestId('screen-share').click();
+  await tile(gus, oliviaId).waitFor({ state: 'detached' });
+  await tile(mei, oliviaId).waitFor({ state: 'detached' });
+  await hears(gus, oliviaId);
+  step('stopping the share removes it for everyone; voice continues');
 
   await gus.getByTestId('voice-mute').click();
   await olivia
