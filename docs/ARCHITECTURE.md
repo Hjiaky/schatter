@@ -1,0 +1,183 @@
+# Schatter architecture
+
+Schatter aims to combine what makes TeamSpeak good (own your server, own your
+identity, voice that is simply there and fast) with what makes Discord good
+(text, history, many communities in one client, joining by link) — as free
+software, with no third party anywhere, and a path towards working even when
+the network is hostile.
+
+This document describes what exists today, why it is shaped the way it is, and
+where it is going. Sections marked **planned** are not implemented.
+
+## Principles
+
+1. **You are a key, not an account.** A user is an Ed25519 key pair generated
+   on their device. There is no registration, e-mail or password, and no
+   server can take an identity away. The same identity works on every server.
+2. **A server is a key, not a domain.** A server's id is its public key.
+   Addresses (domains, IPs, later onion or mesh addresses) are just ways to
+   reach it.
+3. **Authors sign what they say.** Every message carries its author's
+   signature. Servers order and store messages but cannot forge or alter them.
+   This is the property federation and mesh relaying are built on.
+4. **One binary, one file, one port number.** The server is a single
+   executable containing the web client, storing everything in one SQLite
+   file, listening on one port number (TCP for the app, UDP for voice).
+5. **Nothing phones home.** No telemetry, no CDN, no external fonts, no STUN
+   or TURN service operated by someone else.
+
+## Components
+
+```
+            browser / desktop client (client/, Svelte + TypeScript)
+              │  WebSocket, JSON (signalling, text, presence)
+              │  WebRTC, Opus over SRTP on one UDP port (voice)
+              ▼
+  ┌──────────────────────────── schatter (server/, Rust) ──────────────────┐
+  │ web.rs    embedded client, /ws upgrade, /api/info                      │
+  │ ws.rs     handshake, request dispatch, permissions, rate limits        │
+  │ app.rs    sessions, presence, voice membership, broadcast              │
+  │ voice.rs  SFU: forwards Opus packets between participants (str0m)      │
+  │ db.rs     SQLite: members, channels, messages, invites                 │
+  │ auth.rs   keys, signatures, the exact byte strings that get signed     │
+  └────────────────────────────────────────────────────────────────────────┘
+```
+
+The client holds the user's key, a list of servers, and one connection per
+server. All servers are connected at once; one identity spans them.
+
+## Protocol v1
+
+JSON text frames over a WebSocket at `/ws`; every frame is an object tagged by
+`t`. The authoritative definition is [`server/src/proto.rs`](../server/src/proto.rs).
+
+### Handshake
+
+```
+client                                   server
+  hello {nonce: Nc}              ─────▶
+                                 ◀─────  challenge {server{id,name,open}, nonce: Ns, sig}
+  auth {user, sig, name, host,   ─────▶
+        invite?, claim?}
+                                 ◀─────  ready {me, server, channels, members, voice}
+                                          or error {code, message}
+```
+
+- `challenge.sig` is the server's signature over
+  `schatter-server-v1\n{Nc}\n{Ns}`. The client verifies it and pins the server
+  id for that address (trust on first use); a changed id is refused.
+- `auth.sig` is the user's signature over
+  `schatter-auth-v1\n{server_id}\n{host}\n{Ns}`, where `host` is the address the
+  client believes it is talking to. With `--public-url` set, the server only
+  accepts its own host, so a rogue server cannot relay a login to another one.
+- New identities need an invite code unless the server is `--open`. On first
+  start the server prints a one-time claim link; whoever opens it becomes the
+  owner (TeamSpeak's privilege key, as a link).
+
+### Messages
+
+The author signs `schatter-msg-v1\n{server_id}\n{channel_id}\n{msg_id}\n{ts}\n{content}`.
+`msg_id` is chosen by the client (and doubles as an idempotency key), `ts` is
+the author's clock. The server verifies the signature, assigns a strictly
+increasing `seq` (ordering) and a receive time, stores and broadcasts the
+message with the signature attached. Clients verify signatures again on
+receipt, so a compromised or malicious server can withhold or reorder messages
+but not put words in anyone's mouth.
+
+### Voice
+
+Voice channels are rooms you are either in or not; there is no call to start.
+The client opens one WebRTC connection per voice session: its Opus microphone
+track up, one track down per other participant. Signalling rides the same
+WebSocket (`voice_join` → `voice_answer`, then server-initiated
+`voice_offer` / `voice_sdp` whenever participants come and go).
+
+The server is a selective forwarding unit. It does not decode, mix or buffer
+audio; each RTP packet is forwarded on arrival, so the server adds one network
+hop of latency and almost no CPU. It is ICE-lite with host candidates on a
+single UDP socket, which means no STUN/TURN infrastructure and exactly one
+port to open. Behind NAT, set `--voice-ip` to the public address.
+
+Loss concealment, jitter buffering, echo cancellation and noise suppression
+happen in the clients (Opus in-band FEC and DTX are enabled).
+
+## Roles
+
+`owner` > `admin` > `member`. Admins manage channels and invites; the owner
+also renames the server and appoints admins. Fine-grained, per-channel
+permissions are **planned**.
+
+## Security notes
+
+- Transport security comes from TLS in front of the server (reverse proxy
+  today, built-in ACME **planned**). Browsers only allow microphone access on
+  HTTPS or localhost.
+- Voice is encrypted hop by hop (DTLS-SRTP). The server can technically hear
+  it, like every SFU without end-to-end encryption. Messages are stored in
+  plain text on the server. See end-to-end encryption below.
+- The web client keeps the private key in browser storage, guarded by a
+  strict content security policy (scripts only from the server binary). A
+  server operator serving a modified client could still steal keys of people
+  who use *that* web client; the **planned** desktop app removes this by not
+  loading code from servers at all.
+- No cookies and no ambient credentials exist, so the WebSocket endpoint
+  needs no origin checks: a connection is worth exactly the key that signed
+  its handshake.
+
+## Roadmap
+
+Roughly in order. Each step is usable on its own.
+
+1. **Now — the vertical slice.** Identity, multi-server client, invites,
+   text channels with history, drop-in voice, roles.
+2. **Everyday completeness.** Message edit/delete/replies/reactions, file and
+   image upload, mentions and notifications, direct messages, per-channel
+   permissions, moderation (kick/ban), push-to-talk and voice settings polish,
+   screen sharing and video (the SFU already forwards arbitrary RTP).
+3. **Desktop and mobile apps.** Tauri shell around the same client: global
+   push-to-talk hotkeys, OS keychain for the identity key, no code loaded from
+   servers. Built-in HTTPS (ACME) in the server.
+4. **End-to-end encryption.** MLS (RFC 9420) group keys per channel; SFrame
+   for voice so the SFU forwards ciphertext. Opt-in per channel, because it
+   trades away server-side search and history for newcomers.
+5. **Federation.** Built on the fact that identities and messages are already
+   server-independent:
+   - cross-server direct messages and friends, addressed by key and delivered
+     via the servers a user lists in a signed profile;
+   - shared channels replicated between servers as signed, hash-linked logs
+     (server `seq` becomes a local view of a causal order);
+   - membership and permissions as signed events, so authority can be
+     verified by anyone, not just asserted by one server.
+6. **Scatter mode** — see below.
+
+## Scatter mode (planned)
+
+Scatter mode is the answer to "what if the server, its domain, or the internet
+between us is blocked?" A community should degrade gracefully instead of
+disappearing. Three layers, from cheap to ambitious:
+
+1. **Address independence.** Because a server is a key, it can publish a
+   signed list of alternative ways to reach it — mirror domains, raw IPs, a
+   Tor onion service — and clients try them in turn. No DNS or certificate
+   authority has to cooperate. The regular transport is already a WebSocket
+   over TLS on a normal web port, which is hard to tell from ordinary web
+   traffic.
+2. **Member relays.** Any member can run a small relay node. Clients that
+   cannot reach the server directly tunnel through a reachable member. With
+   end-to-end encryption in place, relays see only ciphertext.
+3. **Mesh sync.** Since every message is signed by its author, any two nodes
+   that hold part of a channel's log can reconcile it, in any order, over any
+   link: a mesh network stack such as [Reticulum](https://reticulum.network)
+   (LoRa, packet radio, local WiFi, I2P), Bluetooth between phones, or a file
+   on a USB stick. Text first; such links carry a few hundred bits per second.
+   Voice over mesh is realistic only as short push-to-talk clips with a
+   very-low-bitrate codec, not as live rooms.
+
+Scatter mode needs steps 4 and 5 of the roadmap (encryption so relays can be
+untrusted; hash-linked logs and signed membership so nodes can verify state
+without asking a server). What the current slice already guarantees so that
+none of this requires a rewrite: key identities, key-addressed servers,
+author-signed messages with client-chosen ids.
+
+Which mesh stack to build on is an open decision; Reticulum is the leading
+candidate because it is transport-agnostic and already key-addressed.
