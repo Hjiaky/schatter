@@ -21,8 +21,9 @@ where it is going. Sections marked **planned** are not implemented.
    signature. Servers order and store messages but cannot forge or alter them.
    This is the property federation and mesh relaying are built on.
 4. **One binary, one file, one port number.** The server is a single
-   executable containing the web client, storing everything in one SQLite
-   file, listening on one port number (TCP for the app, UDP for voice).
+   executable containing the web client and its own HTTPS, storing everything
+   in one SQLite file, listening on one port number (TCP for the app, UDP for
+   voice).
 5. **Nothing phones home.** No telemetry, no CDN, no external fonts, no STUN
    or TURN service operated by someone else.
 
@@ -39,6 +40,7 @@ where it is going. Sections marked **planned** are not implemented.
   │ app.rs    sessions, presence, voice membership, broadcast              │
   │ voice.rs  SFU: forwards Opus packets between participants (str0m)      │
   │ db.rs     SQLite: members, channels, messages, invites                 │
+  │ tls.rs    built-in HTTPS: ACME, own or self-signed certificates        │
   │ auth.rs   keys, signatures, the exact byte strings that get signed     │
   └────────────────────────────────────────────────────────────────────────┘
 ```
@@ -109,12 +111,11 @@ permissions are **planned**.
 
 ## Security notes
 
-- Transport security comes from TLS in front of the server (reverse proxy
-  today, built-in ACME **planned**). Browsers only allow microphone access on
-  HTTPS or localhost.
+- The server speaks HTTPS itself (TLS 1.3, certificate via ACME, your own, or
+  self-signed) or sits behind a proxy that does. See [Encryption](#encryption).
 - Voice is encrypted hop by hop (DTLS-SRTP). The server can technically hear
   it, like every SFU without end-to-end encryption. Messages are stored in
-  plain text on the server. See end-to-end encryption below.
+  plain text on the server.
 - The web client keeps the private key in browser storage, guarded by a
   strict content security policy (scripts only from the server binary). A
   server operator serving a modified client could still steal keys of people
@@ -123,6 +124,35 @@ permissions are **planned**.
 - No cookies and no ambient credentials exist, so the WebSocket endpoint
   needs no origin checks: a connection is worth exactly the key that signed
   its handshake.
+
+## Encryption
+
+What protects what today, and against whom:
+
+| | In transit | From the server operator | From a future quantum computer |
+|---|---|---|---|
+| Text, login, presence | TLS 1.3 | no — stored in plain text | yes, for recorded traffic: hybrid X25519MLKEM768 key exchange |
+| Voice | DTLS-SRTP, always | no — the SFU could decrypt | no — classical key exchange |
+| Who said what | Ed25519 signatures | yes — cannot be forged | no — signatures could be forged once such a computer exists |
+
+Notes:
+
+- The post-quantum key exchange applies when the client offers it; current
+  browsers do. The certificate itself uses classical signatures, as on the
+  whole web, so a quantum attacker could impersonate a server in real time
+  but not read what was recorded earlier.
+- A certificate authority is a third party, tolerated because browsers demand
+  it. It never sees traffic. The planned desktop app verifies the server key
+  directly and needs no authority at all.
+- Signatures hide nothing, so nothing signed today becomes readable later.
+  The risk is forgery in the future; the answer is hybrid identities
+  (Ed25519 + ML-DSA). Every signed string carries a version prefix so this
+  can be introduced without breaking existing identities. The cost is size:
+  post-quantum signatures are 2–3 kB instead of 64 bytes, which matters on
+  the low-bandwidth links scatter mode targets.
+- End-to-end encryption (roadmap step 4) is where voice and stored messages
+  get protected from both the operator and quantum attackers, by choosing a
+  hybrid post-quantum ciphersuite from the start.
 
 ## Roadmap
 
@@ -136,9 +166,11 @@ Roughly in order. Each step is usable on its own.
    screen sharing and video (the SFU already forwards arbitrary RTP).
 3. **Desktop and mobile apps.** Tauri shell around the same client: global
    push-to-talk hotkeys, OS keychain for the identity key, no code loaded from
-   servers. Built-in HTTPS (ACME) in the server.
-4. **End-to-end encryption.** MLS (RFC 9420) group keys per channel; SFrame
-   for voice so the SFU forwards ciphertext. Opt-in per channel, because it
+   servers, server keys verified directly instead of via certificate
+   authorities.
+4. **End-to-end encryption.** MLS (RFC 9420) group keys per channel with a
+   hybrid post-quantum ciphersuite; SFrame for voice so the SFU forwards
+   ciphertext. Opt-in per channel, because it
    trades away server-side search and history for newcomers.
 5. **Federation.** Built on the fact that identities and messages are already
    server-independent:

@@ -175,7 +175,7 @@
           {/if}
         </div>
         {#each conn.voiceChannels as c (c.id)}
-          {@const here = voice.isIn(conn, c.id)}
+          {@const here = voice.isIn(conn, c.id) && voice.status !== 'failed'}
           <div class="row" class:active={here}>
             <button
               class="channel"
@@ -245,15 +245,16 @@
     <div class="voice" class:live={voice.status === 'connected'} data-testid="voice-panel" data-status={voice.status}>
       <div class="voice-text">
         <span class="voice-status" role="status">{voiceLine}</span>
-        <span class="hint truncate">
-          {#if voice.status === 'failed' && voice.error}
-            {voice.error}
-          {:else}
+        {#if voice.status === 'failed' && voice.error}
+          <span class="hint">{voice.error}</span>
+        {:else}
+          <span class="hint truncate">
             {voiceChannelName}{voice.conn && voice.conn !== conn ? ` · ${voice.conn.name}` : ''}
-          {/if}
-        </span>
+          </span>
+        {/if}
       </div>
       <div class="voice-actions">
+        {#if voice.status !== 'failed'}
         <button
           class="icon-btn"
           class:on={voice.muted}
@@ -276,14 +277,15 @@
         >
           <Icon name={voice.deafened ? 'headphones-off' : 'headphones'} />
         </button>
+        {/if}
         <button
           class="icon-btn"
           data-testid="voice-leave"
-          aria-label="Leave voice"
-          title="Leave voice"
+          aria-label={voice.status === 'failed' ? 'Dismiss' : 'Leave voice'}
+          title={voice.status === 'failed' ? 'Dismiss' : 'Leave voice'}
           onclick={() => voice.leave()}
         >
-          <Icon name="hangup" />
+          <Icon name={voice.status === 'failed' ? 'x' : 'hangup'} />
         </button>
       </div>
     </div>
@@ -357,10 +359,16 @@
     opacity: 1;
   }
 
+  /* Menu text lines up with the server name above it. */
   .server-menu {
     top: 52px;
-    left: var(--s2);
-    right: var(--s2);
+    left: var(--s1);
+    right: var(--s1);
+    padding: var(--s1);
+  }
+
+  .server-menu .menu-item {
+    padding: 0 var(--s2);
   }
 
   .channels {

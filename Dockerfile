@@ -9,6 +9,9 @@ COPY client/ ./
 RUN pnpm build
 
 FROM rust:1-slim AS server
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends cmake make g++ \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY server/ server/
@@ -21,5 +24,5 @@ COPY --from=server /src/target/release/schatter /usr/local/bin/schatter
 USER schatter
 ENV SCHATTER_DATA=/data
 VOLUME /data
-EXPOSE 4747/tcp 4747/udp
+EXPOSE 443/tcp 443/udp 4747/tcp 4747/udp
 ENTRYPOINT ["schatter"]

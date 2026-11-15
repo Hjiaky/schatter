@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { app } from '../lib/app.svelte';
   import { dismissable } from '../lib/actions';
   import type { Member } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
@@ -51,13 +50,7 @@
               aria-expanded={openFor === m.id}
               onclick={() => toggle(m.id)}
             >
-              <Avatar
-                id={m.id}
-                name={m.name}
-                size={28}
-                dim={!m.online}
-                speaking={app.voice.conn === conn && !!app.voice.speaking[m.id]}
-              />
+              <Avatar id={m.id} name={m.name} size={28} dim={!m.online} />
               <span class="truncate">{m.name}</span>
               {#if m.role !== 'member'}
                 <span class="role">{m.role}</span>

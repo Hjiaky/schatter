@@ -7,9 +7,35 @@ use clap::Parser;
 #[derive(Parser, Debug, Clone)]
 #[command(name = "schatter", version, about)]
 pub struct Config {
-    /// Address for HTTP and WebSocket connections.
-    #[arg(long, env = "SCHATTER_LISTEN", default_value = "0.0.0.0:4747")]
-    pub listen: SocketAddr,
+    /// Address for HTTP(S) and WebSocket connections. Defaults to port 443
+    /// with built-in HTTPS, otherwise 4747.
+    #[arg(long, env = "SCHATTER_LISTEN")]
+    pub listen: Option<SocketAddr>,
+
+    /// Domain name(s) of this server. Enables built-in HTTPS with a
+    /// certificate obtained automatically from Let's Encrypt.
+    #[arg(long, env = "SCHATTER_DOMAIN", value_delimiter = ',')]
+    pub domain: Vec<String>,
+
+    /// Contact address for the certificate authority (optional).
+    #[arg(long, env = "SCHATTER_ACME_EMAIL")]
+    pub acme_email: Option<String>,
+
+    /// Use Let's Encrypt's staging environment (untrusted test certificates).
+    #[arg(long, env = "SCHATTER_ACME_STAGING")]
+    pub acme_staging: bool,
+
+    /// Built-in HTTPS with a self-signed certificate (LAN use and testing).
+    #[arg(long, env = "SCHATTER_TLS_SELF_SIGNED")]
+    pub tls_self_signed: bool,
+
+    /// Built-in HTTPS with your own certificate chain (PEM).
+    #[arg(long, env = "SCHATTER_TLS_CERT", requires = "tls_key")]
+    pub tls_cert: Option<PathBuf>,
+
+    /// Private key for --tls-cert (PEM).
+    #[arg(long, env = "SCHATTER_TLS_KEY", requires = "tls_cert")]
+    pub tls_key: Option<PathBuf>,
 
     /// Directory holding the database.
     #[arg(long, env = "SCHATTER_DATA", default_value = "data")]
@@ -38,12 +64,50 @@ pub struct Config {
     pub open: bool,
 }
 
+/// Where the server's certificate comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TlsMode {
+    Off,
+    Files { cert: PathBuf, key: PathBuf },
+    Acme,
+    SelfSigned,
+}
+
 impl Config {
+    pub fn tls_mode(&self) -> TlsMode {
+        match (&self.tls_cert, &self.tls_key) {
+            (Some(cert), Some(key)) => TlsMode::Files {
+                cert: cert.clone(),
+                key: key.clone(),
+            },
+            _ if self.tls_self_signed => TlsMode::SelfSigned,
+            _ if !self.domain.is_empty() => TlsMode::Acme,
+            _ => TlsMode::Off,
+        }
+    }
+
+    pub fn listen_addr(&self) -> SocketAddr {
+        self.listen.unwrap_or_else(|| {
+            let port = if self.tls_mode() == TlsMode::Off {
+                4747
+            } else {
+                443
+            };
+            SocketAddr::from(([0, 0, 0, 0], port))
+        })
+    }
+
     /// Base URL to show to humans, without a trailing slash.
     pub fn base_url(&self, bound: SocketAddr) -> String {
-        match &self.public_url {
-            Some(url) => url.trim_end_matches('/').to_owned(),
-            None => format!("http://localhost:{}", bound.port()),
+        if let Some(url) = &self.public_url {
+            return url.trim_end_matches('/').to_owned();
+        }
+        let host = self.domain.first().map_or("localhost", String::as_str);
+        match (self.tls_mode() != TlsMode::Off, bound.port()) {
+            (true, 443) => format!("https://{host}"),
+            (true, port) => format!("https://{host}:{port}"),
+            (false, 80) => format!("http://{host}"),
+            (false, port) => format!("http://{host}:{port}"),
         }
     }
 
@@ -87,5 +151,34 @@ mod tests {
             cfg(Some("https://chat.example.org/")).base_url(bound),
             "https://chat.example.org"
         );
+    }
+
+    #[test]
+    fn a_domain_turns_on_https_on_the_standard_port() {
+        let plain = Config::parse_from(["schatter"]);
+        assert_eq!(plain.tls_mode(), TlsMode::Off);
+        assert_eq!(plain.listen_addr().port(), 4747);
+
+        let acme = Config::parse_from(["schatter", "--domain", "chat.example.org"]);
+        assert_eq!(acme.tls_mode(), TlsMode::Acme);
+        assert_eq!(acme.listen_addr().port(), 443);
+        assert_eq!(
+            acme.base_url(acme.listen_addr()),
+            "https://chat.example.org"
+        );
+
+        let custom = Config::parse_from([
+            "schatter",
+            "--domain=chat.example.org",
+            "--listen=0.0.0.0:8443",
+        ]);
+        assert_eq!(
+            custom.base_url(custom.listen_addr()),
+            "https://chat.example.org:8443"
+        );
+
+        let own = Config::parse_from(["schatter", "--tls-self-signed"]);
+        assert_eq!(own.tls_mode(), TlsMode::SelfSigned);
+        assert_eq!(own.base_url(own.listen_addr()), "https://localhost");
     }
 }

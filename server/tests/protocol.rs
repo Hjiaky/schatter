@@ -468,3 +468,52 @@ async fn voice_membership_is_tracked_and_cleaned_up() {
     assert_eq!(left["state"]["user"], a.id);
     assert_eq!(left["state"]["channel"], Value::Null);
 }
+
+/// Built-in HTTPS: a real TLS 1.3 handshake against the self-signed mode,
+/// checking that the hybrid post-quantum key exchange is what gets negotiated.
+#[tokio::test]
+async fn https_negotiates_post_quantum_key_exchange() {
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::rustls::pki_types::pem::PemObject;
+    use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
+    use tokio_rustls::rustls::{self, ClientConfig, RootCertStore};
+
+    let server = start(&["--open", "--tls-self-signed"]).await;
+
+    // Trust exactly the certificate the server generated for itself.
+    let mut roots = RootCertStore::empty();
+    for cert in CertificateDer::pem_file_iter(server.dir.join("tls/cert.pem")).unwrap() {
+        roots.add(cert.unwrap()).unwrap();
+    }
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+
+    let tcp = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    let mut tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await
+        .expect("TLS handshake");
+
+    let (_, conn) = tls.get_ref();
+    assert_eq!(
+        conn.protocol_version(),
+        Some(rustls::ProtocolVersion::TLSv1_3)
+    );
+    assert_eq!(
+        conn.negotiated_key_exchange_group().unwrap().name(),
+        rustls::NamedGroup::X25519MLKEM768
+    );
+
+    tls.write_all(b"GET /api/info HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut response = String::new();
+    tls.read_to_string(&mut response).await.ok();
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(response.contains("\"open\":true"));
+}

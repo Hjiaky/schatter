@@ -32,7 +32,7 @@ but many everyday features are still missing. See the
 
 ## Run it
 
-You need Rust (1.85+), Node.js (20+) and pnpm.
+You need Rust (1.85+), a C compiler, Node.js (20+) and pnpm.
 
 ```bash
 pnpm --dir client install
@@ -49,32 +49,52 @@ cargo run --release
 The server prints a claim link. Open it in a browser to become the owner,
 then create an invite from the server menu and send it to your friends.
 
-Open TCP and UDP port 4747 on your firewall.
+Open TCP and UDP port 4747 on your firewall. That is enough to try it on
+`localhost`; for anything else, turn on HTTPS.
 
 ### HTTPS
 
-Browsers only allow microphone access on HTTPS (or `localhost`). Put a
-reverse proxy that handles certificates in front of the HTTP port, for example
-[Caddy](https://caddyserver.com):
+Browsers only allow microphone access on HTTPS (or `localhost`), so a real
+server needs a certificate. Schatter gets one by itself. Point a domain at the
+machine and start it with:
 
-```
-chat.example.org {
-    reverse_proxy localhost:4747
-}
+```bash
+cargo run --release -- --domain chat.example.org
 ```
 
-and start the server with `--public-url https://chat.example.org`. Voice does
-not go through the proxy; it uses the UDP port directly.
+It then listens on port 443 (TCP for the app, UDP for voice), obtains a
+certificate from Let's Encrypt and renews it. The domain is proven over port
+443 itself, so port 80 can stay closed. Binding port 443 needs privileges; on
+Linux you can grant just that with
+`sudo setcap cap_net_bind_service=+ep target/release/schatter`.
+
+Other ways to get HTTPS:
+
+- `--tls-self-signed` generates a certificate on first start. Browsers show a
+  warning once. Good for a LAN or for trying things out.
+- `--tls-cert chain.pem --tls-key key.pem` uses your own certificate, for
+  example from a private certificate authority.
+- A reverse proxy in front of plain HTTP still works: start the server with
+  `--public-url https://chat.example.org` and proxy to port 4747. Voice does
+  not go through the proxy; it uses the UDP port directly.
+
+The TLS key exchange prefers the hybrid post-quantum group X25519MLKEM768.
+See [what is and is not quantum-resistant](docs/ARCHITECTURE.md#encryption).
 
 ### Configuration
 
 | Flag | Environment | Default | |
 |---|---|---|---|
-| `--listen` | `SCHATTER_LISTEN` | `0.0.0.0:4747` | HTTP and WebSocket address |
-| `--data-dir` | `SCHATTER_DATA` | `data` | Where the database lives |
+| `--listen` | `SCHATTER_LISTEN` | `0.0.0.0:4747`, or `:443` with HTTPS | HTTP(S) and WebSocket address |
+| `--domain` | `SCHATTER_DOMAIN` | | Domain name; turns on HTTPS with an automatic certificate |
+| `--acme-email` | `SCHATTER_ACME_EMAIL` | | Contact address given to the certificate authority |
+| `--acme-staging` | `SCHATTER_ACME_STAGING` | off | Use Let's Encrypt's test environment |
+| `--tls-self-signed` | `SCHATTER_TLS_SELF_SIGNED` | off | HTTPS with a generated self-signed certificate |
+| `--tls-cert`, `--tls-key` | `SCHATTER_TLS_CERT`, `SCHATTER_TLS_KEY` | | HTTPS with your own certificate (PEM) |
+| `--data-dir` | `SCHATTER_DATA` | `data` | Where the database and certificates live |
 | `--name` | `SCHATTER_NAME` | `Schatter` | Server name on first start |
-| `--public-url` | `SCHATTER_PUBLIC_URL` | | Public base URL, e.g. `https://chat.example.org` |
-| `--voice-port` | `SCHATTER_VOICE_PORT` | same as HTTP port | UDP port for voice |
+| `--public-url` | `SCHATTER_PUBLIC_URL` | derived from `--domain` | Public base URL, e.g. `https://chat.example.org` |
+| `--voice-port` | `SCHATTER_VOICE_PORT` | same as the HTTP(S) port | UDP port for voice |
 | `--voice-ip` | `SCHATTER_VOICE_IP` | all local IPv4 addresses | Address(es) clients reach voice on; set to your public IP behind NAT |
 | `--open` | `SCHATTER_OPEN` | off | Let anyone join without an invite |
 
@@ -85,7 +105,7 @@ docker build -t schatter .
 ```
 
 ```bash
-docker run -d --name schatter -p 4747:4747/tcp -p 4747:4747/udp -v schatter-data:/data -e SCHATTER_VOICE_IP=YOUR.PUBLIC.IP schatter
+docker run -d --name schatter -p 443:443/tcp -p 443:443/udp -v schatter-data:/data -e SCHATTER_DOMAIN=chat.example.org -e SCHATTER_VOICE_IP=YOUR.PUBLIC.IP schatter
 ```
 
 `SCHATTER_VOICE_IP` is required in a container, because the server cannot see
@@ -111,10 +131,10 @@ cargo test
 node e2e/smoke.mjs
 ```
 
-`cargo test` covers the protocol with real WebSocket clients. The end-to-end
-script drives two Chromium instances through claiming a server, inviting,
-chatting and a voice call, and checks that audio actually arrives (needs
-Playwright and a release or debug build of the server).
+`cargo test` covers the protocol with real WebSocket clients and a real TLS
+handshake. The end-to-end script drives Chromium through claiming a server,
+inviting, chatting and a three-person voice call, and checks that audio
+actually arrives (needs Playwright, a built client and a built server).
 
 ## How it works
 

@@ -6,12 +6,14 @@ pub mod auth;
 pub mod config;
 pub mod db;
 pub mod proto;
+pub mod tls;
 pub mod voice;
 pub mod web;
 pub mod ws;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use tokio::net::TcpListener;
@@ -31,10 +33,11 @@ pub struct Server {
     /// Present until someone has claimed ownership of the server.
     pub claim_token: Option<String>,
     listener: TcpListener,
+    tls: tls::Tls,
 }
 
 impl Server {
-    pub async fn bind(cfg: Config) -> Result<Self> {
+    pub async fn bind(mut cfg: Config) -> Result<Self> {
         std::fs::create_dir_all(&cfg.data_dir)
             .with_context(|| format!("creating data directory {}", cfg.data_dir.display()))?;
         let db = Db::open(&cfg.data_dir.join("schatter.db"))?;
@@ -73,10 +76,17 @@ impl Server {
             })
         };
 
-        let listener = TcpListener::bind(cfg.listen)
+        let listen = cfg.listen_addr();
+        let listener = TcpListener::bind(listen)
             .await
-            .with_context(|| format!("binding {}", cfg.listen))?;
+            .with_context(|| format!("binding {listen}"))?;
         let addr = listener.local_addr()?;
+        let tls = tls::setup(&cfg)?;
+        // With a domain we know our public address, which also binds logins
+        // to it.
+        if cfg.public_url.is_none() && !cfg.domain.is_empty() {
+            cfg.public_url = Some(cfg.base_url(addr));
+        }
 
         let (voice_tx, mut voice_rx) = mpsc::unbounded_channel();
         let voice = voice::start(
@@ -100,18 +110,44 @@ impl Server {
             addr,
             claim_token,
             listener,
+            tls,
         })
     }
 
     /// Serves until `shutdown` resolves.
     pub async fn serve(self, shutdown: impl Future<Output = ()> + Send + 'static) -> Result<()> {
         let app = self.app.clone();
-        axum::serve(self.listener, web::router(self.app))
-            .with_graceful_shutdown(async move {
-                shutdown.await;
-                app.shutdown();
-            })
-            .await?;
+        let router = web::router(self.app);
+        let acceptor = match self.tls {
+            tls::Tls::Off => {
+                axum::serve(self.listener, router)
+                    .with_graceful_shutdown(async move {
+                        shutdown.await;
+                        app.shutdown();
+                    })
+                    .await?;
+                return Ok(());
+            }
+            tls => tls,
+        };
+
+        let handle = axum_server::Handle::new();
+        let stopper = handle.clone();
+        tokio::spawn(async move {
+            shutdown.await;
+            app.shutdown();
+            stopper.graceful_shutdown(Some(Duration::from_secs(5)));
+        });
+        let server = axum_server::from_tcp(self.listener.into_std()?)?.handle(handle);
+        let service = router.into_make_service();
+        match acceptor {
+            tls::Tls::Static(config) => {
+                let acceptor = axum_server::tls_rustls::RustlsAcceptor::new(config);
+                server.acceptor(acceptor).serve(service).await?
+            }
+            tls::Tls::Acme(acceptor) => server.acceptor(acceptor).serve(service).await?,
+            tls::Tls::Off => unreachable!("handled above"),
+        }
         Ok(())
     }
 }

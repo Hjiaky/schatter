@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { app } from '../lib/app.svelte';
   import { autofocus } from '../lib/actions';
   import { MAX_CHANNEL_NAME_LEN, MAX_NAME_LEN, type ChannelKind } from '../lib/protocol';
@@ -19,15 +20,17 @@
 
   $effect(() => {
     const d = app.dialog;
-    error = null;
-    copied = false;
-    text = d?.kind === 'rename-server' ? d.conn.name : '';
-    if (d?.kind === 'create-channel') kind = d.channelKind;
-    if (d?.kind === 'invite') {
-      expires = 0;
-      uses = 0;
-      d.conn.createInvite();
-    }
+    untrack(() => {
+      error = null;
+      copied = false;
+      text = d?.kind === 'rename-server' ? d.conn.name : '';
+      if (d?.kind === 'create-channel') kind = d.channelKind;
+      if (d?.kind === 'invite') {
+        expires = 0;
+        uses = 0;
+        d.conn.createInvite();
+      }
+    });
   });
 
   function addServer(e: SubmitEvent) {
