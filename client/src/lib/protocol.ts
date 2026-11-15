@@ -41,6 +41,14 @@ export interface VoiceState {
   channel: string | null;
   muted: boolean;
   deafened: boolean;
+  /** Whether the user is sharing their screen in this channel. */
+  screen: boolean;
+}
+
+/** Mids of the m-lines in a `voice_offer` that wait for our screen capture. */
+export interface ScreenSlots {
+  video: string;
+  audio?: string;
 }
 
 export type ClientMsg =
@@ -57,7 +65,10 @@ export type ClientMsg =
   | { t: 'voice_join'; channel: string; sdp: string }
   | { t: 'voice_sdp'; sdp: string }
   | { t: 'voice_leave' }
-  | { t: 'voice_state'; muted: boolean; deafened: boolean };
+  | { t: 'voice_state'; muted: boolean; deafened: boolean }
+  | { t: 'screen_start'; audio: boolean }
+  | { t: 'screen_stop' }
+  | { t: 'screen_watch'; user: string; watch: boolean };
 
 export type ServerMsg =
   | { t: 'challenge'; v: number; server: ServerInfo; nonce: string; sig: string }
@@ -72,7 +83,7 @@ export type ServerMsg =
   | { t: 'invite'; code: string }
   | { t: 'voice_state'; state: VoiceState }
   | { t: 'voice_answer'; sdp: string }
-  | { t: 'voice_offer'; sdp: string }
+  | { t: 'voice_offer'; sdp: string; screen?: ScreenSlots }
   | { t: 'voice_closed'; reason: string };
 
 export const PROTOCOL_VERSION = 1;

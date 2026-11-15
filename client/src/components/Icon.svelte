@@ -26,6 +26,9 @@
     retry: 'M4 12a8 8 0 0 1 13.7-5.6L20 9M20 4v5h-5M20 12a8 8 0 0 1-13.7 5.6L4 15M4 20v-5h5',
     signal: 'M5 19v-3M10 19v-7M15 19V8M20 19V4',
     key: 'M14 9a4.5 4.5 0 1 1-4.2 6.1L3 15v-3h3v-2h3l.9-.9A4.5 4.5 0 0 1 14 9zM15.5 12.5v.1',
+    screen: 'M4 5h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM8 21h8M12 17v4',
+    expand: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
+    'speaker-off': 'M11 5 6 9H3v6h3l5 4V5zM16 9.5l5 5M21 9.5l-5 5',
     logout: 'M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9',
   } as const;
   export type IconName = keyof typeof paths;

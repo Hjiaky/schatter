@@ -69,6 +69,15 @@
     else voice.applyGate();
   }
 
+  const mbit = $derived(
+    (app.settings.screenProfile.maxBitrate / 1_000_000).toLocaleString(undefined, { maximumFractionDigits: 1 }),
+  );
+
+  function screenChanged() {
+    app.settings.save();
+    void voice.applyScreenSettings();
+  }
+
   function captureKey(e: KeyboardEvent) {
     if (!capturing) return;
     e.preventDefault();
@@ -202,6 +211,61 @@
       <span>Soft tone when someone joins or leaves</span>
     </label>
   </section>
+
+  {#if voice.canShare}
+    <section>
+      <h3>Screen sharing</h3>
+      <div class="pair">
+        <label class="field">
+          <span class="label">Resolution</span>
+          <select class="select" data-testid="screen-res" bind:value={s.screenRes} onchange={screenChanged}>
+            <option value="720">720p</option>
+            <option value="1080">1080p</option>
+            <option value="1440">1440p</option>
+            <option value="source">Source</option>
+          </select>
+        </label>
+        <label class="field">
+          <span class="label">Frame rate</span>
+          <select class="select" data-testid="screen-fps" bind:value={s.screenFps} onchange={screenChanged}>
+            <option value={15}>15</option>
+            <option value={30}>30</option>
+            <option value={60}>60</option>
+          </select>
+        </label>
+      </div>
+      <div class="field">
+        <span class="label">When the connection is tight, keep</span>
+        <div class="seg" role="radiogroup" aria-label="Sharpness or smoothness">
+          <button
+            type="button"
+            role="radio"
+            data-testid="screen-hint-detail"
+            aria-checked={s.screenHint === 'detail'}
+            onclick={() => {
+              s.screenHint = 'detail';
+              screenChanged();
+            }}
+          >
+            Sharpness
+          </button>
+          <button
+            type="button"
+            role="radio"
+            data-testid="screen-hint-motion"
+            aria-checked={s.screenHint === 'motion'}
+            onclick={() => {
+              s.screenHint = 'motion';
+              screenChanged();
+            }}
+          >
+            Smoothness
+          </button>
+        </div>
+      </div>
+      <p class="hint">Up to {mbit} Mbit/s. Sharpness suits text and code, smoothness suits games and video.</p>
+    </section>
+  {/if}
 </Modal>
 
 <style>
@@ -238,6 +302,12 @@
     display: flex;
     align-items: center;
     color: var(--text-2);
+  }
+
+  .pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--s4);
   }
 
   .check {

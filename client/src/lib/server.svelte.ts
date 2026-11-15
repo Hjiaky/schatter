@@ -11,6 +11,7 @@ import {
   type Member,
   type Message,
   type Role,
+  type ScreenSlots,
   type ServerInfo,
   type ServerMsg,
   type VoiceState,
@@ -43,7 +44,7 @@ export interface ConnHooks {
   onDisconnected(conn: ServerConn): void;
   onInfo(conn: ServerConn): void;
   onVoiceAnswer(conn: ServerConn, sdp: string): void;
-  onVoiceOffer(conn: ServerConn, sdp: string): void;
+  onVoiceOffer(conn: ServerConn, sdp: string, screen: ScreenSlots | undefined): void;
   onVoiceClosed(conn: ServerConn, reason: string): void;
   onVoiceState(conn: ServerConn, state: VoiceState, prev: VoiceState | undefined): void;
 }
@@ -374,7 +375,7 @@ export class ServerConn {
         this.hooks.onVoiceAnswer(this, msg.sdp);
         break;
       case 'voice_offer':
-        this.hooks.onVoiceOffer(this, msg.sdp);
+        this.hooks.onVoiceOffer(this, msg.sdp, msg.screen);
         break;
       case 'voice_closed':
         this.hooks.onVoiceClosed(this, msg.reason);

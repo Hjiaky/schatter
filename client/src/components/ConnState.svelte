@@ -3,6 +3,7 @@
   import type { ServerConn } from '../lib/server.svelte';
   import { extractInviteCode } from '../lib/util';
   import Icon from './Icon.svelte';
+  import ScreenStage from './ScreenStage.svelte';
 
   let { conn }: { conn: ServerConn | null } = $props();
 
@@ -22,6 +23,8 @@
     <Icon name="menu" />
   </button>
 </header>
+
+<ScreenStage />
 
 <div class="state">
   {#if !conn}

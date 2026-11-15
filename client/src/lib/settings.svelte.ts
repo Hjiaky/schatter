@@ -3,6 +3,10 @@ import { loadJson, saveJson } from './util';
 const KEY = 'schatter.settings';
 
 export type VoiceMode = 'vad' | 'ptt';
+export type ScreenRes = '720' | '1080' | '1440' | 'source';
+export type ScreenFps = 15 | 30 | 60;
+/** `detail` keeps text sharp, `motion` keeps movement smooth. */
+export type ScreenHint = 'detail' | 'motion';
 
 export interface SettingsData {
   inputDevice: string;
@@ -15,6 +19,11 @@ export interface SettingsData {
   sounds: boolean;
   /** Per-user playback volume 0..1, keyed by user id. */
   volumes: Record<string, number>;
+  screenRes: ScreenRes;
+  screenFps: ScreenFps;
+  screenHint: ScreenHint;
+  /** Playback volume 0..1 of each user's screen audio. */
+  screenVolumes: Record<string, number>;
 }
 
 const defaults: SettingsData = {
@@ -26,7 +35,34 @@ const defaults: SettingsData = {
   pttKey: 'Backquote',
   sounds: true,
   volumes: {},
+  screenRes: '1080',
+  screenFps: 30,
+  screenHint: 'detail',
+  screenVolumes: {},
 };
+
+const RES: Record<ScreenRes, { width: number; height: number } | null> = {
+  '720': { width: 1280, height: 720 },
+  '1080': { width: 1920, height: 1080 },
+  '1440': { width: 2560, height: 1440 },
+  source: null,
+};
+
+/** Upper bitrate in Mbit/s by resolution and frame rate. */
+const MBIT: Record<ScreenRes, Record<ScreenFps, number>> = {
+  '720': { 15: 1.5, 30: 2.5, 60: 4 },
+  '1080': { 15: 2.5, 30: 4, 60: 8 },
+  '1440': { 15: 4, 30: 7, 60: 12 },
+  source: { 15: 5, 30: 10, 60: 16 },
+};
+
+export interface ScreenProfile {
+  /** Target size, or null to send the source resolution. */
+  size: { width: number; height: number } | null;
+  fps: ScreenFps;
+  maxBitrate: number;
+  hint: ScreenHint;
+}
 
 export class Settings {
   data = $state<SettingsData>({ ...defaults, ...loadJson<Partial<SettingsData>>(KEY, {}) });
@@ -38,6 +74,22 @@ export class Settings {
   volumeOf(user: string): number {
     const v = this.data.volumes[user];
     return typeof v === 'number' ? Math.min(1, Math.max(0, v)) : 1;
+  }
+
+  screenVolumeOf(user: string): number {
+    const v = this.data.screenVolumes[user];
+    return typeof v === 'number' ? Math.min(1, Math.max(0, v)) : 1;
+  }
+
+  get screenProfile(): ScreenProfile {
+    const res = this.data.screenRes in RES ? this.data.screenRes : '1080';
+    const fps: ScreenFps = this.data.screenFps === 15 || this.data.screenFps === 60 ? this.data.screenFps : 30;
+    return {
+      size: RES[res],
+      fps,
+      maxBitrate: Math.round(MBIT[res][fps] * 1_000_000),
+      hint: this.data.screenHint === 'motion' ? 'motion' : 'detail',
+    };
   }
 }
 

@@ -6,6 +6,7 @@
   import { dayKey, formatDay, formatFull, formatTime, linkify } from '../lib/util';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
+  import ScreenStage from './ScreenStage.svelte';
 
   let { conn, channel }: { conn: ServerConn; channel: Channel } = $props();
 
@@ -143,6 +144,8 @@
     <Icon name="users" />
   </button>
 </header>
+
+<ScreenStage />
 
 <div class="messages scroll" bind:this={scroller} onscroll={onScroll} role="log" aria-label="Messages in {channel.name}">
   <div class="inner">

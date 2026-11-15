@@ -1,4 +1,4 @@
-import type { VoiceState } from './protocol';
+import type { ScreenSlots, VoiceState } from './protocol';
 import type { ServerConn } from './server.svelte';
 import type { Settings } from './settings.svelte';
 
@@ -19,6 +19,7 @@ interface Remote {
 const SPEAK_THRESHOLD = 0.012;
 const SPEAK_HOLD_MS = 280;
 const NO_REJOIN = new Set(['moved', 'channel_deleted', 'left']);
+const SCREEN_AUDIO_BITRATE = 128_000;
 
 /**
  * Ask Opus for in-band FEC and DTX. The fmtp of the *remote* description is
@@ -47,6 +48,24 @@ export function tuneOpus(sdp: string): string {
   return out;
 }
 
+/** Split an SDP into its session part and m-sections (joined again with CRLF). */
+function splitSdp(sdp: string): string[] {
+  return sdp.split(/\r?\n(?=m=)/);
+}
+
+const midOf = (section: string) => /^a=mid:([^\r\n]+)/m.exec(section)?.[1].trim();
+
+/** Whether the m-section with `mid` offers the given video codec. */
+function offersCodec(sdp: string, mid: string, codec: string): boolean {
+  const section = splitSdp(sdp).find((part, i) => i > 0 && midOf(part) === mid);
+  return !!section && new RegExp(`^a=rtpmap:\\d+ ${codec}/90000`, 'im').test(section);
+}
+
+const isCancel = (err: unknown) => {
+  const name = (err as { name?: string })?.name;
+  return name === 'NotAllowedError' || name === 'AbortError';
+};
+
 function describeMediaError(err: unknown): string {
   const name = (err as { name?: string })?.name;
   switch (name) {
@@ -74,6 +93,16 @@ export class Voice {
   pttDown = $state(false);
   /** user id -> currently speaking (includes ourselves). */
   speaking = $state<Record<string, boolean>>({});
+  /** Whether we are sharing our screen. */
+  sharing = $state(false);
+  /** user id -> we asked to watch that user's screen. */
+  watching = $state<Record<string, boolean>>({});
+  /** user id -> the screen stream, once its tracks have arrived. */
+  screens = $state.raw<Record<string, MediaStream>>({});
+  /** user id -> the watched screen carries audio. */
+  screenHasAudio = $state<Record<string, boolean>>({});
+  /** Short, passing remark shown in the voice panel (e.g. sharing failed). */
+  notice = $state<string | null>(null);
 
   private settings: Settings;
   private pc: RTCPeerConnection | null = null;
@@ -97,6 +126,16 @@ export class Voice {
    */
   private staleCloses = 0;
   private watchdog: ReturnType<typeof setTimeout> | null = null;
+  /** Our display capture while sharing. */
+  private capture: MediaStream | null = null;
+  private screenVideo: RTCRtpTransceiver | null = null;
+  private screenAudio: RTCRtpTransceiver | null = null;
+  private screenCodec: 'VP8' | 'H264' = 'VP8';
+  private sharePending = false;
+  /** The server has announced our share (so a later `screen: false` means it ended). */
+  private shareConfirmed = false;
+  /** Screens to ask for again after an automatic rejoin. */
+  private rewatch: string[] = [];
 
   constructor(settings: Settings) {
     this.settings = settings;
@@ -118,6 +157,11 @@ export class Voice {
     return this.status !== 'idle';
   }
 
+  /** Screen capture exists in this browser (it does not on most phones). */
+  get canShare(): boolean {
+    return typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+  }
+
   isIn(conn: ServerConn, channelId: string): boolean {
     return this.conn === conn && this.channelId === channelId && this.status !== 'idle';
   }
@@ -127,11 +171,13 @@ export class Voice {
   async join(conn: ServerConn, channelId: string): Promise<void> {
     if (this.isIn(conn, channelId) && this.status !== 'failed') return;
     this.rejoinUsed = false;
+    this.rewatch = [];
     await this.start(conn, channelId);
   }
 
   leave(): void {
     const wasConnected = this.status === 'connected';
+    this.rewatch = [];
     this.release(true);
     this.conn = null;
     this.channelId = null;
@@ -171,6 +217,103 @@ export class Voice {
     this.settings.save();
     const r = this.remotes.get(user);
     if (r) r.el.volume = v;
+  }
+
+  // ------------------------------------------------------------ screen sharing
+
+  async toggleShare(): Promise<void> {
+    if (this.sharing) this.stopShare();
+    else await this.startShare();
+  }
+
+  /** Pick a screen or window and offer it to the channel. Must run in a click. */
+  async startShare(): Promise<void> {
+    const conn = this.conn;
+    if (!conn || !this.pc || this.status !== 'connected') return;
+    if (this.sharing || this.sharePending || !this.canShare) return;
+    const gen = this.gen;
+    this.sharePending = true;
+    this.notice = null;
+    try {
+      // The capture prompt has to be opened synchronously inside the click.
+      const [stream, codec] = await Promise.all([this.captureDisplay(), this.pickScreenCodec()]);
+      const video = stream.getVideoTracks()[0];
+      if (gen !== this.gen || !this.pc || this.status !== 'connected' || !video) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      video.contentHint = this.settings.screenProfile.hint;
+      const audio = stream.getAudioTracks()[0];
+      if (audio) audio.contentHint = 'music';
+      // The browser's own "stop sharing" control ends the track.
+      video.addEventListener('ended', () => {
+        if (this.capture === stream) this.stopShare();
+      });
+      this.capture = stream;
+      this.screenCodec = codec;
+      this.shareConfirmed = false;
+      this.sharing = true;
+      if (!conn.send({ t: 'screen_start', audio: !!audio })) this.stopShare(false);
+    } catch (err) {
+      if (!isCancel(err)) this.notice = 'The screen could not be shared.';
+    } finally {
+      this.sharePending = false;
+    }
+  }
+
+  stopShare(notify = true): void {
+    const stream = this.capture;
+    if (!stream && !this.sharing) return;
+    this.capture = null;
+    this.sharing = false;
+    this.shareConfirmed = false;
+    stream?.getTracks().forEach((t) => t.stop());
+    for (const tr of [this.screenVideo, this.screenAudio]) {
+      if (!tr) continue;
+      void tr.sender.replaceTrack(null).catch(() => {});
+      try {
+        // Back to what a transceiver created by a remote offer starts with.
+        if (tr.currentDirection !== 'stopped') tr.direction = 'recvonly';
+      } catch {
+        /* already stopped */
+      }
+    }
+    this.screenVideo = null;
+    this.screenAudio = null;
+    if (notify && this.pc) this.conn?.send({ t: 'screen_stop' });
+  }
+
+  /** Start or stop watching someone's screen. Nothing is received unasked. */
+  watch(user: string, on: boolean): void {
+    const conn = this.conn;
+    if (!conn || !this.pc) return;
+    if (on) {
+      const st = conn.voice[user];
+      if (user === conn.me?.id || !st?.screen || st.channel !== this.channelId) return;
+      if (this.watching[user]) return;
+      this.watching[user] = true;
+    } else {
+      if (!this.watching[user]) return;
+      this.unwatchLocal(user);
+    }
+    conn.send({ t: 'screen_watch', user, watch: on });
+  }
+
+  setScreenVolume(user: string, volume: number): void {
+    this.settings.data.screenVolumes[user] = Math.min(1, Math.max(0, volume));
+    this.settings.save();
+  }
+
+  /** Apply changed resolution / frame rate / sharpness to a running share. */
+  async applyScreenSettings(): Promise<void> {
+    const video = this.capture?.getVideoTracks()[0];
+    if (!video) return;
+    try {
+      await video.applyConstraints(this.displayVideoConstraints());
+    } catch {
+      /* the capture keeps its current size */
+    }
+    await this.applyScreenEncoding();
   }
 
   /** Re-acquire the microphone after device / processing settings changed. */
@@ -222,18 +365,26 @@ export class Voice {
       this.answered = true;
       this.staleCloses = 0;
       if (this.muted || this.deafened) this.sendState();
+      // After an automatic rejoin, pick up the screens we were watching.
+      const again = this.rewatch;
+      this.rewatch = [];
+      for (const user of again) this.watch(user, true);
     });
   }
 
-  onOffer(conn: ServerConn, sdp: string): void {
+  onOffer(conn: ServerConn, sdp: string, screen?: ScreenSlots): void {
     if (conn !== this.conn || !this.pc) return;
     const pc = this.pc;
     this.enqueue(async () => {
+      // The slots only matter while we hold a capture to put into them.
+      const slots = screen && this.capture ? screen : null;
       await pc.setRemoteDescription({ type: 'offer', sdp: tuneOpus(sdp) });
+      if (slots) await this.attachCapture(pc, slots, sdp);
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
       const local = pc.localDescription?.sdp ?? answer.sdp ?? '';
       conn.send({ t: 'voice_sdp', sdp: tuneOpus(local) });
+      if (slots) await this.applyScreenEncoding();
     });
   }
 
@@ -244,6 +395,7 @@ export class Voice {
       return;
     }
     if (NO_REJOIN.has(reason)) {
+      this.rewatch = [];
       this.release(false);
       this.conn = null;
       this.channelId = null;
@@ -263,19 +415,27 @@ export class Voice {
   onState(conn: ServerConn, state: VoiceState, prev: VoiceState | undefined): void {
     if (conn !== this.conn || !this.channelId) return;
     const me = conn.me?.id;
-    if (state.user === me) return;
     const here = state.channel === this.channelId;
+    if (state.user === me) {
+      // The server ended our share (it only counts once it had announced it).
+      if (here && state.screen) this.shareConfirmed = true;
+      else if (this.sharing && this.shareConfirmed) this.stopShare(false);
+      return;
+    }
     const wasHere = prev?.channel === this.channelId;
     if (here && !wasHere) this.blip('join');
     if (!here && wasHere) {
       this.blip('leave');
       this.removeRemote(state.user);
     }
+    // A watched screen that ended, or whose owner left, closes by itself.
+    if (this.watching[state.user] && (!here || !state.screen)) this.unwatchLocal(state.user);
   }
 
   onConnDisconnected(conn: ServerConn): void {
     if (conn !== this.conn) return;
     if (this.status === 'idle' || this.status === 'failed') return;
+    this.rewatch = Object.keys(this.watching);
     this.release(false);
     this.status = 'reconnecting';
   }
@@ -384,12 +544,15 @@ export class Voice {
     const conn = this.conn;
     const channel = this.channelId;
     if (!conn || !channel) return;
+    const watched = Object.keys(this.watching);
+    if (watched.length > 0) this.rewatch = watched;
     if (this.rejoinUsed || !conn.connected) {
       this.release(sendLeave);
       if (!conn.connected) {
         this.status = 'reconnecting'; // rejoined once the server is back
         return;
       }
+      this.rewatch = [];
       this.status = 'failed';
       this.error = why;
       return;
@@ -409,6 +572,13 @@ export class Voice {
     if (this.watchdog) clearTimeout(this.watchdog);
     this.watchdog = null;
     if (sendLeave && this.pc && this.conn) this.conn.send({ t: 'voice_leave' });
+    // Leaving voice ends our share and every watch; neither resumes silently.
+    this.stopShare(false);
+    this.sharePending = false;
+    this.watching = {};
+    this.screens = {};
+    this.screenHasAudio = {};
+    this.notice = null;
     if (this.pc) {
       this.pc.ontrack = null;
       this.pc.onconnectionstatechange = null;
@@ -470,6 +640,14 @@ export class Voice {
   private onTrack(e: RTCTrackEvent): void {
     const stream = e.streams[0];
     if (!stream) return;
+    if (stream.id.startsWith('screen:')) {
+      // A screen: shown by the stage, never treated as a voice.
+      const owner = stream.id.slice(7);
+      if (!this.watching[owner]) return;
+      if (this.screens[owner] !== stream) this.screens = { ...this.screens, [owner]: stream };
+      if (e.track.kind === 'audio') this.screenHasAudio[owner] = true;
+      return;
+    }
     const user = stream.id;
     this.removeRemote(user);
     const el = new Audio();
@@ -495,6 +673,149 @@ export class Voice {
     r.el.pause();
     r.el.srcObject = null;
     if (this.speaking[user]) delete this.speaking[user];
+  }
+
+  private unwatchLocal(user: string): void {
+    delete this.watching[user];
+    delete this.screenHasAudio[user];
+    if (user in this.screens) {
+      const { [user]: _gone, ...rest } = this.screens;
+      this.screens = rest;
+    }
+  }
+
+  private displayVideoConstraints(): MediaTrackConstraints {
+    const p = this.settings.screenProfile;
+    const video: MediaTrackConstraints = { frameRate: { ideal: p.fps, max: p.fps } };
+    if (p.size) {
+      video.width = { ideal: p.size.width, max: p.size.width };
+      video.height = { ideal: p.size.height, max: p.size.height };
+    }
+    return video;
+  }
+
+  private async captureDisplay(): Promise<MediaStream> {
+    const video = this.displayVideoConstraints();
+    // Shared audio is passed through untouched; where the browser can, it
+    // leaves this tab's own sound (the voices) out of a system capture.
+    const audio = {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+      restrictOwnAudio: true,
+    } as MediaTrackConstraints;
+    const hints = { selfBrowserSurface: 'exclude', systemAudio: 'include' } as DisplayMediaStreamOptions;
+    try {
+      return await navigator.mediaDevices.getDisplayMedia({ ...hints, video, audio });
+    } catch (err) {
+      if (isCancel(err)) throw err;
+      // Some browsers refuse audio capture outright: share the picture alone.
+      return navigator.mediaDevices.getDisplayMedia({ video });
+    }
+  }
+
+  /** H.264 only when a hardware encoder does the work, otherwise VP8. */
+  private async pickScreenCodec(): Promise<'VP8' | 'H264'> {
+    try {
+      const p = this.settings.screenProfile;
+      const mc = navigator.mediaCapabilities;
+      if (!mc?.encodingInfo) return 'VP8';
+      const info = await mc.encodingInfo({
+        type: 'webrtc',
+        video: {
+          contentType: 'video/H264',
+          width: p.size?.width ?? 1920,
+          height: p.size?.height ?? 1080,
+          bitrate: p.maxBitrate,
+          framerate: p.fps,
+        },
+      } as MediaEncodingConfiguration);
+      return info.supported && info.powerEfficient ? 'H264' : 'VP8';
+    } catch {
+      return 'VP8';
+    }
+  }
+
+  /** Put our capture into the m-lines the server reserved for it. Idempotent. */
+  private async attachCapture(pc: RTCPeerConnection, slots: ScreenSlots, offerSdp: string): Promise<void> {
+    const capture = this.capture;
+    if (!capture) return;
+    const find = (mid: string) => pc.getTransceivers().find((t) => t.mid === mid);
+    const attach = async (tr: RTCRtpTransceiver | undefined, track: MediaStreamTrack | undefined) => {
+      if (!tr || !track) return null;
+      if (tr.sender.track !== track) await tr.sender.replaceTrack(track);
+      if (tr.direction !== 'sendonly') tr.direction = 'sendonly';
+      return tr;
+    };
+    const video = await attach(find(slots.video), capture.getVideoTracks()[0]);
+    if (video) {
+      this.screenVideo = video;
+      this.preferCodec(video, offerSdp, slots.video);
+    }
+    if (slots.audio) {
+      const audio = await attach(find(slots.audio), capture.getAudioTracks()[0]);
+      if (audio) this.screenAudio = audio;
+    }
+  }
+
+  /**
+   * Answer with exactly one video codec so there is no doubt which one is
+   * sent. Falls back to the browser's default order if anything is unusual.
+   */
+  private preferCodec(tr: RTCRtpTransceiver, offerSdp: string, mid: string): void {
+    if (typeof tr.setCodecPreferences !== 'function') return;
+    let codec: string = this.screenCodec;
+    if (!offersCodec(offerSdp, mid, codec)) codec = codec === 'H264' ? 'VP8' : 'H264';
+    if (!offersCodec(offerSdp, mid, codec)) return;
+    const want = `video/${codec}`.toLowerCase();
+    const helpers = new Set(['video/rtx', 'video/red', 'video/ulpfec', 'video/flexfec-03']);
+    const order = (caps: RTCRtpCapabilities | null) => {
+      const all = caps?.codecs ?? [];
+      const main = all.filter((c) => c.mimeType.toLowerCase() === want);
+      return main.length ? [...main, ...all.filter((c) => helpers.has(c.mimeType.toLowerCase()))] : null;
+    };
+    for (const caps of [RTCRtpReceiver.getCapabilities?.('video'), RTCRtpSender.getCapabilities?.('video')]) {
+      const list = order(caps ?? null);
+      if (!list) continue;
+      try {
+        tr.setCodecPreferences(list);
+        return;
+      } catch {
+        /* try the other capability set, then leave the default */
+      }
+    }
+  }
+
+  /** Bitrate, frame rate and what to give up first under pressure. */
+  private async applyScreenEncoding(): Promise<void> {
+    const p = this.settings.screenProfile;
+    const video = this.capture?.getVideoTracks()[0];
+    const sender = this.screenVideo?.sender;
+    if (!video || !sender || sender.track !== video) return;
+    video.contentHint = p.hint;
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings?.length) return;
+      params.encodings[0].maxBitrate = p.maxBitrate;
+      params.encodings[0].maxFramerate = p.fps;
+      params.degradationPreference = p.hint === 'detail' ? 'maintain-resolution' : 'maintain-framerate';
+      await sender.setParameters(params);
+    } catch (err) {
+      console.warn('[schatter] could not set screen encoding', err);
+    }
+    // Shared sound is music and games rather than speech: give it more room.
+    // (Per-line Opus settings in the SDP are not an option: bundled m-lines
+    // that share a payload type must also share its parameters.)
+    const audio = this.screenAudio?.sender;
+    if (!audio?.track) return;
+    try {
+      const params = audio.getParameters();
+      if (!params.encodings?.length) return;
+      params.encodings[0].maxBitrate = SCREEN_AUDIO_BITRATE;
+      await audio.setParameters(params);
+    } catch {
+      /* the default bitrate is fine */
+    }
   }
 
   private sendState(): void {

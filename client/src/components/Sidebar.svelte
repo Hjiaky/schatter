@@ -18,13 +18,22 @@
   const voiceChannelName = $derived(voice.conn?.channel(voice.channelId)?.name ?? '');
   const voiceLine = $derived(
     voice.status === 'connected'
-      ? 'Voice connected'
+      ? voice.sharing
+        ? 'Sharing your screen'
+        : 'Voice connected'
       : voice.status === 'connecting'
         ? 'Connecting'
         : voice.status === 'reconnecting'
           ? 'Reconnecting'
           : 'Voice unavailable',
   );
+
+  // A passing remark (e.g. sharing failed) leaves on its own.
+  $effect(() => {
+    if (!voice.notice) return;
+    const t = setTimeout(() => (voice.notice = null), 6000);
+    return () => clearTimeout(t);
+  });
 
   function menu(run: () => void) {
     menuOpen = false;
@@ -197,27 +206,49 @@
               {@const self = o.user === conn.me?.id}
               {@const key = `${c.id}:${o.user}`}
               <li>
-                <button
-                  class="occupant"
-                  data-testid="voice-user-{o.user}"
-                  data-speaking={here && voice.speaking[o.user] ? 'true' : 'false'}
-                  disabled={self || !here}
-                  title={self || !here ? undefined : 'Adjust volume'}
-                  onclick={() => (volumeFor = volumeFor === key ? null : key)}
-                >
-                  <Avatar
-                    id={o.user}
-                    name={conn.memberName(o.user)}
-                    size={24}
-                    speaking={here && !!voice.speaking[o.user]}
-                  />
-                  <span class="truncate">{conn.memberName(o.user)}</span>
-                  {#if o.deafened}
-                    <span class="state" title="Deafened"><Icon name="headphones-off" size={14} /></span>
-                  {:else if o.muted}
-                    <span class="state" title="Muted"><Icon name="mic-off" size={14} /></span>
+                <div class="occupant-row">
+                  <button
+                    class="occupant"
+                    data-testid="voice-user-{o.user}"
+                    data-speaking={here && voice.speaking[o.user] ? 'true' : 'false'}
+                    disabled={self || !here}
+                    title={self || !here ? undefined : 'Adjust volume'}
+                    onclick={() => (volumeFor = volumeFor === key ? null : key)}
+                  >
+                    <Avatar
+                      id={o.user}
+                      name={conn.memberName(o.user)}
+                      size={24}
+                      speaking={here && !!voice.speaking[o.user]}
+                    />
+                    <span class="truncate">{conn.memberName(o.user)}</span>
+                    {#if o.deafened}
+                      <span class="state" title="Deafened"><Icon name="headphones-off" size={14} /></span>
+                    {:else if o.muted}
+                      <span class="state" title="Muted"><Icon name="mic-off" size={14} /></span>
+                    {/if}
+                  </button>
+                  {#if o.screen && here && !self}
+                    {@const watching = !!voice.watching[o.user]}
+                    <button
+                      class="icon-btn screen"
+                      class:watching
+                      data-testid="screen-watch-{o.user}"
+                      aria-pressed={watching}
+                      aria-label={watching
+                        ? `Stop watching the screen of ${conn.memberName(o.user)}`
+                        : `Watch the screen of ${conn.memberName(o.user)}`}
+                      title={watching ? 'Stop watching' : 'Watch screen'}
+                      onclick={() => voice.watch(o.user, !watching)}
+                    >
+                      <Icon name="screen" size={16} />
+                    </button>
+                  {:else if o.screen}
+                    <span class="screen quiet" title="Sharing a screen" data-testid="screen-on-{o.user}">
+                      <Icon name="screen" size={16} />
+                    </span>
                   {/if}
-                </button>
+                </div>
                 {#if volumeFor === key}
                   <div class="popover volume" use:dismissable={() => (volumeFor = null)}>
                     <label class="field">
@@ -247,6 +278,8 @@
         <span class="voice-status" role="status">{voiceLine}</span>
         {#if voice.status === 'failed' && voice.error}
           <span class="hint">{voice.error}</span>
+        {:else if voice.notice}
+          <span class="hint">{voice.notice}</span>
         {:else}
           <span class="hint truncate">
             {voiceChannelName}{voice.conn && voice.conn !== conn ? ` · ${voice.conn.name}` : ''}
@@ -255,28 +288,42 @@
       </div>
       <div class="voice-actions">
         {#if voice.status !== 'failed'}
-        <button
-          class="icon-btn"
-          class:on={voice.muted}
-          data-testid="voice-mute"
-          aria-label={voice.muted ? 'Unmute' : 'Mute'}
-          aria-pressed={voice.muted}
-          title={voice.muted ? 'Unmute' : 'Mute'}
-          onclick={() => voice.setMuted(!voice.muted)}
-        >
-          <Icon name={voice.muted ? 'mic-off' : 'mic'} />
-        </button>
-        <button
-          class="icon-btn"
-          class:on={voice.deafened}
-          data-testid="voice-deafen"
-          aria-label={voice.deafened ? 'Undeafen' : 'Deafen'}
-          aria-pressed={voice.deafened}
-          title={voice.deafened ? 'Undeafen' : 'Deafen'}
-          onclick={() => voice.setDeafened(!voice.deafened)}
-        >
-          <Icon name={voice.deafened ? 'headphones-off' : 'headphones'} />
-        </button>
+          <button
+            class="icon-btn"
+            class:on={voice.muted}
+            data-testid="voice-mute"
+            aria-label={voice.muted ? 'Unmute' : 'Mute'}
+            aria-pressed={voice.muted}
+            title={voice.muted ? 'Unmute' : 'Mute'}
+            onclick={() => voice.setMuted(!voice.muted)}
+          >
+            <Icon name={voice.muted ? 'mic-off' : 'mic'} />
+          </button>
+          <button
+            class="icon-btn"
+            class:on={voice.deafened}
+            data-testid="voice-deafen"
+            aria-label={voice.deafened ? 'Undeafen' : 'Deafen'}
+            aria-pressed={voice.deafened}
+            title={voice.deafened ? 'Undeafen' : 'Deafen'}
+            onclick={() => voice.setDeafened(!voice.deafened)}
+          >
+            <Icon name={voice.deafened ? 'headphones-off' : 'headphones'} />
+          </button>
+          {#if voice.canShare}
+            <button
+              class="icon-btn"
+              class:sharing={voice.sharing}
+              data-testid="screen-share"
+              aria-label={voice.sharing ? 'Stop sharing your screen' : 'Share your screen'}
+              aria-pressed={voice.sharing}
+              title={voice.sharing ? 'Stop sharing' : 'Share your screen'}
+              disabled={voice.status !== 'connected'}
+              onclick={() => void voice.toggleShare()}
+            >
+              <Icon name="screen" />
+            </button>
+          {/if}
         {/if}
         <button
           class="icon-btn"
@@ -463,11 +510,40 @@
     position: relative;
   }
 
+  .occupant-row {
+    display: flex;
+    align-items: center;
+    border-radius: var(--radius-s);
+  }
+
+  .occupant-row:has(button:not(:disabled)):hover {
+    background: var(--bg-2);
+  }
+
+  .screen {
+    width: 28px;
+    height: 28px;
+    margin-right: var(--s1);
+    flex: none;
+  }
+
+  .screen.quiet {
+    display: inline-grid;
+    place-items: center;
+    color: var(--text-3);
+  }
+
+  .screen.watching,
+  .icon-btn.sharing {
+    color: var(--accent);
+  }
+
   .occupant {
     display: flex;
     align-items: center;
     gap: var(--s2);
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     height: 32px;
     padding: 0 var(--s2);
     border-radius: var(--radius-s);
@@ -479,9 +555,6 @@
     opacity: 1;
   }
 
-  .occupant:hover:not(:disabled) {
-    background: var(--bg-2);
-  }
 
   .state {
     margin-left: auto;
@@ -502,11 +575,10 @@
 
   .voice {
     flex: none;
-    display: flex;
-    align-items: center;
-    gap: var(--s2);
+    display: grid;
+    gap: var(--s1);
     margin: 0 var(--s2);
-    padding: var(--s2) var(--s2) var(--s2) var(--s3);
+    padding: var(--s3) var(--s2) var(--s2);
     border-radius: var(--radius);
     background: var(--bg-2);
   }
@@ -517,9 +589,9 @@
   }
 
   .voice-text {
-    flex: 1;
     min-width: 0;
     display: grid;
+    padding: 0 var(--s2);
   }
 
   .voice-status {
@@ -533,7 +605,7 @@
 
   .voice-actions {
     display: flex;
-    flex: none;
+    justify-content: space-between;
   }
 
   .me {

@@ -1,0 +1,36 @@
+<script lang="ts">
+  import { app } from '../lib/app.svelte';
+  import ScreenTile from './ScreenTile.svelte';
+
+  const voice = app.voice;
+  const users = $derived(Object.keys(voice.watching));
+</script>
+
+{#if voice.conn && users.length > 0}
+  <section class="stage scroll" class:many={users.length > 1} data-testid="screen-stage" aria-label="Shared screens">
+    {#each users as user (user)}
+      <ScreenTile {user} conn={voice.conn} single={users.length === 1} />
+    {/each}
+  </section>
+{/if}
+
+<style>
+  .stage {
+    flex: none;
+    display: grid;
+    gap: var(--s4);
+    max-height: 72dvh;
+    padding: 0 var(--s5) var(--s2);
+    animation: settle 0.18s var(--ease);
+  }
+
+  .stage.many {
+    grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  }
+
+  @media (max-width: 760px) {
+    .stage {
+      padding: 0 var(--s4) var(--s2);
+    }
+  }
+</style>
