@@ -1,0 +1,153 @@
+<script lang="ts">
+  import { app } from './lib/app.svelte';
+  import Chat from './components/Chat.svelte';
+  import ConnState from './components/ConnState.svelte';
+  import Dialogs from './components/Dialogs.svelte';
+  import Members from './components/Members.svelte';
+  import ServerRail from './components/ServerRail.svelte';
+  import Sidebar from './components/Sidebar.svelte';
+  import Welcome from './components/Welcome.svelte';
+
+  const conn = $derived(app.active);
+  const channel = $derived(conn?.status === 'ready' ? conn.channel(conn.activeChannel) : undefined);
+</script>
+
+{#if !app.identity.name}
+  <Welcome />
+{:else}
+  <div
+    class="shell"
+    class:nav-open={app.drawer === 'nav'}
+    class:members-open={app.drawer === 'members'}
+    class:members-hidden={!app.membersOpen || !conn || conn.status !== 'ready'}
+  >
+    <div class="nav">
+      <ServerRail />
+      <Sidebar {conn} />
+    </div>
+
+    <main>
+      {#if conn && channel}
+        {#key conn.base}
+          <Chat {conn} {channel} />
+        {/key}
+      {:else}
+        <ConnState {conn} />
+      {/if}
+    </main>
+
+    {#if conn && conn.status === 'ready'}
+      <aside class="members">
+        <Members {conn} />
+      </aside>
+    {/if}
+
+    {#if app.drawer !== 'none'}
+      <button class="veil" aria-label="Close panel" onclick={() => (app.drawer = 'none')}></button>
+    {/if}
+  </div>
+{/if}
+
+<Dialogs />
+
+<style>
+  .shell {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    height: 100dvh;
+    position: relative;
+  }
+
+  .nav {
+    display: grid;
+    grid-template-columns: 64px 256px;
+    min-height: 0;
+  }
+
+  main {
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-2);
+  }
+
+  .members {
+    width: 224px;
+    min-height: 0;
+    background: var(--bg-1);
+  }
+
+  .members-hidden .members {
+    display: none;
+  }
+
+  .veil {
+    display: none;
+  }
+
+  @media (max-width: 1040px) {
+    .members {
+      display: none;
+      position: absolute;
+      inset: 0 0 0 auto;
+      z-index: 20;
+      animation: slide-left 0.18s var(--ease);
+    }
+
+    .members-open .members {
+      display: block;
+    }
+
+    .members-open .veil {
+      display: block;
+      position: absolute;
+      inset: 0;
+      z-index: 15;
+      background: var(--veil);
+      border-radius: 0;
+    }
+  }
+
+  @media (max-width: 760px) {
+    .shell {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .nav {
+      display: none;
+      position: absolute;
+      inset: 0 auto 0 0;
+      z-index: 20;
+      max-width: calc(100vw - 48px);
+      animation: slide-right 0.18s var(--ease);
+    }
+
+    .nav-open .nav {
+      display: grid;
+    }
+
+    .nav-open .veil {
+      display: block;
+      position: absolute;
+      inset: 0;
+      z-index: 15;
+      background: var(--veil);
+      border-radius: 0;
+    }
+  }
+
+  @keyframes slide-left {
+    from {
+      transform: translateX(16px);
+      opacity: 0;
+    }
+  }
+
+  @keyframes slide-right {
+    from {
+      transform: translateX(-16px);
+      opacity: 0;
+    }
+  }
+</style>

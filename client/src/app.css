@@ -1,0 +1,335 @@
+/*
+ * Schatter — one quiet family of surfaces.
+ * Ink, paper, stone and a single moss accent. Separation comes from space and
+ * small shifts in tone, not from lines. Spacing follows a 4/8 scale; type has
+ * three sizes.
+ */
+:root {
+  color-scheme: dark;
+
+  /* tone: deepest → raised */
+  --bg-0: #1b1a17;
+  --bg-1: #201f1c;
+  --bg-2: #262421;
+  --bg-3: #2f2d29;
+  --bg-4: #3a3732;
+  --hairline: rgba(240, 232, 215, 0.08);
+
+  --text: #e7e2d7;
+  --text-2: #b4ae9f;
+  --text-3: #8f8a7d;
+
+  --accent: #a3b88f;
+  --accent-strong: #b3c6a0;
+  --accent-ink: #1c2116;
+  --accent-soft: rgba(163, 184, 143, 0.16);
+  --danger: #d09a8a;
+  --danger-soft: rgba(208, 154, 138, 0.14);
+  --veil: rgba(18, 17, 15, 0.6);
+
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+
+  --fs-s: 13px;
+  --fs-m: 15px;
+  --fs-l: 20px;
+
+  --radius: 10px;
+  --radius-s: 8px;
+  --ease: cubic-bezier(0.2, 0.7, 0.3, 1);
+  --font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', 'Noto Sans', sans-serif;
+  --mono: ui-monospace, 'SF Mono', 'Cascadia Mono', 'Roboto Mono', Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg-0: #e6e1d4;
+    --bg-1: #ece8dd;
+    --bg-2: #f6f3eb;
+    --bg-3: #e9e4d8;
+    --bg-4: #ddd7c8;
+    --hairline: rgba(50, 45, 30, 0.1);
+
+    --text: #2b2a26;
+    --text-2: #56534b;
+    --text-3: #736f65;
+
+    --accent: #55703f;
+    --accent-strong: #486135;
+    --accent-ink: #f6f3eb;
+    --accent-soft: rgba(85, 112, 63, 0.14);
+    --danger: #a25644;
+    --danger-soft: rgba(162, 86, 68, 0.12);
+    --veil: rgba(60, 55, 42, 0.32);
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg-2);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: var(--fs-m);
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-align: inherit;
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+a {
+  color: var(--accent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-s);
+}
+
+::selection {
+  background: var(--accent-soft);
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+  font-weight: 500;
+}
+
+.scroll {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--bg-4) transparent;
+}
+
+/* ---- controls ---------------------------------------------------------- */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  min-height: 40px;
+  padding: 0 var(--s4);
+  border-radius: var(--radius-s);
+  background: var(--bg-3);
+  color: var(--text);
+  white-space: nowrap;
+  transition: background 0.14s var(--ease);
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--bg-4);
+}
+
+.btn.primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: var(--accent-strong);
+}
+
+.btn.danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.btn.danger:hover:not(:disabled) {
+  background: var(--danger);
+  color: var(--bg-2);
+}
+
+.btn.quiet {
+  background: transparent;
+  color: var(--text-2);
+}
+
+.btn.quiet:hover:not(:disabled) {
+  background: var(--bg-3);
+  color: var(--text);
+}
+
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-s);
+  color: var(--text-3);
+  flex: none;
+  transition:
+    background 0.14s var(--ease),
+    color 0.14s var(--ease);
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--bg-3);
+  color: var(--text);
+}
+
+.icon-btn.on {
+  color: var(--danger);
+}
+
+.field {
+  display: grid;
+  gap: var(--s2);
+}
+
+.label {
+  font-size: var(--fs-s);
+  color: var(--text-3);
+}
+
+.input,
+.select {
+  width: 100%;
+  min-height: 40px;
+  padding: var(--s2) var(--s3);
+  border-radius: var(--radius-s);
+  border: 0;
+  background: var(--bg-3);
+  outline: 2px solid transparent;
+  outline-offset: 0;
+  transition: outline-color 0.14s var(--ease);
+}
+
+.input::placeholder {
+  color: var(--text-3);
+}
+
+.input:focus,
+.select:focus {
+  outline-color: var(--accent);
+}
+
+.hint {
+  font-size: var(--fs-s);
+  color: var(--text-3);
+}
+
+.error-text {
+  font-size: var(--fs-s);
+  color: var(--danger);
+}
+
+.mono {
+  font-family: var(--mono);
+  font-size: var(--fs-s);
+}
+
+.truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* ---- floating surfaces -------------------------------------------------- */
+
+.popover {
+  position: absolute;
+  z-index: 30;
+  min-width: 208px;
+  padding: var(--s2);
+  border-radius: var(--radius);
+  background: var(--bg-3);
+  box-shadow: 0 0 0 1px var(--hairline);
+  animation: settle 0.14s var(--ease);
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  width: 100%;
+  min-height: 36px;
+  padding: 0 var(--s3);
+  border-radius: var(--radius-s);
+  color: var(--text-2);
+  transition: background 0.14s var(--ease);
+}
+
+.menu-item:hover:not(:disabled) {
+  background: var(--bg-4);
+  color: var(--text);
+}
+
+.menu-item.danger {
+  color: var(--danger);
+}
+
+.breath {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-3);
+  animation: breathe 1.8s ease-in-out infinite;
+}
+
+@keyframes breathe {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@keyframes settle {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

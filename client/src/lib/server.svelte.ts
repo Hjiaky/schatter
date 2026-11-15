@@ -1,0 +1,749 @@
+import { sign, verify, type Identity } from './identity';
+import {
+  authPayload,
+  HISTORY_PAGE,
+  messagePayload,
+  PROTOCOL_VERSION,
+  serverProofPayload,
+  type Channel,
+  type ChannelKind,
+  type ClientMsg,
+  type Member,
+  type Message,
+  type Role,
+  type ServerInfo,
+  type ServerMsg,
+  type VoiceState,
+} from './protocol';
+import { loadJson, randomHex, saveJson, ulid } from './util';
+
+export interface UiMessage extends Message {
+  /** Sent optimistically, not yet confirmed by the server. */
+  pending?: boolean;
+  /** Set when sending failed; holds the reason. */
+  failed?: string;
+  /** Signature check result; `null` while it has not run yet. */
+  verified: boolean | null;
+}
+
+export interface ChannelLog {
+  items: UiMessage[];
+  /** Whether older messages exist on the server. */
+  more: boolean;
+  loaded: boolean;
+  loading: boolean;
+}
+
+export type ConnStatus = 'connecting' | 'ready' | 'offline' | 'needs_invite' | 'error';
+
+export interface ConnHooks {
+  identity(): Identity;
+  isViewing(conn: ServerConn, channelId: string): boolean;
+  onReady(conn: ServerConn): void;
+  onDisconnected(conn: ServerConn): void;
+  onInfo(conn: ServerConn): void;
+  onVoiceAnswer(conn: ServerConn, sdp: string): void;
+  onVoiceOffer(conn: ServerConn, sdp: string): void;
+  onVoiceClosed(conn: ServerConn, reason: string): void;
+  onVoiceState(conn: ServerConn, state: VoiceState, prev: VoiceState | undefined): void;
+}
+
+const PINS_KEY = 'schatter.pins';
+const PENDING_SEQ = Number.MAX_SAFE_INTEGER;
+const SEND_TIMEOUT_MS = 15000;
+
+const sortChannels = (list: Channel[]) =>
+  [...list].sort((a, b) => a.position - b.position || a.name.localeCompare(b.name));
+
+/** One connection to one Schatter server, with all of its reactive state. */
+export class ServerConn {
+  readonly base: string;
+  readonly host: string;
+
+  status = $state<ConnStatus>('offline');
+  /** Human readable reason for `error` / `needs_invite` / `offline`. */
+  error = $state<string | null>(null);
+  errorCode = $state<string | null>(null);
+  /** Transient, non-fatal error from the server (shown as a toast). */
+  notice = $state<string | null>(null);
+
+  info = $state<ServerInfo | null>(null);
+  /** Last known name, shown while offline. */
+  cachedName = $state('');
+  me = $state<Member | null>(null);
+  channels = $state<Channel[]>([]);
+  members = $state<Record<string, Member>>({});
+  /** Voice occupancy by user id (only users currently in a channel). */
+  voice = $state<Record<string, VoiceState>>({});
+  logs = $state<Record<string, ChannelLog>>({});
+  lastRead = $state<Record<string, number>>({});
+  activeChannel = $state<string | null>(null);
+  /** Most recently created invite code (response to `invite_create`). */
+  lastInvite = $state<string | null>(null);
+
+  invite: string | undefined;
+  claim: string | undefined;
+
+  private hooks: ConnHooks;
+  private ws: WebSocket | null = null;
+  private phase: 'hello' | 'auth' | 'ready' = 'hello';
+  private clientNonce = '';
+  private retry = 0;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private disposed = false;
+  /** Live messages that arrived while the first history page was loading. */
+  private buffered = new Map<string, Message[]>();
+  /** `before` cursor of the history request in flight, per channel. */
+  private historyCursor = new Map<string, number | null>();
+  private verifyQueue: { channel: string; id: string }[] = [];
+  private verifyScheduled = false;
+  private sendTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  constructor(base: string, hooks: ConnHooks, cachedName = '') {
+    this.base = base;
+    this.host = new URL(base).host;
+    this.hooks = hooks;
+    this.cachedName = cachedName;
+  }
+
+  get name(): string {
+    return this.info?.name || this.cachedName || this.host;
+  }
+
+  get wsUrl(): string {
+    return this.base.replace(/^http/i, 'ws') + '/ws';
+  }
+
+  get textChannels(): Channel[] {
+    return this.channels.filter((c) => c.kind === 'text');
+  }
+
+  get voiceChannels(): Channel[] {
+    return this.channels.filter((c) => c.kind === 'voice');
+  }
+
+  get canManage(): boolean {
+    return this.me?.role === 'owner' || this.me?.role === 'admin';
+  }
+
+  get hasUnread(): boolean {
+    return this.channels.some((c) => this.isUnread(c));
+  }
+
+  isUnread(c: Channel): boolean {
+    return c.kind === 'text' && c.last_seq > (this.lastRead[c.id] ?? 0);
+  }
+
+  channel(id: string | null): Channel | undefined {
+    return id ? this.channels.find((c) => c.id === id) : undefined;
+  }
+
+  occupants(channelId: string): VoiceState[] {
+    const out = Object.values(this.voice).filter((v) => v.channel === channelId);
+    return out.sort((a, b) => this.memberName(a.user).localeCompare(this.memberName(b.user)));
+  }
+
+  memberName(id: string): string {
+    return this.members[id]?.name ?? `${id.slice(0, 8)}…`;
+  }
+
+  // ---------------------------------------------------------------- lifecycle
+
+  connect(): void {
+    if (this.disposed) return;
+    this.clearTimer();
+    this.closeSocket();
+    this.status = 'connecting';
+    this.phase = 'hello';
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(this.wsUrl);
+    } catch {
+      const mixed = location.protocol === 'https:' && this.base.startsWith('http:');
+      this.fatal(
+        'unreachable',
+        mixed
+          ? 'This page is served over HTTPS and cannot connect to a server without HTTPS.'
+          : 'The server address is not valid.',
+      );
+      return;
+    }
+    this.ws = ws;
+    ws.onopen = () => {
+      if (this.ws !== ws) return;
+      this.clientNonce = randomHex(32);
+      this.sendRaw({ t: 'hello', nonce: this.clientNonce });
+    };
+    ws.onmessage = (ev) => {
+      if (this.ws !== ws || typeof ev.data !== 'string') return;
+      let msg: ServerMsg;
+      try {
+        msg = JSON.parse(ev.data) as ServerMsg;
+      } catch {
+        return;
+      }
+      try {
+        this.handle(msg);
+      } catch (err) {
+        console.error('[schatter] failed to handle frame', msg, err);
+      }
+    };
+    ws.onclose = () => {
+      if (this.ws !== ws) return;
+      this.ws = null;
+      this.onClosed();
+    };
+  }
+
+  /** Reconnect right away, clearing a fatal state. */
+  reconnect(): void {
+    this.retry = 0;
+    this.error = null;
+    this.errorCode = null;
+    this.connect();
+  }
+
+  submitInvite(code: string): void {
+    this.invite = code;
+    this.reconnect();
+  }
+
+  /** Accept a changed server identity (the user explicitly chose to). */
+  trustNewIdentity(): void {
+    const pins = loadJson<Record<string, string>>(PINS_KEY, {});
+    delete pins[this.base];
+    saveJson(PINS_KEY, pins);
+    this.reconnect();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.clearTimer();
+    this.closeSocket();
+    for (const t of this.sendTimers.values()) clearTimeout(t);
+    this.sendTimers.clear();
+    this.status = 'offline';
+  }
+
+  private closeSocket(): void {
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) {
+      ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+      try {
+        ws.close();
+      } catch {
+        /* already closed */
+      }
+    }
+  }
+
+  private clearTimer(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  private onClosed(): void {
+    const wasReady = this.phase === 'ready';
+    this.phase = 'hello';
+    for (const m of this.members ? Object.values(this.members) : []) m.online = false;
+    this.voice = {};
+    this.failPending('Connection lost before the server confirmed this message.');
+    if (wasReady) this.hooks.onDisconnected(this);
+    if (this.disposed || this.status === 'needs_invite' || this.status === 'error') return;
+    this.status = 'offline';
+    this.error = 'Server unreachable. Reconnecting…';
+    const delay = Math.min(30000, 1000 * 2 ** this.retry) * (0.75 + Math.random() * 0.5);
+    this.retry = Math.min(this.retry + 1, 6);
+    this.timer = setTimeout(() => this.connect(), delay);
+  }
+
+  private fatal(code: string, message: string, status: ConnStatus = 'error'): void {
+    this.status = status;
+    this.errorCode = code;
+    this.error = message;
+    this.clearTimer();
+    this.closeSocket();
+  }
+
+  // ------------------------------------------------------------------ sending
+
+  get connected(): boolean {
+    return this.phase === 'ready' && this.ws?.readyState === WebSocket.OPEN;
+  }
+
+  /** Send a frame once authenticated. Returns false if not connected. */
+  send(msg: ClientMsg): boolean {
+    if (!this.connected) return false;
+    return this.sendRaw(msg);
+  }
+
+  private sendRaw(msg: ClientMsg): boolean {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      ws.send(JSON.stringify(msg));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // ----------------------------------------------------------------- receiving
+
+  private handle(msg: ServerMsg): void {
+    if (this.phase === 'hello') {
+      if (msg.t === 'challenge') this.onChallenge(msg);
+      else if (msg.t === 'error') this.fatal(msg.code, msg.message);
+      return;
+    }
+    if (this.phase === 'auth') {
+      if (msg.t === 'ready') this.onReady(msg);
+      else if (msg.t === 'error') {
+        if (msg.code === 'invite_required') {
+          const had = this.invite !== undefined;
+          this.invite = undefined;
+          this.fatal(
+            msg.code,
+            had ? 'That invite is not valid (anymore).' : 'This server is invite-only.',
+            'needs_invite',
+          );
+        } else {
+          this.fatal(msg.code, msg.message || 'The server rejected the login.');
+        }
+      }
+      return;
+    }
+
+    switch (msg.t) {
+      case 'message':
+        this.onMessage(msg.m);
+        break;
+      case 'history':
+        this.onHistory(msg.channel, msg.messages, msg.more);
+        break;
+      case 'member':
+        this.members[msg.member.id] = msg.member;
+        if (this.me && msg.member.id === this.me.id) this.me = msg.member;
+        break;
+      case 'channel': {
+        const idx = this.channels.findIndex((c) => c.id === msg.channel.id);
+        if (idx >= 0) {
+          this.channels[idx] = msg.channel;
+        } else {
+          this.channels.push(msg.channel);
+          if (this.lastRead[msg.channel.id] === undefined) {
+            this.lastRead[msg.channel.id] = msg.channel.last_seq;
+            this.saveRead();
+          }
+        }
+        this.channels = sortChannels(this.channels);
+        if (!this.activeChannel && msg.channel.kind === 'text') this.select(msg.channel.id);
+        break;
+      }
+      case 'channel_deleted': {
+        this.channels = this.channels.filter((c) => c.id !== msg.id);
+        delete this.logs[msg.id];
+        for (const [user, v] of Object.entries(this.voice)) {
+          if (v.channel === msg.id) delete this.voice[user];
+        }
+        if (this.activeChannel === msg.id) {
+          this.activeChannel = null;
+          const next = this.textChannels[0];
+          if (next) this.select(next.id);
+        }
+        break;
+      }
+      case 'server':
+        this.info = msg.server;
+        this.cachedName = msg.server.name;
+        this.hooks.onInfo(this);
+        break;
+      case 'invite':
+        this.lastInvite = msg.code;
+        break;
+      case 'voice_state': {
+        const prev = this.voice[msg.state.user];
+        const before = prev ? { ...prev } : undefined;
+        if (msg.state.channel === null) delete this.voice[msg.state.user];
+        else this.voice[msg.state.user] = msg.state;
+        this.hooks.onVoiceState(this, msg.state, before);
+        break;
+      }
+      case 'voice_answer':
+        this.hooks.onVoiceAnswer(this, msg.sdp);
+        break;
+      case 'voice_offer':
+        this.hooks.onVoiceOffer(this, msg.sdp);
+        break;
+      case 'voice_closed':
+        this.hooks.onVoiceClosed(this, msg.reason);
+        break;
+      case 'error':
+        if (msg.ref && this.markFailed(msg.ref, msg.message)) break;
+        this.notice = msg.message || msg.code;
+        break;
+      default:
+        break;
+    }
+  }
+
+  private onChallenge(msg: Extract<ServerMsg, { t: 'challenge' }>): void {
+    if (msg.v !== PROTOCOL_VERSION) {
+      this.fatal('version', `This server speaks protocol v${msg.v}; this client needs v${PROTOCOL_VERSION}.`);
+      return;
+    }
+    const proof = serverProofPayload(this.clientNonce, msg.nonce);
+    if (!verify(msg.server.id, proof, msg.sig)) {
+      this.fatal('server_proof', 'The server could not prove its identity. Not connecting.');
+      return;
+    }
+    const pins = loadJson<Record<string, string>>(PINS_KEY, {});
+    const pinned = pins[this.base];
+    if (pinned && pinned !== msg.server.id) {
+      this.fatal(
+        'identity_changed',
+        'The identity of this server has changed since you last connected. ' +
+          'This happens when a server is reinstalled, but it can also mean someone is impersonating it.',
+      );
+      return;
+    }
+    this.info = msg.server;
+    this.cachedName = msg.server.name;
+    const id = this.hooks.identity();
+    const sig = sign(id, authPayload(msg.server.id, this.host, msg.nonce));
+    const auth: ClientMsg = { t: 'auth', user: id.pub, sig, name: id.name, host: this.host };
+    if (this.invite) auth.invite = this.invite;
+    if (this.claim) auth.claim = this.claim;
+    this.phase = 'auth';
+    this.sendRaw(auth);
+  }
+
+  private onReady(msg: Extract<ServerMsg, { t: 'ready' }>): void {
+    this.phase = 'ready';
+    this.retry = 0;
+    this.error = null;
+    this.errorCode = null;
+    this.invite = undefined;
+    this.claim = undefined;
+
+    const pins = loadJson<Record<string, string>>(PINS_KEY, {});
+    if (pins[this.base] !== msg.server.id) {
+      pins[this.base] = msg.server.id;
+      saveJson(PINS_KEY, pins);
+    }
+
+    this.info = msg.server;
+    this.cachedName = msg.server.name;
+    this.me = msg.me;
+    this.channels = sortChannels(msg.channels);
+    const members: Record<string, Member> = {};
+    for (const m of msg.members) members[m.id] = m;
+    if (!members[msg.me.id]) members[msg.me.id] = msg.me;
+    this.members = members;
+    const voice: Record<string, VoiceState> = {};
+    for (const v of msg.voice) if (v.channel) voice[v.user] = v;
+    this.voice = voice;
+
+    // History is refetched on demand after a (re)connect.
+    this.logs = {};
+    this.buffered.clear();
+    this.historyCursor.clear();
+    this.verifyQueue = [];
+
+    const read = loadJson<Record<string, number>>(this.readKey, {});
+    let dirty = false;
+    for (const c of this.channels) {
+      if (read[c.id] === undefined) {
+        // First time we see this channel: do not flag its whole past as unread.
+        read[c.id] = c.last_seq;
+        dirty = true;
+      }
+    }
+    this.lastRead = read;
+    if (dirty) this.saveRead();
+
+    if (!this.channel(this.activeChannel) || this.channel(this.activeChannel)?.kind !== 'text') {
+      this.activeChannel = this.textChannels[0]?.id ?? null;
+    }
+    this.status = 'ready';
+    if (this.activeChannel) {
+      this.ensureHistory(this.activeChannel);
+      if (this.hooks.isViewing(this, this.activeChannel)) this.markRead(this.activeChannel);
+    }
+    this.hooks.onInfo(this);
+    this.hooks.onReady(this);
+  }
+
+  // ------------------------------------------------------------------ messages
+
+  private toUi(m: Message, verified: boolean | null = null): UiMessage {
+    return { ...m, verified };
+  }
+
+  private onMessage(m: Message): void {
+    const ch = this.channels.find((c) => c.id === m.channel);
+    if (ch && m.seq > ch.last_seq) ch.last_seq = m.seq;
+
+    const timer = this.sendTimers.get(m.id);
+    if (timer) {
+      clearTimeout(timer);
+      this.sendTimers.delete(m.id);
+    }
+
+    const log = this.logs[m.channel];
+    if (log?.loaded) {
+      this.insertLive(log, m);
+    } else if (log?.loading) {
+      const buf = this.buffered.get(m.channel) ?? [];
+      buf.push(m);
+      this.buffered.set(m.channel, buf);
+    }
+    if (this.hooks.isViewing(this, m.channel)) this.markRead(m.channel);
+  }
+
+  private insertLive(log: ChannelLog, m: Message): void {
+    const existing = log.items.findIndex((x) => x.id === m.id);
+    if (existing >= 0) {
+      if (!log.items[existing].pending) return; // duplicate delivery
+      log.items.splice(existing, 1);
+    }
+    // Confirmed messages stay in seq order, ahead of anything still pending.
+    let at = log.items.length;
+    while (at > 0 && (log.items[at - 1].pending || log.items[at - 1].failed || log.items[at - 1].seq > m.seq)) at--;
+    log.items.splice(at, 0, this.toUi(m));
+    this.queueVerify(m.channel, m.id);
+  }
+
+  private onHistory(channel: string, messages: Message[], more: boolean): void {
+    const log = this.logs[channel];
+    if (!log) return;
+    const cursor = this.historyCursor.get(channel);
+    this.historyCursor.delete(channel);
+    log.loading = false;
+
+    if (!log.loaded || cursor == null) {
+      const keep = log.items.filter((x) => x.pending || x.failed);
+      const seen = new Set<string>();
+      const items: UiMessage[] = [];
+      for (const m of messages) {
+        if (seen.has(m.id)) continue;
+        seen.add(m.id);
+        items.push(this.toUi(m));
+      }
+      for (const m of this.buffered.get(channel) ?? []) {
+        if (seen.has(m.id)) continue;
+        seen.add(m.id);
+        items.push(this.toUi(m));
+      }
+      this.buffered.delete(channel);
+      items.sort((a, b) => a.seq - b.seq);
+      log.items = [...items, ...keep.filter((x) => !seen.has(x.id))];
+      log.more = more;
+      log.loaded = true;
+      for (const m of items) this.queueVerify(channel, m.id);
+      return;
+    }
+
+    const have = new Set(log.items.map((x) => x.id));
+    const older = messages.filter((m) => !have.has(m.id)).map((m) => this.toUi(m));
+    older.sort((a, b) => a.seq - b.seq);
+    log.items = [...older, ...log.items];
+    log.more = more;
+    for (const m of older) this.queueVerify(channel, m.id);
+  }
+
+  /** Load the newest page of a channel if it has not been loaded yet. */
+  ensureHistory(channelId: string): void {
+    const existing = this.logs[channelId];
+    if (existing && (existing.loaded || existing.loading)) return;
+    if (!this.connected) return;
+    this.logs[channelId] = { items: existing?.items ?? [], more: false, loaded: false, loading: true };
+    this.historyCursor.set(channelId, null);
+    this.send({ t: 'history', channel: channelId, limit: HISTORY_PAGE });
+  }
+
+  /** Load one more page of older messages. */
+  loadOlder(channelId: string): void {
+    const log = this.logs[channelId];
+    if (!log || !log.loaded || log.loading || !log.more) return;
+    const first = log.items.find((x) => !x.pending && !x.failed);
+    if (!first) return;
+    log.loading = true;
+    this.historyCursor.set(channelId, first.seq);
+    if (!this.send({ t: 'history', channel: channelId, before: first.seq, limit: HISTORY_PAGE })) {
+      log.loading = false;
+      this.historyCursor.delete(channelId);
+    }
+  }
+
+  sendMessage(channelId: string, content: string): void {
+    const text = content.trim();
+    if (!text || !this.info || !this.me) return;
+    const identity = this.hooks.identity();
+    const id = ulid();
+    const ts = Date.now();
+    const sig = sign(identity, messagePayload(this.info.id, channelId, id, ts, text));
+    const item: UiMessage = {
+      seq: PENDING_SEQ,
+      id,
+      channel: channelId,
+      author: this.me.id,
+      content: text,
+      ts,
+      at: ts,
+      sig,
+      pending: true,
+      verified: true,
+    };
+    let log = this.logs[channelId];
+    if (!log) {
+      this.logs[channelId] = { items: [], more: false, loaded: false, loading: false };
+      log = this.logs[channelId];
+    }
+    log.items.push(item);
+    if (!this.send({ t: 'send', channel: channelId, id, ts, content: text, sig })) {
+      this.markFailed(id, 'Not connected to the server.');
+      return;
+    }
+    this.sendTimers.set(
+      id,
+      setTimeout(() => {
+        this.sendTimers.delete(id);
+        this.markFailed(id, 'The server did not respond.');
+      }, SEND_TIMEOUT_MS),
+    );
+  }
+
+  retryMessage(channelId: string, id: string): void {
+    const log = this.logs[channelId];
+    const idx = log?.items.findIndex((x) => x.id === id) ?? -1;
+    if (!log || idx < 0) return;
+    const [old] = log.items.splice(idx, 1);
+    this.sendMessage(channelId, old.content);
+  }
+
+  discardMessage(channelId: string, id: string): void {
+    const log = this.logs[channelId];
+    const idx = log?.items.findIndex((x) => x.id === id) ?? -1;
+    if (log && idx >= 0) log.items.splice(idx, 1);
+  }
+
+  private markFailed(id: string, reason: string): boolean {
+    for (const log of Object.values(this.logs)) {
+      const item = log.items.find((x) => x.id === id);
+      if (item && item.pending) {
+        item.pending = false;
+        item.failed = reason || 'Sending failed.';
+        const t = this.sendTimers.get(id);
+        if (t) clearTimeout(t);
+        this.sendTimers.delete(id);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private failPending(reason: string): void {
+    for (const log of Object.values(this.logs)) {
+      for (const item of log.items) {
+        if (item.pending) {
+          item.pending = false;
+          item.failed = reason;
+        }
+      }
+    }
+    for (const t of this.sendTimers.values()) clearTimeout(t);
+    this.sendTimers.clear();
+  }
+
+  // ------------------------------------------------------- signature checking
+
+  private queueVerify(channel: string, id: string): void {
+    this.verifyQueue.push({ channel, id });
+    if (this.verifyScheduled) return;
+    this.verifyScheduled = true;
+    setTimeout(() => this.runVerify(), 0);
+  }
+
+  /** Verify signatures in small time slices so long histories never block the UI. */
+  private runVerify(): void {
+    const serverId = this.info?.id;
+    const start = performance.now();
+    while (serverId && this.verifyQueue.length > 0 && performance.now() - start < 8) {
+      const job = this.verifyQueue.pop()!; // newest (visible) first
+      const item = this.logs[job.channel]?.items.find((x) => x.id === job.id);
+      if (!item || item.verified !== null) continue;
+      item.verified = verify(
+        item.author,
+        messagePayload(serverId, item.channel, item.id, item.ts, item.content),
+        item.sig,
+      );
+    }
+    if (serverId && this.verifyQueue.length > 0) {
+      setTimeout(() => this.runVerify(), 0);
+    } else {
+      this.verifyScheduled = false;
+    }
+  }
+
+  // --------------------------------------------------------------- read state
+
+  private get readKey(): string {
+    return `schatter.read.${this.info?.id ?? this.base}`;
+  }
+
+  private saveRead(): void {
+    saveJson(this.readKey, $state.snapshot(this.lastRead));
+  }
+
+  markRead(channelId: string): void {
+    const ch = this.channel(channelId);
+    if (!ch) return;
+    if ((this.lastRead[channelId] ?? -1) >= ch.last_seq) return;
+    this.lastRead[channelId] = ch.last_seq;
+    this.saveRead();
+  }
+
+  select(channelId: string): void {
+    const ch = this.channel(channelId);
+    if (!ch || ch.kind !== 'text') return;
+    this.activeChannel = channelId;
+    this.ensureHistory(channelId);
+    if (this.hooks.isViewing(this, channelId)) this.markRead(channelId);
+  }
+
+  // ------------------------------------------------------------------ actions
+
+  setName(name: string): void {
+    this.send({ t: 'set_name', name });
+  }
+
+  createChannel(name: string, kind: ChannelKind): void {
+    this.send({ t: 'channel_create', name, kind });
+  }
+
+  deleteChannel(id: string): void {
+    this.send({ t: 'channel_delete', id });
+  }
+
+  renameServer(name: string): void {
+    this.send({ t: 'server_rename', name });
+  }
+
+  createInvite(opts: { maxUses?: number; expiresIn?: number } = {}): void {
+    this.lastInvite = null;
+    const msg: ClientMsg = { t: 'invite_create' };
+    if (opts.maxUses) msg.max_uses = opts.maxUses;
+    if (opts.expiresIn) msg.expires_in = opts.expiresIn;
+    this.send(msg);
+  }
+
+  setRole(user: string, role: Role): void {
+    this.send({ t: 'set_role', user, role });
+  }
+
+  inviteLink(code: string): string {
+    return `${this.base}/#invite=${encodeURIComponent(code)}`;
+  }
+}

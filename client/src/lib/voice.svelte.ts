@@ -1,0 +1,610 @@
+import type { VoiceState } from './protocol';
+import type { ServerConn } from './server.svelte';
+import type { Settings } from './settings.svelte';
+
+export type VoiceStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'failed';
+
+interface Meter {
+  source: MediaStreamAudioSourceNode;
+  analyser: AnalyserNode;
+  lastLoud: number;
+}
+
+interface Remote {
+  stream: MediaStream;
+  el: HTMLAudioElement;
+  meter: Meter | null;
+}
+
+const SPEAK_THRESHOLD = 0.012;
+const SPEAK_HOLD_MS = 280;
+const NO_REJOIN = new Set(['moved', 'channel_deleted', 'left']);
+
+/**
+ * Ask Opus for in-band FEC and DTX. The fmtp of the *remote* description is
+ * what steers our encoder, so this is applied to every SDP the server sends
+ * and (harmlessly) to the copies of our own SDP that we send to the server.
+ */
+export function tuneOpus(sdp: string): string {
+  const pts = new Set([...sdp.matchAll(/^a=rtpmap:(\d+) opus\/48000/gim)].map((m) => m[1]));
+  let out = sdp;
+  for (const pt of pts) {
+    const fmtp = new RegExp(`^a=fmtp:${pt} ([^\\r\\n]*)`, 'gm');
+    if (fmtp.test(out)) {
+      out = out.replace(new RegExp(`^a=fmtp:${pt} ([^\\r\\n]*)`, 'gm'), (_all, params: string) => {
+        let p = params;
+        if (!/useinbandfec=/.test(p)) p += ';useinbandfec=1';
+        if (!/usedtx=/.test(p)) p += ';usedtx=1';
+        return `a=fmtp:${pt} ${p}`;
+      });
+    } else {
+      out = out.replace(
+        new RegExp(`^(a=rtpmap:${pt} opus\\/48000[^\\r\\n]*)`, 'gim'),
+        `$1\r\na=fmtp:${pt} useinbandfec=1;usedtx=1`,
+      );
+    }
+  }
+  return out;
+}
+
+function describeMediaError(err: unknown): string {
+  const name = (err as { name?: string })?.name;
+  switch (name) {
+    case 'NotAllowedError':
+    case 'SecurityError':
+      return 'Microphone access was denied. Allow it in your browser to talk.';
+    case 'NotFoundError':
+    case 'OverconstrainedError':
+      return 'No microphone was found.';
+    case 'NotReadableError':
+      return 'The microphone is in use by another application.';
+    default:
+      return (err as Error)?.message || 'Could not start voice.';
+  }
+}
+
+/** The single, app-wide voice session (at most one channel across all servers). */
+export class Voice {
+  conn = $state<ServerConn | null>(null);
+  channelId = $state<string | null>(null);
+  status = $state<VoiceStatus>('idle');
+  error = $state<string | null>(null);
+  muted = $state(false);
+  deafened = $state(false);
+  pttDown = $state(false);
+  /** user id -> currently speaking (includes ourselves). */
+  speaking = $state<Record<string, boolean>>({});
+
+  private settings: Settings;
+  private pc: RTCPeerConnection | null = null;
+  private stream: MediaStream | null = null;
+  private sender: RTCRtpSender | null = null;
+  private ctx: AudioContext | null = null;
+  private localMeter: Meter | null = null;
+  private remotes = new Map<string, Remote>();
+  private queue: Promise<void> = Promise.resolve();
+  /** Bumped whenever the session is torn down, to cancel stale async work. */
+  private gen = 0;
+  private rejoinUsed = false;
+  private meterTimer: ReturnType<typeof setInterval> | null = null;
+  private mutedBeforeDeafen = false;
+  private announced = false;
+  /** Whether the server answered the current join attempt. */
+  private answered = false;
+  /**
+   * After we abandon a broken connection ourselves, the server may still
+   * report that old connection as closed. One such report is ignored.
+   */
+  private staleCloses = 0;
+  private watchdog: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(settings: Settings) {
+    this.settings = settings;
+    window.addEventListener('keydown', (e) => this.onKey(e, true));
+    window.addEventListener('keyup', (e) => this.onKey(e, false));
+    window.addEventListener('blur', () => {
+      if (this.pttDown) {
+        this.pttDown = false;
+        this.applyGate();
+      }
+    });
+  }
+
+  get supported(): boolean {
+    return typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia && 'RTCPeerConnection' in window;
+  }
+
+  get active(): boolean {
+    return this.status !== 'idle';
+  }
+
+  isIn(conn: ServerConn, channelId: string): boolean {
+    return this.conn === conn && this.channelId === channelId && this.status !== 'idle';
+  }
+
+  // -------------------------------------------------------------------- public
+
+  async join(conn: ServerConn, channelId: string): Promise<void> {
+    if (this.isIn(conn, channelId) && this.status !== 'failed') return;
+    this.rejoinUsed = false;
+    await this.start(conn, channelId);
+  }
+
+  leave(): void {
+    const wasConnected = this.status === 'connected';
+    this.release(true);
+    this.conn = null;
+    this.channelId = null;
+    this.status = 'idle';
+    this.error = null;
+    if (wasConnected) this.blip('leave');
+  }
+
+  setMuted(muted: boolean): void {
+    if (!muted && this.deafened) {
+      this.setDeafened(false);
+      this.muted = false;
+    } else {
+      this.muted = muted;
+    }
+    this.applyGate();
+    this.sendState();
+  }
+
+  setDeafened(deafened: boolean): void {
+    if (deafened === this.deafened) return;
+    if (deafened) {
+      this.mutedBeforeDeafen = this.muted;
+      this.muted = true;
+    } else {
+      this.muted = this.mutedBeforeDeafen;
+    }
+    this.deafened = deafened;
+    for (const r of this.remotes.values()) r.el.muted = deafened;
+    this.applyGate();
+    this.sendState();
+  }
+
+  setUserVolume(user: string, volume: number): void {
+    const v = Math.min(1, Math.max(0, volume));
+    this.settings.data.volumes[user] = v;
+    this.settings.save();
+    const r = this.remotes.get(user);
+    if (r) r.el.volume = v;
+  }
+
+  /** Re-acquire the microphone after device / processing settings changed. */
+  async refreshInput(): Promise<void> {
+    this.applyGate();
+    if (!this.pc || !this.sender || !this.stream) return;
+    const gen = this.gen;
+    try {
+      const stream = await this.acquire();
+      if (gen !== this.gen) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      await this.sender.replaceTrack(stream.getAudioTracks()[0]);
+      this.stream.getTracks().forEach((t) => t.stop());
+      this.stream = stream;
+      this.attachLocalMeter(stream);
+      this.applyGate();
+    } catch (err) {
+      this.error = describeMediaError(err);
+    }
+  }
+
+  /** Called when the push-to-talk / voice-activity mode changed. */
+  applyGate(): void {
+    const track = this.stream?.getAudioTracks()[0];
+    if (!track) return;
+    const open = !this.muted && (this.settings.data.mode === 'vad' || this.pttDown);
+    track.enabled = open;
+  }
+
+  async listInputs(): Promise<MediaDeviceInfo[]> {
+    if (!navigator.mediaDevices?.enumerateDevices) return [];
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      return all.filter((d) => d.kind === 'audioinput');
+    } catch {
+      return [];
+    }
+  }
+
+  // ------------------------------------------------------- connection callbacks
+
+  onAnswer(conn: ServerConn, sdp: string): void {
+    if (conn !== this.conn || !this.pc) return;
+    const pc = this.pc;
+    this.enqueue(async () => {
+      await pc.setRemoteDescription({ type: 'answer', sdp: tuneOpus(sdp) });
+      this.answered = true;
+      this.staleCloses = 0;
+      if (this.muted || this.deafened) this.sendState();
+    });
+  }
+
+  onOffer(conn: ServerConn, sdp: string): void {
+    if (conn !== this.conn || !this.pc) return;
+    const pc = this.pc;
+    this.enqueue(async () => {
+      await pc.setRemoteDescription({ type: 'offer', sdp: tuneOpus(sdp) });
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      const local = pc.localDescription?.sdp ?? answer.sdp ?? '';
+      conn.send({ t: 'voice_sdp', sdp: tuneOpus(local) });
+    });
+  }
+
+  onClosed(conn: ServerConn, reason: string): void {
+    if (conn !== this.conn || this.status === 'idle') return;
+    if (!this.answered && this.staleCloses > 0 && !NO_REJOIN.has(reason)) {
+      this.staleCloses--;
+      return;
+    }
+    if (NO_REJOIN.has(reason)) {
+      this.release(false);
+      this.conn = null;
+      this.channelId = null;
+      this.status = 'idle';
+      this.error =
+        reason === 'moved'
+          ? 'Voice was taken over by another of your devices.'
+          : reason === 'channel_deleted'
+            ? 'The voice channel was deleted.'
+            : null;
+      this.blip('leave');
+      return;
+    }
+    void this.recover(false, `Voice connection closed (${reason}).`);
+  }
+
+  onState(conn: ServerConn, state: VoiceState, prev: VoiceState | undefined): void {
+    if (conn !== this.conn || !this.channelId) return;
+    const me = conn.me?.id;
+    if (state.user === me) return;
+    const here = state.channel === this.channelId;
+    const wasHere = prev?.channel === this.channelId;
+    if (here && !wasHere) this.blip('join');
+    if (!here && wasHere) {
+      this.blip('leave');
+      this.removeRemote(state.user);
+    }
+  }
+
+  onConnDisconnected(conn: ServerConn): void {
+    if (conn !== this.conn) return;
+    if (this.status === 'idle' || this.status === 'failed') return;
+    this.release(false);
+    this.status = 'reconnecting';
+  }
+
+  onConnReady(conn: ServerConn): void {
+    if (conn !== this.conn || this.status !== 'reconnecting' || this.pc) return;
+    const channel = this.channelId;
+    if (channel && conn.channel(channel)) {
+      void this.start(conn, channel);
+    } else {
+      this.conn = null;
+      this.channelId = null;
+      this.status = 'idle';
+    }
+  }
+
+  /** The active server was removed from the list. */
+  onConnRemoved(conn: ServerConn): void {
+    if (conn === this.conn) this.leave();
+  }
+
+  // ------------------------------------------------------------------ internals
+
+  private async start(conn: ServerConn, channelId: string, staleCloses = 0): Promise<void> {
+    if (!this.supported) {
+      this.conn = conn;
+      this.channelId = channelId;
+      this.status = 'failed';
+      this.error = window.isSecureContext
+        ? 'This browser does not support voice.'
+        : 'Voice needs a secure connection. Open this server over HTTPS (or via localhost) to use the microphone.';
+      return;
+    }
+    this.release(true);
+    this.staleCloses = staleCloses;
+    const gen = this.gen;
+    this.conn = conn;
+    this.channelId = channelId;
+    this.status = 'connecting';
+    this.error = null;
+    this.announced = false;
+    this.answered = false;
+
+    try {
+      this.ensureContext();
+      const stream = await this.acquire();
+      if (gen !== this.gen) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      this.stream = stream;
+      const track = stream.getAudioTracks()[0];
+      const pc = new RTCPeerConnection({ bundlePolicy: 'max-bundle' });
+      this.pc = pc;
+      const transceiver = pc.addTransceiver(track, { direction: 'sendonly', streams: [stream] });
+      this.sender = transceiver.sender;
+      pc.ontrack = (e) => this.onTrack(e);
+      pc.onconnectionstatechange = () => this.onPcState(pc);
+      this.attachLocalMeter(stream);
+      this.applyGate();
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      if (gen !== this.gen) return;
+      const sdp = tuneOpus(pc.localDescription?.sdp ?? offer.sdp ?? '');
+      if (!conn.send({ t: 'voice_join', channel: channelId, sdp })) {
+        throw new Error('Not connected to the server.');
+      }
+      this.startMeter();
+      this.watchdog = setTimeout(() => {
+        if (gen !== this.gen || this.status === 'connected') return;
+        void this.recover(true, 'Voice could not connect. The server may be unreachable over UDP.');
+      }, 20000);
+    } catch (err) {
+      if (gen !== this.gen) return;
+      this.release(false);
+      this.status = 'failed';
+      this.error = describeMediaError(err);
+    }
+  }
+
+  private async acquire(): Promise<MediaStream> {
+    const s = this.settings.data;
+    const base: MediaTrackConstraints = {
+      echoCancellation: s.echoCancellation,
+      noiseSuppression: s.noiseSuppression,
+      autoGainControl: s.autoGainControl,
+      channelCount: 1,
+    };
+    if (s.inputDevice) {
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          audio: { ...base, deviceId: { exact: s.inputDevice } },
+        });
+      } catch (err) {
+        const name = (err as { name?: string })?.name;
+        if (name !== 'OverconstrainedError' && name !== 'NotFoundError') throw err;
+        // The saved device is gone: fall back to the default one.
+      }
+    }
+    return navigator.mediaDevices.getUserMedia({ audio: base });
+  }
+
+  /** Recover from a dead media connection, at most once per successful connect. */
+  private async recover(sendLeave: boolean, why: string): Promise<void> {
+    const conn = this.conn;
+    const channel = this.channelId;
+    if (!conn || !channel) return;
+    if (this.rejoinUsed || !conn.connected) {
+      this.release(sendLeave);
+      if (!conn.connected) {
+        this.status = 'reconnecting'; // rejoined once the server is back
+        return;
+      }
+      this.status = 'failed';
+      this.error = why;
+      return;
+    }
+    this.rejoinUsed = true;
+    const stale = sendLeave && this.pc ? 1 : 0;
+    this.release(sendLeave);
+    this.status = 'reconnecting';
+    await this.start(conn, channel, stale);
+  }
+
+  /** Free all media resources. Keeps `conn` / `channelId` for the caller to decide. */
+  private release(sendLeave: boolean): void {
+    this.gen++;
+    this.queue = Promise.resolve();
+    this.staleCloses = 0;
+    if (this.watchdog) clearTimeout(this.watchdog);
+    this.watchdog = null;
+    if (sendLeave && this.pc && this.conn) this.conn.send({ t: 'voice_leave' });
+    if (this.pc) {
+      this.pc.ontrack = null;
+      this.pc.onconnectionstatechange = null;
+      try {
+        this.pc.close();
+      } catch {
+        /* ignore */
+      }
+    }
+    this.pc = null;
+    this.sender = null;
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.stream = null;
+    this.detachMeter(this.localMeter);
+    this.localMeter = null;
+    for (const user of [...this.remotes.keys()]) this.removeRemote(user);
+    if (this.meterTimer) clearInterval(this.meterTimer);
+    this.meterTimer = null;
+    this.speaking = {};
+  }
+
+  private enqueue(job: () => Promise<void>): void {
+    const gen = this.gen;
+    this.queue = this.queue
+      .then(async () => {
+        if (gen !== this.gen) return;
+        await job();
+      })
+      .catch((err) => {
+        if (gen !== this.gen) return;
+        console.warn('[schatter] voice negotiation failed', err);
+        void this.recover(true, 'Voice negotiation failed.');
+      });
+  }
+
+  private onPcState(pc: RTCPeerConnection): void {
+    if (pc !== this.pc) return;
+    switch (pc.connectionState) {
+      case 'connected':
+        this.status = 'connected';
+        this.error = null;
+        this.rejoinUsed = false;
+        if (!this.announced) {
+          this.announced = true;
+          this.blip('join');
+        }
+        break;
+      case 'disconnected':
+        this.status = 'reconnecting';
+        break;
+      case 'failed':
+        void this.recover(true, 'Voice connection lost.');
+        break;
+      default:
+        break;
+    }
+  }
+
+  private onTrack(e: RTCTrackEvent): void {
+    const stream = e.streams[0];
+    if (!stream) return;
+    const user = stream.id;
+    this.removeRemote(user);
+    const el = new Audio();
+    el.autoplay = true;
+    el.srcObject = stream;
+    el.volume = this.settings.volumeOf(user);
+    el.muted = this.deafened;
+    void el.play().catch(() => {
+      /* autoplay is allowed after the join click; ignore otherwise */
+    });
+    const remote: Remote = { stream, el, meter: this.makeMeter(stream) };
+    this.remotes.set(user, remote);
+    e.track.addEventListener('ended', () => {
+      if (this.remotes.get(user) === remote) this.removeRemote(user);
+    });
+  }
+
+  private removeRemote(user: string): void {
+    const r = this.remotes.get(user);
+    if (!r) return;
+    this.remotes.delete(user);
+    this.detachMeter(r.meter);
+    r.el.pause();
+    r.el.srcObject = null;
+    if (this.speaking[user]) delete this.speaking[user];
+  }
+
+  private sendState(): void {
+    if (!this.conn || !this.pc) return;
+    this.conn.send({ t: 'voice_state', muted: this.muted, deafened: this.deafened });
+  }
+
+  private onKey(e: KeyboardEvent, down: boolean): void {
+    if (this.settings.data.mode !== 'ptt' || e.code !== this.settings.data.pttKey) return;
+    if (down && e.repeat) return;
+    if (this.pttDown === down) return;
+    this.pttDown = down;
+    this.applyGate();
+  }
+
+  // --------------------------------------------------------------------- audio
+
+  private ensureContext(): AudioContext | null {
+    if (!this.ctx) {
+      const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!Ctor) return null;
+      try {
+        this.ctx = new Ctor();
+      } catch {
+        return null;
+      }
+    }
+    if (this.ctx.state === 'suspended') void this.ctx.resume().catch(() => {});
+    return this.ctx;
+  }
+
+  private makeMeter(stream: MediaStream): Meter | null {
+    const ctx = this.ensureContext();
+    if (!ctx) return null;
+    try {
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      source.connect(analyser);
+      return { source, analyser, lastLoud: 0 };
+    } catch {
+      return null;
+    }
+  }
+
+  private detachMeter(m: Meter | null): void {
+    if (!m) return;
+    try {
+      m.source.disconnect();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  private attachLocalMeter(stream: MediaStream): void {
+    this.detachMeter(this.localMeter);
+    this.localMeter = this.makeMeter(stream);
+  }
+
+  private startMeter(): void {
+    if (this.meterTimer) clearInterval(this.meterTimer);
+    const buf = new Float32Array(512);
+    const level = (m: Meter): number => {
+      m.analyser.getFloatTimeDomainData(buf);
+      let sum = 0;
+      for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+      return Math.sqrt(sum / buf.length);
+    };
+    const update = (user: string, m: Meter | null, allowed: boolean, now: number) => {
+      if (!m) return;
+      if (allowed && level(m) > SPEAK_THRESHOLD) m.lastLoud = now;
+      const speaking = allowed && now - m.lastLoud < SPEAK_HOLD_MS;
+      if (!!this.speaking[user] !== speaking) {
+        if (speaking) this.speaking[user] = true;
+        else delete this.speaking[user];
+      }
+    };
+    this.meterTimer = setInterval(() => {
+      const now = performance.now();
+      const me = this.conn?.me?.id;
+      const track = this.stream?.getAudioTracks()[0];
+      if (me) update(me, this.localMeter, !!track?.enabled && this.status === 'connected', now);
+      for (const [user, r] of this.remotes) {
+        const st = this.conn?.voice[user];
+        update(user, r.meter, !st?.muted, now);
+      }
+    }, 50);
+  }
+
+  /** Short, soft notification tone for joins and leaves. */
+  private blip(kind: 'join' | 'leave'): void {
+    if (!this.settings.data.sounds) return;
+    const ctx = this.ensureContext();
+    if (!ctx || ctx.state !== 'running') return;
+    try {
+      const t0 = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const [from, to] = kind === 'join' ? [520, 780] : [600, 400];
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(from, t0);
+      osc.frequency.exponentialRampToValueAtTime(to, t0 + 0.11);
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.exponentialRampToValueAtTime(0.07, t0 + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.16);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + 0.18);
+    } catch {
+      /* sounds are best effort */
+    }
+  }
+}

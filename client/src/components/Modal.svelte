@@ -1,0 +1,111 @@
+<script lang="ts">
+  import type { Snippet } from 'svelte';
+  import Icon from './Icon.svelte';
+
+  let {
+    title,
+    onclose,
+    wide = false,
+    children,
+  }: { title: string; onclose: () => void; wide?: boolean; children: Snippet } = $props();
+
+  let panel = $state<HTMLDivElement>();
+
+  function onKey(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      onclose();
+      return;
+    }
+    if (e.key !== 'Tab' || !panel) return;
+    // Keep keyboard focus inside the dialog.
+    const focusable = panel.querySelectorAll<HTMLElement>(
+      'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])',
+    );
+    if (focusable.length === 0) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    const active = document.activeElement;
+    if (e.shiftKey && (active === first || !panel.contains(active))) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && (active === last || !panel.contains(active))) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
+  $effect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    if (panel && !panel.contains(document.activeElement)) panel.focus();
+    return () => previous?.focus?.();
+  });
+</script>
+
+<svelte:window onkeydown={onKey} />
+
+<div class="backdrop" role="presentation" onpointerdown={(e) => e.target === e.currentTarget && onclose()}>
+  <div class="panel" class:wide role="dialog" aria-modal="true" aria-label={title} tabindex="-1" bind:this={panel}>
+    <header>
+      <h2>{title}</h2>
+      <button class="icon-btn" aria-label="Close" onclick={onclose}><Icon name="x" /></button>
+    </header>
+    <div class="content scroll">
+      {@render children()}
+    </div>
+  </div>
+</div>
+
+<style>
+  .backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: grid;
+    place-items: center;
+    padding: var(--s4);
+    background: var(--veil);
+    animation: fade 0.16s var(--ease);
+  }
+
+  .panel {
+    width: min(416px, 100%);
+    max-height: min(720px, 100%);
+    display: flex;
+    flex-direction: column;
+    border-radius: 14px;
+    background: var(--bg-2);
+    box-shadow: 0 0 0 1px var(--hairline);
+    outline: none;
+    animation: settle 0.18s var(--ease);
+  }
+
+  .panel.wide {
+    width: min(520px, 100%);
+  }
+
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s3);
+    padding: var(--s5) var(--s4) var(--s2) var(--s5);
+  }
+
+  h2 {
+    font-size: var(--fs-l);
+    line-height: 1.3;
+  }
+
+  .content {
+    padding: var(--s2) var(--s5) var(--s5);
+    display: grid;
+    gap: var(--s4);
+  }
+
+  @keyframes fade {
+    from {
+      opacity: 0;
+    }
+  }
+</style>

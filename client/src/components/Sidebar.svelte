@@ -1,0 +1,558 @@
+<script lang="ts">
+  import { app } from '../lib/app.svelte';
+  import { dismissable } from '../lib/actions';
+  import type { Channel } from '../lib/protocol';
+  import type { ServerConn } from '../lib/server.svelte';
+  import { copyText } from '../lib/util';
+  import Avatar from './Avatar.svelte';
+  import Icon from './Icon.svelte';
+
+  let { conn }: { conn: ServerConn | null } = $props();
+
+  const voice = app.voice;
+  let menuOpen = $state(false);
+  /** `${channelId}:${userId}` of the occupant whose volume popover is open. */
+  let volumeFor = $state<string | null>(null);
+
+  const ready = $derived(conn?.status === 'ready');
+  const voiceChannelName = $derived(voice.conn?.channel(voice.channelId)?.name ?? '');
+  const voiceLine = $derived(
+    voice.status === 'connected'
+      ? 'Voice connected'
+      : voice.status === 'connecting'
+        ? 'Connecting'
+        : voice.status === 'reconnecting'
+          ? 'Reconnecting'
+          : 'Voice unavailable',
+  );
+
+  function menu(run: () => void) {
+    menuOpen = false;
+    run();
+  }
+
+  function confirmDelete(c: Channel) {
+    if (!conn) return;
+    const target = conn;
+    app.dialog = {
+      kind: 'confirm',
+      title: `Delete ${c.kind === 'text' ? '#' : ''}${c.name}?`,
+      body:
+        c.kind === 'text'
+          ? 'The channel and all of its messages are removed for everyone.'
+          : 'Everyone in the channel is disconnected.',
+      action: 'Delete',
+      danger: true,
+      run: () => target.deleteChannel(c.id),
+    };
+  }
+
+  function confirmRemove() {
+    if (!conn) return;
+    const target = conn;
+    app.dialog = {
+      kind: 'confirm',
+      title: `Remove ${target.name}?`,
+      body: 'It disappears from your list. Your membership on the server stays, and you can add it again any time.',
+      action: 'Remove',
+      danger: true,
+      run: () => app.removeServer(target.base),
+    };
+  }
+</script>
+
+<div class="sidebar">
+  <header>
+    {#if conn}
+      <button
+        class="title"
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        data-testid="server-menu"
+        onclick={() => (menuOpen = !menuOpen)}
+      >
+        <span class="truncate">{conn.name}</span>
+        <span class="chev"><Icon name="chevron" size={16} /></span>
+      </button>
+      {#if menuOpen}
+        <div class="popover server-menu" role="menu" use:dismissable={() => (menuOpen = false)}>
+          {#if ready && conn.canManage}
+            <button
+              class="menu-item"
+              role="menuitem"
+              data-testid="menu-invite"
+              onclick={() => menu(() => (app.dialog = { kind: 'invite', conn }))}
+            >
+              Invite people
+            </button>
+            <button
+              class="menu-item"
+              role="menuitem"
+              data-testid="menu-new-text"
+              onclick={() => menu(() => (app.dialog = { kind: 'create-channel', conn, channelKind: 'text' }))}
+            >
+              New text channel
+            </button>
+            <button
+              class="menu-item"
+              role="menuitem"
+              data-testid="menu-new-voice"
+              onclick={() => menu(() => (app.dialog = { kind: 'create-channel', conn, channelKind: 'voice' }))}
+            >
+              New voice channel
+            </button>
+          {/if}
+          {#if ready && conn.me?.role === 'owner'}
+            <button
+              class="menu-item"
+              role="menuitem"
+              data-testid="menu-rename"
+              onclick={() => menu(() => (app.dialog = { kind: 'rename-server', conn }))}
+            >
+              Rename server
+            </button>
+          {/if}
+          <button class="menu-item" role="menuitem" onclick={() => menu(() => void copyText(conn.base))}>
+            Copy address
+          </button>
+          <button class="menu-item danger" role="menuitem" onclick={() => menu(confirmRemove)}>
+            Remove from list
+          </button>
+        </div>
+      {/if}
+    {:else}
+      <span class="title static">Schatter</span>
+    {/if}
+  </header>
+
+  <div class="channels scroll">
+    {#if conn && ready}
+      <section aria-label="Text channels">
+        <div class="section-head">
+          <span class="label">Text</span>
+          {#if conn.canManage}
+            <button
+              class="icon-btn reveal"
+              aria-label="New text channel"
+              onclick={() => (app.dialog = { kind: 'create-channel', conn, channelKind: 'text' })}
+            >
+              <Icon name="plus" size={16} />
+            </button>
+          {/if}
+        </div>
+        {#each conn.textChannels as c (c.id)}
+          <div class="row" class:active={c.id === conn.activeChannel} class:unread={conn.isUnread(c)}>
+            <button
+              class="channel"
+              data-testid="channel-{c.name}"
+              aria-current={c.id === conn.activeChannel ? 'page' : undefined}
+              onclick={() => app.selectChannel(conn, c.id)}
+            >
+              <span class="glyph"><Icon name="hash" size={16} /></span>
+              <span class="truncate">{c.name}</span>
+              {#if conn.isUnread(c)}<span class="dot" aria-label="Unread"></span>{/if}
+            </button>
+            {#if conn.canManage}
+              <button class="icon-btn reveal" aria-label="Delete {c.name}" onclick={() => confirmDelete(c)}>
+                <Icon name="trash" size={16} />
+              </button>
+            {/if}
+          </div>
+        {/each}
+      </section>
+
+      <section aria-label="Voice channels">
+        <div class="section-head">
+          <span class="label">Voice</span>
+          {#if conn.canManage}
+            <button
+              class="icon-btn reveal"
+              aria-label="New voice channel"
+              onclick={() => (app.dialog = { kind: 'create-channel', conn, channelKind: 'voice' })}
+            >
+              <Icon name="plus" size={16} />
+            </button>
+          {/if}
+        </div>
+        {#each conn.voiceChannels as c (c.id)}
+          {@const here = voice.isIn(conn, c.id)}
+          <div class="row" class:active={here}>
+            <button
+              class="channel"
+              data-testid="channel-{c.name}"
+              aria-pressed={here}
+              onclick={() => void voice.join(conn, c.id)}
+            >
+              <span class="glyph"><Icon name="speaker" size={16} /></span>
+              <span class="truncate">{c.name}</span>
+            </button>
+            {#if conn.canManage}
+              <button class="icon-btn reveal" aria-label="Delete {c.name}" onclick={() => confirmDelete(c)}>
+                <Icon name="trash" size={16} />
+              </button>
+            {/if}
+          </div>
+          <ul class="occupants">
+            {#each conn.occupants(c.id) as o (o.user)}
+              {@const self = o.user === conn.me?.id}
+              {@const key = `${c.id}:${o.user}`}
+              <li>
+                <button
+                  class="occupant"
+                  data-testid="voice-user-{o.user}"
+                  data-speaking={here && voice.speaking[o.user] ? 'true' : 'false'}
+                  disabled={self || !here}
+                  title={self || !here ? undefined : 'Adjust volume'}
+                  onclick={() => (volumeFor = volumeFor === key ? null : key)}
+                >
+                  <Avatar
+                    id={o.user}
+                    name={conn.memberName(o.user)}
+                    size={24}
+                    speaking={here && !!voice.speaking[o.user]}
+                  />
+                  <span class="truncate">{conn.memberName(o.user)}</span>
+                  {#if o.deafened}
+                    <span class="state" title="Deafened"><Icon name="headphones-off" size={14} /></span>
+                  {:else if o.muted}
+                    <span class="state" title="Muted"><Icon name="mic-off" size={14} /></span>
+                  {/if}
+                </button>
+                {#if volumeFor === key}
+                  <div class="popover volume" use:dismissable={() => (volumeFor = null)}>
+                    <label class="field">
+                      <span class="label">Volume of {conn.memberName(o.user)}</span>
+                      <input
+                        type="range"
+                        min="0"
+                        max="100"
+                        step="1"
+                        value={Math.round(app.settings.volumeOf(o.user) * 100)}
+                        oninput={(e) => voice.setUserVolume(o.user, Number(e.currentTarget.value) / 100)}
+                      />
+                    </label>
+                  </div>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/each}
+      </section>
+    {/if}
+  </div>
+
+  {#if voice.active}
+    <div class="voice" class:live={voice.status === 'connected'} data-testid="voice-panel" data-status={voice.status}>
+      <div class="voice-text">
+        <span class="voice-status" role="status">{voiceLine}</span>
+        <span class="hint truncate">
+          {#if voice.status === 'failed' && voice.error}
+            {voice.error}
+          {:else}
+            {voiceChannelName}{voice.conn && voice.conn !== conn ? ` · ${voice.conn.name}` : ''}
+          {/if}
+        </span>
+      </div>
+      <div class="voice-actions">
+        <button
+          class="icon-btn"
+          class:on={voice.muted}
+          data-testid="voice-mute"
+          aria-label={voice.muted ? 'Unmute' : 'Mute'}
+          aria-pressed={voice.muted}
+          title={voice.muted ? 'Unmute' : 'Mute'}
+          onclick={() => voice.setMuted(!voice.muted)}
+        >
+          <Icon name={voice.muted ? 'mic-off' : 'mic'} />
+        </button>
+        <button
+          class="icon-btn"
+          class:on={voice.deafened}
+          data-testid="voice-deafen"
+          aria-label={voice.deafened ? 'Undeafen' : 'Deafen'}
+          aria-pressed={voice.deafened}
+          title={voice.deafened ? 'Undeafen' : 'Deafen'}
+          onclick={() => voice.setDeafened(!voice.deafened)}
+        >
+          <Icon name={voice.deafened ? 'headphones-off' : 'headphones'} />
+        </button>
+        <button
+          class="icon-btn"
+          data-testid="voice-leave"
+          aria-label="Leave voice"
+          title="Leave voice"
+          onclick={() => voice.leave()}
+        >
+          <Icon name="hangup" />
+        </button>
+      </div>
+    </div>
+  {:else if voice.error}
+    <button class="voice note" onclick={() => (voice.error = null)} title="Dismiss">
+      <span class="hint">{voice.error}</span>
+    </button>
+  {/if}
+
+  <button class="me" aria-label="Settings" data-testid="open-settings" onclick={() => (app.dialog = { kind: 'settings' })}>
+    <Avatar
+      id={app.identity.pub}
+      name={app.identity.name}
+      size={32}
+      speaking={!!voice.conn?.me && !!voice.speaking[voice.conn.me.id]}
+    />
+    <span class="truncate">{app.identity.name}</span>
+    <span class="gear"><Icon name="sliders" size={16} /></span>
+  </button>
+</div>
+
+<style>
+  .sidebar {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    background: var(--bg-1);
+  }
+
+  header {
+    position: relative;
+    height: 56px;
+    flex: none;
+    display: flex;
+    align-items: center;
+    padding: 0 var(--s2);
+  }
+
+  .title {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    width: 100%;
+    height: 40px;
+    padding: 0 var(--s2);
+    border-radius: var(--radius-s);
+    font-weight: 500;
+    transition: background 0.14s var(--ease);
+  }
+
+  .title.static {
+    cursor: default;
+  }
+
+  button.title:hover,
+  button.title[aria-expanded='true'] {
+    background: var(--bg-3);
+  }
+
+  .chev {
+    margin-left: auto;
+    color: var(--text-3);
+    opacity: 0;
+    transition: opacity 0.14s var(--ease);
+  }
+
+  .title:hover .chev,
+  .title:focus-visible .chev,
+  .title[aria-expanded='true'] .chev {
+    opacity: 1;
+  }
+
+  .server-menu {
+    top: 52px;
+    left: var(--s2);
+    right: var(--s2);
+  }
+
+  .channels {
+    flex: 1;
+    min-height: 0;
+    padding: var(--s2) var(--s2) var(--s4);
+    display: flex;
+    flex-direction: column;
+    gap: var(--s4);
+  }
+
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 32px;
+    padding-left: var(--s2);
+  }
+
+  .row {
+    display: flex;
+    align-items: center;
+    border-radius: var(--radius-s);
+    color: var(--text-2);
+    transition: background 0.14s var(--ease);
+  }
+
+  .row:hover {
+    background: var(--bg-2);
+  }
+
+  .row.active {
+    background: var(--bg-3);
+    color: var(--text);
+  }
+
+  .row.unread {
+    color: var(--text);
+  }
+
+  .channel {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    height: 36px;
+    padding: 0 var(--s2);
+    border-radius: var(--radius-s);
+  }
+
+  .glyph {
+    color: var(--text-3);
+  }
+
+  .dot {
+    width: 6px;
+    height: 6px;
+    margin-left: auto;
+    flex: none;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+
+  /* Secondary controls stay out of sight until they are wanted. */
+  .reveal {
+    opacity: 0;
+    width: 28px;
+    height: 28px;
+    margin-right: var(--s1);
+  }
+
+  .row:hover .reveal,
+  .section-head:hover .reveal,
+  .reveal:focus-visible {
+    opacity: 1;
+  }
+
+  @media (hover: none) {
+    .reveal {
+      opacity: 1;
+    }
+  }
+
+  .occupants {
+    list-style: none;
+    margin: 0;
+    padding: 0 0 0 var(--s5);
+  }
+
+  .occupants li {
+    position: relative;
+  }
+
+  .occupant {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    width: 100%;
+    height: 32px;
+    padding: 0 var(--s2);
+    border-radius: var(--radius-s);
+    font-size: var(--fs-s);
+    color: var(--text-2);
+  }
+
+  .occupant:disabled {
+    opacity: 1;
+  }
+
+  .occupant:hover:not(:disabled) {
+    background: var(--bg-2);
+  }
+
+  .state {
+    margin-left: auto;
+    color: var(--text-3);
+  }
+
+  .volume {
+    top: 34px;
+    left: 0;
+    right: 0;
+    padding: var(--s3);
+  }
+
+  .volume input {
+    width: 100%;
+    accent-color: var(--accent);
+  }
+
+  .voice {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    margin: 0 var(--s2);
+    padding: var(--s2) var(--s2) var(--s2) var(--s3);
+    border-radius: var(--radius);
+    background: var(--bg-2);
+  }
+
+  .voice.note {
+    padding: var(--s3);
+    text-align: left;
+  }
+
+  .voice-text {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+  }
+
+  .voice-status {
+    font-size: var(--fs-s);
+    color: var(--text-2);
+  }
+
+  .voice.live .voice-status {
+    color: var(--accent);
+  }
+
+  .voice-actions {
+    display: flex;
+    flex: none;
+  }
+
+  .me {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--s3);
+    height: 48px;
+    margin: var(--s2);
+    padding: 0 var(--s2);
+    border-radius: var(--radius-s);
+    transition: background 0.14s var(--ease);
+  }
+
+  .me:hover {
+    background: var(--bg-3);
+  }
+
+  .gear {
+    margin-left: auto;
+    color: var(--text-3);
+    opacity: 0;
+    transition: opacity 0.14s var(--ease);
+  }
+
+  .me:hover .gear,
+  .me:focus-visible .gear {
+    opacity: 1;
+  }
+</style>

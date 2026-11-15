@@ -1,0 +1,213 @@
+import { importIdentity, loadIdentity, saveIdentity, type Identity } from './identity';
+import { MAX_NAME_LEN, type ChannelKind } from './protocol';
+import { ServerConn, type ConnHooks } from './server.svelte';
+import { Settings } from './settings.svelte';
+import { cleanName, loadJson, parseHashParams, parseServerAddress, saveJson } from './util';
+import { Voice } from './voice.svelte';
+
+const SERVERS_KEY = 'schatter.servers';
+const ACTIVE_KEY = 'schatter.active';
+
+interface SavedServer {
+  base: string;
+  name: string;
+}
+
+export type Dialog =
+  | { kind: 'settings' }
+  | { kind: 'add-server' }
+  | { kind: 'invite'; conn: ServerConn }
+  | { kind: 'create-channel'; conn: ServerConn; channelKind: ChannelKind }
+  | { kind: 'rename-server'; conn: ServerConn }
+  | { kind: 'confirm'; title: string; body: string; action: string; danger?: boolean; run: () => void };
+
+function originBase(): string | null {
+  if (location.protocol !== 'http:' && location.protocol !== 'https:') return null;
+  return location.origin;
+}
+
+export class App {
+  identity = $state<Identity>(loadIdentity());
+  settings = new Settings();
+  voice = new Voice(this.settings);
+  servers = $state<ServerConn[]>([]);
+  activeBase = $state<string | null>(null);
+  dialog = $state<Dialog | null>(null);
+  focused = $state(typeof document !== 'undefined' ? document.hasFocus() : true);
+  /** Which side panel is open as an overlay on narrow screens. */
+  drawer = $state<'none' | 'nav' | 'members'>('none');
+  /** Whether the member list is shown on wide screens. */
+  membersOpen = $state(loadJson<boolean>('schatter.members', true));
+  started = false;
+
+  private hooks: ConnHooks = {
+    identity: () => this.identity,
+    isViewing: (conn, channelId) =>
+      this.focused && this.active === conn && conn.activeChannel === channelId && this.dialog === null,
+    onReady: (conn) => this.voice.onConnReady(conn),
+    onDisconnected: (conn) => this.voice.onConnDisconnected(conn),
+    onInfo: () => this.persistServers(),
+    onVoiceAnswer: (conn, sdp) => this.voice.onAnswer(conn, sdp),
+    onVoiceOffer: (conn, sdp) => this.voice.onOffer(conn, sdp),
+    onVoiceClosed: (conn, reason) => this.voice.onClosed(conn, reason),
+    onVoiceState: (conn, state, prev) => this.voice.onState(conn, state, prev),
+  };
+
+  constructor() {
+    const saved = loadJson<SavedServer[]>(SERVERS_KEY, []).filter(
+      (s) => s && typeof s.base === 'string' && /^https?:\/\//.test(s.base),
+    );
+    const origin = originBase();
+    const list: SavedServer[] = [];
+    if (origin) list.push(saved.find((s) => s.base === origin) ?? { base: origin, name: '' });
+    for (const s of saved) if (!list.some((x) => x.base === s.base)) list.push(s);
+    this.servers = list.map((s) => new ServerConn(s.base, this.hooks, s.name));
+
+    // Invite / owner-claim links point at the server that served this page.
+    const params = parseHashParams(location.hash);
+    if ((params.invite || params.claim) && origin) {
+      const conn = this.servers.find((s) => s.base === origin);
+      if (conn) {
+        conn.invite = params.invite;
+        conn.claim = params.claim;
+      }
+      history.replaceState(null, '', location.pathname + location.search);
+    }
+
+    const wanted = loadJson<string | null>(ACTIVE_KEY, null);
+    this.activeBase =
+      (params.invite || params.claim ? origin : null) ??
+      this.servers.find((s) => s.base === wanted)?.base ??
+      this.servers[0]?.base ??
+      null;
+
+    window.addEventListener('focus', () => {
+      this.focused = true;
+      this.markActiveRead();
+    });
+    window.addEventListener('blur', () => {
+      this.focused = false;
+    });
+
+    if (this.identity.name) this.start();
+  }
+
+  get active(): ServerConn | null {
+    return this.servers.find((s) => s.base === this.activeBase) ?? null;
+  }
+
+  /** Connect to every saved server. Requires a display name. */
+  start(): void {
+    if (this.started) return;
+    this.started = true;
+    for (const s of this.servers) s.connect();
+  }
+
+  private persistServers(): void {
+    const list: SavedServer[] = this.servers.map((s) => ({ base: s.base, name: s.cachedName }));
+    saveJson(SERVERS_KEY, list);
+  }
+
+  markActiveRead(): void {
+    const conn = this.active;
+    if (conn?.activeChannel && this.focused) conn.markRead(conn.activeChannel);
+  }
+
+  selectServer(base: string): void {
+    this.activeBase = base;
+    saveJson(ACTIVE_KEY, base);
+    const conn = this.active;
+    if (conn?.activeChannel) {
+      conn.ensureHistory(conn.activeChannel);
+      this.markActiveRead();
+    }
+  }
+
+  selectChannel(conn: ServerConn, channelId: string): void {
+    conn.select(channelId);
+    this.drawer = 'none';
+  }
+
+  toggleMembers(): void {
+    if (window.matchMedia('(max-width: 1040px)').matches) {
+      this.drawer = this.drawer === 'members' ? 'none' : 'members';
+    } else {
+      this.membersOpen = !this.membersOpen;
+      saveJson('schatter.members', this.membersOpen);
+    }
+  }
+
+  closeDialog(): void {
+    this.dialog = null;
+    this.markActiveRead();
+  }
+
+  /** Add a server by URL, host or invite link. Returns an error message or null. */
+  addServer(input: string): string | null {
+    const parsed = parseServerAddress(input);
+    if (!parsed) return 'That does not look like a server address or invite link.';
+    if (location.protocol === 'https:' && parsed.base.startsWith('http:')) {
+      return 'This page is served over HTTPS, so it can only connect to servers that use HTTPS too.';
+    }
+    let conn = this.servers.find((s) => s.base === parsed.base);
+    if (conn) {
+      if (parsed.invite && conn.status !== 'ready') conn.submitInvite(parsed.invite);
+    } else {
+      conn = new ServerConn(parsed.base, this.hooks);
+      conn.invite = parsed.invite;
+      conn.claim = parsed.claim;
+      this.servers.push(conn);
+      this.persistServers();
+      if (this.started) conn.connect();
+    }
+    this.selectServer(parsed.base);
+    return null;
+  }
+
+  removeServer(base: string): void {
+    const conn = this.servers.find((s) => s.base === base);
+    if (!conn) return;
+    this.voice.onConnRemoved(conn);
+    conn.dispose();
+    this.servers = this.servers.filter((s) => s.base !== base);
+    this.persistServers();
+    if (this.activeBase === base) {
+      this.activeBase = this.servers[0]?.base ?? null;
+      saveJson(ACTIVE_KEY, this.activeBase);
+    }
+  }
+
+  /** Set the display name here and on every connected server. */
+  setName(raw: string): boolean {
+    const name = cleanName(raw, MAX_NAME_LEN);
+    if (!name) return false;
+    this.identity = { ...this.identity, name };
+    saveIdentity(this.identity);
+    if (!this.started) {
+      this.start();
+    } else {
+      for (const s of this.servers) s.setName(name);
+    }
+    return true;
+  }
+
+  /** Replace the identity with an imported one and reconnect everywhere. */
+  importIdentity(text: string): void {
+    const next = importIdentity(text);
+    if (!next.name) next.name = this.identity.name;
+    this.voice.leave();
+    this.identity = next;
+    saveIdentity(next);
+    if (this.started) {
+      for (const s of this.servers) s.reconnect();
+    } else if (next.name) {
+      this.start();
+    }
+  }
+}
+
+export const app = new App();
+
+if (typeof window !== 'undefined') {
+  (window as unknown as { __schatter: App }).__schatter = app;
+}
