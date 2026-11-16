@@ -95,6 +95,9 @@ Built 2026-11-17, not deployed. Checked by a program with a one-pixel picture.
 
 Built 2026-11-17, not deployed. A program played a test tone; nobody has heard it.
 
+- [ ] **A panel, not a dialog.** The note icon opens a small panel beside the voice controls. One
+  can write, switch channels and click sounds while it is open. The note icon, the cross and
+  Escape close it; leaving the call closes it too. On a phone it sits above the voice controls.
 - [ ] **Server sound.** As admin, in a call: note icon → "+" under Server → an MP3. It appears for
   everyone. B clicks it: A hears it, B hears it too. A second click stops it at once.
 - [ ] **How it sounds.** Music and effects are recognisable, not chopped up or pumping, and

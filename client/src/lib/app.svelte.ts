@@ -27,7 +27,6 @@ export type Dialog =
   | { kind: 'notifications'; conn: ServerConn }
   | { kind: 'channel-settings'; conn: ServerConn; channel: string }
   | { kind: 'groups'; conn: ServerConn }
-  | { kind: 'soundboard'; conn: ServerConn }
   | { kind: 'confirm'; title: string; body: string; action: string; danger?: boolean; run: () => void };
 
 function originBase(): string | null {
@@ -217,6 +216,9 @@ export class App {
       saveJson(ACTIVE_KEY, this.activeBase);
     }
   }
+
+  /** The soundboard is open: a small panel beside the voice controls, not a dialog. */
+  soundboard = $state(false);
 
   /** Our own soundboard buttons; they stay in this browser. */
   sounds = new LocalSounds();

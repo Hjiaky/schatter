@@ -8,7 +8,6 @@
   import ChannelSettings from './ChannelSettings.svelte';
   import Moderation from './Moderation.svelte';
   import SettingsDialog from './SettingsDialog.svelte';
-  import Soundboard from './Soundboard.svelte';
 
   const dialog = $derived(app.dialog);
   const close = () => app.closeDialog();
@@ -253,8 +252,6 @@
   </Modal>
 {:else if dialog?.kind === 'channel-settings'}
   <ChannelSettings conn={dialog.conn} channel={dialog.channel} onclose={close} />
-{:else if dialog?.kind === 'soundboard'}
-  <Soundboard conn={dialog.conn} onclose={close} />
 {:else if dialog?.kind === 'groups'}
   {@const c = dialog.conn}
   <Modal title="Groups" onclose={close}>

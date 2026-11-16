@@ -4,7 +4,6 @@
   import type { ServerConn } from '../lib/server.svelte';
   import type { LocalSound } from '../lib/sounds.svelte';
   import Icon from './Icon.svelte';
-  import Modal from './Modal.svelte';
 
   let { conn, onclose }: { conn: ServerConn; onclose: () => void } = $props();
 
@@ -19,6 +18,24 @@
   // New buttons take the next of these, so a fresh board is not all one colour.
   const COLORS = ['#b4553d', '#c08a2e', '#5f7a3a', '#3f7d74', '#44689c', '#7a5a9c', '#a14a78', '#6b6257'];
   const nextColor = (count: number) => COLORS[count % COLORS.length];
+
+  // A small panel beside the voice controls: it stays open while one chats,
+  // and is placed once from where those controls are.
+  let place = $state('left: 8px; bottom: 8px');
+  $effect(() => {
+    const panel = document.querySelector('[data-testid="voice-panel"]')?.getBoundingClientRect();
+    if (!panel) return;
+    const width = Math.min(360, innerWidth - 16);
+    const beside = panel.right + 12 + width <= innerWidth - 8;
+    // Beside the controls where there is room, above them on a narrow screen.
+    place = beside
+      ? `left: ${panel.right + 12}px; bottom: ${Math.max(8, innerHeight - panel.bottom)}px`
+      : `left: ${Math.max(8, Math.min(panel.left, innerWidth - width - 8))}px; bottom: ${innerHeight - panel.top + 8}px`;
+  });
+
+  function onKey(e: KeyboardEvent) {
+    if (e.key === 'Escape' && !app.dialog) onclose();
+  }
 
   let editing = $state(false);
   /** The button whose name, colour and role are being changed. */
@@ -94,8 +111,11 @@
   }
 </script>
 
-<Modal title="Soundboard" {onclose} wide>
+<svelte:window onkeydown={onKey} />
+
+<aside class="board popover" style={place} aria-label="Soundboard" data-testid="soundboard">
   <div class="top">
+    <h2>Soundboard</h2>
     <label class="volume">
       <Icon name="speaker" size={16} />
       <input
@@ -109,6 +129,9 @@
     </label>
     <button class="btn" class:primary={editing} data-testid="sound-edit" onclick={() => ((editing = !editing), (open = null))}>
       {editing ? 'Done' : 'Edit'}
+    </button>
+    <button class="icon-btn" data-testid="sound-close" aria-label="Close the soundboard" onclick={onclose}>
+      <Icon name="x" size={16} />
     </button>
   </div>
   {#if !canPlay}
@@ -253,18 +276,38 @@
       </div>
     </section>
   {/if}
-</Modal>
+</aside>
 
 <style>
+  .board {
+    position: fixed;
+    z-index: 40;
+    width: min(360px, calc(100vw - 16px));
+    max-height: min(70dvh, 560px);
+    overflow: hidden auto;
+    display: grid;
+    /* One column no wider than the panel, whatever a row would like to be. */
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s3);
+    padding: var(--s3) var(--s4) var(--s4);
+    background: var(--bg-2);
+    animation: settle 0.14s var(--ease);
+  }
+
   .top {
     display: flex;
     align-items: center;
-    gap: var(--s3);
-    padding-bottom: var(--s3);
+    gap: var(--s2);
+  }
+
+  h2 {
+    font-size: var(--fs-m);
+    color: var(--text);
   }
 
   .volume {
     flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: var(--s2);
@@ -273,21 +316,13 @@
 
   .volume input {
     flex: 1;
-    max-width: 220px;
+    min-width: 0;
     accent-color: var(--accent);
   }
 
   .areas {
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: var(--s5);
-    padding-top: var(--s2);
-  }
-
-  @media (max-width: 640px) {
-    .areas {
-      grid-template-columns: 1fr;
-    }
+    gap: var(--s4);
   }
 
   section {
@@ -304,7 +339,7 @@
 
   .pads {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
     gap: var(--s2);
   }
 
@@ -312,7 +347,7 @@
     display: grid;
     place-items: center;
     min-width: 0;
-    height: 56px;
+    height: 44px;
     padding: 0 var(--s2);
     border-radius: var(--radius-s);
     background: var(--c);
@@ -368,10 +403,6 @@
     padding: 0;
     border: 0;
     background: none;
-  }
-
-  .slots {
-    padding-top: var(--s4);
   }
 
   .slots .field {

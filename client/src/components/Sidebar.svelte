@@ -4,6 +4,7 @@
   import type { Channel } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
   import { copyText } from '../lib/util';
+  import Soundboard from './Soundboard.svelte';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
 
@@ -377,6 +378,9 @@
     {/if}
   </div>
 
+  {#if voice.active && voice.conn && app.soundboard}
+    <Soundboard conn={voice.conn} onclose={() => (app.soundboard = false)} />
+  {/if}
   {#if voice.active}
     <div class="voice" class:live={voice.status === 'connected'} data-testid="voice-panel" data-status={voice.status}>
       <div class="voice-text">
@@ -419,10 +423,12 @@
             <button
               class="icon-btn"
               class:sharing={!!voice.playing}
+              class:on={app.soundboard}
               data-testid="open-soundboard"
               aria-label="Soundboard"
+              aria-expanded={app.soundboard}
               title="Soundboard"
-              onclick={() => voice.conn && (app.dialog = { kind: 'soundboard', conn: voice.conn })}
+              onclick={() => (app.soundboard = !app.soundboard)}
             >
               <Icon name="music" />
             </button>

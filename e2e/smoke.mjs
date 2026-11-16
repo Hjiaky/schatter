@@ -434,7 +434,7 @@ try {
   await olivia.getByTestId('open-soundboard').click();
   await olivia.getByTestId('sound-file-server').setInputFiles(tone('Horn.wav', 4));
   await olivia.getByTestId('sound-server').waitFor();
-  await olivia.keyboard.press('Escape');
+  await olivia.getByTestId('sound-close').click();
 
   // Gus keeps his microphone shut, so what the others hear of him is the sound alone.
   await gate(gus, 0);
@@ -453,7 +453,11 @@ try {
   await shot(gus, 'soundboard');
   await gus.getByTestId('sound-mine').click();
   await quiet(olivia, gusId);
+  // The board is no dialog: one can write while it is open.
+  await say(gus, 'typing beside the soundboard');
+  await gus.getByTestId('soundboard').waitFor();
   await gus.keyboard.press('Escape');
+  await gus.getByTestId('soundboard').waitFor({ state: 'detached' });
   await gate(gus, -45);
   await hears(olivia, gusId);
   step('a sound of one\'s own, kept in the browser, plays the same way');
