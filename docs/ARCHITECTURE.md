@@ -127,6 +127,13 @@ server. One function decides every request, and frames that belong to a
 channel go only to sessions whose user may view it. When what someone may see
 changes, the server sends them `ready` again and the client rebuilds from it.
 
+A direct message is a channel with exactly two members and an id derived from
+the server's and their keys. It is the one place where owner and admins do not
+get in: no frame carries its content to anyone else, and moderation tools do
+not reach into it. It is still stored in plain text on the server, and the
+client says so where the conversation starts; that changes with end-to-end
+encryption (step 4).
+
 ### Versions
 
 The schema version lives in SQLite's `user_version`; migrations only ever add,

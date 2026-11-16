@@ -268,6 +268,17 @@
           <option value="none">Nothing</option>
         </select>
       </label>
+      {#if c.has('dm')}
+        <label class="check">
+          <input
+            type="checkbox"
+            data-testid="dm-open"
+            checked={c.dmOpen}
+            onchange={(e) => c.setDmOpen(e.currentTarget.checked)}
+          />
+          <span>Members may start a direct message with me</span>
+        </label>
+      {/if}
       {#each c.textChannels as ch (ch.id)}
         <label class="field">
           <span class="label"># {ch.name}</span>

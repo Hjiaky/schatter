@@ -186,6 +186,29 @@
 
   <div class="channels scroll">
     {#if conn && ready}
+      {#if conn.dmChannels.length > 0}
+        <section aria-label="Direct messages">
+          <div class="section-head">
+            <span class="label">Direct messages</span>
+          </div>
+          {#each conn.dmChannels as c (c.id)}
+            <div class="row" class:active={c.id === conn.activeChannel} class:unread={conn.isUnread(c)}>
+              <button
+                class="channel"
+                data-testid="dm-{c.peer}"
+                aria-current={c.id === conn.activeChannel ? 'page' : undefined}
+                onclick={() => app.selectChannel(conn, c.id)}
+              >
+                <Avatar id={c.peer ?? ''} name={conn.channelLabel(c)} size={20} />
+                <span class="truncate">{conn.channelLabel(c)}</span>
+                {#if conn.mentions[c.id]}
+                  <span class="badge" data-testid="dm-badge">{conn.mentions[c.id]}</span>
+                {:else if conn.isUnread(c)}<span class="dot" aria-label="Unread"></span>{/if}
+              </button>
+            </div>
+          {/each}
+        </section>
+      {/if}
       <section aria-label="Text channels">
         <div class="section-head">
           <span class="label">Text</span>

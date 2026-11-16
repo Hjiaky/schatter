@@ -607,8 +607,10 @@ the browser of a client the server itself serves).
 
 - A DM is a channel of kind `dm` with a **deterministic id**:
   first 24 hex chars of `SHA-256("schatter-dm-v1\n{server_id}\n{lower user_id}\n{higher user_id}")`.
-  Both sides compute it; there is no "create conversation" step and no duplicates. The row is
-  created by the first message.
+  There are no duplicates. As built, the client does not compute the id (hashing in a browser
+  needs a secure context, which a server on plain HTTP in a LAN is not): it asks with
+  `dm_open {user}` and the server answers `dm {channel, peer, …}`. The row is created then,
+  and listed in `ready.dms` once it has a message.
 - Its audience is exactly the two participants — admins do **not** bypass (§7.1's bypass is for
   channels). No frame of the protocol hands DM content to anyone else.
 - Everything of §4–§6 works unchanged because a DM *is* a channel: signatures (the channel id

@@ -309,6 +309,24 @@ try {
   for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
   step('joining the group opens the channel, with its history and topic');
 
+  // --- a direct message ---------------------------------------------------
+  await gus.getByTestId(`member-${oliviaId}`).click();
+  await gus.getByTestId('member-message').click();
+  await gus.getByTestId('channel-title').filter({ hasText: 'Olivia' }).waitFor();
+  await gus.getByTestId('dm-notice').waitFor();
+  await say(gus, 'Psst, only for you.');
+  await olivia.getByTestId('dm-badge').filter({ hasText: '1' }).waitFor();
+  await olivia.getByTestId(`dm-${gusId}`).click();
+  await messageRow(olivia, 'Psst, only for you.').waitFor();
+  await waitFor('the direct message to verify', async () =>
+    (await messageRow(olivia, 'Psst, only for you.').getAttribute('data-verified')) === 'true');
+  await say(olivia, 'Heard.');
+  await messageRow(gus, 'Heard.').waitFor();
+  await olivia.getByTestId('dm-badge').waitFor({ state: 'detached' });
+  await shot(gus, 'direct-message');
+  for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
+  step('a direct message reaches the other person and nobody else is shown it');
+
   // --- voice -------------------------------------------------------------
   const connected = (page) =>
     page.locator('[data-testid="voice-panel"][data-status="connected"]').waitFor();

@@ -80,9 +80,34 @@
                   <span class="truncate">{m.name}{m.id === conn.me?.id ? ' (you)' : ''}</span>
                   <span class="hint mono" title={m.id}>{shortId(m.id)}</span>
                 </p>
+                {#if conn.has('dm') && m.id !== conn.me?.id}
+                  <button
+                    class="menu-item"
+                    role="menuitem"
+                    data-testid="member-message"
+                    onclick={() =>
+                      act(() => {
+                        conn.openDm(m.id);
+                        app.drawer = 'none';
+                      })}
+                  >
+                    Message
+                  </button>
+                {/if}
                 <button class="menu-item" role="menuitem" onclick={() => copyId(m.id)}>
                   {copied ? 'Copied' : 'Copy identity key'}
                 </button>
+                {#if conn.has('dm') && m.id !== conn.me?.id}
+                  {@const blocked = conn.blocked.includes(m.id)}
+                  <button
+                    class="menu-item"
+                    role="menuitem"
+                    data-testid="member-block"
+                    onclick={() => act(() => conn.block(m.id, !blocked))}
+                  >
+                    {blocked ? 'Unblock' : 'Block'}
+                  </button>
+                {/if}
                 {#if isOwner && m.id !== conn.me?.id && m.role !== 'admin'}
                   <button class="menu-item" role="menuitem" data-testid="make-admin" onclick={() => setRole(m, 'admin')}>
                     Make admin

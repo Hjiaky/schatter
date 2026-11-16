@@ -22,6 +22,7 @@ import {
   type Channel,
   type ChannelKind,
   type ClientMsg,
+  type Dm,
   type Group,
   type Member,
   type Message,
@@ -109,6 +110,18 @@ const PINS_KEY = 'schatter.pins';
 const PENDING_SEQ = Number.MAX_SAFE_INTEGER;
 const SEND_TIMEOUT_MS = 15000;
 
+/** A conversation, in the shape everything else knows channels by. */
+const dmChannel = (dm: Dm): Channel => ({
+  id: dm.channel,
+  name: '',
+  kind: 'dm',
+  position: 0,
+  last_seq: dm.last_seq,
+  read_seq: dm.read_seq,
+  peer: dm.peer,
+  can: ['view', 'send', 'react'],
+});
+
 const sortChannels = (list: Channel[]) =>
   [...list].sort((a, b) => a.position - b.position || a.name.localeCompare(b.name));
 
@@ -137,6 +150,10 @@ export class ServerConn {
   logs = $state<Record<string, ChannelLog>>({});
   lastRead = $state<Record<string, number>>({});
   groups = $state<Group[]>([]);
+  /** People whose direct messages we refuse and whose messages we fold away. */
+  blocked = $state<string[]>([]);
+  /** Whether anyone may start a conversation with us. */
+  dmOpen = $state(true);
   /** Access lists by channel (`''`: server defaults), as last fetched. Admins. */
   acl = $state<Record<string, Partial<Record<Perm, string[]>>>>({});
   /** Unread messages that ping us, per channel. */
@@ -183,6 +200,8 @@ export class ServerConn {
   private askedNames = new Set<string>();
   private nameQueue: string[] = [];
   private leaveId: string | null = null;
+  /** Whom we asked to open a conversation with, to show it once it exists. */
+  private pendingDm: string | null = null;
   private readTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Cursor of the audit log page being loaded; null for the first page. */
   private auditBefore: number | null = null;
@@ -204,6 +223,17 @@ export class ServerConn {
 
   get textChannels(): Channel[] {
     return this.channels.filter((c) => c.kind === 'text');
+  }
+
+  /** Conversations, the most recently active first. */
+  get dmChannels(): Channel[] {
+    return this.channels.filter((c) => c.kind === 'dm').sort((a, b) => b.last_seq - a.last_seq);
+  }
+
+  /** What to call a channel: its name, or for a conversation the other person's. */
+  channelLabel(c: Channel | undefined): string {
+    if (!c) return '…';
+    return c.kind === 'dm' ? this.memberName(c.peer ?? '') : c.name;
   }
 
   get voiceChannels(): Channel[] {
@@ -265,6 +295,8 @@ export class ServerConn {
 
   /** When to notify for a channel: its own setting, else the server's. */
   notifyLevel(channelId: string): NotifyLevel {
+    // Someone writing to us directly is always worth telling, unless muted.
+    if (this.channel(channelId)?.kind === 'dm') return this.prefs[channelId] ?? 'all';
     return this.prefs[channelId] ?? this.prefs.server ?? 'mentions';
   }
 
@@ -274,7 +306,7 @@ export class ServerConn {
   }
 
   isUnread(c: Channel): boolean {
-    return c.kind === 'text' && c.last_seq > (this.lastRead[c.id] ?? 0);
+    return c.kind !== 'voice' && c.last_seq > (this.lastRead[c.id] ?? 0);
   }
 
   channel(id: string | null): Channel | undefined {
@@ -473,6 +505,22 @@ export class ServerConn {
         break;
       case 'acl':
         this.acl[msg.channel] = msg.lists;
+        break;
+      case 'dm': {
+        const ch = dmChannel(msg.dm);
+        const at = this.channels.findIndex((c) => c.id === ch.id);
+        if (at >= 0) this.channels[at] = { ...ch, last_seq: Math.max(ch.last_seq, this.channels[at].last_seq) };
+        else this.channels.push(ch);
+        if (this.lastRead[ch.id] === undefined) this.lastRead[ch.id] = msg.dm.read_seq ?? 0;
+        if (this.pendingDm === msg.dm.peer) {
+          this.pendingDm = null;
+          this.select(ch.id);
+        }
+        break;
+      }
+      case 'dm_settings':
+        this.blocked = msg.blocked;
+        this.dmOpen = msg.dm_open;
         break;
       case 'message':
         this.onMessage(msg.m);
@@ -694,7 +742,13 @@ export class ServerConn {
     this.info = msg.server;
     this.cachedName = msg.server.name;
     this.me = msg.me;
-    this.channels = sortChannels(msg.channels);
+    const dms = (msg.dms ?? []).map(dmChannel);
+    // A conversation just opened has no messages yet and is not listed by
+    // the server; it stays if the connection never dropped.
+    const fresh = resync ? this.channels.filter((c) => c.kind === 'dm' && !dms.some((d) => d.id === c.id)) : [];
+    this.channels = sortChannels([...msg.channels, ...dms, ...fresh]);
+    this.blocked = msg.blocked ?? [];
+    this.dmOpen = msg.dm_open ?? true;
     const members: Record<string, Member> = {};
     for (const m of msg.members) members[m.id] = m;
     if (!members[msg.me.id]) members[msg.me.id] = msg.me;
@@ -743,6 +797,11 @@ export class ServerConn {
         mentions[c.id] = c.mentions ?? 0;
         continue;
       }
+      if (c.kind === 'dm') {
+        // Written to us and never opened: all of it is unread.
+        read[c.id] = 0;
+        continue;
+      }
       // First time we see this channel: do not flag its whole past as unread.
       read[c.id] = local[c.id] ?? c.last_seq;
       if (this.has('read')) {
@@ -755,7 +814,7 @@ export class ServerConn {
     this.mentions = mentions;
     if (dirty) this.saveRead();
 
-    if (!this.channel(this.activeChannel) || this.channel(this.activeChannel)?.kind !== 'text') {
+    if (!this.channel(this.activeChannel) || this.channel(this.activeChannel)?.kind === 'voice') {
       this.activeChannel = this.textChannels[0]?.id ?? null;
     }
     this.status = 'ready';
@@ -832,7 +891,8 @@ export class ServerConn {
     if (this.hooks.isViewing(this, m.channel) && !log?.moreAfter) {
       this.markRead(m.channel);
     } else if (m.author !== this.me?.id) {
-      const ping = this.pingsMe(m);
+      // In a conversation every message is meant for us.
+      const ping = this.pingsMe(m) || ch?.kind === 'dm';
       if (ping) this.mentions[m.channel] = (this.mentions[m.channel] ?? 0) + 1;
       this.hooks.onUnseen(this, m, ping);
     }
@@ -1161,7 +1221,7 @@ export class ServerConn {
 
   select(channelId: string): void {
     const ch = this.channel(channelId);
-    if (!ch || ch.kind !== 'text') return;
+    if (!ch || ch.kind === 'voice') return;
     this.activeChannel = channelId;
     this.ensureHistory(channelId);
     if (this.hooks.isViewing(this, channelId)) this.markRead(channelId);
@@ -1301,6 +1361,27 @@ export class ServerConn {
 
   loadMemberInfo(user: string): void {
     this.send({ t: 'member_info', user });
+  }
+
+  // ---------------------------------------------------------- direct messages
+
+  /** Show the conversation with a member, starting it if there is none. */
+  openDm(user: string): void {
+    const existing = this.channels.find((c) => c.kind === 'dm' && c.peer === user);
+    if (existing) {
+      this.select(existing.id);
+      return;
+    }
+    this.pendingDm = user;
+    this.send({ t: 'dm_open', user });
+  }
+
+  block(user: string, on: boolean): void {
+    this.send({ t: 'block', user, on });
+  }
+
+  setDmOpen(open: boolean): void {
+    this.send({ t: 'dm_policy', allow: open ? 'everyone' : 'nobody' });
   }
 
   // ------------------------------------------------- channels, lists, groups

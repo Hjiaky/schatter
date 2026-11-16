@@ -1,6 +1,6 @@
 // Wire protocol v1 — mirrors server/src/proto.rs.
 
-export type ChannelKind = 'text' | 'voice';
+export type ChannelKind = 'text' | 'voice' | 'dm';
 export type Role = 'member' | 'mod' | 'admin' | 'owner';
 
 /** Higher outranks lower. A role this client does not know ranks lowest. */
@@ -114,6 +114,16 @@ export interface Channel {
   can?: Perm[];
   /** Whether not everyone can see this channel. */
   restricted?: boolean;
+  /** For a direct-message conversation (`kind: 'dm'`): the other member. */
+  peer?: string;
+}
+
+/** A direct-message conversation as the server lists it. */
+export interface Dm {
+  channel: string;
+  peer: string;
+  last_seq: number;
+  read_seq: number | null;
 }
 
 export type Perm = 'view' | 'send' | 'react' | 'mention_everyone' | 'manage_messages' | 'speak' | 'share';
@@ -204,6 +214,9 @@ export type ClientMsg =
   | { t: 'reactions_get'; id: string }
   | { t: 'read'; channel: string; seq: number }
   | { t: 'acl_get'; channel: string }
+  | { t: 'dm_open'; user: string }
+  | { t: 'block'; user: string; on: boolean }
+  | { t: 'dm_policy'; allow: 'everyone' | 'nobody' }
   | { t: 'notify_set'; scope: string; level: NotifyLevel | null }
   | { t: 'set_name'; name: string }
   | { t: 'channel_create'; name: string; kind: ChannelKind }
@@ -230,6 +243,9 @@ export type ServerMsg =
       voice: VoiceState[];
       prefs?: Record<string, NotifyLevel>;
       groups?: Group[];
+      dms?: Dm[];
+      blocked?: string[];
+      dm_open?: boolean;
     }
   | { t: 'error'; code: string; message: string; ref?: string }
   | { t: 'message'; m: Message }
@@ -241,6 +257,8 @@ export type ServerMsg =
   | { t: 'read'; channel: string; seq: number }
   | { t: 'notify'; scope: string; level: NotifyLevel | null }
   | { t: 'acl'; channel: string; lists: Partial<Record<Perm, string[]>> }
+  | { t: 'dm'; dm: Dm }
+  | { t: 'dm_settings'; blocked: string[]; dm_open: boolean }
   | { t: 'member'; member: Member }
   | { t: 'channel'; channel: Channel }
   | { t: 'channel_deleted'; id: string }

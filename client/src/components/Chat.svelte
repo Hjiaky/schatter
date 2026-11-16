@@ -150,6 +150,11 @@
 
   const nameOf = (id: string) => conn.memberName(id);
 
+  const dm = $derived(channel.kind === 'dm');
+  const label = $derived(dm ? conn.channelLabel(channel) : `#${channel.name}`);
+  /** Messages of blocked people the reader chose to look at anyway. */
+  let unfolded = $state<Record<string, boolean>>({});
+
   const active = $derived(conn.connected && !conn.timedOutUntil);
   const canWrite = $derived(active && conn.can(channel.id, 'send'));
   const canReact = $derived(active && conn.can(channel.id, 'react'));
@@ -366,8 +371,8 @@
   <button class="icon-btn nav-toggle" aria-label="Open navigation" onclick={() => (app.drawer = 'nav')}>
     <Icon name="menu" />
   </button>
-  <h1 class="truncate">
-    <span class="glyph">#</span>{channel.name}
+  <h1 class="truncate" data-testid="channel-title">
+    <span class="glyph">{dm ? '@' : '#'}</span>{conn.channelLabel(channel)}
     {#if channel.topic}<span class="topic" data-testid="topic">{channel.topic}</span>{/if}
   </h1>
   <button
@@ -383,10 +388,17 @@
 
 <ScreenStage />
 
-<div class="messages scroll" bind:this={scroller} onscroll={onScroll} role="log" aria-label="Messages in {channel.name}">
+<div class="messages scroll" bind:this={scroller} onscroll={onScroll} role="log" aria-label="Messages in {label}">
   <div class="inner">
     {#if log?.loaded && !log.more}
-      <p class="edge">This is where #{channel.name} begins.</p>
+      {#if dm}
+        <p class="edge" data-testid="dm-notice">
+          Direct messages are private from other members. The person running this server could read them until
+          end-to-end encryption arrives.
+        </p>
+      {:else}
+        <p class="edge">This is where #{channel.name} begins.</p>
+      {/if}
     {:else if log?.loading}
       <p class="edge"><span class="breath" aria-label="Loading"></span></p>
     {/if}
@@ -425,7 +437,16 @@
               {preview(m.re)}
             </button>
           {/if}
-          <div class="text" title={head ? undefined : formatFull(m.at)}>
+          {#if conn.blocked.includes(m.author) && !unfolded[m.id]}
+            <button class="quote" data-testid="blocked-message" onclick={() => (unfolded[m.id] = true)}>
+              Message from someone you blocked. Show
+            </button>
+          {/if}
+          <div
+            class="text"
+            title={head ? undefined : formatFull(m.at)}
+            hidden={conn.blocked.includes(m.author) && !unfolded[m.id]}
+          >
             <Rich content={m.content} {nameOf} me={conn.me?.id} />
             {#if m.edit}
               <span class="edited hint" title="Edited {formatFull(m.edit.ts)}">(edited)</span>
@@ -573,8 +594,8 @@
       data-testid="composer"
       rows="1"
       maxlength={MAX_CONTENT_LEN}
-      placeholder="Message #{channel.name}"
-      aria-label="Message #{channel.name}"
+      placeholder="Message {label}"
+      aria-label="Message {label}"
       onkeydown={onKey}
     ></textarea>
     {#if draft.length > MAX_CONTENT_LEN - 400}

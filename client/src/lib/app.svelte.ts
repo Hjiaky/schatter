@@ -122,7 +122,8 @@ export class App {
     if (level === 'none' || (level === 'mentions' && !ping)) return;
     if (!this.settings.data.notifications || this.focused) return;
     if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
-    const where = `#${conn.channel(m.channel)?.name ?? '…'} · ${conn.name}`;
+    const ch = conn.channel(m.channel);
+    const where = ch?.kind === 'dm' ? `a direct message · ${conn.name}` : `#${ch?.name ?? '…'} · ${conn.name}`;
     // The same tag in every tab of this browser: one notification, not several.
     const n = new Notification(`${conn.memberName(m.author)} in ${where}`, {
       body: plainText(m.content, (id) => conn.memberName(id)).slice(0, 200),
