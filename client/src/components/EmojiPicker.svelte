@@ -1,0 +1,115 @@
+<script lang="ts">
+  import { autofocus, dismissable } from '../lib/actions';
+  import { loadJson, saveJson } from '../lib/util';
+
+  let { onpick, onclose }: { onpick: (emoji: string) => void; onclose: () => void } = $props();
+
+  type Group = { name: string; items: [string, string][] };
+  const RECENT_KEY = 'schatter.emoji';
+  const QUICK = ['👍', '❤️', '😂', '🎉', '😮', '😢', '🙏', '👀'];
+
+  // The list is its own chunk, loaded when a picker is first opened.
+  let groups = $state<Group[]>([]);
+  void import('../data/emoji.json').then((m) => (groups = m.default as Group[]));
+
+  let query = $state('');
+  const recent = loadJson<string[]>(RECENT_KEY, []);
+  const top = [...recent, ...QUICK.filter((e) => !recent.includes(e))].slice(0, 16);
+
+  const found = $derived.by(() => {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    if (words.length === 0) return null;
+    return groups
+      .flatMap((g) => g.items)
+      .filter(([, name]) => words.every((w) => name.includes(w)))
+      .slice(0, 120);
+  });
+
+  function pick(emoji: string) {
+    saveJson(RECENT_KEY, [emoji, ...recent.filter((e) => e !== emoji)].slice(0, 16));
+    onpick(emoji);
+  }
+</script>
+
+{#snippet grid(items: [string, string][])}
+  <div class="grid">
+    {#each items as [emoji, name] (emoji)}
+      <button title={name} aria-label={name} onclick={() => pick(emoji)}>{emoji}</button>
+    {/each}
+  </div>
+{/snippet}
+
+<div class="picker card" role="dialog" aria-label="Choose an emoji" data-testid="emoji-picker" use:dismissable={onclose}>
+  <input
+    class="input"
+    type="search"
+    placeholder="Search emoji"
+    aria-label="Search emoji"
+    data-testid="emoji-search"
+    autocomplete="off"
+    bind:value={query}
+    use:autofocus
+  />
+  <div class="list scroll">
+    {#if found}
+      {@render grid(found)}
+      {#if found.length === 0}<p class="hint">Nothing found.</p>{/if}
+    {:else}
+      {@render grid(top.map((e) => [e, e]))}
+      {#each groups as g (g.name)}
+        <p class="label">{g.name}</p>
+        {@render grid(g.items)}
+      {/each}
+    {/if}
+  </div>
+</div>
+
+<style>
+  .picker {
+    position: fixed;
+    right: var(--s5);
+    bottom: 96px;
+    z-index: 30;
+    width: min(352px, calc(100vw - 2 * var(--s3)));
+    height: min(400px, 60vh);
+    display: flex;
+    flex-direction: column;
+    gap: var(--s2);
+    padding: var(--s3);
+    border-radius: var(--radius);
+    background: var(--bg-2);
+    box-shadow: var(--shadow, 0 8px 32px rgb(0 0 0 / 0.18));
+  }
+
+  .list {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .label {
+    padding: var(--s3) 0 var(--s1);
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+  }
+
+  .grid button {
+    aspect-ratio: 1;
+    border-radius: 6px;
+    font-size: 22px;
+    line-height: 1;
+  }
+
+  .grid button:hover,
+  .grid button:focus-visible {
+    background: var(--bg-3);
+  }
+
+  @media (max-width: 760px) {
+    .picker {
+      right: var(--s3);
+    }
+  }
+</style>

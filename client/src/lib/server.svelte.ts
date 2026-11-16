@@ -3,11 +3,13 @@ import {
   actPayload,
   authPayload,
   deletePayload,
+  editPayload,
   HISTORY_PAGE,
   messagePayload,
   messagePayloadV2,
   PROTOCOL_VERSION,
   rankOf,
+  reactPayload,
   serverProofPayload,
   type Action,
   type AuditEntry,
@@ -34,12 +36,24 @@ export interface UiMessage extends Message {
   failed?: string;
   /** Signature check result; `null` while it has not run yet. */
   verified: boolean | null;
+  /** Id of the message this one replies to. */
+  re?: string;
 }
+
+/** What is shown of a message someone replied to; null if it is gone. */
+export type Preview = { author: string; content: string } | null;
+
+type Cursor = 'newest' | 'before' | 'after' | 'around';
 
 export interface ChannelLog {
   items: UiMessage[];
   /** Whether older messages exist on the server. */
   more: boolean;
+  /**
+   * Whether newer messages exist beyond what is loaded: the view was moved
+   * to an older place and does not follow the conversation.
+   */
+  moreAfter: boolean;
   loaded: boolean;
   loading: boolean;
 }
@@ -63,6 +77,17 @@ export interface ConnHooks {
 const PINS_KEY = 'schatter.pins';
 const PENDING_SEQ = Number.MAX_SAFE_INTEGER;
 const SEND_TIMEOUT_MS = 15000;
+
+/** The id a message replies to, from its `meta`. */
+function replyTarget(meta: string | undefined): string | undefined {
+  if (!meta) return undefined;
+  try {
+    const re = (JSON.parse(meta) as { re?: unknown }).re;
+    return typeof re === 'string' ? re : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 const sortChannels = (list: Channel[]) =>
   [...list].sort((a, b) => a.position - b.position || a.name.localeCompare(b.name));
@@ -102,6 +127,10 @@ export class ServerConn {
     more: false,
   });
   memberInfo = $state<Record<string, MemberInfo>>({});
+  /** Replied-to messages that are not in the loaded part of a channel. */
+  previews = $state<Record<string, Preview>>({});
+  /** Message the view should scroll to and mark, after a jump. */
+  highlight = $state<string | null>(null);
 
   invite: string | undefined;
   claim: string | undefined;
@@ -115,8 +144,11 @@ export class ServerConn {
   private disposed = false;
   /** Live messages that arrived while the first history page was loading. */
   private buffered = new Map<string, Message[]>();
-  /** `before` cursor of the history request in flight, per channel. */
-  private historyCursor = new Map<string, number | null>();
+  /** Which page the history request in flight asked for, per channel. */
+  private historyCursor = new Map<string, Cursor>();
+  private askedPreviews = new Set<string>();
+  private previewQueue = new Map<string, string[]>();
+  private jumpTarget: string | null = null;
   private verifyQueue: { channel: string; id: string }[] = [];
   private verifyScheduled = false;
   private sendTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -384,8 +416,44 @@ export class ServerConn {
         this.onMessage(msg.m);
         break;
       case 'history':
-        this.onHistory(msg.channel, msg.messages, msg.more);
+        this.onHistory(msg.channel, msg.messages, msg.more, msg.more_after ?? false);
         break;
+      case 'messages':
+        for (const m of msg.messages) this.previews[m.id] = { author: m.author, content: m.content };
+        for (const id of msg.gone) this.previews[id] = null;
+        break;
+      case 'edited': {
+        const item = this.logs[msg.channel]?.items.find((x) => x.id === msg.id);
+        if (item) {
+          item.content = msg.content;
+          item.meta = msg.meta;
+          item.edit = msg.edit;
+          item.verified = null;
+          this.queueVerify(msg.channel, msg.id);
+        }
+        if (this.previews[msg.id]) this.previews[msg.id] = { ...this.previews[msg.id]!, content: msg.content };
+        break;
+      }
+      case 'reaction': {
+        const serverId = this.info?.id ?? '';
+        const payload = reactPayload(serverId, msg.channel, msg.id, msg.ts, msg.on, msg.emoji);
+        if (!verify(msg.user, payload, msg.sig)) break;
+        const item = this.logs[msg.channel]?.items.find((x) => x.id === msg.id);
+        if (!item) break;
+        const mine = msg.user === this.me?.id;
+        // Read back after assigning: the stored array is a reactive copy.
+        item.reactions ??= [];
+        const list = item.reactions;
+        const at = list.findIndex((r) => r.e === msg.emoji);
+        if (msg.on) {
+          if (at < 0) list.push({ e: msg.emoji, n: 1, me: mine });
+          else list[at] = { e: msg.emoji, n: list[at].n + 1, me: list[at].me || mine };
+        } else if (at >= 0) {
+          if (list[at].n <= 1) list.splice(at, 1);
+          else list[at] = { e: msg.emoji, n: list[at].n - 1, me: list[at].me && !mine };
+        }
+        break;
+      }
       case 'member':
         if (msg.member.gone) {
           this.formerNames[msg.member.id] = msg.member.name;
@@ -405,6 +473,7 @@ export class ServerConn {
       case 'deleted': {
         const log = this.logs[msg.channel];
         if (log) log.items = log.items.filter((x) => x.id !== msg.id);
+        if (msg.id in this.previews) this.previews[msg.id] = null;
         break;
       }
       case 'purged':
@@ -492,6 +561,12 @@ export class ServerConn {
           this.hooks.onDisconnected(this);
           break;
         }
+        if (msg.ref && msg.ref === this.jumpTarget) {
+          // The message to jump to is gone: back to the present.
+          this.jumpTarget = null;
+          this.previews[msg.ref] = null;
+          if (this.activeChannel) this.present(this.activeChannel);
+        }
         if (msg.ref && this.markFailed(msg.ref, msg.message)) break;
         this.notice = msg.message || msg.code;
         break;
@@ -564,6 +639,10 @@ export class ServerConn {
     this.verifyQueue = [];
     this.askedNames.clear();
     this.nameQueue = [];
+    this.askedPreviews.clear();
+    this.previewQueue.clear();
+    this.previews = {};
+    this.jumpTarget = null;
     this.leaveId = null;
 
     const read = loadJson<Record<string, number>>(this.readKey, {});
@@ -594,7 +673,27 @@ export class ServerConn {
 
   private toUi(m: Message, verified: boolean | null = null): UiMessage {
     this.wantName(m.author);
-    return { ...m, verified };
+    return { ...m, verified, re: replyTarget(m.meta) };
+  }
+
+  /** What to show for the message `id` that something in `channel` replies to. */
+  preview(channel: string, id: string): Preview | undefined {
+    const loaded = this.logs[channel]?.items.find((x) => x.id === id);
+    if (loaded) return { author: loaded.author, content: loaded.content };
+    if (id in this.previews) return this.previews[id];
+    this.wantPreview(channel, id);
+    return undefined;
+  }
+
+  private wantPreview(channel: string, id: string): void {
+    if (this.askedPreviews.has(id)) return;
+    this.askedPreviews.add(id);
+    const queue = this.previewQueue.get(channel) ?? [];
+    this.previewQueue.set(channel, queue);
+    if (queue.push(id) > 1) return;
+    setTimeout(() => {
+      while (queue.length > 0) this.send({ t: 'messages_get', channel, ids: queue.splice(0, 50) });
+    }, 0);
   }
 
   /** Ask once, in one frame per batch of messages, who an unknown author is. */
@@ -619,14 +718,17 @@ export class ServerConn {
     }
 
     const log = this.logs[m.channel];
-    if (log?.loaded) {
+    if (log?.loaded && log.moreAfter) {
+      // Looking at an older place: the message is fetched on the way back.
+      log.items = log.items.filter((x) => x.id !== m.id);
+    } else if (log?.loaded) {
       this.insertLive(log, m);
     } else if (log?.loading) {
       const buf = this.buffered.get(m.channel) ?? [];
       buf.push(m);
       this.buffered.set(m.channel, buf);
     }
-    if (this.hooks.isViewing(this, m.channel)) this.markRead(m.channel);
+    if (this.hooks.isViewing(this, m.channel) && !log?.moreAfter) this.markRead(m.channel);
   }
 
   private insertLive(log: ChannelLog, m: Message): void {
@@ -642,14 +744,27 @@ export class ServerConn {
     this.queueVerify(m.channel, m.id);
   }
 
-  private onHistory(channel: string, messages: Message[], more: boolean): void {
+  private onHistory(channel: string, messages: Message[], more: boolean, moreAfter: boolean): void {
     const log = this.logs[channel];
     if (!log) return;
-    const cursor = this.historyCursor.get(channel);
+    const cursor = this.historyCursor.get(channel) ?? 'newest';
     this.historyCursor.delete(channel);
     log.loading = false;
 
-    if (!log.loaded || cursor == null) {
+    if (cursor === 'around') {
+      const items = messages.map((m) => this.toUi(m));
+      this.buffered.delete(channel);
+      log.items = items;
+      log.more = more;
+      log.moreAfter = moreAfter;
+      log.loaded = true;
+      for (const m of items) this.queueVerify(channel, m.id);
+      this.highlight = this.jumpTarget;
+      this.jumpTarget = null;
+      return;
+    }
+
+    if (!log.loaded || cursor === 'newest') {
       const keep = log.items.filter((x) => x.pending || x.failed);
       const seen = new Set<string>();
       const items: UiMessage[] = [];
@@ -667,17 +782,26 @@ export class ServerConn {
       items.sort((a, b) => a.seq - b.seq);
       log.items = [...items, ...keep.filter((x) => !seen.has(x.id))];
       log.more = more;
+      log.moreAfter = false;
       log.loaded = true;
       for (const m of items) this.queueVerify(channel, m.id);
       return;
     }
 
     const have = new Set(log.items.map((x) => x.id));
-    const older = messages.filter((m) => !have.has(m.id)).map((m) => this.toUi(m));
-    older.sort((a, b) => a.seq - b.seq);
-    log.items = [...older, ...log.items];
-    log.more = more;
-    for (const m of older) this.queueVerify(channel, m.id);
+    const fresh = messages.filter((m) => !have.has(m.id)).map((m) => this.toUi(m));
+    fresh.sort((a, b) => a.seq - b.seq);
+    if (cursor === 'after') {
+      const pending = log.items.filter((x) => x.pending || x.failed);
+      const confirmed = log.items.filter((x) => !x.pending && !x.failed);
+      log.items = [...confirmed, ...fresh, ...pending];
+      log.moreAfter = moreAfter;
+      if (!moreAfter && this.hooks.isViewing(this, channel)) this.markRead(channel);
+    } else {
+      log.items = [...fresh, ...log.items];
+      log.more = more;
+    }
+    for (const m of fresh) this.queueVerify(channel, m.id);
   }
 
   /** Load the newest page of a channel if it has not been loaded yet. */
@@ -685,8 +809,14 @@ export class ServerConn {
     const existing = this.logs[channelId];
     if (existing && (existing.loaded || existing.loading)) return;
     if (!this.connected) return;
-    this.logs[channelId] = { items: existing?.items ?? [], more: false, loaded: false, loading: true };
-    this.historyCursor.set(channelId, null);
+    this.logs[channelId] = {
+      items: existing?.items ?? [],
+      more: false,
+      moreAfter: false,
+      loaded: false,
+      loading: true,
+    };
+    this.historyCursor.set(channelId, 'newest');
     this.send({ t: 'history', channel: channelId, limit: HISTORY_PAGE });
   }
 
@@ -697,26 +827,69 @@ export class ServerConn {
     const first = log.items.find((x) => !x.pending && !x.failed);
     if (!first) return;
     log.loading = true;
-    this.historyCursor.set(channelId, first.seq);
+    this.historyCursor.set(channelId, 'before');
     if (!this.send({ t: 'history', channel: channelId, before: first.seq, limit: HISTORY_PAGE })) {
       log.loading = false;
       this.historyCursor.delete(channelId);
     }
   }
 
-  sendMessage(channelId: string, content: string): void {
+  /** After a jump: load one more page of newer messages. */
+  loadNewer(channelId: string): void {
+    const log = this.logs[channelId];
+    if (!log || !log.loaded || log.loading || !log.moreAfter) return;
+    const last = [...log.items].reverse().find((x) => !x.pending && !x.failed);
+    if (!last) return;
+    log.loading = true;
+    this.historyCursor.set(channelId, 'after');
+    if (!this.send({ t: 'history', channel: channelId, after: last.seq, limit: HISTORY_PAGE })) {
+      log.loading = false;
+      this.historyCursor.delete(channelId);
+    }
+  }
+
+  /** Show the message `id`: scroll to it, loading the place around it if needed. */
+  jump(channelId: string, id: string): void {
+    const log = this.logs[channelId];
+    if (log?.items.some((x) => x.id === id)) {
+      this.highlight = id;
+      return;
+    }
+    if (!this.connected || log?.loading) return;
+    this.logs[channelId] = { items: [], more: false, moreAfter: false, loaded: false, loading: true };
+    this.historyCursor.set(channelId, 'around');
+    this.jumpTarget = id;
+    this.send({ t: 'history', channel: channelId, around: id, limit: HISTORY_PAGE });
+  }
+
+  /** Back to the newest messages after a jump. */
+  present(channelId: string): void {
+    delete this.logs[channelId];
+    this.historyCursor.delete(channelId);
+    this.ensureHistory(channelId);
+  }
+
+  sendMessage(channelId: string, content: string, replyTo?: string): void {
     const text = content.trim();
     if (!text || !this.info || !this.me) return;
     const identity = this.hooks.identity();
     const id = ulid();
     const ts = Date.now();
-    const sig = sign(identity, messagePayload(this.info.id, channelId, id, ts, text));
+    const meta = replyTo ? JSON.stringify({ re: replyTo }) : undefined;
+    const sig = sign(
+      identity,
+      meta === undefined
+        ? messagePayload(this.info.id, channelId, id, ts, text)
+        : messagePayloadV2(this.info.id, channelId, id, ts, meta, text),
+    );
     const item: UiMessage = {
       seq: PENDING_SEQ,
       id,
       channel: channelId,
       author: this.me.id,
       content: text,
+      meta,
+      re: replyTo,
       ts,
       at: ts,
       sig,
@@ -725,11 +898,13 @@ export class ServerConn {
     };
     let log = this.logs[channelId];
     if (!log) {
-      this.logs[channelId] = { items: [], more: false, loaded: false, loading: false };
+      this.logs[channelId] = { items: [], more: false, moreAfter: false, loaded: false, loading: false };
       log = this.logs[channelId];
     }
     log.items.push(item);
-    if (!this.send({ t: 'send', channel: channelId, id, ts, content: text, sig })) {
+    const frame: ClientMsg = { t: 'send', channel: channelId, id, ts, content: text, sig };
+    if (meta !== undefined) frame.meta = meta;
+    if (!this.send(frame)) {
       this.markFailed(id, 'Not connected to the server.');
       return;
     }
@@ -747,7 +922,26 @@ export class ServerConn {
     const idx = log?.items.findIndex((x) => x.id === id) ?? -1;
     if (!log || idx < 0) return;
     const [old] = log.items.splice(idx, 1);
-    this.sendMessage(channelId, old.content);
+    this.sendMessage(channelId, old.content, old.re);
+  }
+
+  /** Replace the text of one of our own messages. */
+  editMessage(m: UiMessage, content: string): void {
+    const text = content.trim();
+    if (!text || !this.info || text === m.content) return;
+    const ts = Date.now();
+    const sig = sign(this.hooks.identity(), editPayload(this.info.id, m.channel, m.id, ts, m.meta ?? '', text));
+    const frame: ClientMsg = { t: 'edit', channel: m.channel, id: m.id, ts, content: text, sig };
+    if (m.meta !== undefined) frame.meta = m.meta;
+    this.send(frame);
+  }
+
+  /** Add or take back our reaction. */
+  react(m: UiMessage, emoji: string, on: boolean): void {
+    if (!this.info) return;
+    const ts = Date.now();
+    const sig = sign(this.hooks.identity(), reactPayload(this.info.id, m.channel, m.id, ts, on, emoji));
+    this.send({ t: 'react', channel: m.channel, id: m.id, emoji, on, ts, sig });
   }
 
   discardMessage(channelId: string, id: string): void {
@@ -801,6 +995,11 @@ export class ServerConn {
       const job = this.verifyQueue.pop()!; // newest (visible) first
       const item = this.logs[job.channel]?.items.find((x) => x.id === job.id);
       if (!item || item.verified !== null) continue;
+      if (item.edit) {
+        const payload = editPayload(serverId, item.channel, item.id, item.edit.ts, item.meta ?? '', item.content);
+        item.verified = verify(item.author, payload, item.edit.sig);
+        continue;
+      }
       const payload =
         item.meta === undefined
           ? messagePayload(serverId, item.channel, item.id, item.ts, item.content)

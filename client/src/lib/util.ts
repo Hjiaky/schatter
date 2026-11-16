@@ -104,37 +104,6 @@ export function formatDay(ms: number): string {
   return dayFmt.format(ms);
 }
 
-export interface TextPart {
-  text: string;
-  href?: string;
-}
-
-const URL_RE = /\bhttps?:\/\/[^\s<>"'`]+/gi;
-
-/** Split text into plain and link parts. Only http(s) links are linkified. */
-export function linkify(text: string): TextPart[] {
-  const parts: TextPart[] = [];
-  let last = 0;
-  for (const m of text.matchAll(URL_RE)) {
-    let url = m[0];
-    // Trailing punctuation is almost never part of the link.
-    const trimmed = url.replace(/[.,;:!?)\]}]+$/, '');
-    url = trimmed.length > 0 ? trimmed : url;
-    const start = m.index ?? 0;
-    try {
-      const parsed = new URL(url);
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
-    } catch {
-      continue;
-    }
-    if (start > last) parts.push({ text: text.slice(last, start) });
-    parts.push({ text: url, href: url });
-    last = start + url.length;
-  }
-  if (last < text.length) parts.push({ text: text.slice(last) });
-  return parts;
-}
-
 export interface ParsedAddress {
   base: string;
   invite?: string;

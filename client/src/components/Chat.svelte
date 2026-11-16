@@ -3,7 +3,10 @@
   import { app } from '../lib/app.svelte';
   import { MAX_CONTENT_LEN, type Channel } from '../lib/protocol';
   import type { ServerConn, UiMessage } from '../lib/server.svelte';
-  import { dayKey, formatDay, formatFull, formatTime, linkify } from '../lib/util';
+  import { plainText } from '../lib/markup';
+  import { dayKey, formatDay, formatFull, formatTime } from '../lib/util';
+  import EmojiPicker from './EmojiPicker.svelte';
+  import Rich from './Rich.svelte';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import ScreenStage from './ScreenStage.svelte';
@@ -47,9 +50,64 @@
   function onScroll() {
     const el = scroller;
     if (!el) return;
-    stick = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+    const fromEnd = el.scrollHeight - el.scrollTop - el.clientHeight;
+    // After a jump the view shows an older place and does not follow.
+    stick = fromEnd < 64 && !log?.moreAfter;
     if (el.scrollTop < 160) conn.loadOlder(channel.id);
+    if (fromEnd < 160) conn.loadNewer(channel.id);
   }
+
+  // What the composer is doing besides writing a new message.
+  let replyTo = $state<UiMessage | null>(null);
+  let editing = $state<UiMessage | null>(null);
+  let pickerFor = $state<UiMessage | null>(null);
+  let marked = $state<string | null>(null);
+  let beforeEdit = '';
+
+  const canWrite = $derived(conn.connected && !conn.timedOutUntil);
+
+  function startReply(m: UiMessage) {
+    cancelEdit();
+    replyTo = m;
+    input?.focus();
+  }
+
+  function startEdit(m: UiMessage) {
+    replyTo = null;
+    if (!editing) beforeEdit = draft;
+    editing = m;
+    draft = m.content;
+    input?.focus();
+  }
+
+  function cancelEdit() {
+    if (!editing) return;
+    editing = null;
+    draft = beforeEdit;
+  }
+
+  function preview(id: string): string {
+    const p = conn.preview(channel.id, id);
+    if (p === undefined) return '…';
+    if (p === null) return 'Original message was deleted';
+    return `${conn.memberName(p.author)}: ${plainText(p.content).slice(0, 140)}`;
+  }
+
+  // Scroll to a message that was jumped to, and mark it for a moment.
+  $effect(() => {
+    const id = conn.highlight;
+    if (!id || !items.some((x) => x.id === id)) return;
+    conn.highlight = null;
+    stick = false;
+    marked = id;
+    void tick().then(() =>
+      requestAnimationFrame(() => {
+        scroller?.querySelector(`[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'center' });
+      }),
+    );
+    const t = setTimeout(() => (marked = null), 2500);
+    return () => clearTimeout(t);
+  });
 
   // Keep the view anchored: bottom when following, in place when history is prepended.
   $effect.pre(() => {
@@ -63,8 +121,13 @@
     const prepended = !switched && lastFirst !== undefined && first !== lastFirst;
     const oldHeight = el.scrollHeight;
     const oldTop = el.scrollTop;
-    const wasStick = stick;
+    const wasStick = stick && !log?.moreAfter;
     lastChannel = id;
+    if (switched) {
+      replyTo = null;
+      pickerFor = null;
+      cancelEdit();
+    }
     lastFirst = first;
     void tick().then(() => {
       if (switched) {
@@ -121,7 +184,15 @@
   function send() {
     const text = draft.trim();
     if (!text || !conn.connected) return;
-    conn.sendMessage(channel.id, text.slice(0, MAX_CONTENT_LEN));
+    if (editing) {
+      conn.editMessage(editing, text.slice(0, MAX_CONTENT_LEN));
+      cancelEdit();
+      return;
+    }
+    // Writing something means being back in the present.
+    if (log?.moreAfter) conn.present(channel.id);
+    conn.sendMessage(channel.id, text.slice(0, MAX_CONTENT_LEN), replyTo?.id);
+    replyTo = null;
     draft = '';
     stick = true;
   }
@@ -130,6 +201,17 @@
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       send();
+    } else if (e.key === 'Escape' && (editing || replyTo)) {
+      e.preventDefault();
+      cancelEdit();
+      replyTo = null;
+    } else if (e.key === 'ArrowUp' && !draft && !editing && conn.has('edit')) {
+      // Up in an empty composer: correct what was just said.
+      const mine = [...items].reverse().find((x) => x.author === conn.me?.id && !x.pending && !x.failed);
+      if (mine) {
+        e.preventDefault();
+        startEdit(mine);
+      }
     }
   }
 
@@ -201,6 +283,7 @@
         class:failed={!!m.failed}
         data-testid="message"
         data-id={m.id}
+        class:marked={marked === m.id}
         data-author={m.author}
         data-verified={m.verified === null ? 'pending' : String(m.verified)}
       >
@@ -216,22 +299,68 @@
               <time datetime={new Date(m.at).toISOString()} title={formatFull(m.at)}>{formatTime(m.at)}</time>
             </div>
           {/if}
+          {#if m.re}
+            <button class="quote truncate" data-testid="reply-quote" onclick={() => conn.jump(channel.id, m.re!)}>
+              <Icon name="reply" size={14} />
+              {preview(m.re)}
+            </button>
+          {/if}
           <div class="text" title={head ? undefined : formatFull(m.at)}>
-            {#each linkify(m.content) as part}{#if part.href}<a
-                  href={part.href}
-                  target="_blank"
-                  rel="noopener noreferrer nofollow">{part.text}</a
-                >{:else}{part.text}{/if}{/each}
+            <Rich content={m.content} />
+            {#if m.edit}
+              <span class="edited hint" title="Edited {formatFull(m.edit.ts)}">(edited)</span>
+            {/if}
           </div>
+          {#if m.reactions?.length}
+            <div class="reactions">
+              {#each m.reactions as r (r.e)}
+                <button
+                  class="chip"
+                  aria-pressed={r.me}
+                  aria-label="{r.e}, {r.n} {r.n === 1 ? 'reaction' : 'reactions'}"
+                  data-testid="reaction"
+                  disabled={!canWrite}
+                  onclick={() => conn.react(m, r.e, !r.me)}
+                >
+                  <span>{r.e}</span>
+                  <span class="n">{r.n}</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
           {#if m.verified === false}
             <p class="flag" title="The signature of this message does not match its author. It may have been altered.">
               <Icon name="warning" size={14} /> Signature could not be verified
             </p>
           {/if}
-          {#if conn.canDelete(m)}
-            <button class="icon-btn del" aria-label="Delete message" data-testid="message-delete" onclick={() => confirmDelete(m)}>
-              <Icon name="trash" size={16} />
-            </button>
+          {#if !m.pending && !m.failed}
+            <div class="tools" class:open={pickerFor?.id === m.id}>
+              {#if canWrite && conn.has('react')}
+                <button class="icon-btn" aria-label="Add reaction" data-testid="message-react" onclick={() => (pickerFor = m)}>
+                  <Icon name="smile" size={16} />
+                </button>
+              {/if}
+              {#if canWrite && conn.has('reply')}
+                <button class="icon-btn" aria-label="Reply" data-testid="message-reply" onclick={() => startReply(m)}>
+                  <Icon name="reply" size={16} />
+                </button>
+              {/if}
+              {#if canWrite && conn.has('edit') && m.author === conn.me?.id}
+                <button class="icon-btn" aria-label="Edit message" data-testid="message-edit" onclick={() => startEdit(m)}>
+                  <Icon name="pencil" size={16} />
+                </button>
+              {/if}
+              {#if conn.canDelete(m)}
+                <button
+                  class="icon-btn"
+                  aria-label="Delete message"
+                  data-testid="message-delete"
+                  onclick={() => confirmDelete(m)}
+                >
+                  <Icon name="trash" size={16} />
+                </button>
+              {/if}
+            </div>
           {/if}
           {#if m.failed}
             <p class="flag">
@@ -246,7 +375,35 @@
   </div>
 </div>
 
+{#if pickerFor}
+  {@const target = pickerFor}
+  <EmojiPicker
+    onclose={() => (pickerFor = null)}
+    onpick={(emoji) => {
+      // Picking one that is already ours does nothing rather than removing it.
+      if (!target.reactions?.some((r) => r.e === emoji && r.me)) conn.react(target, emoji, true);
+      pickerFor = null;
+    }}
+  />
+{/if}
+
 <footer>
+  {#if log?.moreAfter}
+    <button class="present" data-testid="jump-present" onclick={() => conn.present(channel.id)}>
+      You are looking at older messages. Jump to present
+    </button>
+  {/if}
+  {#if editing}
+    <p class="mode">
+      <span class="truncate">Editing your message</span>
+      <button class="link" onclick={cancelEdit}>Cancel</button>
+    </p>
+  {:else if replyTo}
+    <p class="mode" data-testid="replying">
+      <span class="truncate">Replying to {conn.memberName(replyTo.author)}</span>
+      <button class="link" onclick={() => (replyTo = null)}>Cancel</button>
+    </p>
+  {/if}
   {#if conn.notice}
     <p class="notice" role="status">{conn.notice}</p>
   {/if}
@@ -310,23 +467,101 @@
     display: none;
   }
 
-  .del {
+  .tools {
     position: absolute;
-    top: -4px;
-    right: var(--s4);
-    opacity: 0;
+    top: -14px;
+    right: 0;
+    display: flex;
+    border-radius: var(--radius-s);
     background: var(--bg-2);
+    opacity: 0;
+    pointer-events: none;
   }
 
-  .msg:hover .del,
-  .del:focus-visible {
+  .msg:hover .tools,
+  .tools:focus-within,
+  .tools.open {
     opacity: 1;
+    pointer-events: auto;
   }
 
   @media (hover: none) {
-    .del {
-      opacity: 0.6;
+    .tools {
+      position: static;
+      opacity: 0.7;
+      pointer-events: auto;
+      background: none;
     }
+  }
+
+  .msg.marked {
+    background: var(--accent-soft);
+  }
+
+  .quote {
+    display: flex;
+    align-items: center;
+    gap: var(--s1);
+    max-width: 100%;
+    font-size: var(--fs-s);
+    color: var(--text-3);
+    text-align: left;
+  }
+
+  .quote:hover {
+    color: var(--text-2);
+  }
+
+  .edited {
+    font-size: var(--fs-s);
+  }
+
+  .reactions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s1);
+    padding: 2px 0;
+  }
+
+  .chip {
+    display: flex;
+    align-items: center;
+    gap: var(--s1);
+    height: 26px;
+    padding: 0 var(--s2);
+    border-radius: 13px;
+    background: var(--bg-3);
+    outline: 1px solid transparent;
+  }
+
+  .chip[aria-pressed='true'] {
+    outline-color: var(--accent);
+  }
+
+  .chip .n {
+    font-size: var(--fs-s);
+    color: var(--text-2);
+  }
+
+  .mode,
+  .present {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    width: 100%;
+    padding: 0 var(--s3) var(--s2);
+    font-size: var(--fs-s);
+    color: var(--text-2);
+  }
+
+  .mode span {
+    flex: 1;
+  }
+
+  .present {
+    justify-content: center;
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
 
   .messages {
@@ -403,7 +638,6 @@
   }
 
   .text {
-    white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
 

@@ -1451,6 +1451,17 @@ mod tests {
             assert!(!is_emoji(bad), "{bad:?}");
         }
         assert!(!is_emoji(&"👍".repeat(9)));
+
+        // Everything the client's picker offers is accepted.
+        let picker = include_str!("../../client/src/data/emoji.json");
+        let groups: Vec<serde_json::Value> = serde_json::from_str(picker).unwrap();
+        let mut seen = 0;
+        for item in groups.iter().flat_map(|g| g["items"].as_array().unwrap()) {
+            let emoji = item[0].as_str().unwrap();
+            assert!(is_emoji(emoji), "{emoji} ({})", item[1]);
+            seen += 1;
+        }
+        assert!(seen > 1500);
     }
 
     #[test]

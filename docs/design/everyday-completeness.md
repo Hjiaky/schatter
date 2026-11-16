@@ -76,7 +76,7 @@ Today `db.rs` runs one `CREATE TABLE IF NOT EXISTS` script; a column cannot be a
 ### 2.2 Feature negotiation
 
 `ServerInfo` (sent in `challenge` and `ready`, served at `/api/info`) gains
-`features: ["msg2", "act", "edit", "react", "mod", "read", "files", "acl", "dm", "cam", "simulcast", "push"]`
+`features: ["msg2", "act", "edit", "reply", "react", "mod", "read", "files", "acl", "dm", "cam", "simulcast", "push"]`
 — one tag per independently shipped capability. `PROTOCOL_VERSION` stays 1.
 
 - Client: UI for a feature exists only if the server lists it. Unknown `t` in server frames is
@@ -324,8 +324,10 @@ cancels; "(edited)" after the time, hover shows when.
   which are harmless, and rejects text.
 - Limits: 20 distinct emoji per message; own bucket of 20 reactions per 10 s.
 - **Picker:** a grid with categories, a recent row and search by name. Data is generated at
-  build time from Unicode's `emoji-test.txt` checked into `client/src/data/` and loaded as its
-  own chunk — no dependency, no network.
+  build time from Unicode's `emoji-test.txt` and loaded as its own chunk — no dependency, no
+  network. (As built: the generated `client/src/data/emoji.json` is checked in, the 600 KB
+  source file is not; `client/scripts/emoji.mjs` regenerates it. A server test checks that
+  every emoji in it passes the server's validation.)
 
 ### 4.5 Formatting
 

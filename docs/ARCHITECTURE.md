@@ -92,6 +92,19 @@ signed as `schatter-msg-v2\n{server_id}\n{channel_id}\n{msg_id}\n{ts}\n{meta}\n{
 and stored and passed on byte for byte, so no rules for canonical JSON are
 needed.
 
+The same holds for what happens to a message afterwards. An edit is signed by
+the author (`schatter-edit-v1`, same fields) and replaces text and signature;
+the earlier text is not kept. A deletion is signed by whoever deletes
+(`schatter-del-v1\n{server_id}\n{channel_id}\n{msg_id}\n{ts}`) and leaves a
+tombstone, so the id stays taken and the original cannot be replayed. A
+reaction is signed by the reactor
+(`schatter-react-v1\n{server_id}\n{channel_id}\n{msg_id}\n{ts}\n{+|-}\n{emoji}`).
+A server can still withhold any of these or show an older signed state; it
+cannot invent one.
+
+Formatting (bold, italic, code, quotes, spoilers) is a matter of display only:
+the client parses the text into a tree and renders elements, never HTML.
+
 ### Actions
 
 Whatever changes the server itself — creating a channel, an invite, a role,

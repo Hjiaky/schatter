@@ -110,6 +110,23 @@ export interface Message {
   ts: number;
   at: number;
   sig: string;
+  /** Present on an edited message: its signature covers content and meta. */
+  edit?: { ts: number; sig: string };
+  /** Who reacted how often, as we see it. Asserted by the server. */
+  reactions?: ReactionCount[];
+}
+
+export interface ReactionCount {
+  e: string;
+  n: number;
+  me: boolean;
+}
+
+export interface Reaction {
+  user: string;
+  emoji: string;
+  ts: number;
+  sig: string;
 }
 
 export interface VoiceState {
@@ -140,7 +157,11 @@ export type ClientMsg =
   | { t: 'bans_get' }
   | { t: 'audit_get'; before?: number; limit?: number }
   | { t: 'member_info'; user: string }
-  | { t: 'history'; channel: string; before?: number; limit?: number }
+  | { t: 'history'; channel: string; before?: number; after?: number; around?: string; limit?: number }
+  | { t: 'messages_get'; channel: string; ids: string[] }
+  | { t: 'edit'; channel: string; id: string; ts: number; content: string; meta?: string; sig: string }
+  | { t: 'react'; channel: string; id: string; emoji: string; on: boolean; ts: number; sig: string }
+  | { t: 'reactions_get'; id: string }
   | { t: 'set_name'; name: string }
   | { t: 'channel_create'; name: string; kind: ChannelKind }
   | { t: 'channel_delete'; id: string }
@@ -160,7 +181,11 @@ export type ServerMsg =
   | { t: 'ready'; me: Member; server: ServerInfo; channels: Channel[]; members: Member[]; voice: VoiceState[] }
   | { t: 'error'; code: string; message: string; ref?: string }
   | { t: 'message'; m: Message }
-  | { t: 'history'; channel: string; messages: Message[]; more: boolean }
+  | { t: 'history'; channel: string; messages: Message[]; more: boolean; more_after?: boolean }
+  | { t: 'messages'; channel: string; messages: Message[]; gone: string[] }
+  | { t: 'edited'; channel: string; id: string; content: string; meta?: string; edit: { ts: number; sig: string } }
+  | { t: 'reaction'; channel: string; id: string; user: string; emoji: string; on: boolean; ts: number; sig: string }
+  | { t: 'reactions'; id: string; items: Reaction[] }
   | { t: 'member'; member: Member }
   | { t: 'channel'; channel: Channel }
   | { t: 'channel_deleted'; id: string }
@@ -214,3 +239,22 @@ export const actPayload = (serverId: string, actId: string, ts: number, act: str
 
 export const deletePayload = (serverId: string, channelId: string, msgId: string, ts: number) =>
   `schatter-del-v1\n${serverId}\n${channelId}\n${msgId}\n${ts}`;
+
+/** An edit replaces text and metadata; `meta` is empty when there is none. */
+export const editPayload = (
+  serverId: string,
+  channelId: string,
+  msgId: string,
+  ts: number,
+  meta: string,
+  content: string,
+) => `schatter-edit-v1\n${serverId}\n${channelId}\n${msgId}\n${ts}\n${meta}\n${content}`;
+
+export const reactPayload = (
+  serverId: string,
+  channelId: string,
+  msgId: string,
+  ts: number,
+  on: boolean,
+  emoji: string,
+) => `schatter-react-v1\n${serverId}\n${channelId}\n${msgId}\n${ts}\n${on ? '+' : '-'}\n${emoji}`;

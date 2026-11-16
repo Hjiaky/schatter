@@ -172,6 +172,41 @@ try {
   }
   step('messages arrive on both sides with verified signatures');
 
+  await say(olivia, 'Some **bold** words, `code` and <b>no markup</b>.');
+  const formatted = messageRow(gus, 'no markup');
+  await formatted.locator('strong', { hasText: 'bold' }).waitFor();
+  await formatted.locator('code', { hasText: 'code' }).waitFor();
+  if ((await formatted.locator('b').count()) !== 0) throw new Error('message text became markup');
+  step('formatting is shown; markup in a message stays text');
+
+  await formatted.hover();
+  await formatted.getByTestId('message-reply').click();
+  await gus.getByTestId('replying').waitFor();
+  await say(gus, 'Noted.');
+  await messageRow(olivia, 'Noted.').getByTestId('reply-quote').filter({ hasText: 'Olivia: Some bold words' }).waitFor();
+  step('a reply shows what it answers');
+
+  await formatted.hover();
+  await formatted.getByTestId('message-react').click();
+  await gus.getByTestId('emoji-search').fill('thumbs up');
+  await gus.getByTestId('emoji-picker').getByRole('button', { name: 'thumbs up' }).click();
+  const chip = messageRow(olivia, 'no markup').getByTestId('reaction');
+  await chip.filter({ hasText: '1' }).waitFor();
+  await chip.click();
+  await formatted.getByTestId('reaction').filter({ hasText: '2' }).waitFor();
+  step('reactions are counted for everyone');
+
+  const mine = messageRow(olivia, 'no markup');
+  await mine.hover();
+  await mine.getByTestId('message-edit').click();
+  await olivia.getByTestId('composer').fill('Some plain words.');
+  await olivia.getByTestId('composer').press('Enter');
+  const edited = messageRow(gus, 'Some plain words.');
+  await edited.getByText('(edited)').waitFor();
+  await waitFor('the edit to verify', async () => (await edited.getAttribute('data-verified')) === 'true');
+  await messageRow(gus, 'Noted.').getByTestId('reply-quote').filter({ hasText: 'Olivia: Some plain words.' }).waitFor();
+  step('an edit replaces the text everywhere and verifies');
+
   // --- voice -------------------------------------------------------------
   const userId = (page) => page.evaluate(() => window.__schatter.identity.pub);
   const [oliviaId, gusId] = [await userId(olivia), await userId(gus)];
