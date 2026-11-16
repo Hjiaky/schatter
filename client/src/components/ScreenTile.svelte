@@ -177,7 +177,11 @@
     min-height: 0;
   }
 
+  /* Laid over the frame: `height: 100%` of a grid row sized by its content
+     is no limit, and the picture then grew past the bottom of the screen. */
   .tile:fullscreen video {
+    position: absolute;
+    inset: 0;
     height: 100%;
     max-height: none;
   }

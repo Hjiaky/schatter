@@ -408,6 +408,26 @@ try {
   await gus.waitForTimeout(600);
   await shot(gus, 'screen-share');
 
+  // Full screen on a window wider than the picture: all of it stays visible.
+  await gus.setViewportSize({ width: 1600, height: 600 });
+  await tile(gus, oliviaId).hover();
+  await gus.getByTestId(`screen-full-${oliviaId}`).click();
+  await gus.waitForFunction(() => !!document.fullscreenElement);
+  await gus.waitForTimeout(300);
+  const cut = await gus.evaluate((testId) => {
+    const video = document.querySelector(`[data-testid="${testId}"] video`);
+    const box = video.getBoundingClientRect();
+    const frame = video.parentElement.getBoundingClientRect();
+    return box.bottom > frame.bottom + 1 || box.top < frame.top - 1
+      ? `video ${Math.round(box.top)}..${Math.round(box.bottom)}, frame ${Math.round(frame.top)}..${Math.round(frame.bottom)}`
+      : null;
+  }, `screen-tile-${oliviaId}`);
+  await shot(gus, 'screen-full');
+  await gus.evaluate(() => document.exitFullscreen());
+  await gus.setViewportSize({ width: 1280, height: 800 });
+  if (cut) throw new Error(`the screen is cut off in full screen: ${cut}`);
+  step('full screen shows the whole picture');
+
   await olivia.getByTestId('screen-share').click();
   await tile(gus, oliviaId).waitFor({ state: 'detached' });
   await tile(mei, oliviaId).waitFor({ state: 'detached' });
