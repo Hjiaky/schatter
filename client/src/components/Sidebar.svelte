@@ -108,6 +108,16 @@
               Invite people
             </button>
           {/if}
+          {#if ready && conn.canManage && conn.has('acl')}
+            <button
+              class="menu-item"
+              role="menuitem"
+              data-testid="menu-groups"
+              onclick={() => menu(() => (app.dialog = { kind: 'groups', conn }))}
+            >
+              Groups and access
+            </button>
+          {/if}
           {#if ready && conn.has('read')}
             <button
               class="menu-item"
@@ -197,7 +207,7 @@
               aria-current={c.id === conn.activeChannel ? 'page' : undefined}
               onclick={() => app.selectChannel(conn, c.id)}
             >
-              <span class="glyph"><Icon name="hash" size={16} /></span>
+              <span class="glyph"><Icon name={c.restricted ? 'lock' : 'hash'} size={16} /></span>
               <span class="truncate">{c.name}</span>
               {#if conn.mentions[c.id]}
                 <span class="badge" data-testid="mention-badge" aria-label="{conn.mentions[c.id]} mentions">
@@ -205,6 +215,16 @@
                 </span>
               {:else if conn.isUnread(c)}<span class="dot" aria-label="Unread"></span>{/if}
             </button>
+            {#if conn.canManage && conn.has('acl')}
+              <button
+                class="icon-btn reveal"
+                aria-label="Settings of {c.name}"
+                data-testid="channel-settings-{c.name}"
+                onclick={() => (app.dialog = { kind: 'channel-settings', conn, channel: c.id })}
+              >
+                <Icon name="sliders" size={16} />
+              </button>
+            {/if}
             {#if conn.canManage}
               <button class="icon-btn reveal" aria-label="Delete {c.name}" onclick={() => confirmDelete(c)}>
                 <Icon name="trash" size={16} />
@@ -239,6 +259,16 @@
               <span class="glyph"><Icon name="speaker" size={16} /></span>
               <span class="truncate">{c.name}</span>
             </button>
+            {#if conn.canManage && conn.has('acl')}
+              <button
+                class="icon-btn reveal"
+                aria-label="Settings of {c.name}"
+                data-testid="channel-settings-{c.name}"
+                onclick={() => (app.dialog = { kind: 'channel-settings', conn, channel: c.id })}
+              >
+                <Icon name="sliders" size={16} />
+              </button>
+            {/if}
             {#if conn.canManage}
               <button class="icon-btn reveal" aria-label="Delete {c.name}" onclick={() => confirmDelete(c)}>
                 <Icon name="trash" size={16} />

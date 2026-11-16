@@ -5,6 +5,7 @@
   import { MAX_CHANNEL_NAME_LEN, MAX_NAME_LEN, type ChannelKind, type NotifyLevel } from '../lib/protocol';
   import { cleanName, copyText } from '../lib/util';
   import Modal from './Modal.svelte';
+  import ChannelSettings from './ChannelSettings.svelte';
   import Moderation from './Moderation.svelte';
   import SettingsDialog from './SettingsDialog.svelte';
 
@@ -79,6 +80,17 @@
     else if (action === 'kick') conn.kick(user, reason);
     else conn.ban(user, { until, reason, purge: purge || undefined, blockAddr });
     close();
+  }
+
+  let groupColor = $state('#5b8c5a');
+
+  function createGroup(e: SubmitEvent) {
+    e.preventDefault();
+    if (dialog?.kind !== 'groups') return;
+    const name = cleanName(text, MAX_NAME_LEN);
+    if (!name) return;
+    dialog.conn.createGroup(name, groupColor);
+    text = '';
   }
 
   function regenerate() {
@@ -195,6 +207,45 @@
         <button class="btn primary" disabled={!text.trim()}>Save</button>
       </div>
     </form>
+  </Modal>
+{:else if dialog?.kind === 'channel-settings'}
+  <ChannelSettings conn={dialog.conn} channel={dialog.channel} onclose={close} />
+{:else if dialog?.kind === 'groups'}
+  {@const c = dialog.conn}
+  <Modal title="Groups" onclose={close}>
+    <div class="form">
+      <p class="body">
+        A group is a named set of members. It gives nobody any power; it exists to be put on the access list of a
+        channel. Add members to a group from the member list.
+      </p>
+      {#each c.groups as g (g.id)}
+        <div class="copy-row">
+          <span class="swatch" style:background={g.color ?? 'var(--text-3)'}></span>
+          <span class="truncate grow">{g.name}</span>
+          <span class="hint">{Object.values(c.members).filter((m) => m.groups?.includes(g.id)).length} members</span>
+          <button class="btn danger" onclick={() => c.deleteGroup(g.id)}>Delete</button>
+        </div>
+      {:else}
+        <p class="hint">No groups yet.</p>
+      {/each}
+      <form class="copy-row" onsubmit={createGroup}>
+        <input type="color" bind:value={groupColor} aria-label="Colour" />
+        <input
+          class="input"
+          data-testid="group-name"
+          bind:value={text}
+          maxlength={MAX_NAME_LEN}
+          placeholder="New group"
+          aria-label="Name of the new group"
+        />
+        <button class="btn primary" data-testid="group-create" disabled={!text.trim()}>Create</button>
+      </form>
+      <div class="actions">
+        <button class="btn" onclick={() => (app.dialog = { kind: 'channel-settings', conn: c, channel: '' })}>
+          Access defaults for all channels
+        </button>
+      </div>
+    </div>
   </Modal>
 {:else if dialog?.kind === 'notifications'}
   {@const c = dialog.conn}
@@ -342,6 +393,24 @@
 
   .body {
     color: var(--text-2);
+  }
+
+  .swatch {
+    width: 14px;
+    height: 14px;
+    flex: none;
+    align-self: center;
+    border-radius: 50%;
+  }
+
+  .grow {
+    flex: 1;
+    align-self: center;
+  }
+
+  .copy-row .hint {
+    align-self: center;
+    flex: none;
   }
 
   .check {

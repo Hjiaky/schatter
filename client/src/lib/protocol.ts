@@ -27,6 +27,8 @@ export interface Member {
   gone?: boolean;
   /** Timed out until then (unix ms): may read, may not take part. */
   muted_until?: number;
+  /** Ids of the groups the member is in. */
+  groups?: string[];
 }
 
 export interface Ban {
@@ -89,6 +91,12 @@ export type Action =
   | { k: 'invite_create'; max_uses?: number; expires_in?: number }
   | { k: 'channel_create'; name: string; kind: ChannelKind }
   | { k: 'channel_delete'; id: string }
+  | { k: 'channel_update'; id: string; name?: string; topic?: string; position?: number }
+  | { k: 'acl_set'; channel: string; perm: Perm; subjects: string[] | null }
+  | { k: 'group_create'; name: string; color?: string }
+  | { k: 'group_update'; id: string; name?: string; color?: string }
+  | { k: 'group_delete'; id: string }
+  | { k: 'group_member'; group: string; user: string; on: boolean }
   | { k: 'server_update'; name?: string; invites_by?: 'mod' | 'member' };
 
 export interface Channel {
@@ -101,6 +109,20 @@ export interface Channel {
   read_seq?: number | null;
   /** Unread messages that ping us. */
   mentions?: number;
+  topic?: string;
+  /** What we may do here. Absent on servers without access lists: everything. */
+  can?: Perm[];
+  /** Whether not everyone can see this channel. */
+  restricted?: boolean;
+}
+
+export type Perm = 'view' | 'send' | 'react' | 'mention_everyone' | 'manage_messages' | 'speak' | 'share';
+
+/** A named set of members, to put on access lists. */
+export interface Group {
+  id: string;
+  name: string;
+  color: string | null;
 }
 
 export type NotifyLevel = 'all' | 'mentions' | 'none';
@@ -181,6 +203,7 @@ export type ClientMsg =
   | { t: 'react'; channel: string; id: string; emoji: string; on: boolean; ts: number; sig: string }
   | { t: 'reactions_get'; id: string }
   | { t: 'read'; channel: string; seq: number }
+  | { t: 'acl_get'; channel: string }
   | { t: 'notify_set'; scope: string; level: NotifyLevel | null }
   | { t: 'set_name'; name: string }
   | { t: 'channel_create'; name: string; kind: ChannelKind }
@@ -206,6 +229,7 @@ export type ServerMsg =
       members: Member[];
       voice: VoiceState[];
       prefs?: Record<string, NotifyLevel>;
+      groups?: Group[];
     }
   | { t: 'error'; code: string; message: string; ref?: string }
   | { t: 'message'; m: Message }
@@ -216,6 +240,7 @@ export type ServerMsg =
   | { t: 'reactions'; id: string; items: Reaction[] }
   | { t: 'read'; channel: string; seq: number }
   | { t: 'notify'; scope: string; level: NotifyLevel | null }
+  | { t: 'acl'; channel: string; lists: Partial<Record<Perm, string[]>> }
   | { t: 'member'; member: Member }
   | { t: 'channel'; channel: Channel }
   | { t: 'channel_deleted'; id: string }

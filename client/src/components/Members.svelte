@@ -65,6 +65,9 @@
             >
               <Avatar id={m.id} name={m.name} size={28} dim={!m.online} />
               <span class="truncate">{m.name}</span>
+              {#each conn.groups.filter((g) => m.groups?.includes(g.id)) as g (g.id)}
+                <span class="tag" title={g.name} style:background={g.color ?? 'var(--text-3)'}></span>
+              {/each}
               {#if timedOut(m)}
                 <span class="role">timed out</span>
               {:else if m.role !== 'member'}
@@ -99,6 +102,20 @@
                       Remove moderator
                     </button>
                   {/if}
+                {/if}
+                {#if conn.canManage && conn.groups.length > 0}
+                  <p class="label groups-head">Groups</p>
+                  {#each conn.groups as g (g.id)}
+                    <label class="menu-item check">
+                      <input
+                        type="checkbox"
+                        data-testid="member-group-{g.name}"
+                        checked={m.groups?.includes(g.id)}
+                        onchange={(e) => conn.setGroupMember(g.id, m.id, e.currentTarget.checked)}
+                      />
+                      <span class="truncate">{g.name}</span>
+                    </label>
+                  {/each}
                 {/if}
                 {#if conn.outranks(m.id)}
                   {@const inVoice = conn.voice[m.id]}
@@ -195,6 +212,23 @@
 
   .member.away {
     color: var(--text-3);
+  }
+
+  .tag {
+    width: 8px;
+    height: 8px;
+    flex: none;
+    border-radius: 50%;
+  }
+
+  .groups-head {
+    padding: var(--s2) var(--s3) 0;
+  }
+
+  .check {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
   }
 
   .role {

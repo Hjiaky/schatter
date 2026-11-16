@@ -269,9 +269,47 @@ try {
   await gus.getByTestId('jump-present').waitFor({ state: 'detached' });
   step('a reply jumps to an original outside the loaded history, and back');
 
-  // --- voice -------------------------------------------------------------
   const userId = (page) => page.evaluate(() => window.__schatter.identity.pub);
   const [oliviaId, gusId] = [await userId(olivia), await userId(gus)];
+
+  // --- a private channel --------------------------------------------------
+  await olivia.getByTestId('server-menu').click();
+  await olivia.getByTestId('menu-groups').click();
+  await olivia.getByTestId('group-name').fill('crew');
+  await olivia.getByTestId('group-create').click();
+  await olivia.getByText('0 members').waitFor();
+  await olivia.keyboard.press('Escape');
+  await olivia.getByTestId('server-menu').click();
+  await olivia.getByTestId('menu-new-text').click();
+  await olivia.getByTestId('channel-name-input').fill('hideout');
+  await olivia.getByTestId('channel-create-submit').click();
+  await gus.getByTestId('channel-hideout').waitFor();
+  await olivia.getByTestId('channel-hideout').hover();
+  await olivia.getByTestId('channel-settings-hideout').click();
+  await olivia.getByTestId('acl-change-view').click();
+  await olivia.getByTestId('acl-group-crew').check();
+  await olivia.getByTestId('acl-save').click();
+  await olivia.getByTestId('acl-view').filter({ hasText: 'crew' }).waitFor();
+  await olivia.getByTestId('channel-topic').fill('Only for the crew');
+  await olivia.getByTestId('channel-save').click();
+  await olivia.keyboard.press('Escape');
+  await gus.getByTestId('channel-hideout').waitFor({ state: 'detached' });
+  step('a channel restricted to a group disappears for everyone else');
+
+  await olivia.getByTestId('channel-hideout').click();
+  await say(olivia, 'Welcome to the hideout.');
+  await olivia.getByTestId(`member-${gusId}`).click();
+  await olivia.getByTestId('member-group-crew').check();
+  await olivia.keyboard.press('Escape');
+  await gus.getByTestId('channel-hideout').click();
+  await messageRow(gus, 'Welcome to the hideout.').waitFor();
+  await gus.getByTestId('topic').filter({ hasText: 'Only for the crew' }).waitFor();
+  await say(gus, 'Glad to be in.');
+  await messageRow(olivia, 'Glad to be in.').waitFor();
+  for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
+  step('joining the group opens the channel, with its history and topic');
+
+  // --- voice -------------------------------------------------------------
   const connected = (page) =>
     page.locator('[data-testid="voice-panel"][data-status="connected"]').waitFor();
   const hears = (page, id) =>

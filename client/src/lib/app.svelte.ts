@@ -23,6 +23,8 @@ export type Dialog =
   | { kind: 'moderate'; conn: ServerConn; user: string; action: 'timeout' | 'kick' | 'ban' }
   | { kind: 'moderation'; conn: ServerConn }
   | { kind: 'notifications'; conn: ServerConn }
+  | { kind: 'channel-settings'; conn: ServerConn; channel: string }
+  | { kind: 'groups'; conn: ServerConn }
   | { kind: 'confirm'; title: string; body: string; action: string; danger?: boolean; run: () => void };
 
 function originBase(): string | null {

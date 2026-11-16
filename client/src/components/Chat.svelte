@@ -90,7 +90,7 @@
       )
       .slice(0, 8)
       .map((m): Pick => ({ label: m.name, id: m.id }));
-    const groups: Pick[] = conn.canModerate
+    const groups: Pick[] = (conn.has('acl') ? conn.can(channel.id, 'mention_everyone') : conn.canModerate)
       ? ([
           { label: 'everyone', group: 'all' },
           { label: 'here', group: 'here' },
@@ -150,7 +150,9 @@
 
   const nameOf = (id: string) => conn.memberName(id);
 
-  const canWrite = $derived(conn.connected && !conn.timedOutUntil);
+  const active = $derived(conn.connected && !conn.timedOutUntil);
+  const canWrite = $derived(active && conn.can(channel.id, 'send'));
+  const canReact = $derived(active && conn.can(channel.id, 'react'));
 
   function startReply(m: UiMessage) {
     cancelEdit();
@@ -364,7 +366,10 @@
   <button class="icon-btn nav-toggle" aria-label="Open navigation" onclick={() => (app.drawer = 'nav')}>
     <Icon name="menu" />
   </button>
-  <h1 class="truncate"><span class="glyph">#</span>{channel.name}</h1>
+  <h1 class="truncate">
+    <span class="glyph">#</span>{channel.name}
+    {#if channel.topic}<span class="topic" data-testid="topic">{channel.topic}</span>{/if}
+  </h1>
   <button
     class="icon-btn members-toggle"
     aria-label="Toggle member list"
@@ -434,7 +439,7 @@
                   aria-pressed={r.me}
                   aria-label="{r.e}, {r.n} {r.n === 1 ? 'reaction' : 'reactions'}"
                   data-testid="reaction"
-                  disabled={!canWrite}
+                  disabled={!canReact}
                   onclick={() => conn.react(m, r.e, !r.me)}
                 >
                   <span>{r.e}</span>
@@ -450,7 +455,7 @@
           {/if}
           {#if !m.pending && !m.failed}
             <div class="tools" class:open={pickerFor?.id === m.id}>
-              {#if canWrite && conn.has('react')}
+              {#if canReact && conn.has('react')}
                 <button class="icon-btn" aria-label="Add reaction" data-testid="message-react" onclick={() => (pickerFor = m)}>
                   <Icon name="smile" size={16} />
                 </button>
@@ -552,7 +557,10 @@
       {/each}
     </ul>
   {/if}
-  <div class="composer" hidden={!!timedOutUntil}>
+  {#if !timedOutUntil && !conn.can(channel.id, 'send')}
+    <p class="notice quiet" role="status" data-testid="read-only">You can read here, but not write.</p>
+  {/if}
+  <div class="composer" hidden={!!timedOutUntil || !conn.can(channel.id, 'send')}>
     <textarea
       oninput={findSuggest}
       onclick={findSuggest}
@@ -598,6 +606,17 @@
   .glyph {
     color: var(--text-3);
     margin-right: var(--s1);
+  }
+
+  .topic {
+    margin-left: var(--s3);
+    font-size: var(--fs-s);
+    font-weight: 400;
+    color: var(--text-3);
+  }
+
+  .notice.quiet {
+    color: var(--text-3);
   }
 
   .nav-toggle {

@@ -18,9 +18,11 @@ import {
   type MemberInfo,
   type MetaFields,
   type NotifyLevel,
+  type Perm,
   type Channel,
   type ChannelKind,
   type ClientMsg,
+  type Group,
   type Member,
   type Message,
   type Role,
@@ -134,6 +136,9 @@ export class ServerConn {
   voice = $state<Record<string, VoiceState>>({});
   logs = $state<Record<string, ChannelLog>>({});
   lastRead = $state<Record<string, number>>({});
+  groups = $state<Group[]>([]);
+  /** Access lists by channel (`''`: server defaults), as last fetched. Admins. */
+  acl = $state<Record<string, Partial<Record<Perm, string[]>>>>({});
   /** Unread messages that ping us, per channel. */
   mentions = $state<Record<string, number>>({});
   /** Notification level by scope (`server` or a channel id). */
@@ -234,7 +239,19 @@ export class ServerConn {
   /** Whether we may delete this message: our own, or as a moderator. */
   canDelete(m: UiMessage): boolean {
     if (!this.has('mod') || m.pending || m.failed) return false;
-    return m.author === this.me?.id || this.outranks(m.author);
+    if (m.author === this.me?.id) return true;
+    if (!this.has('acl')) return this.outranks(m.author);
+    // With access lists: whoever may manage messages here, over anyone
+    // who does not outrank them.
+    const mine = rankOf(this.me?.role ?? 'member');
+    const theirs = rankOf(this.members[m.author]?.role ?? 'member');
+    return this.can(m.channel, 'manage_messages') && (theirs < mine || (mine < 1 && theirs === 0));
+  }
+
+  /** Whether we may do `perm` in a channel. */
+  can(channelId: string, perm: Perm): boolean {
+    const allowed = this.channel(channelId)?.can;
+    return allowed === undefined || allowed.includes(perm);
   }
 
   get hasUnread(): boolean {
@@ -450,6 +467,13 @@ export class ServerConn {
     }
 
     switch (msg.t) {
+      case 'ready':
+        // What we may see or do changed: the server tells us everything again.
+        this.onReady(msg, true);
+        break;
+      case 'acl':
+        this.acl[msg.channel] = msg.lists;
+        break;
       case 'message':
         this.onMessage(msg.m);
         break;
@@ -653,7 +677,7 @@ export class ServerConn {
     this.sendRaw(auth);
   }
 
-  private onReady(msg: Extract<ServerMsg, { t: 'ready' }>): void {
+  private onReady(msg: Extract<ServerMsg, { t: 'ready' }>, resync = false): void {
     this.phase = 'ready';
     this.retry = 0;
     this.error = null;
@@ -679,18 +703,26 @@ export class ServerConn {
     for (const v of msg.voice) if (v.channel) voice[v.user] = v;
     this.voice = voice;
 
-    // History is refetched on demand after a (re)connect.
-    this.logs = {};
-    this.buffered.clear();
-    this.historyCursor.clear();
-    this.verifyQueue = [];
-    this.askedNames.clear();
-    this.nameQueue = [];
-    this.askedPreviews.clear();
-    this.previewQueue.clear();
-    this.previews = {};
-    this.jumpTarget = null;
-    this.leaveId = null;
+    this.groups = msg.groups ?? [];
+
+    if (resync) {
+      // The connection never dropped, so what is loaded is still complete:
+      // only channels we no longer see are let go.
+      for (const id of Object.keys(this.logs)) if (!this.channel(id)) delete this.logs[id];
+    } else {
+      // History is refetched on demand after a (re)connect.
+      this.logs = {};
+      this.buffered.clear();
+      this.historyCursor.clear();
+      this.verifyQueue = [];
+      this.askedNames.clear();
+      this.nameQueue = [];
+      this.askedPreviews.clear();
+      this.previewQueue.clear();
+      this.previews = {};
+      this.jumpTarget = null;
+      this.leaveId = null;
+    }
 
     this.prefs = msg.prefs ?? {};
     // What this browser remembers: all there is on older servers, and on
@@ -700,6 +732,12 @@ export class ServerConn {
     const mentions: Record<string, number> = {};
     let dirty = false;
     for (const c of this.channels) {
+      if (resync && this.lastRead[c.id] !== undefined) {
+        // What we read since may not have reached the server yet.
+        read[c.id] = Math.max(this.lastRead[c.id], c.read_seq ?? 0);
+        mentions[c.id] = this.mentions[c.id] ?? 0;
+        continue;
+      }
       if (c.read_seq != null) {
         read[c.id] = c.read_seq;
         mentions[c.id] = c.mentions ?? 0;
@@ -726,7 +764,7 @@ export class ServerConn {
       if (this.hooks.isViewing(this, this.activeChannel)) this.markRead(this.activeChannel);
     }
     this.hooks.onInfo(this);
-    this.hooks.onReady(this);
+    if (!resync) this.hooks.onReady(this);
   }
 
   // ------------------------------------------------------------------ messages
@@ -1263,6 +1301,51 @@ export class ServerConn {
 
   loadMemberInfo(user: string): void {
     this.send({ t: 'member_info', user });
+  }
+
+  // ------------------------------------------------- channels, lists, groups
+
+  updateChannel(id: string, change: { name?: string; topic?: string; position?: number }): void {
+    this.act({ k: 'channel_update', id, ...change });
+  }
+
+  /** Swap a channel with its neighbour of the same kind. */
+  moveChannel(id: string, by: -1 | 1): void {
+    const ch = this.channel(id);
+    const same = this.channels.filter((c) => c.kind === ch?.kind);
+    const other = same[same.findIndex((c) => c.id === id) + by];
+    if (!ch || !other) return;
+    this.act({ k: 'channel_update', id, position: by < 0 ? other.position : other.position + 1 });
+  }
+
+  loadAcl(channel: string): void {
+    this.send({ t: 'acl_get', channel });
+  }
+
+  /** `subjects: null` goes back to the default. */
+  setAcl(channel: string, perm: Perm, subjects: string[] | null): void {
+    this.act({ k: 'acl_set', channel, perm, subjects });
+    this.send({ t: 'acl_get', channel });
+  }
+
+  createGroup(name: string, color?: string): void {
+    this.act({ k: 'group_create', name, ...(color ? { color } : {}) });
+  }
+
+  deleteGroup(id: string): void {
+    this.act({ k: 'group_delete', id });
+  }
+
+  setGroupMember(group: string, user: string, on: boolean): void {
+    this.act({ k: 'group_member', group, user, on });
+  }
+
+  /** What an entry of an access list means, for people. */
+  subjectName(subject: string): string {
+    const [kind, id] = [subject.slice(0, 1), subject.slice(2)];
+    if (kind === 'u') return this.memberName(id);
+    if (kind === 'g') return this.groups.find((g) => g.id === id)?.name ?? 'a deleted group';
+    return { member: 'Everyone', mod: 'Moderators and up', admin: 'Admins', owner: 'The owner' }[id] ?? subject;
   }
 
   /** Whether this server lets a member give up their membership. */

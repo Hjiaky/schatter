@@ -115,6 +115,18 @@ audit log in the same transaction as its effect. The log can therefore be
 verified by every admin and cannot attribute an action to someone who did not
 take it.
 
+### Who may see what
+
+Authority is a fixed ladder (owner, admin, moderator, member) and one rule: act
+only on someone below you. Audience is per channel: for each thing one can do
+there (view, send, react, speak, …) either the default applies or a list names
+exactly who may, by person, by group or by role. Lists only allow; there is no
+deny. Owner and admins always may, because they could add themselves anyway —
+a channel is private from other members, never from the people running the
+server. One function decides every request, and frames that belong to a
+channel go only to sessions whose user may view it. When what someone may see
+changes, the server sends them `ready` again and the client rebuilds from it.
+
 ### Versions
 
 The schema version lives in SQLite's `user_version`; migrations only ever add,

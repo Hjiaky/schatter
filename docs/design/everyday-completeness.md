@@ -526,6 +526,7 @@ There is no "deny". Keeping one person out of a channel everybody can see is mod
 ```
 owner or admin                         → yes (stated in the dialog: "Admins can always see it")
 timed out and perm is not `view`       → no
+perm is not `view` and not can(view)   → no (nothing can be done in a channel one cannot see)
 list := acl(channel, perm)  or, if none, acl(server default, perm)
 user ∈ list, or any of the user's groups ∈ list, or role ≥ a role named in list → yes
 ```
@@ -571,6 +572,9 @@ actually want — *raiders*, *DMs*, *trusted* — without the authority question
   `share`), voice state broadcasts (occupants of a channel you cannot view are not sent), and
   mention validation.
 - Losing `view` of a voice channel while inside removes you from it.
+- A list can only be emptied on purpose. A group named on a list cannot be deleted, and the
+  entry of someone who left stays: no rows means "inherit", so a list that lost its last entry
+  by accident would open the channel to everyone.
 
 ### 7.5 While the channel dialog exists
 
