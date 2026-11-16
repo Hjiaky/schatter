@@ -185,6 +185,28 @@
     {/if}
   </header>
 
+  {#if conn?.iconUrl}
+    {@const folded = app.settings.data.bannerFolded}
+    <!-- As wide as the list; its height follows from the picture's own shape. -->
+    <button
+      class="banner"
+      class:folded
+      data-testid="server-banner"
+      aria-expanded={!folded}
+      aria-label={folded ? 'Show the server picture' : 'Hide the server picture'}
+      title={folded ? 'Show the server picture' : 'Hide the server picture'}
+      onclick={() => {
+        app.settings.data.bannerFolded = !folded;
+        app.settings.save();
+      }}
+    >
+      {#if !folded}
+        <img src={conn.iconUrl} alt="" draggable="false" />
+      {/if}
+      <span class="fold"><Icon name="chevron" size={14} /></span>
+    </button>
+  {/if}
+
   <div class="channels scroll">
     {#if conn && ready}
       {#if conn.dmChannels.length > 0}
@@ -479,6 +501,61 @@
 </div>
 
 <style>
+  .banner {
+    position: relative;
+    flex: none;
+    display: block;
+    margin: 0 var(--s2) var(--s2);
+    border-radius: var(--radius-s);
+    overflow: hidden;
+    line-height: 0;
+  }
+
+  .banner img {
+    width: 100%;
+    height: auto;
+    /* A very tall picture must not push the channels off the screen. */
+    max-height: 45dvh;
+    object-fit: cover;
+  }
+
+  .banner.folded {
+    height: 16px;
+    background: var(--bg-3);
+  }
+
+  .banner .fold {
+    position: absolute;
+    right: var(--s1);
+    bottom: var(--s1);
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    color: #fff;
+    background: rgb(0 0 0 / 0.5);
+    opacity: 0;
+    transform: rotate(180deg);
+    transition: opacity 0.14s var(--ease);
+  }
+
+  .banner:hover .fold,
+  .banner:focus-visible .fold {
+    opacity: 1;
+  }
+
+  .banner.folded .fold {
+    inset: 0;
+    width: auto;
+    height: auto;
+    border-radius: 0;
+    color: var(--text-3);
+    background: none;
+    opacity: 1;
+    transform: none;
+  }
+
   .sidebar {
     display: flex;
     flex-direction: column;

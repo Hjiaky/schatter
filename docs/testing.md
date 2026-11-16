@@ -84,8 +84,10 @@ Built 2026-11-17, not deployed. Checked by a program with a one-pixel picture.
   old picture stays.
 - [ ] **Remove.** "Remove" brings the initials back for everyone.
 - [ ] **Second device.** The same identity on a phone: the picture is there without setting it again.
-- [ ] **Server picture.** Server menu → "Server settings": the picture replaces the
-  initials in the server rail for everyone. Only the owner has the menu entry.
+- [ ] **Server picture.** Server menu → "Server settings": a wide picture. It heads
+  the channel list at the list's full width, in its own shape, and replaces the initials in the
+  server rail, for everyone. A click on it folds it away, another brings it back; that is
+  remembered after a reload. Only the owner has the menu entry.
 - [ ] **Member card.** Click a member: "Connected for" and "Idle for" are right. Leave the keyboard
   alone for two minutes: "Idle for" counts up for the others. Speaking in voice counts as active.
 - [ ] **Details.** Open "Details" on someone in voice: ping, loss and data rates are there and

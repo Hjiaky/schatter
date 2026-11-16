@@ -363,6 +363,19 @@ try {
   await gus.waitForFunction(() => window.__schatter.active.soundboard.slots.member === 3);
   await olivia.keyboard.press('Escape');
   await shown(gus, 'nav[aria-label="Servers"] img');
+  // The picture also heads the channel list, as wide as the list, and folds away.
+  await shown(gus, '[data-testid="server-banner"] img');
+  const banner = await gus.evaluate(() => {
+    const img = document.querySelector('[data-testid="server-banner"] img').getBoundingClientRect();
+    const list = document.querySelector('[data-testid="server-banner"]').parentElement.getBoundingClientRect();
+    return [Math.round(img.width), Math.round(list.width)];
+  });
+  if (banner[0] < banner[1] - 24) throw new Error(`the server picture is ${banner[0]} wide in a list of ${banner[1]}`);
+  await shot(gus, 'server-banner');
+  await gus.getByTestId('server-banner').click();
+  await gus.locator('[data-testid="server-banner"] img').waitFor({ state: 'detached' });
+  await gus.getByTestId('server-banner').click();
+  await shown(gus, '[data-testid="server-banner"] img');
   step('the owner gives the server a picture and says how many sounds members keep');
 
   await olivia.getByTestId(`member-${gusId}`).click();

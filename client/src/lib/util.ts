@@ -108,13 +108,21 @@ export function formatBytes(n: number): string {
 }
 
 const PICTURE_SIDE = 256;
+/** Longer side of a picture that keeps its shape (a server's). */
+const WIDE_SIDE = 640;
 
 /**
  * Turns a chosen file into the picture that is uploaded, as a `data:` URL.
- * PNG and JPEG are cut to a square and scaled down. A GIF is sent as it is,
- * because redrawing it would stop it moving, so it has to fit by itself.
+ * PNG and JPEG are scaled down, and cut to a square unless `shape` is
+ * `keep`. A GIF is sent as it is, because redrawing it would stop it moving,
+ * so it has to fit by itself.
  */
-export async function preparePicture(file: File, maxBytes: number, maxSide: number): Promise<string> {
+export async function preparePicture(
+  file: File,
+  maxBytes: number,
+  maxSide: number,
+  shape: 'square' | 'keep' = 'square',
+): Promise<string> {
   if (!['image/png', 'image/jpeg', 'image/gif'].includes(file.type)) {
     throw new Error('A picture is a PNG, JPEG or GIF file.');
   }
@@ -131,13 +139,20 @@ export async function preparePicture(file: File, maxBytes: number, maxSide: numb
         throw new Error(`A GIF may be at most ${maxSide} pixels wide and high.`);
       }
     } else {
-      const side = Math.min(PICTURE_SIDE, img.naturalWidth, img.naturalHeight);
-      const cut = Math.min(img.naturalWidth, img.naturalHeight);
+      const { naturalWidth: w, naturalHeight: h } = img;
       const canvas = document.createElement('canvas');
-      canvas.width = canvas.height = side;
-      canvas
-        .getContext('2d')
-        ?.drawImage(img, (img.naturalWidth - cut) / 2, (img.naturalHeight - cut) / 2, cut, cut, 0, 0, side, side);
+      const draw = canvas.getContext('2d');
+      if (shape === 'keep') {
+        const scale = Math.min(1, Math.min(WIDE_SIDE, maxSide) / Math.max(w, h));
+        canvas.width = Math.max(1, Math.round(w * scale));
+        canvas.height = Math.max(1, Math.round(h * scale));
+        draw?.drawImage(img, 0, 0, canvas.width, canvas.height);
+      } else {
+        const side = Math.min(PICTURE_SIDE, w, h);
+        const cut = Math.min(w, h);
+        canvas.width = canvas.height = side;
+        draw?.drawImage(img, (w - cut) / 2, (h - cut) / 2, cut, cut, 0, 0, side, side);
+      }
       const made = await new Promise<Blob | null>((done) => canvas.toBlob(done, file.type, 0.9));
       if (!made) throw new Error('The picture could not be prepared.');
       blob = made;

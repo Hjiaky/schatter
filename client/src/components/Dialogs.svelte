@@ -79,7 +79,7 @@
     if (!file || dialog?.kind !== 'rename-server') return;
     try {
       error = null;
-      dialog.conn.setIcon(await preparePicture(file, ...dialog.conn.pictureLimits));
+      dialog.conn.setIcon(await preparePicture(file, ...dialog.conn.pictureLimits, 'keep'));
     } catch (err) {
       error = (err as Error).message;
     }
@@ -539,10 +539,9 @@
   }
 
   .server-icon {
-    width: 48px;
-    height: 48px;
-    border-radius: 50%;
-    object-fit: cover;
+    max-width: 120px;
+    max-height: 64px;
+    border-radius: var(--radius-s);
   }
 
   .slots {

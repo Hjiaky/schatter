@@ -25,6 +25,8 @@ export interface SettingsData {
   /** KeyboardEvent.code of the push-to-talk key. */
   pttKey: string;
   sounds: boolean;
+  /** The server's picture above the channel list is folded away. */
+  bannerFolded: boolean;
   /** Loudness 0..1 of what the soundboard plays, for us and for the others. */
   soundVolume: number;
   /** Show system notifications for new messages while the window is away. */
@@ -48,6 +50,7 @@ const defaults: SettingsData = {
   gateHold: 300,
   pttKey: 'Backquote',
   sounds: true,
+  bannerFolded: false,
   soundVolume: 0.6,
   notifications: false,
   volumes: {},
