@@ -333,6 +333,16 @@ try {
   const hears = (page, id) =>
     page.locator(`[data-testid="voice-user-${id}"][data-speaking="true"]`).waitFor();
 
+  // The microphone test in the settings works without a call.
+  await olivia.getByTestId('open-settings').click();
+  await olivia.getByTestId('mic-test').click();
+  await olivia.locator('[data-testid="mic-meter"][data-open="true"]').waitFor();
+  await olivia.getByTestId('mic-meter').scrollIntoViewIfNeeded();
+  await shot(olivia, 'mic-test');
+  await olivia.keyboard.press('Escape');
+  await olivia.waitForFunction(() => window.__schatter.voice.micLevel === null);
+  step('the microphone test shows the level and ends with the settings');
+
   await olivia.getByTestId('channel-Lounge').click();
   await connected(olivia);
   await gus.getByTestId('channel-Lounge').click();
@@ -340,6 +350,22 @@ try {
   await hears(olivia, gusId);
   await hears(gus, oliviaId);
   step('two people in a voice channel hear each other');
+
+  // A threshold nothing reaches: the gate closes and the other one hears nothing.
+  const gate = (page, db) =>
+    page.evaluate((db) => {
+      window.__schatter.settings.data.gateThreshold = db;
+      window.__schatter.voice.applyGate();
+    }, db);
+  await gate(gus, 0);
+  await olivia.locator(`[data-testid="voice-user-${gusId}"][data-speaking="false"]`).waitFor();
+  await olivia.waitForTimeout(1500);
+  if ((await olivia.locator(`[data-testid="voice-user-${gusId}"][data-speaking="true"]`).count()) > 0) {
+    throw new Error('the closed gate let sound through');
+  }
+  await gate(gus, -45);
+  await hears(olivia, gusId);
+  step('the voice gate cuts what is below the threshold and lets speech through');
 
   const mei = await person('Mei', inviteLink);
   const meiId = await userId(mei);

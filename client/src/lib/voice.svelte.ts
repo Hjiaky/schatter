@@ -16,6 +16,19 @@ interface Remote {
   meter: Meter | null;
 }
 
+/**
+ * The microphone on its way out: through the voice gate when the browser can
+ * run one, straight from the device otherwise.
+ */
+interface Mic {
+  /** What is sent. Muting and push-to-talk switch this track off. */
+  out: MediaStreamTrack;
+  outStream: MediaStream;
+  /** The gate, or null where there is none (then `out` is the device's own track). */
+  node: AudioWorkletNode | null;
+  source: MediaStreamAudioSourceNode | null;
+}
+
 const SPEAK_THRESHOLD = 0.012;
 const SPEAK_HOLD_MS = 280;
 /** Why the server ended voice on purpose; anything else is a fault and is retried once. */
@@ -101,6 +114,14 @@ export class Voice {
   muted = $state(false);
   deafened = $state(false);
   pttDown = $state(false);
+  /** Microphone level in dBFS, about twenty times a second; null without a gate. */
+  micLevel = $state<number | null>(null);
+  /** The gate hears speech right now. */
+  micOpen = $state(false);
+  /** The microphone runs for the test in the settings, outside a call. */
+  testing = $state(false);
+  /** We play our own outgoing sound back to ourselves. */
+  monitoring = $state(false);
   /** user id -> currently speaking (includes ourselves). */
   speaking = $state<Record<string, boolean>>({});
   /** Whether we are sharing our screen. */
@@ -117,6 +138,9 @@ export class Voice {
   private settings: Settings;
   private pc: RTCPeerConnection | null = null;
   private stream: MediaStream | null = null;
+  private mic: Mic | null = null;
+  private gateModule: Promise<void> | null = null;
+  private monitorEl: HTMLAudioElement | null = null;
   private sender: RTCRtpSender | null = null;
   private ctx: AudioContext | null = null;
   private localMeter: Meter | null = null;
@@ -333,30 +357,76 @@ export class Voice {
   /** Re-acquire the microphone after device / processing settings changed. */
   async refreshInput(): Promise<void> {
     this.applyGate();
-    if (!this.pc || !this.sender || !this.stream) return;
+    if (!this.stream) return;
     const gen = this.gen;
     try {
       const stream = await this.acquire();
-      if (gen !== this.gen) {
+      const mic = gen === this.gen ? await this.buildMic(stream) : null;
+      if (!mic || gen !== this.gen) {
         stream.getTracks().forEach((t) => t.stop());
+        this.closeMic(mic);
         return;
       }
-      await this.sender.replaceTrack(stream.getAudioTracks()[0]);
+      await this.sender?.replaceTrack(mic.out);
       this.stream.getTracks().forEach((t) => t.stop());
+      this.closeMic(this.mic);
       this.stream = stream;
+      this.mic = mic;
       this.attachLocalMeter(stream);
       this.applyGate();
+      this.syncMonitor();
     } catch (err) {
       this.error = describeMediaError(err);
     }
   }
 
+  /** The microphone test in the settings: runs the microphone without a call. */
+  async startTest(): Promise<void> {
+    if (this.stream || this.active) return;
+    this.release(false);
+    const gen = this.gen;
+    try {
+      this.ensureContext();
+      const stream = await this.acquire();
+      const mic = gen === this.gen ? await this.buildMic(stream) : null;
+      if (!mic || gen !== this.gen) {
+        stream.getTracks().forEach((t) => t.stop());
+        this.closeMic(mic);
+        return;
+      }
+      this.stream = stream;
+      this.mic = mic;
+      this.testing = true;
+      this.error = null;
+      this.applyGate();
+      this.syncMonitor();
+    } catch (err) {
+      this.error = describeMediaError(err);
+    }
+  }
+
+  stopTest(): void {
+    if (this.testing) this.release(false);
+  }
+
+  /** Hear what the others would hear from us. */
+  setMonitoring(on: boolean): void {
+    this.monitoring = on;
+    this.syncMonitor();
+  }
+
   /** Called when the push-to-talk / voice-activity mode changed. */
   applyGate(): void {
-    const track = this.stream?.getAudioTracks()[0];
-    if (!track) return;
-    const open = !this.muted && (this.settings.data.mode === 'vad' || this.pttDown);
-    track.enabled = open;
+    const mic = this.mic;
+    if (!mic) return;
+    const s = this.settings.data;
+    // Mute and push-to-talk switch the track itself off: that holds whatever the gate does.
+    mic.out.enabled = !this.muted && (s.mode !== 'ptt' || this.pttDown);
+    mic.node?.port.postMessage({
+      mode: s.mode === 'vad' ? 'gate' : 'open',
+      threshold: s.gateThreshold,
+      hold: s.gateHold / 1000,
+    });
   }
 
   async listInputs(): Promise<MediaDeviceInfo[]> {
@@ -495,11 +565,17 @@ export class Voice {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
+      const mic = await this.buildMic(stream);
+      if (gen !== this.gen) {
+        stream.getTracks().forEach((t) => t.stop());
+        this.closeMic(mic);
+        return;
+      }
       this.stream = stream;
-      const track = stream.getAudioTracks()[0];
+      this.mic = mic;
       const pc = new RTCPeerConnection({ bundlePolicy: 'max-bundle' });
       this.pc = pc;
-      const transceiver = pc.addTransceiver(track, { direction: 'sendonly', streams: [stream] });
+      const transceiver = pc.addTransceiver(mic.out, { direction: 'sendonly', streams: [mic.outStream] });
       this.sender = transceiver.sender;
       pc.ontrack = (e) => this.onTrack(e);
       pc.onconnectionstatechange = () => this.onPcState(pc);
@@ -602,6 +678,12 @@ export class Voice {
     this.sender = null;
     this.stream?.getTracks().forEach((t) => t.stop());
     this.stream = null;
+    this.closeMic(this.mic);
+    this.mic = null;
+    this.micLevel = null;
+    this.micOpen = false;
+    this.testing = false;
+    this.syncMonitor();
     this.detachMeter(this.localMeter);
     this.localMeter = null;
     for (const user of [...this.remotes.keys()]) this.removeRemote(user);
@@ -854,13 +936,77 @@ export class Voice {
       const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!Ctor) return null;
       try {
-        this.ctx = new Ctor();
+        const ctx = new Ctor();
+        this.ctx = ctx;
+        // What we send runs through this context: a phone call or a sleeping
+        // tab may suspend it, and then it has to be woken again.
+        ctx.onstatechange = () => {
+          if (ctx.state !== 'running' && ctx.state !== 'closed' && this.mic) void ctx.resume().catch(() => {});
+        };
       } catch {
         return null;
       }
     }
     if (this.ctx.state === 'suspended') void this.ctx.resume().catch(() => {});
     return this.ctx;
+  }
+
+  /**
+   * Puts the gate between the microphone and what is sent. Without
+   * AudioWorklet (or if it fails to load) the microphone is sent as it is.
+   */
+  private async buildMic(stream: MediaStream): Promise<Mic> {
+    const plain: Mic = { out: stream.getAudioTracks()[0], outStream: stream, node: null, source: null };
+    const ctx = this.ensureContext();
+    if (!ctx?.audioWorklet || typeof AudioWorkletNode === 'undefined') return plain;
+    try {
+      this.gateModule ??= ctx.audioWorklet.addModule(new URL('gate-worklet.js', document.baseURI));
+      await this.gateModule;
+      const source = ctx.createMediaStreamSource(stream);
+      const node = new AudioWorkletNode(ctx, 'schatter-gate', {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [1],
+        channelCount: 1,
+        channelCountMode: 'explicit',
+      });
+      const dest = ctx.createMediaStreamDestination();
+      source.connect(node).connect(dest);
+      node.port.onmessage = (e: MessageEvent<{ db: number; open: boolean }>) => {
+        if (this.mic?.node !== node) return;
+        this.micLevel = e.data.db;
+        this.micOpen = e.data.open;
+      };
+      return { out: dest.stream.getAudioTracks()[0], outStream: dest.stream, node, source };
+    } catch (err) {
+      console.warn('[schatter] no voice gate, sending the microphone as it is', err);
+      this.gateModule = null;
+      return plain;
+    }
+  }
+
+  private closeMic(mic: Mic | null): void {
+    if (!mic?.node) return;
+    mic.node.port.onmessage = null;
+    try {
+      mic.source?.disconnect();
+      mic.node.disconnect();
+    } catch {
+      /* ignore */
+    }
+    mic.out.stop();
+  }
+
+  private syncMonitor(): void {
+    const stream = this.monitoring ? (this.mic?.outStream ?? null) : null;
+    if (!stream) {
+      if (this.monitorEl) this.monitorEl.srcObject = null;
+      if (!this.mic) this.monitoring = false;
+      return;
+    }
+    this.monitorEl ??= new Audio();
+    if (this.monitorEl.srcObject !== stream) this.monitorEl.srcObject = stream;
+    void this.monitorEl.play().catch(() => {});
   }
 
   private makeMeter(stream: MediaStream): Meter | null {
@@ -912,8 +1058,15 @@ export class Voice {
     this.meterTimer = setInterval(() => {
       const now = performance.now();
       const me = this.conn?.me?.id;
-      const track = this.stream?.getAudioTracks()[0];
-      if (me) update(me, this.localMeter, !!track?.enabled && this.status === 'connected', now);
+      const sending = !!this.mic?.out.enabled && this.status === 'connected';
+      if (me && this.mic?.node) {
+        // The gate already knows, and it holds the gate open itself.
+        const speaking = sending && this.micOpen;
+        if (!!this.speaking[me] !== speaking) {
+          if (speaking) this.speaking[me] = true;
+          else delete this.speaking[me];
+        }
+      } else if (me) update(me, this.localMeter, sending, now);
       for (const [user, r] of this.remotes) {
         const st = this.conn?.voice[user];
         update(user, r.meter, !st?.muted, now);

@@ -2,7 +2,11 @@ import { loadJson, saveJson } from './util';
 
 const KEY = 'schatter.settings';
 
-export type VoiceMode = 'vad' | 'ptt';
+/** `vad`: only while speaking. `open`: always. `ptt`: only while the key is held. */
+export type VoiceMode = 'vad' | 'open' | 'ptt';
+/** Range of the gate threshold in dBFS; the level meter uses the same scale. */
+export const GATE_MIN_DB = -70;
+export const GATE_MAX_DB = -10;
 export type ScreenRes = '720' | '1080' | '1440' | 'source';
 export type ScreenFps = 15 | 30 | 60;
 /** `detail` keeps text sharp, `motion` keeps movement smooth. */
@@ -14,6 +18,10 @@ export interface SettingsData {
   noiseSuppression: boolean;
   autoGainControl: boolean;
   mode: VoiceMode;
+  /** Level in dBFS above which the microphone counts as speech. */
+  gateThreshold: number;
+  /** Milliseconds the microphone stays open after speech. */
+  gateHold: number;
   /** KeyboardEvent.code of the push-to-talk key. */
   pttKey: string;
   sounds: boolean;
@@ -34,6 +42,8 @@ const defaults: SettingsData = {
   noiseSuppression: true,
   autoGainControl: true,
   mode: 'vad',
+  gateThreshold: -45,
+  gateHold: 300,
   pttKey: 'Backquote',
   sounds: true,
   notifications: false,

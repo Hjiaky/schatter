@@ -5,7 +5,7 @@ cannot be automated (sound, pictures, system notifications). Tick a line when it
 hosted server; write the date and what went wrong under it when it did not.
 
 Automated, and not repeated here: `cargo test -p schatter-server` (rules of the protocol,
-permissions, direct messages, moderation) and `node e2e/smoke.mjs` (28 steps in two to three
+permissions, direct messages, moderation) and `node e2e/smoke.mjs` (30 steps in two to three
 browsers, with fake microphone and screen).
 
 **Setup:** two people, or two browser profiles (a private window counts as a second person). "A" is
@@ -42,6 +42,30 @@ Nothing here can be checked by a program on the real server.
   the call within a few seconds without clicking.
 - [ ] **Second device.** B joins voice on a phone while in the call on a desktop. The desktop says
   voice was taken over and does not rejoin.
+
+## Voice gate and microphone test
+
+Built 2026-11-16, not deployed. A program checked it with a made-up tone; nobody has heard it yet.
+
+- [ ] **Level meter.** Settings → "Test microphone", outside a call. The bar moves with the voice
+  and turns green when the gate opens. Closing the settings ends the test (the browser's
+  microphone sign goes out).
+- [ ] **Threshold.** Stay quiet, type on the keyboard, breathe: the bar stays left of the slider,
+  or the slider is moved until it does. Speak: the bar passes it. The setting survives a reload.
+- [ ] **Hear myself.** With headphones, tick "Hear what the others hear from me". Background noise
+  is gone between sentences; the first syllable of a sentence is not cut off; the end of a
+  sentence is not cut off (otherwise raise "Keep it open after speech").
+- [ ] **In a call.** B hears nothing of A's keyboard between sentences, and A's ring is only lit
+  while A speaks.
+- [ ] **Other tab.** A switches to another tab or another program and speaks. B hears the first
+  word in full. (This is why the gate does not run on a timer.)
+- [ ] **Always.** Transmit → "Always": B hears A's background noise all the time again.
+- [ ] **Push to talk still holds.** With push to talk, nothing is sent without the key, whatever
+  the level.
+- [ ] **Changing the microphone during a call.** Pick another device in the settings: the call goes
+  on with it, the meter follows.
+- [ ] **Firefox, Safari, phone.** The gate works there too; on a phone, voice comes back after an
+  incoming call or after the screen was locked.
 
 ## Moderation
 

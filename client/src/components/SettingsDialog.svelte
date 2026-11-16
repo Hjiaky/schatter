@@ -2,7 +2,7 @@
   import { app } from '../lib/app.svelte';
   import { exportIdentity } from '../lib/identity';
   import { MAX_NAME_LEN } from '../lib/protocol';
-  import { keyLabel } from '../lib/settings.svelte';
+  import { GATE_MAX_DB, GATE_MIN_DB, keyLabel } from '../lib/settings.svelte';
   import { copyText, shortId } from '../lib/util';
   import Modal from './Modal.svelte';
 
@@ -18,6 +18,17 @@
   let devices = $state<MediaDeviceInfo[]>([]);
   let capturing = $state(false);
   let fileInput = $state<HTMLInputElement>();
+
+  /** Where a level in dBFS sits on the meter, in percent. */
+  const onMeter = (db: number) =>
+    Math.min(100, Math.max(0, ((db - GATE_MIN_DB) / (GATE_MAX_DB - GATE_MIN_DB)) * 100));
+  const micLive = $derived(voice.micLevel !== null);
+
+  // The test ends with the dialog; a call goes on.
+  $effect(() => () => {
+    voice.stopTest();
+    voice.setMonitoring(false);
+  });
 
   const nameChanged = $derived(name.trim() !== '' && name.trim() !== app.identity.name);
 
@@ -186,6 +197,18 @@
         <button
           type="button"
           role="radio"
+          data-testid="mode-open"
+          aria-checked={s.mode === 'open'}
+          onclick={() => {
+            s.mode = 'open';
+            changed(false);
+          }}
+        >
+          Always
+        </button>
+        <button
+          type="button"
+          role="radio"
           aria-checked={s.mode === 'ptt'}
           onclick={() => {
             s.mode = 'ptt';
@@ -204,6 +227,66 @@
           {capturing ? 'Press a key' : keyLabel(s.pttKey)}
         </button>
       </div>
+    {/if}
+
+    {#if s.mode === 'vad'}
+      <label class="field">
+        <span class="label">Open the microphone above <span class="mono">{s.gateThreshold} dB</span></span>
+        <span class="meter" class:open={voice.micOpen} data-testid="mic-meter" data-open={voice.micOpen}>
+          {#if micLive}
+            <span class="level" style:width="{onMeter(voice.micLevel ?? GATE_MIN_DB)}%"></span>
+          {/if}
+          <input
+            type="range"
+            data-testid="gate-threshold"
+            min={GATE_MIN_DB}
+            max={GATE_MAX_DB}
+            step="1"
+            bind:value={s.gateThreshold}
+            oninput={() => changed(false)}
+          />
+        </span>
+      </label>
+      <p class="hint">
+        {micLive
+          ? 'Speak: the bar should pass the slider. Stay quiet: it should stay left of it.'
+          : 'Start the test, or join a voice channel, to see your level here.'}
+      </p>
+      <label class="field">
+        <span class="label">
+          Keep it open after speech for <span class="mono">{(s.gateHold / 1000).toFixed(2)} s</span>
+        </span>
+        <input
+          type="range"
+          data-testid="gate-hold"
+          min="100"
+          max="1500"
+          step="50"
+          bind:value={s.gateHold}
+          oninput={() => changed(false)}
+        />
+      </label>
+    {/if}
+
+    {#if voice.supported}
+      <div class="line">
+        {#if voice.testing}
+          <button class="btn" data-testid="mic-test" onclick={() => voice.stopTest()}>Stop the test</button>
+        {:else if !voice.active}
+          <button class="btn" data-testid="mic-test" onclick={() => voice.startTest()}>Test microphone</button>
+        {/if}
+        <label class="check grow">
+          <input
+            type="checkbox"
+            data-testid="mic-monitor"
+            checked={voice.monitoring}
+            disabled={!voice.testing && !voice.active}
+            onchange={(e) => voice.setMonitoring(e.currentTarget.checked)}
+          />
+          <span>Hear what the others hear from me (use headphones)</span>
+        </label>
+      </div>
+      {#if voice.error && !voice.active}<p class="error-text" role="alert">{voice.error}</p>{/if}
     {/if}
 
     <label class="check">
@@ -353,7 +436,8 @@
 
   .seg {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
     padding: var(--s1);
     border-radius: var(--radius-s);
     background: var(--bg-3);
@@ -365,6 +449,66 @@
     text-align: center;
     color: var(--text-2);
     transition: background 0.14s var(--ease);
+  }
+
+  /* The level bar lies under the slider, so the thumb marks the threshold on it. */
+  .meter {
+    position: relative;
+    display: block;
+    height: 28px;
+    border-radius: var(--radius-s);
+    background: var(--bg-3);
+    overflow: hidden;
+  }
+
+  .meter .level {
+    position: absolute;
+    inset: 0 auto 0 0;
+    background: var(--text-3, var(--text-2));
+    opacity: 0.45;
+    transition: width 0.06s linear;
+  }
+
+  .meter.open .level {
+    background: var(--accent);
+    opacity: 0.7;
+  }
+
+  .meter input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    appearance: none;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  /* Only the thumb is drawn: a line across the bar. */
+  .meter input::-webkit-slider-thumb {
+    appearance: none;
+    width: 4px;
+    height: 28px;
+    border-radius: 2px;
+    background: var(--text);
+  }
+
+  .meter input::-moz-range-thumb {
+    width: 4px;
+    height: 28px;
+    border: 0;
+    border-radius: 2px;
+    background: var(--text);
+  }
+
+  .meter input::-moz-range-track {
+    background: transparent;
+  }
+
+  input[type='range'] {
+    width: 100%;
+    accent-color: var(--accent);
   }
 
   .seg button[aria-checked='true'] {
