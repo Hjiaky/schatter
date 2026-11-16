@@ -122,7 +122,13 @@ async fn avatar(State(app): State<Arc<App>>, Path(hash): Path<String>) -> Respon
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    // The client shows pictures of every server it is connected to.
+    // The client shows pictures and fetches sounds of every server it is
+    // connected to, from whatever address it was loaded. Nothing here depends
+    // on who asks.
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
     headers.insert(
         HeaderName::from_static("cross-origin-resource-policy"),
         HeaderValue::from_static("cross-origin"),

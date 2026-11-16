@@ -25,6 +25,8 @@ export interface SettingsData {
   /** KeyboardEvent.code of the push-to-talk key. */
   pttKey: string;
   sounds: boolean;
+  /** Loudness 0..1 of what the soundboard plays, for us and for the others. */
+  soundVolume: number;
   /** Show system notifications for new messages while the window is away. */
   notifications: boolean;
   /** Per-user playback volume 0..1, keyed by user id. */
@@ -46,6 +48,7 @@ const defaults: SettingsData = {
   gateHold: 300,
   pttKey: 'Backquote',
   sounds: true,
+  soundVolume: 0.6,
   notifications: false,
   volumes: {},
   screenRes: '1080',

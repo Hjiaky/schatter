@@ -2,6 +2,7 @@ import { importIdentity, loadIdentity, saveIdentity, type Identity } from './ide
 import { plainText } from './markup';
 import { MAX_NAME_LEN, type ChannelKind, type Message } from './protocol';
 import { ServerConn, type ConnHooks } from './server.svelte';
+import { LocalSounds } from './sounds.svelte';
 import { Settings } from './settings.svelte';
 import { cleanName, loadJson, parseHashParams, parseServerAddress, saveJson, preparePicture } from './util';
 import { Voice } from './voice.svelte';
@@ -26,6 +27,7 @@ export type Dialog =
   | { kind: 'notifications'; conn: ServerConn }
   | { kind: 'channel-settings'; conn: ServerConn; channel: string }
   | { kind: 'groups'; conn: ServerConn }
+  | { kind: 'soundboard'; conn: ServerConn }
   | { kind: 'confirm'; title: string; body: string; action: string; danger?: boolean; run: () => void };
 
 function originBase(): string | null {
@@ -215,6 +217,9 @@ export class App {
       saveJson(ACTIVE_KEY, this.activeBase);
     }
   }
+
+  /** Our own soundboard buttons; they stay in this browser. */
+  sounds = new LocalSounds();
 
   /** Our own picture as a `data:` URL; kept here so every server we join gets it. */
   avatar = $state<string | null>(loadJson<string | null>(AVATAR_KEY, null));

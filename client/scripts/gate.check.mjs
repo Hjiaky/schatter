@@ -79,6 +79,13 @@ const rms = (a, from, to) => {
   assert.equal(gate.open, false);
 }
 
+// "Closed" passes nothing, however loud, and still reports speech.
+{
+  const { output, gate } = run([tone(-10, 1)], (g) => (g.mode = 'closed'));
+  assert.equal(rms(output, 0, 1), 0);
+  assert.equal(gate.open, true);
+}
+
 // A missing input (no microphone connected yet) is silence, not a crash.
 {
   const gate = new Gate(RATE);

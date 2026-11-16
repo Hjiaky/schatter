@@ -35,6 +35,24 @@ export interface Member {
   avatar?: string;
 }
 
+/** A button of the server's soundboard. */
+export interface Sound {
+  id: string;
+  name: string;
+  color?: string;
+  /** The lowest role that may play it. */
+  role: Role;
+  /** The sound file: `/api/file/{file}`. */
+  file: string;
+}
+
+/** The soundboard as we get it: only the sounds our role may play. */
+export interface Soundboard {
+  /** How many sounds of their own each role may keep; the owner has as many as an admin. */
+  slots: { member: number; mod: number; admin: number };
+  sounds: Sound[];
+}
+
 /** How someone is connected right now. Times are unix ms. */
 export interface Presence {
   user: string;
@@ -253,6 +271,10 @@ export type ClientMsg =
   | { t: 'active' }
   | { t: 'set_avatar'; data?: string }
   | { t: 'set_icon'; data?: string }
+  | { t: 'sound_add'; name: string; color?: string; role: Role; data: string }
+  | { t: 'sound_update'; id: string; name: string; color?: string; role: Role }
+  | { t: 'sound_delete'; id: string }
+  | { t: 'sound_slots'; member: number; mod: number; admin: number }
   | { t: 'channel_create'; name: string; kind: ChannelKind }
   | { t: 'channel_delete'; id: string }
   | { t: 'server_rename'; name: string }
@@ -280,6 +302,7 @@ export type ServerMsg =
       dms?: Dm[];
       blocked?: string[];
       dm_open?: boolean;
+      soundboard?: Soundboard;
     }
   | { t: 'error'; code: string; message: string; ref?: string }
   | { t: 'message'; m: Message }

@@ -406,6 +406,58 @@ try {
   await hears(olivia, gusId);
   step('the voice gate cuts what is below the threshold and lets speech through');
 
+  // --- soundboard ----------------------------------------------------------
+  // A few seconds of a 440 Hz tone as a WAV file.
+  const tone = (name, seconds) => {
+    const rate = 8000;
+    const data = Buffer.alloc(seconds * rate * 2);
+    for (let i = 0; i < seconds * rate; i++) {
+      data.writeInt16LE(Math.round(16000 * Math.sin((2 * Math.PI * 440 * i) / rate)), i * 2);
+    }
+    const head = Buffer.alloc(44);
+    head.write('RIFF', 0);
+    head.writeUInt32LE(36 + data.length, 4);
+    head.write('WAVEfmt ', 8);
+    head.writeUInt32LE(16, 16);
+    head.writeUInt16LE(1, 20);
+    head.writeUInt16LE(1, 22);
+    head.writeUInt32LE(rate, 24);
+    head.writeUInt32LE(rate * 2, 28);
+    head.writeUInt16LE(2, 32);
+    head.writeUInt16LE(16, 34);
+    head.write('data', 36);
+    head.writeUInt32LE(data.length, 40);
+    return { name, mimeType: 'audio/wav', buffer: Buffer.concat([head, data]) };
+  };
+  const quiet = (page, id) =>
+    page.locator(`[data-testid="voice-user-${id}"][data-speaking="false"]`).waitFor();
+  await olivia.getByTestId('open-soundboard').click();
+  await olivia.getByTestId('sound-file-server').setInputFiles(tone('Horn.wav', 4));
+  await olivia.getByTestId('sound-server').waitFor();
+  await olivia.keyboard.press('Escape');
+
+  // Gus keeps his microphone shut, so what the others hear of him is the sound alone.
+  await gate(gus, 0);
+  await quiet(olivia, gusId);
+  await gus.getByTestId('open-soundboard').click();
+  await gus.getByTestId('sound-server').click();
+  await hears(olivia, gusId);
+  await gus.getByTestId('sound-server').click();
+  await gus.waitForFunction(() => window.__schatter.voice.playing === null);
+  await quiet(olivia, gusId);
+  step('a server sound is heard by the others; a second click stops it');
+
+  await gus.getByTestId('sound-file-mine').setInputFiles(tone('Mine.wav', 4));
+  await gus.getByTestId('sound-mine').click();
+  await hears(olivia, gusId);
+  await shot(gus, 'soundboard');
+  await gus.getByTestId('sound-mine').click();
+  await quiet(olivia, gusId);
+  await gus.keyboard.press('Escape');
+  await gate(gus, -45);
+  await hears(olivia, gusId);
+  step('a sound of one\'s own, kept in the browser, plays the same way');
+
   const mei = await person('Mei', inviteLink);
   const meiId = await userId(mei);
   await mei.getByTestId('channel-Lounge').click();

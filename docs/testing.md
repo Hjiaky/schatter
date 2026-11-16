@@ -5,7 +5,7 @@ cannot be automated (sound, pictures, system notifications). Tick a line when it
 hosted server; write the date and what went wrong under it when it did not.
 
 Automated, and not repeated here: `cargo test -p schatter-server` (rules of the protocol,
-permissions, direct messages, moderation) and `node e2e/smoke.mjs` (35 steps in two to three
+permissions, direct messages, moderation) and `node e2e/smoke.mjs` (37 steps in two to three
 browsers, with fake microphone and screen).
 
 **Setup:** two people, or two browser profiles (a private window counts as a second person). "A" is
@@ -90,6 +90,26 @@ Built 2026-11-17, not deployed. Checked by a program with a one-pixel picture.
   alone for two minutes: "Idle for" counts up for the others. Speaking in voice counts as active.
 - [ ] **Details.** Open "Details" on someone in voice: ping, loss and data rates are there and
   change every few seconds. No network address anywhere.
+
+## Soundboard
+
+Built 2026-11-17, not deployed. A program played a test tone; nobody has heard it.
+
+- [ ] **Server sound.** As admin, in a call: note icon → "+" under Server → an MP3. It appears for
+  everyone. B clicks it: A hears it, B hears it too. A second click stops it at once.
+- [ ] **How it sounds.** Music and effects are recognisable, not chopped up or pumping, and
+  about as loud as a voice. The volume slider changes it for the others too.
+- [ ] **Own sound.** "+" under Mine → a file. It plays the same way, is still there after a
+  reload, and is not there in another browser.
+- [ ] **While muted.** Muted, or push to talk with the key up: the sound is heard, the microphone
+  is not.
+- [ ] **Role.** Edit → a server sound → "Moderators and up": it disappears for a plain member
+  without a reload.
+- [ ] **Number of own sounds.** As owner: Edit → "Own sounds per role" → members 1. A member with
+  two sounds can only play the first; the "+" is gone.
+- [ ] **Name and colour.** Edit → click a button → change name and colour, delete.
+- [ ] **Too large.** A server sound over 256 KB is refused with a reason.
+- [ ] **Deafened.** Deafened, one does not hear one's own sound; the others do.
 
 ## Moderation
 

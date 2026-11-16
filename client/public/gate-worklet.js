@@ -20,7 +20,7 @@ export class Gate {
     this.threshold = -45;
     /** Seconds the gate stays open after the level fell. */
     this.hold = 0.3;
-    /** `gate`: pass sound only while speech is detected. `open`: pass everything. */
+    /** `gate`: pass sound only while speech is detected. `open`: pass everything. `closed`: pass nothing. */
     this.mode = 'gate';
     /** Speech is detected right now (in either mode). */
     this.open = false;
@@ -48,7 +48,7 @@ export class Gate {
       if (this.quiet > this.hold) this.open = false;
     }
 
-    const target = this.mode === 'open' || this.open ? 1 : 0;
+    const target = this.mode !== 'closed' && (this.mode === 'open' || this.open) ? 1 : 0;
     const up = 1 / (ATTACK_S * this.rate);
     const down = 1 / (RELEASE_S * this.rate);
     const delay = this.delay;
@@ -81,7 +81,7 @@ if (typeof registerProcessor === 'function') {
         const { threshold, hold, mode } = e.data;
         if (Number.isFinite(threshold)) this.gate.threshold = threshold;
         if (Number.isFinite(hold)) this.gate.hold = hold;
-        if (mode === 'gate' || mode === 'open') this.gate.mode = mode;
+        if (mode === 'gate' || mode === 'open' || mode === 'closed') this.gate.mode = mode;
       };
     }
 

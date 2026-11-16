@@ -415,6 +415,18 @@
           >
             <Icon name={voice.deafened ? 'headphones-off' : 'headphones'} />
           </button>
+          {#if voice.conn?.has('sound')}
+            <button
+              class="icon-btn"
+              class:sharing={!!voice.playing}
+              data-testid="open-soundboard"
+              aria-label="Soundboard"
+              title="Soundboard"
+              onclick={() => voice.conn && (app.dialog = { kind: 'soundboard', conn: voice.conn })}
+            >
+              <Icon name="music" />
+            </button>
+          {/if}
           {#if voice.canShare}
             <button
               class="icon-btn"

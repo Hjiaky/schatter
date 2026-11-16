@@ -17,6 +17,7 @@ import {
   type InviteInfo,
   type MemberInfo,
   type Presence,
+  type Soundboard,
   type MetaFields,
   type NotifyLevel,
   type Perm,
@@ -151,6 +152,7 @@ export class ServerConn {
   logs = $state<Record<string, ChannelLog>>({});
   lastRead = $state<Record<string, number>>({});
   groups = $state<Group[]>([]);
+  soundboard = $state<Soundboard>({ slots: { member: 0, mod: 0, admin: 0 }, sounds: [] });
   /** People whose direct messages we refuse and whose messages we fold away. */
   blocked = $state<string[]>([]);
   /** Whether anyone may start a conversation with us. */
@@ -782,6 +784,7 @@ export class ServerConn {
     this.voice = voice;
 
     this.groups = msg.groups ?? [];
+    if (msg.soundboard) this.soundboard = msg.soundboard;
 
     if (resync) {
       // The connection never dropped, so what is loaded is still complete:
@@ -1264,6 +1267,29 @@ export class ServerConn {
 
   setIcon(picture: string | null): void {
     this.send({ t: 'set_icon', data: picture?.split(',')[1] });
+  }
+
+  /** How many sounds of our own our role may keep here. */
+  get soundSlots(): number {
+    const role = this.me?.role ?? 'member';
+    return this.soundboard.slots[role === 'owner' ? 'admin' : role] ?? 0;
+  }
+
+  /** `file` is a `data:` URL of the sound. */
+  addSound(name: string, color: string, role: Role, file: string): void {
+    this.send({ t: 'sound_add', name, color, role, data: file.split(',')[1] ?? '' });
+  }
+
+  updateSound(id: string, name: string, color: string | undefined, role: Role): void {
+    this.send({ t: 'sound_update', id, name, color, role });
+  }
+
+  deleteSound(id: string): void {
+    this.send({ t: 'sound_delete', id });
+  }
+
+  setSoundSlots(slots: Soundboard['slots']): void {
+    this.send({ t: 'sound_slots', ...slots });
   }
 
   loadPresence(user: string): void {

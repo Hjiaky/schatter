@@ -26,6 +26,8 @@ interface Mic {
   outStream: MediaStream;
   /** The gate, or null where there is none (then `out` is the device's own track). */
   node: AudioWorkletNode | null;
+  /** Where the gate's output and the soundboard meet before they are sent. */
+  dest: MediaStreamAudioDestinationNode | null;
   source: MediaStreamAudioSourceNode | null;
 }
 
@@ -122,6 +124,8 @@ export class Voice {
   testing = $state(false);
   /** We play our own outgoing sound back to ourselves. */
   monitoring = $state(false);
+  /** Key of the soundboard button that is playing, if one is. */
+  playing = $state<string | null>(null);
   /** user id -> currently speaking (includes ourselves). */
   speaking = $state<Record<string, boolean>>({});
   /** Whether we are sharing our screen. */
@@ -141,6 +145,8 @@ export class Voice {
   private mic: Mic | null = null;
   private gateModule: Promise<void> | null = null;
   private monitorEl: HTMLAudioElement | null = null;
+  private sound: { source: AudioBufferSourceNode; gain: GainNode } | null = null;
+  private decoded = new Map<string, AudioBuffer>();
   private sender: RTCRtpSender | null = null;
   private ctx: AudioContext | null = null;
   private localMeter: Meter | null = null;
@@ -409,6 +415,77 @@ export class Voice {
     if (this.testing) this.release(false);
   }
 
+  /** The soundboard can play: we are in a call and our sound runs through the mixer. */
+  get canPlay(): boolean {
+    return this.status === 'connected' && !!this.mic?.dest;
+  }
+
+  /**
+   * Plays a sound into what we send, and to ourselves. A second call with the
+   * key of the sound that is playing stops it; another key replaces it.
+   * `load` fetches the file when it has not been decoded before.
+   */
+  async playSound(key: string, load: () => Promise<ArrayBuffer>): Promise<void> {
+    const same = this.playing === key;
+    this.stopSound();
+    if (same) return;
+    const ctx = this.ctx;
+    if (!ctx || !this.canPlay) return;
+    this.playing = key; // at once, so a quick second click cancels
+    try {
+      let buffer = this.decoded.get(key);
+      if (!buffer) {
+        buffer = await ctx.decodeAudioData(await load());
+        this.decoded.set(key, buffer);
+      }
+      const dest = this.mic?.dest;
+      if (this.playing !== key || !dest) return;
+      const source = ctx.createBufferSource();
+      const gain = ctx.createGain();
+      gain.gain.value = this.settings.data.soundVolume;
+      source.buffer = buffer;
+      source.connect(gain).connect(dest);
+      if (!this.deafened) gain.connect(ctx.destination);
+      source.onended = () => {
+        if (this.sound?.source === source) this.stopSound();
+      };
+      this.sound = { source, gain };
+      this.applyGate();
+      source.start();
+    } catch {
+      if (this.playing === key) this.playing = null;
+      this.notice = 'This sound could not be played.';
+    }
+  }
+
+  stopSound(): void {
+    const sound = this.sound;
+    this.sound = null;
+    this.playing = null;
+    if (sound) {
+      sound.source.onended = null;
+      try {
+        sound.source.stop();
+      } catch {
+        /* not started */
+      }
+      sound.gain.disconnect();
+    }
+    this.applyGate();
+  }
+
+  /** A sound was changed or removed: decode it anew next time. */
+  forgetSound(key: string): void {
+    if (this.playing === key) this.stopSound();
+    this.decoded.delete(key);
+  }
+
+  setSoundVolume(volume: number): void {
+    this.settings.data.soundVolume = Math.min(1, Math.max(0, volume));
+    this.settings.save();
+    if (this.sound) this.sound.gain.gain.value = this.settings.data.soundVolume;
+  }
+
   /** Hear what the others would hear from us. */
   setMonitoring(on: boolean): void {
     this.monitoring = on;
@@ -421,9 +498,11 @@ export class Voice {
     if (!mic) return;
     const s = this.settings.data;
     // Mute and push-to-talk switch the track itself off: that holds whatever the gate does.
-    mic.out.enabled = !this.muted && (s.mode !== 'ptt' || this.pttDown);
+    // While the soundboard plays the track has to stay on, so then the gate is shut instead.
+    const talking = !this.muted && (s.mode !== 'ptt' || this.pttDown);
+    mic.out.enabled = talking || !!this.sound;
     mic.node?.port.postMessage({
-      mode: s.mode === 'vad' ? 'gate' : 'open',
+      mode: !talking ? 'closed' : s.mode === 'vad' ? 'gate' : 'open',
       threshold: s.gateThreshold,
       hold: s.gateHold / 1000,
     });
@@ -956,7 +1035,7 @@ export class Voice {
    * AudioWorklet (or if it fails to load) the microphone is sent as it is.
    */
   private async buildMic(stream: MediaStream): Promise<Mic> {
-    const plain: Mic = { out: stream.getAudioTracks()[0], outStream: stream, node: null, source: null };
+    const plain: Mic = { out: stream.getAudioTracks()[0], outStream: stream, node: null, source: null, dest: null };
     const ctx = this.ensureContext();
     if (!ctx?.audioWorklet || typeof AudioWorkletNode === 'undefined') return plain;
     try {
@@ -977,7 +1056,7 @@ export class Voice {
         this.micLevel = e.data.db;
         this.micOpen = e.data.open;
       };
-      return { out: dest.stream.getAudioTracks()[0], outStream: dest.stream, node, source };
+      return { out: dest.stream.getAudioTracks()[0], outStream: dest.stream, node, source, dest };
     } catch (err) {
       console.warn('[schatter] no voice gate, sending the microphone as it is', err);
       this.gateModule = null;
@@ -987,6 +1066,7 @@ export class Voice {
 
   private closeMic(mic: Mic | null): void {
     if (!mic?.node) return;
+    if (mic === this.mic && this.sound) this.stopSound();
     mic.node.port.onmessage = null;
     try {
       mic.source?.disconnect();
@@ -1058,10 +1138,11 @@ export class Voice {
     this.meterTimer = setInterval(() => {
       const now = performance.now();
       const me = this.conn?.me?.id;
-      const sending = !!this.mic?.out.enabled && this.status === 'connected';
+      const talking = !this.muted && (this.settings.data.mode !== 'ptt' || this.pttDown);
+      const sending = (talking || !!this.sound) && this.status === 'connected';
       if (me && this.mic?.node) {
         // The gate already knows, and it holds the gate open itself.
-        const speaking = sending && this.micOpen;
+        const speaking = this.status === 'connected' && ((talking && this.micOpen) || !!this.sound);
         if (!!this.speaking[me] !== speaking) {
           if (speaking) this.speaking[me] = true;
           else delete this.speaking[me];
