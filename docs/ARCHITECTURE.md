@@ -200,10 +200,15 @@ The server is on the open internet; members are invited but not trusted.
 
 Known gaps, in the order they should be closed:
 
-1. There is no kick or ban, and invites cannot be listed or revoked. Invites
-   never expire unless the creator says so.
-2. On `--open` servers (and with an unlimited invite link in the wild)
-   nothing limits how many identities one person creates.
+1. Members can be timed out, kicked and banned, and invites listed and
+   revoked. A ban holds a key, and keys are free: what keeps someone out is
+   that a new key needs a new invite, which is why the server records which
+   invite each member came through. A ban can also refuse the person's
+   network address for a day (kept in memory only).
+2. On `--open` servers that gate does not exist. New identities are
+   throttled there (three per address per hour, `--max-joins-per-hour` in
+   total), which slows a flood and does not stop a patient one. An unlimited
+   invite link in the wild has the same weakness until it is revoked.
 3. A UDP flood at the voice port degrades voice for everyone; the engine is
    a single task. This is inherent to any UDP service without upstream
    filtering, but per-source limits would raise the bar.

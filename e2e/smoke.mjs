@@ -254,6 +254,48 @@ try {
   await mei.getByTestId('composer').waitFor({ state: 'detached' });
   step('leaving the server ends the membership; the others see it');
 
+  // --- moderation ---------------------------------------------------------
+  await say(gus, 'please delete me');
+  const doomed = messageRow(olivia, 'please delete me');
+  await doomed.waitFor();
+  await doomed.hover();
+  await doomed.getByTestId('message-delete').click();
+  await olivia.getByTestId('confirm-action').click();
+  await messageRow(gus, 'please delete me').waitFor({ state: 'detached' });
+  step('a moderator deletes a message; it disappears for its author too');
+
+  await olivia.getByTestId(`member-${gusId}`).click();
+  await olivia.getByTestId('mod-timeout').click();
+  await olivia.getByTestId('mod-reason').fill('a short break');
+  await olivia.getByTestId('mod-submit').click();
+  await gus.getByTestId('timed-out').waitFor();
+  await gus.getByTestId(`voice-user-${gusId}`).waitFor({ state: 'detached' });
+  step('a timed-out person is told so, cannot write and is out of voice');
+
+  await olivia.getByTestId('server-menu').click();
+  await olivia.getByTestId('menu-moderation').click();
+  await olivia.getByTestId('mod-tab-audit').click();
+  await olivia
+    .locator('[data-testid="audit-entry"]', { hasText: 'timed out Gus' })
+    .filter({ hasText: 'a short break' })
+    .filter({ hasText: 'signed', hasNotText: 'not signed' })
+    .waitFor();
+  await olivia
+    .locator('[data-testid="audit-entry"]', { hasText: 'deleted a message by Gus' })
+    .filter({ hasText: 'signed', hasNotText: 'not signed' })
+    .waitFor();
+  await shot(olivia, 'moderation-audit');
+  await olivia.keyboard.press('Escape');
+  step('the audit log shows who did what, with verified signatures');
+
+  await olivia.getByTestId(`member-${gusId}`).click();
+  await olivia.getByTestId('mod-kick').click();
+  await olivia.getByTestId('mod-reason').fill('enough');
+  await olivia.getByTestId('mod-submit').click();
+  await olivia.getByTestId(`member-${gusId}`).waitFor({ state: 'detached' });
+  await gus.getByText('You were removed from this server. Reason: enough').waitFor();
+  step('a kicked person is disconnected and told why');
+
   if (shots) {
     const phone = await browser.newContext({
       viewport: { width: 390, height: 780 },

@@ -19,6 +19,8 @@ export type Dialog =
   | { kind: 'invite'; conn: ServerConn }
   | { kind: 'create-channel'; conn: ServerConn; channelKind: ChannelKind }
   | { kind: 'rename-server'; conn: ServerConn }
+  | { kind: 'moderate'; conn: ServerConn; user: string; action: 'timeout' | 'kick' | 'ban' }
+  | { kind: 'moderation'; conn: ServerConn }
   | { kind: 'confirm'; title: string; body: string; action: string; danger?: boolean; run: () => void };
 
 function originBase(): string | null {

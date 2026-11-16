@@ -1,6 +1,7 @@
 <script lang="ts">
   import { dismissable } from '../lib/actions';
-  import type { Member } from '../lib/protocol';
+  import { app } from '../lib/app.svelte';
+  import { rankOf, type Member, type Role } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
   import { copyText, shortId } from '../lib/util';
   import Avatar from './Avatar.svelte';
@@ -10,12 +11,12 @@
   let openFor = $state<string | null>(null);
   let copied = $state(false);
 
-  const rank = { owner: 0, admin: 1, member: 2 } as const;
   const sorted = $derived(
     Object.values(conn.members).sort(
-      (a, b) => rank[a.role] - rank[b.role] || a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+      (a, b) => rankOf(b.role) - rankOf(a.role) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
     ),
   );
+  const myRank = $derived(conn.me ? rankOf(conn.me.role) : 0);
   const online = $derived(sorted.filter((m) => m.online));
   const offline = $derived(sorted.filter((m) => !m.online));
   const isOwner = $derived(conn.me?.role === 'owner');
@@ -29,10 +30,22 @@
     copied = await copyText(id);
   }
 
-  function setRole(m: Member, role: 'admin' | 'member') {
+  function setRole(m: Member, role: Role) {
     conn.setRole(m.id, role);
     openFor = null;
   }
+
+  function moderate(m: Member, action: 'timeout' | 'kick' | 'ban') {
+    openFor = null;
+    app.dialog = { kind: 'moderate', conn, user: m.id, action };
+  }
+
+  function act(run: () => void) {
+    openFor = null;
+    run();
+  }
+
+  const timedOut = (m: Member) => (m.muted_until ?? 0) > Date.now();
 </script>
 
 {#snippet group(title: string, list: Member[])}
@@ -52,7 +65,9 @@
             >
               <Avatar id={m.id} name={m.name} size={28} dim={!m.online} />
               <span class="truncate">{m.name}</span>
-              {#if m.role !== 'member'}
+              {#if timedOut(m)}
+                <span class="role">timed out</span>
+              {:else if m.role !== 'member'}
                 <span class="role">{m.role}</span>
               {/if}
             </button>
@@ -65,13 +80,59 @@
                 <button class="menu-item" role="menuitem" onclick={() => copyId(m.id)}>
                   {copied ? 'Copied' : 'Copy identity key'}
                 </button>
-                {#if isOwner && m.id !== conn.me?.id && m.role === 'member'}
+                {#if isOwner && m.id !== conn.me?.id && m.role !== 'admin'}
                   <button class="menu-item" role="menuitem" data-testid="make-admin" onclick={() => setRole(m, 'admin')}>
                     Make admin
                   </button>
                 {:else if isOwner && m.id !== conn.me?.id && m.role === 'admin'}
                   <button class="menu-item" role="menuitem" data-testid="remove-admin" onclick={() => setRole(m, 'member')}>
                     Remove admin
+                  </button>
+                {/if}
+                {#if conn.has('mod') && myRank >= 2 && m.id !== conn.me?.id && rankOf(m.role) < myRank}
+                  {#if m.role === 'member'}
+                    <button class="menu-item" role="menuitem" data-testid="make-mod" onclick={() => setRole(m, 'mod')}>
+                      Make moderator
+                    </button>
+                  {:else if m.role === 'mod'}
+                    <button class="menu-item" role="menuitem" onclick={() => setRole(m, 'member')}>
+                      Remove moderator
+                    </button>
+                  {/if}
+                {/if}
+                {#if conn.outranks(m.id)}
+                  {@const inVoice = conn.voice[m.id]}
+                  {#if inVoice}
+                    <button
+                      class="menu-item"
+                      role="menuitem"
+                      onclick={() => act(() => conn.voiceMute(m.id, !inVoice.gagged))}
+                    >
+                      {inVoice.gagged ? 'Allow to speak again' : 'Mute in voice'}
+                    </button>
+                    <button class="menu-item" role="menuitem" onclick={() => act(() => conn.voiceKick(m.id))}>
+                      Disconnect from voice
+                    </button>
+                  {/if}
+                  {#if timedOut(m)}
+                    <button class="menu-item" role="menuitem" onclick={() => act(() => conn.timeout(m.id, null))}>
+                      End timeout
+                    </button>
+                  {:else}
+                    <button
+                      class="menu-item"
+                      role="menuitem"
+                      data-testid="mod-timeout"
+                      onclick={() => moderate(m, 'timeout')}
+                    >
+                      Time out…
+                    </button>
+                  {/if}
+                  <button class="menu-item danger" role="menuitem" data-testid="mod-kick" onclick={() => moderate(m, 'kick')}>
+                    Kick…
+                  </button>
+                  <button class="menu-item danger" role="menuitem" data-testid="mod-ban" onclick={() => moderate(m, 'ban')}>
+                    Ban…
                   </button>
                 {/if}
               </div>

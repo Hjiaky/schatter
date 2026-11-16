@@ -5,6 +5,7 @@
   import { MAX_CHANNEL_NAME_LEN, MAX_NAME_LEN, type ChannelKind } from '../lib/protocol';
   import { cleanName, copyText } from '../lib/util';
   import Modal from './Modal.svelte';
+  import Moderation from './Moderation.svelte';
   import SettingsDialog from './SettingsDialog.svelte';
 
   const dialog = $derived(app.dialog);
@@ -15,8 +16,12 @@
   let error = $state<string | null>(null);
   let kind = $state<ChannelKind>('text');
   let copied = $state(false);
-  let expires = $state(0);
+  let expires = $state(604800);
   let uses = $state(0);
+  // Moderation form.
+  let duration = $state(3600);
+  let purge = $state(0);
+  let blockAddr = $state(false);
 
   $effect(() => {
     const d = app.dialog;
@@ -26,9 +31,16 @@
       text = d?.kind === 'rename-server' ? d.conn.name : '';
       if (d?.kind === 'create-channel') kind = d.channelKind;
       if (d?.kind === 'invite') {
-        expires = 0;
+        // A link that never expires is a standing door; a week is the default.
+        expires = 604800;
         uses = 0;
-        d.conn.createInvite();
+        d.conn.createInvite({ expiresIn: expires });
+      }
+      if (d?.kind === 'moderate') {
+        duration = d.action === 'ban' ? 0 : 3600;
+        purge = 0;
+        blockAddr = false;
+        if (d.action === 'ban') d.conn.loadMemberInfo(d.user);
       }
     });
   });
@@ -54,6 +66,18 @@
     const name = cleanName(text, MAX_NAME_LEN);
     if (!name) return;
     dialog.conn.renameServer(name);
+    close();
+  }
+
+  function moderate(e: SubmitEvent) {
+    e.preventDefault();
+    if (dialog?.kind !== 'moderate') return;
+    const { conn, user, action } = dialog;
+    const reason = text.trim() || undefined;
+    const until = duration ? Date.now() + duration * 1000 : undefined;
+    if (action === 'timeout') conn.timeout(user, until ?? null, reason);
+    else if (action === 'kick') conn.kick(user, reason);
+    else conn.ban(user, { until, reason, purge: purge || undefined, blockAddr });
     close();
   }
 
@@ -118,10 +142,10 @@
         <label class="field">
           <span class="label">Expires</span>
           <select class="select" bind:value={expires} onchange={regenerate}>
-            <option value={0}>Never</option>
             <option value={3600}>In an hour</option>
             <option value={86400}>In a day</option>
             <option value={604800}>In a week</option>
+            <option value={0}>Never</option>
           </select>
         </label>
         <label class="field">
@@ -172,6 +196,73 @@
       </div>
     </form>
   </Modal>
+{:else if dialog?.kind === 'moderation'}
+  <Moderation conn={dialog.conn} onclose={close} />
+{:else if dialog?.kind === 'moderate'}
+  {@const who = dialog.conn.memberName(dialog.user)}
+  {@const info = dialog.conn.memberInfo[dialog.user]}
+  <Modal
+    title={dialog.action === 'timeout' ? `Time out ${who}` : dialog.action === 'kick' ? `Kick ${who}` : `Ban ${who}`}
+    onclose={close}
+  >
+    <form onsubmit={moderate}>
+      <p class="body">
+        {#if dialog.action === 'timeout'}
+          They can still read, but not write, speak or share until it ends.
+        {:else if dialog.action === 'kick'}
+          They stop being a member and need an invite to come back.
+        {:else}
+          They are removed and cannot come back with this identity. A new identity needs a new invite, so check
+          which invite let them in.
+        {/if}
+      </p>
+      {#if dialog.action === 'ban' && info?.invite}
+        <p class="hint">
+          Joined through an invite{info.invited_by ? ` by ${dialog.conn.memberName(info.invited_by)}` : ''}. You can
+          revoke it under Moderation → Invites.
+        </p>
+      {/if}
+      {#if dialog.action !== 'kick'}
+        <label class="field">
+          <span class="label">For how long</span>
+          <select class="select" bind:value={duration}>
+            {#if dialog.action === 'ban'}<option value={0}>Until lifted</option>{/if}
+            {#if dialog.action === 'timeout'}<option value={600}>10 minutes</option>{/if}
+            <option value={3600}>1 hour</option>
+            <option value={86400}>1 day</option>
+            <option value={604800}>1 week</option>
+            {#if dialog.action === 'timeout'}<option value={2419200}>4 weeks</option>{/if}
+          </select>
+        </label>
+      {/if}
+      {#if dialog.action === 'ban'}
+        <label class="field">
+          <span class="label">Delete their messages from</span>
+          <select class="select" bind:value={purge}>
+            <option value={0}>Nothing</option>
+            <option value={3600}>The last hour</option>
+            <option value={86400}>The last day</option>
+            <option value={604800}>The last week</option>
+            <option value={3153600000}>All time</option>
+          </select>
+        </label>
+        <label class="check">
+          <input type="checkbox" bind:checked={blockAddr} />
+          <span>Also refuse their network address for 24 hours</span>
+        </label>
+      {/if}
+      <label class="field">
+        <span class="label">Reason (shown to them and kept in the audit log)</span>
+        <input class="input" data-testid="mod-reason" bind:value={text} maxlength={200} autocomplete="off" use:autofocus />
+      </label>
+      <div class="actions">
+        <button type="button" class="btn quiet" onclick={close}>Cancel</button>
+        <button class="btn danger" data-testid="mod-submit">
+          {dialog.action === 'timeout' ? 'Time out' : dialog.action === 'kick' ? 'Kick' : 'Ban'}
+        </button>
+      </div>
+    </form>
+  </Modal>
 {:else if dialog?.kind === 'confirm'}
   <Modal title={dialog.title} onclose={close}>
     <div class="form">
@@ -212,6 +303,13 @@
   }
 
   .body {
+    color: var(--text-2);
+  }
+
+  .check {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
     color: var(--text-2);
   }
 

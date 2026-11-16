@@ -133,6 +133,29 @@
     }
   }
 
+  function confirmDelete(m: UiMessage) {
+    const own = m.author === conn.me?.id;
+    app.dialog = {
+      kind: 'confirm',
+      title: 'Delete this message?',
+      body: own
+        ? 'It is removed for everyone and cannot be brought back.'
+        : `It is removed for everyone and cannot be brought back. The audit log records that you deleted a message by ${conn.memberName(m.author)}.`,
+      action: 'Delete',
+      danger: true,
+      run: () => conn.deleteMessage(m),
+    };
+  }
+
+  // A timeout ends by itself; look again when it does.
+  let now = $state(Date.now());
+  const timedOutUntil = $derived((conn.timedOutUntil ?? 0) > now ? conn.timedOutUntil : null);
+  $effect(() => {
+    if (!timedOutUntil) return;
+    const t = setTimeout(() => (now = Date.now()), Math.min(timedOutUntil - Date.now() + 500, 2 ** 31 - 1));
+    return () => clearTimeout(t);
+  });
+
   // Server notices fade on their own.
   $effect(() => {
     if (!conn.notice) return;
@@ -205,6 +228,11 @@
               <Icon name="warning" size={14} /> Signature could not be verified
             </p>
           {/if}
+          {#if conn.canDelete(m)}
+            <button class="icon-btn del" aria-label="Delete message" data-testid="message-delete" onclick={() => confirmDelete(m)}>
+              <Icon name="trash" size={16} />
+            </button>
+          {/if}
           {#if m.failed}
             <p class="flag">
               <span>{m.failed}</span>
@@ -222,7 +250,12 @@
   {#if conn.notice}
     <p class="notice" role="status">{conn.notice}</p>
   {/if}
-  <div class="composer">
+  {#if timedOutUntil}
+    <p class="notice" role="status" data-testid="timed-out">
+      You are timed out until {formatFull(timedOutUntil)}. You can read, but not write or join voice.
+    </p>
+  {/if}
+  <div class="composer" hidden={!!timedOutUntil}>
     <textarea
       bind:this={input}
       bind:value={draft}
@@ -267,6 +300,33 @@
   .nav-toggle {
     display: none;
     margin-left: calc(var(--s2) * -1);
+  }
+
+  .msg .body {
+    position: relative;
+  }
+
+  .composer[hidden] {
+    display: none;
+  }
+
+  .del {
+    position: absolute;
+    top: -4px;
+    right: var(--s4);
+    opacity: 0;
+    background: var(--bg-2);
+  }
+
+  .msg:hover .del,
+  .del:focus-visible {
+    opacity: 1;
+  }
+
+  @media (hover: none) {
+    .del {
+      opacity: 0.6;
+    }
   }
 
   .messages {

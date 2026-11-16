@@ -194,7 +194,7 @@ see §7 for why groups cover the real need.
 
 | Action | Effect |
 |---|---|
-| **Time out** `{user, until, reason?}` | Until `until` the user can read but not send, edit, react, upload, speak, share or DM. Stored in `users.muted_until`. The lightest tool, so it gets used instead of a ban. Max 28 days. |
+| **Time out** `{user, until, reason?}` | Until `until` the user can read but not send, edit, react, upload, speak, share or DM (as built: they are taken out of voice and cannot join it, so they do not listen either). Stored in `users.muted_until`. The lightest tool, so it gets used instead of a ban. Max 28 days. |
 | **Kick** `{user, reason?}` | `status = kicked`, all sessions closed with `error{code:"kicked"}`, voice left. To return they need an invite again (immediately possible on `--open` servers — kick is a warning, not a wall). |
 | **Ban** `{user, until?, reason?, purge?}` | Row in `bans`; `status = banned`; sessions closed. Admission checks bans before anything else. `purge` = seconds of their recent messages to delete (`0`, 1 h, 24 h, 7 d, all). |
 | **Unban** `{user}` | Removes the ban; the user is `kicked` (needs an invite). |
@@ -975,7 +975,7 @@ ALTER TABLE messages ADD COLUMN del_by      TEXT;
 ALTER TABLE messages ADD COLUMN del_ts      INTEGER;
 ALTER TABLE messages ADD COLUMN del_sig     TEXT;
 CREATE TABLE bans (
-    user TEXT PRIMARY KEY, by TEXT NOT NULL, at INTEGER NOT NULL,
+    user TEXT PRIMARY KEY, banned_by TEXT NOT NULL, at INTEGER NOT NULL,
     until INTEGER, reason TEXT
 ) WITHOUT ROWID;
 

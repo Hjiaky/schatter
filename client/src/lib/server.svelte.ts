@@ -2,12 +2,18 @@ import { sign, verify, type Identity } from './identity';
 import {
   actPayload,
   authPayload,
+  deletePayload,
   HISTORY_PAGE,
   messagePayload,
   messagePayloadV2,
   PROTOCOL_VERSION,
+  rankOf,
   serverProofPayload,
   type Action,
+  type AuditEntry,
+  type Ban,
+  type InviteInfo,
+  type MemberInfo,
   type Channel,
   type ChannelKind,
   type ClientMsg,
@@ -88,6 +94,14 @@ export class ServerConn {
   activeChannel = $state<string | null>(null);
   /** Most recently created invite code (response to `invite_create`). */
   lastInvite = $state<string | null>(null);
+  // What moderators can look up; filled on request.
+  invites = $state<InviteInfo[]>([]);
+  bans = $state<Ban[]>([]);
+  audit = $state<{ entries: (AuditEntry & { verified: boolean | null })[]; more: boolean }>({
+    entries: [],
+    more: false,
+  });
+  memberInfo = $state<Record<string, MemberInfo>>({});
 
   invite: string | undefined;
   claim: string | undefined;
@@ -110,6 +124,8 @@ export class ServerConn {
   private askedNames = new Set<string>();
   private nameQueue: string[] = [];
   private leaveId: string | null = null;
+  /** Cursor of the audit log page being loaded; null for the first page. */
+  private auditBefore: number | null = null;
 
   constructor(base: string, hooks: ConnHooks, cachedName = '') {
     this.base = base;
@@ -136,6 +152,34 @@ export class ServerConn {
 
   get canManage(): boolean {
     return this.me?.role === 'owner' || this.me?.role === 'admin';
+  }
+
+  get canModerate(): boolean {
+    return !!this.me && rankOf(this.me.role) >= 1 && this.has('mod');
+  }
+
+  get canInvite(): boolean {
+    if (!this.me) return false;
+    if (!this.has('mod')) return this.canManage;
+    return rankOf(this.me.role) >= 1 || (!!this.info?.member_invites && !this.timedOutUntil);
+  }
+
+  /** When our own timeout ends, or null if we are not timed out. */
+  get timedOutUntil(): number | null {
+    return this.me?.muted_until ?? null;
+  }
+
+  /** Whether we may moderate this person: only someone strictly below us. */
+  outranks(userId: string): boolean {
+    if (!this.me || !this.canModerate || userId === this.me.id) return false;
+    const them = this.members[userId];
+    return rankOf(this.me.role) > (them ? rankOf(them.role) : 0);
+  }
+
+  /** Whether we may delete this message: our own, or as a moderator. */
+  canDelete(m: UiMessage): boolean {
+    if (!this.has('mod') || m.pending || m.failed) return false;
+    return m.author === this.me?.id || this.outranks(m.author);
   }
 
   get hasUnread(): boolean {
@@ -325,6 +369,9 @@ export class ServerConn {
             had ? 'That invite is not valid (anymore).' : 'This server is invite-only.',
             'needs_invite',
           );
+        } else if (msg.code === 'rate_limited') {
+          // Not final: stay quiet and let the usual reconnect try again.
+          this.error = msg.message;
         } else {
           this.fatal(msg.code, msg.message || 'The server rejected the login.');
         }
@@ -354,6 +401,34 @@ export class ServerConn {
         break;
       case 'acted':
         if (msg.id === this.leaveId) this.hooks.onLeft(this);
+        break;
+      case 'deleted': {
+        const log = this.logs[msg.channel];
+        if (log) log.items = log.items.filter((x) => x.id !== msg.id);
+        break;
+      }
+      case 'purged':
+        for (const log of Object.values(this.logs)) {
+          log.items = log.items.filter((x) => x.author !== msg.user || x.seq <= msg.since_seq);
+        }
+        break;
+      case 'invites':
+        this.invites = msg.invites;
+        break;
+      case 'bans':
+        this.bans = msg.bans;
+        break;
+      case 'audit': {
+        const serverId = this.info?.id ?? '';
+        const entries = msg.entries.map((e) => ({ ...e, verified: this.verifyAudit(serverId, e) }));
+        for (const e of entries) this.wantName(e.actor);
+        const older = this.auditBefore !== null;
+        this.audit = { entries: older ? [...this.audit.entries, ...entries] : entries, more: msg.more };
+        break;
+      }
+      case 'member_info':
+        this.memberInfo[msg.info.user] = msg.info;
+        if (msg.info.invited_by) this.wantName(msg.info.invited_by);
         break;
       case 'channel': {
         const idx = this.channels.findIndex((c) => c.id === msg.channel.id);
@@ -410,6 +485,13 @@ export class ServerConn {
         break;
       case 'error':
         if (msg.ref && msg.ref === this.leaveId) this.leaveId = null;
+        // Removed by a moderator: the server ends the connection next, and
+        // coming back by itself would only be refused.
+        if (msg.code === 'kicked' || msg.code === 'banned') {
+          this.fatal(msg.code, msg.message);
+          this.hooks.onDisconnected(this);
+          break;
+        }
         if (msg.ref && this.markFailed(msg.ref, msg.message)) break;
         this.notice = msg.message || msg.code;
         break;
@@ -806,6 +888,92 @@ export class ServerConn {
 
   setRole(user: string, role: Role): void {
     this.act({ k: 'role', user, role }, { t: 'set_role', user, role });
+  }
+
+  // --------------------------------------------------------------- moderation
+
+  /** Whether the actor really signed this entry; null if it carries no signature. */
+  private verifyAudit(serverId: string, e: AuditEntry): boolean | null {
+    if (e.sig !== null) return verify(e.actor, actPayload(serverId, e.id, e.ts, e.act), e.sig);
+    // A deletion by a moderator is logged with what they signed: the deletion.
+    try {
+      const a = JSON.parse(e.act) as { k?: string; channel?: string; id?: string; ts?: number; sig?: string };
+      if (a.k === 'message_delete' && a.channel && a.id && typeof a.ts === 'number' && a.sig) {
+        return verify(e.actor, deletePayload(serverId, a.channel, a.id, a.ts), a.sig);
+      }
+    } catch {
+      /* not JSON: unsigned */
+    }
+    return null;
+  }
+
+  deleteMessage(m: UiMessage): void {
+    if (!this.info) return;
+    const ts = Date.now();
+    const sig = sign(this.hooks.identity(), deletePayload(this.info.id, m.channel, m.id, ts));
+    this.send({ t: 'delete', channel: m.channel, id: m.id, ts, sig });
+  }
+
+  /** `until: null` ends a timeout. */
+  timeout(user: string, until: number | null, reason?: string): void {
+    this.act({ k: 'timeout', user, until, ...(reason ? { reason } : {}) });
+  }
+
+  kick(user: string, reason?: string): void {
+    this.act({ k: 'kick', user, ...(reason ? { reason } : {}) });
+  }
+
+  ban(user: string, opts: { until?: number; reason?: string; purge?: number; blockAddr?: boolean }): void {
+    const action: Action = { k: 'ban', user };
+    if (opts.until) action.until = opts.until;
+    if (opts.reason) action.reason = opts.reason;
+    if (opts.purge) action.purge = opts.purge;
+    if (opts.blockAddr) action.block_addr = true;
+    this.act(action);
+    this.send({ t: 'bans_get' });
+  }
+
+  unban(user: string): void {
+    this.act({ k: 'unban', user });
+    this.send({ t: 'bans_get' });
+  }
+
+  voiceMute(user: string, on: boolean): void {
+    this.act({ k: 'voice_mute', user, on });
+  }
+
+  voiceKick(user: string): void {
+    this.act({ k: 'voice_kick', user });
+  }
+
+  revokeInvite(code: string): void {
+    this.act({ k: 'invite_revoke', code });
+    this.send({ t: 'invite_list' });
+  }
+
+  setMemberInvites(on: boolean): void {
+    this.act({ k: 'server_update', invites_by: on ? 'member' : 'mod' });
+  }
+
+  loadInvites(): void {
+    this.send({ t: 'invite_list' });
+  }
+
+  loadBans(): void {
+    this.send({ t: 'bans_get' });
+  }
+
+  /** The newest page of the audit log, or with `older` the next one. */
+  loadAudit(older = false): void {
+    const last = this.audit.entries.at(-1);
+    this.auditBefore = older && last ? last.seq : null;
+    const msg: ClientMsg = { t: 'audit_get' };
+    if (this.auditBefore !== null) msg.before = this.auditBefore;
+    this.send(msg);
+  }
+
+  loadMemberInfo(user: string): void {
+    this.send({ t: 'member_info', user });
   }
 
   /** Whether this server lets a member give up their membership. */

@@ -1,7 +1,10 @@
 // Wire protocol v1 — mirrors server/src/proto.rs.
 
 export type ChannelKind = 'text' | 'voice';
-export type Role = 'member' | 'admin' | 'owner';
+export type Role = 'member' | 'mod' | 'admin' | 'owner';
+
+/** Higher outranks lower. A role this client does not know ranks lowest. */
+export const rankOf = (role: Role): number => ({ member: 0, mod: 1, admin: 2, owner: 3 })[role] ?? 0;
 
 export interface ServerInfo {
   id: string;
@@ -11,6 +14,8 @@ export interface ServerInfo {
   /** What the server can do beyond protocol v1. Absent on older servers. */
   features?: string[];
   limits?: { content: number; meta: number; name: number; channel_name: number };
+  /** Whether every member may create invites, not only moderators. */
+  member_invites?: boolean;
 }
 
 export interface Member {
@@ -20,6 +25,47 @@ export interface Member {
   online: boolean;
   /** Set in the `member` frame that says someone is no longer a member. */
   gone?: boolean;
+  /** Timed out until then (unix ms): may read, may not take part. */
+  muted_until?: number;
+}
+
+export interface Ban {
+  user: string;
+  name: string | null;
+  by: string;
+  at: number;
+  until: number | null;
+  reason: string | null;
+}
+
+export interface InviteInfo {
+  code: string;
+  created_by: string;
+  created_at: number;
+  max_uses: number | null;
+  uses: number;
+  expires_at: number | null;
+}
+
+/** How someone got here; for moderators. */
+export interface MemberInfo {
+  user: string;
+  name: string;
+  status: string;
+  joined_at: number;
+  invite: string | null;
+  invited_by: string | null;
+}
+
+export interface AuditEntry {
+  seq: number;
+  id: string;
+  actor: string;
+  ts: number;
+  at: number;
+  act: string;
+  /** Null: an unsigned frame from an older client, or a logged deletion. */
+  sig: string | null;
 }
 
 /** The name behind an id that is not in the member list. */
@@ -33,10 +79,17 @@ export interface MemberName {
 export type Action =
   | { k: 'leave' }
   | { k: 'role'; user: string; role: Role }
+  | { k: 'timeout'; user: string; until: number | null; reason?: string }
+  | { k: 'kick'; user: string; reason?: string }
+  | { k: 'ban'; user: string; until?: number; reason?: string; purge?: number; block_addr?: boolean }
+  | { k: 'unban'; user: string }
+  | { k: 'voice_mute'; user: string; on: boolean }
+  | { k: 'voice_kick'; user: string }
+  | { k: 'invite_revoke'; code: string }
   | { k: 'invite_create'; max_uses?: number; expires_in?: number }
   | { k: 'channel_create'; name: string; kind: ChannelKind }
   | { k: 'channel_delete'; id: string }
-  | { k: 'server_update'; name?: string };
+  | { k: 'server_update'; name?: string; invites_by?: 'mod' | 'member' };
 
 export interface Channel {
   id: string;
@@ -66,6 +119,8 @@ export interface VoiceState {
   deafened: boolean;
   /** Whether the user is sharing their screen in this channel. */
   screen: boolean;
+  /** Muted by a moderator: nothing they send is passed on. */
+  gagged?: boolean;
 }
 
 /** Mids of the m-lines in a `voice_offer` that wait for our screen capture. */
@@ -80,6 +135,11 @@ export type ClientMsg =
   | { t: 'send'; channel: string; id: string; ts: number; content: string; meta?: string; sig: string }
   | { t: 'act'; id: string; ts: number; act: string; sig: string }
   | { t: 'members_get'; ids: string[] }
+  | { t: 'delete'; channel: string; id: string; ts: number; sig: string }
+  | { t: 'invite_list' }
+  | { t: 'bans_get' }
+  | { t: 'audit_get'; before?: number; limit?: number }
+  | { t: 'member_info'; user: string }
   | { t: 'history'; channel: string; before?: number; limit?: number }
   | { t: 'set_name'; name: string }
   | { t: 'channel_create'; name: string; kind: ChannelKind }
@@ -108,6 +168,12 @@ export type ServerMsg =
   | { t: 'invite'; code: string }
   | { t: 'acted'; id: string }
   | { t: 'members'; members: MemberName[] }
+  | { t: 'deleted'; channel: string; id: string; by: string; ts: number; sig: string }
+  | { t: 'purged'; user: string; since_seq: number }
+  | { t: 'invites'; invites: InviteInfo[] }
+  | { t: 'bans'; bans: Ban[] }
+  | { t: 'audit'; entries: AuditEntry[]; more: boolean }
+  | { t: 'member_info'; info: MemberInfo }
   | { t: 'voice_state'; state: VoiceState }
   | { t: 'voice_answer'; sdp: string }
   | { t: 'voice_offer'; sdp: string; screen?: ScreenSlots }
@@ -145,3 +211,6 @@ export const messagePayloadV2 = (
 
 export const actPayload = (serverId: string, actId: string, ts: number, act: string) =>
   `schatter-act-v1\n${serverId}\n${actId}\n${ts}\n${act}`;
+
+export const deletePayload = (serverId: string, channelId: string, msgId: string, ts: number) =>
+  `schatter-del-v1\n${serverId}\n${channelId}\n${msgId}\n${ts}`;

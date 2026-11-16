@@ -98,7 +98,7 @@
       </button>
       {#if menuOpen}
         <div class="popover server-menu" role="menu" use:dismissable={() => (menuOpen = false)}>
-          {#if ready && conn.canManage}
+          {#if ready && conn.canInvite}
             <button
               class="menu-item"
               role="menuitem"
@@ -107,6 +107,18 @@
             >
               Invite people
             </button>
+          {/if}
+          {#if ready && conn.canModerate}
+            <button
+              class="menu-item"
+              role="menuitem"
+              data-testid="menu-moderation"
+              onclick={() => menu(() => (app.dialog = { kind: 'moderation', conn }))}
+            >
+              Moderation
+            </button>
+          {/if}
+          {#if ready && conn.canManage}
             <button
               class="menu-item"
               role="menuitem"
@@ -240,7 +252,9 @@
                       speaking={here && !!voice.speaking[o.user]}
                     />
                     <span class="truncate">{conn.memberName(o.user)}</span>
-                    {#if o.deafened}
+                    {#if o.gagged}
+                      <span class="state" title="Muted by a moderator"><Icon name="mic-off" size={14} /></span>
+                    {:else if o.deafened}
                       <span class="state" title="Deafened"><Icon name="headphones-off" size={14} /></span>
                     {:else if o.muted}
                       <span class="state" title="Muted"><Icon name="mic-off" size={14} /></span>
