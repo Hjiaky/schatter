@@ -1,0 +1,126 @@
+# Manual tests
+
+What a person still has to try in a browser, because no automated test covers it or because it
+cannot be automated (sound, pictures, system notifications). Tick a line when it worked on the
+hosted server; write the date and what went wrong under it when it did not.
+
+Automated, and not repeated here: `cargo test -p schatter-server` (rules of the protocol,
+permissions, direct messages, moderation) and `node e2e/smoke.mjs` (28 steps in two to three
+browsers, with fake microphone and screen).
+
+**Setup:** two people, or two browser profiles (a private window counts as a second person). "A" is
+the owner, "B" a plain member, "C" a third member where one is needed. Reload the page once after
+every deploy: an open tab keeps the old client.
+
+Status as of 2026-11-16, server on `9b4f58d`.
+
+## Confirmed by hand
+
+- [x] Reply to a message (2026-11-16)
+- [x] Reaction (2026-11-16)
+- [x] Edit a message (2026-11-16)
+- [x] Direct message (2026-11-16)
+
+## Found by hand, fixed, not yet deployed
+
+- [ ] **Disconnect from voice.** A: member menu of B → "Disconnect from voice". B is out of the
+  call, sees "A moderator disconnected you from voice", and stays out until B joins again.
+  Before `9601d32` B rejoined by itself at once.
+
+## Voice
+
+Nothing here can be checked by a program on the real server.
+
+- [ ] **Hearing each other.** A and B join the voice channel. Each sees the other's ring light up
+  while they speak, and hears them.
+- [ ] **Screen share.** A shares a screen. B sees a tile, clicks it, sees the picture. A stops; the
+  tile disappears for B. Not confirmed since the fix of 2026-11-15.
+- [ ] **Screen share with sound.** A shares a browser tab with audio. B hears it.
+- [ ] **Mute by a moderator.** A: member menu of B → "Mute in voice". Nobody hears B, B cannot
+  undo it. A: "Allow to speak again" → B is heard again.
+- [ ] **Voice survives a server restart.** While in a call, the server is deployed. Both are back in
+  the call within a few seconds without clicking.
+- [ ] **Second device.** B joins voice on a phone while in the call on a desktop. The desktop says
+  voice was taken over and does not rejoin.
+
+## Moderation
+
+- [ ] **Timeout.** A times B out for one minute with a reason. B sees the notice with the reason,
+  has no input box, is removed from voice. After a minute B can write again without reloading.
+- [ ] **Kick.** A kicks B. B's page says so and does not reconnect. B comes back with a new invite.
+- [ ] **Ban with deletion.** A bans B and ticks "delete messages". B's messages vanish for
+  everyone. B cannot rejoin, also not with a new invite. A lifts the ban under Moderation → Bans;
+  B can join again.
+- [ ] **Delete another person's message.** A deletes a message of B. It disappears for B too.
+- [ ] **Audit log.** Server menu → Moderation → Log lists every step above with who, whom and the
+  reason, each marked as signed.
+- [ ] **Moderator role.** A makes B a moderator. B can time out, kick and delete for C, and cannot
+  do any of it to A.
+- [ ] **Invites.** A creates an invite, sees it under Moderation → Invites, revokes it. The link no
+  longer works.
+
+## Channels, groups, access
+
+- [ ] **Private channel.** A creates a channel and limits "view" to B. C does not see the channel,
+  B does, with a lock icon. A sees it too, and the dialog says that admins always do.
+- [ ] **Group.** A creates a group, puts C in it, gives the group "view" on the private channel.
+  The channel appears for C without a reload. A takes C out of the group: it disappears again.
+- [ ] **Group in use.** Deleting a group that stands on a channel's list is refused with a reason.
+- [ ] **Read-only channel.** A limits "write" to moderators. B sees the messages and a note instead
+  of the input box.
+- [ ] **Listen only.** A denies B "speak" on the voice channel. B can join and hear, nobody hears B.
+  Never tried anywhere.
+- [ ] **No sharing.** A denies B "share screen". B's attempt to share is refused with a message.
+- [ ] **Losing access during a call.** B is in a voice channel; A removes B's "view". B is out of
+  the call and the channel is gone from B's list.
+- [ ] **Server-wide defaults.** Groups and access → defaults: change who may mention everyone; the
+  change holds in a channel that has no list of its own.
+- [ ] **Rename, topic, order.** A renames a channel, sets a topic, moves it up and down. B sees
+  each change without a reload.
+
+## Messages
+
+- [ ] **Mention.** A writes `@` and picks B. B's channel shows a mention badge, the tab title a
+  count. The mention is highlighted for B only.
+- [ ] **`@everyone` and `@here`.** A writes each. B gets a mention badge. B, a plain member, writes
+  `@everyone`: nobody is pinged. Never tried in a browser.
+- [ ] **Read state across devices.** B reads a channel on the desktop. On the phone the channel is
+  not marked unread. Reload: still read.
+- [ ] **New-messages line.** B is away, A writes three messages. B opens the channel: a line stands
+  above the first unread one.
+- [ ] **Notification levels.** B sets a channel to "mentions only": a plain message makes no badge
+  count, a mention does. Set to "nothing": neither does.
+- [ ] **System notification.** B allows notifications, puts the tab in the background. A mentions
+  B: the operating system shows a notification; clicking it opens the channel. Never tested.
+- [ ] **Formatting.** `**bold**`, `*italic*`, `` `code` ``, a fenced code block, a `> quote`, a
+  link, a list. Each looks right; the link opens in a new tab.
+- [ ] **Jump to an old message.** Click the quoted line of a reply whose original is far up. The
+  view jumps there and marks it; "jump to present" brings the newest messages back.
+- [ ] **Edit by keyboard.** Arrow up in an empty input box opens the last own message for editing;
+  Escape leaves it unchanged. The message then says "edited".
+- [ ] **Long history.** A channel with more than a hundred messages: scrolling up loads older ones
+  without the view jumping.
+
+## Direct messages
+
+- [ ] **Block.** B blocks C. C's messages to B are folded away for B. C only sees "cannot be
+  delivered" and is not told why. Unblock: messages arrive again.
+- [ ] **Who may write to me.** B switches off "members may start a direct message with me". C
+  cannot open a conversation with B; an existing one keeps working.
+- [ ] **Hidden from the owner.** B and C write to each other. A, the owner, finds the conversation
+  nowhere: not in the list, not in the log, not by search.
+- [ ] **Notice.** The start of a conversation says that it is private from members and readable by
+  whoever runs the server.
+
+## The hosted server
+
+- [ ] **Phone.** Join, write, voice and watching a screen share work in a phone browser.
+- [ ] **Firefox and Safari.** Voice and screen share work in each; the automated test uses
+  Chromium only.
+- [ ] **Bad network.** Switch Wi-Fi off and on during a call: voice comes back by itself.
+
+## Known and not worth reporting
+
+No notification sound, no list of who reacted, no button to hand over ownership, channels are
+reordered with buttons instead of dragging, a listen-only member shows the "muted by moderator"
+icon, the share button is shown to someone who may not share (the server refuses).
