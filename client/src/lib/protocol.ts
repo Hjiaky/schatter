@@ -8,6 +8,9 @@ export interface ServerInfo {
   name: string;
   open: boolean;
   version: string;
+  /** What the server can do beyond protocol v1. Absent on older servers. */
+  features?: string[];
+  limits?: { content: number; meta: number; name: number; channel_name: number };
 }
 
 export interface Member {
@@ -15,7 +18,25 @@ export interface Member {
   name: string;
   role: Role;
   online: boolean;
+  /** Set in the `member` frame that says someone is no longer a member. */
+  gone?: boolean;
 }
+
+/** The name behind an id that is not in the member list. */
+export interface MemberName {
+  id: string;
+  name: string;
+  gone?: boolean;
+}
+
+/** What an `act` frame can state. Sent as compact JSON, signed as sent. */
+export type Action =
+  | { k: 'leave' }
+  | { k: 'role'; user: string; role: Role }
+  | { k: 'invite_create'; max_uses?: number; expires_in?: number }
+  | { k: 'channel_create'; name: string; kind: ChannelKind }
+  | { k: 'channel_delete'; id: string }
+  | { k: 'server_update'; name?: string };
 
 export interface Channel {
   id: string;
@@ -31,6 +52,8 @@ export interface Message {
   channel: string;
   author: string;
   content: string;
+  /** Signed structured data, byte for byte as the author sent it. */
+  meta?: string;
   ts: number;
   at: number;
   sig: string;
@@ -54,7 +77,9 @@ export interface ScreenSlots {
 export type ClientMsg =
   | { t: 'hello'; nonce: string }
   | { t: 'auth'; user: string; sig: string; name: string; host: string; invite?: string; claim?: string }
-  | { t: 'send'; channel: string; id: string; ts: number; content: string; sig: string }
+  | { t: 'send'; channel: string; id: string; ts: number; content: string; meta?: string; sig: string }
+  | { t: 'act'; id: string; ts: number; act: string; sig: string }
+  | { t: 'members_get'; ids: string[] }
   | { t: 'history'; channel: string; before?: number; limit?: number }
   | { t: 'set_name'; name: string }
   | { t: 'channel_create'; name: string; kind: ChannelKind }
@@ -81,6 +106,8 @@ export type ServerMsg =
   | { t: 'channel_deleted'; id: string }
   | { t: 'server'; server: ServerInfo }
   | { t: 'invite'; code: string }
+  | { t: 'acted'; id: string }
+  | { t: 'members'; members: MemberName[] }
   | { t: 'voice_state'; state: VoiceState }
   | { t: 'voice_answer'; sdp: string }
   | { t: 'voice_offer'; sdp: string; screen?: ScreenSlots }
@@ -105,3 +132,16 @@ export const messagePayload = (
   ts: number,
   content: string,
 ) => `schatter-msg-v1\n${serverId}\n${channelId}\n${msgId}\n${ts}\n${content}`;
+
+/** A message that carries `meta`. */
+export const messagePayloadV2 = (
+  serverId: string,
+  channelId: string,
+  msgId: string,
+  ts: number,
+  meta: string,
+  content: string,
+) => `schatter-msg-v2\n${serverId}\n${channelId}\n${msgId}\n${ts}\n${meta}\n${content}`;
+
+export const actPayload = (serverId: string, actId: string, ts: number, act: string) =>
+  `schatter-act-v1\n${serverId}\n${actId}\n${ts}\n${act}`;

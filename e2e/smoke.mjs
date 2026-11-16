@@ -246,6 +246,14 @@ try {
   await hears(gus, oliviaId);
   step('leaving removes the person; the call continues');
 
+  await olivia.getByTestId(`member-${meiId}`).waitFor();
+  await mei.getByTestId('server-menu').click();
+  await mei.getByTestId('menu-leave').click();
+  await mei.getByTestId('confirm-action').click();
+  await olivia.getByTestId(`member-${meiId}`).waitFor({ state: 'detached' });
+  await mei.getByTestId('composer').waitFor({ state: 'detached' });
+  step('leaving the server ends the membership; the others see it');
+
   if (shots) {
     const phone = await browser.newContext({
       viewport: { width: 390, height: 780 },

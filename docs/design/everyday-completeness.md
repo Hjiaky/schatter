@@ -76,7 +76,7 @@ Today `db.rs` runs one `CREATE TABLE IF NOT EXISTS` script; a column cannot be a
 ### 2.2 Feature negotiation
 
 `ServerInfo` (sent in `challenge` and `ready`, served at `/api/info`) gains
-`features: ["msg2", "edit", "react", "mod", "read", "files", "acl", "dm", "cam", "simulcast", "push"]`
+`features: ["msg2", "act", "edit", "react", "mod", "read", "files", "acl", "dm", "cam", "simulcast", "push"]`
 — one tag per independently shipped capability. `PROTOCOL_VERSION` stays 1.
 
 - Client: UI for a feature exists only if the server lists it. Unknown `t` in server frames is
@@ -102,7 +102,9 @@ schatter-msg-v2\n{server_id}\n{channel_id}\n{msg_id}\n{ts}\n{meta}\n{content}
 - The server parses `meta` to validate and index it, never to rewrite it. Unknown keys are
   kept and ignored (forward compatibility), known keys are validated strictly.
 - Keys in step 2: `re` (reply target), `files` (attachments), `at` (mentioned users),
-  `all` / `here` (group pings). Defined in their sections.
+  `all` / `here` (group pings). Defined in their sections. A server refuses each of them
+  (`unsupported`) until the version that validates it, so nothing unchecked is ever stored
+  under a name that is trusted later.
 - A message **without** meta is still sent and signed as v1. A v1-only client on a newer
   server therefore keeps verifying ordinary messages and only shows the richer ones as
   unverified.

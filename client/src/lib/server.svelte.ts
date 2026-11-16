@@ -1,10 +1,13 @@
 import { sign, verify, type Identity } from './identity';
 import {
+  actPayload,
   authPayload,
   HISTORY_PAGE,
   messagePayload,
+  messagePayloadV2,
   PROTOCOL_VERSION,
   serverProofPayload,
+  type Action,
   type Channel,
   type ChannelKind,
   type ClientMsg,
@@ -43,6 +46,8 @@ export interface ConnHooks {
   onReady(conn: ServerConn): void;
   onDisconnected(conn: ServerConn): void;
   onInfo(conn: ServerConn): void;
+  /** We left the server: it is to be forgotten, not reconnected to. */
+  onLeft(conn: ServerConn): void;
   onVoiceAnswer(conn: ServerConn, sdp: string): void;
   onVoiceOffer(conn: ServerConn, sdp: string, screen: ScreenSlots | undefined): void;
   onVoiceClosed(conn: ServerConn, reason: string): void;
@@ -74,6 +79,8 @@ export class ServerConn {
   me = $state<Member | null>(null);
   channels = $state<Channel[]>([]);
   members = $state<Record<string, Member>>({});
+  /** Names of authors who are not members (anymore). */
+  formerNames = $state<Record<string, string>>({});
   /** Voice occupancy by user id (only users currently in a channel). */
   voice = $state<Record<string, VoiceState>>({});
   logs = $state<Record<string, ChannelLog>>({});
@@ -99,6 +106,10 @@ export class ServerConn {
   private verifyQueue: { channel: string; id: string }[] = [];
   private verifyScheduled = false;
   private sendTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Ids whose name we already asked the server for. */
+  private askedNames = new Set<string>();
+  private nameQueue: string[] = [];
+  private leaveId: string | null = null;
 
   constructor(base: string, hooks: ConnHooks, cachedName = '') {
     this.base = base;
@@ -145,7 +156,12 @@ export class ServerConn {
   }
 
   memberName(id: string): string {
-    return this.members[id]?.name ?? `${id.slice(0, 8)}…`;
+    return this.members[id]?.name ?? this.formerNames[id] ?? `${id.slice(0, 8)}…`;
+  }
+
+  /** Whether the server offers a capability beyond protocol v1. */
+  has(feature: string): boolean {
+    return this.info?.features?.includes(feature) ?? false;
   }
 
   // ---------------------------------------------------------------- lifecycle
@@ -324,8 +340,20 @@ export class ServerConn {
         this.onHistory(msg.channel, msg.messages, msg.more);
         break;
       case 'member':
+        if (msg.member.gone) {
+          this.formerNames[msg.member.id] = msg.member.name;
+          delete this.members[msg.member.id];
+          delete this.voice[msg.member.id];
+          break;
+        }
         this.members[msg.member.id] = msg.member;
         if (this.me && msg.member.id === this.me.id) this.me = msg.member;
+        break;
+      case 'members':
+        for (const m of msg.members) this.formerNames[m.id] = m.name;
+        break;
+      case 'acted':
+        if (msg.id === this.leaveId) this.hooks.onLeft(this);
         break;
       case 'channel': {
         const idx = this.channels.findIndex((c) => c.id === msg.channel.id);
@@ -381,6 +409,7 @@ export class ServerConn {
         this.hooks.onVoiceClosed(this, msg.reason);
         break;
       case 'error':
+        if (msg.ref && msg.ref === this.leaveId) this.leaveId = null;
         if (msg.ref && this.markFailed(msg.ref, msg.message)) break;
         this.notice = msg.message || msg.code;
         break;
@@ -451,6 +480,9 @@ export class ServerConn {
     this.buffered.clear();
     this.historyCursor.clear();
     this.verifyQueue = [];
+    this.askedNames.clear();
+    this.nameQueue = [];
+    this.leaveId = null;
 
     const read = loadJson<Record<string, number>>(this.readKey, {});
     let dirty = false;
@@ -479,7 +511,19 @@ export class ServerConn {
   // ------------------------------------------------------------------ messages
 
   private toUi(m: Message, verified: boolean | null = null): UiMessage {
+    this.wantName(m.author);
     return { ...m, verified };
+  }
+
+  /** Ask once, in one frame per batch of messages, who an unknown author is. */
+  private wantName(id: string): void {
+    if (this.members[id] || this.askedNames.has(id)) return;
+    this.askedNames.add(id);
+    if (this.nameQueue.push(id) > 1) return;
+    setTimeout(() => {
+      // The server answers at most 50 ids per request.
+      while (this.nameQueue.length > 0) this.send({ t: 'members_get', ids: this.nameQueue.splice(0, 50) });
+    }, 0);
   }
 
   private onMessage(m: Message): void {
@@ -675,11 +719,11 @@ export class ServerConn {
       const job = this.verifyQueue.pop()!; // newest (visible) first
       const item = this.logs[job.channel]?.items.find((x) => x.id === job.id);
       if (!item || item.verified !== null) continue;
-      item.verified = verify(
-        item.author,
-        messagePayload(serverId, item.channel, item.id, item.ts, item.content),
-        item.sig,
-      );
+      const payload =
+        item.meta === undefined
+          ? messagePayload(serverId, item.channel, item.id, item.ts, item.content)
+          : messagePayloadV2(serverId, item.channel, item.id, item.ts, item.meta, item.content);
+      item.verified = verify(item.author, payload, item.sig);
     }
     if (serverId && this.verifyQueue.length > 0) {
       setTimeout(() => this.runVerify(), 0);
@@ -720,28 +764,58 @@ export class ServerConn {
     this.send({ t: 'set_name', name });
   }
 
+  /**
+   * State something that changes the server, signed, so that the server's
+   * log of who did what can be verified. Servers from before signed actions
+   * get the older unsigned frame instead. Returns the action id, or null if
+   * nothing was sent.
+   */
+  private act(action: Action, legacy?: ClientMsg): string | null {
+    if (!this.has('act')) {
+      if (legacy) this.send(legacy);
+      return null;
+    }
+    if (!this.info) return null;
+    const id = ulid();
+    const ts = Date.now();
+    const act = JSON.stringify(action);
+    const sig = sign(this.hooks.identity(), actPayload(this.info.id, id, ts, act));
+    return this.send({ t: 'act', id, ts, act, sig }) ? id : null;
+  }
+
   createChannel(name: string, kind: ChannelKind): void {
-    this.send({ t: 'channel_create', name, kind });
+    this.act({ k: 'channel_create', name, kind }, { t: 'channel_create', name, kind });
   }
 
   deleteChannel(id: string): void {
-    this.send({ t: 'channel_delete', id });
+    this.act({ k: 'channel_delete', id }, { t: 'channel_delete', id });
   }
 
   renameServer(name: string): void {
-    this.send({ t: 'server_rename', name });
+    this.act({ k: 'server_update', name }, { t: 'server_rename', name });
   }
 
   createInvite(opts: { maxUses?: number; expiresIn?: number } = {}): void {
     this.lastInvite = null;
-    const msg: ClientMsg = { t: 'invite_create' };
-    if (opts.maxUses) msg.max_uses = opts.maxUses;
-    if (opts.expiresIn) msg.expires_in = opts.expiresIn;
-    this.send(msg);
+    const action: Action = { k: 'invite_create' };
+    const legacy: ClientMsg = { t: 'invite_create' };
+    if (opts.maxUses) action.max_uses = legacy.max_uses = opts.maxUses;
+    if (opts.expiresIn) action.expires_in = legacy.expires_in = opts.expiresIn;
+    this.act(action, legacy);
   }
 
   setRole(user: string, role: Role): void {
-    this.send({ t: 'set_role', user, role });
+    this.act({ k: 'role', user, role }, { t: 'set_role', user, role });
+  }
+
+  /** Whether this server lets a member give up their membership. */
+  get canLeave(): boolean {
+    return this.connected && this.has('act') && this.me?.role !== 'owner';
+  }
+
+  /** Give up membership here. `onLeft` fires once the server confirms. */
+  leave(): void {
+    this.leaveId = this.act({ k: 'leave' });
   }
 
   inviteLink(code: string): string {

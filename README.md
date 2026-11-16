@@ -102,6 +102,7 @@ See [what is and is not quantum-resistant](docs/ARCHITECTURE.md#encryption).
 | `--open` | `SCHATTER_OPEN` | off | Let anyone join without an invite |
 | `--max-connections` | `SCHATTER_MAX_CONNECTIONS` | `4096` | Most simultaneous connections |
 | `--max-connections-per-ip` | `SCHATTER_MAX_CONNECTIONS_PER_IP` | `64`; unlimited behind a proxy | Most simultaneous connections from one address (`0` = no limit) |
+| `--trust-proxy` | `SCHATTER_TRUST_PROXY` | off | Behind a reverse proxy that sets `X-Forwarded-For`: take client addresses from it, which brings the per-address limit back. Never without such a proxy: the header is then whatever the client sends |
 | `--screen-max-mbit` | `SCHATTER_SCREEN_MAX_MBIT` | `20` | Highest bitrate accepted for one screen share |
 
 ### Docker

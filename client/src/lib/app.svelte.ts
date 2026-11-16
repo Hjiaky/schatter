@@ -47,6 +47,7 @@ export class App {
     onReady: (conn) => this.voice.onConnReady(conn),
     onDisconnected: (conn) => this.voice.onConnDisconnected(conn),
     onInfo: () => this.persistServers(),
+    onLeft: (conn) => this.removeServer(conn.base),
     onVoiceAnswer: (conn, sdp) => this.voice.onAnswer(conn, sdp),
     onVoiceOffer: (conn, sdp, screen) => this.voice.onOffer(conn, sdp, screen),
     onVoiceClosed: (conn, reason) => this.voice.onClosed(conn, reason),

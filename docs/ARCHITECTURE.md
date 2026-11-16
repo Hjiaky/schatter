@@ -86,6 +86,30 @@ message with the signature attached. Clients verify signatures again on
 receipt, so a compromised or malicious server can withhold or reorder messages
 but not put words in anyone's mouth.
 
+A message may carry `meta`: a compact JSON string with structured data next to
+the text (what it replies to, later its attachments and mentions). It is then
+signed as `schatter-msg-v2\n{server_id}\n{channel_id}\n{msg_id}\n{ts}\n{meta}\n{content}`
+and stored and passed on byte for byte, so no rules for canonical JSON are
+needed.
+
+### Actions
+
+Whatever changes the server itself — creating a channel, an invite, a role,
+leaving — is stated the same way: an `act` frame with a compact JSON string
+signed as `schatter-act-v1\n{server_id}\n{act_id}\n{ts}\n{act}`. The server
+checks the signature and the actor's authority and writes the action to an
+audit log in the same transaction as its effect. The log can therefore be
+verified by every admin and cannot attribute an action to someone who did not
+take it.
+
+### Versions
+
+The schema version lives in SQLite's `user_version`; migrations only ever add,
+so the previous binary still starts on a migrated database. A server lists its
+capabilities in `features` (in `/api/info` and the handshake) and a client
+offers only what is listed, because one client talks to servers of many
+versions.
+
 ### Voice
 
 Voice channels are rooms you are either in or not; there is no call to start.

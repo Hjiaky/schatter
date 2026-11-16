@@ -56,6 +56,19 @@
     };
   }
 
+  function confirmLeave() {
+    if (!conn) return;
+    const target = conn;
+    app.dialog = {
+      kind: 'confirm',
+      title: `Leave ${target.name}?`,
+      body: 'You stop being a member and need an invite to come back. Your messages stay, with your name.',
+      action: 'Leave',
+      danger: true,
+      run: () => target.leave(),
+    };
+  }
+
   function confirmRemove() {
     if (!conn) return;
     const target = conn;
@@ -124,6 +137,11 @@
           <button class="menu-item" role="menuitem" onclick={() => menu(() => void copyText(conn.base))}>
             Copy address
           </button>
+          {#if conn.canLeave}
+            <button class="menu-item danger" role="menuitem" data-testid="menu-leave" onclick={() => menu(confirmLeave)}>
+              Leave server
+            </button>
+          {/if}
           <button class="menu-item danger" role="menuitem" onclick={() => menu(confirmRemove)}>
             Remove from list
           </button>
