@@ -70,6 +70,22 @@ pub struct Server {
     tls: tls::Tls,
 }
 
+/// For a server whose owner lost their key: writes a new claim token and
+/// returns it. Whoever presents it becomes the owner. Needs nothing but
+/// the data directory, and works while the server is running.
+pub fn reset_owner(cfg: &Config) -> Result<String> {
+    let db_path = cfg.data_dir.join("schatter.db");
+    anyhow::ensure!(
+        db_path.exists(),
+        "no database at {}: nothing to reset",
+        db_path.display()
+    );
+    let db = Db::open(&db_path)?;
+    let token = auth::random_code();
+    db.set_meta("claim_token", &token)?;
+    Ok(token)
+}
+
 impl Server {
     pub async fn bind(mut cfg: Config) -> Result<Self> {
         create_private_dir(&cfg.data_dir)
@@ -100,18 +116,18 @@ impl Server {
                 name
             }
         };
-        let claim_token = if db.has_owner()? {
-            None
-        } else {
-            Some(match db.meta("claim_token")? {
-                Some(token) => token,
-                None => {
-                    let token = auth::random_code();
-                    db.set_meta("claim_token", &token)?;
-                    token
-                }
-            })
+        // A claim token exists while the server has no owner, and after
+        // --reset-owner until someone uses it.
+        let claim_token = match db.meta("claim_token")? {
+            Some(token) => Some(token),
+            None if db.has_owner()? => None,
+            None => {
+                let token = auth::random_code();
+                db.set_meta("claim_token", &token)?;
+                Some(token)
+            }
         };
+        let member_invites = db.meta("invites_by")?.as_deref() == Some("member");
 
         let listen = cfg.listen_addr();
         let listener = TcpListener::bind(listen)
@@ -134,7 +150,7 @@ impl Server {
         )
         .await?;
 
-        let app = Arc::new(App::new(cfg, db, key, name, voice));
+        let app = Arc::new(App::new(cfg, db, key, name, member_invites, voice));
 
         let relay = app.clone();
         tokio::spawn(async move {
@@ -173,7 +189,7 @@ impl Server {
             stopper.graceful_shutdown(Some(Duration::from_secs(5)));
         });
 
-        let service = web::router(self.app).into_make_service();
+        let service = web::router(self.app).into_make_service_with_connect_info::<SocketAddr>();
         // HTTP/1.1 only: it is all the app needs (three files and a
         // WebSocket), and it keeps HTTP/2's own denial-of-service surface
         // out of an internet-facing port.

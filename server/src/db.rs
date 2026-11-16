@@ -6,7 +6,10 @@ use std::sync::Mutex;
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use crate::proto::{Channel, ChannelKind, Member, MemberName, Message, Role};
+use crate::proto::{
+    AuditEntry, Ban, Channel, ChannelKind, InviteInfo, Member, MemberInfo, MemberName, Message,
+    Role,
+};
 
 pub struct Db {
     conn: Mutex<Connection>,
@@ -77,6 +80,20 @@ CREATE TABLE audit_log (
     act   TEXT NOT NULL,
     sig   TEXT
 );
+"#,
+    // 3: moderation.
+    r#"
+ALTER TABLE users    ADD COLUMN muted_until INTEGER;
+ALTER TABLE messages ADD COLUMN del_by  TEXT;
+ALTER TABLE messages ADD COLUMN del_ts  INTEGER;
+ALTER TABLE messages ADD COLUMN del_sig TEXT;
+CREATE TABLE bans (
+    user      TEXT PRIMARY KEY,
+    banned_by TEXT NOT NULL,
+    at        INTEGER NOT NULL,
+    until     INTEGER,
+    reason    TEXT
+) WITHOUT ROWID;
 "#,
 ];
 
@@ -156,7 +173,8 @@ impl Db {
         Ok(self
             .conn()
             .query_row(
-                "SELECT id, name, role FROM users WHERE id = ?1 AND status = 'member'",
+                "SELECT id, name, role, muted_until FROM users
+                 WHERE id = ?1 AND status = 'member'",
                 [id],
                 row_to_member,
             )
@@ -195,7 +213,8 @@ impl Db {
     pub fn users(&self) -> Result<Vec<Member>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id, name, role FROM users WHERE status = 'member' ORDER BY joined_at",
+            "SELECT id, name, role, muted_until FROM users
+             WHERE status = 'member' ORDER BY joined_at",
         )?;
         let rows = stmt.query_map([], row_to_member)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -218,6 +237,7 @@ impl Db {
              VALUES (?1, ?2, 'member', ?3, ?4)
              ON CONFLICT (id) DO UPDATE SET
                  name = excluded.name, role = 'member', status = 'member',
+                 muted_until = NULL,
                  joined_at = excluded.joined_at, invite = excluded.invite",
             params![id, name, now_ms(), invite],
         )?;
@@ -230,11 +250,101 @@ impl Db {
         Ok(())
     }
 
-    pub fn set_user_role(&self, id: &str, role: Role) -> Result<()> {
-        set_user_role(&self.conn(), id, role)
+    /// Makes `id` the owner with the claim token, which is used up.
+    /// Returns false if someone else used it a moment earlier.
+    pub fn claim_ownership(&self, id: &str, token: &str) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let used = tx.execute(
+            "DELETE FROM meta WHERE key = 'claim_token' AND value = ?1",
+            [token],
+        )?;
+        if used == 0 {
+            return Ok(false);
+        }
+        set_owner(&tx, id)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// What moderators may know about how someone got here.
+    pub fn member_info(&self, id: &str) -> Result<Option<MemberInfo>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT u.id, u.name, u.status, u.joined_at, u.invite, i.created_by
+                 FROM users u LEFT JOIN invites i ON i.code = u.invite WHERE u.id = ?1",
+                [id],
+                |r| {
+                    Ok(MemberInfo {
+                        user: r.get(0)?,
+                        name: r.get(1)?,
+                        status: r.get(2)?,
+                        joined_at: r.get(3)?,
+                        invite: r.get(4)?,
+                        invited_by: r.get(5)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    // ---- bans ----
+
+    /// The ban on `id` that is in force. One that has run out is removed.
+    pub fn active_ban(&self, id: &str) -> Result<Option<Ban>> {
+        let conn = self.conn();
+        conn.execute(
+            "DELETE FROM bans WHERE user = ?1 AND until IS NOT NULL AND until <= ?2",
+            params![id, now_ms()],
+        )?;
+        Ok(conn
+            .query_row(
+                "SELECT b.user, u.name, b.banned_by, b.at, b.until, b.reason
+                 FROM bans b LEFT JOIN users u ON u.id = b.user WHERE b.user = ?1",
+                [id],
+                row_to_ban,
+            )
+            .optional()?)
+    }
+
+    pub fn bans(&self) -> Result<Vec<Ban>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT b.user, u.name, b.banned_by, b.at, b.until, b.reason
+             FROM bans b LEFT JOIN users u ON u.id = b.user
+             WHERE b.until IS NULL OR b.until > ?1 ORDER BY b.at DESC",
+        )?;
+        let rows = stmt.query_map([now_ms()], row_to_ban)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     // ---- audit log ----
+
+    /// Up to `limit` entries older than `before`, newest first, and whether
+    /// older ones exist.
+    pub fn audit_log(&self, before: Option<i64>, limit: u32) -> Result<(Vec<AuditEntry>, bool)> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT seq, id, actor, ts, at, act, sig FROM audit_log
+             WHERE seq < ?1 ORDER BY seq DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![before.unwrap_or(i64::MAX), limit as i64 + 1], |r| {
+            Ok(AuditEntry {
+                seq: r.get(0)?,
+                id: r.get(1)?,
+                actor: r.get(2)?,
+                ts: r.get(3)?,
+                at: r.get(4)?,
+                act: r.get(5)?,
+                sig: r.get(6)?,
+            })
+        })?;
+        let mut entries: Vec<AuditEntry> = rows.collect::<rusqlite::Result<_>>()?;
+        let more = entries.len() > limit as usize;
+        entries.truncate(limit as usize);
+        Ok((entries, more))
+    }
 
     /// Appends `entry` to the audit log and runs `apply` in the same
     /// transaction, so the log never names something that did not happen.
@@ -282,7 +392,8 @@ impl Db {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT c.id, c.name, c.kind, c.position,
-                    COALESCE((SELECT MAX(seq) FROM messages m WHERE m.channel_id = c.id), 0)
+                    COALESCE((SELECT MAX(seq) FROM messages m
+                              WHERE m.channel_id = c.id AND m.del_ts IS NULL), 0)
              FROM channels c ORDER BY c.position, c.created_at",
         )?;
         let rows = stmt.query_map([], row_to_channel)?;
@@ -294,7 +405,8 @@ impl Db {
             .conn()
             .query_row(
                 "SELECT c.id, c.name, c.kind, c.position,
-                        COALESCE((SELECT MAX(seq) FROM messages m WHERE m.channel_id = c.id), 0)
+                        COALESCE((SELECT MAX(seq) FROM messages m
+                              WHERE m.channel_id = c.id AND m.del_ts IS NULL), 0)
                  FROM channels c WHERE c.id = ?1",
                 [id],
                 row_to_channel,
@@ -358,7 +470,8 @@ impl Db {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT seq, id, channel_id, author, content, ts, at, sig, meta FROM messages
-             WHERE channel_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3",
+             WHERE channel_id = ?1 AND seq < ?2 AND del_ts IS NULL
+             ORDER BY seq DESC LIMIT ?3",
         )?;
         let rows = stmt.query_map(
             params![channel, before.unwrap_or(i64::MAX), limit as i64 + 1],
@@ -383,7 +496,42 @@ impl Db {
         Ok((messages, more))
     }
 
+    /// Channel and author of a message that has not been deleted.
+    pub fn message_origin(&self, id: &str) -> Result<Option<(String, String)>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT channel_id, author FROM messages WHERE id = ?1 AND del_ts IS NULL",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn delete_message(&self, id: &str, by: &str, ts: i64, sig: &str) -> Result<()> {
+        delete_message(&self.conn(), id, by, ts, sig)
+    }
+
     // ---- invites ----
+
+    pub fn invites(&self) -> Result<Vec<InviteInfo>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT code, created_by, created_at, max_uses, uses, expires_at
+             FROM invites ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(InviteInfo {
+                code: r.get(0)?,
+                created_by: r.get(1)?,
+                created_at: r.get(2)?,
+                max_uses: r.get(3)?,
+                uses: r.get(4)?,
+                expires_at: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
 
     pub fn insert_invite(
         &self,
@@ -436,6 +584,84 @@ pub fn set_user_gone(conn: &Connection, id: &str, status: &str) -> Result<()> {
         [id, status],
     )?;
     Ok(())
+}
+
+/// A new owner; whoever was owner before becomes an admin.
+pub fn set_owner(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("UPDATE users SET role = 'admin' WHERE role = 'owner'", [])?;
+    set_user_role(conn, id, Role::Owner)
+}
+
+/// Until `until` (unix ms) the member may read but not take part.
+/// `None` ends a timeout.
+pub fn set_muted_until(conn: &Connection, id: &str, until: Option<i64>) -> Result<()> {
+    conn.execute(
+        "UPDATE users SET muted_until = ?2 WHERE id = ?1",
+        params![id, until],
+    )?;
+    Ok(())
+}
+
+pub fn insert_ban(
+    conn: &Connection,
+    user: &str,
+    by: &str,
+    until: Option<i64>,
+    reason: Option<&str>,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO bans (user, banned_by, at, until, reason) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (user) DO UPDATE SET banned_by = excluded.banned_by, at = excluded.at,
+             until = excluded.until, reason = excluded.reason",
+        params![user, by, now_ms(), until, reason],
+    )?;
+    set_user_gone(conn, user, "banned")
+}
+
+/// Lifts a ban. Returns whether there was one. The person is not a member
+/// again: they come back the way a stranger gets in.
+pub fn delete_ban(conn: &Connection, user: &str) -> Result<bool> {
+    let n = conn.execute("DELETE FROM bans WHERE user = ?1", [user])?;
+    conn.execute(
+        "UPDATE users SET status = 'kicked' WHERE id = ?1 AND status = 'banned'",
+        [user],
+    )?;
+    Ok(n > 0)
+}
+
+/// Empties a message and leaves a tombstone, so that its id stays taken and
+/// the signed original cannot be replayed into the channel.
+pub fn delete_message(conn: &Connection, id: &str, by: &str, ts: i64, sig: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE messages SET content = '', meta = NULL, sig = '',
+             del_by = ?2, del_ts = ?3, del_sig = ?4
+         WHERE id = ?1 AND del_ts IS NULL",
+        params![id, by, ts, sig],
+    )?;
+    Ok(())
+}
+
+/// Deletes what `user` wrote in the last `seconds`, on the authority of the
+/// moderator `by`. Returns the `seq` after which their messages are gone.
+pub fn purge_messages(conn: &Connection, user: &str, by: &str, seconds: i64) -> Result<i64> {
+    let now = now_ms();
+    let cutoff = now.saturating_sub(seconds.saturating_mul(1000));
+    let since_seq: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(seq), 0) FROM messages WHERE at < ?1",
+        [cutoff],
+        |r| r.get(0),
+    )?;
+    conn.execute(
+        "UPDATE messages SET content = '', meta = NULL, sig = '', del_by = ?3, del_ts = ?4
+         WHERE author = ?1 AND seq > ?2 AND del_ts IS NULL",
+        params![user, since_seq, by, now],
+    )?;
+    Ok(since_seq)
+}
+
+/// Returns whether the invite existed.
+pub fn delete_invite(conn: &Connection, code: &str) -> Result<bool> {
+    Ok(conn.execute("DELETE FROM invites WHERE code = ?1", [code])? > 0)
 }
 
 pub fn insert_channel(
@@ -549,14 +775,27 @@ fn backup_before_migration(conn: &Connection, path: &Path, latest: usize) -> Res
     Ok(())
 }
 
+fn row_to_ban(r: &rusqlite::Row<'_>) -> rusqlite::Result<Ban> {
+    Ok(Ban {
+        user: r.get(0)?,
+        name: r.get(1)?,
+        by: r.get(2)?,
+        at: r.get(3)?,
+        until: r.get(4)?,
+        reason: r.get(5)?,
+    })
+}
+
 fn row_to_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
     let role: String = r.get(2)?;
+    let muted_until: Option<i64> = r.get(3)?;
     Ok(Member {
         id: r.get(0)?,
         name: r.get(1)?,
         role: Role::parse(&role).unwrap_or(Role::Member),
         online: false,
         gone: false,
+        muted_until: muted_until.filter(|until| *until > now_ms()),
     })
 }
 

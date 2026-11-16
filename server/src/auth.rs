@@ -51,6 +51,11 @@ pub fn message_payload_v2(
     format!("schatter-msg-v2\n{server_id}\n{channel}\n{id}\n{ts}\n{meta}\n{content}")
 }
 
+/// Whoever deletes a message (its author or a moderator) states so.
+pub fn delete_payload(server_id: &str, channel: &str, id: &str, ts: i64) -> String {
+    format!("schatter-del-v1\n{server_id}\n{channel}\n{id}\n{ts}")
+}
+
 /// An action (`act` frame): the actor states `act`, once, to this server.
 pub fn act_payload(server_id: &str, id: &str, ts: i64, act: &str) -> String {
     format!("schatter-act-v1\n{server_id}\n{id}\n{ts}\n{act}")

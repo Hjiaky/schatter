@@ -1,9 +1,11 @@
 //! Shared server state: configuration, database, connected sessions and who
 //! is in which voice channel.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use tokio::sync::{Notify, mpsc};
@@ -96,7 +98,15 @@ pub enum Perm {
 struct Session {
     user: String,
     out: Outbox,
+    /// Kept in memory only, for as long as the connection lives.
+    ip: Option<IpAddr>,
 }
+
+/// How long "also block their network address" lasts. Short and never
+/// written to disk: addresses are shared, and they are personal data.
+const ADDRESS_BLOCK: Duration = Duration::from_secs(24 * 3600);
+const JOIN_WINDOW: Duration = Duration::from_secs(3600);
+const JOINS_PER_ADDRESS: usize = 3;
 
 struct VoicePresence {
     session: SessionId,
@@ -104,6 +114,7 @@ struct VoicePresence {
     muted: bool,
     deafened: bool,
     screen: bool,
+    gagged: bool,
 }
 
 impl VoicePresence {
@@ -114,6 +125,7 @@ impl VoicePresence {
             muted: self.muted,
             deafened: self.deafened,
             screen: self.screen,
+            gagged: self.gagged,
         }
     }
 }
@@ -123,6 +135,9 @@ struct Hub {
     sessions: HashMap<SessionId, Session>,
     /// Keyed by user id: a user is in at most one voice channel.
     voice: HashMap<String, VoicePresence>,
+    /// Users a moderator muted in voice. Lasts until lifted or a restart.
+    gagged: HashSet<String>,
+    member_invites: bool,
 }
 
 pub struct App {
@@ -132,6 +147,10 @@ pub struct App {
     pub voice: VoiceHandle,
     /// Connections per client address as a trusted proxy reports it.
     pub ws_limits: Option<Arc<Limits>>,
+    /// Addresses refused until the given time.
+    blocked: Mutex<HashMap<IpAddr, Instant>>,
+    /// When and from where new people were admitted to an open server.
+    joins: Mutex<VecDeque<(Instant, Option<IpAddr>)>>,
     hub: Mutex<Hub>,
     next_session: AtomicU64,
 }
@@ -143,12 +162,21 @@ fn frame(msg: &ServerMsg) -> Arc<str> {
 }
 
 impl App {
-    pub fn new(cfg: Config, db: Db, key: ServerKey, name: String, voice: VoiceHandle) -> Self {
+    pub fn new(
+        cfg: Config,
+        db: Db,
+        key: ServerKey,
+        name: String,
+        member_invites: bool,
+        voice: VoiceHandle,
+    ) -> Self {
         let ws_limits = cfg
             .per_forwarded_ip_limit()
             .map(|per_ip| Limits::new(cfg.max_connections, Some(per_ip)));
         Self {
             ws_limits,
+            blocked: Mutex::new(HashMap::new()),
+            joins: Mutex::new(VecDeque::new()),
             cfg,
             db,
             key,
@@ -157,6 +185,8 @@ impl App {
                 name,
                 sessions: HashMap::new(),
                 voice: HashMap::new(),
+                gagged: HashSet::new(),
+                member_invites,
             }),
             next_session: AtomicU64::new(1),
         }
@@ -167,9 +197,11 @@ impl App {
     }
 
     pub fn server_info(&self) -> ServerInfo {
+        let hub = self.hub();
         ServerInfo {
             id: self.key.id().to_owned(),
-            name: self.hub().name.clone(),
+            name: hub.name.clone(),
+            member_invites: hub.member_invites,
             open: self.cfg.open,
             version: env!("CARGO_PKG_VERSION"),
             features: proto::FEATURES,
@@ -177,12 +209,65 @@ impl App {
         }
     }
 
-    /// The name was changed in the database; tell everyone.
-    pub fn renamed(&self, name: &str) {
-        self.hub().name = name.to_owned();
+    /// Name or settings were changed in the database; tell everyone.
+    pub fn updated(&self, name: Option<&str>, member_invites: Option<bool>) {
+        {
+            let mut hub = self.hub();
+            if let Some(name) = name {
+                hub.name = name.to_owned();
+            }
+            if let Some(member_invites) = member_invites {
+                hub.member_invites = member_invites;
+            }
+        }
         self.broadcast(&ServerMsg::Server {
             server: self.server_info(),
         });
+    }
+
+    // ---- addresses ----
+
+    pub fn is_blocked(&self, ip: IpAddr) -> bool {
+        let mut blocked = self.blocked.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        blocked.retain(|_, until| *until > now);
+        blocked.contains_key(&ip)
+    }
+
+    /// Refuses the addresses `user` is connected from for a day.
+    pub fn block_addresses_of(&self, user: &str) {
+        let until = Instant::now() + ADDRESS_BLOCK;
+        let ips: Vec<IpAddr> = self
+            .hub()
+            .sessions
+            .values()
+            .filter(|s| s.user == user)
+            .filter_map(|s| s.ip)
+            .collect();
+        let mut blocked = self.blocked.lock().unwrap_or_else(|e| e.into_inner());
+        for ip in ips {
+            blocked.insert(ip, until);
+        }
+    }
+
+    /// An open server has no invite as its gate, so new identities are
+    /// throttled instead. Returns whether one more may join now, and counts
+    /// it if so.
+    pub fn admit_new_identity(&self, ip: Option<IpAddr>) -> bool {
+        let mut joins = self.joins.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        while joins.front().is_some_and(|(at, _)| now - *at > JOIN_WINDOW) {
+            joins.pop_front();
+        }
+        let from_here = joins
+            .iter()
+            .filter(|(_, from)| ip.is_some() && *from == ip)
+            .count();
+        if joins.len() >= self.cfg.max_joins_per_hour as usize || from_here >= JOINS_PER_ADDRESS {
+            return false;
+        }
+        joins.push_back((now, ip));
+        true
     }
 
     // ---- sessions ----
@@ -190,7 +275,12 @@ impl App {
     /// Registers a connection. Returns its id and whether the user just came
     /// online (had no other session), or `None` if the user already has too
     /// many connections.
-    pub fn register(&self, user: &str, out: Outbox) -> Option<(SessionId, bool)> {
+    pub fn register(
+        &self,
+        user: &str,
+        out: Outbox,
+        ip: Option<IpAddr>,
+    ) -> Option<(SessionId, bool)> {
         let mut hub = self.hub();
         let existing = hub.sessions.values().filter(|s| s.user == user).count();
         if existing >= MAX_SESSIONS_PER_USER {
@@ -202,6 +292,7 @@ impl App {
             Session {
                 user: user.to_owned(),
                 out,
+                ip,
             },
         );
         Some((id, existing == 0))
@@ -253,10 +344,22 @@ impl App {
     }
 
     /// Ends every connection of someone who is no longer a member, after
-    /// what is already queued for them.
-    pub fn close_user(&self, user: &str) {
+    /// what is already queued for them and `reason`.
+    pub fn close_user(&self, user: &str, reason: Option<&ServerMsg>) {
+        let reason = reason.map(frame);
         for s in self.hub().sessions.values().filter(|s| s.user == user) {
+            if let Some(reason) = &reason {
+                s.out.push(reason.clone());
+            }
             s.out.close();
+        }
+    }
+
+    /// For what concerns one person, on all their devices.
+    pub fn send_to_user(&self, user: &str, msg: &ServerMsg) {
+        let frame = frame(msg);
+        for s in self.hub().sessions.values().filter(|s| s.user == user) {
+            s.out.push(frame.clone());
         }
     }
 
@@ -277,16 +380,22 @@ impl App {
     }
 
     pub fn voice_join(&self, session: SessionId, user: &str, channel: &str, offer: String) {
-        let previous = self.hub().voice.insert(
-            user.to_owned(),
-            VoicePresence {
-                session,
-                channel: channel.to_owned(),
-                muted: false,
-                deafened: false,
-                screen: false,
-            },
-        );
+        let (previous, gagged) = {
+            let mut hub = self.hub();
+            let gagged = hub.gagged.contains(user);
+            let previous = hub.voice.insert(
+                user.to_owned(),
+                VoicePresence {
+                    session,
+                    channel: channel.to_owned(),
+                    muted: false,
+                    deafened: false,
+                    screen: false,
+                    gagged,
+                },
+            );
+            (previous, gagged)
+        };
         if let Some(prev) = previous {
             self.voice.send(voice::Cmd::Leave {
                 session: prev.session,
@@ -307,6 +416,12 @@ impl App {
             channel: channel.to_owned(),
             offer,
         });
+        if gagged {
+            self.voice.send(voice::Cmd::SetGagged {
+                session,
+                gagged: true,
+            });
+        }
         self.broadcast_channel(
             channel,
             &ServerMsg::VoiceState {
@@ -316,9 +431,50 @@ impl App {
                     muted: false,
                     deafened: false,
                     screen: false,
+                    gagged,
                 },
             },
         );
+    }
+
+    /// A moderator mutes someone in voice, or lifts it.
+    pub fn voice_gag(&self, user: &str, on: bool) {
+        let state = {
+            let mut hub = self.hub();
+            if on {
+                hub.gagged.insert(user.to_owned());
+            } else {
+                hub.gagged.remove(user);
+            }
+            hub.voice.get_mut(user).map(|p| {
+                p.gagged = on;
+                (p.session, p.state(user))
+            })
+        };
+        if let Some((session, state)) = state {
+            self.voice.send(voice::Cmd::SetGagged {
+                session,
+                gagged: on,
+            });
+            if let Some(channel) = state.channel.clone() {
+                self.broadcast_channel(&channel, &ServerMsg::VoiceState { state });
+            }
+        }
+    }
+
+    /// Removes `user` from voice and tells them why.
+    pub fn voice_kick(&self, user: &str, reason: &str) {
+        let session = self.hub().voice.get(user).map(|p| p.session);
+        if let Some(session) = session
+            && self.voice_leave(session)
+        {
+            self.send_to(
+                session,
+                &ServerMsg::VoiceClosed {
+                    reason: reason.into(),
+                },
+            );
+        }
     }
 
     /// Ends the voice connection held by `session`, if any. Returns whether
@@ -349,6 +505,7 @@ impl App {
                     muted: false,
                     deafened: false,
                     screen: false,
+                    gagged: false,
                 },
             },
         );

@@ -53,6 +53,11 @@ pub enum Cmd {
         session: SessionId,
         deafened: bool,
     },
+    /// Muted by a moderator: nothing this participant sends is passed on.
+    SetGagged {
+        session: SessionId,
+        gagged: bool,
+    },
     /// The participant wants to publish a screen; `audio` adds a slot for
     /// the capture's sound.
     ScreenStart {
@@ -195,6 +200,7 @@ struct Peer {
     watching: HashSet<SessionId>,
     outs: Vec<TrackOut>,
     deafened: bool,
+    gagged: bool,
     close_reason: Option<String>,
     /// Upstream budgets, indexed by [`Kind`]. Whatever a participant sends
     /// is multiplied by the number of listeners, so it is capped here.
@@ -455,6 +461,11 @@ impl Engine {
                     peer.deafened = deafened;
                 }
             }
+            Cmd::SetGagged { session, gagged } => {
+                if let Some(peer) = self.peer(session) {
+                    peer.gagged = gagged;
+                }
+            }
             Cmd::ScreenStart { session, audio } => {
                 if let Some(peer) = self.peer(session) {
                     let screen = &mut peer.screen;
@@ -527,6 +538,7 @@ impl Engine {
             watching: HashSet::new(),
             outs: Vec::new(),
             deafened: false,
+            gagged: false,
             close_reason: None,
             budgets: {
                 let now = Instant::now();
@@ -616,6 +628,9 @@ impl Engine {
                 params,
                 packet,
             } => {
+                if self.peers.iter().any(|p| p.session == session && p.gagged) {
+                    return;
+                }
                 let now = Instant::now();
                 for peer in &mut self.peers {
                     // Deafened means no sound; pictures still arrive.

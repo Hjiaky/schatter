@@ -1,11 +1,11 @@
 //! HTTP surface: the WebSocket endpoint, a tiny info API and the web client,
 //! which is compiled into the binary.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{State, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::get;
@@ -51,13 +51,21 @@ fn forwarded_ip(headers: &HeaderMap) -> Option<IpAddr> {
 
 async fn ws_upgrade(
     State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
     // Behind a proxy the connection limit per address cannot be applied
     // when the connection is accepted, so it is applied here. A request
     // without the header did not come through the proxy and is not counted.
-    let admission = match (&app.ws_limits, forwarded_ip(&headers)) {
+    let forwarded = forwarded_ip(&headers).filter(|_| app.cfg.trust_proxy);
+    // Who is connecting, as well as we know: behind a proxy that is not
+    // trusted to say, nobody in particular.
+    let ip = match app.cfg.behind_proxy() {
+        true => forwarded,
+        false => Some(peer.ip().to_canonical()),
+    };
+    let admission = match (&app.ws_limits, forwarded) {
         (Some(limits), Some(ip)) => match limits.admit(ip) {
             Some(admission) => Some(admission),
             None => return StatusCode::TOO_MANY_REQUESTS.into_response(),
@@ -69,7 +77,7 @@ async fn ws_upgrade(
     ws.max_message_size(128 * 1024)
         .max_frame_size(128 * 1024)
         .on_upgrade(move |socket| async move {
-            crate::ws::handle(app, socket).await;
+            crate::ws::handle(app, socket, ip).await;
             drop(admission);
         })
 }

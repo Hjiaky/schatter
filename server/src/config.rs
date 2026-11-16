@@ -79,6 +79,17 @@ pub struct Config {
     #[arg(long, env = "SCHATTER_TRUST_PROXY")]
     pub trust_proxy: bool,
 
+    /// On an --open server: most new people admitted per hour, in total.
+    /// From one address, three per hour.
+    #[arg(long, env = "SCHATTER_MAX_JOINS_PER_HOUR", default_value_t = 30)]
+    pub max_joins_per_hour: u32,
+
+    /// Write a new claim link for a server whose owner lost their key,
+    /// print it and exit. Whoever opens it becomes the owner; the previous
+    /// owner becomes an admin. Works while the server is running.
+    #[arg(long)]
+    pub reset_owner: bool,
+
     /// Highest bitrate accepted for one screen share, in Mbit/s.
     #[arg(long, env = "SCHATTER_SCREEN_MAX_MBIT", default_value_t = 20)]
     pub screen_max_mbit: u32,
@@ -119,6 +130,12 @@ impl Config {
                 (!proxied).then_some(64)
             }
         }
+    }
+
+    /// Whether a reverse proxy sits in front (plain HTTP with a public URL),
+    /// so that the address a connection comes from is the proxy's.
+    pub fn behind_proxy(&self) -> bool {
+        self.trust_proxy || (self.tls_mode() == TlsMode::Off && self.public_url.is_some())
     }
 
     /// With --trust-proxy: connections allowed per forwarded client address,

@@ -14,6 +14,14 @@ async fn main() -> Result<()> {
         .init();
 
     let cfg = Config::parse();
+    if cfg.reset_owner {
+        let token = schatter_server::reset_owner(&cfg)?;
+        let base = cfg.base_url(cfg.listen_addr());
+        println!("Whoever opens this link becomes the owner of the server:");
+        println!("    {base}/#claim={token}");
+        println!("The previous owner becomes an admin. The link works once.");
+        return Ok(());
+    }
     let server = Server::bind(cfg).await?;
     let base = server.app.cfg.base_url(server.addr);
 

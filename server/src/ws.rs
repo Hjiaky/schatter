@@ -1,5 +1,6 @@
 //! One WebSocket connection: handshake, then request dispatch.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -68,12 +69,12 @@ impl From<anyhow::Error> for Reject {
 
 type Reply<T = ()> = std::result::Result<T, Reject>;
 
-pub async fn handle(app: Arc<App>, socket: WebSocket) {
+pub async fn handle(app: Arc<App>, socket: WebSocket, ip: Option<IpAddr>) {
     let (mut sink, mut stream) = socket.split();
 
     let user = match tokio::time::timeout(
         HANDSHAKE_TIMEOUT,
-        handshake(&app, &mut sink, &mut stream),
+        handshake(&app, &mut sink, &mut stream, ip),
     )
     .await
     {
@@ -85,7 +86,7 @@ pub async fn handle(app: Arc<App>, socket: WebSocket) {
     };
 
     let (outbox, rx) = Outbox::new();
-    let Some((session, came_online)) = app.register(&user.id, outbox.clone()) else {
+    let Some((session, came_online)) = app.register(&user.id, outbox.clone(), ip) else {
         let reject = Reject::new(
             "rate_limited",
             "This identity is connected from too many places at once.",
@@ -104,7 +105,7 @@ pub async fn handle(app: Arc<App>, socket: WebSocket) {
         messages: TokenBucket::new(8.0, 2.0),
         voice: TokenBucket::new(4.0, 0.5),
         profile: TokenBucket::new(3.0, 0.2),
-        actions: TokenBucket::new(10.0, 0.5),
+        actions: TokenBucket::new(30.0, 1.0),
     };
     tokio::select! {
         result = conn.run(user, came_online, &mut stream) => {
@@ -179,7 +180,12 @@ async fn next_msg(stream: &mut Stream) -> Option<Result<ClientMsg, serde_json::E
 
 /// Mutual authentication. Returns the authenticated member, or `None` if the
 /// client was turned away (it has been told why).
-async fn handshake(app: &App, sink: &mut Sink, stream: &mut Stream) -> Result<Option<Member>> {
+async fn handshake(
+    app: &App,
+    sink: &mut Sink,
+    stream: &mut Stream,
+    ip: Option<IpAddr>,
+) -> Result<Option<Member>> {
     let Some(Ok(ClientMsg::Hello {
         nonce: client_nonce,
     })) = next_msg(stream).await
@@ -218,7 +224,17 @@ async fn handshake(app: &App, sink: &mut Sink, stream: &mut Stream) -> Result<Op
         return Ok(None);
     };
 
-    match admit(app, &server_nonce, &user, &sig, &name, &host, invite, claim) {
+    match admit(
+        app,
+        &server_nonce,
+        &user,
+        &sig,
+        &name,
+        &host,
+        invite,
+        claim,
+        ip,
+    ) {
         Ok(member) => Ok(Some(member)),
         Err(reject) => {
             send(sink, &reject.into_msg()).await?;
@@ -237,7 +253,11 @@ fn admit(
     host: &str,
     invite: Option<String>,
     claim: Option<String>,
+    ip: Option<IpAddr>,
 ) -> Reply<Member> {
+    if ip.is_some_and(|ip| app.is_blocked(ip)) {
+        return Err(Reject::new("banned", "You cannot join this server."));
+    }
     if host.contains('\n') || host.len() > 255 {
         return Err(Reject::bad("Invalid host."));
     }
@@ -257,6 +277,19 @@ fn admit(
     }
 
     let existing = app.db.user(user)?;
+    // A ban is checked before anything that could let them back in.
+    if existing.is_none()
+        && let Some(ban) = app.db.active_ban(user)?
+    {
+        let reason = ban
+            .reason
+            .map(|r| format!(" Reason: {r}"))
+            .unwrap_or_default();
+        return Err(Reject::new(
+            "banned",
+            format!("You are banned from this server.{reason}"),
+        ));
+    }
 
     // The claim token turns whoever presents it first into the owner.
     let claims_ownership = match claim.as_deref() {
@@ -265,7 +298,7 @@ fn admit(
                 .db
                 .meta("claim_token")?
                 .is_some_and(|expected| constant_time_eq(expected.as_bytes(), token.as_bytes()));
-            if !valid || app.db.has_owner()? {
+            if !valid {
                 return Err(Reject::new(
                     "forbidden",
                     "This claim link is not valid (anymore).",
@@ -283,6 +316,12 @@ fn admit(
                 .ok_or_else(|| Reject::bad("Please choose a display name (1–32 characters)."))?;
             // Someone who left comes back the way a stranger gets in.
             let mut invited_by = None;
+            if !claims_ownership && app.cfg.open && !app.admit_new_identity(ip) {
+                return Err(Reject::new(
+                    "rate_limited",
+                    "This server is admitting new people slowly right now. Try again later.",
+                ));
+            }
             if !claims_ownership && !app.cfg.open {
                 let code = invite.as_deref().filter(|code| !code.is_empty());
                 match code {
@@ -302,13 +341,21 @@ fn admit(
                 role: Role::Member,
                 online: false,
                 gone: false,
+                muted_until: None,
             }
         }
     };
 
     if claims_ownership {
-        app.db.set_user_role(user, Role::Owner)?;
-        app.db.delete_meta("claim_token")?;
+        if !app
+            .db
+            .claim_ownership(user, claim.as_deref().unwrap_or_default())?
+        {
+            return Err(Reject::new(
+                "forbidden",
+                "This claim link is not valid (anymore).",
+            ));
+        }
         member.role = Role::Owner;
         tracing::info!("{} ({}) claimed ownership", member.name, &member.id[..8]);
     }
@@ -409,6 +456,47 @@ impl Conn {
                 .act(&me, &id, ts, &act, &sig)
                 .map_err(|r| r.with_ref(&id)),
 
+            ClientMsg::Delete {
+                channel,
+                id,
+                ts,
+                sig,
+            } => self
+                .delete_message(&me, &channel, &id, ts, &sig)
+                .map_err(|r| r.with_ref(&id)),
+
+            ClientMsg::InviteList => {
+                require(&me, Role::Mod)?;
+                let invites = app.db.invites()?;
+                app.send_to(self.session, &ServerMsg::Invites { invites });
+                Ok(())
+            }
+
+            ClientMsg::BansGet => {
+                require(&me, Role::Mod)?;
+                let bans = app.db.bans()?;
+                app.send_to(self.session, &ServerMsg::Bans { bans });
+                Ok(())
+            }
+
+            ClientMsg::AuditGet { before, limit } => {
+                require(&me, Role::Mod)?;
+                let limit = limit.unwrap_or(HISTORY_PAGE).clamp(1, 100);
+                let (entries, more) = app.db.audit_log(before, limit)?;
+                app.send_to(self.session, &ServerMsg::Audit { entries, more });
+                Ok(())
+            }
+
+            ClientMsg::MemberInfo { user } => {
+                require(&me, Role::Mod)?;
+                let info = app
+                    .db
+                    .member_info(&user)?
+                    .ok_or_else(|| Reject::not_found("Member"))?;
+                app.send_to(self.session, &ServerMsg::MemberInfo { info });
+                Ok(())
+            }
+
             ClientMsg::MembersGet { ids } => {
                 if ids.len() > MAX_MEMBERS_GET {
                     return Err(Reject::bad("Too many ids."));
@@ -453,7 +541,9 @@ impl Conn {
             }
             ClientMsg::ChannelDelete { id } => self.legacy(&me, Action::ChannelDelete { id }),
             ClientMsg::ServerRename { name } => {
-                self.legacy(&me, Action::ServerUpdate { name: Some(name) })
+                let name = Some(name);
+                let invites_by = None;
+                self.legacy(&me, Action::ServerUpdate { name, invites_by })
             }
             ClientMsg::InviteCreate {
                 max_uses,
@@ -469,6 +559,7 @@ impl Conn {
 
             ClientMsg::VoiceJoin { channel, sdp } => {
                 self.limit(&self.voice)?;
+                active(&me)?;
                 self.channel(&me, &channel, ChannelKind::Voice, Perm::Speak)?;
                 if sdp.len() > 32 * 1024 {
                     return Err(Reject::bad("Offer too large."));
@@ -497,6 +588,7 @@ impl Conn {
 
             ClientMsg::ScreenStart { audio } => {
                 self.limit(&self.voice)?;
+                active(&me)?;
                 if !app.screen_share(self.session, true, audio) {
                     return Err(Reject::bad("Join a voice channel first."));
                 }
@@ -576,19 +668,51 @@ impl Conn {
         Ok(done)
     }
 
+    /// The member `user` if `me` may moderate them: only someone strictly
+    /// below oneself. Someone who is not a member ranks lowest.
+    fn below(&self, me: &Member, user: &str) -> Reply<Option<Member>> {
+        require(me, Role::Mod)?;
+        let target = self.app.db.user(user)?;
+        let role = target.as_ref().map_or(Role::Member, |t| t.role);
+        if user == me.id || role >= me.role {
+            return Err(Reject::forbidden());
+        }
+        Ok(target)
+    }
+
+    fn member_below(&self, me: &Member, user: &str) -> Reply<Member> {
+        self.below(me, user)?
+            .ok_or_else(|| Reject::not_found("Member"))
+    }
+
+    /// Tells everyone that `member` is no longer one, and ends their
+    /// connections with the reason.
+    fn remove(&self, member: &Member, code: &'static str, message: String) {
+        let app = &self.app;
+        app.voice_kick(&member.id, code);
+        app.broadcast(&ServerMsg::Member {
+            member: Member {
+                online: false,
+                gone: true,
+                role: Role::Member,
+                muted_until: None,
+                ..member.clone()
+            },
+        });
+        let reason = Reject::new(code, message).into_msg();
+        app.close_user(&member.id, Some(&reason));
+    }
+
     /// Authority, validation, the change itself, then telling everyone.
     fn apply(&self, me: &Member, action: Action, audit: &Audit<'_>) -> Reply {
         let app = &self.app;
-        let require = |role: Role| {
-            if me.role < role {
-                return Err(Reject::forbidden());
-            }
-            Ok(())
-        };
+        let now = db::now_ms();
         match action {
             Action::Leave => {
                 if me.role == Role::Owner {
-                    return Err(Reject::bad("The owner cannot leave the server."));
+                    return Err(Reject::bad(
+                        "The owner cannot leave the server. Hand it over first.",
+                    ));
                 }
                 if self
                     .commit(audit, |tx| db::set_user_gone(tx, &me.id, "left"))?
@@ -602,23 +726,135 @@ impl Conn {
                             ..me.clone()
                         },
                     });
-                    app.close_user(&me.id);
+                    app.close_user(&me.id, None);
                 }
             }
 
             Action::Role { user, role } => {
-                require(Role::Owner)?;
-                if user == self.user || role == Role::Owner {
-                    return Err(Reject::bad("Ownership cannot be changed this way."));
+                require(me, Role::Admin)?;
+                let target = app
+                    .db
+                    .user(&user)?
+                    .ok_or_else(|| Reject::not_found("Member"))?;
+                if user == me.id || target.role >= me.role {
+                    return Err(Reject::forbidden());
                 }
-                if app.db.user(&user)?.is_none() {
-                    return Err(Reject::not_found("Member"));
+                if role == Role::Owner {
+                    // Handing the server over: only the owner, and only as
+                    // a statement they signed.
+                    if me.role != Role::Owner || audit.sig.is_none() {
+                        return Err(Reject::forbidden());
+                    }
+                    if self.commit(audit, |tx| db::set_owner(tx, &user))?.is_some() {
+                        self.broadcast_member(&me.id)?;
+                        self.broadcast_member(&user)?;
+                    }
+                } else {
+                    if role >= me.role {
+                        return Err(Reject::forbidden());
+                    }
+                    if self
+                        .commit(audit, |tx| db::set_user_role(tx, &user, role))?
+                        .is_some()
+                    {
+                        self.broadcast_member(&user)?;
+                    }
+                }
+            }
+
+            Action::Timeout {
+                user,
+                until,
+                reason,
+            } => {
+                self.member_below(me, &user)?;
+                check_reason(reason.as_deref())?;
+                if until.is_some_and(|until| until <= now || until - now > MAX_TIMEOUT_MS) {
+                    return Err(Reject::bad("A timeout lasts at most 28 days."));
                 }
                 if self
-                    .commit(audit, |tx| db::set_user_role(tx, &user, role))?
+                    .commit(audit, |tx| db::set_muted_until(tx, &user, until))?
                     .is_some()
                 {
+                    if until.is_some() {
+                        app.voice_kick(&user, "timed_out");
+                    }
                     self.broadcast_member(&user)?;
+                }
+            }
+
+            Action::Kick { user, reason } => {
+                let target = self.member_below(me, &user)?;
+                check_reason(reason.as_deref())?;
+                if self
+                    .commit(audit, |tx| db::set_user_gone(tx, &user, "kicked"))?
+                    .is_some()
+                {
+                    let reason = reason.map(|r| format!(" Reason: {r}")).unwrap_or_default();
+                    let message = format!("You were removed from this server.{reason}");
+                    self.remove(&target, "kicked", message);
+                }
+            }
+
+            Action::Ban {
+                user,
+                until,
+                reason,
+                purge,
+                block_addr,
+            } => {
+                if !auth::is_hex(&user, 64) {
+                    return Err(Reject::bad("Invalid user id."));
+                }
+                let target = self.below(me, &user)?;
+                check_reason(reason.as_deref())?;
+                if until.is_some_and(|until| until <= now) {
+                    return Err(Reject::bad("The ban would already be over."));
+                }
+                let purge = purge.filter(|seconds| *seconds > 0);
+                let done = self.commit(audit, |tx| {
+                    db::insert_ban(tx, &user, &me.id, until, reason.as_deref())?;
+                    purge
+                        .map(|seconds| db::purge_messages(tx, &user, &me.id, seconds))
+                        .transpose()
+                })?;
+                if let Some(purged) = done {
+                    if block_addr {
+                        app.block_addresses_of(&user);
+                    }
+                    if let Some(since_seq) = purged {
+                        app.broadcast(&ServerMsg::Purged {
+                            user: user.clone(),
+                            since_seq,
+                        });
+                    }
+                    if let Some(target) = target {
+                        let reason = reason.map(|r| format!(" Reason: {r}")).unwrap_or_default();
+                        let message = format!("You are banned from this server.{reason}");
+                        self.remove(&target, "banned", message);
+                    }
+                }
+            }
+
+            Action::Unban { user } => {
+                require(me, Role::Mod)?;
+                if app.db.active_ban(&user)?.is_none() {
+                    return Err(Reject::not_found("Ban"));
+                }
+                self.commit(audit, |tx| db::delete_ban(tx, &user))?;
+            }
+
+            Action::VoiceMute { user, on } => {
+                self.member_below(me, &user)?;
+                if self.commit(audit, |_| Ok(()))?.is_some() {
+                    app.voice_gag(&user, on);
+                }
+            }
+
+            Action::VoiceKick { user } => {
+                self.member_below(me, &user)?;
+                if self.commit(audit, |_| Ok(()))?.is_some() {
+                    app.voice_kick(&user, "kicked");
                 }
             }
 
@@ -626,11 +862,14 @@ impl Conn {
                 max_uses,
                 expires_in,
             } => {
-                require(Role::Admin)?;
+                if !app.server_info().member_invites {
+                    require(me, Role::Mod)?;
+                }
+                active(me)?;
                 let code = auth::random_code();
                 let expires_at = expires_in
                     .filter(|s| *s > 0)
-                    .map(|s| db::now_ms().saturating_add(s.saturating_mul(1000)));
+                    .map(|s| now.saturating_add(s.saturating_mul(1000)));
                 let max_uses = max_uses.filter(|n| *n > 0);
                 // A retried action gets no second code: the client asks again
                 // with a new id.
@@ -644,8 +883,16 @@ impl Conn {
                 }
             }
 
+            Action::InviteRevoke { code } => {
+                require(me, Role::Mod)?;
+                if !app.db.invites()?.iter().any(|invite| invite.code == code) {
+                    return Err(Reject::not_found("Invite"));
+                }
+                self.commit(audit, |tx| db::delete_invite(tx, &code))?;
+            }
+
             Action::ChannelCreate { name, kind } => {
-                require(Role::Admin)?;
+                require(me, Role::Admin)?;
                 let name = clean_name(&name, MAX_CHANNEL_NAME_LEN)
                     .ok_or_else(|| Reject::bad("Channel names must be 1–48 characters."))?;
                 let id = auth::random_hex::<12>();
@@ -657,7 +904,7 @@ impl Conn {
             }
 
             Action::ChannelDelete { id } => {
-                require(Role::Admin)?;
+                require(me, Role::Admin)?;
                 if app.db.channel(&id)?.is_none() {
                     return Err(Reject::not_found("Channel"));
                 }
@@ -670,20 +917,85 @@ impl Conn {
                 }
             }
 
-            Action::ServerUpdate { name } => {
-                require(Role::Owner)?;
-                let name = name
-                    .as_deref()
-                    .and_then(|name| clean_name(name, MAX_CHANNEL_NAME_LEN))
-                    .ok_or_else(|| Reject::bad("Server names must be 1–48 characters."))?;
-                if self
-                    .commit(audit, |tx| db::set_meta(tx, "server_name", &name))?
-                    .is_some()
-                {
-                    app.renamed(&name);
+            Action::ServerUpdate { name, invites_by } => {
+                require(me, Role::Owner)?;
+                let name = match name {
+                    Some(name) => Some(
+                        clean_name(&name, MAX_CHANNEL_NAME_LEN)
+                            .ok_or_else(|| Reject::bad("Server names must be 1–48 characters."))?,
+                    ),
+                    None => None,
+                };
+                let member_invites = match invites_by.as_deref() {
+                    Some("member") => Some(true),
+                    Some("mod") => Some(false),
+                    Some(_) => return Err(Reject::bad("Invites are made by mod or member.")),
+                    None => None,
+                };
+                if name.is_none() && member_invites.is_none() {
+                    return Err(Reject::bad("Nothing to change."));
+                }
+                let done = self.commit(audit, |tx| {
+                    if let Some(name) = &name {
+                        db::set_meta(tx, "server_name", name)?;
+                    }
+                    if let Some(by) = &invites_by {
+                        db::set_meta(tx, "invites_by", by)?;
+                    }
+                    Ok(())
+                })?;
+                if done.is_some() {
+                    app.updated(name.as_deref(), member_invites);
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Deleting a message: its author, or a moderator who outranks them.
+    fn delete_message(&self, me: &Member, channel: &str, id: &str, ts: i64, sig: &str) -> Reply {
+        let app = &self.app;
+        self.limit(&self.actions)?;
+        self.channel(me, channel, ChannelKind::Text, Perm::View)?;
+        let author = match app.db.message_origin(id)? {
+            Some((in_channel, author)) if in_channel == channel => author,
+            _ => return Err(Reject::not_found("Message")),
+        };
+        let payload = auth::delete_payload(app.key.id(), channel, id, ts);
+        if !auth::verify(&self.user, &payload, sig) {
+            return Err(Reject::new("bad_signature", "Signature check failed."));
+        }
+        if author == me.id {
+            app.db.delete_message(id, &me.id, ts, sig)?;
+        } else {
+            self.below(me, &author)?;
+            // Moderation is logged. The entry carries the moderator's
+            // signature over the deletion, which is what they signed.
+            let act = serde_json::json!({
+                "k": "message_delete", "channel": channel, "id": id,
+                "author": author, "ts": ts, "sig": sig,
+            })
+            .to_string();
+            let audit_id = auth::random_hex::<16>();
+            let audit = Audit {
+                id: &audit_id,
+                actor: &me.id,
+                ts,
+                act: &act,
+                sig: None,
+            };
+            self.commit(&audit, |tx| db::delete_message(tx, id, &me.id, ts, sig))?;
+        }
+        app.broadcast_channel(
+            channel,
+            &ServerMsg::Deleted {
+                channel: channel.to_owned(),
+                id: id.to_owned(),
+                by: me.id.clone(),
+                ts,
+                sig: sig.to_owned(),
+            },
+        );
         Ok(())
     }
 
@@ -705,6 +1017,7 @@ impl Conn {
                 "You are sending messages too quickly.",
             ));
         }
+        active(me)?;
         if !valid_id(id) {
             return Err(Reject::bad("Invalid message id."));
         }
@@ -747,6 +1060,34 @@ impl Conn {
             self.app.broadcast(&ServerMsg::Member { member });
         }
         Ok(())
+    }
+}
+
+fn require(me: &Member, role: Role) -> Reply {
+    if me.role < role {
+        return Err(Reject::forbidden());
+    }
+    Ok(())
+}
+
+/// Someone who is timed out may read, not take part.
+fn active(me: &Member) -> Reply {
+    if me.muted_until.is_some() {
+        return Err(Reject::new(
+            "timed_out",
+            "You are timed out and cannot do that right now.",
+        ));
+    }
+    Ok(())
+}
+
+/// Reasons are shown to the person concerned and kept in the audit log.
+fn check_reason(reason: Option<&str>) -> Reply {
+    match reason {
+        Some(r) if r.chars().count() > MAX_REASON_LEN || r.chars().any(char::is_control) => {
+            Err(Reject::bad("Reasons are at most 200 characters."))
+        }
+        _ => Ok(()),
     }
 }
 

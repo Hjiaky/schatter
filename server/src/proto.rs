@@ -18,7 +18,11 @@ pub const MAX_MEMBERS_GET: usize = 50;
 /// What this server can do beyond protocol version 1. A client offers a
 /// feature only if the server lists it, so one client works with servers of
 /// any age. One tag per capability that ships by itself.
-pub const FEATURES: &[&str] = &["msg2", "act"];
+pub const FEATURES: &[&str] = &["msg2", "act", "mod"];
+
+/// Longest timeout a moderator can give, in milliseconds.
+pub const MAX_TIMEOUT_MS: i64 = 28 * 24 * 3600 * 1000;
+pub const MAX_REASON_LEN: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -47,6 +51,7 @@ impl ChannelKind {
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Member,
+    Mod,
     Admin,
     Owner,
 }
@@ -55,6 +60,7 @@ impl Role {
     pub fn as_str(self) -> &'static str {
         match self {
             Role::Member => "member",
+            Role::Mod => "mod",
             Role::Admin => "admin",
             Role::Owner => "owner",
         }
@@ -62,6 +68,7 @@ impl Role {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "member" => Some(Role::Member),
+            "mod" => Some(Role::Mod),
             "admin" => Some(Role::Admin),
             "owner" => Some(Role::Owner),
             _ => None,
@@ -79,6 +86,8 @@ pub struct ServerInfo {
     pub version: &'static str,
     pub features: &'static [&'static str],
     pub limits: Limits,
+    /// Whether every member may create invites, not only moderators.
+    pub member_invites: bool,
 }
 
 /// Limits a client has to respect, sent instead of compiled into it.
@@ -109,6 +118,55 @@ pub struct Member {
     /// Set in the `member` frame that says someone is no longer a member.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub gone: bool,
+    /// Timed out until then (unix ms): may read, may not take part.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub muted_until: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Ban {
+    pub user: String,
+    /// Their name, if they were ever a member.
+    pub name: Option<String>,
+    pub by: String,
+    pub at: i64,
+    pub until: Option<i64>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InviteInfo {
+    pub code: String,
+    pub created_by: String,
+    pub created_at: i64,
+    pub max_uses: Option<u32>,
+    pub uses: u32,
+    pub expires_at: Option<i64>,
+}
+
+/// How someone got here; for moderators.
+#[derive(Debug, Clone, Serialize)]
+pub struct MemberInfo {
+    pub user: String,
+    pub name: String,
+    pub status: String,
+    pub joined_at: i64,
+    /// The invite they joined with, and who made it (if it still exists).
+    pub invite: Option<String>,
+    pub invited_by: Option<String>,
+}
+
+/// An audit log entry. With `sig`, the actor signed
+/// [`crate::auth::act_payload`] over `id`, `ts` and `act`.
+#[derive(Debug, Clone, Serialize)]
+pub struct AuditEntry {
+    pub seq: i64,
+    pub id: String,
+    pub actor: String,
+    pub ts: i64,
+    pub at: i64,
+    pub act: String,
+    pub sig: Option<String>,
 }
 
 /// The name behind an id, for authors who are not in the member list.
@@ -160,6 +218,9 @@ pub struct VoiceState {
     pub deafened: bool,
     /// Whether the user is sharing their screen in this channel.
     pub screen: bool,
+    /// Muted by a moderator: nothing they send is passed on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gagged: bool,
 }
 
 /// Which m-lines of a `voice_offer` are waiting for the client's screen
@@ -207,6 +268,26 @@ pub enum ClientMsg {
         ts: i64,
         act: String,
         sig: String,
+    },
+    /// Delete a message: one's own, or as a moderator. `sig` is over
+    /// [`crate::auth::delete_payload`].
+    Delete {
+        channel: String,
+        id: String,
+        ts: i64,
+        sig: String,
+    },
+    // For moderators.
+    InviteList,
+    BansGet,
+    AuditGet {
+        #[serde(default)]
+        before: Option<i64>,
+        #[serde(default)]
+        limit: Option<u32>,
+    },
+    MemberInfo {
+        user: String,
     },
     /// Names of people who are not in the member list (anymore).
     MembersGet {
@@ -280,9 +361,50 @@ pub enum ClientMsg {
 #[serde(tag = "k", rename_all = "snake_case")]
 pub enum Action {
     Leave,
+    /// `role: owner` hands the server over; the owner becomes an admin.
     Role {
         user: String,
         role: Role,
+    },
+    /// Until `until` (unix ms) the member may read but not take part.
+    /// `until: null` ends it.
+    Timeout {
+        user: String,
+        until: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    Kick {
+        user: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    Ban {
+        user: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        /// Also delete what they wrote in the last so many seconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        purge: Option<i64>,
+        /// Also refuse their current network address for 24 hours.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        block_addr: bool,
+    },
+    Unban {
+        user: String,
+    },
+    /// Stop passing on what the member sends in voice, or allow it again.
+    VoiceMute {
+        user: String,
+        on: bool,
+    },
+    VoiceKick {
+        user: String,
+    },
+    InviteRevoke {
+        code: String,
     },
     InviteCreate {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -301,6 +423,9 @@ pub enum Action {
     ServerUpdate {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        /// Who may create invites: `mod` (and above) or `member`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invites_by: Option<String>,
     },
 }
 
@@ -359,6 +484,33 @@ pub enum ServerMsg {
     },
     Members {
         members: Vec<MemberName>,
+    },
+    /// A message is gone. `sig` is by `by` over
+    /// [`crate::auth::delete_payload`].
+    Deleted {
+        channel: String,
+        id: String,
+        by: String,
+        ts: i64,
+        sig: String,
+    },
+    /// Everything `user` wrote after `since_seq` was deleted by a moderator.
+    Purged {
+        user: String,
+        since_seq: i64,
+    },
+    Invites {
+        invites: Vec<InviteInfo>,
+    },
+    Bans {
+        bans: Vec<Ban>,
+    },
+    Audit {
+        entries: Vec<AuditEntry>,
+        more: bool,
+    },
+    MemberInfo {
+        info: MemberInfo,
     },
     VoiceState {
         state: VoiceState,

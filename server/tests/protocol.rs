@@ -721,3 +721,429 @@ async fn signed_actions_leaving_and_message_metadata() {
     assert_eq!(ready["me"]["name"], "Mia again");
     assert_eq!(ready["members"].as_array().unwrap().len(), 2);
 }
+
+/// Claims the server and lets `names` in through one invite.
+async fn server_with(names: &[&str]) -> (TestServer, Client, Value, Vec<Client>) {
+    let server = start(&[]).await;
+    let (mut owner, ready) = Client::connect(
+        &server,
+        new_key(),
+        Join {
+            name: "Olivia",
+            claim: Some(&server.claim),
+            ..Default::default()
+        },
+    )
+    .await;
+    owner.act(json!({"k": "invite_create"})).await;
+    let code = owner.recv_t("invite").await["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut others = Vec::new();
+    for name in names {
+        let (client, verdict) = Client::connect(
+            &server,
+            new_key(),
+            Join {
+                name,
+                invite: Some(&code),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(verdict["t"], "ready");
+        others.push(client);
+    }
+    (server, owner, ready, others)
+}
+
+impl Client {
+    /// Sends an action and waits until the server confirms it.
+    async fn acted(&mut self, act: Value) {
+        let id = self.act(act).await;
+        loop {
+            let frame = self.recv().await;
+            assert_ne!(frame["t"], "error", "{frame}");
+            if frame["t"] == "acted" && frame["id"] == id.as_str() {
+                return;
+            }
+        }
+    }
+
+    /// Sends an action that must be refused; returns the error code.
+    async fn refused(&mut self, act: Value) -> String {
+        self.act(act).await;
+        self.recv_t("error").await["code"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    async fn delete(&mut self, channel: &str, id: &str) {
+        let ts = 1_700_000_000_001i64;
+        let sig = self.sign(&auth::delete_payload(&self.server_id, channel, id, ts));
+        self.send(json!({"t": "delete", "channel": channel, "id": id, "ts": ts, "sig": sig}))
+            .await;
+    }
+
+    /// Waits for the server to end the connection; returns the last error
+    /// it sent before doing so.
+    async fn closed_with(&mut self) -> String {
+        let mut last = String::new();
+        loop {
+            let next = tokio::time::timeout(Duration::from_secs(5), self.ws.next())
+                .await
+                .expect("the server should end the connection");
+            match next {
+                Some(Ok(Message::Text(text))) => {
+                    let frame: Value = serde_json::from_str(text.as_str()).unwrap();
+                    if frame["t"] == "error" {
+                        last = frame["code"].as_str().unwrap().to_owned();
+                    }
+                }
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return last,
+                Some(Ok(_)) => {}
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn moderators_act_only_on_those_below_them() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mo", "Mia", "Max"]).await;
+    let text = channel_id(&ready, "text");
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+
+    // Members moderate nobody; a mod is appointed by an admin or the owner.
+    assert_eq!(
+        mia.refused(json!({"k": "kick", "user": max.id})).await,
+        "forbidden"
+    );
+    assert_eq!(
+        mia.refused(json!({"k": "role", "user": mia.id, "role": "mod"}))
+            .await,
+        "forbidden"
+    );
+    owner
+        .acted(json!({"k": "role", "user": mo.id, "role": "mod"}))
+        .await;
+    // A mod cannot touch the owner, another role, or make invites for
+    // nobody: they can make invites.
+    assert_eq!(
+        mo.refused(json!({"k": "kick", "user": owner.id})).await,
+        "forbidden"
+    );
+    assert_eq!(
+        mo.refused(json!({"k": "role", "user": mia.id, "role": "mod"}))
+            .await,
+        "forbidden"
+    );
+    mo.act(json!({"k": "invite_create", "max_uses": 5})).await;
+    let code = mo.recv_t("invite").await["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Timeout: Mia can read, not write, until it is lifted.
+    let until = schatter_server::db::now_ms() + 60_000;
+    mo.acted(json!({"k": "timeout", "user": mia.id, "until": until, "reason": "cool down"}))
+        .await;
+    let seen = loop {
+        let frame = mia.recv_t("member").await;
+        if frame["member"]["id"] == mia.id.as_str() {
+            break frame;
+        }
+    };
+    assert_eq!(seen["member"]["muted_until"], until);
+    mia.say(&text, "mutedmutedmutedm", "let me speak").await;
+    assert_eq!(mia.recv_t("error").await["code"], "timed_out");
+    mia.send(json!({"t": "history", "channel": text})).await;
+    assert_eq!(mia.recv_t("history").await["t"], "history");
+    assert_eq!(
+        mo.refused(json!({"k": "timeout", "user": mia.id, "until": until + 40 * 86_400_000i64}))
+            .await,
+        "bad_request"
+    );
+    mo.acted(json!({"k": "timeout", "user": mia.id, "until": null}))
+        .await;
+    mia.say(&text, "freefreefreefree", "thanks").await;
+    assert_eq!(mia.recv_t("message").await["m"]["content"], "thanks");
+
+    // Deleting: one's own message, and a moderator someone else's. Not a
+    // member someone else's, and not with a signature for another message.
+    max.say(&text, "maxmaxmaxmaxmaxm", "mine").await;
+    max.recv_t("message").await;
+    mia.delete(&text, "maxmaxmaxmaxmaxm").await;
+    assert_eq!(mia.recv_t("error").await["code"], "forbidden");
+    let wrong = mo.sign(&auth::delete_payload(
+        &mo.server_id,
+        &text,
+        "freefreefreefree",
+        5,
+    ));
+    mo.send(
+        json!({"t": "delete", "channel": text, "id": "maxmaxmaxmaxmaxm", "ts": 5, "sig": wrong}),
+    )
+    .await;
+    assert_eq!(mo.recv_t("error").await["code"], "bad_signature");
+    mo.delete(&text, "maxmaxmaxmaxmaxm").await;
+    let deleted = owner.recv_t("deleted").await;
+    assert_eq!(deleted["id"], "maxmaxmaxmaxmaxm");
+    assert_eq!(deleted["by"], mo.id.as_str());
+    assert!(auth::verify(
+        &mo.id,
+        &auth::delete_payload(&mo.server_id, &text, "maxmaxmaxmaxmaxm", 1_700_000_000_001),
+        deleted["sig"].as_str().unwrap(),
+    ));
+    mia.delete(&text, "freefreefreefree").await;
+    assert_eq!(owner.recv_t("deleted").await["by"], mia.id.as_str());
+    // Deleted messages are gone from history, and their ids stay taken.
+    owner.send(json!({"t": "history", "channel": text})).await;
+    let history = owner.recv_t("history").await;
+    assert!(history["messages"].as_array().unwrap().is_empty());
+    max.say(&text, "maxmaxmaxmaxmaxm", "mine").await;
+    assert_eq!(max.recv_t("error").await["code"], "bad_request");
+
+    // Kick: told why, disconnected, gone from the list; needs an invite.
+    mo.acted(json!({"k": "kick", "user": max.id, "reason": "spam"}))
+        .await;
+    assert_eq!(max.closed_with().await, "kicked");
+    let (_, verdict) = Client::connect(
+        &server,
+        max.key.clone(),
+        Join {
+            name: "Max",
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(verdict["code"], "invite_required");
+    let (mut max, verdict) = Client::connect(
+        &server,
+        max.key.clone(),
+        Join {
+            name: "Max",
+            invite: Some(&code),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(verdict["t"], "ready");
+
+    // Ban with purge: their messages go, they go, an invite does not help.
+    max.say(&text, "spamspamspamspam", "buy now").await;
+    owner.recv_t("message").await;
+    mo.acted(json!({"k": "ban", "user": max.id, "reason": "spam again", "purge": 3600}))
+        .await;
+    let purged = owner.recv_t("purged").await;
+    assert_eq!(purged["user"], max.id.as_str());
+    assert_eq!(max.closed_with().await, "banned");
+    owner.send(json!({"t": "history", "channel": text})).await;
+    assert!(
+        owner.recv_t("history").await["messages"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let (_, verdict) = Client::connect(
+        &server,
+        max.key.clone(),
+        Join {
+            name: "Max",
+            invite: Some(&code),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(verdict["code"], "banned");
+    assert!(verdict["message"].as_str().unwrap().contains("spam again"));
+
+    // What moderators can look up, and members cannot.
+    mia.send(json!({"t": "bans_get"})).await;
+    assert_eq!(mia.recv_t("error").await["code"], "forbidden");
+    mo.send(json!({"t": "bans_get"})).await;
+    let bans = mo.recv_t("bans").await;
+    assert_eq!(bans["bans"][0]["user"], max.id.as_str());
+    assert_eq!(bans["bans"][0]["name"], "Max");
+    mo.send(json!({"t": "member_info", "user": mia.id})).await;
+    let info = mo.recv_t("member_info").await;
+    assert_eq!(info["info"]["invited_by"], owner.id.as_str());
+    mo.send(json!({"t": "audit_get"})).await;
+    let audit = mo.recv_t("audit").await;
+    let entries = audit["entries"].as_array().unwrap();
+    // Newest first; every signed entry verifies against its actor.
+    assert!(entries[0]["act"].as_str().unwrap().contains("\"ban\""));
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["act"].as_str().unwrap().contains("message_delete"))
+    );
+    for e in entries.iter().filter(|e| !e["sig"].is_null()) {
+        assert!(auth::verify(
+            e["actor"].as_str().unwrap(),
+            &auth::act_payload(
+                &mo.server_id,
+                e["id"].as_str().unwrap(),
+                e["ts"].as_i64().unwrap(),
+                e["act"].as_str().unwrap()
+            ),
+            e["sig"].as_str().unwrap(),
+        ));
+    }
+
+    // Unban: no longer banned, still needs an invite. Revoked invites end.
+    mo.acted(json!({"k": "unban", "user": max.id})).await;
+    mo.send(json!({"t": "invite_list"})).await;
+    let invites = mo.recv_t("invites").await;
+    assert!(
+        invites["invites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["code"] == code.as_str())
+    );
+    mo.acted(json!({"k": "invite_revoke", "code": code})).await;
+    let (_, verdict) = Client::connect(
+        &server,
+        max.key.clone(),
+        Join {
+            name: "Max",
+            invite: Some(&code),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(verdict["code"], "invite_required");
+
+    // The owner hands the server over and becomes an admin.
+    owner
+        .acted(json!({"k": "role", "user": mo.id, "role": "owner"}))
+        .await;
+    assert_eq!(
+        owner
+            .refused(json!({"k": "server_update", "name": "Mine"}))
+            .await,
+        "forbidden"
+    );
+    mo.acted(json!({"k": "server_update", "invites_by": "member"}))
+        .await;
+    mia.act(json!({"k": "invite_create"})).await;
+    assert!(mia.recv_t("invite").await["code"].is_string());
+}
+
+#[tokio::test]
+async fn a_lost_owner_key_is_replaced_with_the_data_directory() {
+    let server = start(&[]).await;
+    let (mut old, _) = Client::connect(
+        &server,
+        new_key(),
+        Join {
+            name: "Olivia",
+            claim: Some(&server.claim),
+            ..Default::default()
+        },
+    )
+    .await;
+    // The first link is used up.
+    let (_, verdict) = Client::connect(
+        &server,
+        new_key(),
+        Join {
+            name: "Eve",
+            claim: Some(&server.claim),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(verdict["code"], "forbidden");
+
+    let cfg = Config::parse_from([
+        "schatter".to_owned(),
+        format!("--data-dir={}", server.dir.display()),
+    ]);
+    let token = schatter_server::reset_owner(&cfg).unwrap();
+    let (_, ready) = Client::connect(
+        &server,
+        new_key(),
+        Join {
+            name: "Nora",
+            claim: Some(&token),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(ready["me"]["role"], "owner");
+    // The previous owner is an admin now: no more owner-only actions.
+    assert_eq!(
+        old.refused(json!({"k": "server_update", "name": "Mine"}))
+            .await,
+        "forbidden"
+    );
+    old.acted(json!({"k": "channel_create", "name": "still-admin", "kind": "text"}))
+        .await;
+}
+
+#[tokio::test]
+async fn open_servers_take_in_new_people_slowly() {
+    let server = start(&["--open"]).await;
+    for name in ["A", "B", "C"] {
+        let (_, verdict) = Client::connect(
+            &server,
+            new_key(),
+            Join {
+                name,
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(verdict["t"], "ready");
+    }
+    // The fourth new identity from one address within the hour waits.
+    let (_, verdict) = Client::connect(
+        &server,
+        new_key(),
+        Join {
+            name: "D",
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(verdict["code"], "rate_limited");
+}
+
+#[tokio::test]
+async fn a_ban_can_also_refuse_the_address_for_a_while() {
+    let (server, mut owner, _, mut others) = server_with(&["Max"]).await;
+    let mut max = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "ban", "user": max.id, "block_addr": true}))
+        .await;
+    assert_eq!(max.closed_with().await, "banned");
+    // A fresh key from the same address does not get as far as an invite.
+    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{}/ws", server.addr))
+        .await
+        .unwrap();
+    let key = new_key();
+    let mut fresh = Client {
+        ws,
+        id: hex::encode(key.verifying_key().to_bytes()),
+        key,
+        server_id: String::new(),
+    };
+    let nonce = auth::random_hex::<32>();
+    fresh.send(json!({"t": "hello", "nonce": nonce})).await;
+    let challenge = fresh.recv().await;
+    let host = server.addr.to_string();
+    let sig = fresh.sign(&auth::auth_payload(
+        challenge["server"]["id"].as_str().unwrap(),
+        &host,
+        challenge["nonce"].as_str().unwrap(),
+    ));
+    fresh
+        .send(json!({"t": "auth", "user": fresh.id, "sig": sig, "name": "New", "host": host}))
+        .await;
+    assert_eq!(fresh.recv().await["code"], "banned");
+}
