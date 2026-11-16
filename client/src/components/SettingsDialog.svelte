@@ -170,6 +170,10 @@
       />
     </div>
     <p class="hint">PNG, JPEG or GIF. Shown to the members of every server you are on.</p>
+    <label class="check">
+      <input type="checkbox" data-testid="faces-toggle" bind:checked={s.faces} onchange={() => changed(false)} />
+      <span>People without a picture get a small face that talks, instead of their initials</span>
+    </label>
     {#if pictureError}<p class="error-text" role="alert">{pictureError}</p>{/if}
   </section>
 

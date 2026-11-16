@@ -88,6 +88,9 @@ Built 2026-11-17, not deployed. Checked by a program with a one-pixel picture.
   the channel list at the list's full width, in its own shape, and replaces the initials in the
   server rail, for everyone. A click on it folds it away, another brings it back; that is
   remembered after a reload. Only the owner has the menu entry.
+- [ ] **Faces.** Someone without a picture shows a face like `*_*` instead of initials. In the
+  voice list its mouth moves while they speak and closes when they stop. It is readable at that
+  size. Settings → Picture → the checkbox brings the initials back.
 - [ ] **Member card.** Click a member: "Connected for" and "Idle for" are right. Leave the keyboard
   alone for two minutes: "Idle for" counts up for the others. Speaking in voice counts as active.
 - [ ] **Details.** Open "Details" on someone in voice: ping, loss and data rates are there and

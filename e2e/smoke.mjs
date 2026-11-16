@@ -404,6 +404,13 @@ try {
   await hears(gus, oliviaId);
   const tabIcon = (page) => page.evaluate(() => document.getElementById('favicon').getAttribute('href'));
   if ((await tabIcon(gus)) !== '/favicon-live.svg') throw new Error('no red dot on the tab icon while in voice');
+  // Olivia has no picture: her face in the voice list moves its mouth while she speaks.
+  const mouths = new Set();
+  for (let i = 0; i < 12; i++) {
+    mouths.add(await gus.evaluate((id) => document.querySelector(`[data-testid="voice-user-${id}"] [data-face]`)?.dataset.face, oliviaId));
+    await gus.waitForTimeout(90);
+  }
+  if (mouths.size < 2) throw new Error(`the face of someone speaking does not move: ${[...mouths]}`);
   step('two people in a voice channel hear each other');
 
   // A threshold nothing reaches: the gate closes and the other one hears nothing.

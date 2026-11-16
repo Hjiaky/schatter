@@ -25,6 +25,8 @@ export interface SettingsData {
   /** KeyboardEvent.code of the push-to-talk key. */
   pttKey: string;
   sounds: boolean;
+  /** People without a picture get a small face that talks, instead of their initials. */
+  faces: boolean;
   /** The server's picture above the channel list is folded away. */
   bannerFolded: boolean;
   /** Loudness 0..1 of what the soundboard plays, for us and for the others. */
@@ -50,6 +52,7 @@ const defaults: SettingsData = {
   gateHold: 300,
   pttKey: 'Backquote',
   sounds: true,
+  faces: true,
   bannerFolded: false,
   soundVolume: 0.6,
   notifications: false,

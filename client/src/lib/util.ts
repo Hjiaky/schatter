@@ -69,6 +69,28 @@ export function hueOf(id: string): number {
   return (h >>> 0) % 360;
 }
 
+/** Eyes for the faces of people without a picture; which pair is theirs follows from their key. */
+const EYES: [string, string][] = [
+  ['*', '*'],
+  ['^', '^'],
+  ['•', '•'],
+  ['o', 'o'],
+  ['°', '°'],
+  ['-', '-'],
+  ['>', '<'],
+  ['=', '='],
+  ["'", "'"],
+  ['¬', '¬'],
+];
+/** Mouths in the order a talking face goes through them; closed is `_`. */
+export const TALKING = ['o', 'O', 'u', 'o', '.', 'O', 'u', '_'];
+
+/** A face like `*_*` for the person with this key, with the given mouth. */
+export function faceOf(id: string, mouth = '_'): string {
+  const [left, right] = EYES[hueOf(id) % EYES.length];
+  return left + mouth + right;
+}
+
 export function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return '?';
