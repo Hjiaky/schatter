@@ -308,6 +308,12 @@ impl App {
         !hub.sessions.values().any(|s| s.user == removed.user)
     }
 
+    /// Everyone with a connection right now.
+    pub fn online_users(&self) -> HashSet<String> {
+        let hub = self.hub();
+        hub.sessions.values().map(|s| s.user.clone()).collect()
+    }
+
     pub fn is_online(&self, user: &str) -> bool {
         self.hub().sessions.values().any(|s| s.user == user)
     }

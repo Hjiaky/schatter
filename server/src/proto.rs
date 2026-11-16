@@ -18,7 +18,12 @@ pub const MAX_MEMBERS_GET: usize = 50;
 /// What this server can do beyond protocol version 1. A client offers a
 /// feature only if the server lists it, so one client works with servers of
 /// any age. One tag per capability that ships by itself.
-pub const FEATURES: &[&str] = &["msg2", "act", "mod", "edit", "reply", "react"];
+pub const FEATURES: &[&str] = &[
+    "msg2", "act", "mod", "edit", "reply", "react", "read", "mention",
+];
+
+/// Members one message can ping by name.
+pub const MAX_MENTIONS: usize = 20;
 
 pub const MAX_MESSAGES_GET: usize = 50;
 /// Different emoji one message can carry as reactions.
@@ -190,6 +195,10 @@ pub struct Channel {
     pub position: i64,
     /// `seq` of the newest message (text channels), 0 if empty.
     pub last_seq: i64,
+    /// How far the receiving user has read; `null` if they never opened it.
+    pub read_seq: Option<i64>,
+    /// Unread messages that ping the receiving user.
+    pub mentions: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -219,6 +228,10 @@ pub struct Message {
     /// the server; the signed reactions come with `reactions_get`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reactions: Vec<ReactionCount>,
+    /// Whether the message pings the receiving user. Set in history; for a
+    /// live message the client reads it from `meta`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ping: bool,
 }
 
 /// `sig` is by the author over [`crate::auth::edit_payload`].
@@ -367,6 +380,18 @@ pub enum ClientMsg {
         on: bool,
         ts: i64,
         sig: String,
+    },
+    /// "I have read this channel up to `seq`." Nobody else learns it.
+    Read {
+        channel: String,
+        seq: i64,
+    },
+    /// When to be notified: `scope` is `server` or a channel id, `level` is
+    /// `all`, `mentions`, `none`, or `null` for the default.
+    NotifySet {
+        scope: String,
+        #[serde(default)]
+        level: Option<String>,
     },
     /// Who reacted to a message, with signatures.
     ReactionsGet {
@@ -517,6 +542,8 @@ pub enum ServerMsg {
         channels: Vec<Channel>,
         members: Vec<Member>,
         voice: Vec<VoiceState>,
+        /// The user's notification settings by scope.
+        prefs: std::collections::BTreeMap<String, String>,
     },
     Error {
         code: &'static str,
@@ -563,6 +590,16 @@ pub enum ServerMsg {
     Reactions {
         id: String,
         items: Vec<Reaction>,
+    },
+    /// The user's read position, to all their devices.
+    Read {
+        channel: String,
+        seq: i64,
+    },
+    /// One of the user's notification settings changed.
+    Notify {
+        scope: String,
+        level: Option<String>,
     },
     /// A member joined, changed name/role or went on/offline.
     Member {

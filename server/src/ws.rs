@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 
 use crate::app::{App, Out, Outbox, Perm};
 use crate::auth;
-use crate::db::{self, Audit, InsertMessage, Page};
+use crate::db::{self, Audit, InsertMessage, NewMessage, Page};
 use crate::proto::*;
 use crate::voice::SessionId;
 
@@ -387,9 +387,10 @@ impl Conn {
             &ServerMsg::Ready {
                 me: me.clone(),
                 server: app.server_info(),
-                channels: app.db.channels()?,
+                channels: app.db.channels(&self.user)?,
                 members: app.members()?,
                 voice: app.voice_states(),
+                prefs: app.db.notify_prefs(&self.user)?,
             },
         );
         if came_online {
@@ -579,6 +580,27 @@ impl Conn {
             } => self
                 .react(&me, &channel, &id, &emoji, on, ts, &sig)
                 .map_err(|r| r.with_ref(&id)),
+
+            ClientMsg::Read { channel, seq } => {
+                self.channel(&me, &channel, ChannelKind::Text, Perm::View)?;
+                let seq = app.db.set_read(&self.user, &channel, seq)?;
+                app.send_to_user(&self.user, &ServerMsg::Read { channel, seq });
+                Ok(())
+            }
+
+            ClientMsg::NotifySet { scope, level } => {
+                self.limit(&self.profile)?;
+                if scope != "server" {
+                    self.channel(&me, &scope, ChannelKind::Text, Perm::View)?;
+                }
+                if !matches!(level.as_deref(), None | Some("all" | "mentions" | "none")) {
+                    return Err(Reject::bad("Unknown notification level."));
+                }
+                app.db
+                    .set_notify_pref(&self.user, &scope, level.as_deref())?;
+                app.send_to_user(&self.user, &ServerMsg::Notify { scope, level });
+                Ok(())
+            }
 
             ClientMsg::ReactionsGet { id } => {
                 let message = app
@@ -1045,8 +1067,10 @@ impl Conn {
         if message.edit_ts.is_some_and(|previous| ts <= previous) {
             return Err(Reject::bad("A newer edit of this message exists."));
         }
-        let reply_to = meta.map(check_meta).transpose()?.flatten();
-        if reply_to != message.reply_to {
+        let info = meta.map(check_meta).transpose()?.unwrap_or_default();
+        // Checked like a new message, but an edit pings nobody.
+        self.check_mentions(me, &info)?;
+        if info.re != message.reply_to {
             return Err(Reject::bad(
                 "An edit cannot change what a message replies to.",
             ));
@@ -1071,6 +1095,19 @@ impl Conn {
             },
         );
         Ok(())
+    }
+
+    /// Who a message may ping: members, and everyone only by a moderator.
+    fn check_mentions(&self, me: &Member, info: &MetaInfo) -> Reply<Vec<String>> {
+        if info.all || info.here {
+            require(me, Role::Mod)?;
+        }
+        for user in &info.at {
+            if self.app.db.user(user)?.is_none() {
+                return Err(Reject::bad("You can only mention members."));
+            }
+        }
+        Ok(info.at.clone())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1194,35 +1231,45 @@ impl Conn {
 
         // The author signs what they said, so neither this server nor anyone
         // relaying the message later can alter or forge it.
-        let mut reply_to = None;
+        let mut info = MetaInfo::default();
         let payload = match meta {
             Some(meta) => {
-                reply_to = check_meta(meta)?;
+                info = check_meta(meta)?;
                 auth::message_payload_v2(app.key.id(), channel, id, ts, meta, content)
             }
             None => auth::message_payload(app.key.id(), channel, id, ts, content),
         };
-        if let Some(target) = &reply_to {
+        if let Some(target) = &info.re {
             // A reply points at a message that is there, in this channel.
             match app.db.message_ref(target)? {
                 Some(original) if original.channel == channel => {}
                 _ => return Err(Reject::not_found("The message you reply to")),
             }
         }
+        let mut mentions = self.check_mentions(me, &info)?;
+        if info.here {
+            // Everyone online now, which is who would see a ping "here".
+            mentions.extend(app.online_users());
+        }
+        mentions.retain(|user| user != &me.id);
+        mentions.sort();
+        mentions.dedup();
         if !auth::verify(&self.user, &payload, sig) {
             return Err(Reject::new("bad_signature", "Signature check failed."));
         }
 
-        match app.db.insert_message(
+        match app.db.insert_message(&NewMessage {
             id,
             channel,
-            &self.user,
+            author: &self.user,
             content,
             meta,
-            reply_to.as_deref(),
+            reply_to: info.re.as_deref(),
+            mentions: &mentions,
+            mention_all: info.all,
             ts,
             sig,
-        )? {
+        })? {
             InsertMessage::Inserted(m) => {
                 app.broadcast_channel(channel, &ServerMsg::Message { m: *m });
                 Ok(())
@@ -1286,15 +1333,27 @@ fn check_content(content: &str) -> Reply {
 /// Keys of `meta` that later versions give a meaning. Until this server
 /// knows how to check them it refuses them, so nothing unchecked is stored
 /// under a name that will be trusted later.
-const META_RESERVED: &[&str] = &["files", "at", "all", "here"];
+const META_RESERVED: &[&str] = &["files"];
+
+/// What `meta` says that the server acts on.
+#[derive(Debug, Default, PartialEq)]
+struct MetaInfo {
+    /// Id of the message this one replies to.
+    re: Option<String>,
+    /// Members it pings.
+    at: Vec<String>,
+    /// Pings everyone who can see the channel / everyone online.
+    all: bool,
+    here: bool,
+}
 
 /// `meta` is stored and passed on byte for byte; it is only checked here.
-/// Returns the id of the message it replies to (`re`), if any.
-fn check_meta(meta: &str) -> Reply<Option<String>> {
+fn check_meta(meta: &str) -> Reply<MetaInfo> {
+    use serde_json::Value;
     if meta.len() > MAX_META_LEN || meta.contains('\n') {
         return Err(Reject::bad("Invalid message metadata."));
     }
-    let map: serde_json::Map<String, serde_json::Value> = serde_json::from_str(meta)
+    let map: serde_json::Map<String, Value> = serde_json::from_str(meta)
         .map_err(|_| Reject::bad("Message metadata must be a JSON object."))?;
     if META_RESERVED.iter().any(|key| map.contains_key(*key)) {
         return Err(Reject::new(
@@ -1302,11 +1361,33 @@ fn check_meta(meta: &str) -> Reply<Option<String>> {
             "This server does not support that kind of message yet.",
         ));
     }
-    match map.get("re") {
-        None => Ok(None),
-        Some(serde_json::Value::String(id)) if valid_id(id) => Ok(Some(id.clone())),
-        Some(_) => Err(Reject::bad("Invalid reply target.")),
-    }
+    let re = match map.get("re") {
+        None => None,
+        Some(Value::String(id)) if valid_id(id) => Some(id.clone()),
+        Some(_) => return Err(Reject::bad("Invalid reply target.")),
+    };
+    let at = match map.get("at") {
+        None => Vec::new(),
+        Some(Value::Array(ids)) if ids.len() <= MAX_MENTIONS => ids
+            .iter()
+            .map(|id| match id {
+                Value::String(id) if auth::is_hex(id, 64) => Ok(id.clone()),
+                _ => Err(Reject::bad("Invalid mention.")),
+            })
+            .collect::<Reply<_>>()?,
+        Some(_) => return Err(Reject::bad("Too many mentions.")),
+    };
+    let flag = |key: &str| match map.get(key) {
+        None | Some(Value::Bool(false)) => Ok(false),
+        Some(Value::Bool(true)) => Ok(true),
+        Some(_) => Err(Reject::bad("Invalid message metadata.")),
+    };
+    Ok(MetaInfo {
+        re,
+        at,
+        all: flag("all")?,
+        here: flag("here")?,
+    })
 }
 
 /// Whether `s` is made of emoji only: short, and every code point from the
@@ -1416,20 +1497,27 @@ mod tests {
 
     #[test]
     fn meta_is_a_json_object_on_one_line_without_reserved_keys() {
-        assert_eq!(check_meta("{}").ok(), Some(None));
-        let re = check_meta(r#"{"re":"0123456789abcdefghij"}"#).ok();
-        assert_eq!(re, Some(Some("0123456789abcdefghij".into())));
-        assert!(check_meta(r#"{"re":7}"#).is_err());
+        assert_eq!(check_meta("{}").ok(), Some(MetaInfo::default()));
         assert!(check_meta(r#"{"x":[1,{"y":null}]}"#).is_ok());
         assert!(check_meta("[]").is_err());
         assert!(check_meta("").is_err());
         assert!(check_meta("{\n}").is_err());
-        assert_eq!(
-            check_meta(r#"{"files":[]}"#).unwrap_err().code,
-            "unsupported"
-        );
+        let code = |meta: &str| check_meta(meta).unwrap_err().code;
+        assert_eq!(code(r#"{"files":[]}"#), "unsupported");
         let long = format!(r#"{{"x":"{}"}}"#, "a".repeat(MAX_META_LEN));
         assert!(check_meta(&long).is_err());
+
+        let user = "ab".repeat(32);
+        let meta = format!(r#"{{"re":"0123456789abcdefghij","at":["{user}"],"all":true}}"#);
+        let info = check_meta(&meta).ok().unwrap();
+        assert_eq!(info.re.as_deref(), Some("0123456789abcdefghij"));
+        assert_eq!(info.at, std::slice::from_ref(&user));
+        assert!(info.all && !info.here);
+        assert!(check_meta(r#"{"re":7}"#).is_err());
+        assert!(check_meta(r#"{"at":["short"]}"#).is_err());
+        assert!(check_meta(r#"{"here":"yes"}"#).is_err());
+        let many = vec![format!("\"{user}\""); MAX_MENTIONS + 1].join(",");
+        assert!(check_meta(&format!(r#"{{"at":[{many}]}}"#)).is_err());
     }
 
     #[test]

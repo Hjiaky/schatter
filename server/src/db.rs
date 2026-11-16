@@ -109,7 +109,45 @@ CREATE TABLE reactions (
     PRIMARY KEY (msg_id, user, emoji)
 ) WITHOUT ROWID;
 "#,
+    // 5: read state on the server, mentions, notification settings.
+    r#"
+ALTER TABLE messages ADD COLUMN mention_all INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE read_state (
+    user    TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    seq     INTEGER NOT NULL,
+    PRIMARY KEY (user, channel)
+) WITHOUT ROWID;
+CREATE TABLE mentions (
+    user    TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    seq     INTEGER NOT NULL,
+    PRIMARY KEY (user, channel, seq)
+) WITHOUT ROWID;
+CREATE TABLE notify_prefs (
+    user  TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    level TEXT NOT NULL,
+    PRIMARY KEY (user, scope)
+) WITHOUT ROWID;
+"#,
 ];
+
+/// A message as its author sent it, checked and ready to be stored.
+pub struct NewMessage<'a> {
+    pub id: &'a str,
+    pub channel: &'a str,
+    pub author: &'a str,
+    pub content: &'a str,
+    pub meta: Option<&'a str>,
+    pub reply_to: Option<&'a str>,
+    /// Members this message pings.
+    pub mentions: &'a [String],
+    /// Whether it pings everyone who can see the channel.
+    pub mention_all: bool,
+    pub ts: i64,
+    pub sig: &'a str,
+}
 
 /// Which page of a channel's history is asked for.
 pub enum Page {
@@ -132,7 +170,7 @@ pub struct MessageRef {
 }
 
 const MESSAGE_COLUMNS: &str =
-    "seq, id, channel_id, author, content, ts, at, sig, meta, edit_ts, edit_sig";
+    "seq, id, channel_id, author, content, ts, at, sig, meta, edit_ts, edit_sig, mention_all";
 
 fn row_to_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
     let edit_ts: Option<i64> = r.get(9)?;
@@ -149,16 +187,24 @@ fn row_to_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
         meta: r.get(8)?,
         edit: edit_ts.zip(edit_sig).map(|(ts, sig)| Edit { ts, sig }),
         reactions: Vec::new(),
+        // Until `attach_reader_view` has run: whether it pings everyone.
+        ping: r.get(11)?,
     })
 }
 
-/// Fills in the reaction summaries, as `me` sees them.
-fn attach_reactions(conn: &Connection, messages: &mut [Message], me: &str) -> Result<()> {
+/// Fills in what depends on who reads: the reaction summaries and whether
+/// the message pings `me`.
+fn attach_reader_view(conn: &Connection, messages: &mut [Message], me: &str) -> Result<()> {
     let mut stmt = conn.prepare_cached(
         "SELECT emoji, COUNT(*), MAX(user = ?2) FROM reactions
          WHERE msg_id = ?1 GROUP BY emoji ORDER BY MIN(ts)",
     )?;
+    let mut pinged = conn.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM mentions WHERE user = ?1 AND channel = ?2 AND seq = ?3)",
+    )?;
     for m in messages {
+        m.ping = (m.ping && m.author != me)
+            || pinged.query_row(params![me, m.channel, m.seq], |r| r.get(0))?;
         let rows = stmt.query_map([m.id.as_str(), me], |r| {
             Ok(ReactionCount {
                 e: r.get(0)?,
@@ -462,30 +508,76 @@ impl Db {
 
     // ---- channels ----
 
-    pub fn channels(&self) -> Result<Vec<Channel>> {
+    /// The channels as `user` sees them: with how far they have read and
+    /// how many unread messages ping them.
+    pub fn channels(&self, user: &str) -> Result<Vec<Channel>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT c.id, c.name, c.kind, c.position,
-                    COALESCE((SELECT MAX(seq) FROM messages m
-                              WHERE m.channel_id = c.id AND m.del_ts IS NULL), 0)
-             FROM channels c ORDER BY c.position, c.created_at",
-        )?;
-        let rows = stmt.query_map([], row_to_channel)?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {CHANNEL_COLUMNS} FROM channels c
+             LEFT JOIN read_state rs ON rs.user = ?1 AND rs.channel = c.id
+             ORDER BY c.position, c.created_at"
+        ))?;
+        let rows = stmt.query_map([user], row_to_channel)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// A channel as such, without anyone's read state.
     pub fn channel(&self, id: &str) -> Result<Option<Channel>> {
         Ok(self
             .conn()
             .query_row(
-                "SELECT c.id, c.name, c.kind, c.position,
-                        COALESCE((SELECT MAX(seq) FROM messages m
-                              WHERE m.channel_id = c.id AND m.del_ts IS NULL), 0)
-                 FROM channels c WHERE c.id = ?1",
-                [id],
+                &format!(
+                    "SELECT {CHANNEL_COLUMNS} FROM channels c
+                     LEFT JOIN read_state rs ON rs.user = ?1 AND rs.channel = c.id
+                     WHERE c.id = ?2"
+                ),
+                ["", id],
                 row_to_channel,
             )
             .optional()?)
+    }
+
+    // ---- read state and notification settings ----
+
+    /// Remembers how far `user` has read `channel`. It only moves forward,
+    /// and not past what exists. Returns where it stands.
+    pub fn set_read(&self, user: &str, channel: &str, seq: i64) -> Result<i64> {
+        let conn = self.conn();
+        conn.execute(
+            "INSERT INTO read_state (user, channel, seq)
+             VALUES (?1, ?2, MIN(?3, (SELECT COALESCE(MAX(seq), 0) FROM messages)))
+             ON CONFLICT (user, channel) DO UPDATE SET seq = MAX(seq, excluded.seq)",
+            params![user, channel, seq.max(0)],
+        )?;
+        Ok(conn.query_row(
+            "SELECT seq FROM read_state WHERE user = ?1 AND channel = ?2",
+            [user, channel],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// `level: None` goes back to the default for that scope.
+    pub fn set_notify_pref(&self, user: &str, scope: &str, level: Option<&str>) -> Result<()> {
+        let conn = self.conn();
+        match level {
+            Some(level) => conn.execute(
+                "INSERT INTO notify_prefs (user, scope, level) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (user, scope) DO UPDATE SET level = excluded.level",
+                [user, scope, level],
+            )?,
+            None => conn.execute(
+                "DELETE FROM notify_prefs WHERE user = ?1 AND scope = ?2",
+                [user, scope],
+            )?,
+        };
+        Ok(())
+    }
+
+    pub fn notify_prefs(&self, user: &str) -> Result<std::collections::BTreeMap<String, String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT scope, level FROM notify_prefs WHERE user = ?1")?;
+        let rows = stmt.query_map([user], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn insert_channel(&self, id: &str, name: &str, kind: ChannelKind) -> Result<Channel> {
@@ -494,46 +586,58 @@ impl Db {
 
     // ---- messages ----
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn insert_message(
-        &self,
-        id: &str,
-        channel: &str,
-        author: &str,
-        content: &str,
-        meta: Option<&str>,
-        reply_to: Option<&str>,
-        ts: i64,
-        sig: &str,
-    ) -> Result<InsertMessage> {
+    pub fn insert_message(&self, new: &NewMessage<'_>) -> Result<InsertMessage> {
         let at = now_ms();
-        let conn = self.conn();
-        let res = conn.execute(
-            "INSERT INTO messages (id, channel_id, author, content, ts, at, sig, meta, reply_to)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![id, channel, author, content, ts, at, sig, meta, reply_to],
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let res = tx.execute(
+            "INSERT INTO messages
+                 (id, channel_id, author, content, ts, at, sig, meta, reply_to, mention_all)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                new.id,
+                new.channel,
+                new.author,
+                new.content,
+                new.ts,
+                at,
+                new.sig,
+                new.meta,
+                new.reply_to,
+                new.mention_all
+            ],
         );
         match res {
-            Ok(_) => Ok(InsertMessage::Inserted(Box::new(Message {
-                seq: conn.last_insert_rowid(),
-                id: id.to_owned(),
-                channel: channel.to_owned(),
-                author: author.to_owned(),
-                content: content.to_owned(),
-                meta: meta.map(str::to_owned),
-                ts,
-                at,
-                sig: sig.to_owned(),
-                edit: None,
-                reactions: Vec::new(),
-            }))),
+            Ok(_) => {}
             Err(rusqlite::Error::SqliteFailure(e, _))
                 if e.code == rusqlite::ErrorCode::ConstraintViolation =>
             {
-                Ok(InsertMessage::DuplicateId)
+                return Ok(InsertMessage::DuplicateId);
             }
-            Err(e) => Err(e.into()),
+            Err(e) => return Err(e.into()),
         }
+        let seq = tx.last_insert_rowid();
+        for user in new.mentions {
+            tx.execute(
+                "INSERT OR IGNORE INTO mentions (user, channel, seq) VALUES (?1, ?2, ?3)",
+                params![user, new.channel, seq],
+            )?;
+        }
+        tx.commit()?;
+        Ok(InsertMessage::Inserted(Box::new(Message {
+            seq,
+            id: new.id.to_owned(),
+            channel: new.channel.to_owned(),
+            author: new.author.to_owned(),
+            content: new.content.to_owned(),
+            meta: new.meta.map(str::to_owned),
+            ts: new.ts,
+            at,
+            sig: new.sig.to_owned(),
+            edit: None,
+            reactions: Vec::new(),
+            ping: false,
+        })))
     }
 
     /// Up to `limit` messages of a channel in ascending order, with their
@@ -586,7 +690,7 @@ impl Db {
             (Some(first), Some(last)) => (exists("<", first.seq)?, exists(">", last.seq)?),
             _ => (false, false),
         };
-        attach_reactions(&conn, &mut messages, me)?;
+        attach_reader_view(&conn, &mut messages, me)?;
         Ok((messages, more_before, more_after))
     }
 
@@ -614,7 +718,7 @@ impl Db {
                 None => gone.push(id.clone()),
             }
         }
-        attach_reactions(&conn, &mut found, me)?;
+        attach_reader_view(&conn, &mut found, me)?;
         Ok((found, gone))
     }
 
@@ -844,6 +948,11 @@ pub fn delete_message(conn: &Connection, id: &str, by: &str, ts: i64, sig: &str)
         params![id, by, ts, sig],
     )?;
     conn.execute("DELETE FROM reactions WHERE msg_id = ?1", [id])?;
+    conn.execute(
+        "DELETE FROM mentions WHERE (channel, seq) IN
+             (SELECT channel_id, seq FROM messages WHERE id = ?1)",
+        [id],
+    )?;
     Ok(())
 }
 
@@ -860,6 +969,11 @@ pub fn purge_messages(conn: &Connection, user: &str, by: &str, seconds: i64) -> 
     conn.execute(
         "DELETE FROM reactions WHERE msg_id IN
              (SELECT id FROM messages WHERE author = ?1 AND seq > ?2)",
+        params![user, since_seq],
+    )?;
+    conn.execute(
+        "DELETE FROM mentions WHERE (channel, seq) IN
+             (SELECT channel_id, seq FROM messages WHERE author = ?1 AND seq > ?2)",
         params![user, since_seq],
     )?;
     conn.execute(
@@ -898,6 +1012,8 @@ pub fn insert_channel(
         kind,
         position,
         last_seq: 0,
+        read_seq: None,
+        mentions: 0,
     })
 }
 
@@ -1011,6 +1127,18 @@ fn row_to_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
     })
 }
 
+/// For a query over `channels c` left-joined with `read_state rs` of the
+/// reader `?1`.
+const CHANNEL_COLUMNS: &str = "c.id, c.name, c.kind, c.position,
+    COALESCE((SELECT MAX(seq) FROM messages m
+              WHERE m.channel_id = c.id AND m.del_ts IS NULL), 0),
+    rs.seq,
+    (SELECT COUNT(*) FROM mentions mn
+      WHERE mn.user = ?1 AND mn.channel = c.id AND mn.seq > COALESCE(rs.seq, 0))
+    + (SELECT COUNT(*) FROM messages m
+        WHERE m.channel_id = c.id AND m.mention_all = 1 AND m.del_ts IS NULL
+          AND m.author != ?1 AND m.seq > COALESCE(rs.seq, 0))";
+
 fn row_to_channel(r: &rusqlite::Row<'_>) -> rusqlite::Result<Channel> {
     let kind: String = r.get(2)?;
     Ok(Channel {
@@ -1019,6 +1147,8 @@ fn row_to_channel(r: &rusqlite::Row<'_>) -> rusqlite::Result<Channel> {
         kind: ChannelKind::parse(&kind).unwrap_or(ChannelKind::Text),
         position: r.get(3)?,
         last_seq: r.get(4)?,
+        read_seq: r.get(5)?,
+        mentions: r.get(6)?,
     })
 }
 
@@ -1026,24 +1156,80 @@ fn row_to_channel(r: &rusqlite::Row<'_>) -> rusqlite::Result<Channel> {
 mod tests {
     use super::*;
 
+    fn new_message<'a>(id: &'a str, content: &'a str) -> NewMessage<'a> {
+        NewMessage {
+            id,
+            channel: "c",
+            author: "u",
+            content,
+            meta: None,
+            reply_to: None,
+            mentions: &[],
+            mention_all: false,
+            ts: 0,
+            sig: "s",
+        }
+    }
+
+    #[test]
+    fn unread_mentions_are_counted_per_reader() {
+        let db = Db::in_memory().unwrap();
+        db.insert_channel("c", "general", ChannelKind::Text)
+            .unwrap();
+        let at_v = ["v".to_owned()];
+        db.insert_message(&new_message("m1", "plain")).unwrap();
+        db.insert_message(&NewMessage {
+            mentions: &at_v,
+            ..new_message("m2", "hey v")
+        })
+        .unwrap();
+        db.insert_message(&NewMessage {
+            mention_all: true,
+            ..new_message("m3", "everyone")
+        })
+        .unwrap();
+        let of = |user: &str| {
+            let c = db.channels(user).unwrap().remove(0);
+            (c.read_seq, c.mentions)
+        };
+        // Never read: no position yet. The author is not pinged by their own @all.
+        assert_eq!(of("v"), (None, 2));
+        assert_eq!(of("u"), (None, 0));
+        assert_eq!(of("w"), (None, 1));
+        let (page, _, _) = db.history("c", Page::Newest, 10, "v").unwrap();
+        assert_eq!(
+            page.iter().map(|m| m.ping).collect::<Vec<_>>(),
+            [false, true, true]
+        );
+        let (page, _, _) = db.history("c", Page::Newest, 10, "u").unwrap();
+        assert!(page.iter().all(|m| !m.ping));
+
+        // Reading moves forward only, and not past what exists.
+        assert_eq!(db.set_read("v", "c", 2).unwrap(), 2);
+        assert_eq!(db.set_read("v", "c", 1).unwrap(), 2);
+        assert_eq!(of("v"), (Some(2), 1));
+        assert_eq!(db.set_read("v", "c", 999).unwrap(), 3);
+        assert_eq!(of("v"), (Some(3), 0));
+        // A deleted ping no longer counts.
+        delete_message(&db.conn(), "m3", "u", 1, "s").unwrap();
+        assert_eq!(of("w"), (None, 0));
+
+        db.set_notify_pref("v", "c", Some("all")).unwrap();
+        db.set_notify_pref("v", "server", Some("none")).unwrap();
+        db.set_notify_pref("v", "c", None).unwrap();
+        let prefs = db.notify_prefs("v").unwrap();
+        assert_eq!(prefs.len(), 1);
+        assert_eq!(prefs["server"], "none");
+    }
+
     #[test]
     fn history_pages_backwards_in_ascending_order() {
         let db = Db::in_memory().unwrap();
         db.insert_channel("c", "general", ChannelKind::Text)
             .unwrap();
         for i in 0..7 {
-            let r = db
-                .insert_message(
-                    &format!("id{i}"),
-                    "c",
-                    "u",
-                    &format!("m{i}"),
-                    None,
-                    None,
-                    i,
-                    "s",
-                )
-                .unwrap();
+            let (id, content) = (format!("id{i}"), format!("m{i}"));
+            let r = db.insert_message(&new_message(&id, &content)).unwrap();
             assert!(matches!(r, InsertMessage::Inserted(_)));
         }
         let (page, more, newer) = db.history("c", Page::Newest, 3, "u").unwrap();
@@ -1104,11 +1290,8 @@ mod tests {
     #[test]
     fn duplicate_message_ids_are_rejected() {
         let db = Db::in_memory().unwrap();
-        db.insert_message("same", "c", "u", "a", None, None, 0, "s")
-            .unwrap();
-        let r = db
-            .insert_message("same", "c", "u", "b", Some("{}"), None, 0, "s")
-            .unwrap();
+        db.insert_message(&new_message("same", "a")).unwrap();
+        let r = db.insert_message(&new_message("same", "b")).unwrap();
         assert!(matches!(r, InsertMessage::DuplicateId));
     }
 

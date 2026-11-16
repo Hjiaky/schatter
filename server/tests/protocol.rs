@@ -1278,3 +1278,120 @@ async fn edits_replies_and_reactions() {
     assert_eq!(around["messages"].as_array().unwrap().len(), 1);
     assert!(around.get("more_after").is_none());
 }
+
+#[tokio::test]
+async fn read_state_mentions_and_notification_settings() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mia = others.pop().unwrap();
+    let sid = owner.server_id.clone();
+    assert!(ready["channels"][0]["read_seq"].is_null());
+
+    let send = |c: &Client, id: &str, content: &str, meta: Value| {
+        let meta = meta.to_string();
+        let sig = c.sign(&auth::message_payload_v2(
+            &sid, &text, id, 1, &meta, content,
+        ));
+        json!({"t": "send", "channel": text, "id": id, "ts": 1, "content": content,
+               "meta": meta, "sig": sig})
+    };
+    // Only members can be pinged, and everyone only by a moderator.
+    let stranger = "ab".repeat(32);
+    mia.send(send(
+        &mia,
+        "pingpingpingpin1",
+        "hi",
+        json!({"at": [stranger]}),
+    ))
+    .await;
+    assert_eq!(mia.recv_t("error").await["code"], "bad_request");
+    mia.send(send(
+        &mia,
+        "pingpingpingpin2",
+        "hi all",
+        json!({"all": true}),
+    ))
+    .await;
+    assert_eq!(mia.recv_t("error").await["code"], "forbidden");
+
+    owner.say(&text, "plainplainplain1", "nothing").await;
+    owner
+        .send(send(
+            &owner,
+            "pingpingpingpin3",
+            "hi mia",
+            json!({"at": [mia.id]}),
+        ))
+        .await;
+    owner
+        .send(send(
+            &owner,
+            "pingpingpingpin4",
+            "hi all",
+            json!({"all": true}),
+        ))
+        .await;
+    for _ in 0..3 {
+        mia.recv_t("message").await;
+    }
+
+    // A second device of Mia's sees two unread pings, and which messages.
+    let (mut phone, ready) = Client::connect(
+        &server,
+        mia.key.clone(),
+        Join {
+            name: "Mia",
+            ..Default::default()
+        },
+    )
+    .await;
+    let channel = &ready["channels"][0];
+    assert_eq!(channel["mentions"], 2);
+    phone.send(json!({"t": "history", "channel": text})).await;
+    let history = phone.recv_t("history").await;
+    let pings: Vec<bool> = history["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["ping"].as_bool().unwrap_or(false))
+        .collect();
+    assert_eq!(pings, [false, true, true]);
+
+    // Reading on one device is known on the other, and survives reconnecting.
+    let last = channel["last_seq"].as_i64().unwrap();
+    phone
+        .send(json!({"t": "read", "channel": text, "seq": last}))
+        .await;
+    assert_eq!(mia.recv_t("read").await["seq"], last);
+    phone
+        .send(json!({"t": "notify_set", "scope": text, "level": "all"}))
+        .await;
+    assert_eq!(mia.recv_t("notify").await["level"], "all");
+    phone
+        .send(json!({"t": "notify_set", "scope": "server", "level": "loud"}))
+        .await;
+    assert_eq!(phone.recv_t("error").await["code"], "bad_request");
+    let (_, ready) = Client::connect(
+        &server,
+        mia.key.clone(),
+        Join {
+            name: "Mia",
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(ready["channels"][0]["read_seq"], last);
+    assert_eq!(ready["channels"][0]["mentions"], 0);
+    assert_eq!(ready["prefs"][&text], "all");
+    // The owner's own read state is their own.
+    let (_, ready) = Client::connect(
+        &server,
+        owner.key.clone(),
+        Join {
+            name: "Olivia",
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(ready["channels"][0]["read_seq"].is_null());
+}
