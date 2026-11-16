@@ -18,7 +18,11 @@ pub const MAX_MEMBERS_GET: usize = 50;
 /// What this server can do beyond protocol version 1. A client offers a
 /// feature only if the server lists it, so one client works with servers of
 /// any age. One tag per capability that ships by itself.
-pub const FEATURES: &[&str] = &["msg2", "act", "mod"];
+pub const FEATURES: &[&str] = &["msg2", "act", "mod", "edit", "reply", "react"];
+
+pub const MAX_MESSAGES_GET: usize = 50;
+/// Different emoji one message can carry as reactions.
+pub const MAX_REACTION_EMOJI: usize = 20;
 
 /// Longest timeout a moderator can give, in milliseconds.
 pub const MAX_TIMEOUT_MS: i64 = 28 * 24 * 3600 * 1000;
@@ -207,6 +211,38 @@ pub struct Message {
     pub at: i64,
     /// Hex Ed25519 signature by `author`, see [`crate::auth::message_payload`].
     pub sig: String,
+    /// Present on an edited message: `content` and `meta` are then the
+    /// edited ones and covered by this signature, not by `sig`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edit: Option<Edit>,
+    /// Who reacted how often, as the receiving user sees it. Asserted by
+    /// the server; the signed reactions come with `reactions_get`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<ReactionCount>,
+}
+
+/// `sig` is by the author over [`crate::auth::edit_payload`].
+#[derive(Debug, Clone, Serialize)]
+pub struct Edit {
+    pub ts: i64,
+    pub sig: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReactionCount {
+    pub e: String,
+    pub n: u32,
+    pub me: bool,
+}
+
+/// One reaction; `sig` is by `user` over [`crate::auth::react_payload`]
+/// with `on = true`.
+#[derive(Debug, Clone, Serialize)]
+pub struct Reaction {
+    pub user: String,
+    pub emoji: String,
+    pub ts: i64,
+    pub sig: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -293,12 +329,48 @@ pub enum ClientMsg {
     MembersGet {
         ids: Vec<String>,
     },
+    /// A page of a channel: the newest, or the one `before` or `after` a
+    /// `seq`, or the one `around` a message id.
     History {
         channel: String,
         #[serde(default)]
         before: Option<i64>,
         #[serde(default)]
+        after: Option<i64>,
+        #[serde(default)]
+        around: Option<String>,
+        #[serde(default)]
         limit: Option<u32>,
+    },
+    /// Single messages by id, for showing what a reply refers to.
+    MessagesGet {
+        channel: String,
+        ids: Vec<String>,
+    },
+    /// Replace the text of one's own message. `sig` is over
+    /// [`crate::auth::edit_payload`].
+    Edit {
+        channel: String,
+        id: String,
+        ts: i64,
+        content: String,
+        #[serde(default)]
+        meta: Option<String>,
+        sig: String,
+    },
+    /// Add (`on`) or take back a reaction. `sig` is over
+    /// [`crate::auth::react_payload`].
+    React {
+        channel: String,
+        id: String,
+        emoji: String,
+        on: bool,
+        ts: i64,
+        sig: String,
+    },
+    /// Who reacted to a message, with signatures.
+    ReactionsGet {
+        id: String,
     },
     SetName {
         name: String,
@@ -461,6 +533,36 @@ pub enum ServerMsg {
         messages: Vec<Message>,
         /// Whether older messages exist.
         more: bool,
+        /// Whether newer messages exist beyond this page.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        more_after: bool,
+    },
+    /// Answer to `messages_get`; `gone` are ids that name nothing (anymore).
+    Messages {
+        channel: String,
+        messages: Vec<Message>,
+        gone: Vec<String>,
+    },
+    Edited {
+        channel: String,
+        id: String,
+        content: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        meta: Option<String>,
+        edit: Edit,
+    },
+    Reaction {
+        channel: String,
+        id: String,
+        user: String,
+        emoji: String,
+        on: bool,
+        ts: i64,
+        sig: String,
+    },
+    Reactions {
+        id: String,
+        items: Vec<Reaction>,
     },
     /// A member joined, changed name/role or went on/offline.
     Member {

@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 
 use crate::app::{App, Out, Outbox, Perm};
 use crate::auth;
-use crate::db::{self, Audit, InsertMessage};
+use crate::db::{self, Audit, InsertMessage, Page};
 use crate::proto::*;
 use crate::voice::SessionId;
 
@@ -106,6 +106,7 @@ pub async fn handle(app: Arc<App>, socket: WebSocket, ip: Option<IpAddr>) {
         voice: TokenBucket::new(4.0, 0.5),
         profile: TokenBucket::new(3.0, 0.2),
         actions: TokenBucket::new(30.0, 1.0),
+        reactions: TokenBucket::new(20.0, 2.0),
     };
     tokio::select! {
         result = conn.run(user, came_online, &mut stream) => {
@@ -374,6 +375,7 @@ struct Conn {
     voice: TokenBucket,
     profile: TokenBucket,
     actions: TokenBucket,
+    reactions: TokenBucket,
 }
 
 impl Conn {
@@ -510,19 +512,82 @@ impl Conn {
             ClientMsg::History {
                 channel,
                 before,
+                after,
+                around,
                 limit,
             } => {
                 self.channel(&me, &channel, ChannelKind::Text, Perm::View)?;
                 let limit = limit.unwrap_or(HISTORY_PAGE).clamp(1, 100);
-                let (messages, more) = app.db.history(&channel, before, limit)?;
+                let page = match (around, after, before) {
+                    (Some(id), _, _) => match app.db.message_ref(&id)? {
+                        Some(target) if target.channel == channel => Page::Around(target.seq),
+                        _ => return Err(Reject::not_found("Message").with_ref(&id)),
+                    },
+                    (None, Some(seq), _) => Page::After(seq),
+                    (None, None, Some(seq)) => Page::Before(seq),
+                    (None, None, None) => Page::Newest,
+                };
+                let (messages, more, more_after) =
+                    app.db.history(&channel, page, limit, &self.user)?;
                 app.send_to(
                     self.session,
                     &ServerMsg::History {
                         channel,
                         messages,
                         more,
+                        more_after,
                     },
                 );
+                Ok(())
+            }
+
+            ClientMsg::MessagesGet { channel, ids } => {
+                self.channel(&me, &channel, ChannelKind::Text, Perm::View)?;
+                if ids.len() > MAX_MESSAGES_GET {
+                    return Err(Reject::bad("Too many ids."));
+                }
+                let (messages, gone) = app.db.messages_by_ids(&channel, &ids, &self.user)?;
+                app.send_to(
+                    self.session,
+                    &ServerMsg::Messages {
+                        channel,
+                        messages,
+                        gone,
+                    },
+                );
+                Ok(())
+            }
+
+            ClientMsg::Edit {
+                channel,
+                id,
+                ts,
+                content,
+                meta,
+                sig,
+            } => self
+                .edit_message(&me, &channel, &id, ts, &content, meta.as_deref(), &sig)
+                .map_err(|r| r.with_ref(&id)),
+
+            ClientMsg::React {
+                channel,
+                id,
+                emoji,
+                on,
+                ts,
+                sig,
+            } => self
+                .react(&me, &channel, &id, &emoji, on, ts, &sig)
+                .map_err(|r| r.with_ref(&id)),
+
+            ClientMsg::ReactionsGet { id } => {
+                let message = app
+                    .db
+                    .message_ref(&id)?
+                    .ok_or_else(|| Reject::not_found("Message"))?;
+                self.channel(&me, &message.channel, ChannelKind::Text, Perm::View)?;
+                let items = app.db.reactions(&id)?;
+                app.send_to(self.session, &ServerMsg::Reactions { id, items });
                 Ok(())
             }
 
@@ -952,13 +1017,116 @@ impl Conn {
         Ok(())
     }
 
+    /// Editing: only the author, and only text and what hangs on it. What
+    /// the message replies to stays what it was.
+    #[allow(clippy::too_many_arguments)]
+    fn edit_message(
+        &self,
+        me: &Member,
+        channel: &str,
+        id: &str,
+        ts: i64,
+        content: &str,
+        meta: Option<&str>,
+        sig: &str,
+    ) -> Reply {
+        let app = &self.app;
+        self.limit(&self.messages)?;
+        active(me)?;
+        check_content(content)?;
+        self.channel(me, channel, ChannelKind::Text, Perm::Send)?;
+        let message = match app.db.message_ref(id)? {
+            Some(message) if message.channel == channel => message,
+            _ => return Err(Reject::not_found("Message")),
+        };
+        if message.author != me.id {
+            return Err(Reject::forbidden());
+        }
+        if message.edit_ts.is_some_and(|previous| ts <= previous) {
+            return Err(Reject::bad("A newer edit of this message exists."));
+        }
+        let reply_to = meta.map(check_meta).transpose()?.flatten();
+        if reply_to != message.reply_to {
+            return Err(Reject::bad(
+                "An edit cannot change what a message replies to.",
+            ));
+        }
+        let payload =
+            auth::edit_payload(app.key.id(), channel, id, ts, meta.unwrap_or(""), content);
+        if !auth::verify(&self.user, &payload, sig) {
+            return Err(Reject::new("bad_signature", "Signature check failed."));
+        }
+        app.db.edit_message(id, content, meta, ts, sig)?;
+        app.broadcast_channel(
+            channel,
+            &ServerMsg::Edited {
+                channel: channel.to_owned(),
+                id: id.to_owned(),
+                content: content.to_owned(),
+                meta: meta.map(str::to_owned),
+                edit: Edit {
+                    ts,
+                    sig: sig.to_owned(),
+                },
+            },
+        );
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn react(
+        &self,
+        me: &Member,
+        channel: &str,
+        id: &str,
+        emoji: &str,
+        on: bool,
+        ts: i64,
+        sig: &str,
+    ) -> Reply {
+        let app = &self.app;
+        self.limit(&self.reactions)?;
+        active(me)?;
+        if !is_emoji(emoji) {
+            return Err(Reject::bad("Reactions are emoji."));
+        }
+        self.channel(me, channel, ChannelKind::Text, Perm::View)?;
+        match app.db.message_ref(id)? {
+            Some(message) if message.channel == channel => {}
+            _ => return Err(Reject::not_found("Message")),
+        }
+        let payload = auth::react_payload(app.key.id(), channel, id, ts, on, emoji);
+        if !auth::verify(&self.user, &payload, sig) {
+            return Err(Reject::new("bad_signature", "Signature check failed."));
+        }
+        let changed = app
+            .db
+            .set_reaction(id, &me.id, emoji, on, ts, sig, MAX_REACTION_EMOJI)?
+            .ok_or_else(|| Reject::bad("This message has all the reactions it can hold."))?;
+        if changed {
+            app.broadcast_channel(
+                channel,
+                &ServerMsg::Reaction {
+                    channel: channel.to_owned(),
+                    id: id.to_owned(),
+                    user: me.id.clone(),
+                    emoji: emoji.to_owned(),
+                    on,
+                    ts,
+                    sig: sig.to_owned(),
+                },
+            );
+        }
+        Ok(())
+    }
+
     /// Deleting a message: its author, or a moderator who outranks them.
     fn delete_message(&self, me: &Member, channel: &str, id: &str, ts: i64, sig: &str) -> Reply {
         let app = &self.app;
         self.limit(&self.actions)?;
         self.channel(me, channel, ChannelKind::Text, Perm::View)?;
-        let author = match app.db.message_origin(id)? {
-            Some((in_channel, author)) if in_channel == channel => author,
+        let author = match app.db.message_ref(id)? {
+            Some(message) if message.channel == channel => message.author,
             _ => return Err(Reject::not_found("Message")),
         };
         let payload = auth::delete_payload(app.key.id(), channel, id, ts);
@@ -1021,33 +1189,42 @@ impl Conn {
         if !valid_id(id) {
             return Err(Reject::bad("Invalid message id."));
         }
-        if content.trim().is_empty() {
-            return Err(Reject::bad("Message is empty."));
-        }
-        if content.chars().count() > MAX_CONTENT_LEN || content.contains('\0') {
-            return Err(Reject::bad("Message is too long."));
-        }
+        check_content(content)?;
         self.channel(me, channel, ChannelKind::Text, Perm::Send)?;
 
         // The author signs what they said, so neither this server nor anyone
         // relaying the message later can alter or forge it.
+        let mut reply_to = None;
         let payload = match meta {
             Some(meta) => {
-                check_meta(meta)?;
+                reply_to = check_meta(meta)?;
                 auth::message_payload_v2(app.key.id(), channel, id, ts, meta, content)
             }
             None => auth::message_payload(app.key.id(), channel, id, ts, content),
         };
+        if let Some(target) = &reply_to {
+            // A reply points at a message that is there, in this channel.
+            match app.db.message_ref(target)? {
+                Some(original) if original.channel == channel => {}
+                _ => return Err(Reject::not_found("The message you reply to")),
+            }
+        }
         if !auth::verify(&self.user, &payload, sig) {
             return Err(Reject::new("bad_signature", "Signature check failed."));
         }
 
-        match app
-            .db
-            .insert_message(id, channel, &self.user, content, meta, ts, sig)?
-        {
+        match app.db.insert_message(
+            id,
+            channel,
+            &self.user,
+            content,
+            meta,
+            reply_to.as_deref(),
+            ts,
+            sig,
+        )? {
             InsertMessage::Inserted(m) => {
-                app.broadcast_channel(channel, &ServerMsg::Message { m });
+                app.broadcast_channel(channel, &ServerMsg::Message { m: *m });
                 Ok(())
             }
             InsertMessage::DuplicateId => Err(Reject::bad("Duplicate message id.")),
@@ -1096,13 +1273,24 @@ fn valid_id(id: &str) -> bool {
     (16..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
+fn check_content(content: &str) -> Reply {
+    if content.trim().is_empty() {
+        return Err(Reject::bad("Message is empty."));
+    }
+    if content.chars().count() > MAX_CONTENT_LEN || content.contains('\0') {
+        return Err(Reject::bad("Message is too long."));
+    }
+    Ok(())
+}
+
 /// Keys of `meta` that later versions give a meaning. Until this server
 /// knows how to check them it refuses them, so nothing unchecked is stored
 /// under a name that will be trusted later.
-const META_RESERVED: &[&str] = &["re", "files", "at", "all", "here"];
+const META_RESERVED: &[&str] = &["files", "at", "all", "here"];
 
 /// `meta` is stored and passed on byte for byte; it is only checked here.
-fn check_meta(meta: &str) -> Reply {
+/// Returns the id of the message it replies to (`re`), if any.
+fn check_meta(meta: &str) -> Reply<Option<String>> {
     if meta.len() > MAX_META_LEN || meta.contains('\n') {
         return Err(Reject::bad("Invalid message metadata."));
     }
@@ -1114,7 +1302,31 @@ fn check_meta(meta: &str) -> Reply {
             "This server does not support that kind of message yet.",
         ));
     }
-    Ok(())
+    match map.get("re") {
+        None => Ok(None),
+        Some(serde_json::Value::String(id)) if valid_id(id) => Ok(Some(id.clone())),
+        Some(_) => Err(Reject::bad("Invalid reply target.")),
+    }
+}
+
+/// Whether `s` is made of emoji only: short, and every code point from the
+/// emoji blocks or one of the joiners and modifiers that build sequences.
+/// Without an emoji database this admits a few sequences that mean nothing,
+/// which is harmless, and keeps text out.
+fn is_emoji(s: &str) -> bool {
+    let keycap = s.contains('\u{20E3}');
+    !s.is_empty()
+        && s.len() <= 32
+        && s.chars()
+            .any(|c| !matches!(c, '\u{200D}' | '\u{FE0F}' | '\u{20E3}'))
+        && s.chars().all(|c| {
+            matches!(c as u32,
+                0x200D | 0xFE0F | 0x20E3 | 0xA9 | 0xAE | 0x203C | 0x2049 | 0x2122 | 0x2139
+                | 0x2190..=0x21FF | 0x2300..=0x23FF | 0x2460..=0x24FF | 0x25A0..=0x27BF
+                | 0x2900..=0x297F | 0x2B00..=0x2BFF | 0x3030 | 0x303D | 0x3297 | 0x3299
+                | 0x1F000..=0x1FAFF | 0xE0020..=0xE007F)
+                || (keycap && matches!(c, '0'..='9' | '#' | '*'))
+        })
 }
 
 /// Trims and validates a human-chosen name. Rejects control characters.
@@ -1204,17 +1416,41 @@ mod tests {
 
     #[test]
     fn meta_is_a_json_object_on_one_line_without_reserved_keys() {
-        assert!(check_meta("{}").is_ok());
+        assert_eq!(check_meta("{}").ok(), Some(None));
+        let re = check_meta(r#"{"re":"0123456789abcdefghij"}"#).ok();
+        assert_eq!(re, Some(Some("0123456789abcdefghij".into())));
+        assert!(check_meta(r#"{"re":7}"#).is_err());
         assert!(check_meta(r#"{"x":[1,{"y":null}]}"#).is_ok());
         assert!(check_meta("[]").is_err());
         assert!(check_meta("").is_err());
         assert!(check_meta("{\n}").is_err());
         assert_eq!(
-            check_meta(r#"{"re":"abc"}"#).unwrap_err().code,
+            check_meta(r#"{"files":[]}"#).unwrap_err().code,
             "unsupported"
         );
         let long = format!(r#"{{"x":"{}"}}"#, "a".repeat(MAX_META_LEN));
         assert!(check_meta(&long).is_err());
+    }
+
+    #[test]
+    fn reactions_are_emoji_and_nothing_else() {
+        for ok in ["👍", "❤️", "👨‍👩‍👧", "🏳️‍🌈", "👍🏽", "🇩🇪", "1️⃣", "🏴󠁧󠁢󠁳󠁣󠁴󠁿"]
+        {
+            assert!(is_emoji(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "ok",
+            "1",
+            "👍 ",
+            "<b>",
+            "\u{200D}",
+            "\u{FE0F}\u{200D}",
+            "a👍",
+        ] {
+            assert!(!is_emoji(bad), "{bad:?}");
+        }
+        assert!(!is_emoji(&"👍".repeat(9)));
     }
 
     #[test]

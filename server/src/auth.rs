@@ -51,6 +51,31 @@ pub fn message_payload_v2(
     format!("schatter-msg-v2\n{server_id}\n{channel}\n{id}\n{ts}\n{meta}\n{content}")
 }
 
+/// An edit replaces text and metadata; `meta` is empty when there is none.
+pub fn edit_payload(
+    server_id: &str,
+    channel: &str,
+    id: &str,
+    ts: i64,
+    meta: &str,
+    content: &str,
+) -> String {
+    format!("schatter-edit-v1\n{server_id}\n{channel}\n{id}\n{ts}\n{meta}\n{content}")
+}
+
+/// Adding (`on`) or taking back a reaction to a message.
+pub fn react_payload(
+    server_id: &str,
+    channel: &str,
+    id: &str,
+    ts: i64,
+    on: bool,
+    emoji: &str,
+) -> String {
+    let sign = if on { '+' } else { '-' };
+    format!("schatter-react-v1\n{server_id}\n{channel}\n{id}\n{ts}\n{sign}\n{emoji}")
+}
+
 /// Whoever deletes a message (its author or a moderator) states so.
 pub fn delete_payload(server_id: &str, channel: &str, id: &str, ts: i64) -> String {
     format!("schatter-del-v1\n{server_id}\n{channel}\n{id}\n{ts}")

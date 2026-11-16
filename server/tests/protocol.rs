@@ -645,7 +645,7 @@ async fn signed_actions_leaving_and_message_metadata() {
     // Keys that will mean something later are refused until they do.
     let mut early = frame;
     early["id"] = json!("metametametametc");
-    early["meta"] = json!(r#"{"re":"x"}"#);
+    early["meta"] = json!(r#"{"files":[]}"#);
     member.send(early).await;
     assert_eq!(member.recv_t("error").await["code"], "unsupported");
     member.say(&text, "plainplainplainp", "plain").await;
@@ -1146,4 +1146,135 @@ async fn a_ban_can_also_refuse_the_address_for_a_while() {
         .send(json!({"t": "auth", "user": fresh.id, "sig": sig, "name": "New", "host": host}))
         .await;
     assert_eq!(fresh.recv().await["code"], "banned");
+}
+
+#[tokio::test]
+async fn edits_replies_and_reactions() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mia = others.pop().unwrap();
+    let sid = owner.server_id.clone();
+
+    owner.say(&text, "originaloriginal", "frist").await;
+    mia.recv_t("message").await;
+
+    // Edit: by the author, signed over the new text; nobody else.
+    let edit = |c: &Client, id: &str, ts: i64, content: &str| {
+        let sig = c.sign(&auth::edit_payload(&sid, &text, id, ts, "", content));
+        json!({"t": "edit", "channel": text, "id": id, "ts": ts, "content": content, "sig": sig})
+    };
+    mia.send(edit(&mia, "originaloriginal", 10, "hacked")).await;
+    assert_eq!(mia.recv_t("error").await["code"], "forbidden");
+    owner
+        .send(edit(&owner, "originaloriginal", 10, "first"))
+        .await;
+    let edited = mia.recv_t("edited").await;
+    assert_eq!(edited["content"], "first");
+    assert!(auth::verify(
+        &owner.id,
+        &auth::edit_payload(&sid, &text, "originaloriginal", 10, "", "first"),
+        edited["edit"]["sig"].as_str().unwrap(),
+    ));
+    // An older edit does not replace a newer one.
+    owner
+        .send(edit(&owner, "originaloriginal", 9, "frist"))
+        .await;
+    assert_eq!(owner.recv_t("error").await["code"], "bad_request");
+
+    // Reply: points at a message of this channel that exists.
+    let reply = |c: &Client, id: &str, re: &str| {
+        let meta = json!({"re": re}).to_string();
+        let sig = c.sign(&auth::message_payload_v2(
+            &sid, &text, id, 20, &meta, "indeed",
+        ));
+        json!({"t": "send", "channel": text, "id": id, "ts": 20, "content": "indeed",
+               "meta": meta, "sig": sig})
+    };
+    mia.send(reply(&mia, "replyreplyreplyr", "nosuchmessageid0"))
+        .await;
+    assert_eq!(mia.recv_t("error").await["code"], "not_found");
+    mia.send(reply(&mia, "replyreplyreplyr", "originaloriginal"))
+        .await;
+    let got = owner.recv_t("message").await;
+    assert!(
+        got["m"]["meta"]
+            .as_str()
+            .unwrap()
+            .contains("originaloriginal")
+    );
+    // An edit of the reply cannot drop or change what it replies to.
+    mia.send(edit(&mia, "replyreplyreplyr", 30, "never said that"))
+        .await;
+    assert_eq!(mia.recv_t("error").await["code"], "bad_request");
+
+    // Reactions: emoji only, signed, counted per reader.
+    let react = |c: &Client, emoji: &str, on: bool, ts: i64| {
+        let sig = c.sign(&auth::react_payload(
+            &sid,
+            &text,
+            "originaloriginal",
+            ts,
+            on,
+            emoji,
+        ));
+        json!({"t": "react", "channel": text, "id": "originaloriginal", "emoji": emoji,
+               "on": on, "ts": ts, "sig": sig})
+    };
+    mia.send(react(&mia, "lol", true, 40)).await;
+    assert_eq!(mia.recv_t("error").await["code"], "bad_request");
+    mia.send(react(&mia, "👍", true, 40)).await;
+    let live = owner.recv_t("reaction").await;
+    assert_eq!(
+        (live["emoji"].as_str(), live["on"].as_bool()),
+        (Some("👍"), Some(true))
+    );
+    owner.send(react(&owner, "👍", true, 41)).await;
+    owner.recv_t("reaction").await;
+    owner.send(react(&owner, "🎉", true, 42)).await;
+    owner.recv_t("reaction").await;
+    owner.send(react(&owner, "🎉", false, 43)).await;
+    assert_eq!(owner.recv_t("reaction").await["on"], false);
+
+    // History shows the edited text, the edit signature and the summary.
+    mia.send(json!({"t": "history", "channel": text})).await;
+    let history = mia.recv_t("history").await;
+    let first = &history["messages"][0];
+    assert_eq!(first["content"], "first");
+    assert_eq!(first["edit"]["ts"], 10);
+    assert_eq!(first["reactions"], json!([{"e": "👍", "n": 2, "me": true}]));
+    // The signed detail verifies.
+    mia.send(json!({"t": "reactions_get", "id": "originaloriginal"}))
+        .await;
+    let detail = mia.recv_t("reactions").await;
+    let items = detail["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    for r in items {
+        assert!(auth::verify(
+            r["user"].as_str().unwrap(),
+            &auth::react_payload(
+                &sid,
+                &text,
+                "originaloriginal",
+                r["ts"].as_i64().unwrap(),
+                true,
+                "👍"
+            ),
+            r["sig"].as_str().unwrap(),
+        ));
+    }
+
+    // Single messages by id; around a message; deleted ones are reported gone.
+    owner.delete(&text, "originaloriginal").await;
+    mia.recv_t("deleted").await;
+    mia.send(json!({"t": "messages_get", "channel": text,
+                    "ids": ["originaloriginal", "replyreplyreplyr"]}))
+        .await;
+    let got = mia.recv_t("messages").await;
+    assert_eq!(got["gone"], json!(["originaloriginal"]));
+    assert_eq!(got["messages"][0]["id"], "replyreplyreplyr");
+    mia.send(json!({"t": "history", "channel": text, "around": "replyreplyreplyr", "limit": 2}))
+        .await;
+    let around = mia.recv_t("history").await;
+    assert_eq!(around["messages"].as_array().unwrap().len(), 1);
+    assert!(around.get("more_after").is_none());
 }

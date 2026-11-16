@@ -7,8 +7,8 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::proto::{
-    AuditEntry, Ban, Channel, ChannelKind, InviteInfo, Member, MemberInfo, MemberName, Message,
-    Role,
+    AuditEntry, Ban, Channel, ChannelKind, Edit, InviteInfo, Member, MemberInfo, MemberName,
+    Message, Reaction, ReactionCount, Role,
 };
 
 pub struct Db {
@@ -95,7 +95,81 @@ CREATE TABLE bans (
     reason    TEXT
 ) WITHOUT ROWID;
 "#,
+    // 4: edits, replies, reactions.
+    r#"
+ALTER TABLE messages ADD COLUMN edit_ts  INTEGER;
+ALTER TABLE messages ADD COLUMN edit_sig TEXT;
+ALTER TABLE messages ADD COLUMN reply_to TEXT;
+CREATE TABLE reactions (
+    msg_id TEXT NOT NULL,
+    user   TEXT NOT NULL,
+    emoji  TEXT NOT NULL,
+    ts     INTEGER NOT NULL,
+    sig    TEXT NOT NULL,
+    PRIMARY KEY (msg_id, user, emoji)
+) WITHOUT ROWID;
+"#,
 ];
+
+/// Which page of a channel's history is asked for.
+pub enum Page {
+    Newest,
+    /// Older than this `seq`.
+    Before(i64),
+    /// Newer than this `seq`.
+    After(i64),
+    /// The message with this `seq` in the middle.
+    Around(i64),
+}
+
+/// What is needed to decide about a message that has not been deleted.
+pub struct MessageRef {
+    pub seq: i64,
+    pub channel: String,
+    pub author: String,
+    pub edit_ts: Option<i64>,
+    pub reply_to: Option<String>,
+}
+
+const MESSAGE_COLUMNS: &str =
+    "seq, id, channel_id, author, content, ts, at, sig, meta, edit_ts, edit_sig";
+
+fn row_to_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
+    let edit_ts: Option<i64> = r.get(9)?;
+    let edit_sig: Option<String> = r.get(10)?;
+    Ok(Message {
+        seq: r.get(0)?,
+        id: r.get(1)?,
+        channel: r.get(2)?,
+        author: r.get(3)?,
+        content: r.get(4)?,
+        ts: r.get(5)?,
+        at: r.get(6)?,
+        sig: r.get(7)?,
+        meta: r.get(8)?,
+        edit: edit_ts.zip(edit_sig).map(|(ts, sig)| Edit { ts, sig }),
+        reactions: Vec::new(),
+    })
+}
+
+/// Fills in the reaction summaries, as `me` sees them.
+fn attach_reactions(conn: &Connection, messages: &mut [Message], me: &str) -> Result<()> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT emoji, COUNT(*), MAX(user = ?2) FROM reactions
+         WHERE msg_id = ?1 GROUP BY emoji ORDER BY MIN(ts)",
+    )?;
+    for m in messages {
+        let rows = stmt.query_map([m.id.as_str(), me], |r| {
+            Ok(ReactionCount {
+                e: r.get(0)?,
+                n: r.get(1)?,
+                me: r.get(2)?,
+            })
+        })?;
+        m.reactions = rows.collect::<rusqlite::Result<_>>()?;
+    }
+    Ok(())
+}
 
 /// One entry of the audit log: who stated what. `sig` is the actor's
 /// signature over [`crate::auth::act_payload`], `None` for the unsigned
@@ -116,7 +190,7 @@ pub fn now_ms() -> i64 {
 }
 
 pub enum InsertMessage {
-    Inserted(Message),
+    Inserted(Box<Message>),
     DuplicateId,
 }
 
@@ -428,18 +502,19 @@ impl Db {
         author: &str,
         content: &str,
         meta: Option<&str>,
+        reply_to: Option<&str>,
         ts: i64,
         sig: &str,
     ) -> Result<InsertMessage> {
         let at = now_ms();
         let conn = self.conn();
         let res = conn.execute(
-            "INSERT INTO messages (id, channel_id, author, content, ts, at, sig, meta)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![id, channel, author, content, ts, at, sig, meta],
+            "INSERT INTO messages (id, channel_id, author, content, ts, at, sig, meta, reply_to)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![id, channel, author, content, ts, at, sig, meta, reply_to],
         );
         match res {
-            Ok(_) => Ok(InsertMessage::Inserted(Message {
+            Ok(_) => Ok(InsertMessage::Inserted(Box::new(Message {
                 seq: conn.last_insert_rowid(),
                 id: id.to_owned(),
                 channel: channel.to_owned(),
@@ -449,7 +524,9 @@ impl Db {
                 ts,
                 at,
                 sig: sig.to_owned(),
-            })),
+                edit: None,
+                reactions: Vec::new(),
+            }))),
             Err(rusqlite::Error::SqliteFailure(e, _))
                 if e.code == rusqlite::ErrorCode::ConstraintViolation =>
             {
@@ -459,53 +536,181 @@ impl Db {
         }
     }
 
-    /// Up to `limit` messages older than `before` (or the newest ones), in
-    /// ascending order, plus whether even older messages exist.
+    /// Up to `limit` messages of a channel in ascending order, with their
+    /// reactions as `me` sees them, plus whether older and whether newer
+    /// messages exist beyond the page.
     pub fn history(
         &self,
         channel: &str,
-        before: Option<i64>,
+        page: Page,
         limit: u32,
-    ) -> Result<(Vec<Message>, bool)> {
+        me: &str,
+    ) -> Result<(Vec<Message>, bool, bool)> {
         let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT seq, id, channel_id, author, content, ts, at, sig, meta FROM messages
-             WHERE channel_id = ?1 AND seq < ?2 AND del_ts IS NULL
-             ORDER BY seq DESC LIMIT ?3",
-        )?;
-        let rows = stmt.query_map(
-            params![channel, before.unwrap_or(i64::MAX), limit as i64 + 1],
-            |r| {
-                Ok(Message {
-                    seq: r.get(0)?,
-                    id: r.get(1)?,
-                    channel: r.get(2)?,
-                    author: r.get(3)?,
-                    content: r.get(4)?,
-                    ts: r.get(5)?,
-                    at: r.get(6)?,
-                    sig: r.get(7)?,
-                    meta: r.get(8)?,
-                })
-            },
-        )?;
-        let mut messages: Vec<Message> = rows.collect::<rusqlite::Result<_>>()?;
-        let more = messages.len() > limit as usize;
-        messages.truncate(limit as usize);
-        messages.reverse();
-        Ok((messages, more))
+        // `newest`: whether the rows come back newest first.
+        let fetch = |cmp: &str, newest: bool, seq: i64, limit: u32| -> Result<Vec<Message>> {
+            let order = if newest { "DESC" } else { "ASC" };
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT {MESSAGE_COLUMNS} FROM messages
+                 WHERE channel_id = ?1 AND seq {cmp} ?2 AND del_ts IS NULL
+                 ORDER BY seq {order} LIMIT ?3"
+            ))?;
+            let rows = stmt.query_map(params![channel, seq, limit], row_to_message)?;
+            let mut out: Vec<Message> = rows.collect::<rusqlite::Result<_>>()?;
+            if newest {
+                out.reverse();
+            }
+            Ok(out)
+        };
+        let mut messages = match page {
+            Page::Newest => fetch("<", true, i64::MAX, limit)?,
+            Page::Before(seq) => fetch("<", true, seq, limit)?,
+            Page::After(seq) => fetch(">", false, seq, limit)?,
+            Page::Around(seq) => {
+                let mut out = fetch("<=", true, seq, limit / 2 + 1)?;
+                out.extend(fetch(">", false, seq, limit / 2)?);
+                out
+            }
+        };
+        let exists = |cmp: &str, seq: i64| -> Result<bool> {
+            Ok(conn.query_row(
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM messages
+                     WHERE channel_id = ?1 AND seq {cmp} ?2 AND del_ts IS NULL)"
+                ),
+                params![channel, seq],
+                |r| r.get(0),
+            )?)
+        };
+        let (more_before, more_after) = match (messages.first(), messages.last()) {
+            (Some(first), Some(last)) => (exists("<", first.seq)?, exists(">", last.seq)?),
+            _ => (false, false),
+        };
+        attach_reactions(&conn, &mut messages, me)?;
+        Ok((messages, more_before, more_after))
     }
 
-    /// Channel and author of a message that has not been deleted.
-    pub fn message_origin(&self, id: &str) -> Result<Option<(String, String)>> {
+    /// The messages with these ids in `channel`, and which of the ids name
+    /// nothing there (deleted, or never existed).
+    pub fn messages_by_ids(
+        &self,
+        channel: &str,
+        ids: &[String],
+        me: &str,
+    ) -> Result<(Vec<Message>, Vec<String>)> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages
+             WHERE id = ?1 AND channel_id = ?2 AND del_ts IS NULL"
+        ))?;
+        let mut found = Vec::new();
+        let mut gone = Vec::new();
+        for id in ids {
+            match stmt
+                .query_row([id.as_str(), channel], row_to_message)
+                .optional()?
+            {
+                Some(m) => found.push(m),
+                None => gone.push(id.clone()),
+            }
+        }
+        attach_reactions(&conn, &mut found, me)?;
+        Ok((found, gone))
+    }
+
+    /// A message that has not been deleted.
+    pub fn message_ref(&self, id: &str) -> Result<Option<MessageRef>> {
         Ok(self
             .conn()
             .query_row(
-                "SELECT channel_id, author FROM messages WHERE id = ?1 AND del_ts IS NULL",
+                "SELECT seq, channel_id, author, edit_ts, reply_to FROM messages
+                 WHERE id = ?1 AND del_ts IS NULL",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| {
+                    Ok(MessageRef {
+                        seq: r.get(0)?,
+                        channel: r.get(1)?,
+                        author: r.get(2)?,
+                        edit_ts: r.get(3)?,
+                        reply_to: r.get(4)?,
+                    })
+                },
             )
             .optional()?)
+    }
+
+    /// Replaces text and metadata with an edit. The earlier text is not kept:
+    /// people edit to take back what they wrote.
+    pub fn edit_message(
+        &self,
+        id: &str,
+        content: &str,
+        meta: Option<&str>,
+        ts: i64,
+        sig: &str,
+    ) -> Result<()> {
+        self.conn().execute(
+            "UPDATE messages SET content = ?2, meta = ?3, edit_ts = ?4, edit_sig = ?5
+             WHERE id = ?1 AND del_ts IS NULL",
+            params![id, content, meta, ts, sig],
+        )?;
+        Ok(())
+    }
+
+    // ---- reactions ----
+
+    /// Adds or removes a reaction. `Ok(None)`: the message already has as
+    /// many different emoji as it may. Otherwise whether anything changed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_reaction(
+        &self,
+        msg_id: &str,
+        user: &str,
+        emoji: &str,
+        on: bool,
+        ts: i64,
+        sig: &str,
+        max_distinct: usize,
+    ) -> Result<Option<bool>> {
+        let conn = self.conn();
+        if !on {
+            let n = conn.execute(
+                "DELETE FROM reactions WHERE msg_id = ?1 AND user = ?2 AND emoji = ?3",
+                [msg_id, user, emoji],
+            )?;
+            return Ok(Some(n > 0));
+        }
+        let (distinct, present): (u32, bool) = conn.query_row(
+            "SELECT COUNT(DISTINCT emoji), COALESCE(MAX(emoji = ?2), 0)
+             FROM reactions WHERE msg_id = ?1",
+            [msg_id, emoji],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if !present && distinct as usize >= max_distinct {
+            return Ok(None);
+        }
+        let n = conn.execute(
+            "INSERT OR IGNORE INTO reactions (msg_id, user, emoji, ts, sig)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![msg_id, user, emoji, ts, sig],
+        )?;
+        Ok(Some(n > 0))
+    }
+
+    /// Every reaction to a message with its signature, oldest first.
+    pub fn reactions(&self, msg_id: &str) -> Result<Vec<Reaction>> {
+        let conn = self.conn();
+        let mut stmt = conn
+            .prepare("SELECT user, emoji, ts, sig FROM reactions WHERE msg_id = ?1 ORDER BY ts")?;
+        let rows = stmt.query_map([msg_id], |r| {
+            Ok(Reaction {
+                user: r.get(0)?,
+                emoji: r.get(1)?,
+                ts: r.get(2)?,
+                sig: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn delete_message(&self, id: &str, by: &str, ts: i64, sig: &str) -> Result<()> {
@@ -633,11 +838,12 @@ pub fn delete_ban(conn: &Connection, user: &str) -> Result<bool> {
 /// the signed original cannot be replayed into the channel.
 pub fn delete_message(conn: &Connection, id: &str, by: &str, ts: i64, sig: &str) -> Result<()> {
     conn.execute(
-        "UPDATE messages SET content = '', meta = NULL, sig = '',
+        "UPDATE messages SET content = '', meta = NULL, sig = '', edit_sig = NULL,
              del_by = ?2, del_ts = ?3, del_sig = ?4
          WHERE id = ?1 AND del_ts IS NULL",
         params![id, by, ts, sig],
     )?;
+    conn.execute("DELETE FROM reactions WHERE msg_id = ?1", [id])?;
     Ok(())
 }
 
@@ -652,7 +858,13 @@ pub fn purge_messages(conn: &Connection, user: &str, by: &str, seconds: i64) -> 
         |r| r.get(0),
     )?;
     conn.execute(
-        "UPDATE messages SET content = '', meta = NULL, sig = '', del_by = ?3, del_ts = ?4
+        "DELETE FROM reactions WHERE msg_id IN
+             (SELECT id FROM messages WHERE author = ?1 AND seq > ?2)",
+        params![user, since_seq],
+    )?;
+    conn.execute(
+        "UPDATE messages SET content = '', meta = NULL, sig = '', edit_sig = NULL,
+             del_by = ?3, del_ts = ?4
          WHERE author = ?1 AND seq > ?2 AND del_ts IS NULL",
         params![user, since_seq, by, now],
     )?;
@@ -821,30 +1033,81 @@ mod tests {
             .unwrap();
         for i in 0..7 {
             let r = db
-                .insert_message(&format!("id{i}"), "c", "u", &format!("m{i}"), None, i, "s")
+                .insert_message(
+                    &format!("id{i}"),
+                    "c",
+                    "u",
+                    &format!("m{i}"),
+                    None,
+                    None,
+                    i,
+                    "s",
+                )
                 .unwrap();
             assert!(matches!(r, InsertMessage::Inserted(_)));
         }
-        let (page, more) = db.history("c", None, 3).unwrap();
-        assert!(more);
+        let (page, more, newer) = db.history("c", Page::Newest, 3, "u").unwrap();
+        assert!(more && !newer);
         assert_eq!(
             page.iter().map(|m| m.content.as_str()).collect::<Vec<_>>(),
             ["m4", "m5", "m6"]
         );
-        let (page, more) = db.history("c", Some(page[0].seq), 10).unwrap();
-        assert!(!more);
+        let (page, more, newer) = db.history("c", Page::Before(page[0].seq), 10, "u").unwrap();
+        assert!(!more && newer);
         assert_eq!(page.len(), 4);
         assert_eq!(page[0].content, "m0");
+        // Around the fourth message, and on from there.
+        let (page, more, newer) = db.history("c", Page::Around(4), 4, "u").unwrap();
+        let texts = |page: &[Message]| page.iter().map(|m| m.content.clone()).collect::<Vec<_>>();
+        assert_eq!(texts(&page), ["m1", "m2", "m3", "m4", "m5"]);
+        assert!(more && newer);
+        let (page, _, newer) = db.history("c", Page::After(page[4].seq), 10, "u").unwrap();
+        assert_eq!(texts(&page), ["m6"]);
+        assert!(!newer);
+
+        // Reactions are counted per emoji, and each reader sees their own.
+        assert_eq!(
+            db.set_reaction("id6", "u", "👍", true, 1, "s", 2).unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            db.set_reaction("id6", "u", "👍", true, 1, "s", 2).unwrap(),
+            Some(false)
+        );
+        assert_eq!(
+            db.set_reaction("id6", "v", "👍", true, 2, "s", 2).unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            db.set_reaction("id6", "v", "🎉", true, 3, "s", 2).unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            db.set_reaction("id6", "v", "🔥", true, 4, "s", 2).unwrap(),
+            None
+        );
+        let (page, _, _) = db.history("c", Page::Newest, 1, "u").unwrap();
+        let seen: Vec<_> = page[0]
+            .reactions
+            .iter()
+            .map(|r| (r.e.as_str(), r.n, r.me))
+            .collect();
+        assert_eq!(seen, [("👍", 2, true), ("🎉", 1, false)]);
+        assert_eq!(
+            db.set_reaction("id6", "u", "👍", false, 5, "s", 2).unwrap(),
+            Some(true)
+        );
+        assert_eq!(db.reactions("id6").unwrap().len(), 2);
         assert_eq!(db.channel("c").unwrap().unwrap().last_seq, 7);
     }
 
     #[test]
     fn duplicate_message_ids_are_rejected() {
         let db = Db::in_memory().unwrap();
-        db.insert_message("same", "c", "u", "a", None, 0, "s")
+        db.insert_message("same", "c", "u", "a", None, None, 0, "s")
             .unwrap();
         let r = db
-            .insert_message("same", "c", "u", "b", Some("{}"), 0, "s")
+            .insert_message("same", "c", "u", "b", Some("{}"), None, 0, "s")
             .unwrap();
         assert!(matches!(r, InsertMessage::DuplicateId));
     }
