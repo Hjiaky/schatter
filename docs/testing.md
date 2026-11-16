@@ -40,6 +40,8 @@ Nothing here can be checked by a program on the real server.
   after the pointer stops; so does the pointer.
 - [ ] **All screens in full screen.** With two screens watched, the button with two panes puts
   both on the full screen side by side. Escape leaves it.
+- [ ] **Red dot on the tab.** In a call and not muted, or sharing a screen: the tab's icon has a
+  red dot. Muted and not sharing, or out of the call: it is gone.
 - [ ] **Screen share with sound.** A shares a browser tab with audio. B hears it.
 - [ ] **Mute by a moderator.** A: member menu of B → "Mute in voice". Nobody hears B, B cannot
   undo it. A: "Allow to speak again" → B is heard again.

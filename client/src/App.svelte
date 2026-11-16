@@ -16,6 +16,13 @@
     const n = app.mentionTotal;
     document.title = n > 0 ? `(${n}) Schatter` : 'Schatter';
   });
+
+  // The tab icon gets a red dot while this tab sends your microphone or your screen.
+  $effect(() => {
+    const voice = app.voice;
+    const live = voice.status === 'connected' && (!voice.muted || voice.sharing);
+    document.getElementById('favicon')?.setAttribute('href', live ? '/favicon-live.svg' : '/favicon.svg');
+  });
 </script>
 
 {#if !app.identity.name}

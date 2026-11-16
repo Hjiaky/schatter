@@ -349,6 +349,8 @@ try {
   await connected(gus);
   await hears(olivia, gusId);
   await hears(gus, oliviaId);
+  const tabIcon = (page) => page.evaluate(() => document.getElementById('favicon').getAttribute('href'));
+  if ((await tabIcon(gus)) !== '/favicon-live.svg') throw new Error('no red dot on the tab icon while in voice');
   step('two people in a voice channel hear each other');
 
   // A threshold nothing reaches: the gate closes and the other one hears nothing.
@@ -458,6 +460,7 @@ try {
   await olivia
     .locator(`[data-testid="voice-user-${gusId}"][data-speaking="false"]`)
     .waitFor();
+  if ((await tabIcon(gus)) !== '/favicon.svg') throw new Error('red dot on the tab icon while muted');
   step('muting stops the audio for everyone else');
 
   await mei.getByTestId('voice-leave').click();
