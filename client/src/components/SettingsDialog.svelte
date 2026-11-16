@@ -4,6 +4,7 @@
   import { MAX_NAME_LEN } from '../lib/protocol';
   import { GATE_MAX_DB, GATE_MIN_DB, keyLabel } from '../lib/settings.svelte';
   import { copyText, shortId } from '../lib/util';
+  import Avatar from './Avatar.svelte';
   import Modal from './Modal.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
@@ -47,6 +48,22 @@
       if (notifyDenied) s.notifications = false;
     }
     changed(false);
+  }
+
+  let pictureInput = $state<HTMLInputElement>();
+  let pictureError = $state<string | null>(null);
+
+  async function choosePicture(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    try {
+      pictureError = null;
+      await app.setAvatar(file);
+    } catch (err) {
+      pictureError = (err as Error).message;
+    }
   }
 
   function saveName(e: SubmitEvent) {
@@ -133,6 +150,27 @@
         <button class="btn primary" data-testid="settings-name-save">Save</button>
       {/if}
     </form>
+  </section>
+
+  <section>
+    <h3>Picture</h3>
+    <div class="line picture">
+      <Avatar id={app.identity.pub} name={app.identity.name} size={56} src={app.avatar ?? undefined} />
+      <button class="btn" data-testid="avatar-choose" onclick={() => pictureInput?.click()}>Choose a picture</button>
+      {#if app.avatar}
+        <button class="btn quiet" data-testid="avatar-remove" onclick={() => app.setAvatar(null)}>Remove</button>
+      {/if}
+      <input
+        bind:this={pictureInput}
+        type="file"
+        accept="image/png,image/jpeg,image/gif"
+        hidden
+        data-testid="avatar-file"
+        onchange={choosePicture}
+      />
+    </div>
+    <p class="hint">PNG, JPEG or GIF. Shown to the members of every server you are on.</p>
+    {#if pictureError}<p class="error-text" role="alert">{pictureError}</p>{/if}
   </section>
 
   <section>
@@ -402,6 +440,10 @@
   .grow {
     flex: 1;
     min-width: 0;
+  }
+
+  .picture {
+    align-items: center;
   }
 
   .key {

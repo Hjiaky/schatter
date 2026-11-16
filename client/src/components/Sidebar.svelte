@@ -163,7 +163,7 @@
               data-testid="menu-rename"
               onclick={() => menu(() => (app.dialog = { kind: 'rename-server', conn }))}
             >
-              Rename server
+              Server name and picture
             </button>
           {/if}
           <button class="menu-item" role="menuitem" onclick={() => menu(() => void copyText(conn.base))}>
@@ -199,7 +199,7 @@
                 aria-current={c.id === conn.activeChannel ? 'page' : undefined}
                 onclick={() => app.selectChannel(conn, c.id)}
               >
-                <Avatar id={c.peer ?? ''} name={conn.channelLabel(c)} size={20} />
+                <Avatar id={c.peer ?? ''} name={conn.channelLabel(c)} size={20} src={conn.avatarOf(c.peer ?? '')} />
                 <span class="truncate">{conn.channelLabel(c)}</span>
                 {#if conn.mentions[c.id]}
                   <span class="badge" data-testid="dm-badge">{conn.mentions[c.id]}</span>
@@ -316,6 +316,7 @@
                       id={o.user}
                       name={conn.memberName(o.user)}
                       size={24}
+                      src={conn.avatarOf(o.user)}
                       speaking={here && !!voice.speaking[o.user]}
                     />
                     <span class="truncate">{conn.memberName(o.user)}</span>
@@ -451,6 +452,7 @@
       id={app.identity.pub}
       name={app.identity.name}
       size={32}
+      src={app.avatar ?? conn?.pictureUrl(conn.me?.avatar)}
       speaking={!!voice.conn?.me && !!voice.speaking[voice.conn.me.id]}
     />
     <span class="truncate">{app.identity.name}</span>

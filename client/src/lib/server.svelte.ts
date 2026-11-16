@@ -16,6 +16,7 @@ import {
   type Ban,
   type InviteInfo,
   type MemberInfo,
+  type Presence,
   type MetaFields,
   type NotifyLevel,
   type Perm,
@@ -171,6 +172,8 @@ export class ServerConn {
     more: false,
   });
   memberInfo = $state<Record<string, MemberInfo>>({});
+  /** How members are connected, as last asked. */
+  presence = $state<Record<string, Presence>>({});
   /** Replied-to messages that are not in the loaded part of a channel. */
   previews = $state<Record<string, Preview>>({});
   /** Message the view should scroll to and mark, after a jump. */
@@ -316,6 +319,24 @@ export class ServerConn {
   occupants(channelId: string): VoiceState[] {
     const out = Object.values(this.voice).filter((v) => v.channel === channelId);
     return out.sort((a, b) => this.memberName(a.user).localeCompare(this.memberName(b.user)));
+  }
+
+  /** Address of the picture with this hash on this server. */
+  pictureUrl(hash: string | undefined): string | undefined {
+    return hash ? `${this.base}/api/avatar/${hash}` : undefined;
+  }
+
+  avatarOf(user: string): string | undefined {
+    return this.pictureUrl(this.members[user]?.avatar);
+  }
+
+  get iconUrl(): string | undefined {
+    return this.pictureUrl(this.info?.icon);
+  }
+
+  /** Largest picture this server takes: bytes of the file, pixels a side. */
+  get pictureLimits(): [number, number] {
+    return [this.info?.limits?.avatar ?? 256 * 1024, this.info?.limits?.avatar_side ?? 1024];
   }
 
   memberName(id: string): string {
@@ -614,6 +635,9 @@ export class ServerConn {
         this.audit = { entries: older ? [...this.audit.entries, ...entries] : entries, more: msg.more };
         break;
       }
+      case 'presence':
+        this.presence[msg.presence.user] = msg.presence;
+        break;
       case 'member_info':
         this.memberInfo[msg.info.user] = msg.info;
         if (msg.info.invited_by) this.wantName(msg.info.invited_by);
@@ -1231,6 +1255,24 @@ export class ServerConn {
 
   setName(name: string): void {
     this.send({ t: 'set_name', name });
+  }
+
+  /** `picture` is a `data:` URL, or null to remove the picture. */
+  setAvatar(picture: string | null): void {
+    if (this.has('avatar')) this.send({ t: 'set_avatar', data: picture?.split(',')[1] });
+  }
+
+  setIcon(picture: string | null): void {
+    this.send({ t: 'set_icon', data: picture?.split(',')[1] });
+  }
+
+  loadPresence(user: string): void {
+    if (this.has('presence')) this.send({ t: 'presence_get', user });
+  }
+
+  /** The person here did something just now. */
+  active(): void {
+    if (this.connected && this.has('presence')) this.send({ t: 'active' });
   }
 
   /**

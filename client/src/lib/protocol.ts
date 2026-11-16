@@ -13,9 +13,11 @@ export interface ServerInfo {
   version: string;
   /** What the server can do beyond protocol v1. Absent on older servers. */
   features?: string[];
-  limits?: { content: number; meta: number; name: number; channel_name: number };
+  limits?: { content: number; meta: number; name: number; channel_name: number; avatar?: number; avatar_side?: number };
   /** Whether every member may create invites, not only moderators. */
   member_invites?: boolean;
+  /** The server's picture: `/api/avatar/{icon}`. */
+  icon?: string;
 }
 
 export interface Member {
@@ -29,6 +31,34 @@ export interface Member {
   muted_until?: number;
   /** Ids of the groups the member is in. */
   groups?: string[];
+  /** Their picture: `/api/avatar/{avatar}`. */
+  avatar?: string;
+}
+
+/** How someone is connected right now. Times are unix ms. */
+export interface Presence {
+  user: string;
+  joined_at: number;
+  online_since?: number;
+  active_at?: number;
+  /** Connections they have open (tabs, devices). */
+  devices: number;
+  voice?: VoiceLink;
+}
+
+/** A voice connection as the server measures it. "Up" is from them to the server. */
+export interface VoiceLink {
+  since: number;
+  /** Round trip in milliseconds. */
+  rtt?: number;
+  /** Share of packets lost, 0..1. */
+  loss_up?: number;
+  loss_down?: number;
+  bytes_up: number;
+  bytes_down: number;
+  /** Bytes per second. */
+  rate_up: number;
+  rate_down: number;
 }
 
 export interface Ban {
@@ -219,6 +249,10 @@ export type ClientMsg =
   | { t: 'dm_policy'; allow: 'everyone' | 'nobody' }
   | { t: 'notify_set'; scope: string; level: NotifyLevel | null }
   | { t: 'set_name'; name: string }
+  | { t: 'presence_get'; user: string }
+  | { t: 'active' }
+  | { t: 'set_avatar'; data?: string }
+  | { t: 'set_icon'; data?: string }
   | { t: 'channel_create'; name: string; kind: ChannelKind }
   | { t: 'channel_delete'; id: string }
   | { t: 'server_rename'; name: string }
@@ -272,6 +306,7 @@ export type ServerMsg =
   | { t: 'bans'; bans: Ban[] }
   | { t: 'audit'; entries: AuditEntry[]; more: boolean }
   | { t: 'member_info'; info: MemberInfo }
+  | { t: 'presence'; presence: Presence }
   | { t: 'voice_state'; state: VoiceState }
   | { t: 'voice_answer'; sdp: string }
   | { t: 'voice_offer'; sdp: string; screen?: ScreenSlots }

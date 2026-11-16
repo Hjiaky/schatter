@@ -5,7 +5,7 @@ cannot be automated (sound, pictures, system notifications). Tick a line when it
 hosted server; write the date and what went wrong under it when it did not.
 
 Automated, and not repeated here: `cargo test -p schatter-server` (rules of the protocol,
-permissions, direct messages, moderation) and `node e2e/smoke.mjs` (30 steps in two to three
+permissions, direct messages, moderation) and `node e2e/smoke.mjs` (35 steps in two to three
 browsers, with fake microphone and screen).
 
 **Setup:** two people, or two browser profiles (a private window counts as a second person). "A" is
@@ -73,6 +73,23 @@ Built 2026-11-16, not deployed. A program checked it with a made-up tone; nobody
   on with it, the meter follows.
 - [ ] **Firefox, Safari, phone.** The gate works there too; on a phone, voice comes back after an
   incoming call or after the screen was locked.
+
+## Pictures and member details
+
+Built 2026-11-17, not deployed. Checked by a program with a one-pixel picture.
+
+- [ ] **Own picture.** Settings → Picture → a JPEG from a phone (large). It appears round and
+  sharp in the member list, in the chat, in voice and in direct messages, for B too.
+- [ ] **GIF.** A small animated GIF moves. One that is too large is refused with a reason, and the
+  old picture stays.
+- [ ] **Remove.** "Remove" brings the initials back for everyone.
+- [ ] **Second device.** The same identity on a phone: the picture is there without setting it again.
+- [ ] **Server picture.** Server menu → "Server name and picture": the picture replaces the
+  initials in the server rail for everyone. Only the owner has the menu entry.
+- [ ] **Member card.** Click a member: "Connected for" and "Idle for" are right. Leave the keyboard
+  alone for two minutes: "Idle for" counts up for the others. Speaking in voice counts as active.
+- [ ] **Details.** Open "Details" on someone in voice: ping, loss and data rates are there and
+  change every few seconds. No network address anywhere.
 
 ## Moderation
 

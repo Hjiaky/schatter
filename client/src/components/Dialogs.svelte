@@ -3,7 +3,7 @@
   import { app } from '../lib/app.svelte';
   import { autofocus } from '../lib/actions';
   import { MAX_CHANNEL_NAME_LEN, MAX_NAME_LEN, type ChannelKind, type NotifyLevel } from '../lib/protocol';
-  import { cleanName, copyText } from '../lib/util';
+  import { cleanName, copyText, preparePicture } from '../lib/util';
   import Modal from './Modal.svelte';
   import ChannelSettings from './ChannelSettings.svelte';
   import Moderation from './Moderation.svelte';
@@ -68,6 +68,21 @@
     if (!name) return;
     dialog.conn.renameServer(name);
     close();
+  }
+
+  let iconInput = $state<HTMLInputElement>();
+
+  async function chooseIcon(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || dialog?.kind !== 'rename-server') return;
+    try {
+      error = null;
+      dialog.conn.setIcon(await preparePicture(file, ...dialog.conn.pictureLimits));
+    } catch (err) {
+      error = (err as Error).message;
+    }
   }
 
   function moderate(e: SubmitEvent) {
@@ -197,7 +212,34 @@
     </form>
   </Modal>
 {:else if dialog?.kind === 'rename-server'}
-  <Modal title="Rename server" onclose={close}>
+  <Modal title="Server name and picture" onclose={close}>
+    {#if dialog.conn.has('avatar')}
+      <div class="field">
+        <span class="label">Picture</span>
+        <div class="icon-row">
+          {#if dialog.conn.iconUrl}
+            <img class="server-icon" src={dialog.conn.iconUrl} alt="" />
+          {/if}
+          <button type="button" class="btn" data-testid="icon-choose" onclick={() => iconInput?.click()}>
+            Choose a picture
+          </button>
+          {#if dialog.conn.iconUrl}
+            <button type="button" class="btn quiet" data-testid="icon-remove" onclick={() => dialog.conn.setIcon(null)}>
+              Remove
+            </button>
+          {/if}
+          <input
+            bind:this={iconInput}
+            type="file"
+            accept="image/png,image/jpeg,image/gif"
+            hidden
+            data-testid="icon-file"
+            onchange={chooseIcon}
+          />
+        </div>
+        {#if error}<p class="error-text" role="alert">{error}</p>{/if}
+      </div>
+    {/if}
     <form onsubmit={renameServer}>
       <label class="field">
         <span class="label">Name</span>
@@ -461,5 +503,18 @@
   .seg button[aria-checked='true'] {
     background: var(--bg-2);
     color: var(--text);
+  }
+
+  .icon-row {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+  }
+
+  .server-icon {
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    object-fit: cover;
   }
 </style>

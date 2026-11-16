@@ -421,7 +421,7 @@
       >
         <div class="gutter">
           {#if head}
-            <Avatar id={m.author} name={conn.memberName(m.author)} size={36} />
+            <Avatar id={m.author} name={conn.memberName(m.author)} size={36} src={conn.avatarOf(m.author)} />
           {/if}
         </div>
         <div class="body">

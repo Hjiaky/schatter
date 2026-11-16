@@ -3,7 +3,7 @@
   import { app } from '../lib/app.svelte';
   import { rankOf, type Member, type Role } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
-  import { copyText, shortId } from '../lib/util';
+  import { copyText, formatBytes, formatDay, formatSpan, shortId } from '../lib/util';
   import Avatar from './Avatar.svelte';
 
   let { conn }: { conn: ServerConn } = $props();
@@ -20,6 +20,22 @@
   const online = $derived(sorted.filter((m) => m.online));
   const offline = $derived(sorted.filter((m) => !m.online));
   const isOwner = $derived(conn.me?.role === 'owner');
+
+  // While someone's card is open, how they are connected is asked for anew
+  // every few seconds, and the clock the durations are counted from ticks.
+  let now = $state(Date.now());
+  $effect(() => {
+    const user = openFor;
+    if (!user || !conn.has('presence')) return;
+    const ask = () => {
+      now = Date.now();
+      conn.loadPresence(user);
+    };
+    ask();
+    const timer = setInterval(ask, 4000);
+    return () => clearInterval(timer);
+  });
+  const percent = (share: number | undefined) => (share === undefined ? '–' : `${(share * 100).toFixed(1)} %`);
 
   function toggle(id: string) {
     copied = false;
@@ -63,7 +79,7 @@
               aria-expanded={openFor === m.id}
               onclick={() => toggle(m.id)}
             >
-              <Avatar id={m.id} name={m.name} size={28} dim={!m.online} />
+              <Avatar id={m.id} name={m.name} size={28} dim={!m.online} src={conn.pictureUrl(m.avatar)} />
               <span class="truncate">{m.name}</span>
               {#each conn.groups.filter((g) => m.groups?.includes(g.id)) as g (g.id)}
                 <span class="tag" title={g.name} style:background={g.color ?? 'var(--text-3)'}></span>
@@ -80,6 +96,50 @@
                   <span class="truncate">{m.name}{m.id === conn.me?.id ? ' (you)' : ''}</span>
                   <span class="hint mono" title={m.id}>{shortId(m.id)}</span>
                 </p>
+                {#if conn.presence[m.id]}
+                  {@const p = conn.presence[m.id]}
+                  {@const idle = now - (p.active_at ?? now)}
+                  <dl class="facts" data-testid="presence">
+                    {#if p.online_since}
+                      <dt>Connected for</dt>
+                      <dd data-testid="presence-online">{formatSpan(now - p.online_since)}</dd>
+                      <dt>Idle for</dt>
+                      <dd>{idle < 60_000 ? 'active now' : formatSpan(idle)}</dd>
+                    {:else}
+                      <dt>Connected</dt>
+                      <dd>no</dd>
+                    {/if}
+                  </dl>
+                  <details class="more">
+                    <summary data-testid="presence-details">Details</summary>
+                    <dl class="facts">
+                      <dt>Member since</dt>
+                      <dd>{formatDay(p.joined_at)}</dd>
+                      {#if p.online_since}
+                        <dt>Devices</dt>
+                        <dd>{p.devices}</dd>
+                      {/if}
+                      {#if p.voice}
+                        <dt>In voice for</dt>
+                        <dd>{formatSpan(now - p.voice.since)}</dd>
+                        <dt>Ping</dt>
+                        <dd>{p.voice.rtt === undefined ? '–' : `${Math.round(p.voice.rtt)} ms`}</dd>
+                        <dt>Packets lost, sending</dt>
+                        <dd>{percent(p.voice.loss_up)}</dd>
+                        <dt>Packets lost, receiving</dt>
+                        <dd>{percent(p.voice.loss_down)}</dd>
+                        <dt>Sending</dt>
+                        <dd>{formatBytes(p.voice.rate_up)}/s</dd>
+                        <dt>Receiving</dt>
+                        <dd>{formatBytes(p.voice.rate_down)}/s</dd>
+                        <dt>Sent in all</dt>
+                        <dd>{formatBytes(p.voice.bytes_up)}</dd>
+                        <dt>Received in all</dt>
+                        <dd>{formatBytes(p.voice.bytes_down)}</dd>
+                      {/if}
+                    </dl>
+                  </details>
+                {/if}
                 {#if conn.has('dm') && m.id !== conn.me?.id}
                   <button
                     class="menu-item"
@@ -276,5 +336,29 @@
   .who {
     display: grid;
     padding: var(--s1) var(--s3) var(--s2);
+  }
+
+  .facts {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 2px var(--s3);
+    margin: 0;
+    padding: 0 var(--s3) var(--s2);
+    font-size: var(--fs-s);
+    color: var(--text-2);
+  }
+
+  .facts dd {
+    margin: 0;
+    text-align: right;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .more summary {
+    padding: 0 var(--s3) var(--s2);
+    font-size: var(--fs-s);
+    color: var(--text-2);
+    cursor: pointer;
   }
 </style>

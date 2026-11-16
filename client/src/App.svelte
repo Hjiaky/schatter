@@ -17,6 +17,11 @@
     document.title = n > 0 ? `(${n}) Schatter` : 'Schatter';
   });
 
+  // Speaking counts as being there, like typing and clicking do.
+  $effect(() => {
+    if (app.voice.micOpen && app.voice.status === 'connected' && !app.voice.muted) app.noteActive();
+  });
+
   // The tab icon gets a red dot while this tab sends your microphone or your screen.
   $effect(() => {
     const voice = app.voice;
@@ -24,6 +29,8 @@
     document.getElementById('favicon')?.setAttribute('href', live ? '/favicon-live.svg' : '/favicon.svg');
   });
 </script>
+
+<svelte:window onkeydown={() => app.noteActive()} onpointerdown={() => app.noteActive()} />
 
 {#if !app.identity.name}
   <Welcome />

@@ -89,6 +89,72 @@ const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numer
 const fullFmt = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
 
 export const formatTime = (ms: number) => timeFmt.format(ms);
+
+/** A length of time in the two largest units that matter: `2 h 5 min`, `40 s`. */
+export function formatSpan(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s} s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
+  return `${Math.floor(h / 24)} d ${h % 24} h`;
+}
+
+export function formatBytes(n: number): string {
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+const PICTURE_SIDE = 256;
+
+/**
+ * Turns a chosen file into the picture that is uploaded, as a `data:` URL.
+ * PNG and JPEG are cut to a square and scaled down. A GIF is sent as it is,
+ * because redrawing it would stop it moving, so it has to fit by itself.
+ */
+export async function preparePicture(file: File, maxBytes: number, maxSide: number): Promise<string> {
+  if (!['image/png', 'image/jpeg', 'image/gif'].includes(file.type)) {
+    throw new Error('A picture is a PNG, JPEG or GIF file.');
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode().catch(() => {
+      throw new Error('This file is not a picture the browser can read.');
+    });
+    let blob: Blob = file;
+    if (file.type === 'image/gif') {
+      if (img.naturalWidth > maxSide || img.naturalHeight > maxSide) {
+        throw new Error(`A GIF may be at most ${maxSide} pixels wide and high.`);
+      }
+    } else {
+      const side = Math.min(PICTURE_SIDE, img.naturalWidth, img.naturalHeight);
+      const cut = Math.min(img.naturalWidth, img.naturalHeight);
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = side;
+      canvas
+        .getContext('2d')
+        ?.drawImage(img, (img.naturalWidth - cut) / 2, (img.naturalHeight - cut) / 2, cut, cut, 0, 0, side, side);
+      const made = await new Promise<Blob | null>((done) => canvas.toBlob(done, file.type, 0.9));
+      if (!made) throw new Error('The picture could not be prepared.');
+      blob = made;
+    }
+    if (blob.size > maxBytes) {
+      throw new Error(`The picture is too large: at most ${Math.floor(maxBytes / 1024)} KB.`);
+    }
+    return await new Promise<string>((done, fail) => {
+      const reader = new FileReader();
+      reader.onload = () => done(String(reader.result));
+      reader.onerror = () => fail(new Error('The picture could not be read.'));
+      reader.readAsDataURL(blob);
+    });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
 export const formatFull = (ms: number) => fullFmt.format(ms);
 
 export function dayKey(ms: number): string {

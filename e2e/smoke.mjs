@@ -333,6 +333,43 @@ try {
   const hears = (page, id) =>
     page.locator(`[data-testid="voice-user-${id}"][data-speaking="true"]`).waitFor();
 
+  // --- pictures and who is connected how ---------------------------------
+  const dot = {
+    name: 'dot.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    ),
+  };
+  const shown = (page, selector) =>
+    waitFor(`a picture at ${selector}`, () =>
+      page.evaluate((sel) => (document.querySelector(sel)?.naturalWidth > 0 ? true : null), selector),
+    );
+  await gus.getByTestId('open-settings').click();
+  await gus.getByTestId('avatar-file').setInputFiles(dot);
+  await gus.getByTestId('avatar-remove').waitFor();
+  await gus.keyboard.press('Escape');
+  await shown(olivia, `[data-testid="member-${gusId}"] img`);
+  await shown(gus, '[data-testid="open-settings"] img');
+  step('a member sets a picture and the others see it');
+
+  await olivia.getByTestId('server-menu').click();
+  await olivia.getByTestId('menu-rename').click();
+  await olivia.getByTestId('icon-file').setInputFiles(dot);
+  await olivia.getByTestId('icon-remove').waitFor();
+  await olivia.keyboard.press('Escape');
+  await shown(gus, 'nav[aria-label="Servers"] img');
+  step('the owner gives the server a picture');
+
+  await olivia.getByTestId(`member-${gusId}`).click();
+  await olivia.getByTestId('presence-online').waitFor();
+  await olivia.getByTestId('presence-details').click();
+  await olivia.getByText('Member since').waitFor();
+  await shot(olivia, 'member-details');
+  await olivia.keyboard.press('Escape');
+  step('a member card says since when someone is connected, with details on request');
+
   // The microphone test in the settings works without a call.
   await olivia.getByTestId('open-settings').click();
   await olivia.getByTestId('mic-test').click();

@@ -3,11 +3,12 @@ import { plainText } from './markup';
 import { MAX_NAME_LEN, type ChannelKind, type Message } from './protocol';
 import { ServerConn, type ConnHooks } from './server.svelte';
 import { Settings } from './settings.svelte';
-import { cleanName, loadJson, parseHashParams, parseServerAddress, saveJson } from './util';
+import { cleanName, loadJson, parseHashParams, parseServerAddress, saveJson, preparePicture } from './util';
 import { Voice } from './voice.svelte';
 
 const SERVERS_KEY = 'schatter.servers';
 const ACTIVE_KEY = 'schatter.active';
+const AVATAR_KEY = 'schatter.avatar';
 
 interface SavedServer {
   base: string;
@@ -50,7 +51,11 @@ export class App {
     identity: () => this.identity,
     isViewing: (conn, channelId) =>
       this.focused && this.active === conn && conn.activeChannel === channelId && this.dialog === null,
-    onReady: (conn) => this.voice.onConnReady(conn),
+    onReady: (conn) => {
+      this.voice.onConnReady(conn);
+      // The picture goes with the identity: a server that has none of us yet gets it.
+      if (this.avatar && !conn.me?.avatar) conn.setAvatar(this.avatar);
+    },
     onDisconnected: (conn) => this.voice.onConnDisconnected(conn),
     onInfo: () => this.persistServers(),
     onUnseen: (conn, m, ping) => this.notify(conn, m, ping),
@@ -209,6 +214,35 @@ export class App {
       this.activeBase = this.servers[0]?.base ?? null;
       saveJson(ACTIVE_KEY, this.activeBase);
     }
+  }
+
+  /** Our own picture as a `data:` URL; kept here so every server we join gets it. */
+  avatar = $state<string | null>(loadJson<string | null>(AVATAR_KEY, null));
+
+  /** Set or remove the picture here and on every connected server. Throws with the reason. */
+  async setAvatar(file: File | null): Promise<void> {
+    // Prepared for the strictest of the servers, so that all of them take it.
+    const limits = this.servers.filter((s) => s.connected).map((s) => s.pictureLimits);
+    const picture = file
+      ? await preparePicture(
+          file,
+          Math.min(256 * 1024, ...limits.map((l) => l[0])),
+          Math.min(1024, ...limits.map((l) => l[1])),
+        )
+      : null;
+    this.avatar = picture;
+    saveJson(AVATAR_KEY, picture);
+    for (const s of this.servers) if (s.connected) s.setAvatar(picture);
+  }
+
+  private lastActive = 0;
+
+  /** The person did something. Told to the servers at most twice a minute. */
+  noteActive(): void {
+    const now = Date.now();
+    if (now - this.lastActive < 30_000) return;
+    this.lastActive = now;
+    for (const s of this.servers) s.active();
   }
 
   /** Set the display name here and on every connected server. */

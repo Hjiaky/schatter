@@ -16,7 +16,11 @@
       data-testid="server-{s.host}"
       onclick={() => app.selectServer(s.base)}
     >
-      <span class="glyph">{initials(s.name)}</span>
+      {#if s.iconUrl}
+        <img class="icon" src={s.iconUrl} alt="" draggable="false" />
+      {:else}
+        <span class="glyph">{initials(s.name)}</span>
+      {/if}
       {#if s.mentionTotal > 0}
         <span class="count" aria-label="{s.mentionTotal} mentions">{s.mentionTotal}</span>
       {:else if s.hasUnread && s.base !== app.activeBase}
@@ -36,6 +40,13 @@
 </nav>
 
 <style>
+  .icon {
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    object-fit: cover;
+  }
+
   .count {
     position: absolute;
     right: -2px;
