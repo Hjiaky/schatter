@@ -3,7 +3,18 @@
   import type { ServerConn } from '../lib/server.svelte';
   import Icon from './Icon.svelte';
 
-  let { user, conn, single }: { user: string; conn: ServerConn; single: boolean } = $props();
+  let {
+    user,
+    conn,
+    single,
+    onfullall,
+  }: {
+    user: string;
+    conn: ServerConn;
+    single: boolean;
+    /** Put every watched screen on the full screen together; absent when there is only one. */
+    onfullall?: () => void;
+  } = $props();
 
   const voice = app.voice;
   const stream = $derived(voice.screens[user]);
@@ -32,22 +43,43 @@
     video.volume = volume;
   });
 
+  // The controls lie over the picture, so they go away when the pointer rests.
+  let active = $state(false);
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  function wake() {
+    active = true;
+    clearTimeout(idle);
+    idle = setTimeout(() => (active = false), 2500);
+  }
+  $effect(() => () => clearTimeout(idle));
+
   function toggleFull() {
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
     else void tile?.requestFullscreen?.().catch(() => {});
   }
 </script>
 
-<svelte:document onfullscreenchange={() => (full = document.fullscreenElement === tile)} />
+<!-- Full when this tile is on the full screen, or the stage around it is. -->
+<svelte:document
+  onfullscreenchange={() => (full = !!tile && !!document.fullscreenElement?.contains(tile))}
+/>
 
-<figure class="tile" class:single class:full bind:this={tile} data-testid="screen-tile-{user}">
-  <div class="frame">
-    <!-- svelte-ignore a11y_media_has_caption -->
-    <video bind:this={video} autoplay playsinline ondblclick={toggleFull}></video>
-    {#if !stream}
-      <span class="breath wait" aria-label="Waiting for the screen"></span>
-    {/if}
-  </div>
+<figure
+  class="tile"
+  class:single
+  class:full
+  class:active
+  bind:this={tile}
+  data-testid="screen-tile-{user}"
+  onpointermove={wake}
+  onpointerdown={wake}
+  onpointerleave={() => (active = false)}
+>
+  <!-- svelte-ignore a11y_media_has_caption -->
+  <video bind:this={video} autoplay playsinline ondblclick={toggleFull}></video>
+  {#if !stream}
+    <span class="breath wait" aria-label="Waiting for the screen"></span>
+  {/if}
   <figcaption>
     <span class="truncate">{name}</span>
     <span class="controls">
@@ -76,6 +108,17 @@
           <Icon name={muted || voice.deafened ? 'speaker-off' : 'speaker'} size={16} />
         </button>
       {/if}
+      {#if onfullall && !full}
+        <button
+          class="icon-btn"
+          data-testid="screen-full-all"
+          aria-label="All screens in full screen"
+          title="All screens in full screen"
+          onclick={onfullall}
+        >
+          <Icon name="tiles" size={16} />
+        </button>
+      {/if}
       <button
         class="icon-btn"
         data-testid="screen-full-{user}"
@@ -100,17 +143,12 @@
 
 <style>
   .tile {
+    position: relative;
     margin: 0;
     min-width: 0;
-    display: grid;
-    gap: var(--s1);
-  }
-
-  .frame {
-    position: relative;
+    min-height: 120px;
     display: grid;
     place-items: center;
-    min-height: 120px;
     border-radius: var(--radius);
     background: var(--bg-0);
     overflow: hidden;
@@ -132,13 +170,29 @@
     position: absolute;
   }
 
+  /* Name and controls lie over the bottom of the picture while the pointer moves. */
   figcaption {
+    position: absolute;
+    inset: auto 0 0 0;
     display: flex;
     align-items: center;
     gap: var(--s2);
-    min-height: 32px;
+    min-height: 40px;
+    padding: var(--s4) var(--s3) var(--s1);
     font-size: var(--fs-s);
-    color: var(--text-2);
+    color: #fff;
+    background: linear-gradient(transparent, rgb(0 0 0 / 0.7));
+    opacity: 0;
+    transition: opacity 0.14s var(--ease);
+  }
+
+  .tile.active figcaption,
+  .tile:focus-within figcaption {
+    opacity: 1;
+  }
+
+  figcaption :global(.icon-btn) {
+    color: #fff;
   }
 
   .controls {
@@ -146,43 +200,31 @@
     display: flex;
     align-items: center;
     gap: var(--s1);
-    opacity: 0;
-    transition: opacity 0.14s var(--ease);
-  }
-
-  .tile:hover .controls,
-  .tile:focus-within .controls {
-    opacity: 1;
-  }
-
-  @media (hover: none) {
-    .controls {
-      opacity: 1;
-    }
   }
 
   .vol {
     width: 88px;
-    accent-color: var(--accent);
+    accent-color: #fff;
   }
 
-  .tile:fullscreen {
-    grid-template-rows: minmax(0, 1fr) auto;
-    padding: var(--s2) var(--s4);
-    background: var(--bg-0);
-  }
-
-  .tile:fullscreen .frame {
-    border-radius: 0;
+  /* On the full screen (alone, or with the others) the picture fills its place.
+     Laid over the tile: a height in percent of a row sized by its content is no
+     limit, and the picture would grow past the bottom of the screen. */
+  .tile.full {
+    height: 100%;
     min-height: 0;
+    border-radius: 0;
+    background: #000;
   }
 
-  /* Laid over the frame: `height: 100%` of a grid row sized by its content
-     is no limit, and the picture then grew past the bottom of the screen. */
-  .tile:fullscreen video {
+  .tile.full video {
     position: absolute;
     inset: 0;
     height: 100%;
     max-height: none;
+  }
+
+  .tile.full:not(.active) {
+    cursor: none;
   }
 </style>

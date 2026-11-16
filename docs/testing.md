@@ -35,6 +35,11 @@ Nothing here can be checked by a program on the real server.
   while they speak, and hears them.
 - [ ] **Screen share.** A shares a screen. B sees a tile, clicks it, sees the picture. A stops; the
   tile disappears for B. Not confirmed since the fix of 2026-11-15.
+- [ ] **Full screen.** The expand button on a watched screen: the whole picture is visible, nothing
+  cut off at the bottom. Name and controls lie over the picture and go away about two seconds
+  after the pointer stops; so does the pointer.
+- [ ] **All screens in full screen.** With two screens watched, the button with two panes puts
+  both on the full screen side by side. Escape leaves it.
 - [ ] **Screen share with sound.** A shares a browser tab with audio. B hears it.
 - [ ] **Mute by a moderator.** A: member menu of B → "Mute in voice". Nobody hears B, B cannot
   undo it. A: "Allow to speak again" → B is heard again.

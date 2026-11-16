@@ -417,9 +417,8 @@ try {
   const cut = await gus.evaluate((testId) => {
     const video = document.querySelector(`[data-testid="${testId}"] video`);
     const box = video.getBoundingClientRect();
-    const frame = video.parentElement.getBoundingClientRect();
-    return box.bottom > frame.bottom + 1 || box.top < frame.top - 1
-      ? `video ${Math.round(box.top)}..${Math.round(box.bottom)}, frame ${Math.round(frame.top)}..${Math.round(frame.bottom)}`
+    return box.bottom > innerHeight + 1 || box.top < -1
+      ? `video ${Math.round(box.top)}..${Math.round(box.bottom)}, window 0..${innerHeight}`
       : null;
   }, `screen-tile-${oliviaId}`);
   await shot(gus, 'screen-full');
@@ -427,6 +426,27 @@ try {
   await gus.setViewportSize({ width: 1280, height: 800 });
   if (cut) throw new Error(`the screen is cut off in full screen: ${cut}`);
   step('full screen shows the whole picture');
+
+  // Two shared screens, and both on the full screen together.
+  await gus.getByTestId('screen-share').click();
+  await mei.getByTestId(`screen-watch-${gusId}`).click();
+  await playing(mei, gusId);
+  await tile(mei, gusId).hover();
+  await mei.getByTestId('screen-full-all').first().click();
+  await mei.waitForFunction(() => document.fullscreenElement?.dataset.testid === 'screen-stage');
+  await mei.waitForTimeout(300);
+  const both = await mei.evaluate(() =>
+    [...document.querySelectorAll('[data-testid="screen-stage"] video')].map((v) => {
+      const b = v.getBoundingClientRect();
+      return b.height > 100 && b.top >= -1 && b.bottom <= innerHeight + 1 && b.left >= -1 && b.right <= innerWidth + 1;
+    }),
+  );
+  await shot(mei, 'screen-full-all');
+  await mei.evaluate(() => document.exitFullscreen());
+  if (both.length !== 2 || both.includes(false)) throw new Error(`two screens in full screen: ${both}`);
+  await gus.getByTestId('screen-share').click();
+  await tile(mei, gusId).waitFor({ state: 'detached' });
+  step('two screens fill the full screen side by side');
 
   await olivia.getByTestId('screen-share').click();
   await tile(gus, oliviaId).waitFor({ state: 'detached' });

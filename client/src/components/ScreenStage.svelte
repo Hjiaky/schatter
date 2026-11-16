@@ -4,12 +4,26 @@
 
   const voice = app.voice;
   const users = $derived(Object.keys(voice.watching));
+
+  let stage = $state<HTMLElement>();
+  const fullAll = () => void stage?.requestFullscreen?.().catch(() => {});
 </script>
 
 {#if voice.conn && users.length > 0}
-  <section class="stage scroll" class:many={users.length > 1} data-testid="screen-stage" aria-label="Shared screens">
+  <section
+    class="stage scroll"
+    class:many={users.length > 1}
+    bind:this={stage}
+    data-testid="screen-stage"
+    aria-label="Shared screens"
+  >
     {#each users as user (user)}
-      <ScreenTile {user} conn={voice.conn} single={users.length === 1} />
+      <ScreenTile
+        {user}
+        conn={voice.conn}
+        single={users.length === 1}
+        onfullall={users.length > 1 ? fullAll : undefined}
+      />
     {/each}
   </section>
 {/if}
@@ -26,6 +40,14 @@
 
   .stage.many {
     grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  }
+
+  .stage:fullscreen {
+    max-height: none;
+    padding: 0;
+    gap: var(--s1);
+    grid-auto-rows: minmax(0, 1fr);
+    background: #000;
   }
 
   @media (max-width: 760px) {
