@@ -12,7 +12,6 @@
   const slots = $derived(conn.soundSlots);
   const board = $derived(conn.soundboard);
   const isAdmin = $derived(rankOf(conn.me?.role ?? 'member') >= 2);
-  const isOwner = $derived(conn.me?.role === 'owner');
   const canPlay = $derived(voice.canPlay && voice.conn === conn);
 
   // New buttons take the next of these, so a fresh board is not all one colour.
@@ -35,6 +34,14 @@
 
   function onKey(e: KeyboardEvent) {
     if (e.key === 'Escape' && !app.dialog) onclose();
+  }
+
+  // A press anywhere else puts the board away. Its own button is left alone:
+  // that one closes it by itself, and would open it again right after.
+  let panel = $state<HTMLElement>();
+  function onPress(e: PointerEvent) {
+    const target = e.target as Element;
+    if (!panel?.contains(target) && !target.closest?.('[data-testid="open-soundboard"]')) onclose();
   }
 
   let editing = $state(false);
@@ -104,16 +111,12 @@
     open = null;
     conn.deleteSound(s.id);
   }
-
-  function setSlots(role: 'member' | 'mod' | 'admin', value: string) {
-    const n = Math.min(64, Math.max(0, Math.round(Number(value)) || 0));
-    conn.setSoundSlots({ ...board.slots, [role]: n });
-  }
 </script>
 
 <svelte:window onkeydown={onKey} />
+<svelte:document onpointerdowncapture={onPress} />
 
-<aside class="board popover" style={place} aria-label="Soundboard" data-testid="soundboard">
+<aside class="board popover" bind:this={panel} style={place} aria-label="Soundboard" data-testid="soundboard">
   <div class="top">
     <h2>Soundboard</h2>
     <label class="volume">
@@ -255,27 +258,6 @@
     </section>
   </div>
 
-  {#if isOwner && editing}
-    <section class="slots" aria-label="Sounds of their own per role">
-      <h3>Own sounds per role</h3>
-      <div class="editor">
-        {#each [['member', 'Members'], ['mod', 'Moderators'], ['admin', 'Admins']] as const as [role, label] (role)}
-          <label class="field">
-            <span class="label">{label}</span>
-            <input
-              class="input"
-              type="number"
-              min="0"
-              max="64"
-              data-testid="sound-slots-{role}"
-              value={board.slots[role]}
-              onchange={(e) => setSlots(role, e.currentTarget.value)}
-            />
-          </label>
-        {/each}
-      </div>
-    </section>
-  {/if}
 </aside>
 
 <style>
@@ -405,7 +387,4 @@
     background: none;
   }
 
-  .slots .field {
-    flex: 1;
-  }
 </style>

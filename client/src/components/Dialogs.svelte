@@ -212,7 +212,7 @@
     </form>
   </Modal>
 {:else if dialog?.kind === 'rename-server'}
-  <Modal title="Server name and picture" onclose={close}>
+  <Modal title="Server settings" onclose={close}>
     {#if dialog.conn.has('avatar')}
       <div class="field">
         <span class="label">Picture</span>
@@ -249,6 +249,33 @@
         <button class="btn primary" disabled={!text.trim()}>Save</button>
       </div>
     </form>
+    {#if dialog.conn.has('sound')}
+      {@const c = dialog.conn}
+      <div class="field">
+        <span class="label">Soundboard: sounds of their own per role</span>
+        <div class="slots">
+          {#each [['member', 'Members'], ['mod', 'Moderators'], ['admin', 'Admins']] as const as [role, label] (role)}
+            <label class="field">
+              <span class="hint">{label}</span>
+              <input
+                class="input"
+                type="number"
+                min="0"
+                max="64"
+                data-testid="sound-slots-{role}"
+                value={c.soundboard.slots[role]}
+                onchange={(e) =>
+                  c.setSoundSlots({
+                    ...c.soundboard.slots,
+                    [role]: Math.min(64, Math.max(0, Math.round(Number(e.currentTarget.value)) || 0)),
+                  })}
+              />
+            </label>
+          {/each}
+        </div>
+        <p class="hint">The sounds stay in each member's browser; the owner has as many as an admin.</p>
+      </div>
+    {/if}
   </Modal>
 {:else if dialog?.kind === 'channel-settings'}
   <ChannelSettings conn={dialog.conn} channel={dialog.channel} onclose={close} />
@@ -516,5 +543,11 @@
     height: 48px;
     border-radius: 50%;
     object-fit: cover;
+  }
+
+  .slots {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: var(--s3);
   }
 </style>

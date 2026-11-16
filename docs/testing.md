@@ -84,7 +84,7 @@ Built 2026-11-17, not deployed. Checked by a program with a one-pixel picture.
   old picture stays.
 - [ ] **Remove.** "Remove" brings the initials back for everyone.
 - [ ] **Second device.** The same identity on a phone: the picture is there without setting it again.
-- [ ] **Server picture.** Server menu → "Server name and picture": the picture replaces the
+- [ ] **Server picture.** Server menu → "Server settings": the picture replaces the
   initials in the server rail for everyone. Only the owner has the menu entry.
 - [ ] **Member card.** Click a member: "Connected for" and "Idle for" are right. Leave the keyboard
   alone for two minutes: "Idle for" counts up for the others. Speaking in voice counts as active.
@@ -96,8 +96,8 @@ Built 2026-11-17, not deployed. Checked by a program with a one-pixel picture.
 Built 2026-11-17, not deployed. A program played a test tone; nobody has heard it.
 
 - [ ] **A panel, not a dialog.** The note icon opens a small panel beside the voice controls. One
-  can write, switch channels and click sounds while it is open. The note icon, the cross and
-  Escape close it; leaving the call closes it too. On a phone it sits above the voice controls.
+  can click one sound after another. A click anywhere else, the note icon, the cross and Escape
+  close it; leaving the call closes it too. On a phone it sits above the voice controls.
 - [ ] **Server sound.** As admin, in a call: note icon → "+" under Server → an MP3. It appears for
   everyone. B clicks it: A hears it, B hears it too. A second click stops it at once.
 - [ ] **How it sounds.** Music and effects are recognisable, not chopped up or pumping, and
@@ -108,7 +108,7 @@ Built 2026-11-17, not deployed. A program played a test tone; nobody has heard i
   is not.
 - [ ] **Role.** Edit → a server sound → "Moderators and up": it disappears for a plain member
   without a reload.
-- [ ] **Number of own sounds.** As owner: Edit → "Own sounds per role" → members 1. A member with
+- [ ] **Number of own sounds.** As owner: server menu → "Server settings" → members 1. A member with
   two sounds can only play the first; the "+" is gone.
 - [ ] **Name and colour.** Edit → click a button → change name and colour, delete.
 - [ ] **Too large.** A server sound over 256 KB is refused with a reason.

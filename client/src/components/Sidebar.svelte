@@ -164,7 +164,7 @@
               data-testid="menu-rename"
               onclick={() => menu(() => (app.dialog = { kind: 'rename-server', conn }))}
             >
-              Server name and picture
+              Server settings
             </button>
           {/if}
           <button class="menu-item" role="menuitem" onclick={() => menu(() => void copyText(conn.base))}>

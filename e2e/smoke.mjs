@@ -358,9 +358,12 @@ try {
   await olivia.getByTestId('menu-rename').click();
   await olivia.getByTestId('icon-file').setInputFiles(dot);
   await olivia.getByTestId('icon-remove').waitFor();
+  await olivia.getByTestId('sound-slots-member').fill('3');
+  await olivia.getByTestId('sound-slots-member').blur();
+  await gus.waitForFunction(() => window.__schatter.active.soundboard.slots.member === 3);
   await olivia.keyboard.press('Escape');
   await shown(gus, 'nav[aria-label="Servers"] img');
-  step('the owner gives the server a picture');
+  step('the owner gives the server a picture and says how many sounds members keep');
 
   await olivia.getByTestId(`member-${gusId}`).click();
   await olivia.getByTestId('presence-online').waitFor();
@@ -453,10 +456,12 @@ try {
   await shot(gus, 'soundboard');
   await gus.getByTestId('sound-mine').click();
   await quiet(olivia, gusId);
-  // The board is no dialog: one can write while it is open.
-  await say(gus, 'typing beside the soundboard');
+  // A click anywhere else puts the board away; its button brings it back and closes it again.
+  await gus.getByTestId('composer').click();
+  await gus.getByTestId('soundboard').waitFor({ state: 'detached' });
+  await gus.getByTestId('open-soundboard').click();
   await gus.getByTestId('soundboard').waitFor();
-  await gus.keyboard.press('Escape');
+  await gus.getByTestId('open-soundboard').click();
   await gus.getByTestId('soundboard').waitFor({ state: 'detached' });
   await gate(gus, -45);
   await hears(olivia, gusId);
