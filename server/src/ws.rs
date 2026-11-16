@@ -9,9 +9,9 @@ use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 
-use crate::app::{App, Out, Outbox};
+use crate::app::{App, Out, Outbox, Perm};
 use crate::auth;
-use crate::db::InsertMessage;
+use crate::db::{self, Audit, InsertMessage};
 use crate::proto::*;
 use crate::voice::SessionId;
 
@@ -94,7 +94,7 @@ pub async fn handle(app: Arc<App>, socket: WebSocket) {
         let _ = sink.close().await;
         return;
     };
-    let writer = tokio::spawn(write_loop(sink, rx, outbox.clone()));
+    let mut writer = tokio::spawn(write_loop(sink, rx, outbox.clone()));
 
     let conn = Conn {
         app: app.clone(),
@@ -104,6 +104,7 @@ pub async fn handle(app: Arc<App>, socket: WebSocket) {
         messages: TokenBucket::new(8.0, 2.0),
         voice: TokenBucket::new(4.0, 0.5),
         profile: TokenBucket::new(3.0, 0.2),
+        actions: TokenBucket::new(10.0, 0.5),
     };
     tokio::select! {
         result = conn.run(user, came_online, &mut stream) => {
@@ -115,6 +116,11 @@ pub async fn handle(app: Arc<App>, socket: WebSocket) {
         // allowed to make the server buffer without bound.
         _ = outbox.overflowed() => {
             tracing::warn!("session {session} dropped: it is not reading what it is sent");
+        }
+        // The user is no longer a member. Let the writer finish what is
+        // queued (the reason), then stop listening to them.
+        _ = outbox.closed() => {
+            let _ = tokio::time::timeout(Duration::from_secs(5), &mut writer).await;
         }
     }
 
@@ -275,24 +281,27 @@ fn admit(
         None => {
             let name = clean_name(name, MAX_NAME_LEN)
                 .ok_or_else(|| Reject::bad("Please choose a display name (1–32 characters)."))?;
-            let admitted = claims_ownership
-                || app.cfg.open
-                || match invite.as_deref() {
-                    Some(code) if !code.is_empty() => app.db.redeem_invite(code)?,
-                    _ => false,
-                };
-            if !admitted {
-                return Err(Reject::new(
-                    "invite_required",
-                    "You need a valid invite to join this server.",
-                ));
+            // Someone who left comes back the way a stranger gets in.
+            let mut invited_by = None;
+            if !claims_ownership && !app.cfg.open {
+                let code = invite.as_deref().filter(|code| !code.is_empty());
+                match code {
+                    Some(code) if app.db.redeem_invite(code)? => invited_by = Some(code),
+                    _ => {
+                        return Err(Reject::new(
+                            "invite_required",
+                            "You need a valid invite to join this server.",
+                        ));
+                    }
+                }
             }
-            app.db.insert_user(user, &name, Role::Member)?;
+            app.db.admit_user(user, &name, invited_by)?;
             Member {
                 id: user.to_owned(),
                 name,
                 role: Role::Member,
                 online: false,
+                gone: false,
             }
         }
     };
@@ -317,6 +326,7 @@ struct Conn {
     messages: TokenBucket,
     voice: TokenBucket,
     profile: TokenBucket,
+    actions: TokenBucket,
 }
 
 impl Conn {
@@ -365,23 +375,20 @@ impl Conn {
             .ok_or_else(|| Reject::new("forbidden", "You are no longer a member."))
     }
 
-    fn require(&self, role: Role) -> Reply<Member> {
-        let me = self.me()?;
-        if me.role < role {
-            return Err(Reject::forbidden());
-        }
-        Ok(me)
-    }
-
-    fn channel(&self, id: &str, kind: ChannelKind) -> Reply<Channel> {
+    /// A channel of this kind in which `me` may do `perm`. One that exists
+    /// but is not theirs to see looks the same as one that does not.
+    fn channel(&self, me: &Member, id: &str, kind: ChannelKind, perm: Perm) -> Reply<Channel> {
         match self.app.db.channel(id)? {
-            Some(c) if c.kind == kind => Ok(c),
+            Some(c) if c.kind == kind && self.app.can(me, perm, &c) => Ok(c),
             _ => Err(Reject::not_found("Channel")),
         }
     }
 
     fn dispatch(&self, msg: ClientMsg) -> Reply {
         let app = &self.app;
+        // Checked for every request: someone who left or was removed can do
+        // nothing more on a connection that is still open.
+        let me = self.me()?;
         match msg {
             ClientMsg::Hello { .. } | ClientMsg::Auth { .. } => {
                 Err(Reject::bad("Already authenticated."))
@@ -392,17 +399,32 @@ impl Conn {
                 id,
                 ts,
                 content,
+                meta,
                 sig,
             } => self
-                .send_message(&channel, &id, ts, &content, &sig)
+                .send_message(&me, &channel, &id, ts, &content, meta.as_deref(), &sig)
                 .map_err(|r| r.with_ref(&id)),
+
+            ClientMsg::Act { id, ts, act, sig } => self
+                .act(&me, &id, ts, &act, &sig)
+                .map_err(|r| r.with_ref(&id)),
+
+            ClientMsg::MembersGet { ids } => {
+                if ids.len() > MAX_MEMBERS_GET {
+                    return Err(Reject::bad("Too many ids."));
+                }
+                let ids: Vec<String> = ids.into_iter().filter(|id| auth::is_hex(id, 64)).collect();
+                let members = app.db.user_names(&ids)?;
+                app.send_to(self.session, &ServerMsg::Members { members });
+                Ok(())
+            }
 
             ClientMsg::History {
                 channel,
                 before,
                 limit,
             } => {
-                self.channel(&channel, ChannelKind::Text)?;
+                self.channel(&me, &channel, ChannelKind::Text, Perm::View)?;
                 let limit = limit.unwrap_or(HISTORY_PAGE).clamp(1, 100);
                 let (messages, more) = app.db.history(&channel, before, limit)?;
                 app.send_to(
@@ -424,66 +446,30 @@ impl Conn {
                 self.broadcast_member(&self.user)
             }
 
+            // The frames of clients from before `act`: the same actions,
+            // unsigned.
             ClientMsg::ChannelCreate { name, kind } => {
-                self.require(Role::Admin)?;
-                let name = clean_name(&name, MAX_CHANNEL_NAME_LEN)
-                    .ok_or_else(|| Reject::bad("Channel names must be 1–48 characters."))?;
-                let channel = app
-                    .db
-                    .insert_channel(&auth::random_hex::<12>(), &name, kind)?;
-                app.broadcast(&ServerMsg::Channel { channel });
-                Ok(())
+                self.legacy(&me, Action::ChannelCreate { name, kind })
             }
-
-            ClientMsg::ChannelDelete { id } => {
-                self.require(Role::Admin)?;
-                app.voice_close_channel(&id);
-                if !app.db.delete_channel(&id)? {
-                    return Err(Reject::not_found("Channel"));
-                }
-                app.broadcast(&ServerMsg::ChannelDeleted { id });
-                Ok(())
-            }
-
+            ClientMsg::ChannelDelete { id } => self.legacy(&me, Action::ChannelDelete { id }),
             ClientMsg::ServerRename { name } => {
-                self.require(Role::Owner)?;
-                let name = clean_name(&name, MAX_CHANNEL_NAME_LEN)
-                    .ok_or_else(|| Reject::bad("Server names must be 1–48 characters."))?;
-                app.rename(&name)?;
-                Ok(())
+                self.legacy(&me, Action::ServerUpdate { name: Some(name) })
             }
-
             ClientMsg::InviteCreate {
                 max_uses,
                 expires_in,
-            } => {
-                let me = self.require(Role::Admin)?;
-                let code = auth::random_code();
-                let expires_at = expires_in
-                    .filter(|s| *s > 0)
-                    .map(|s| crate::db::now_ms().saturating_add(s.saturating_mul(1000)));
-                app.db
-                    .insert_invite(&code, &me.id, max_uses.filter(|n| *n > 0), expires_at)?;
-                app.send_to(self.session, &ServerMsg::Invite { code });
-                Ok(())
-            }
-
-            ClientMsg::SetRole { user, role } => {
-                self.require(Role::Owner)?;
-                if user == self.user || role == Role::Owner {
-                    return Err(Reject::bad("Ownership cannot be changed this way."));
-                }
-                if app.db.user(&user)?.is_none() {
-                    return Err(Reject::not_found("Member"));
-                }
-                app.db.set_user_role(&user, role)?;
-                self.broadcast_member(&user)
-            }
+            } => self.legacy(
+                &me,
+                Action::InviteCreate {
+                    max_uses,
+                    expires_in,
+                },
+            ),
+            ClientMsg::SetRole { user, role } => self.legacy(&me, Action::Role { user, role }),
 
             ClientMsg::VoiceJoin { channel, sdp } => {
                 self.limit(&self.voice)?;
-                self.me()?;
-                self.channel(&channel, ChannelKind::Voice)?;
+                self.channel(&me, &channel, ChannelKind::Voice, Perm::Speak)?;
                 if sdp.len() > 32 * 1024 {
                     return Err(Reject::bad("Offer too large."));
                 }
@@ -532,7 +518,186 @@ impl Conn {
         }
     }
 
-    fn send_message(&self, channel: &str, id: &str, ts: i64, content: &str, sig: &str) -> Reply {
+    /// A signed action: checked, applied and acknowledged with `acted`.
+    fn act(&self, me: &Member, id: &str, ts: i64, act: &str, sig: &str) -> Reply {
+        self.limit(&self.actions)?;
+        if !valid_id(id) {
+            return Err(Reject::bad("Invalid action id."));
+        }
+        if act.len() > MAX_META_LEN || act.contains('\n') {
+            return Err(Reject::bad("Invalid action."));
+        }
+        let payload = auth::act_payload(self.app.key.id(), id, ts, act);
+        if !auth::verify(&self.user, &payload, sig) {
+            return Err(Reject::new("bad_signature", "Signature check failed."));
+        }
+        let action: Action = serde_json::from_str(act)
+            .map_err(|_| Reject::new("unsupported", "This server does not know that action."))?;
+        let audit = Audit {
+            id,
+            actor: &self.user,
+            ts,
+            act,
+            sig: Some(sig),
+        };
+        self.apply(me, action, &audit)
+    }
+
+    /// An action from a frame that carries no signature. Logged as such.
+    fn legacy(&self, me: &Member, action: Action) -> Reply {
+        let act = serde_json::to_string(&action).map_err(anyhow::Error::from)?;
+        let id = auth::random_hex::<16>();
+        let audit = Audit {
+            id: &id,
+            actor: &self.user,
+            ts: db::now_ms(),
+            act: &act,
+            sig: None,
+        };
+        self.apply(me, action, &audit)
+    }
+
+    /// Writes the audit log entry and `change` in one transaction, and
+    /// acknowledges a signed action. `None`: this action was applied before
+    /// (a retry); it is acknowledged again and nothing else happens.
+    fn commit<T>(
+        &self,
+        audit: &Audit<'_>,
+        change: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
+    ) -> Reply<Option<T>> {
+        let done = self.app.db.audited(audit, change)?;
+        if done.is_none() && self.app.db.audit_actor(audit.id)?.as_deref() != Some(audit.actor) {
+            return Err(Reject::bad("Duplicate action id."));
+        }
+        if audit.sig.is_some() {
+            let id = audit.id.to_owned();
+            self.app.send_to(self.session, &ServerMsg::Acted { id });
+        }
+        Ok(done)
+    }
+
+    /// Authority, validation, the change itself, then telling everyone.
+    fn apply(&self, me: &Member, action: Action, audit: &Audit<'_>) -> Reply {
+        let app = &self.app;
+        let require = |role: Role| {
+            if me.role < role {
+                return Err(Reject::forbidden());
+            }
+            Ok(())
+        };
+        match action {
+            Action::Leave => {
+                if me.role == Role::Owner {
+                    return Err(Reject::bad("The owner cannot leave the server."));
+                }
+                if self
+                    .commit(audit, |tx| db::set_user_gone(tx, &me.id, "left"))?
+                    .is_some()
+                {
+                    app.broadcast(&ServerMsg::Member {
+                        member: Member {
+                            online: false,
+                            gone: true,
+                            role: Role::Member,
+                            ..me.clone()
+                        },
+                    });
+                    app.close_user(&me.id);
+                }
+            }
+
+            Action::Role { user, role } => {
+                require(Role::Owner)?;
+                if user == self.user || role == Role::Owner {
+                    return Err(Reject::bad("Ownership cannot be changed this way."));
+                }
+                if app.db.user(&user)?.is_none() {
+                    return Err(Reject::not_found("Member"));
+                }
+                if self
+                    .commit(audit, |tx| db::set_user_role(tx, &user, role))?
+                    .is_some()
+                {
+                    self.broadcast_member(&user)?;
+                }
+            }
+
+            Action::InviteCreate {
+                max_uses,
+                expires_in,
+            } => {
+                require(Role::Admin)?;
+                let code = auth::random_code();
+                let expires_at = expires_in
+                    .filter(|s| *s > 0)
+                    .map(|s| db::now_ms().saturating_add(s.saturating_mul(1000)));
+                let max_uses = max_uses.filter(|n| *n > 0);
+                // A retried action gets no second code: the client asks again
+                // with a new id.
+                if self
+                    .commit(audit, |tx| {
+                        db::insert_invite(tx, &code, &me.id, max_uses, expires_at)
+                    })?
+                    .is_some()
+                {
+                    app.send_to(self.session, &ServerMsg::Invite { code });
+                }
+            }
+
+            Action::ChannelCreate { name, kind } => {
+                require(Role::Admin)?;
+                let name = clean_name(&name, MAX_CHANNEL_NAME_LEN)
+                    .ok_or_else(|| Reject::bad("Channel names must be 1–48 characters."))?;
+                let id = auth::random_hex::<12>();
+                if let Some(channel) =
+                    self.commit(audit, |tx| db::insert_channel(tx, &id, &name, kind))?
+                {
+                    app.broadcast(&ServerMsg::Channel { channel });
+                }
+            }
+
+            Action::ChannelDelete { id } => {
+                require(Role::Admin)?;
+                if app.db.channel(&id)?.is_none() {
+                    return Err(Reject::not_found("Channel"));
+                }
+                app.voice_close_channel(&id);
+                if self
+                    .commit(audit, |tx| db::delete_channel(tx, &id))?
+                    .is_some()
+                {
+                    app.broadcast(&ServerMsg::ChannelDeleted { id });
+                }
+            }
+
+            Action::ServerUpdate { name } => {
+                require(Role::Owner)?;
+                let name = name
+                    .as_deref()
+                    .and_then(|name| clean_name(name, MAX_CHANNEL_NAME_LEN))
+                    .ok_or_else(|| Reject::bad("Server names must be 1–48 characters."))?;
+                if self
+                    .commit(audit, |tx| db::set_meta(tx, "server_name", &name))?
+                    .is_some()
+                {
+                    app.renamed(&name);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn send_message(
+        &self,
+        me: &Member,
+        channel: &str,
+        id: &str,
+        ts: i64,
+        content: &str,
+        meta: Option<&str>,
+        sig: &str,
+    ) -> Reply {
         let app = &self.app;
         if !self.messages.take() {
             return Err(Reject::new(
@@ -540,8 +705,7 @@ impl Conn {
                 "You are sending messages too quickly.",
             ));
         }
-        self.me()?;
-        if !(16..=40).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        if !valid_id(id) {
             return Err(Reject::bad("Invalid message id."));
         }
         if content.trim().is_empty() {
@@ -550,21 +714,27 @@ impl Conn {
         if content.chars().count() > MAX_CONTENT_LEN || content.contains('\0') {
             return Err(Reject::bad("Message is too long."));
         }
-        self.channel(channel, ChannelKind::Text)?;
+        self.channel(me, channel, ChannelKind::Text, Perm::Send)?;
 
         // The author signs what they said, so neither this server nor anyone
         // relaying the message later can alter or forge it.
-        let payload = auth::message_payload(app.key.id(), channel, id, ts, content);
+        let payload = match meta {
+            Some(meta) => {
+                check_meta(meta)?;
+                auth::message_payload_v2(app.key.id(), channel, id, ts, meta, content)
+            }
+            None => auth::message_payload(app.key.id(), channel, id, ts, content),
+        };
         if !auth::verify(&self.user, &payload, sig) {
             return Err(Reject::new("bad_signature", "Signature check failed."));
         }
 
         match app
             .db
-            .insert_message(id, channel, &self.user, content, ts, sig)?
+            .insert_message(id, channel, &self.user, content, meta, ts, sig)?
         {
             InsertMessage::Inserted(m) => {
-                app.broadcast(&ServerMsg::Message { m });
+                app.broadcast_channel(channel, &ServerMsg::Message { m });
                 Ok(())
             }
             InsertMessage::DuplicateId => Err(Reject::bad("Duplicate message id.")),
@@ -578,6 +748,32 @@ impl Conn {
         }
         Ok(())
     }
+}
+
+/// Client-chosen ids of messages and actions.
+fn valid_id(id: &str) -> bool {
+    (16..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// Keys of `meta` that later versions give a meaning. Until this server
+/// knows how to check them it refuses them, so nothing unchecked is stored
+/// under a name that will be trusted later.
+const META_RESERVED: &[&str] = &["re", "files", "at", "all", "here"];
+
+/// `meta` is stored and passed on byte for byte; it is only checked here.
+fn check_meta(meta: &str) -> Reply {
+    if meta.len() > MAX_META_LEN || meta.contains('\n') {
+        return Err(Reject::bad("Invalid message metadata."));
+    }
+    let map: serde_json::Map<String, serde_json::Value> = serde_json::from_str(meta)
+        .map_err(|_| Reject::bad("Message metadata must be a JSON object."))?;
+    if META_RESERVED.iter().any(|key| map.contains_key(*key)) {
+        return Err(Reject::new(
+            "unsupported",
+            "This server does not support that kind of message yet.",
+        ));
+    }
+    Ok(())
 }
 
 /// Trims and validates a human-chosen name. Rejects control characters.
@@ -663,6 +859,21 @@ mod tests {
         assert_eq!(clean_name("Oli\u{200B}via", 32), None);
         assert_eq!(clean_name(&"x".repeat(33), 32), None);
         assert!(clean_name(&"ü".repeat(32), 32).is_some());
+    }
+
+    #[test]
+    fn meta_is_a_json_object_on_one_line_without_reserved_keys() {
+        assert!(check_meta("{}").is_ok());
+        assert!(check_meta(r#"{"x":[1,{"y":null}]}"#).is_ok());
+        assert!(check_meta("[]").is_err());
+        assert!(check_meta("").is_err());
+        assert!(check_meta("{\n}").is_err());
+        assert_eq!(
+            check_meta(r#"{"re":"abc"}"#).unwrap_err().code,
+            "unsupported"
+        );
+        let long = format!(r#"{{"x":"{}"}}"#, "a".repeat(MAX_META_LEN));
+        assert!(check_meta(&long).is_err());
     }
 
     #[test]

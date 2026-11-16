@@ -73,6 +73,12 @@ pub struct Config {
     #[arg(long, env = "SCHATTER_MAX_CONNECTIONS_PER_IP")]
     pub max_connections_per_ip: Option<u32>,
 
+    /// Take client addresses from the X-Forwarded-For header. Only behind a
+    /// reverse proxy that sets it: without one, the header is whatever the
+    /// client claims.
+    #[arg(long, env = "SCHATTER_TRUST_PROXY")]
+    pub trust_proxy: bool,
+
     /// Highest bitrate accepted for one screen share, in Mbit/s.
     #[arg(long, env = "SCHATTER_SCREEN_MAX_MBIT", default_value_t = 20)]
     pub screen_max_mbit: u32,
@@ -102,6 +108,9 @@ impl Config {
 
     /// Connections allowed per client address, `None` for unlimited.
     pub fn per_ip_limit(&self) -> Option<u32> {
+        if self.trust_proxy {
+            return None;
+        }
         match self.max_connections_per_ip {
             Some(0) => None,
             Some(n) => Some(n),
@@ -109,6 +118,19 @@ impl Config {
                 let proxied = self.tls_mode() == TlsMode::Off && self.public_url.is_some();
                 (!proxied).then_some(64)
             }
+        }
+    }
+
+    /// With --trust-proxy: connections allowed per forwarded client address,
+    /// counted where the address is known, at the WebSocket.
+    pub fn per_forwarded_ip_limit(&self) -> Option<u32> {
+        if !self.trust_proxy {
+            return None;
+        }
+        match self.max_connections_per_ip {
+            Some(0) => None,
+            Some(n) => Some(n),
+            None => Some(64),
         }
     }
 
@@ -214,6 +236,16 @@ mod tests {
             "--max-connections-per-ip=500",
         ]);
         assert_eq!(forced.per_ip_limit(), Some(500));
+
+        // Behind a proxy that says who connects, the limit is back.
+        assert_eq!(proxied.per_forwarded_ip_limit(), None);
+        let trusting = Config::parse_from([
+            "schatter",
+            "--public-url=https://chat.example.org",
+            "--trust-proxy",
+        ]);
+        assert_eq!(trusting.per_ip_limit(), None);
+        assert_eq!(trusting.per_forwarded_ip_limit(), Some(64));
 
         let own = Config::parse_from(["schatter", "--tls-self-signed"]);
         assert_eq!(own.tls_mode(), TlsMode::SelfSigned);

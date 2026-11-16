@@ -1,17 +1,18 @@
 //! SQLite persistence. One file, no external database to run.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use crate::proto::{Channel, ChannelKind, Member, Message, Role};
+use crate::proto::{Channel, ChannelKind, Member, MemberName, Message, Role};
 
 pub struct Db {
     conn: Mutex<Connection>,
 }
 
+/// Schema version 1: what every database had before migrations existed.
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
@@ -55,6 +56,41 @@ CREATE TABLE IF NOT EXISTS invites (
 ) WITHOUT ROWID;
 "#;
 
+/// Schema migrations, applied in order; `PRAGMA user_version` is the number
+/// of the last one applied. Only ever append, and only additive changes
+/// (new tables, new nullable or defaulted columns): an older binary must
+/// still start on a migrated database so that a rollback works.
+const MIGRATIONS: &[&str] = &[
+    SCHEMA,
+    // 2: former members, invite accountability, signed message metadata,
+    // audit log.
+    r#"
+ALTER TABLE users    ADD COLUMN status TEXT NOT NULL DEFAULT 'member';
+ALTER TABLE users    ADD COLUMN invite TEXT;
+ALTER TABLE messages ADD COLUMN meta   TEXT;
+CREATE TABLE audit_log (
+    seq   INTEGER PRIMARY KEY AUTOINCREMENT,
+    id    TEXT NOT NULL UNIQUE,
+    actor TEXT NOT NULL,
+    ts    INTEGER NOT NULL,
+    at    INTEGER NOT NULL,
+    act   TEXT NOT NULL,
+    sig   TEXT
+);
+"#,
+];
+
+/// One entry of the audit log: who stated what. `sig` is the actor's
+/// signature over [`crate::auth::act_payload`], `None` for the unsigned
+/// frames of clients older than the `act` frame.
+pub struct Audit<'a> {
+    pub id: &'a str,
+    pub actor: &'a str,
+    pub ts: i64,
+    pub act: &'a str,
+    pub sig: Option<&'a str>,
+}
+
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -71,19 +107,19 @@ impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)
             .with_context(|| format!("opening database {}", path.display()))?;
-        Self::init(conn)
+        Self::init(conn, Some(path))
     }
 
     #[cfg(test)]
     pub fn in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, None)
     }
 
-    fn init(conn: Connection) -> Result<Self> {
+    fn init(mut conn: Connection, path: Option<&Path>) -> Result<Self> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        conn.execute_batch(SCHEMA)?;
+        migrate(&mut conn, path, MIGRATIONS)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -103,12 +139,7 @@ impl Db {
     }
 
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
-        self.conn().execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            [key, value],
-        )?;
-        Ok(())
+        set_meta(&self.conn(), key, value)
     }
 
     pub fn delete_meta(&self, key: &str) -> Result<()> {
@@ -119,20 +150,53 @@ impl Db {
 
     // ---- users ----
 
+    /// A current member. People who left are not members, see
+    /// [`Db::user_status`].
     pub fn user(&self, id: &str) -> Result<Option<Member>> {
         Ok(self
             .conn()
             .query_row(
-                "SELECT id, name, role FROM users WHERE id = ?1",
+                "SELECT id, name, role FROM users WHERE id = ?1 AND status = 'member'",
                 [id],
                 row_to_member,
             )
             .optional()?)
     }
 
+    /// `member`, or why someone who once joined is not one anymore.
+    /// `None`: never seen.
+    pub fn user_status(&self, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn()
+            .query_row("SELECT status FROM users WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// Names for ids, including people who are gone: their messages stay.
+    pub fn user_names(&self, ids: &[String]) -> Result<Vec<MemberName>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT name, status FROM users WHERE id = ?1")?;
+        let mut out = Vec::new();
+        for id in ids {
+            let row = stmt
+                .query_row([id], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))
+                .optional()?;
+            if let Some((name, status)) = row {
+                out.push(MemberName {
+                    id: id.clone(),
+                    name,
+                    gone: status != "member",
+                });
+            }
+        }
+        Ok(out)
+    }
+
     pub fn users(&self) -> Result<Vec<Member>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare("SELECT id, name, role FROM users ORDER BY joined_at")?;
+        let mut stmt = conn.prepare(
+            "SELECT id, name, role FROM users WHERE status = 'member' ORDER BY joined_at",
+        )?;
         let rows = stmt.query_map([], row_to_member)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -145,10 +209,17 @@ impl Db {
         )?)
     }
 
-    pub fn insert_user(&self, id: &str, name: &str, role: Role) -> Result<()> {
+    /// Admits someone as a member: a new row, or a former member coming
+    /// back (who keeps the id their old messages are signed with).
+    /// `invite` records which invite let them in.
+    pub fn admit_user(&self, id: &str, name: &str, invite: Option<&str>) -> Result<()> {
         self.conn().execute(
-            "INSERT INTO users (id, name, role, joined_at) VALUES (?1, ?2, ?3, ?4)",
-            params![id, name, role.as_str(), now_ms()],
+            "INSERT INTO users (id, name, role, joined_at, invite)
+             VALUES (?1, ?2, 'member', ?3, ?4)
+             ON CONFLICT (id) DO UPDATE SET
+                 name = excluded.name, role = 'member', status = 'member',
+                 joined_at = excluded.joined_at, invite = excluded.invite",
+            params![id, name, now_ms(), invite],
         )?;
         Ok(())
     }
@@ -160,11 +231,49 @@ impl Db {
     }
 
     pub fn set_user_role(&self, id: &str, role: Role) -> Result<()> {
-        self.conn().execute(
-            "UPDATE users SET role = ?2 WHERE id = ?1",
-            [id, role.as_str()],
+        set_user_role(&self.conn(), id, role)
+    }
+
+    // ---- audit log ----
+
+    /// Appends `entry` to the audit log and runs `apply` in the same
+    /// transaction, so the log never names something that did not happen.
+    /// `None`: an entry with this id exists already, nothing was done.
+    pub fn audited<T>(
+        &self,
+        entry: &Audit<'_>,
+        apply: impl FnOnce(&Transaction<'_>) -> Result<T>,
+    ) -> Result<Option<T>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let inserted = tx.execute(
+            "INSERT OR IGNORE INTO audit_log (id, actor, ts, at, act, sig)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                entry.id,
+                entry.actor,
+                entry.ts,
+                now_ms(),
+                entry.act,
+                entry.sig
+            ],
         )?;
-        Ok(())
+        if inserted == 0 {
+            return Ok(None);
+        }
+        let out = apply(&tx)?;
+        tx.commit()?;
+        Ok(Some(out))
+    }
+
+    /// Who made the audit log entry `id`.
+    pub fn audit_actor(&self, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn()
+            .query_row("SELECT actor FROM audit_log WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?)
     }
 
     // ---- channels ----
@@ -194,53 +303,28 @@ impl Db {
     }
 
     pub fn insert_channel(&self, id: &str, name: &str, kind: ChannelKind) -> Result<Channel> {
-        let conn = self.conn();
-        let position: i64 = conn.query_row(
-            "SELECT COALESCE(MAX(position), -1) + 1 FROM channels",
-            [],
-            |r| r.get(0),
-        )?;
-        conn.execute(
-            "INSERT INTO channels (id, name, kind, position, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id, name, kind.as_str(), position, now_ms()],
-        )?;
-        Ok(Channel {
-            id: id.to_owned(),
-            name: name.to_owned(),
-            kind,
-            position,
-            last_seq: 0,
-        })
-    }
-
-    /// Deletes a channel and its messages. Returns whether it existed.
-    pub fn delete_channel(&self, id: &str) -> Result<bool> {
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        tx.execute("DELETE FROM messages WHERE channel_id = ?1", [id])?;
-        let n = tx.execute("DELETE FROM channels WHERE id = ?1", [id])?;
-        tx.commit()?;
-        Ok(n > 0)
+        insert_channel(&self.conn(), id, name, kind)
     }
 
     // ---- messages ----
 
+    #[allow(clippy::too_many_arguments)]
     pub fn insert_message(
         &self,
         id: &str,
         channel: &str,
         author: &str,
         content: &str,
+        meta: Option<&str>,
         ts: i64,
         sig: &str,
     ) -> Result<InsertMessage> {
         let at = now_ms();
         let conn = self.conn();
         let res = conn.execute(
-            "INSERT INTO messages (id, channel_id, author, content, ts, at, sig)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![id, channel, author, content, ts, at, sig],
+            "INSERT INTO messages (id, channel_id, author, content, ts, at, sig, meta)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id, channel, author, content, ts, at, sig, meta],
         );
         match res {
             Ok(_) => Ok(InsertMessage::Inserted(Message {
@@ -249,6 +333,7 @@ impl Db {
                 channel: channel.to_owned(),
                 author: author.to_owned(),
                 content: content.to_owned(),
+                meta: meta.map(str::to_owned),
                 ts,
                 at,
                 sig: sig.to_owned(),
@@ -272,7 +357,7 @@ impl Db {
     ) -> Result<(Vec<Message>, bool)> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT seq, id, channel_id, author, content, ts, at, sig FROM messages
+            "SELECT seq, id, channel_id, author, content, ts, at, sig, meta FROM messages
              WHERE channel_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3",
         )?;
         let rows = stmt.query_map(
@@ -287,6 +372,7 @@ impl Db {
                     ts: r.get(5)?,
                     at: r.get(6)?,
                     sig: r.get(7)?,
+                    meta: r.get(8)?,
                 })
             },
         )?;
@@ -306,12 +392,7 @@ impl Db {
         max_uses: Option<u32>,
         expires_at: Option<i64>,
     ) -> Result<()> {
-        self.conn().execute(
-            "INSERT INTO invites (code, created_by, created_at, max_uses, expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![code, created_by, now_ms(), max_uses, expires_at],
-        )?;
-        Ok(())
+        insert_invite(&self.conn(), code, created_by, max_uses, expires_at)
     }
 
     /// Atomically consumes one use of an invite. Returns whether it was valid.
@@ -327,6 +408,147 @@ impl Db {
     }
 }
 
+// What an audited action may change. These take the connection so they can
+// run inside [`Db::audited`]'s transaction.
+
+pub fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        [key, value],
+    )?;
+    Ok(())
+}
+
+pub fn set_user_role(conn: &Connection, id: &str, role: Role) -> Result<()> {
+    conn.execute(
+        "UPDATE users SET role = ?2 WHERE id = ?1",
+        [id, role.as_str()],
+    )?;
+    Ok(())
+}
+
+/// Marks a member as gone (`left`, later `kicked` or `banned`). The row
+/// stays, old messages need its name; any role is given up.
+pub fn set_user_gone(conn: &Connection, id: &str, status: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE users SET status = ?2, role = 'member' WHERE id = ?1",
+        [id, status],
+    )?;
+    Ok(())
+}
+
+pub fn insert_channel(
+    conn: &Connection,
+    id: &str,
+    name: &str,
+    kind: ChannelKind,
+) -> Result<Channel> {
+    let position: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(position), -1) + 1 FROM channels",
+        [],
+        |r| r.get(0),
+    )?;
+    conn.execute(
+        "INSERT INTO channels (id, name, kind, position, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![id, name, kind.as_str(), position, now_ms()],
+    )?;
+    Ok(Channel {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        kind,
+        position,
+        last_seq: 0,
+    })
+}
+
+/// Deletes a channel and its messages. Returns whether it existed.
+pub fn delete_channel(conn: &Connection, id: &str) -> Result<bool> {
+    conn.execute("DELETE FROM messages WHERE channel_id = ?1", [id])?;
+    Ok(conn.execute("DELETE FROM channels WHERE id = ?1", [id])? > 0)
+}
+
+pub fn insert_invite(
+    conn: &Connection,
+    code: &str,
+    created_by: &str,
+    max_uses: Option<u32>,
+    expires_at: Option<i64>,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO invites (code, created_by, created_at, max_uses, expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![code, created_by, now_ms(), max_uses, expires_at],
+    )?;
+    Ok(())
+}
+
+/// Brings the schema up to the newest version this binary knows.
+fn migrate(conn: &mut Connection, path: Option<&Path>, migrations: &[&str]) -> Result<()> {
+    let version = conn.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))? as usize;
+    let latest = migrations.len();
+    if version > latest {
+        anyhow::bail!(
+            "the database has schema version {version}, this binary knows up to {latest}: \
+             it was written by a newer Schatter. Start that version, or restore a backup."
+        );
+    }
+    // Databases from before migrations existed say 0 and already have the
+    // version 1 tables; that script is idempotent, so they simply run it.
+    if version == latest {
+        return Ok(());
+    }
+    let has_data: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'users')",
+        [],
+        |r| r.get(0),
+    )?;
+    if let (true, Some(path)) = (has_data, path) {
+        backup_before_migration(conn, path, latest)?;
+    }
+    for (i, sql) in migrations.iter().enumerate().skip(version) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)
+            .with_context(|| format!("migrating the database to schema version {}", i + 1))?;
+        tx.pragma_update(None, "user_version", (i + 1) as u32)?;
+        tx.commit()?;
+    }
+    if has_data {
+        tracing::info!("database migrated from schema version {version} to {latest}");
+    }
+    Ok(())
+}
+
+/// One copy of the database as it was, next to it, kept until the operator
+/// removes it. An existing copy is left alone: it is the older state.
+fn backup_before_migration(conn: &Connection, path: &Path, latest: usize) -> Result<()> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".pre-v{latest}"));
+    let copy = PathBuf::from(name);
+    if copy.exists() {
+        return Ok(());
+    }
+    // Created empty and private first: the copy holds the server's key.
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+        .open(&copy)
+        .with_context(|| format!("creating {}", copy.display()))?;
+    let target = copy
+        .to_str()
+        .context("the data directory path is not valid UTF-8")?;
+    conn.execute("VACUUM INTO ?1", [target])
+        .with_context(|| format!("copying the database to {}", copy.display()))?;
+    tracing::info!("database copied to {} before migrating", copy.display());
+    Ok(())
+}
+
 fn row_to_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
     let role: String = r.get(2)?;
     Ok(Member {
@@ -334,6 +556,7 @@ fn row_to_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
         name: r.get(1)?,
         role: Role::parse(&role).unwrap_or(Role::Member),
         online: false,
+        gone: false,
     })
 }
 
@@ -359,7 +582,7 @@ mod tests {
             .unwrap();
         for i in 0..7 {
             let r = db
-                .insert_message(&format!("id{i}"), "c", "u", &format!("m{i}"), i, "s")
+                .insert_message(&format!("id{i}"), "c", "u", &format!("m{i}"), None, i, "s")
                 .unwrap();
             assert!(matches!(r, InsertMessage::Inserted(_)));
         }
@@ -379,9 +602,108 @@ mod tests {
     #[test]
     fn duplicate_message_ids_are_rejected() {
         let db = Db::in_memory().unwrap();
-        db.insert_message("same", "c", "u", "a", 0, "s").unwrap();
-        let r = db.insert_message("same", "c", "u", "b", 0, "s").unwrap();
+        db.insert_message("same", "c", "u", "a", None, 0, "s")
+            .unwrap();
+        let r = db
+            .insert_message("same", "c", "u", "b", Some("{}"), 0, "s")
+            .unwrap();
         assert!(matches!(r, InsertMessage::DuplicateId));
+    }
+
+    #[test]
+    fn an_old_database_is_copied_then_migrated_and_a_newer_one_refused() {
+        let dir =
+            std::env::temp_dir().join(format!("schatter-db-{}", crate::auth::random_hex::<8>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("schatter.db");
+
+        // A database as written before migrations existed.
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.execute(
+                "INSERT INTO users (id, name, role, joined_at) VALUES ('u', 'Ada', 'owner', 1)",
+                [],
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.user("u").unwrap().unwrap().name, "Ada");
+        assert_eq!(db.user_status("u").unwrap().as_deref(), Some("member"));
+        let version: u32 = db
+            .conn()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version as usize, MIGRATIONS.len());
+        drop(db);
+
+        // The copy is the old schema: no status column yet.
+        let copy = dir.join(format!("schatter.db.pre-v{}", MIGRATIONS.len()));
+        let old = Connection::open(&copy).unwrap();
+        assert!(old.prepare("SELECT status FROM users").is_err());
+        assert_eq!(
+            old.query_row("SELECT name FROM users", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "Ada"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&copy).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "the copy holds the server key");
+        }
+
+        // Opening again changes nothing; a database from the future stops us.
+        Db::open(&path).unwrap();
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", 999)
+            .unwrap();
+        let refused = Db::open(&path).err().unwrap().to_string();
+        assert!(refused.contains("newer Schatter"), "{refused}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_action_and_its_log_entry_are_one_transaction() {
+        let db = Db::in_memory().unwrap();
+        let entry = Audit {
+            id: "a1",
+            actor: "u",
+            ts: 1,
+            act: "{}",
+            sig: None,
+        };
+        // A failing action leaves no log entry behind.
+        let failed = db.audited(&entry, |_| -> Result<()> { anyhow::bail!("no") });
+        assert!(failed.is_err());
+        assert_eq!(db.audit_actor("a1").unwrap(), None);
+
+        let done = db.audited(&entry, |tx| set_meta(tx, "k", "v")).unwrap();
+        assert!(done.is_some());
+        assert_eq!(db.meta("k").unwrap().as_deref(), Some("v"));
+        // The same id again does nothing.
+        let again = db.audited(&entry, |tx| set_meta(tx, "k", "other")).unwrap();
+        assert!(again.is_none());
+        assert_eq!(db.meta("k").unwrap().as_deref(), Some("v"));
+        assert_eq!(db.audit_actor("a1").unwrap().as_deref(), Some("u"));
+    }
+
+    #[test]
+    fn people_who_left_keep_their_name_and_can_come_back() {
+        let db = Db::in_memory().unwrap();
+        db.admit_user("u", "Ada", Some("code")).unwrap();
+        set_user_role(&db.conn(), "u", Role::Admin).unwrap();
+        set_user_gone(&db.conn(), "u", "left").unwrap();
+        assert!(db.user("u").unwrap().is_none());
+        assert!(db.users().unwrap().is_empty());
+        let names = db.user_names(&["u".into(), "nobody".into()]).unwrap();
+        assert_eq!(names.len(), 1);
+        assert!(names[0].gone && names[0].name == "Ada");
+
+        db.admit_user("u", "Ada L.", None).unwrap();
+        let back = db.user("u").unwrap().unwrap();
+        assert_eq!((back.name.as_str(), back.role), ("Ada L.", Role::Member));
     }
 
     #[test]

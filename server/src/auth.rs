@@ -38,6 +38,24 @@ pub fn message_payload(server_id: &str, channel: &str, id: &str, ts: i64, conten
     format!("schatter-msg-v1\n{server_id}\n{channel}\n{id}\n{ts}\n{content}")
 }
 
+/// A message that carries `meta`. `meta` is compact JSON and validated to
+/// hold no newline, so `content` still starts at a known place.
+pub fn message_payload_v2(
+    server_id: &str,
+    channel: &str,
+    id: &str,
+    ts: i64,
+    meta: &str,
+    content: &str,
+) -> String {
+    format!("schatter-msg-v2\n{server_id}\n{channel}\n{id}\n{ts}\n{meta}\n{content}")
+}
+
+/// An action (`act` frame): the actor states `act`, once, to this server.
+pub fn act_payload(server_id: &str, id: &str, ts: i64, act: &str) -> String {
+    format!("schatter-act-v1\n{server_id}\n{id}\n{ts}\n{act}")
+}
+
 pub fn is_hex(s: &str, len: usize) -> bool {
     s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }

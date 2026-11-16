@@ -45,7 +45,7 @@ impl Limits {
         })
     }
 
-    fn admit(self: &Arc<Self>, ip: IpAddr) -> Option<Admission> {
+    pub fn admit(self: &Arc<Self>, ip: IpAddr) -> Option<Admission> {
         let permit = self.total.clone().try_acquire_owned().ok()?;
         let mut by_ip = self.by_ip.lock().unwrap_or_else(|e| e.into_inner());
         let count = by_ip.entry(ip).or_insert(0);

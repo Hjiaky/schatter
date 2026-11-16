@@ -11,6 +11,14 @@ pub const MAX_NAME_LEN: usize = 32;
 pub const MAX_CHANNEL_NAME_LEN: usize = 48;
 pub const MAX_CONTENT_LEN: usize = 4000;
 pub const HISTORY_PAGE: u32 = 50;
+/// Longest `meta` of a message and `act` of an action, in bytes.
+pub const MAX_META_LEN: usize = 4096;
+pub const MAX_MEMBERS_GET: usize = 50;
+
+/// What this server can do beyond protocol version 1. A client offers a
+/// feature only if the server lists it, so one client works with servers of
+/// any age. One tag per capability that ships by itself.
+pub const FEATURES: &[&str] = &["msg2", "act"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -69,7 +77,27 @@ pub struct ServerInfo {
     /// Whether anyone may join without an invite.
     pub open: bool,
     pub version: &'static str,
+    pub features: &'static [&'static str],
+    pub limits: Limits,
 }
+
+/// Limits a client has to respect, sent instead of compiled into it.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Limits {
+    /// Characters in a message.
+    pub content: usize,
+    /// Bytes of a message's `meta` and of an action.
+    pub meta: usize,
+    pub name: usize,
+    pub channel_name: usize,
+}
+
+pub const LIMITS: Limits = Limits {
+    content: MAX_CONTENT_LEN,
+    meta: MAX_META_LEN,
+    name: MAX_NAME_LEN,
+    channel_name: MAX_CHANNEL_NAME_LEN,
+};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Member {
@@ -78,6 +106,18 @@ pub struct Member {
     pub name: String,
     pub role: Role,
     pub online: bool,
+    /// Set in the `member` frame that says someone is no longer a member.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
+}
+
+/// The name behind an id, for authors who are not in the member list.
+#[derive(Debug, Clone, Serialize)]
+pub struct MemberName {
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -99,6 +139,10 @@ pub struct Message {
     pub channel: String,
     pub author: String,
     pub content: String,
+    /// Signed structured data next to the content, exactly as the author
+    /// sent it. Present: `sig` is over [`crate::auth::message_payload_v2`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meta: Option<String>,
     /// Author's clock (unix ms). Part of the signature.
     pub ts: i64,
     /// Server receive time (unix ms).
@@ -151,7 +195,22 @@ pub enum ClientMsg {
         id: String,
         ts: i64,
         content: String,
+        #[serde(default)]
+        meta: Option<String>,
         sig: String,
+    },
+    /// A signed statement that changes the server: administration,
+    /// moderation, leaving. `act` is compact JSON, see [`Action`]; `sig` is
+    /// over [`crate::auth::act_payload`]. Answered with `acted`.
+    Act {
+        id: String,
+        ts: i64,
+        act: String,
+        sig: String,
+    },
+    /// Names of people who are not in the member list (anymore).
+    MembersGet {
+        ids: Vec<String>,
     },
     History {
         channel: String,
@@ -215,6 +274,36 @@ pub enum ClientMsg {
     },
 }
 
+/// What an `act` frame can state, tagged by `k`. Fields this version does
+/// not know are ignored.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "k", rename_all = "snake_case")]
+pub enum Action {
+    Leave,
+    Role {
+        user: String,
+        role: Role,
+    },
+    InviteCreate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_uses: Option<u32>,
+        /// Seconds until expiry.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_in: Option<i64>,
+    },
+    ChannelCreate {
+        name: String,
+        kind: ChannelKind,
+    },
+    ChannelDelete {
+        id: String,
+    },
+    ServerUpdate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ServerMsg {
@@ -263,6 +352,13 @@ pub enum ServerMsg {
     },
     Invite {
         code: String,
+    },
+    /// The action with this id was applied (now or, if repeated, earlier).
+    Acted {
+        id: String,
+    },
+    Members {
+        members: Vec<MemberName>,
     },
     VoiceState {
         state: VoiceState,

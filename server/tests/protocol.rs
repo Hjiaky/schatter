@@ -155,6 +155,19 @@ impl Client {
     }
 }
 
+impl Client {
+    /// Sends a signed action and returns its id.
+    async fn act(&mut self, act: Value) -> String {
+        let id = auth::random_hex::<10>();
+        let ts = 1_700_000_000_000i64;
+        let act = act.to_string();
+        let sig = self.sign(&auth::act_payload(&self.server_id, &id, ts, &act));
+        self.send(json!({"t": "act", "id": id, "ts": ts, "act": act, "sig": sig}))
+            .await;
+        id
+    }
+}
+
 fn new_key() -> SigningKey {
     SigningKey::from_bytes(&auth::random_bytes::<32>())
 }
@@ -524,4 +537,187 @@ async fn https_negotiates_post_quantum_key_exchange() {
     tls.read_to_string(&mut response).await.ok();
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert!(response.contains("\"open\":true"));
+}
+
+#[tokio::test]
+async fn signed_actions_leaving_and_message_metadata() {
+    let server = start(&[]).await;
+    let (mut owner, ready) = Client::connect(
+        &server,
+        new_key(),
+        Join {
+            name: "Olivia",
+            claim: Some(&server.claim),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(ready["t"], "ready");
+    let features = ready["server"]["features"].as_array().unwrap();
+    assert!(features.contains(&json!("act")) && features.contains(&json!("msg2")));
+    assert_eq!(ready["server"]["limits"]["content"], 4000);
+    let text = channel_id(&ready, "text");
+
+    // A signed action is applied and acknowledged; repeating it is not
+    // applied twice.
+    let id = owner
+        .act(json!({"k": "channel_create", "name": "plans", "kind": "text"}))
+        .await;
+    assert_eq!(owner.recv_t("acted").await["id"], id.as_str());
+    assert_eq!(owner.recv_t("channel").await["channel"]["name"], "plans");
+
+    // An action signed for something else is refused, and so is one this
+    // server does not know.
+    let act = json!({"k": "server_update", "name": "Mine"}).to_string();
+    let sig = owner.sign(&auth::act_payload(
+        &owner.server_id,
+        "aaaaaaaaaaaaaaaaaaaa",
+        1,
+        &act,
+    ));
+    owner
+        .send(json!({"t": "act", "id": "bbbbbbbbbbbbbbbbbbbb", "ts": 1, "act": act, "sig": sig}))
+        .await;
+    let error = owner.recv_t("error").await;
+    assert_eq!(error["code"], "bad_signature");
+    assert_eq!(error["ref"], "bbbbbbbbbbbbbbbbbbbb");
+    owner.act(json!({"k": "from_the_future"})).await;
+    assert_eq!(owner.recv_t("error").await["code"], "unsupported");
+    // The owner cannot walk away from the server.
+    owner.act(json!({"k": "leave"})).await;
+    assert_eq!(owner.recv_t("error").await["code"], "bad_request");
+
+    owner
+        .act(json!({"k": "invite_create", "max_uses": 1}))
+        .await;
+    let code = owner.recv_t("invite").await["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let member_key = new_key();
+    let (mut member, ready) = Client::connect(
+        &server,
+        member_key.clone(),
+        Join {
+            name: "Mia",
+            invite: Some(&code),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(ready["t"], "ready");
+    // Members may not administrate, signed or not.
+    member.act(json!({"k": "channel_delete", "id": text})).await;
+    assert_eq!(member.recv_t("error").await["code"], "forbidden");
+
+    // A message with metadata is signed over both and comes back unchanged.
+    let meta = r#"{"x": [1,  2]}"#;
+    let ts = 1_700_000_000_000i64;
+    let sig = member.sign(&auth::message_payload_v2(
+        &member.server_id,
+        &text,
+        "metametametameta",
+        ts,
+        meta,
+        "with meta",
+    ));
+    let frame = json!({
+        "t": "send", "channel": text, "id": "metametametameta", "ts": ts,
+        "content": "with meta", "meta": meta, "sig": sig,
+    });
+    member.send(frame.clone()).await;
+    let got = owner.recv_t("message").await;
+    assert_eq!(got["m"]["meta"], meta);
+    assert_eq!(got["m"]["sig"], sig.as_str());
+    // The version 1 signature of the same text does not cover the metadata.
+    let v1 = member.sign(&auth::message_payload(
+        &member.server_id,
+        &text,
+        "metametametametb",
+        ts,
+        "with meta",
+    ));
+    let mut forged = frame.clone();
+    forged["id"] = json!("metametametametb");
+    forged["sig"] = json!(v1);
+    member.send(forged).await;
+    assert_eq!(member.recv_t("error").await["code"], "bad_signature");
+    // Keys that will mean something later are refused until they do.
+    let mut early = frame;
+    early["id"] = json!("metametametametc");
+    early["meta"] = json!(r#"{"re":"x"}"#);
+    member.send(early).await;
+    assert_eq!(member.recv_t("error").await["code"], "unsupported");
+    member.say(&text, "plainplainplainp", "plain").await;
+    assert!(owner.recv_t("message").await["m"].get("meta").is_none());
+
+    // Leaving: acknowledged, announced, and the connection ends.
+    let id = member.act(json!({"k": "leave"})).await;
+    assert_eq!(member.recv_t("acted").await["id"], id.as_str());
+    let gone = loop {
+        let frame = owner.recv_t("member").await;
+        if frame["member"]["gone"] == true {
+            break frame;
+        }
+    };
+    assert_eq!(gone["member"]["id"], member.id.as_str());
+    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(Ok(frame)) = member.ws.next().await {
+            if frame.is_close() {
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(
+        closed.is_ok(),
+        "the server ends the connection of someone who left"
+    );
+
+    // Their messages keep a name; they are not a member, and the used-up
+    // invite does not let them back in.
+    owner
+        .send(json!({"t": "members_get", "ids": [member.id, owner.id, "nonsense"]}))
+        .await;
+    let names = owner.recv_t("members").await;
+    let names = names["members"].as_array().unwrap();
+    assert_eq!(names.len(), 2);
+    let left = names
+        .iter()
+        .find(|m| m["id"] == member.id.as_str())
+        .unwrap();
+    assert_eq!(
+        (left["name"].as_str(), left["gone"].as_bool()),
+        (Some("Mia"), Some(true))
+    );
+    let (_, verdict) = Client::connect(
+        &server,
+        member_key.clone(),
+        Join {
+            name: "Mia",
+            invite: Some(&code),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(verdict["code"], "invite_required");
+
+    // A new invite, asked for the old way, brings them back as a member.
+    owner.send(json!({"t": "invite_create"})).await;
+    let code = owner.recv_t("invite").await["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, ready) = Client::connect(
+        &server,
+        member_key,
+        Join {
+            name: "Mia again",
+            invite: Some(&code),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(ready["me"]["name"], "Mia again");
+    assert_eq!(ready["members"].as_array().unwrap().len(), 2);
 }

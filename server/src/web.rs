@@ -1,11 +1,12 @@
 //! HTTP surface: the WebSocket endpoint, a tiny info API and the web client,
 //! which is compiled into the binary.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{State, WebSocketUpgrade};
-use axum::http::{HeaderValue, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::get;
 use rust_embed::RustEmbed;
@@ -39,12 +40,38 @@ pub fn router(app: Arc<App>) -> Router {
         .with_state(app)
 }
 
-async fn ws_upgrade(State(app): State<Arc<App>>, ws: WebSocketUpgrade) -> Response {
+/// The client address a trusted reverse proxy reports: the last entry of
+/// X-Forwarded-For, which is the one that proxy wrote itself. Entries
+/// before it are whatever the client sent.
+fn forwarded_ip(headers: &HeaderMap) -> Option<IpAddr> {
+    let last = headers.get_all("x-forwarded-for").iter().next_back()?;
+    let entry = last.to_str().ok()?.rsplit(',').next()?.trim();
+    Some(entry.parse::<IpAddr>().ok()?.to_canonical())
+}
+
+async fn ws_upgrade(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    // Behind a proxy the connection limit per address cannot be applied
+    // when the connection is accepted, so it is applied here. A request
+    // without the header did not come through the proxy and is not counted.
+    let admission = match (&app.ws_limits, forwarded_ip(&headers)) {
+        (Some(limits), Some(ip)) => match limits.admit(ip) {
+            Some(admission) => Some(admission),
+            None => return StatusCode::TOO_MANY_REQUESTS.into_response(),
+        },
+        _ => None,
+    };
     // No Origin check on purpose: there are no cookies or ambient credentials.
     // A connection is only as powerful as the key that signs the handshake.
     ws.max_message_size(128 * 1024)
         .max_frame_size(128 * 1024)
-        .on_upgrade(move |socket| crate::ws::handle(app, socket))
+        .on_upgrade(move |socket| async move {
+            crate::ws::handle(app, socket).await;
+            drop(admission);
+        })
 }
 
 async fn info(State(app): State<Arc<App>>) -> Response {
@@ -99,4 +126,23 @@ async fn static_file(uri: Uri) -> Response {
         HeaderValue::from_static("no-referrer"),
     );
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forwarded_address_is_the_one_the_proxy_wrote() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(forwarded_ip(&headers), None);
+        // The client claimed 1.1.1.1; the proxy appended who really connected.
+        headers.append("x-forwarded-for", "1.1.1.1, 203.0.113.7".parse().unwrap());
+        assert_eq!(forwarded_ip(&headers), "203.0.113.7".parse().ok());
+        // A second header line comes after the first.
+        headers.append("x-forwarded-for", "2001:db8::1".parse().unwrap());
+        assert_eq!(forwarded_ip(&headers), "2001:db8::1".parse().ok());
+        headers.append("x-forwarded-for", "not an address".parse().unwrap());
+        assert_eq!(forwarded_ip(&headers), None);
+    }
 }

@@ -11,7 +11,8 @@ use tokio::sync::{Notify, mpsc};
 use crate::auth::ServerKey;
 use crate::config::Config;
 use crate::db::Db;
-use crate::proto::{Member, ScreenSlots, ServerInfo, ServerMsg, VoiceState};
+use crate::limits::Limits;
+use crate::proto::{self, Channel, Member, ScreenSlots, ServerInfo, ServerMsg, VoiceState};
 use crate::voice::{self, SessionId, VoiceHandle};
 
 /// What a connection's writer task is asked to do.
@@ -34,6 +35,7 @@ pub struct Outbox {
     tx: mpsc::UnboundedSender<Out>,
     backlog: Arc<AtomicUsize>,
     overflow: Arc<Notify>,
+    closed: Arc<Notify>,
 }
 
 impl Outbox {
@@ -43,6 +45,7 @@ impl Outbox {
             tx,
             backlog: Arc::new(AtomicUsize::new(0)),
             overflow: Arc::new(Notify::new()),
+            closed: Arc::new(Notify::new()),
         };
         (outbox, rx)
     }
@@ -66,6 +69,28 @@ impl Outbox {
     pub async fn overflowed(&self) {
         self.overflow.notified().await;
     }
+
+    /// Ends the connection once everything queued so far has been written.
+    fn close(&self) {
+        let _ = self.tx.send(Out::Close);
+        self.closed.notify_one();
+    }
+
+    /// Resolves once the server has decided to end this connection.
+    pub async fn closed(&self) {
+        self.closed.notified().await;
+    }
+}
+
+/// What a member wants to do in a channel, see [`App::can`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Perm {
+    /// See the channel and read it.
+    View,
+    /// Write messages.
+    Send,
+    /// Join the voice channel.
+    Speak,
 }
 
 struct Session {
@@ -105,6 +130,8 @@ pub struct App {
     pub db: Db,
     pub key: ServerKey,
     pub voice: VoiceHandle,
+    /// Connections per client address as a trusted proxy reports it.
+    pub ws_limits: Option<Arc<Limits>>,
     hub: Mutex<Hub>,
     next_session: AtomicU64,
 }
@@ -117,7 +144,11 @@ fn frame(msg: &ServerMsg) -> Arc<str> {
 
 impl App {
     pub fn new(cfg: Config, db: Db, key: ServerKey, name: String, voice: VoiceHandle) -> Self {
+        let ws_limits = cfg
+            .per_forwarded_ip_limit()
+            .map(|per_ip| Limits::new(cfg.max_connections, Some(per_ip)));
         Self {
+            ws_limits,
             cfg,
             db,
             key,
@@ -141,16 +172,17 @@ impl App {
             name: self.hub().name.clone(),
             open: self.cfg.open,
             version: env!("CARGO_PKG_VERSION"),
+            features: proto::FEATURES,
+            limits: proto::LIMITS,
         }
     }
 
-    pub fn rename(&self, name: &str) -> Result<()> {
-        self.db.set_meta("server_name", name)?;
+    /// The name was changed in the database; tell everyone.
+    pub fn renamed(&self, name: &str) {
         self.hub().name = name.to_owned();
         self.broadcast(&ServerMsg::Server {
             server: self.server_info(),
         });
-        Ok(())
     }
 
     // ---- sessions ----
@@ -199,10 +231,32 @@ impl App {
         Ok(members)
     }
 
+    /// For facts about the server as a whole: members, its name, channels.
     pub fn broadcast(&self, msg: &ServerMsg) {
         let frame = frame(msg);
         for s in self.hub().sessions.values() {
             s.out.push(frame.clone());
+        }
+    }
+
+    /// For everything that belongs to one channel: goes to the sessions
+    /// whose user may view it. Until channels can be private, that is
+    /// everyone.
+    pub fn broadcast_channel(&self, _channel: &str, msg: &ServerMsg) {
+        self.broadcast(msg);
+    }
+
+    /// The one place that decides what a member may do in a channel. Until
+    /// channels have access lists, members may do everything.
+    pub fn can(&self, _user: &Member, _perm: Perm, _channel: &Channel) -> bool {
+        true
+    }
+
+    /// Ends every connection of someone who is no longer a member, after
+    /// what is already queued for them.
+    pub fn close_user(&self, user: &str) {
+        for s in self.hub().sessions.values().filter(|s| s.user == user) {
+            s.out.close();
         }
     }
 
@@ -253,21 +307,24 @@ impl App {
             channel: channel.to_owned(),
             offer,
         });
-        self.broadcast(&ServerMsg::VoiceState {
-            state: VoiceState {
-                user: user.to_owned(),
-                channel: Some(channel.to_owned()),
-                muted: false,
-                deafened: false,
-                screen: false,
+        self.broadcast_channel(
+            channel,
+            &ServerMsg::VoiceState {
+                state: VoiceState {
+                    user: user.to_owned(),
+                    channel: Some(channel.to_owned()),
+                    muted: false,
+                    deafened: false,
+                    screen: false,
+                },
             },
-        });
+        );
     }
 
     /// Ends the voice connection held by `session`, if any. Returns whether
     /// there was one.
     pub fn voice_leave(&self, session: SessionId) -> bool {
-        let user = {
+        let (user, channel) = {
             let mut hub = self.hub();
             let Some(user) = hub
                 .voice
@@ -277,19 +334,24 @@ impl App {
             else {
                 return false;
             };
-            hub.voice.remove(&user);
-            user
+            let Some(presence) = hub.voice.remove(&user) else {
+                return false;
+            };
+            (user, presence.channel)
         };
         self.voice.send(voice::Cmd::Leave { session });
-        self.broadcast(&ServerMsg::VoiceState {
-            state: VoiceState {
-                user,
-                channel: None,
-                muted: false,
-                deafened: false,
-                screen: false,
+        self.broadcast_channel(
+            &channel,
+            &ServerMsg::VoiceState {
+                state: VoiceState {
+                    user,
+                    channel: None,
+                    muted: false,
+                    deafened: false,
+                    screen: false,
+                },
             },
-        });
+        );
         true
     }
 
@@ -305,7 +367,14 @@ impl App {
         };
         self.voice
             .send(voice::Cmd::SetDeafened { session, deafened });
-        self.broadcast(&ServerMsg::VoiceState { state });
+        if let Some(channel) = &state.channel {
+            self.broadcast_channel(
+                channel,
+                &ServerMsg::VoiceState {
+                    state: state.clone(),
+                },
+            );
+        }
     }
 
     /// Starts or stops this session's screen share. Returns whether the
@@ -324,7 +393,14 @@ impl App {
         } else {
             voice::Cmd::ScreenStop { session }
         });
-        self.broadcast(&ServerMsg::VoiceState { state });
+        if let Some(channel) = &state.channel {
+            self.broadcast_channel(
+                channel,
+                &ServerMsg::VoiceState {
+                    state: state.clone(),
+                },
+            );
+        }
         true
     }
 
