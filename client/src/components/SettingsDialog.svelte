@@ -26,6 +26,18 @@
     void voice.listInputs().then((list) => (devices = list));
   });
 
+  let notifyDenied = $state(false);
+
+  // Asked for only here, when the user switches it on; never on load.
+  async function toggleNotifications() {
+    if (s.notifications && typeof Notification !== 'undefined' && Notification.permission !== 'granted') {
+      const answer = await Notification.requestPermission();
+      notifyDenied = answer !== 'granted';
+      if (notifyDenied) s.notifications = false;
+    }
+    changed(false);
+  }
+
   function saveName(e: SubmitEvent) {
     e.preventDefault();
     if (app.setName(name)) name = app.identity.name;
@@ -210,6 +222,19 @@
       <input type="checkbox" bind:checked={s.sounds} onchange={() => changed(false)} />
       <span>Soft tone when someone joins or leaves</span>
     </label>
+    <label class="check">
+      <input
+        type="checkbox"
+        data-testid="notifications-toggle"
+        bind:checked={s.notifications}
+        disabled={typeof Notification === 'undefined'}
+        onchange={toggleNotifications}
+      />
+      <span>Notify me about new messages while this window is in the background</span>
+    </label>
+    {#if notifyDenied}
+      <p class="hint">The browser did not allow notifications for this page.</p>
+    {/if}
   </section>
 
   {#if voice.canShare}

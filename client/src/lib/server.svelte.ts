@@ -16,6 +16,8 @@ import {
   type Ban,
   type InviteInfo,
   type MemberInfo,
+  type MetaFields,
+  type NotifyLevel,
   type Channel,
   type ChannelKind,
   type ClientMsg,
@@ -38,6 +40,31 @@ export interface UiMessage extends Message {
   verified: boolean | null;
   /** Id of the message this one replies to. */
   re?: string;
+}
+
+/** `meta` as compact JSON, or undefined if it would say nothing. */
+function encodeMeta(fields: MetaFields): string | undefined {
+  const out: MetaFields = {};
+  if (fields.re) out.re = fields.re;
+  if (fields.at?.length) out.at = [...new Set(fields.at)].slice(0, 20);
+  if (fields.all) out.all = true;
+  if (fields.here) out.here = true;
+  return Object.keys(out).length > 0 ? JSON.stringify(out) : undefined;
+}
+
+function decodeMeta(meta: string | undefined): MetaFields {
+  if (!meta) return {};
+  try {
+    const m = JSON.parse(meta) as Record<string, unknown>;
+    return {
+      re: typeof m.re === 'string' ? m.re : undefined,
+      at: Array.isArray(m.at) ? m.at.filter((x): x is string => typeof x === 'string') : undefined,
+      all: m.all === true,
+      here: m.here === true,
+    };
+  } catch {
+    return {};
+  }
 }
 
 /** What is shown of a message someone replied to; null if it is gone. */
@@ -66,6 +93,8 @@ export interface ConnHooks {
   onReady(conn: ServerConn): void;
   onDisconnected(conn: ServerConn): void;
   onInfo(conn: ServerConn): void;
+  /** A message arrived that we are not looking at. `ping`: it mentions us. */
+  onUnseen(conn: ServerConn, m: Message, ping: boolean): void;
   /** We left the server: it is to be forgotten, not reconnected to. */
   onLeft(conn: ServerConn): void;
   onVoiceAnswer(conn: ServerConn, sdp: string): void;
@@ -77,17 +106,6 @@ export interface ConnHooks {
 const PINS_KEY = 'schatter.pins';
 const PENDING_SEQ = Number.MAX_SAFE_INTEGER;
 const SEND_TIMEOUT_MS = 15000;
-
-/** The id a message replies to, from its `meta`. */
-function replyTarget(meta: string | undefined): string | undefined {
-  if (!meta) return undefined;
-  try {
-    const re = (JSON.parse(meta) as { re?: unknown }).re;
-    return typeof re === 'string' ? re : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 const sortChannels = (list: Channel[]) =>
   [...list].sort((a, b) => a.position - b.position || a.name.localeCompare(b.name));
@@ -116,6 +134,10 @@ export class ServerConn {
   voice = $state<Record<string, VoiceState>>({});
   logs = $state<Record<string, ChannelLog>>({});
   lastRead = $state<Record<string, number>>({});
+  /** Unread messages that ping us, per channel. */
+  mentions = $state<Record<string, number>>({});
+  /** Notification level by scope (`server` or a channel id). */
+  prefs = $state<Record<string, NotifyLevel>>({});
   activeChannel = $state<string | null>(null);
   /** Most recently created invite code (response to `invite_create`). */
   lastInvite = $state<string | null>(null);
@@ -156,6 +178,7 @@ export class ServerConn {
   private askedNames = new Set<string>();
   private nameQueue: string[] = [];
   private leaveId: string | null = null;
+  private readTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Cursor of the audit log page being loaded; null for the first page. */
   private auditBefore: number | null = null;
 
@@ -216,6 +239,21 @@ export class ServerConn {
 
   get hasUnread(): boolean {
     return this.channels.some((c) => this.isUnread(c));
+  }
+
+  /** Unread messages that ping us, on the whole server. */
+  get mentionTotal(): number {
+    return Object.values(this.mentions).reduce((a, b) => a + b, 0);
+  }
+
+  /** When to notify for a channel: its own setting, else the server's. */
+  notifyLevel(channelId: string): NotifyLevel {
+    return this.prefs[channelId] ?? this.prefs.server ?? 'mentions';
+  }
+
+  /** `level: null` goes back to the default for that scope. */
+  setNotify(scope: string, level: NotifyLevel | null): void {
+    this.send({ t: 'notify_set', scope, level });
   }
 
   isUnread(c: Channel): boolean {
@@ -417,6 +455,15 @@ export class ServerConn {
         break;
       case 'history':
         this.onHistory(msg.channel, msg.messages, msg.more, msg.more_after ?? false);
+        break;
+      case 'read': {
+        if (msg.seq > (this.lastRead[msg.channel] ?? -1)) this.lastRead[msg.channel] = msg.seq;
+        if (msg.seq >= (this.channel(msg.channel)?.last_seq ?? 0)) this.mentions[msg.channel] = 0;
+        break;
+      }
+      case 'notify':
+        if (msg.level) this.prefs[msg.scope] = msg.level;
+        else delete this.prefs[msg.scope];
         break;
       case 'messages':
         for (const m of msg.messages) this.previews[m.id] = { author: m.author, content: m.content };
@@ -645,16 +692,29 @@ export class ServerConn {
     this.jumpTarget = null;
     this.leaveId = null;
 
-    const read = loadJson<Record<string, number>>(this.readKey, {});
+    this.prefs = msg.prefs ?? {};
+    // What this browser remembers: all there is on older servers, and on
+    // newer ones the start for channels the server has no position for.
+    const local = loadJson<Record<string, number>>(this.readKey, {});
+    const read: Record<string, number> = {};
+    const mentions: Record<string, number> = {};
     let dirty = false;
     for (const c of this.channels) {
-      if (read[c.id] === undefined) {
-        // First time we see this channel: do not flag its whole past as unread.
-        read[c.id] = c.last_seq;
+      if (c.read_seq != null) {
+        read[c.id] = c.read_seq;
+        mentions[c.id] = c.mentions ?? 0;
+        continue;
+      }
+      // First time we see this channel: do not flag its whole past as unread.
+      read[c.id] = local[c.id] ?? c.last_seq;
+      if (this.has('read')) {
+        if (c.kind === 'text') this.send({ t: 'read', channel: c.id, seq: read[c.id] });
+      } else if (local[c.id] === undefined) {
         dirty = true;
       }
     }
     this.lastRead = read;
+    this.mentions = mentions;
     if (dirty) this.saveRead();
 
     if (!this.channel(this.activeChannel) || this.channel(this.activeChannel)?.kind !== 'text') {
@@ -673,7 +733,10 @@ export class ServerConn {
 
   private toUi(m: Message, verified: boolean | null = null): UiMessage {
     this.wantName(m.author);
-    return { ...m, verified, re: replyTarget(m.meta) };
+    const meta = decodeMeta(m.meta);
+    // `here` only pinged those online then, which history knows and we do not.
+    const ping = m.ping || (m.author !== this.me?.id && (!!meta.all || !!meta.at?.includes(this.me?.id ?? '')));
+    return { ...m, verified, re: meta.re, ping };
   }
 
   /** What to show for the message `id` that something in `channel` replies to. */
@@ -728,7 +791,20 @@ export class ServerConn {
       buf.push(m);
       this.buffered.set(m.channel, buf);
     }
-    if (this.hooks.isViewing(this, m.channel) && !log?.moreAfter) this.markRead(m.channel);
+    if (this.hooks.isViewing(this, m.channel) && !log?.moreAfter) {
+      this.markRead(m.channel);
+    } else if (m.author !== this.me?.id) {
+      const ping = this.pingsMe(m);
+      if (ping) this.mentions[m.channel] = (this.mentions[m.channel] ?? 0) + 1;
+      this.hooks.onUnseen(this, m, ping);
+    }
+  }
+
+  /** Whether a message that just arrived mentions us. */
+  private pingsMe(m: Message): boolean {
+    if (!this.me || m.author === this.me.id) return false;
+    const meta = decodeMeta(m.meta);
+    return !!meta.all || !!meta.here || !!meta.at?.includes(this.me.id);
   }
 
   private insertLive(log: ChannelLog, m: Message): void {
@@ -869,13 +945,13 @@ export class ServerConn {
     this.ensureHistory(channelId);
   }
 
-  sendMessage(channelId: string, content: string, replyTo?: string): void {
+  sendMessage(channelId: string, content: string, fields: MetaFields = {}): void {
     const text = content.trim();
     if (!text || !this.info || !this.me) return;
     const identity = this.hooks.identity();
     const id = ulid();
     const ts = Date.now();
-    const meta = replyTo ? JSON.stringify({ re: replyTo }) : undefined;
+    const meta = encodeMeta(this.has('mention') ? fields : { re: fields.re });
     const sig = sign(
       identity,
       meta === undefined
@@ -889,7 +965,7 @@ export class ServerConn {
       author: this.me.id,
       content: text,
       meta,
-      re: replyTo,
+      re: fields.re,
       ts,
       at: ts,
       sig,
@@ -922,7 +998,7 @@ export class ServerConn {
     const idx = log?.items.findIndex((x) => x.id === id) ?? -1;
     if (!log || idx < 0) return;
     const [old] = log.items.splice(idx, 1);
-    this.sendMessage(channelId, old.content, old.re);
+    this.sendMessage(channelId, old.content, decodeMeta(old.meta));
   }
 
   /** Replace the text of one of our own messages. */
@@ -1026,9 +1102,23 @@ export class ServerConn {
   markRead(channelId: string): void {
     const ch = this.channel(channelId);
     if (!ch) return;
+    this.mentions[channelId] = 0;
     if ((this.lastRead[channelId] ?? -1) >= ch.last_seq) return;
     this.lastRead[channelId] = ch.last_seq;
-    this.saveRead();
+    if (!this.has('read')) {
+      this.saveRead();
+      return;
+    }
+    // Told to the server a moment later, once for a burst of messages.
+    if (this.readTimers.has(channelId)) return;
+    this.readTimers.set(
+      channelId,
+      setTimeout(() => {
+        this.readTimers.delete(channelId);
+        const seq = this.lastRead[channelId];
+        if (seq !== undefined) this.send({ t: 'read', channel: channelId, seq });
+      }, 400),
+    );
   }
 
   select(channelId: string): void {

@@ -17,7 +17,9 @@
       onclick={() => app.selectServer(s.base)}
     >
       <span class="glyph">{initials(s.name)}</span>
-      {#if s.hasUnread && s.base !== app.activeBase}
+      {#if s.mentionTotal > 0}
+        <span class="count" aria-label="{s.mentionTotal} mentions">{s.mentionTotal}</span>
+      {:else if s.hasUnread && s.base !== app.activeBase}
         <span class="dot" aria-label="Unread messages"></span>
       {/if}
     </button>
@@ -34,6 +36,21 @@
 </nav>
 
 <style>
+  .count {
+    position: absolute;
+    right: -2px;
+    bottom: -2px;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 9px;
+    font-size: 11px;
+    line-height: 18px;
+    text-align: center;
+    color: var(--bg-1);
+    background: var(--accent);
+  }
+
   .rail {
     display: flex;
     flex-direction: column;

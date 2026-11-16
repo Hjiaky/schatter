@@ -1,5 +1,6 @@
 import { importIdentity, loadIdentity, saveIdentity, type Identity } from './identity';
-import { MAX_NAME_LEN, type ChannelKind } from './protocol';
+import { plainText } from './markup';
+import { MAX_NAME_LEN, type ChannelKind, type Message } from './protocol';
 import { ServerConn, type ConnHooks } from './server.svelte';
 import { Settings } from './settings.svelte';
 import { cleanName, loadJson, parseHashParams, parseServerAddress, saveJson } from './util';
@@ -21,6 +22,7 @@ export type Dialog =
   | { kind: 'rename-server'; conn: ServerConn }
   | { kind: 'moderate'; conn: ServerConn; user: string; action: 'timeout' | 'kick' | 'ban' }
   | { kind: 'moderation'; conn: ServerConn }
+  | { kind: 'notifications'; conn: ServerConn }
   | { kind: 'confirm'; title: string; body: string; action: string; danger?: boolean; run: () => void };
 
 function originBase(): string | null {
@@ -49,6 +51,7 @@ export class App {
     onReady: (conn) => this.voice.onConnReady(conn),
     onDisconnected: (conn) => this.voice.onConnDisconnected(conn),
     onInfo: () => this.persistServers(),
+    onUnseen: (conn, m, ping) => this.notify(conn, m, ping),
     onLeft: (conn) => this.removeServer(conn.base),
     onVoiceAnswer: (conn, sdp) => this.voice.onAnswer(conn, sdp),
     onVoiceOffer: (conn, sdp, screen) => this.voice.onOffer(conn, sdp, screen),
@@ -104,6 +107,31 @@ export class App {
     if (this.started) return;
     this.started = true;
     for (const s of this.servers) s.connect();
+  }
+
+  /** Unread messages that ping us, everywhere. */
+  get mentionTotal(): number {
+    return this.servers.reduce((sum, s) => sum + s.mentionTotal, 0);
+  }
+
+  /** A system notification, if the user asked for them and wants this one. */
+  private notify(conn: ServerConn, m: Message, ping: boolean): void {
+    const level = conn.notifyLevel(m.channel);
+    if (level === 'none' || (level === 'mentions' && !ping)) return;
+    if (!this.settings.data.notifications || this.focused) return;
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    const where = `#${conn.channel(m.channel)?.name ?? '…'} · ${conn.name}`;
+    // The same tag in every tab of this browser: one notification, not several.
+    const n = new Notification(`${conn.memberName(m.author)} in ${where}`, {
+      body: plainText(m.content, (id) => conn.memberName(id)).slice(0, 200),
+      tag: m.id,
+    });
+    n.onclick = () => {
+      window.focus();
+      this.selectServer(conn.base);
+      this.selectChannel(conn, m.channel);
+      n.close();
+    };
   }
 
   private persistServers(): void {

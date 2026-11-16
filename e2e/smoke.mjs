@@ -207,6 +207,68 @@ try {
   await messageRow(gus, 'Noted.').getByTestId('reply-quote').filter({ hasText: 'Olivia: Some plain words.' }).waitFor();
   step('an edit replaces the text everywhere and verifies');
 
+  // Gus looks elsewhere; Olivia mentions him.
+  await gus.getByTestId('server-menu').click();
+  await gus.getByTestId('menu-notifications').click();
+  await olivia.getByTestId('composer').pressSequentially('Are you there @Gu');
+  await olivia.getByTestId('mention-list').getByText('@Gus').waitFor();
+  await olivia.getByTestId('composer').press('Enter');
+  await olivia.getByTestId('composer').pressSequentially('?');
+  await olivia.getByTestId('composer').press('Enter');
+  await gus.getByTestId('mention-badge').filter({ hasText: '1' }).waitFor();
+  await waitFor('the tab title to count the mention', async () => (await gus.title()) === '(1) Schatter');
+  await gus.getByTestId('notify-server').selectOption('all');
+  await gus.keyboard.press('Escape');
+  const pinged = messageRow(gus, 'Are you there @Gus ?');
+  await pinged.waitFor();
+  await waitFor('the mention to be marked', async () => (await pinged.getAttribute('class')).includes('ping'));
+  await gus.getByTestId('mention-badge').waitFor({ state: 'detached' });
+  step('a mention is counted while away and marked when read');
+
+  await gus.reload();
+  await messageRow(gus, 'Are you there @Gus ?').waitFor();
+  if ((await gus.getByTestId('mention-badge').count()) !== 0) throw new Error('read state was not kept');
+  await gus.getByTestId('server-menu').click();
+  await gus.getByTestId('menu-notifications').click();
+  await waitFor('the setting to be kept', async () => (await gus.getByTestId('notify-server').inputValue()) === 'all');
+  await gus.keyboard.press('Escape');
+  step('what was read and the notification setting are kept by the server');
+
+  // Enough messages that the first ones are no longer loaded, then jump back.
+  await say(gus, 'An anchor far away.');
+  await messageRow(olivia, 'An anchor far away.').hover();
+  await messageRow(olivia, 'An anchor far away.').getByTestId('message-reply').click();
+  const flood = (page, tag) =>
+    page.evaluate(async (tag) => {
+      const conn = window.__schatter.active;
+      for (let i = 0; i < 35; i++) {
+        conn.sendMessage(conn.activeChannel, `${tag} ${i}`);
+        await new Promise((r) => setTimeout(r, i < 6 ? 30 : 520));
+      }
+    }, tag);
+  await Promise.all([flood(olivia, 'filler-o'), flood(gus, 'filler-g')]);
+  await say(olivia, 'Back to the anchor.');
+  await gus.reload();
+  // By its own text, not by a reply that quotes it.
+  const anchor = gus
+    .locator('[data-testid="message"]')
+    .filter({ has: gus.locator('.text', { hasText: 'An anchor far away.' }) });
+  const pointer = messageRow(gus, 'Back to the anchor.');
+  await pointer.waitFor();
+  if ((await anchor.count()) !== 0) throw new Error('the anchor should not be loaded');
+  await pointer.getByTestId('reply-quote').filter({ hasText: 'Gus: An anchor far away.' }).click();
+  await anchor.waitFor();
+  await waitFor('the anchor to be in view', () => anchor.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return r.top >= 0 && r.bottom <= window.innerHeight;
+  }));
+  await gus.getByTestId('jump-present').waitFor();
+  if ((await messageRow(gus, 'Back to the anchor.').count()) !== 0) throw new Error('the view should be at the anchor');
+  await gus.getByTestId('jump-present').click();
+  await messageRow(gus, 'Back to the anchor.').waitFor();
+  await gus.getByTestId('jump-present').waitFor({ state: 'detached' });
+  step('a reply jumps to an original outside the loaded history, and back');
+
   // --- voice -------------------------------------------------------------
   const userId = (page) => page.evaluate(() => window.__schatter.identity.pub);
   const [oliviaId, gusId] = [await userId(olivia), await userId(gus)];

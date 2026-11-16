@@ -63,12 +63,99 @@
   let pickerFor = $state<UiMessage | null>(null);
   let marked = $state<string | null>(null);
   let beforeEdit = '';
+  /** Whether a reply also pings the person it answers. */
+  let replyPing = $state(true);
+
+  // Mentions. The textarea shows `@Name`; what is sent says who is meant.
+  interface Pick {
+    label: string;
+    /** A member id, or everyone / everyone online. */
+    id?: string;
+    group?: 'all' | 'here';
+  }
+  let picks: Pick[] = [];
+  let suggest = $state<{ start: number; end: number; query: string } | null>(null);
+  let suggestAt = $state(0);
+
+  const candidates = $derived.by((): Pick[] => {
+    if (!suggest || !conn.has('mention')) return [];
+    const q = suggest.query.toLowerCase();
+    const members = Object.values(conn.members)
+      .filter((m) => m.id !== conn.me?.id && m.name.toLowerCase().includes(q))
+      .sort(
+        (a, b) =>
+          Number(b.name.toLowerCase().startsWith(q)) - Number(a.name.toLowerCase().startsWith(q)) ||
+          Number(b.online) - Number(a.online) ||
+          a.name.localeCompare(b.name),
+      )
+      .slice(0, 8)
+      .map((m): Pick => ({ label: m.name, id: m.id }));
+    const groups: Pick[] = conn.canModerate
+      ? ([
+          { label: 'everyone', group: 'all' },
+          { label: 'here', group: 'here' },
+        ] satisfies Pick[]).filter((g) => g.label.startsWith(q))
+      : [];
+    return [...members, ...groups];
+  });
+
+  function findSuggest() {
+    const el = input;
+    if (!el || el.selectionStart !== el.selectionEnd) return (suggest = null);
+    const end = el.selectionStart;
+    const m = /(?:^|\s)@([^\s@]{0,32})$/.exec(draft.slice(0, end));
+    suggest = m ? { start: end - m[1].length - 1, end, query: m[1] } : null;
+    suggestAt = 0;
+  }
+
+  function choose(p: Pick) {
+    if (!suggest) return;
+    const insert = `@${p.label} `;
+    draft = draft.slice(0, suggest.start) + insert + draft.slice(suggest.end);
+    const caret = suggest.start + insert.length;
+    if (!picks.some((x) => x.label === p.label && x.id === p.id)) picks.push(p);
+    suggest = null;
+    void tick().then(() => {
+      input?.focus();
+      input?.setSelectionRange(caret, caret);
+    });
+  }
+
+  /** What to send for the text as typed: tokens instead of names, and who is pinged. */
+  function resolveMentions(text: string): { content: string; at: string[]; all: boolean; here: boolean } {
+    const at: string[] = [];
+    let all = false;
+    let here = false;
+    // Longer names first, so `@Ann` does not eat the start of `@Anna`.
+    for (const p of [...picks].sort((a, b) => b.label.length - a.label.length)) {
+      const shown = `@${p.label}`;
+      if (!text.includes(shown)) continue;
+      if (p.id) {
+        text = text.split(shown).join(`<@${p.id}>`);
+        at.push(p.id);
+      } else if (p.group === 'all') all = true;
+      else here = true;
+    }
+    return { content: text, at, all, here };
+  }
+
+  /** The reverse, for editing: names instead of tokens. */
+  function showMentions(content: string): string {
+    return content.replace(/<@([0-9a-f]{64})>/g, (_, id: string) => {
+      const label = conn.memberName(id);
+      if (!picks.some((x) => x.id === id)) picks.push({ label, id });
+      return `@${label}`;
+    });
+  }
+
+  const nameOf = (id: string) => conn.memberName(id);
 
   const canWrite = $derived(conn.connected && !conn.timedOutUntil);
 
   function startReply(m: UiMessage) {
     cancelEdit();
     replyTo = m;
+    replyPing = true;
     input?.focus();
   }
 
@@ -76,7 +163,7 @@
     replyTo = null;
     if (!editing) beforeEdit = draft;
     editing = m;
-    draft = m.content;
+    draft = showMentions(m.content);
     input?.focus();
   }
 
@@ -90,7 +177,7 @@
     const p = conn.preview(channel.id, id);
     if (p === undefined) return '…';
     if (p === null) return 'Original message was deleted';
-    return `${conn.memberName(p.author)}: ${plainText(p.content).slice(0, 140)}`;
+    return `${conn.memberName(p.author)}: ${plainText(p.content, nameOf).slice(0, 140)}`;
   }
 
   // Scroll to a message that was jumped to, and mark it for a moment.
@@ -184,20 +271,47 @@
   function send() {
     const text = draft.trim();
     if (!text || !conn.connected) return;
+    const { content, at, all, here } = resolveMentions(text);
+    if (content.length > MAX_CONTENT_LEN) {
+      conn.notice = 'That message is too long.';
+      return;
+    }
+    suggest = null;
     if (editing) {
-      conn.editMessage(editing, text.slice(0, MAX_CONTENT_LEN));
+      conn.editMessage(editing, content);
       cancelEdit();
+      picks = [];
       return;
     }
     // Writing something means being back in the present.
     if (log?.moreAfter) conn.present(channel.id);
-    conn.sendMessage(channel.id, text.slice(0, MAX_CONTENT_LEN), replyTo?.id);
+    if (replyTo && replyPing && replyTo.author !== conn.me?.id) at.push(replyTo.author);
+    conn.sendMessage(channel.id, content, { re: replyTo?.id, at, all, here });
     replyTo = null;
+    picks = [];
     draft = '';
     stick = true;
   }
 
   function onKey(e: KeyboardEvent) {
+    if (suggest && candidates.length > 0) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const step = e.key === 'ArrowDown' ? 1 : -1;
+        suggestAt = (suggestAt + step + candidates.length) % candidates.length;
+        return;
+      }
+      if ((e.key === 'Enter' || e.key === 'Tab') && !e.isComposing) {
+        e.preventDefault();
+        choose(candidates[suggestAt]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        suggest = null;
+        return;
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       send();
@@ -284,6 +398,7 @@
         data-testid="message"
         data-id={m.id}
         class:marked={marked === m.id}
+        class:ping={m.ping}
         data-author={m.author}
         data-verified={m.verified === null ? 'pending' : String(m.verified)}
       >
@@ -306,7 +421,7 @@
             </button>
           {/if}
           <div class="text" title={head ? undefined : formatFull(m.at)}>
-            <Rich content={m.content} />
+            <Rich content={m.content} {nameOf} me={conn.me?.id} />
             {#if m.edit}
               <span class="edited hint" title="Edited {formatFull(m.edit.ts)}">(edited)</span>
             {/if}
@@ -401,6 +516,9 @@
   {:else if replyTo}
     <p class="mode" data-testid="replying">
       <span class="truncate">Replying to {conn.memberName(replyTo.author)}</span>
+      {#if conn.has('mention') && replyTo.author !== conn.me?.id}
+        <label class="notify"><input type="checkbox" bind:checked={replyPing} /> notify</label>
+      {/if}
       <button class="link" onclick={() => (replyTo = null)}>Cancel</button>
     </p>
   {/if}
@@ -412,8 +530,36 @@
       You are timed out until {formatFull(timedOutUntil)}. You can read, but not write or join voice.
     </p>
   {/if}
+  {#if suggest && candidates.length > 0}
+    <ul class="suggest card" role="listbox" aria-label="Mention" data-testid="mention-list">
+      {#each candidates as c, i (c.id ?? c.label)}
+        <li>
+          <button
+            role="option"
+            aria-selected={i === suggestAt}
+            class="menu-item"
+            onpointerdown={(e) => e.preventDefault()}
+            onclick={() => choose(c)}
+          >
+            <span class="truncate">@{c.label}</span>
+            {#if c.id}
+              <span class="hint mono">{c.id.slice(0, 6)}</span>
+            {:else}
+              <span class="hint">{c.group === 'all' ? 'everyone in this channel' : 'everyone online'}</span>
+            {/if}
+          </button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
   <div class="composer" hidden={!!timedOutUntil}>
     <textarea
+      oninput={findSuggest}
+      onclick={findSuggest}
+      onkeyup={(e) => {
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') findSuggest();
+      }}
+      onblur={() => (suggest = null)}
       bind:this={input}
       bind:value={draft}
       data-testid="composer"
@@ -492,6 +638,51 @@
       pointer-events: auto;
       background: none;
     }
+  }
+
+  .msg.ping {
+    background: var(--accent-soft);
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+
+  footer {
+    position: relative;
+  }
+
+  .suggest {
+    position: absolute;
+    left: var(--s5);
+    right: var(--s5);
+    bottom: 100%;
+    z-index: 5;
+    margin: 0;
+    padding: var(--s1);
+    list-style: none;
+    border-radius: var(--radius-s);
+    background: var(--bg-2);
+    box-shadow: var(--shadow, 0 8px 32px rgb(0 0 0 / 0.18));
+  }
+
+  .suggest button {
+    display: flex;
+    gap: var(--s2);
+    width: 100%;
+  }
+
+  .suggest button[aria-selected='true'] {
+    background: var(--bg-3);
+  }
+
+  .suggest .hint {
+    margin-left: auto;
+    flex: none;
+  }
+
+  .notify {
+    display: flex;
+    align-items: center;
+    gap: var(--s1);
+    flex: none;
   }
 
   .msg.marked {

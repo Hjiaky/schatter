@@ -108,6 +108,16 @@
               Invite people
             </button>
           {/if}
+          {#if ready && conn.has('read')}
+            <button
+              class="menu-item"
+              role="menuitem"
+              data-testid="menu-notifications"
+              onclick={() => menu(() => (app.dialog = { kind: 'notifications', conn }))}
+            >
+              Notifications
+            </button>
+          {/if}
           {#if ready && conn.canModerate}
             <button
               class="menu-item"
@@ -189,7 +199,11 @@
             >
               <span class="glyph"><Icon name="hash" size={16} /></span>
               <span class="truncate">{c.name}</span>
-              {#if conn.isUnread(c)}<span class="dot" aria-label="Unread"></span>{/if}
+              {#if conn.mentions[c.id]}
+                <span class="badge" data-testid="mention-badge" aria-label="{conn.mentions[c.id]} mentions">
+                  {conn.mentions[c.id]}
+                </span>
+              {:else if conn.isUnread(c)}<span class="dot" aria-label="Unread"></span>{/if}
             </button>
             {#if conn.canManage}
               <button class="icon-btn reveal" aria-label="Delete {c.name}" onclick={() => confirmDelete(c)}>
@@ -506,6 +520,20 @@
 
   .glyph {
     color: var(--text-3);
+  }
+
+  .badge {
+    margin-left: auto;
+    flex: none;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 9px;
+    font-size: var(--fs-s);
+    line-height: 18px;
+    text-align: center;
+    color: var(--bg-1);
+    background: var(--accent);
   }
 
   .dot {

@@ -2,7 +2,7 @@
   import { untrack } from 'svelte';
   import { app } from '../lib/app.svelte';
   import { autofocus } from '../lib/actions';
-  import { MAX_CHANNEL_NAME_LEN, MAX_NAME_LEN, type ChannelKind } from '../lib/protocol';
+  import { MAX_CHANNEL_NAME_LEN, MAX_NAME_LEN, type ChannelKind, type NotifyLevel } from '../lib/protocol';
   import { cleanName, copyText } from '../lib/util';
   import Modal from './Modal.svelte';
   import Moderation from './Moderation.svelte';
@@ -195,6 +195,44 @@
         <button class="btn primary" disabled={!text.trim()}>Save</button>
       </div>
     </form>
+  </Modal>
+{:else if dialog?.kind === 'notifications'}
+  {@const c = dialog.conn}
+  <Modal title="Notifications" onclose={close}>
+    <div class="form">
+      <p class="body">
+        When to tell you about new messages on {c.name}. This follows your identity to your other devices. System
+        notifications themselves are switched on per device, in the settings.
+      </p>
+      <label class="field">
+        <span class="label">This server</span>
+        <select
+          class="select"
+          data-testid="notify-server"
+          value={c.prefs.server ?? 'mentions'}
+          onchange={(e) => c.setNotify('server', e.currentTarget.value as NotifyLevel)}
+        >
+          <option value="all">Every message</option>
+          <option value="mentions">Only when I am mentioned</option>
+          <option value="none">Nothing</option>
+        </select>
+      </label>
+      {#each c.textChannels as ch (ch.id)}
+        <label class="field">
+          <span class="label"># {ch.name}</span>
+          <select
+            class="select"
+            value={c.prefs[ch.id] ?? ''}
+            onchange={(e) => c.setNotify(ch.id, (e.currentTarget.value || null) as NotifyLevel | null)}
+          >
+            <option value="">Same as the server</option>
+            <option value="all">Every message</option>
+            <option value="mentions">Only when I am mentioned</option>
+            <option value="none">Nothing</option>
+          </select>
+        </label>
+      {/each}
+    </div>
   </Modal>
 {:else if dialog?.kind === 'moderation'}
   <Moderation conn={dialog.conn} onclose={close} />

@@ -4,7 +4,7 @@
 
   // Shows message text with its formatting. Everything is rendered as
   // elements and text nodes, so nothing in a message can become markup.
-  let { content }: { content: string } = $props();
+  let { content, nameOf, me }: { content: string; nameOf?: (id: string) => string; me?: string } = $props();
 
   const blocks = $derived(parseMarkup(content));
   let shown = $state<Record<string, boolean>>({});
@@ -19,7 +19,10 @@
         href={n.href}
         target="_blank"
         rel="noopener noreferrer nofollow">{n.text}</a
-      >{:else if n.t === 'code'}<code>{n.text}</code>{:else if n.t === 'b'}<strong
+      >{:else if n.t === 'code'}<code>{n.text}</code>{:else if n.t === 'mention'}<span
+        class="at"
+        class:me={n.id === me}>@{nameOf ? nameOf(n.id) : n.id.slice(0, 8)}</span
+      >{:else if n.t === 'b'}<strong
         >{@render inline(n.c, `${path}.${i}`)}</strong
       >{:else if n.t === 'i'}<em>{@render inline(n.c, `${path}.${i}`)}</em>{:else}<span
         class="spoiler"
@@ -102,6 +105,17 @@
   .pre:hover .copy,
   .copy:focus-visible {
     opacity: 1;
+  }
+
+  .at {
+    padding: 0 3px;
+    border-radius: 4px;
+    background: var(--bg-3);
+    font-weight: 500;
+  }
+
+  .at.me {
+    background: var(--accent-soft);
   }
 
   .spoiler {

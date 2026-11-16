@@ -97,6 +97,22 @@ export interface Channel {
   kind: ChannelKind;
   position: number;
   last_seq: number;
+  /** How far we have read, as the server knows it; null if never. */
+  read_seq?: number | null;
+  /** Unread messages that ping us. */
+  mentions?: number;
+}
+
+export type NotifyLevel = 'all' | 'mentions' | 'none';
+
+/** What a message's `meta` can say. Sent as compact JSON, signed as sent. */
+export interface MetaFields {
+  /** Id of the message this one replies to. */
+  re?: string;
+  /** Members it pings. */
+  at?: string[];
+  all?: boolean;
+  here?: boolean;
 }
 
 export interface Message {
@@ -114,6 +130,8 @@ export interface Message {
   edit?: { ts: number; sig: string };
   /** Who reacted how often, as we see it. Asserted by the server. */
   reactions?: ReactionCount[];
+  /** In history: whether the message pings us. */
+  ping?: boolean;
 }
 
 export interface ReactionCount {
@@ -162,6 +180,8 @@ export type ClientMsg =
   | { t: 'edit'; channel: string; id: string; ts: number; content: string; meta?: string; sig: string }
   | { t: 'react'; channel: string; id: string; emoji: string; on: boolean; ts: number; sig: string }
   | { t: 'reactions_get'; id: string }
+  | { t: 'read'; channel: string; seq: number }
+  | { t: 'notify_set'; scope: string; level: NotifyLevel | null }
   | { t: 'set_name'; name: string }
   | { t: 'channel_create'; name: string; kind: ChannelKind }
   | { t: 'channel_delete'; id: string }
@@ -178,7 +198,15 @@ export type ClientMsg =
 
 export type ServerMsg =
   | { t: 'challenge'; v: number; server: ServerInfo; nonce: string; sig: string }
-  | { t: 'ready'; me: Member; server: ServerInfo; channels: Channel[]; members: Member[]; voice: VoiceState[] }
+  | {
+      t: 'ready';
+      me: Member;
+      server: ServerInfo;
+      channels: Channel[];
+      members: Member[];
+      voice: VoiceState[];
+      prefs?: Record<string, NotifyLevel>;
+    }
   | { t: 'error'; code: string; message: string; ref?: string }
   | { t: 'message'; m: Message }
   | { t: 'history'; channel: string; messages: Message[]; more: boolean; more_after?: boolean }
@@ -186,6 +214,8 @@ export type ServerMsg =
   | { t: 'edited'; channel: string; id: string; content: string; meta?: string; edit: { ts: number; sig: string } }
   | { t: 'reaction'; channel: string; id: string; user: string; emoji: string; on: boolean; ts: number; sig: string }
   | { t: 'reactions'; id: string; items: Reaction[] }
+  | { t: 'read'; channel: string; seq: number }
+  | { t: 'notify'; scope: string; level: NotifyLevel | null }
   | { t: 'member'; member: Member }
   | { t: 'channel'; channel: Channel }
   | { t: 'channel_deleted'; id: string }

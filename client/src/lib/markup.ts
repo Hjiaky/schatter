@@ -6,6 +6,8 @@ export type Inline =
   | { t: 'text'; text: string }
   | { t: 'link'; text: string; href: string }
   | { t: 'code'; text: string }
+  /** A member pinged by id; shown with their current name. */
+  | { t: 'mention'; id: string }
   | { t: 'b' | 'i' | 'spoiler'; c: Inline[] };
 
 export type Block = { t: 'p' | 'quote'; c: Inline[] } | { t: 'pre'; text: string };
@@ -32,6 +34,8 @@ function linked(text: string, out: Inline[]): void {
   }
   if (last < text.length) out.push({ t: 'text', text: text.slice(last) });
 }
+
+const MENTION_AT = /<@([0-9a-f]{64})>/y;
 
 const MARKS = [
   ['**', 'b'],
@@ -61,6 +65,14 @@ export function parseInline(text: string, depth = 0): Inline[] {
     const url = text[i] === 'h' || text[i] === 'H' ? URL_AT.exec(text) : null;
     if (url) {
       i += url[0].length;
+      continue;
+    }
+    MENTION_AT.lastIndex = i;
+    const mention = text[i] === '<' ? MENTION_AT.exec(text) : null;
+    if (mention) {
+      flush(i);
+      out.push({ t: 'mention', id: mention[1] });
+      plain = i = i + mention[0].length;
       continue;
     }
     if (text[i] === '`') {
@@ -117,9 +129,13 @@ export function parseMarkup(content: string): Block[] {
 }
 
 /** The text of a message without its marks, for one-line previews. */
-export function plainText(content: string): string {
+export function plainText(content: string, nameOf: (id: string) => string = (id) => id.slice(0, 8)): string {
   const flat = (nodes: Inline[]): string =>
-    nodes.map((n) => ('c' in n ? (n.t === 'spoiler' ? '▒▒▒' : flat(n.c)) : n.text)).join('');
+    nodes
+      .map((n) =>
+        'c' in n ? (n.t === 'spoiler' ? '▒▒▒' : flat(n.c)) : n.t === 'mention' ? `@${nameOf(n.id)}` : n.text,
+      )
+      .join('');
   return parseMarkup(content)
     .map((b) => (b.t === 'pre' ? b.text : flat(b.c)))
     .join(' ')

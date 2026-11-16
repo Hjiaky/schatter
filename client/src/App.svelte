@@ -10,6 +10,12 @@
 
   const conn = $derived(app.active);
   const channel = $derived(conn?.status === 'ready' ? conn.channel(conn.activeChannel) : undefined);
+
+  // The tab says how many messages are waiting that mention you.
+  $effect(() => {
+    const n = app.mentionTotal;
+    document.title = n > 0 ? `(${n}) Schatter` : 'Schatter';
+  });
 </script>
 
 {#if !app.identity.name}

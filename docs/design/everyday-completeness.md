@@ -76,7 +76,7 @@ Today `db.rs` runs one `CREATE TABLE IF NOT EXISTS` script; a column cannot be a
 ### 2.2 Feature negotiation
 
 `ServerInfo` (sent in `challenge` and `ready`, served at `/api/info`) gains
-`features: ["msg2", "act", "edit", "reply", "react", "mod", "read", "files", "acl", "dm", "cam", "simulcast", "push"]`
+`features: ["msg2", "act", "edit", "reply", "react", "mod", "read", "mention", "files", "acl", "dm", "cam", "simulcast", "push"]`
 — one tag per independently shipped capability. `PROTOCOL_VERSION` stays 1.
 
 - Client: UI for a feature exists only if the server lists it. Unknown `t` in server frames is

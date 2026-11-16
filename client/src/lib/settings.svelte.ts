@@ -17,6 +17,8 @@ export interface SettingsData {
   /** KeyboardEvent.code of the push-to-talk key. */
   pttKey: string;
   sounds: boolean;
+  /** Show system notifications for new messages while the window is away. */
+  notifications: boolean;
   /** Per-user playback volume 0..1, keyed by user id. */
   volumes: Record<string, number>;
   screenRes: ScreenRes;
@@ -34,6 +36,7 @@ const defaults: SettingsData = {
   mode: 'vad',
   pttKey: 'Backquote',
   sounds: true,
+  notifications: false,
   volumes: {},
   screenRes: '1080',
   screenFps: 30,
