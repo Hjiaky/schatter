@@ -37,6 +37,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/ws", get(ws_upgrade))
         .route("/api/info", get(info))
         .route("/api/avatar/{hash}", get(avatar))
+        .route("/api/file/{hash}", get(avatar))
         .fallback(static_file)
         .with_state(app)
 }
@@ -91,9 +92,10 @@ async fn info(State(app): State<Arc<App>>) -> Response {
         .into_response()
 }
 
-/// A member's or the server's picture, named by the hash of its content:
-/// whoever asks has to have been told the hash, and what it names never
-/// changes. Only PNG, JPEG and GIF are ever stored (`ws.rs`, `image.rs`).
+/// An uploaded file (a picture, a sound of the soundboard), named by the
+/// hash of its content: whoever asks has to have been told the hash, and
+/// what it names never changes. Only pictures and sounds of known formats
+/// are ever stored (`ws.rs`, `media.rs`), and none is served as a document.
 async fn avatar(State(app): State<Arc<App>>, Path(hash): Path<String>) -> Response {
     let found = if crate::auth::is_hex(&hash, 64) {
         app.db.avatar(&hash).ok().flatten()

@@ -18,6 +18,10 @@ pub const MAX_MEMBERS_GET: usize = 50;
 pub const MAX_AVATAR_LEN: usize = 256 * 1024;
 /// Largest width and height such a picture may claim.
 pub const MAX_AVATAR_SIDE: u32 = 1024;
+/// Most sounds the server's soundboard holds, and most buttons of their own
+/// a role can be given.
+pub const MAX_SOUNDS: usize = 48;
+pub const MAX_SOUND_SLOTS: u32 = 64;
 /// Largest WebSocket message: an avatar in base64 inside its frame.
 pub const MAX_FRAME_LEN: usize = MAX_AVATAR_LEN / 3 * 4 + 4096;
 
@@ -26,7 +30,7 @@ pub const MAX_FRAME_LEN: usize = MAX_AVATAR_LEN / 3 * 4 + 4096;
 /// any age. One tag per capability that ships by itself.
 pub const FEATURES: &[&str] = &[
     "msg2", "act", "mod", "edit", "reply", "react", "read", "mention", "acl", "dm", "presence",
-    "avatar",
+    "avatar", "sound",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -161,6 +165,46 @@ pub struct Member {
     /// Their picture: `/api/avatar/{avatar}`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
+}
+
+/// A button of the server's soundboard.
+#[derive(Debug, Clone, Serialize)]
+pub struct Sound {
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// The lowest role that may play it.
+    pub role: Role,
+    /// The sound file: `/api/file/{file}`.
+    pub file: String,
+}
+
+/// How many sounds of their own each role may keep on its board. The sounds
+/// themselves stay in the member's browser; the owner has as many as an admin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SoundSlots {
+    pub member: u32,
+    #[serde(rename = "mod")]
+    pub moderator: u32,
+    pub admin: u32,
+}
+
+impl Default for SoundSlots {
+    fn default() -> Self {
+        Self {
+            member: 4,
+            moderator: 8,
+            admin: 16,
+        }
+    }
+}
+
+/// The soundboard as one member gets it: only the sounds their role may play.
+#[derive(Debug, Clone, Serialize)]
+pub struct Soundboard {
+    pub slots: SoundSlots,
+    pub sounds: Vec<Sound>,
 }
 
 /// What any member may know about how another is connected right now.
@@ -448,6 +492,32 @@ pub enum ClientMsg {
         #[serde(default)]
         data: Option<String>,
     },
+    /// A new button on the server's soundboard; `data` is base64 of a sound
+    /// file. Admins.
+    SoundAdd {
+        name: String,
+        #[serde(default)]
+        color: Option<String>,
+        role: Role,
+        data: String,
+    },
+    SoundUpdate {
+        id: String,
+        name: String,
+        #[serde(default)]
+        color: Option<String>,
+        role: Role,
+    },
+    SoundDelete {
+        id: String,
+    },
+    /// How many sounds of their own each role may keep. The owner's to set.
+    SoundSlots {
+        member: u32,
+        #[serde(rename = "mod")]
+        moderator: u32,
+        admin: u32,
+    },
     /// The same for the server's picture; the owner's to set.
     SetIcon {
         #[serde(default)]
@@ -723,6 +793,7 @@ pub enum ServerMsg {
         blocked: Vec<String>,
         /// Whether anyone may start a conversation with the user.
         dm_open: bool,
+        soundboard: Soundboard,
     },
     Error {
         code: &'static str,

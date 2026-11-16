@@ -1,8 +1,37 @@
-//! Just enough about image files to accept an avatar: which of the three
-//! allowed formats it is, and how large the picture claims to be.
+//! Just enough about uploaded files to accept them: which of the allowed
+//! formats a picture or a sound is, and how large a picture claims to be.
 //!
 //! Nothing is decoded here. Every member's browser decodes an avatar, so a
 //! small file that unpacks into a huge picture must not get in.
+
+/// Media type of a sound file a browser can play; `None` for anything else.
+pub fn audio(data: &[u8]) -> Option<&'static str> {
+    match data {
+        [b'O', b'g', b'g', b'S', ..] => Some("audio/ogg"),
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'A',
+            b'V',
+            b'E',
+            ..,
+        ] => Some("audio/wav"),
+        [b'f', b'L', b'a', b'C', ..] => Some("audio/flac"),
+        [0x1a, 0x45, 0xdf, 0xa3, ..] => Some("audio/webm"),
+        [_, _, _, _, b'f', b't', b'y', b'p', ..] => Some("audio/mp4"),
+        // MP3: an ID3 tag, or a frame straight away (eleven set bits).
+        [b'I', b'D', b'3', ..] => Some("audio/mpeg"),
+        [0xff, second, ..] if second & 0xe0 == 0xe0 => Some("audio/mpeg"),
+        _ => None,
+    }
+}
 
 /// Media type, width and height of a PNG, JPEG or GIF; `None` for anything else.
 pub fn probe(data: &[u8]) -> Option<(&'static str, u32, u32)> {
@@ -58,7 +87,19 @@ fn jpeg_size(data: &[u8]) -> Option<(u32, u32)> {
 
 #[cfg(test)]
 mod tests {
-    use super::probe;
+    use super::{audio, probe};
+
+    #[test]
+    fn sounds_are_known_by_their_first_bytes() {
+        assert_eq!(audio(b"OggS\0rest"), Some("audio/ogg"));
+        assert_eq!(audio(b"RIFF\x10\0\0\0WAVEfmt "), Some("audio/wav"));
+        assert_eq!(audio(b"ID3\x04rest"), Some("audio/mpeg"));
+        assert_eq!(audio(&[0xff, 0xfb, 0x90, 0]), Some("audio/mpeg"));
+        assert_eq!(audio(b"\0\0\0\x20ftypM4A "), Some("audio/mp4"));
+        assert_eq!(audio(b"<script>"), None);
+        assert_eq!(audio(b"RIFF\x10\0\0\0AVI "), None);
+        assert_eq!(audio(b""), None);
+    }
 
     #[test]
     fn png_gif_and_jpeg_are_told_apart_and_measured() {

@@ -390,6 +390,14 @@ fn ready_for(app: &App, me: &Member) -> Result<ServerMsg> {
         dms: app.db.dms(&me.id)?,
         blocked: app.db.blocked_by(&me.id)?,
         dm_open: app.db.dm_open(&me.id)?,
+        soundboard: Soundboard {
+            slots: sound_slots(app)?,
+            sounds: {
+                let mut sounds = app.db.sounds()?;
+                sounds.retain(|s| s.role <= me.role);
+                sounds
+            },
+        },
     })
 }
 
@@ -604,6 +612,77 @@ impl Conn {
                     .map(|(hash, mime, data)| (&**hash, *mime, &**data));
                 app.db.set_avatar(Some(&self.user), image)?;
                 self.broadcast_member(&self.user)
+            }
+
+            ClientMsg::SoundAdd {
+                name,
+                color,
+                role,
+                data,
+            } => {
+                require(&me, Role::Admin)?;
+                // Filling a board is many uploads in a row.
+                self.limit(&self.actions)?;
+                let (name, role) = check_sound(&name, color.as_deref(), role)?;
+                let (file, mime, data) = check_sound_file(&data)?;
+                let sound = Sound {
+                    id: auth::random_hex::<8>(),
+                    name,
+                    color,
+                    role,
+                    file,
+                };
+                if !app.db.add_sound(&sound, mime, &data, MAX_SOUNDS)? {
+                    return Err(Reject::bad(format!(
+                        "The soundboard is full ({MAX_SOUNDS} sounds)."
+                    )));
+                }
+                resync(app, None)?;
+                Ok(())
+            }
+
+            ClientMsg::SoundUpdate {
+                id,
+                name,
+                color,
+                role,
+            } => {
+                require(&me, Role::Admin)?;
+                let (name, role) = check_sound(&name, color.as_deref(), role)?;
+                if !app.db.update_sound(&id, &name, color.as_deref(), role)? {
+                    return Err(Reject::not_found("Sound"));
+                }
+                resync(app, None)?;
+                Ok(())
+            }
+
+            ClientMsg::SoundDelete { id } => {
+                require(&me, Role::Admin)?;
+                if !app.db.delete_sound(&id)? {
+                    return Err(Reject::not_found("Sound"));
+                }
+                resync(app, None)?;
+                Ok(())
+            }
+
+            ClientMsg::SoundSlots {
+                member,
+                moderator,
+                admin,
+            } => {
+                require(&me, Role::Owner)?;
+                if [member, moderator, admin]
+                    .iter()
+                    .any(|n| *n > MAX_SOUND_SLOTS)
+                {
+                    return Err(Reject::bad(format!(
+                        "At most {MAX_SOUND_SLOTS} sounds a role."
+                    )));
+                }
+                app.db
+                    .set_meta("sound_slots", &format!("{member},{moderator},{admin}"))?;
+                resync(app, None)?;
+                Ok(())
             }
 
             ClientMsg::SetIcon { data } => {
@@ -1657,6 +1736,61 @@ impl Conn {
     }
 }
 
+/// How many sounds of their own each role may keep, as the owner set it.
+fn sound_slots(app: &App) -> Result<SoundSlots> {
+    let saved = app.db.meta("sound_slots")?;
+    let numbers: Vec<u32> = saved
+        .iter()
+        .flat_map(|s| s.split(','))
+        .filter_map(|n| n.parse().ok())
+        .collect();
+    Ok(match numbers[..] {
+        [member, moderator, admin] => SoundSlots {
+            member,
+            moderator,
+            admin,
+        },
+        _ => SoundSlots::default(),
+    })
+}
+
+/// Name and role of a soundboard button, checked. A sound only the owner
+/// may play would be a role nobody can pick for themselves, so admin is
+/// the highest.
+fn check_sound(name: &str, color: Option<&str>, role: Role) -> Reply<(String, Role)> {
+    let name = clean_name(name, MAX_NAME_LEN)
+        .ok_or_else(|| Reject::bad("Sound names must be 1–32 characters."))?;
+    check_color(color)?;
+    if role > Role::Admin {
+        return Err(Reject::bad("A sound is for members, moderators or admins."));
+    }
+    Ok((name, role))
+}
+
+/// An uploaded sound: its hash, media type and the file itself.
+fn check_sound_file(base64: &str) -> Reply<(String, &'static str, Vec<u8>)> {
+    use base64::Engine as _;
+    use sha2::Digest as _;
+    let refuse = || {
+        Reject::bad(format!(
+            "A sound is an MP3, OGG, WAV, FLAC, M4A or WebM file of at most {} KB.",
+            MAX_AVATAR_LEN / 1024
+        ))
+    };
+    if base64.len() > MAX_AVATAR_LEN / 3 * 4 + 4 {
+        return Err(refuse());
+    }
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(base64)
+        .map_err(|_| refuse())?;
+    match crate::media::audio(&data) {
+        Some(mime) if data.len() <= MAX_AVATAR_LEN => {
+            Ok((hex::encode(sha2::Sha256::digest(&data)), mime, data))
+        }
+        _ => Err(refuse()),
+    }
+}
+
 /// An uploaded picture: its hash, media type and the file itself, if it is
 /// a PNG, JPEG or GIF of acceptable size.
 fn check_image(base64: &str) -> Reply<(String, &'static str, Vec<u8>)> {
@@ -1674,7 +1808,7 @@ fn check_image(base64: &str) -> Reply<(String, &'static str, Vec<u8>)> {
     let data = base64::engine::general_purpose::STANDARD
         .decode(base64)
         .map_err(|_| refuse())?;
-    match crate::image::probe(&data) {
+    match crate::media::probe(&data) {
         Some((mime, w, h))
             if data.len() <= MAX_AVATAR_LEN
                 && (1..=MAX_AVATAR_SIDE).contains(&w)

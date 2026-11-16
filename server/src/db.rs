@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::proto::{
     AuditEntry, Ban, Channel, ChannelKind, Dm, Edit, Group, InviteInfo, Member, MemberInfo,
-    MemberName, Message, Reaction, ReactionCount, Role,
+    MemberName, Message, Reaction, ReactionCount, Role, Sound,
 };
 
 pub struct Db {
@@ -175,6 +175,19 @@ CREATE TABLE avatars (
     data BLOB NOT NULL
 ) WITHOUT ROWID;
 ALTER TABLE users ADD COLUMN avatar TEXT;
+"#,
+    // 9: the server's soundboard. The files lie in `avatars`, which by now
+    // holds every uploaded file. How many sounds of their own a role may
+    // keep is meta 'sound_slots'.
+    r#"
+CREATE TABLE sounds (
+    id    TEXT PRIMARY KEY,
+    name  TEXT NOT NULL,
+    color TEXT,
+    role  TEXT NOT NULL,
+    file  TEXT NOT NULL,
+    pos   INTEGER NOT NULL
+) WITHOUT ROWID;
 "#,
 ];
 
@@ -449,13 +462,78 @@ impl Db {
                 tx.execute("DELETE FROM meta WHERE key = 'icon'", [])?;
             }
         }
-        tx.execute(
-            "DELETE FROM avatars WHERE hash NOT IN (SELECT avatar FROM users WHERE avatar IS NOT NULL)
-             AND hash NOT IN (SELECT value FROM meta WHERE key = 'icon')",
-            [],
-        )?;
+        drop_unused_files(&tx)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// The server's soundboard, in the order the sounds were added.
+    pub fn sounds(&self) -> Result<Vec<Sound>> {
+        let conn = self.conn();
+        let mut stmt =
+            conn.prepare("SELECT id, name, color, role, file FROM sounds ORDER BY pos")?;
+        let rows = stmt.query_map([], |r| {
+            let role: String = r.get(3)?;
+            Ok(Sound {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                color: r.get(2)?,
+                role: Role::parse(&role).unwrap_or(Role::Admin),
+                file: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Adds `sound` with its file (media type, content), unless the board
+    /// already holds `max`. Returns whether it was added.
+    pub fn add_sound(&self, sound: &Sound, mime: &str, data: &[u8], max: usize) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let count: u32 = tx.query_row("SELECT count(*) FROM sounds", [], |r| r.get(0))?;
+        if count as usize >= max {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO avatars (hash, mime, data) VALUES (?1, ?2, ?3)",
+            params![sound.file, mime, data],
+        )?;
+        tx.execute(
+            "INSERT INTO sounds (id, name, color, role, file, pos)
+             VALUES (?1, ?2, ?3, ?4, ?5, (SELECT coalesce(max(pos), 0) + 1 FROM sounds))",
+            params![
+                sound.id,
+                sound.name,
+                sound.color,
+                sound.role.as_str(),
+                sound.file
+            ],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Returns whether there was such a sound.
+    pub fn update_sound(
+        &self,
+        id: &str,
+        name: &str,
+        color: Option<&str>,
+        role: Role,
+    ) -> Result<bool> {
+        Ok(self.conn().execute(
+            "UPDATE sounds SET name = ?2, color = ?3, role = ?4 WHERE id = ?1",
+            params![id, name, color, role.as_str()],
+        )? > 0)
+    }
+
+    pub fn delete_sound(&self, id: &str) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let found = tx.execute("DELETE FROM sounds WHERE id = ?1", [id])? > 0;
+        drop_unused_files(&tx)?;
+        tx.commit()?;
+        Ok(found)
     }
 
     /// Media type and file of the picture with this hash.
@@ -1132,6 +1210,17 @@ impl Db {
 
 // What an audited action may change. These take the connection so they can
 // run inside [`Db::audited`]'s transaction.
+
+/// Deletes uploaded files that no member, no sound and not the server uses.
+fn drop_unused_files(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "DELETE FROM avatars WHERE hash NOT IN (SELECT avatar FROM users WHERE avatar IS NOT NULL)
+         AND hash NOT IN (SELECT value FROM meta WHERE key = 'icon')
+         AND hash NOT IN (SELECT file FROM sounds)",
+        [],
+    )?;
+    Ok(())
+}
 
 pub fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
     conn.execute(

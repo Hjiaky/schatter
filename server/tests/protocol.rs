@@ -1839,3 +1839,92 @@ async fn pictures_and_who_is_connected_how() {
         .await;
     assert_eq!(mia.recv_t("error").await["code"], "not_found");
 }
+
+#[tokio::test]
+async fn the_soundboard_gives_each_role_its_sounds() {
+    use base64::Engine as _;
+    let b64 = |file: &[u8]| base64::engine::general_purpose::STANDARD.encode(file);
+    let (server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    assert_eq!(
+        ready["soundboard"],
+        json!({"slots": {"member": 4, "mod": 8, "admin": 16}, "sounds": []})
+    );
+
+    // Admins fill the server's board; a member cannot.
+    let horn = b"OggS a horn";
+    let add = |name: &str, role: &str, file: &[u8]| json!({"t": "sound_add", "name": name, "color": "#aa3355", "role": role, "data": b64(file)});
+    mia.send(add("Horn", "member", horn)).await;
+    assert_eq!(mia.recv_t("error").await["code"], "forbidden");
+    owner.send(add("Horn", "member", horn)).await;
+    let board = mia
+        .resynced(|r| r["soundboard"]["sounds"][0].is_object())
+        .await["soundboard"]
+        .clone();
+    let sound = &board["sounds"][0];
+    assert_eq!(sound["name"], "Horn");
+    assert_eq!(sound["color"], "#aa3355");
+    let (head, body) = http_get(
+        &server,
+        &format!("/api/file/{}", sound["file"].as_str().unwrap()),
+    )
+    .await;
+    assert!(head.contains("content-type: audio/ogg"), "{head}");
+    assert_eq!(body, horn);
+
+    // A sound for moderators is not even named to a member.
+    owner.send(add("Gavel", "mod", b"ID3 a gavel")).await;
+    let seen = owner
+        .resynced(|r| r["soundboard"]["sounds"].as_array().unwrap().len() == 2)
+        .await;
+    let gavel = seen["soundboard"]["sounds"][1]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let for_mia = mia.resynced(|_| true).await;
+    assert_eq!(for_mia["soundboard"]["sounds"].as_array().unwrap().len(), 1);
+
+    // What is not a sound is refused, and so is a role nobody can pick.
+    owner
+        .send(add("Script", "member", b"<script>alert(1)</script>"))
+        .await;
+    assert_eq!(owner.recv_t("error").await["code"], "bad_request");
+    owner.send(add("Mine", "owner", horn)).await;
+    assert_eq!(owner.recv_t("error").await["code"], "bad_request");
+
+    // Opening it to members shows it to them; deleting takes the file along.
+    owner
+        .send(json!({"t": "sound_update", "id": gavel, "name": "Gavel", "role": "member"}))
+        .await;
+    let for_mia = mia
+        .resynced(|r| r["soundboard"]["sounds"].as_array().unwrap().len() == 2)
+        .await;
+    let file = for_mia["soundboard"]["sounds"][1]["file"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    owner.send(json!({"t": "sound_delete", "id": gavel})).await;
+    mia.resynced(|r| r["soundboard"]["sounds"].as_array().unwrap().len() == 1)
+        .await;
+    let (head, _) = http_get(&server, &format!("/api/file/{file}")).await;
+    assert!(head.starts_with("http/1.1 404"), "{head}");
+
+    // How many sounds of their own a role may keep is the owner's to say.
+    mia.send(json!({"t": "sound_slots", "member": 60, "mod": 60, "admin": 60}))
+        .await;
+    assert_eq!(mia.recv_t("error").await["code"], "forbidden");
+    owner
+        .send(json!({"t": "sound_slots", "member": 2, "mod": 6, "admin": 20}))
+        .await;
+    let slots = mia
+        .resynced(|r| r["soundboard"]["slots"]["member"] == 2)
+        .await;
+    assert_eq!(
+        slots["soundboard"]["slots"],
+        json!({"member": 2, "mod": 6, "admin": 20})
+    );
+    owner
+        .send(json!({"t": "sound_slots", "member": 2, "mod": 6, "admin": 2000}))
+        .await;
+    assert_eq!(owner.recv_t("error").await["code"], "bad_request");
+}
