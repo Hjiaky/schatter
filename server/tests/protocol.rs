@@ -1718,3 +1718,124 @@ async fn direct_messages_belong_to_two_people() {
     max.say(&dm, "privateprivate05", "anyone?").await;
     assert_eq!(max.recv_t("error").await["code"], "blocked");
 }
+
+/// `GET path` over plain HTTP: the response head and the body.
+async fn http_get(server: &TestServer, path: &str) -> (String, Vec<u8>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut tcp = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    tcp.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    tcp.read_to_end(&mut response).await.unwrap();
+    let split = response
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("a response head");
+    let head = String::from_utf8_lossy(&response[..split]).to_lowercase();
+    (head, response[split + 4..].to_vec())
+}
+
+/// A file that starts like a PNG of this size. Nothing here decodes it.
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut file = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    file.extend(width.to_be_bytes());
+    file.extend(height.to_be_bytes());
+    file.extend(b"the rest of the picture");
+    file
+}
+
+#[tokio::test]
+async fn pictures_and_who_is_connected_how() {
+    use base64::Engine as _;
+    let b64 = |file: &[u8]| base64::engine::general_purpose::STANDARD.encode(file);
+    let (server, mut owner, _, mut others) = server_with(&["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+
+    // Mia gives herself a picture; everyone learns its name and can fetch it.
+    let file = png(64, 64);
+    mia.send(json!({"t": "set_avatar", "data": b64(&file)}))
+        .await;
+    // (Earlier `member` frames say who joined.)
+    let mut hashes = Vec::new();
+    for client in [&mut owner, &mut mia] {
+        hashes.push(loop {
+            if let Some(hash) = client.recv_t("member").await["member"]["avatar"].as_str() {
+                break hash.to_owned();
+            }
+        });
+    }
+    let hash = hashes.pop().unwrap();
+    assert_eq!(hashes, std::slice::from_ref(&hash));
+    let (head, body) = http_get(&server, &format!("/api/avatar/{hash}")).await;
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+    assert!(head.contains("content-type: image/png"), "{head}");
+    assert!(head.contains("x-content-type-options: nosniff"), "{head}");
+    assert!(head.contains("immutable"), "{head}");
+    assert_eq!(body, file);
+
+    // What is not a small PNG, JPEG or GIF is refused.
+    let huge = png(20_000, 20_000);
+    let too_long = vec![0u8; 256 * 1024 + 1];
+    let svg: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>";
+    // (Changing the profile is rate limited, so the two share the attempts.)
+    for bad in [svg, &huge] {
+        owner
+            .send(json!({"t": "set_avatar", "data": b64(bad)}))
+            .await;
+        assert_eq!(owner.recv_t("error").await["code"], "bad_request");
+    }
+    mia.send(json!({"t": "set_avatar", "data": b64(&too_long)}))
+        .await;
+    assert_eq!(mia.recv_t("error").await["code"], "bad_request");
+
+    // The server's picture is the owner's to set.
+    let icon = png(128, 128);
+    mia.send(json!({"t": "set_icon", "data": b64(&icon)})).await;
+    assert_eq!(mia.recv_t("error").await["code"], "forbidden");
+    owner
+        .send(json!({"t": "set_icon", "data": b64(&icon)}))
+        .await;
+    let icon_hash = mia.recv_t("server").await["server"]["icon"]
+        .as_str()
+        .expect("an icon")
+        .to_owned();
+    let (head, body) = http_get(&server, &format!("/api/avatar/{icon_hash}")).await;
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+    assert_eq!(body, icon);
+    let (info, _) = http_get(&server, "/api/info").await;
+    assert!(info.starts_with("http/1.1 200"));
+
+    // Taking the picture away removes the file too; the icon stays.
+    mia.send(json!({"t": "set_avatar"})).await;
+    assert!(owner.recv_t("member").await["member"]["avatar"].is_null());
+    let (head, _) = http_get(&server, &format!("/api/avatar/{hash}")).await;
+    assert!(head.starts_with("http/1.1 404"), "{head}");
+    let (head, _) = http_get(&server, &format!("/api/avatar/{icon_hash}")).await;
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+    let (head, _) = http_get(&server, "/api/avatar/..%2Fschatter.db").await;
+    assert!(head.starts_with("http/1.1 404"), "{head}");
+
+    // Anyone may ask how a member is connected. No address is among the answers.
+    mia.send(json!({"t": "presence_get", "user": owner.id}))
+        .await;
+    let p = mia.recv_t("presence").await["presence"].clone();
+    assert_eq!(p["user"], owner.id.as_str());
+    assert_eq!(p["devices"], 1);
+    let since = p["online_since"].as_i64().expect("online");
+    assert!(p["joined_at"].as_i64().unwrap() <= since);
+    assert!(p["voice"].is_null());
+    assert!(!p.to_string().contains("127.0.0.1"));
+
+    // Doing something moves "last active"; reading along does not.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    owner.send(json!({"t": "active"})).await;
+    mia.send(json!({"t": "presence_get", "user": owner.id}))
+        .await;
+    let later = mia.recv_t("presence").await["presence"].clone();
+    assert!(later["active_at"].as_i64().unwrap() > p["active_at"].as_i64().unwrap());
+    assert_eq!(later["online_since"], since);
+
+    mia.send(json!({"t": "presence_get", "user": "ab".repeat(32)}))
+        .await;
+    assert_eq!(mia.recv_t("error").await["code"], "not_found");
+}

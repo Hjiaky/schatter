@@ -13,9 +13,9 @@
 //! It knows nothing about WebSockets or permissions; it receives [`Cmd`]s and
 //! emits [`Event`]s keyed by session id.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -93,11 +93,36 @@ pub enum Event {
 #[derive(Clone)]
 pub struct VoiceHandle {
     tx: mpsc::UnboundedSender<Cmd>,
+    /// What each connection last measured; read by `link`.
+    stats: Arc<Mutex<HashMap<SessionId, Link>>>,
 }
+
+/// The newest measurement of one voice connection.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Link {
+    pub rtt: Option<Duration>,
+    /// Loss of what the client sent, and of what it was sent.
+    pub loss_up: Option<f32>,
+    pub loss_down: Option<f32>,
+    pub bytes_up: u64,
+    pub bytes_down: u64,
+    /// Bytes per second since the measurement before.
+    pub rate_up: u64,
+    pub rate_down: u64,
+    at: Option<Instant>,
+}
+
+/// How often a connection is measured.
+const STATS_EVERY: Duration = Duration::from_secs(2);
 
 impl VoiceHandle {
     pub fn send(&self, cmd: Cmd) {
         let _ = self.tx.send(cmd);
+    }
+
+    /// The newest measurement of the voice connection of `session`.
+    pub fn link(&self, session: SessionId) -> Option<Link> {
+        self.stats.lock().ok()?.get(&session).copied()
     }
 }
 
@@ -155,7 +180,9 @@ pub async fn start(
     );
 
     let (tx, rx) = mpsc::unbounded_channel();
+    let stats = Arc::new(Mutex::new(HashMap::new()));
     let engine = Engine {
+        stats: stats.clone(),
         socket: Arc::new(socket),
         candidates,
         peers: Vec::new(),
@@ -166,10 +193,11 @@ pub async fn start(
         video_rate: f64::from(screen_max_mbit.max(1)) * 125_000.0,
     };
     tokio::spawn(engine.run(rx));
-    Ok(VoiceHandle { tx })
+    Ok(VoiceHandle { tx, stats })
 }
 
 struct Engine {
+    stats: Arc<Mutex<HashMap<SessionId, Link>>>,
     socket: Arc<UdpSocket>,
     /// Advertised addresses. The first one doubles as the nominal local
     /// address of every datagram: all candidates share the one socket.
@@ -187,6 +215,7 @@ struct Engine {
 }
 
 struct Peer {
+    stats: Arc<Mutex<HashMap<SessionId, Link>>>,
     session: SessionId,
     user: String,
     channel: String,
@@ -513,6 +542,7 @@ impl Engine {
             .set_dtls_cert(self.dtls_cert.clone())
             .set_ice_lite(true)
             .set_rtp_mode(true)
+            .set_stats_interval(Some(STATS_EVERY))
             .clear_codecs()
             .enable_opus(true, false)
             .enable_vp8(true)
@@ -528,6 +558,7 @@ impl Engine {
             .context("accepting offer")?;
 
         self.peers.push(Peer {
+            stats: self.stats.clone(),
             session,
             user,
             channel,
@@ -566,6 +597,9 @@ impl Engine {
     fn forget(&mut self, session: SessionId) {
         for peer in &mut self.peers {
             peer.watching.remove(&session);
+        }
+        if let Ok(mut stats) = self.stats.lock() {
+            stats.remove(&session);
         }
         self.dirty = true;
     }
@@ -774,6 +808,35 @@ impl Peer {
                         {
                             self.mid_in = Some(media.mid);
                             changed = true;
+                        }
+                    }
+                    RtcEvent::PeerStats(s) => {
+                        if let Ok(mut all) = self.stats.lock() {
+                            let before = all.get(&self.session).copied().unwrap_or_default();
+                            let secs = before
+                                .at
+                                .map(|at| s.timestamp.duration_since(at).as_secs_f64())
+                                .filter(|secs| *secs > 0.0);
+                            let rate = |now: u64, then: u64| {
+                                secs.map_or(0, |secs| {
+                                    (now.saturating_sub(then) as f64 / secs) as u64
+                                })
+                            };
+                            // str0m counts from its own side: what it received is what they sent.
+                            let link = Link {
+                                rtt: s.rtt.or(s
+                                    .selected_candidate_pair
+                                    .as_ref()
+                                    .and_then(|pair| pair.current_round_trip_time)),
+                                loss_up: s.ingress_loss_fraction,
+                                loss_down: s.egress_loss_fraction,
+                                bytes_up: s.peer_bytes_rx,
+                                bytes_down: s.peer_bytes_tx,
+                                rate_up: rate(s.peer_bytes_rx, before.bytes_up),
+                                rate_down: rate(s.peer_bytes_tx, before.bytes_down),
+                                at: Some(s.timestamp),
+                            };
+                            all.insert(self.session, link);
                         }
                     }
                     RtcEvent::RtpPacket(packet) => {
@@ -1156,6 +1219,7 @@ mod tests {
         let addr = socket.local_addr().unwrap();
         let (events, _) = mpsc::unbounded_channel();
         Engine {
+            stats: Arc::default(),
             socket: Arc::new(socket),
             candidates: vec![addr],
             peers: Vec::new(),

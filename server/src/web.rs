@@ -5,8 +5,8 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{ConnectInfo, State, WebSocketUpgrade};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
+use axum::extract::{ConnectInfo, Path, State, WebSocketUpgrade};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::get;
 use rust_embed::RustEmbed;
@@ -22,7 +22,7 @@ struct Assets;
 /// Scripts may only come from this binary, which protects the identity key
 /// kept in the browser.
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-                   img-src 'self' data: blob:; media-src 'self' blob:; connect-src *; \
+                   img-src 'self' data: blob: https: http:; media-src 'self' blob:; connect-src *; \
                    base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 const CLIENT_MISSING: &str = "<!doctype html><meta charset=utf-8><title>Schatter</title>\
@@ -36,6 +36,7 @@ pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .route("/ws", get(ws_upgrade))
         .route("/api/info", get(info))
+        .route("/api/avatar/{hash}", get(avatar))
         .fallback(static_file)
         .with_state(app)
 }
@@ -74,8 +75,8 @@ async fn ws_upgrade(
     };
     // No Origin check on purpose: there are no cookies or ambient credentials.
     // A connection is only as powerful as the key that signs the handshake.
-    ws.max_message_size(128 * 1024)
-        .max_frame_size(128 * 1024)
+    ws.max_message_size(crate::proto::MAX_FRAME_LEN)
+        .max_frame_size(crate::proto::MAX_FRAME_LEN)
         .on_upgrade(move |socket| async move {
             crate::ws::handle(app, socket, ip).await;
             drop(admission);
@@ -88,6 +89,43 @@ async fn info(State(app): State<Arc<App>>) -> Response {
         Json(app.server_info()),
     )
         .into_response()
+}
+
+/// A member's or the server's picture, named by the hash of its content:
+/// whoever asks has to have been told the hash, and what it names never
+/// changes. Only PNG, JPEG and GIF are ever stored (`ws.rs`, `image.rs`).
+async fn avatar(State(app): State<Arc<App>>, Path(hash): Path<String>) -> Response {
+    let found = if crate::auth::is_hex(&hash, 64) {
+        app.db.avatar(&hash).ok().flatten()
+    } else {
+        None
+    };
+    let Some((mime, data)) = found else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut response = data.into_response();
+    let headers = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(&mime) {
+        headers.insert(header::CONTENT_TYPE, value);
+    }
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; sandbox"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    // The client shows pictures of every server it is connected to.
+    headers.insert(
+        HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("cross-origin"),
+    );
+    response
 }
 
 async fn static_file(uri: Uri) -> Response {

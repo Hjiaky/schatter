@@ -14,12 +14,19 @@ pub const HISTORY_PAGE: u32 = 50;
 /// Longest `meta` of a message and `act` of an action, in bytes.
 pub const MAX_META_LEN: usize = 4096;
 pub const MAX_MEMBERS_GET: usize = 50;
+/// Largest avatar or server picture, in bytes of the file.
+pub const MAX_AVATAR_LEN: usize = 256 * 1024;
+/// Largest width and height such a picture may claim.
+pub const MAX_AVATAR_SIDE: u32 = 1024;
+/// Largest WebSocket message: an avatar in base64 inside its frame.
+pub const MAX_FRAME_LEN: usize = MAX_AVATAR_LEN / 3 * 4 + 4096;
 
 /// What this server can do beyond protocol version 1. A client offers a
 /// feature only if the server lists it, so one client works with servers of
 /// any age. One tag per capability that ships by itself.
 pub const FEATURES: &[&str] = &[
-    "msg2", "act", "mod", "edit", "reply", "react", "read", "mention", "acl", "dm",
+    "msg2", "act", "mod", "edit", "reply", "react", "read", "mention", "acl", "dm", "presence",
+    "avatar",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -106,6 +113,9 @@ pub struct ServerInfo {
     pub limits: Limits,
     /// Whether every member may create invites, not only moderators.
     pub member_invites: bool,
+    /// The server's picture: `/api/avatar/{icon}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 /// Limits a client has to respect, sent instead of compiled into it.
@@ -117,6 +127,10 @@ pub struct Limits {
     pub meta: usize,
     pub name: usize,
     pub channel_name: usize,
+    /// Bytes of an avatar file.
+    pub avatar: usize,
+    /// Pixels of its longer side.
+    pub avatar_side: u32,
 }
 
 pub const LIMITS: Limits = Limits {
@@ -124,6 +138,8 @@ pub const LIMITS: Limits = Limits {
     meta: MAX_META_LEN,
     name: MAX_NAME_LEN,
     channel_name: MAX_CHANNEL_NAME_LEN,
+    avatar: MAX_AVATAR_LEN,
+    avatar_side: MAX_AVATAR_SIDE,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -142,6 +158,49 @@ pub struct Member {
     /// Ids of the groups the member is in.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<String>,
+    /// Their picture: `/api/avatar/{avatar}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+}
+
+/// What any member may know about how another is connected right now.
+/// No addresses: those are personal data and nobody's business here.
+#[derive(Debug, Clone, Serialize)]
+pub struct Presence {
+    pub user: String,
+    /// Member since (unix ms).
+    pub joined_at: i64,
+    /// Since when they are connected; absent when offline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub online_since: Option<i64>,
+    /// When they last did something (typed, clicked, spoke).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_at: Option<i64>,
+    /// Connections they have open (tabs, devices).
+    pub devices: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice: Option<VoiceLink>,
+}
+
+/// The voice connection of someone, as the server measures it. "Up" is from
+/// them to the server.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct VoiceLink {
+    /// In the voice channel since (unix ms).
+    pub since: i64,
+    /// Round trip time in milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rtt: Option<f32>,
+    /// Share of packets lost, 0..1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loss_up: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loss_down: Option<f32>,
+    pub bytes_up: u64,
+    pub bytes_down: u64,
+    /// Bytes per second over the last few seconds.
+    pub rate_up: u64,
+    pub rate_down: u64,
 }
 
 /// A direct-message conversation, as one of its two members sees it.
@@ -377,6 +436,22 @@ pub enum ClientMsg {
     },
     MemberInfo {
         user: String,
+    },
+    /// How someone is connected right now. Answered with `presence`.
+    PresenceGet {
+        user: String,
+    },
+    /// The person at this client did something. Sent sparingly.
+    Active,
+    /// Sets (base64 of a PNG, JPEG or GIF file) or removes the own picture.
+    SetAvatar {
+        #[serde(default)]
+        data: Option<String>,
+    },
+    /// The same for the server's picture; the owner's to set.
+    SetIcon {
+        #[serde(default)]
+        data: Option<String>,
     },
     /// Names of people who are not in the member list (anymore).
     MembersGet {
@@ -623,6 +698,8 @@ pub enum Action {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
+// Built, written to the socket and dropped: boxing the large ones would buy nothing.
+#[allow(clippy::large_enum_variant)]
 pub enum ServerMsg {
     Challenge {
         v: u32,
@@ -767,6 +844,9 @@ pub enum ServerMsg {
     },
     MemberInfo {
         info: MemberInfo,
+    },
+    Presence {
+        presence: Presence,
     },
     VoiceState {
         state: VoiceState,

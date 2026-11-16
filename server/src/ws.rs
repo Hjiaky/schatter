@@ -346,6 +346,7 @@ fn admit(
                 gone: false,
                 muted_until: None,
                 groups: Vec::new(),
+                avatar: None,
             }
         }
     };
@@ -440,7 +441,17 @@ impl Conn {
         while let Some(msg) = next_msg(stream).await {
             self.requests.acquire().await;
             let result = match msg {
-                Ok(msg) => self.dispatch(msg),
+                Ok(msg) => {
+                    // Writing and joining voice show that someone is there;
+                    // for everything quieter the client says so itself.
+                    if matches!(
+                        msg,
+                        ClientMsg::Active | ClientMsg::Send { .. } | ClientMsg::VoiceJoin { .. }
+                    ) {
+                        app.touch(self.session);
+                    }
+                    self.dispatch(msg)
+                }
                 Err(e) => Err(Reject::bad(format!("Malformed message: {e}"))),
             };
             if let Err(reject) = result {
@@ -570,6 +581,41 @@ impl Conn {
                     .member_info(&user)?
                     .ok_or_else(|| Reject::not_found("Member"))?;
                 app.send_to(self.session, &ServerMsg::MemberInfo { info });
+                Ok(())
+            }
+
+            ClientMsg::Active => Ok(()),
+
+            ClientMsg::PresenceGet { user } => {
+                let joined_at = app
+                    .db
+                    .joined_at(&user)?
+                    .ok_or_else(|| Reject::not_found("Member"))?;
+                let presence = app.presence(&user, joined_at);
+                app.send_to(self.session, &ServerMsg::Presence { presence });
+                Ok(())
+            }
+
+            ClientMsg::SetAvatar { data } => {
+                self.limit(&self.profile)?;
+                let image = data.as_deref().map(check_image).transpose()?;
+                let image = image
+                    .as_ref()
+                    .map(|(hash, mime, data)| (&**hash, *mime, &**data));
+                app.db.set_avatar(Some(&self.user), image)?;
+                self.broadcast_member(&self.user)
+            }
+
+            ClientMsg::SetIcon { data } => {
+                require(&me, Role::Owner)?;
+                self.limit(&self.profile)?;
+                let image = data.as_deref().map(check_image).transpose()?;
+                let hash = image.as_ref().map(|(hash, _, _)| hash.clone());
+                let image = image
+                    .as_ref()
+                    .map(|(hash, mime, data)| (&**hash, *mime, &**data));
+                app.db.set_avatar(None, image)?;
+                app.icon_changed(hash);
                 Ok(())
             }
 
@@ -1608,6 +1654,35 @@ impl Conn {
             self.app.broadcast(&ServerMsg::Member { member });
         }
         Ok(())
+    }
+}
+
+/// An uploaded picture: its hash, media type and the file itself, if it is
+/// a PNG, JPEG or GIF of acceptable size.
+fn check_image(base64: &str) -> Reply<(String, &'static str, Vec<u8>)> {
+    use base64::Engine as _;
+    use sha2::Digest as _;
+    let refuse = || {
+        Reject::bad(format!(
+            "A picture is a PNG, JPEG or GIF of at most {} KB and {MAX_AVATAR_SIDE} pixels a side.",
+            MAX_AVATAR_LEN / 1024
+        ))
+    };
+    if base64.len() > MAX_AVATAR_LEN / 3 * 4 + 4 {
+        return Err(refuse());
+    }
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(base64)
+        .map_err(|_| refuse())?;
+    match crate::image::probe(&data) {
+        Some((mime, w, h))
+            if data.len() <= MAX_AVATAR_LEN
+                && (1..=MAX_AVATAR_SIDE).contains(&w)
+                && (1..=MAX_AVATAR_SIDE).contains(&h) =>
+        {
+            Ok((hex::encode(sha2::Sha256::digest(&data)), mime, data))
+        }
+        _ => Err(refuse()),
     }
 }
 

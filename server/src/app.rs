@@ -12,9 +12,12 @@ use tokio::sync::{Notify, mpsc};
 
 use crate::auth::ServerKey;
 use crate::config::Config;
-use crate::db::Db;
+use crate::db::{self, Db};
 use crate::limits::Limits;
-use crate::proto::{self, Channel, Member, Role, ScreenSlots, ServerInfo, ServerMsg, VoiceState};
+use crate::proto::{
+    self, Channel, Member, Presence, Role, ScreenSlots, ServerInfo, ServerMsg, VoiceLink,
+    VoiceState,
+};
 use crate::voice::{self, SessionId, VoiceHandle};
 
 /// What a connection's writer task is asked to do.
@@ -154,6 +157,9 @@ struct Session {
     out: Outbox,
     /// Kept in memory only, for as long as the connection lives.
     ip: Option<IpAddr>,
+    /// Connected since, and when the person last did something (unix ms).
+    since: i64,
+    active_at: i64,
 }
 
 /// How long "also block their network address" lasts. Short and never
@@ -163,6 +169,8 @@ const JOIN_WINDOW: Duration = Duration::from_secs(3600);
 const JOINS_PER_ADDRESS: usize = 3;
 
 struct VoicePresence {
+    /// In the channel since (unix ms).
+    since: i64,
     session: SessionId,
     channel: String,
     muted: bool,
@@ -200,6 +208,8 @@ struct Hub {
     /// Users a moderator muted in voice. Lasts until lifted or a restart.
     gagged: HashSet<String>,
     member_invites: bool,
+    /// Hash of the server's picture.
+    icon: Option<String>,
 }
 
 pub struct App {
@@ -235,6 +245,7 @@ impl App {
         let ws_limits = cfg
             .per_forwarded_ip_limit()
             .map(|per_ip| Limits::new(cfg.max_connections, Some(per_ip)));
+        let icon = db.meta("icon").ok().flatten();
         Self {
             ws_limits,
             blocked: Mutex::new(HashMap::new()),
@@ -244,6 +255,7 @@ impl App {
             key,
             voice,
             hub: Mutex::new(Hub {
+                icon,
                 name,
                 sessions: HashMap::new(),
                 voice: HashMap::new(),
@@ -268,6 +280,49 @@ impl App {
             version: env!("CARGO_PKG_VERSION"),
             features: proto::FEATURES,
             limits: proto::LIMITS,
+            icon: hub.icon.clone(),
+        }
+    }
+
+    /// The server's picture was changed in the database; tell everyone.
+    pub fn icon_changed(&self, icon: Option<String>) {
+        self.hub().icon = icon;
+        self.broadcast(&ServerMsg::Server {
+            server: self.server_info(),
+        });
+    }
+
+    /// The person at this connection did something just now.
+    pub fn touch(&self, session: SessionId) {
+        if let Some(s) = self.hub().sessions.get_mut(&session) {
+            s.active_at = db::now_ms();
+        }
+    }
+
+    /// How `user`, a member since `joined_at`, is connected right now.
+    pub fn presence(&self, user: &str, joined_at: i64) -> Presence {
+        let hub = self.hub();
+        let sessions = || hub.sessions.values().filter(|s| s.user == user);
+        let voice = hub.voice.get(user).map(|p| {
+            let link = self.voice.link(p.session).unwrap_or_default();
+            VoiceLink {
+                since: p.since,
+                rtt: link.rtt.map(|rtt| rtt.as_secs_f32() * 1000.0),
+                loss_up: link.loss_up,
+                loss_down: link.loss_down,
+                bytes_up: link.bytes_up,
+                bytes_down: link.bytes_down,
+                rate_up: link.rate_up,
+                rate_down: link.rate_down,
+            }
+        });
+        Presence {
+            user: user.to_owned(),
+            joined_at,
+            online_since: sessions().map(|s| s.since).min(),
+            active_at: sessions().map(|s| s.active_at).max(),
+            devices: sessions().count(),
+            voice,
         }
     }
 
@@ -355,6 +410,8 @@ impl App {
                 user: user.to_owned(),
                 out,
                 ip,
+                since: db::now_ms(),
+                active_at: db::now_ms(),
             },
         );
         Some((id, existing == 0))
@@ -601,6 +658,7 @@ impl App {
             let previous = hub.voice.insert(
                 user.to_owned(),
                 VoicePresence {
+                    since: db::now_ms(),
                     session,
                     channel: channel.to_owned(),
                     muted: false,

@@ -166,6 +166,16 @@ CREATE TABLE blocks (
 ) WITHOUT ROWID;
 ALTER TABLE users ADD COLUMN dm_policy TEXT NOT NULL DEFAULT 'everyone';
 "#,
+    // 8: pictures of members and of the server (meta 'icon'), stored once
+    // per content and named by its SHA-256.
+    r#"
+CREATE TABLE avatars (
+    hash TEXT PRIMARY KEY,
+    mime TEXT NOT NULL,
+    data BLOB NOT NULL
+) WITHOUT ROWID;
+ALTER TABLE users ADD COLUMN avatar TEXT;
+"#,
 ];
 
 /// A message as its author sent it, checked and ready to be stored.
@@ -401,6 +411,63 @@ impl Db {
         self.conn()
             .execute("UPDATE users SET name = ?2 WHERE id = ?1", [id, name])?;
         Ok(())
+    }
+
+    pub fn joined_at(&self, id: &str) -> Result<Option<i64>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT joined_at FROM users WHERE id = ?1 AND status = 'member'",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Gives `user` (or, with `None`, the server) the picture `image`
+    /// (hash, media type, file), or takes it away. Pictures nobody uses
+    /// anymore are deleted.
+    pub fn set_avatar(&self, user: Option<&str>, image: Option<(&str, &str, &[u8])>) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if let Some((hash, mime, data)) = image {
+            tx.execute(
+                "INSERT OR IGNORE INTO avatars (hash, mime, data) VALUES (?1, ?2, ?3)",
+                rusqlite::params![hash, mime, data],
+            )?;
+        }
+        let hash = image.map(|(hash, _, _)| hash);
+        match (user, hash) {
+            (Some(user), _) => {
+                tx.execute(
+                    "UPDATE users SET avatar = ?2 WHERE id = ?1",
+                    rusqlite::params![user, hash],
+                )?;
+            }
+            (None, Some(hash)) => set_meta(&tx, "icon", hash)?,
+            (None, None) => {
+                tx.execute("DELETE FROM meta WHERE key = 'icon'", [])?;
+            }
+        }
+        tx.execute(
+            "DELETE FROM avatars WHERE hash NOT IN (SELECT avatar FROM users WHERE avatar IS NOT NULL)
+             AND hash NOT IN (SELECT value FROM meta WHERE key = 'icon')",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Media type and file of the picture with this hash.
+    pub fn avatar(&self, hash: &str) -> Result<Option<(String, Vec<u8>)>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT mime, data FROM avatars WHERE hash = ?1",
+                [hash],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
     }
 
     /// Makes `id` the owner with the claim token, which is used up.
@@ -1418,7 +1485,7 @@ fn row_to_ban(r: &rusqlite::Row<'_>) -> rusqlite::Result<Ban> {
 }
 
 const MEMBER_COLUMNS: &str = "id, name, role, muted_until,
-    (SELECT group_concat(grp) FROM group_members WHERE user = users.id)";
+    (SELECT group_concat(grp) FROM group_members WHERE user = users.id), avatar";
 
 fn row_to_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
     let role: String = r.get(2)?;
@@ -1434,6 +1501,7 @@ fn row_to_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
         groups: groups
             .map(|g| g.split(',').map(str::to_owned).collect())
             .unwrap_or_default(),
+        avatar: r.get(5)?,
     })
 }
 

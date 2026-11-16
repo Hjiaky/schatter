@@ -1,0 +1,90 @@
+//! Just enough about image files to accept an avatar: which of the three
+//! allowed formats it is, and how large the picture claims to be.
+//!
+//! Nothing is decoded here. Every member's browser decodes an avatar, so a
+//! small file that unpacks into a huge picture must not get in.
+
+/// Media type, width and height of a PNG, JPEG or GIF; `None` for anything else.
+pub fn probe(data: &[u8]) -> Option<(&'static str, u32, u32)> {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        // The IHDR chunk comes first: length, "IHDR", width, height.
+        if data.get(12..16)? != b"IHDR" {
+            return None;
+        }
+        return Some(("image/png", be32(data, 16)?, be32(data, 20)?));
+    }
+    if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+        let w = u16::from_le_bytes(data.get(6..8)?.try_into().ok()?);
+        let h = u16::from_le_bytes(data.get(8..10)?.try_into().ok()?);
+        return Some(("image/gif", w.into(), h.into()));
+    }
+    if data.starts_with(&[0xff, 0xd8, 0xff]) {
+        return jpeg_size(data).map(|(w, h)| ("image/jpeg", w, h));
+    }
+    None
+}
+
+fn be32(data: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?))
+}
+
+/// Walks the segments up to the first frame header, which carries the size.
+fn jpeg_size(data: &[u8]) -> Option<(u32, u32)> {
+    let mut at = 2;
+    loop {
+        if *data.get(at)? != 0xff {
+            return None;
+        }
+        let marker = *data.get(at + 1)?;
+        match marker {
+            // Padding, and markers that stand alone.
+            0xff => at += 1,
+            0x01 | 0xd0..=0xd8 => at += 2,
+            // Start of frame (all kinds; C4, C8 and CC are other things).
+            0xc0..=0xcf if !matches!(marker, 0xc4 | 0xc8 | 0xcc) => {
+                let h = u16::from_be_bytes(data.get(at + 5..at + 7)?.try_into().ok()?);
+                let w = u16::from_be_bytes(data.get(at + 7..at + 9)?.try_into().ok()?);
+                return Some((w.into(), h.into()));
+            }
+            // The picture data starts, or the file ends, without a frame header.
+            0xda | 0xd9 => return None,
+            _ => {
+                let len = u16::from_be_bytes(data.get(at + 2..at + 4)?.try_into().ok()?);
+                at += 2 + usize::from(len.max(2));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::probe;
+
+    #[test]
+    fn png_gif_and_jpeg_are_told_apart_and_measured() {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend([0, 0, 1, 0, 0, 0, 0, 0x80]);
+        assert_eq!(probe(&png), Some(("image/png", 256, 128)));
+
+        assert_eq!(
+            probe(b"GIF89a\x40\x00\x20\x00rest"),
+            Some(("image/gif", 64, 32))
+        );
+
+        // SOI, an APP0 segment to skip, then SOF2 (progressive) 300 wide, 200 high.
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 2];
+        jpeg.extend([0xff, 0xc2, 0, 17, 8, 0, 200, 1, 44]);
+        assert_eq!(probe(&jpeg), Some(("image/jpeg", 300, 200)));
+    }
+
+    #[test]
+    fn everything_else_is_refused() {
+        assert_eq!(probe(b""), None);
+        assert_eq!(probe(b"<svg xmlns='http://www.w3.org/2000/svg'/>"), None);
+        assert_eq!(probe(b"\x89PNG\r\n\x1a\n"), None);
+        assert_eq!(probe(b"GIF89a\x40"), None);
+        // A JPEG that never says how large it is.
+        assert_eq!(probe(&[0xff, 0xd8, 0xff, 0xda, 0, 2]), None);
+        assert_eq!(probe(&[0xff, 0xd8, 0xff, 0xe0, 0xff, 0xff]), None);
+    }
+}
