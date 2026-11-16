@@ -18,7 +18,17 @@ interface Remote {
 
 const SPEAK_THRESHOLD = 0.012;
 const SPEAK_HOLD_MS = 280;
-const NO_REJOIN = new Set(['moved', 'channel_deleted', 'left']);
+/** Why the server ended voice on purpose; anything else is a fault and is retried once. */
+const CLOSED_ON_PURPOSE: Record<string, string | null> = {
+  left: null,
+  moved: 'Voice was taken over by another of your devices.',
+  channel_deleted: 'The voice channel was deleted.',
+  kicked: 'A moderator disconnected you from voice.',
+  banned: null,
+  timed_out: 'You are timed out and cannot be in voice.',
+  no_access: 'You no longer have access to this voice channel.',
+};
+const NO_REJOIN = new Set(Object.keys(CLOSED_ON_PURPOSE));
 const SCREEN_AUDIO_BITRATE = 128_000;
 
 /**
@@ -404,12 +414,7 @@ export class Voice {
       this.conn = null;
       this.channelId = null;
       this.status = 'idle';
-      this.error =
-        reason === 'moved'
-          ? 'Voice was taken over by another of your devices.'
-          : reason === 'channel_deleted'
-            ? 'The voice channel was deleted.'
-            : null;
+      this.error = CLOSED_ON_PURPOSE[reason] ?? null;
       this.blip('leave');
       return;
     }

@@ -418,6 +418,19 @@ try {
   step('a moderator deletes a message; it disappears for its author too');
 
   await olivia.getByTestId(`member-${gusId}`).click();
+  await olivia.getByTestId('mod-voice-kick').click();
+  await olivia.getByTestId(`voice-user-${gusId}`).waitFor({ state: 'detached' });
+  await gus.waitForTimeout(3000); // an automatic rejoin would have happened by now
+  const gusVoice = await gus.evaluate(() => window.__schatter.voice.status);
+  if (gusVoice !== 'idle' || (await olivia.getByTestId(`voice-user-${gusId}`).count()) > 0) {
+    throw new Error(`disconnected from voice by a moderator, but voice is ${gusVoice}`);
+  }
+  await gus.getByTestId('channel-Lounge').click();
+  await connected(gus);
+  await olivia.getByTestId(`voice-user-${gusId}`).waitFor();
+  step('a moderator disconnects someone from voice; they stay out until they join again');
+
+  await olivia.getByTestId(`member-${gusId}`).click();
   await olivia.getByTestId('mod-timeout').click();
   await olivia.getByTestId('mod-reason').fill('a short break');
   await olivia.getByTestId('mod-submit').click();

@@ -152,7 +152,12 @@
                     >
                       {inVoice.gagged ? 'Allow to speak again' : 'Mute in voice'}
                     </button>
-                    <button class="menu-item" role="menuitem" onclick={() => act(() => conn.voiceKick(m.id))}>
+                    <button
+                      class="menu-item"
+                      role="menuitem"
+                      data-testid="mod-voice-kick"
+                      onclick={() => act(() => conn.voiceKick(m.id))}
+                    >
                       Disconnect from voice
                     </button>
                   {/if}
