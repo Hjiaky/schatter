@@ -1600,3 +1600,121 @@ async fn private_channels_are_seen_only_by_their_audience() {
         "Thursdays"
     );
 }
+
+#[tokio::test]
+async fn direct_messages_belong_to_two_people() {
+    let (server, mut owner, _, mut others) = server_with(&["Mia", "Max"]).await;
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+
+    // Mia opens a conversation with Max and writes.
+    mia.send(json!({"t": "dm_open", "user": max.id})).await;
+    let dm = mia.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(dm, auth::dm_channel_id(&mia.server_id, &mia.id, &max.id));
+    mia.say(&dm, "privateprivate01", "just between us").await;
+    mia.recv_t("message").await;
+    // Max learns of the conversation with its first message.
+    let told = max.recv_t("dm").await;
+    assert_eq!(told["dm"]["peer"], mia.id.as_str());
+    assert_eq!(
+        max.recv_t("message").await["m"]["content"],
+        "just between us"
+    );
+    max.say(&dm, "privateprivate02", "understood").await;
+    assert_eq!(mia.recv_t("message").await["m"]["content"], "understood");
+
+    // The owner gets none of it, by any way in, and cannot manage it.
+    owner.expect_no("message").await;
+    owner.send(json!({"t": "history", "channel": dm})).await;
+    assert_eq!(owner.recv_t("error").await["code"], "not_found");
+    owner.say(&dm, "intrudeintrude01", "hello").await;
+    assert_eq!(owner.recv_t("error").await["code"], "not_found");
+    owner.delete(&dm, "privateprivate01").await;
+    assert_eq!(owner.recv_t("error").await["code"], "not_found");
+    for act in [
+        json!({"k": "channel_delete", "id": dm}),
+        json!({"k": "channel_update", "id": dm, "name": "mine"}),
+        json!({"k": "acl_set", "channel": dm, "perm": "view", "subjects": ["r:admin"]}),
+    ] {
+        assert_eq!(owner.refused(act).await, "not_found");
+    }
+    owner.send(json!({"t": "acl_get", "channel": dm})).await;
+    assert_eq!(owner.recv_t("error").await["code"], "not_found");
+    // It is not a channel in anyone's list; it is in the two members' own.
+    let (_, ready) = Client::connect(
+        &server,
+        owner.key.clone(),
+        Join {
+            name: "O",
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(
+        ready["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["id"] != dm.as_str())
+    );
+    assert!(ready["dms"].as_array().unwrap().is_empty());
+    let (_, ready) = Client::connect(
+        &server,
+        max.key.clone(),
+        Join {
+            name: "Max",
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(ready["dms"][0]["channel"], dm.as_str());
+    assert_eq!(ready["dms"][0]["last_seq"], 2);
+
+    // Max cannot delete what Mia wrote; each their own.
+    max.delete(&dm, "privateprivate01").await;
+    assert_eq!(max.recv_t("error").await["code"], "forbidden");
+    mia.delete(&dm, "privateprivate01").await;
+    assert_eq!(max.recv_t("deleted").await["id"], "privateprivate01");
+
+    // Blocked: it cannot be delivered, and the reason is not given.
+    max.send(json!({"t": "block", "user": mia.id, "on": true}))
+        .await;
+    assert_eq!(max.recv_t("dm_settings").await["blocked"], json!([mia.id]));
+    mia.say(&dm, "privateprivate03", "hello?").await;
+    let refused = mia.recv_t("error").await;
+    assert_eq!(refused["code"], "blocked");
+    assert!(
+        !refused["message"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("block")
+    );
+    max.send(json!({"t": "block", "user": mia.id, "on": false}))
+        .await;
+    max.recv_t("dm_settings").await;
+
+    // Closed to new conversations: the owner cannot start one, the
+    // existing one goes on.
+    max.send(json!({"t": "dm_policy", "allow": "nobody"})).await;
+    assert_eq!(max.recv_t("dm_settings").await["dm_open"], false);
+    owner.send(json!({"t": "dm_open", "user": max.id})).await;
+    assert_eq!(owner.recv_t("error").await["code"], "blocked");
+    mia.say(&dm, "privateprivate04", "still here").await;
+    assert_eq!(max.recv_t("message").await["m"]["content"], "still here");
+
+    // A ban with purge removes what Mia wrote in channels, not here; and
+    // Max is told why nothing more can be sent.
+    owner
+        .acted(json!({"k": "ban", "user": mia.id, "purge": 3600}))
+        .await;
+    assert_eq!(mia.closed_with().await, "banned");
+    max.send(json!({"t": "history", "channel": dm})).await;
+    let history = max.recv_t("history").await;
+    assert_eq!(history["messages"].as_array().unwrap().len(), 2);
+    max.say(&dm, "privateprivate05", "anyone?").await;
+    assert_eq!(max.recv_t("error").await["code"], "blocked");
+}

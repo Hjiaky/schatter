@@ -107,6 +107,8 @@ pub async fn handle(app: Arc<App>, socket: WebSocket, ip: Option<IpAddr>) {
         profile: TokenBucket::new(3.0, 0.2),
         actions: TokenBucket::new(30.0, 1.0),
         reactions: TokenBucket::new(20.0, 2.0),
+        // Five new conversations, then one more every two minutes.
+        new_dms: TokenBucket::new(5.0, 1.0 / 120.0),
     };
     tokio::select! {
         result = conn.run(user, came_online, &mut stream) => {
@@ -384,6 +386,9 @@ fn ready_for(app: &App, me: &Member) -> Result<ServerMsg> {
         voice: app.voice_states(me),
         prefs: app.db.notify_prefs(&me.id)?,
         groups: app.db.groups()?,
+        dms: app.db.dms(&me.id)?,
+        blocked: app.db.blocked_by(&me.id)?,
+        dm_open: app.db.dm_open(&me.id)?,
     })
 }
 
@@ -420,6 +425,7 @@ struct Conn {
     profile: TokenBucket,
     actions: TokenBucket,
     reactions: TokenBucket,
+    new_dms: TokenBucket,
 }
 
 impl Conn {
@@ -461,11 +467,44 @@ impl Conn {
 
     /// A channel of this kind in which `me` may do `perm`. One that exists
     /// but is not theirs to see looks the same as one that does not.
+    /// A direct-message conversation counts as a text channel: everything
+    /// that works in one works in it.
     fn channel(&self, me: &Member, id: &str, kind: ChannelKind, perm: Perm) -> Reply<Channel> {
         match self.app.db.channel(id)? {
-            Some(c) if c.kind == kind && self.app.can(me, perm, &c) => Ok(c),
+            Some(c)
+                if (c.kind == kind || (kind == ChannelKind::Text && c.kind == ChannelKind::Dm))
+                    && self.app.can(me, perm, &c) =>
+            {
+                Ok(c)
+            }
             _ => Err(Reject::not_found("Channel")),
         }
+    }
+
+    /// A channel admins manage. Conversations are not among them.
+    fn managed(&self, id: &str) -> Reply<Channel> {
+        match self.app.db.channel(id)? {
+            Some(c) if c.kind != ChannelKind::Dm => Ok(c),
+            _ => Err(Reject::not_found("Channel")),
+        }
+    }
+
+    /// Whoever of the two in a conversation is not `me`.
+    fn dm_peer(&self, channel: &str) -> Reply<Option<String>> {
+        let two = self.app.db.dm_members(channel)?;
+        Ok(two.into_iter().find(|user| user != &self.user))
+    }
+
+    fn send_dm_settings(&self) -> Reply {
+        let app = &self.app;
+        app.send_to_user(
+            &self.user,
+            &ServerMsg::DmSettings {
+                blocked: app.db.blocked_by(&self.user)?,
+                dm_open: app.db.dm_open(&self.user)?,
+            },
+        );
+        Ok(())
     }
 
     fn dispatch(&self, msg: ClientMsg) -> Reply {
@@ -615,10 +654,60 @@ impl Conn {
                 .react(&me, &channel, &id, &emoji, on, ts, &sig)
                 .map_err(|r| r.with_ref(&id)),
 
+            ClientMsg::DmOpen { user } => {
+                active(&me)?;
+                if user == self.user || app.db.user(&user)?.is_none() {
+                    return Err(Reject::not_found("Member"));
+                }
+                let channel = auth::dm_channel_id(app.key.id(), &self.user, &user);
+                if app.db.dm(&channel, &self.user)?.is_none() {
+                    // A new conversation: only if they take them, and not
+                    // with the whole member list in one go.
+                    let unwanted =
+                        !app.db.dm_open(&user)? || app.db.blocked_by(&user)?.contains(&self.user);
+                    if unwanted {
+                        return Err(Reject::new(
+                            "blocked",
+                            "This person does not take direct messages.",
+                        ));
+                    }
+                    self.limit(&self.new_dms)?;
+                    app.db.open_dm(&channel, &self.user, &user)?;
+                }
+                if let Some(dm) = app.db.dm(&channel, &self.user)? {
+                    app.send_to(self.session, &ServerMsg::Dm { dm });
+                }
+                Ok(())
+            }
+
+            ClientMsg::Block { user, on } => {
+                self.limit(&self.profile)?;
+                if user == self.user || !auth::is_hex(&user, 64) {
+                    return Err(Reject::bad("Invalid user id."));
+                }
+                app.db.set_block(&self.user, &user, on)?;
+                self.send_dm_settings()
+            }
+
+            ClientMsg::DmPolicy { allow } => {
+                self.limit(&self.profile)?;
+                let open = match allow.as_str() {
+                    "everyone" => true,
+                    "nobody" => false,
+                    _ => {
+                        return Err(Reject::bad(
+                            "Direct messages are open to everyone or nobody.",
+                        ));
+                    }
+                };
+                app.db.set_dm_open(&self.user, open)?;
+                self.send_dm_settings()
+            }
+
             ClientMsg::AclGet { channel } => {
                 require(&me, Role::Admin)?;
-                if !channel.is_empty() && app.db.channel(&channel)?.is_none() {
-                    return Err(Reject::not_found("Channel"));
+                if !channel.is_empty() {
+                    self.managed(&channel)?;
                 }
                 let lists = app.db.acl(&channel)?;
                 app.send_to(self.session, &ServerMsg::Acl { channel, lists });
@@ -1034,6 +1123,9 @@ impl Conn {
 
             Action::ChannelCreate { name, kind } => {
                 require(me, Role::Admin)?;
+                if kind == ChannelKind::Dm {
+                    return Err(Reject::bad("Conversations are not created this way."));
+                }
                 let name = clean_name(&name, MAX_CHANNEL_NAME_LEN)
                     .ok_or_else(|| Reject::bad("Channel names must be 1–48 characters."))?;
                 let id = auth::random_hex::<12>();
@@ -1054,9 +1146,7 @@ impl Conn {
                 position,
             } => {
                 require(me, Role::Admin)?;
-                if app.db.channel(&id)?.is_none() {
-                    return Err(Reject::not_found("Channel"));
-                }
+                self.managed(&id)?;
                 let name = match name {
                     Some(name) => Some(
                         clean_name(&name, MAX_CHANNEL_NAME_LEN)
@@ -1091,8 +1181,8 @@ impl Conn {
                 subjects,
             } => {
                 require(me, Role::Admin)?;
-                if !channel.is_empty() && app.db.channel(&channel)?.is_none() {
-                    return Err(Reject::not_found("Channel"));
+                if !channel.is_empty() {
+                    self.managed(&channel)?;
                 }
                 let perm = Perm::parse(&perm).ok_or_else(|| Reject::bad("Unknown permission."))?;
                 if let Some(subjects) = &subjects {
@@ -1193,9 +1283,7 @@ impl Conn {
 
             Action::ChannelDelete { id } => {
                 require(me, Role::Admin)?;
-                if app.db.channel(&id)?.is_none() {
-                    return Err(Reject::not_found("Channel"));
-                }
+                self.managed(&id)?;
                 app.voice_close_channel(&id);
                 if self
                     .commit(audit, |tx| db::delete_channel(tx, &id))?
@@ -1438,7 +1526,20 @@ impl Conn {
             return Err(Reject::bad("Invalid message id."));
         }
         check_content(content)?;
-        self.channel(me, channel, ChannelKind::Text, Perm::Send)?;
+        let target = self.channel(me, channel, ChannelKind::Text, Perm::Send)?;
+        let peer = self.dm_peer(channel)?;
+        if let Some(peer) = &peer {
+            if app.db.user(peer)?.is_none() {
+                return Err(Reject::new(
+                    "blocked",
+                    "This person is no longer a member of this server.",
+                ));
+            }
+            // Not told why: a block is the blocker's own business.
+            if app.db.blocked_by(peer)?.contains(&self.user) {
+                return Err(Reject::new("blocked", "This message cannot be delivered."));
+            }
+        }
 
         // The author signs what they said, so neither this server nor anyone
         // relaying the message later can alter or forge it.
@@ -1487,6 +1588,13 @@ impl Conn {
             sig,
         })? {
             InsertMessage::Inserted(m) => {
+                // The first message is how the other side learns that the
+                // conversation exists.
+                if let Some(peer) = peer.filter(|_| target.last_seq == 0)
+                    && let Some(dm) = app.db.dm(channel, &peer)?
+                {
+                    app.send_to_user(&peer, &ServerMsg::Dm { dm });
+                }
                 app.broadcast_channel(channel, &ServerMsg::Message { m: *m });
                 Ok(())
             }

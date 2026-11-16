@@ -7,8 +7,8 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::proto::{
-    AuditEntry, Ban, Channel, ChannelKind, Edit, Group, InviteInfo, Member, MemberInfo, MemberName,
-    Message, Reaction, ReactionCount, Role,
+    AuditEntry, Ban, Channel, ChannelKind, Dm, Edit, Group, InviteInfo, Member, MemberInfo,
+    MemberName, Message, Reaction, ReactionCount, Role,
 };
 
 pub struct Db {
@@ -150,6 +150,21 @@ CREATE TABLE channel_acl (
     subject TEXT NOT NULL,
     PRIMARY KEY (channel, perm, subject)
 ) WITHOUT ROWID;
+"#,
+    // 7: direct messages. channels.kind gains the value 'dm'.
+    r#"
+CREATE TABLE dm_members (
+    channel TEXT NOT NULL,
+    user    TEXT NOT NULL,
+    PRIMARY KEY (channel, user)
+) WITHOUT ROWID;
+CREATE INDEX dm_by_user ON dm_members (user);
+CREATE TABLE blocks (
+    user    TEXT NOT NULL,
+    blocked TEXT NOT NULL,
+    PRIMARY KEY (user, blocked)
+) WITHOUT ROWID;
+ALTER TABLE users ADD COLUMN dm_policy TEXT NOT NULL DEFAULT 'everyone';
 "#,
 ];
 
@@ -533,7 +548,7 @@ impl Db {
         let mut stmt = conn.prepare(&format!(
             "SELECT {CHANNEL_COLUMNS} FROM channels c
              LEFT JOIN read_state rs ON rs.user = ?1 AND rs.channel = c.id
-             ORDER BY c.position, c.created_at"
+             WHERE c.kind != 'dm' ORDER BY c.position, c.created_at"
         ))?;
         let rows = stmt.query_map([user], row_to_channel)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -553,6 +568,113 @@ impl Db {
                 row_to_channel,
             )
             .optional()?)
+    }
+
+    // ---- direct messages ----
+
+    /// The two members of a direct-message channel; empty for any other.
+    pub fn dm_members(&self, channel: &str) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached("SELECT user FROM dm_members WHERE channel = ?1")?;
+        let rows = stmt.query_map([channel], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Makes sure the conversation of `a` and `b` exists.
+    pub fn open_dm(&self, channel: &str, a: &str, b: &str) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO channels (id, name, kind, position, created_at)
+             VALUES (?1, '', 'dm', 0, ?2)",
+            params![channel, now_ms()],
+        )?;
+        for user in [a, b] {
+            tx.execute(
+                "INSERT OR IGNORE INTO dm_members (channel, user) VALUES (?1, ?2)",
+                [channel, user],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// One conversation as `user` sees it, if they are part of it.
+    pub fn dm(&self, channel: &str, user: &str) -> Result<Option<Dm>> {
+        Ok(self.dms_where(user, Some(channel))?.pop())
+    }
+
+    /// The conversations of `user` that have messages.
+    pub fn dms(&self, user: &str) -> Result<Vec<Dm>> {
+        let mut dms = self.dms_where(user, None)?;
+        dms.retain(|dm| dm.last_seq > 0);
+        Ok(dms)
+    }
+
+    fn dms_where(&self, user: &str, channel: Option<&str>) -> Result<Vec<Dm>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT mine.channel, theirs.user,
+                    COALESCE((SELECT MAX(seq) FROM messages m
+                              WHERE m.channel_id = mine.channel AND m.del_ts IS NULL), 0),
+                    rs.seq
+             FROM dm_members mine
+             JOIN dm_members theirs ON theirs.channel = mine.channel AND theirs.user != mine.user
+             LEFT JOIN read_state rs ON rs.user = mine.user AND rs.channel = mine.channel
+             WHERE mine.user = ?1 AND (?2 IS NULL OR mine.channel = ?2)",
+        )?;
+        let rows = stmt.query_map(params![user, channel], |r| {
+            Ok(Dm {
+                channel: r.get(0)?,
+                peer: r.get(1)?,
+                last_seq: r.get(2)?,
+                read_seq: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_block(&self, user: &str, blocked: &str, on: bool) -> Result<()> {
+        let conn = self.conn();
+        if on {
+            conn.execute(
+                "INSERT OR IGNORE INTO blocks (user, blocked) VALUES (?1, ?2)",
+                [user, blocked],
+            )?;
+        } else {
+            conn.execute(
+                "DELETE FROM blocks WHERE user = ?1 AND blocked = ?2",
+                [user, blocked],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Everyone `user` has blocked.
+    pub fn blocked_by(&self, user: &str) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached("SELECT blocked FROM blocks WHERE user = ?1")?;
+        let rows = stmt.query_map([user], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether anyone may start a conversation with `user`.
+    pub fn dm_open(&self, user: &str) -> Result<bool> {
+        let policy: Option<String> = self
+            .conn()
+            .query_row("SELECT dm_policy FROM users WHERE id = ?1", [user], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(policy.as_deref() != Some("nobody"))
+    }
+
+    pub fn set_dm_open(&self, user: &str, open: bool) -> Result<()> {
+        self.conn().execute(
+            "UPDATE users SET dm_policy = ?2 WHERE id = ?1",
+            [user, if open { "everyone" } else { "nobody" }],
+        )?;
+        Ok(())
     }
 
     // ---- access lists and groups ----
@@ -1126,8 +1248,9 @@ pub fn delete_message(conn: &Connection, id: &str, by: &str, ts: i64, sig: &str)
     Ok(())
 }
 
-/// Deletes what `user` wrote in the last `seconds`, on the authority of the
-/// moderator `by`. Returns the `seq` after which their messages are gone.
+/// Deletes what `user` wrote in channels in the last `seconds`, on the
+/// authority of the moderator `by`. Conversations are not a moderator's to
+/// reach into. Returns the `seq` after which their messages are gone.
 pub fn purge_messages(conn: &Connection, user: &str, by: &str, seconds: i64) -> Result<i64> {
     let now = now_ms();
     let cutoff = now.saturating_sub(seconds.saturating_mul(1000));
@@ -1138,18 +1261,18 @@ pub fn purge_messages(conn: &Connection, user: &str, by: &str, seconds: i64) -> 
     )?;
     conn.execute(
         "DELETE FROM reactions WHERE msg_id IN
-             (SELECT id FROM messages WHERE author = ?1 AND seq > ?2)",
+             (SELECT id FROM messages WHERE author = ?1 AND seq > ?2 AND channel_id NOT IN (SELECT id FROM channels WHERE kind = 'dm'))",
         params![user, since_seq],
     )?;
     conn.execute(
         "DELETE FROM mentions WHERE (channel, seq) IN
-             (SELECT channel_id, seq FROM messages WHERE author = ?1 AND seq > ?2)",
+             (SELECT channel_id, seq FROM messages WHERE author = ?1 AND seq > ?2 AND channel_id NOT IN (SELECT id FROM channels WHERE kind = 'dm'))",
         params![user, since_seq],
     )?;
     conn.execute(
         "UPDATE messages SET content = '', meta = NULL, sig = '', edit_sig = NULL,
              del_by = ?3, del_ts = ?4
-         WHERE author = ?1 AND seq > ?2 AND del_ts IS NULL",
+         WHERE author = ?1 AND seq > ?2 AND channel_id NOT IN (SELECT id FROM channels WHERE kind = 'dm') AND del_ts IS NULL",
         params![user, since_seq, by, now],
     )?;
     Ok(since_seq)

@@ -415,6 +415,14 @@ impl App {
     // channel; cache per channel, dropped on resync, if a server has
     // thousands of members.
     fn viewers(&self, channel: &str) -> Option<HashSet<String>> {
+        match self.db.dm_members(channel) {
+            Ok(two) if !two.is_empty() => return Some(two.into_iter().collect()),
+            Ok(_) => {}
+            Err(e) => {
+                tracing::error!("reading the members of {channel}: {e:#}");
+                return Some(HashSet::new());
+            }
+        }
         match self.db.acl_subjects(channel, Perm::View.as_str()) {
             Ok(list) if list.is_empty() => None,
             Ok(list) => Some(
@@ -444,7 +452,21 @@ impl App {
     /// own list for that permission, else the server's default list, else
     /// the built-in default. Lists only ever allow. Owner and admins may
     /// always: they could put themselves on any list anyway.
+    ///
+    /// A direct-message conversation belongs to its two members and nobody
+    /// else, whatever their role, and there is nothing to moderate in it.
     pub fn allowed(&self, user: &Member, perm: Perm, channel: &str) -> bool {
+        match self.db.dm_members(channel) {
+            Ok(two) if !two.is_empty() => {
+                return two.contains(&user.id)
+                    && matches!(perm, Perm::View | Perm::Send | Perm::React);
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::error!("reading the members of {channel}: {e:#}");
+                return false;
+            }
+        }
         if user.role >= Role::Admin {
             return true;
         }

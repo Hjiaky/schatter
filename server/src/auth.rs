@@ -86,6 +86,15 @@ pub fn act_payload(server_id: &str, id: &str, ts: i64, act: &str) -> String {
     format!("schatter-act-v1\n{server_id}\n{id}\n{ts}\n{act}")
 }
 
+/// The id of the direct-message channel of two members: the same for both,
+/// and nothing has to be created or looked up to know it.
+pub fn dm_channel_id(server_id: &str, a: &str, b: &str) -> String {
+    use sha2::Digest;
+    let (low, high) = if a <= b { (a, b) } else { (b, a) };
+    let digest = sha2::Sha256::digest(format!("schatter-dm-v1\n{server_id}\n{low}\n{high}"));
+    hex::encode(&digest[..12])
+}
+
 pub fn is_hex(s: &str, len: usize) -> bool {
     s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -158,6 +167,15 @@ mod tests {
         assert!(!verify(key.id(), &format!("{payload}!"), &sig));
         let other = ServerKey::generate();
         assert!(!verify(other.id(), &payload, &sig));
+    }
+
+    #[test]
+    fn a_dm_channel_is_the_same_from_both_sides() {
+        let id = dm_channel_id("srv", "aa", "bb");
+        assert_eq!(id, dm_channel_id("srv", "bb", "aa"));
+        assert_eq!(id.len(), 24);
+        assert_ne!(id, dm_channel_id("other", "aa", "bb"));
+        assert_ne!(id, dm_channel_id("srv", "aa", "cc"));
     }
 
     #[test]

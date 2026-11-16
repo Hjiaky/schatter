@@ -19,7 +19,7 @@ pub const MAX_MEMBERS_GET: usize = 50;
 /// feature only if the server lists it, so one client works with servers of
 /// any age. One tag per capability that ships by itself.
 pub const FEATURES: &[&str] = &[
-    "msg2", "act", "mod", "edit", "reply", "react", "read", "mention", "acl",
+    "msg2", "act", "mod", "edit", "reply", "react", "read", "mention", "acl", "dm",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -42,6 +42,9 @@ pub const MAX_REASON_LEN: usize = 200;
 pub enum ChannelKind {
     Text,
     Voice,
+    /// A conversation between two members. Never listed among the
+    /// channels; see [`Dm`].
+    Dm,
 }
 
 impl ChannelKind {
@@ -49,12 +52,14 @@ impl ChannelKind {
         match self {
             ChannelKind::Text => "text",
             ChannelKind::Voice => "voice",
+            ChannelKind::Dm => "dm",
         }
     }
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "text" => Some(ChannelKind::Text),
             "voice" => Some(ChannelKind::Voice),
+            "dm" => Some(ChannelKind::Dm),
             _ => None,
         }
     }
@@ -137,6 +142,16 @@ pub struct Member {
     /// Ids of the groups the member is in.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<String>,
+}
+
+/// A direct-message conversation, as one of its two members sees it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Dm {
+    pub channel: String,
+    /// The other member.
+    pub peer: String,
+    pub last_seq: i64,
+    pub read_seq: Option<i64>,
 }
 
 /// A named set of members. It grants nothing by itself; it exists to be
@@ -406,6 +421,20 @@ pub enum ClientMsg {
         ts: i64,
         sig: String,
     },
+    /// Start or find the conversation with another member. Answered with
+    /// `dm`, which names the channel to write to.
+    DmOpen {
+        user: String,
+    },
+    /// Refuse or accept direct messages from someone. They are not told.
+    Block {
+        user: String,
+        on: bool,
+    },
+    /// Who may start a conversation with me: `everyone` or `nobody`.
+    DmPolicy {
+        allow: String,
+    },
     /// The access lists of a channel (`""`: the server's defaults). Admins.
     AclGet {
         channel: String,
@@ -611,6 +640,12 @@ pub enum ServerMsg {
         /// The user's notification settings by scope.
         prefs: std::collections::BTreeMap<String, String>,
         groups: Vec<Group>,
+        /// The user's conversations that have messages.
+        dms: Vec<Dm>,
+        /// Who the user has blocked.
+        blocked: Vec<String>,
+        /// Whether anyone may start a conversation with the user.
+        dm_open: bool,
     },
     Error {
         code: &'static str,
@@ -657,6 +692,16 @@ pub enum ServerMsg {
     Reactions {
         id: String,
         items: Vec<Reaction>,
+    },
+    /// A conversation exists: the answer to `dm_open`, and what the other
+    /// side is told with the first message.
+    Dm {
+        dm: Dm,
+    },
+    /// The user's own block list or conversation setting changed.
+    DmSettings {
+        blocked: Vec<String>,
+        dm_open: bool,
     },
     /// Answer to `acl_get`: the lists that are set, by permission.
     Acl {
