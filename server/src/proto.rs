@@ -19,8 +19,12 @@ pub const MAX_MEMBERS_GET: usize = 50;
 /// feature only if the server lists it, so one client works with servers of
 /// any age. One tag per capability that ships by itself.
 pub const FEATURES: &[&str] = &[
-    "msg2", "act", "mod", "edit", "reply", "react", "read", "mention",
+    "msg2", "act", "mod", "edit", "reply", "react", "read", "mention", "acl",
 ];
+
+pub const MAX_TOPIC_LEN: usize = 200;
+/// Entries one access list can hold.
+pub const MAX_ACL_SUBJECTS: usize = 100;
 
 /// Members one message can ping by name.
 pub const MAX_MENTIONS: usize = 20;
@@ -130,6 +134,19 @@ pub struct Member {
     /// Timed out until then (unix ms): may read, may not take part.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub muted_until: Option<i64>,
+    /// Ids of the groups the member is in.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
+}
+
+/// A named set of members. It grants nothing by itself; it exists to be
+/// named in the access list of a channel.
+#[derive(Debug, Clone, Serialize)]
+pub struct Group {
+    pub id: String,
+    pub name: String,
+    /// `#rrggbb`, for the tag shown on its members.
+    pub color: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -199,6 +216,14 @@ pub struct Channel {
     pub read_seq: Option<i64>,
     /// Unread messages that ping the receiving user.
     pub mentions: u32,
+    /// One line about what the channel is for.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub topic: String,
+    /// What the receiving user may do here, see [`crate::app::Perm`].
+    pub can: Vec<&'static str>,
+    /// Whether not everyone can see this channel.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub restricted: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -381,6 +406,10 @@ pub enum ClientMsg {
         ts: i64,
         sig: String,
     },
+    /// The access lists of a channel (`""`: the server's defaults). Admins.
+    AclGet {
+        channel: String,
+    },
     /// "I have read this channel up to `seq`." Nobody else learns it.
     Read {
         channel: String,
@@ -517,6 +546,43 @@ pub enum Action {
     ChannelDelete {
         id: String,
     },
+    ChannelUpdate {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        topic: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position: Option<i64>,
+    },
+    /// Who may do `perm` in `channel` (`""`: the server's default):
+    /// exactly these subjects (`u:{user}`, `g:{group}`, `r:{role}` and
+    /// above), or `null` to inherit again.
+    AclSet {
+        channel: String,
+        perm: String,
+        subjects: Option<Vec<String>>,
+    },
+    GroupCreate {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+    },
+    GroupUpdate {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+    },
+    GroupDelete {
+        id: String,
+    },
+    GroupMember {
+        group: String,
+        user: String,
+        on: bool,
+    },
     ServerUpdate {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
@@ -544,6 +610,7 @@ pub enum ServerMsg {
         voice: Vec<VoiceState>,
         /// The user's notification settings by scope.
         prefs: std::collections::BTreeMap<String, String>,
+        groups: Vec<Group>,
     },
     Error {
         code: &'static str,
@@ -590,6 +657,11 @@ pub enum ServerMsg {
     Reactions {
         id: String,
         items: Vec<Reaction>,
+    },
+    /// Answer to `acl_get`: the lists that are set, by permission.
+    Acl {
+        channel: String,
+        lists: std::collections::BTreeMap<String, Vec<String>>,
     },
     /// The user's read position, to all their devices.
     Read {

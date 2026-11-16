@@ -14,7 +14,7 @@ use crate::auth::ServerKey;
 use crate::config::Config;
 use crate::db::Db;
 use crate::limits::Limits;
-use crate::proto::{self, Channel, Member, ScreenSlots, ServerInfo, ServerMsg, VoiceState};
+use crate::proto::{self, Channel, Member, Role, ScreenSlots, ServerInfo, ServerMsg, VoiceState};
 use crate::voice::{self, SessionId, VoiceHandle};
 
 /// What a connection's writer task is asked to do.
@@ -87,12 +87,66 @@ impl Outbox {
 /// What a member wants to do in a channel, see [`App::can`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Perm {
-    /// See the channel and read it.
+    /// See the channel, its history and who is in it.
     View,
-    /// Write messages.
+    /// Write messages, edit one's own, reply.
     Send,
-    /// Join the voice channel.
+    React,
+    /// Ping everyone in the channel.
+    MentionEveryone,
+    /// Delete other people's messages here.
+    ManageMessages,
+    /// Be heard in the voice channel; without it, listen only.
     Speak,
+    /// Share a screen.
+    Share,
+}
+
+impl Perm {
+    pub const ALL: [Perm; 7] = [
+        Perm::View,
+        Perm::Send,
+        Perm::React,
+        Perm::MentionEveryone,
+        Perm::ManageMessages,
+        Perm::Speak,
+        Perm::Share,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Perm::View => "view",
+            Perm::Send => "send",
+            Perm::React => "react",
+            Perm::MentionEveryone => "mention_everyone",
+            Perm::ManageMessages => "manage_messages",
+            Perm::Speak => "speak",
+            Perm::Share => "share",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Perm::ALL.into_iter().find(|p| p.as_str() == s)
+    }
+
+    /// Who may, where neither the channel nor the server says otherwise.
+    fn by_default(self, role: Role) -> bool {
+        match self {
+            Perm::MentionEveryone | Perm::ManageMessages => role >= Role::Mod,
+            _ => true,
+        }
+    }
+}
+
+/// Whether an entry of an access list (`u:{user}`, `g:{group}`, `r:{role}`
+/// and everyone above it) names this member.
+fn names(subject: &str, member: &Member) -> bool {
+    match subject.split_once(':') {
+        Some(("u", id)) => id == member.id,
+        Some(("g", group)) => member.groups.iter().any(|g| g == group),
+        Some(("r", role)) => Role::parse(role).is_some_and(|role| member.role >= role),
+        _ => false,
+    }
 }
 
 struct Session {
@@ -114,10 +168,18 @@ struct VoicePresence {
     muted: bool,
     deafened: bool,
     screen: bool,
+    /// Muted by a moderator.
     gagged: bool,
+    /// The channel lets them listen, not speak.
+    listen_only: bool,
 }
 
 impl VoicePresence {
+    /// Whether what they send is dropped.
+    fn silenced(&self) -> bool {
+        self.gagged || self.listen_only
+    }
+
     fn state(&self, user: &str) -> VoiceState {
         VoiceState {
             user: user.to_owned(),
@@ -125,7 +187,7 @@ impl VoicePresence {
             muted: self.muted,
             deafened: self.deafened,
             screen: self.screen,
-            gagged: self.gagged,
+            gagged: self.silenced(),
         }
     }
 }
@@ -337,16 +399,72 @@ impl App {
     }
 
     /// For everything that belongs to one channel: goes to the sessions
-    /// whose user may view it. Until channels can be private, that is
-    /// everyone.
-    pub fn broadcast_channel(&self, _channel: &str, msg: &ServerMsg) {
-        self.broadcast(msg);
+    /// whose user may view it.
+    pub fn broadcast_channel(&self, channel: &str, msg: &ServerMsg) {
+        let viewers = self.viewers(channel);
+        let frame = frame(msg);
+        for s in self.hub().sessions.values() {
+            if viewers.as_ref().is_none_or(|v| v.contains(&s.user)) {
+                s.out.push(frame.clone());
+            }
+        }
     }
 
-    /// The one place that decides what a member may do in a channel. Until
-    /// channels have access lists, members may do everything.
-    pub fn can(&self, _user: &Member, _perm: Perm, _channel: &Channel) -> bool {
-        true
+    /// Who may view a channel; `None` if everyone may.
+    // ponytail: two queries over all members per frame of a restricted
+    // channel; cache per channel, dropped on resync, if a server has
+    // thousands of members.
+    fn viewers(&self, channel: &str) -> Option<HashSet<String>> {
+        match self.db.acl_subjects(channel, Perm::View.as_str()) {
+            Ok(list) if list.is_empty() => None,
+            Ok(list) => Some(
+                self.db
+                    .users()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|m| m.role >= Role::Admin || list.iter().any(|s| names(s, m)))
+                    .map(|m| m.id)
+                    .collect(),
+            ),
+            Err(e) => {
+                tracing::error!("reading the access list of {channel}: {e:#}");
+                Some(HashSet::new())
+            }
+        }
+    }
+
+    /// Whether a channel has a list of who may view it.
+    pub fn restricted(&self, channel: &str) -> bool {
+        self.db
+            .acl_subjects(channel, Perm::View.as_str())
+            .is_ok_and(|list| !list.is_empty())
+    }
+
+    /// The one place that decides what a member may do in a channel: its
+    /// own list for that permission, else the server's default list, else
+    /// the built-in default. Lists only ever allow. Owner and admins may
+    /// always: they could put themselves on any list anyway.
+    pub fn allowed(&self, user: &Member, perm: Perm, channel: &str) -> bool {
+        if user.role >= Role::Admin {
+            return true;
+        }
+        // Nothing can be done in a channel one cannot see, whatever the
+        // list for that other thing says.
+        if perm != Perm::View && !self.allowed(user, Perm::View, channel) {
+            return false;
+        }
+        match self.db.acl_subjects(channel, perm.as_str()) {
+            Ok(list) if list.is_empty() => perm.by_default(user.role),
+            Ok(list) => list.iter().any(|s| names(s, user)),
+            Err(e) => {
+                tracing::error!("reading the access list of {channel}: {e:#}");
+                false
+            }
+        }
+    }
+
+    pub fn can(&self, user: &Member, perm: Perm, channel: &Channel) -> bool {
+        self.allowed(user, perm, &channel.id)
     }
 
     /// Ends every connection of someone who is no longer a member, after
@@ -377,18 +495,87 @@ impl App {
 
     // ---- voice ----
 
-    pub fn voice_states(&self) -> Vec<VoiceState> {
-        self.hub()
+    /// Who is in which voice channel, as far as `reader` may see them.
+    pub fn voice_states(&self, reader: &Member) -> Vec<VoiceState> {
+        let states: Vec<VoiceState> = self
+            .hub()
             .voice
             .iter()
             .map(|(user, p)| p.state(user))
+            .collect();
+        states
+            .into_iter()
+            .filter(|s| {
+                s.channel
+                    .as_deref()
+                    .is_some_and(|c| self.allowed(reader, Perm::View, c))
+            })
             .collect()
     }
 
-    pub fn voice_join(&self, session: SessionId, user: &str, channel: &str, offer: String) {
+    /// The voice channel `user` is in.
+    pub fn voice_channel_of(&self, user: &str) -> Option<String> {
+        self.hub().voice.get(user).map(|p| p.channel.clone())
+    }
+
+    /// After access lists, groups or roles changed: whoever sits in a voice
+    /// channel they may no longer see is taken out, and who may speak and
+    /// share is brought up to date.
+    pub fn voice_reconcile(&self) {
+        let present: Vec<(String, SessionId, String, bool, bool)> = self
+            .hub()
+            .voice
+            .iter()
+            .map(|(user, p)| {
+                (
+                    user.clone(),
+                    p.session,
+                    p.channel.clone(),
+                    p.listen_only,
+                    p.screen,
+                )
+            })
+            .collect();
+        for (user, session, channel, was_listen_only, sharing) in present {
+            let member = self.db.user(&user).ok().flatten();
+            let Some(member) = member.filter(|m| self.allowed(m, Perm::View, &channel)) else {
+                self.voice_kick(&user, "no_access");
+                continue;
+            };
+            if sharing && !self.allowed(&member, Perm::Share, &channel) {
+                self.screen_share(session, false, false);
+            }
+            let listen_only = !self.allowed(&member, Perm::Speak, &channel);
+            if listen_only == was_listen_only {
+                continue;
+            }
+            let state = {
+                let mut hub = self.hub();
+                hub.voice.get_mut(&user).map(|p| {
+                    p.listen_only = listen_only;
+                    (p.silenced(), p.state(&user))
+                })
+            };
+            if let Some((gagged, state)) = state {
+                self.voice.send(voice::Cmd::SetGagged { session, gagged });
+                self.broadcast_channel(&channel, &ServerMsg::VoiceState { state });
+            }
+        }
+    }
+
+    /// `listen_only`: the channel does not let this member speak.
+    pub fn voice_join(
+        &self,
+        session: SessionId,
+        user: &str,
+        channel: &str,
+        offer: String,
+        listen_only: bool,
+    ) {
         let (previous, gagged) = {
             let mut hub = self.hub();
-            let gagged = hub.gagged.contains(user);
+            let by_moderator = hub.gagged.contains(user);
+            let gagged = by_moderator || listen_only;
             let previous = hub.voice.insert(
                 user.to_owned(),
                 VoicePresence {
@@ -397,7 +584,8 @@ impl App {
                     muted: false,
                     deafened: false,
                     screen: false,
-                    gagged,
+                    gagged: by_moderator,
+                    listen_only,
                 },
             );
             (previous, gagged)
@@ -454,14 +642,11 @@ impl App {
             }
             hub.voice.get_mut(user).map(|p| {
                 p.gagged = on;
-                (p.session, p.state(user))
+                (p.session, p.silenced(), p.state(user))
             })
         };
-        if let Some((session, state)) = state {
-            self.voice.send(voice::Cmd::SetGagged {
-                session,
-                gagged: on,
-            });
+        if let Some((session, gagged, state)) = state {
+            self.voice.send(voice::Cmd::SetGagged { session, gagged });
             if let Some(channel) = state.channel.clone() {
                 self.broadcast_channel(&channel, &ServerMsg::VoiceState { state });
             }

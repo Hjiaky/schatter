@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::proto::{
-    AuditEntry, Ban, Channel, ChannelKind, Edit, InviteInfo, Member, MemberInfo, MemberName,
+    AuditEntry, Ban, Channel, ChannelKind, Edit, Group, InviteInfo, Member, MemberInfo, MemberName,
     Message, Reaction, ReactionCount, Role,
 };
 
@@ -129,6 +129,26 @@ CREATE TABLE notify_prefs (
     scope TEXT NOT NULL,
     level TEXT NOT NULL,
     PRIMARY KEY (user, scope)
+) WITHOUT ROWID;
+"#,
+    // 6: channel topics, groups, access lists.
+    r#"
+ALTER TABLE channels ADD COLUMN topic TEXT NOT NULL DEFAULT '';
+CREATE TABLE groups (
+    id    TEXT PRIMARY KEY,
+    name  TEXT NOT NULL,
+    color TEXT
+) WITHOUT ROWID;
+CREATE TABLE group_members (
+    grp  TEXT NOT NULL,
+    user TEXT NOT NULL,
+    PRIMARY KEY (grp, user)
+) WITHOUT ROWID;
+CREATE TABLE channel_acl (
+    channel TEXT NOT NULL,
+    perm    TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    PRIMARY KEY (channel, perm, subject)
 ) WITHOUT ROWID;
 "#,
 ];
@@ -293,8 +313,7 @@ impl Db {
         Ok(self
             .conn()
             .query_row(
-                "SELECT id, name, role, muted_until FROM users
-                 WHERE id = ?1 AND status = 'member'",
+                &format!("SELECT {MEMBER_COLUMNS} FROM users WHERE id = ?1 AND status = 'member'"),
                 [id],
                 row_to_member,
             )
@@ -332,10 +351,9 @@ impl Db {
 
     pub fn users(&self) -> Result<Vec<Member>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT id, name, role, muted_until FROM users
-             WHERE status = 'member' ORDER BY joined_at",
-        )?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {MEMBER_COLUMNS} FROM users WHERE status = 'member' ORDER BY joined_at"
+        ))?;
         let rows = stmt.query_map([], row_to_member)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -535,6 +553,64 @@ impl Db {
                 row_to_channel,
             )
             .optional()?)
+    }
+
+    // ---- access lists and groups ----
+
+    /// The subjects that may do `perm` in `channel`: the channel's own
+    /// list, else the server's default list (channel `""`). Empty: neither
+    /// is set, the built-in default applies.
+    pub fn acl_subjects(&self, channel: &str, perm: &str) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let mut stmt = conn
+            .prepare_cached("SELECT subject FROM channel_acl WHERE channel = ?1 AND perm = ?2")?;
+        for scope in [channel, ""] {
+            let rows = stmt.query_map([scope, perm], |r| r.get(0))?;
+            let list: Vec<String> = rows.collect::<rusqlite::Result<_>>()?;
+            if !list.is_empty() {
+                return Ok(list);
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    /// The lists that are set for a channel (`""`: the defaults), by
+    /// permission.
+    pub fn acl(&self, channel: &str) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT perm, subject FROM channel_acl WHERE channel = ?1 ORDER BY perm, subject",
+        )?;
+        let rows = stmt.query_map([channel], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?;
+        let mut lists = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for row in rows {
+            let (perm, subject) = row?;
+            lists.entry(perm).or_default().push(subject);
+        }
+        Ok(lists)
+    }
+
+    /// Whether an access list names the group. Deleting it then would
+    /// shorten that list, and an emptied list opens the channel to everyone.
+    pub fn group_in_use(&self, id: &str) -> Result<bool> {
+        Ok(self.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM channel_acl WHERE subject = ?1)",
+            [format!("g:{id}")],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn groups(&self) -> Result<Vec<Group>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT id, name, color FROM groups ORDER BY name")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Group {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                color: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     // ---- read state and notification settings ----
@@ -892,6 +968,100 @@ pub fn set_user_gone(conn: &Connection, id: &str, status: &str) -> Result<()> {
         "UPDATE users SET status = ?2, role = 'member' WHERE id = ?1",
         [id, status],
     )?;
+    conn.execute("DELETE FROM group_members WHERE user = ?1", [id])?;
+    // Their entries in access lists stay: a list that lost its last entry
+    // would be no list, and the channel would be open to everyone.
+    Ok(())
+}
+
+/// Sets who may do `perm` in `channel`; `None` or an empty list removes the
+/// list, so the default applies again.
+pub fn set_acl(
+    conn: &Connection,
+    channel: &str,
+    perm: &str,
+    subjects: Option<&[String]>,
+) -> Result<()> {
+    conn.execute(
+        "DELETE FROM channel_acl WHERE channel = ?1 AND perm = ?2",
+        [channel, perm],
+    )?;
+    for subject in subjects.unwrap_or_default() {
+        conn.execute(
+            "INSERT OR IGNORE INTO channel_acl (channel, perm, subject) VALUES (?1, ?2, ?3)",
+            [channel, perm, subject],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn insert_group(conn: &Connection, id: &str, name: &str, color: Option<&str>) -> Result<()> {
+    conn.execute(
+        "INSERT INTO groups (id, name, color) VALUES (?1, ?2, ?3)",
+        params![id, name, color],
+    )?;
+    Ok(())
+}
+
+pub fn update_group(
+    conn: &Connection,
+    id: &str,
+    name: Option<&str>,
+    color: Option<&str>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE groups SET name = COALESCE(?2, name), color = COALESCE(?3, color) WHERE id = ?1",
+        params![id, name, color],
+    )?;
+    Ok(())
+}
+
+/// Deletes a group and its memberships. Only for a group no access list
+/// names, see [`Db::group_in_use`].
+pub fn delete_group(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("DELETE FROM groups WHERE id = ?1", [id])?;
+    conn.execute("DELETE FROM group_members WHERE grp = ?1", [id])?;
+    Ok(())
+}
+
+pub fn set_group_member(conn: &Connection, group: &str, user: &str, on: bool) -> Result<()> {
+    if on {
+        conn.execute(
+            "INSERT OR IGNORE INTO group_members (grp, user) VALUES (?1, ?2)",
+            [group, user],
+        )?;
+    } else {
+        conn.execute(
+            "DELETE FROM group_members WHERE grp = ?1 AND user = ?2",
+            [group, user],
+        )?;
+    }
+    Ok(())
+}
+
+/// Changes what is given; moving a channel puts it before the one that is
+/// at `position` now.
+pub fn update_channel(
+    conn: &Connection,
+    id: &str,
+    name: Option<&str>,
+    topic: Option<&str>,
+    position: Option<i64>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE channels SET name = COALESCE(?2, name), topic = COALESCE(?3, topic) WHERE id = ?1",
+        params![id, name, topic],
+    )?;
+    if let Some(position) = position {
+        conn.execute(
+            "UPDATE channels SET position = position + 1 WHERE position >= ?1",
+            [position],
+        )?;
+        conn.execute(
+            "UPDATE channels SET position = ?2 WHERE id = ?1",
+            params![id, position],
+        )?;
+    }
     Ok(())
 }
 
@@ -1014,11 +1184,21 @@ pub fn insert_channel(
         last_seq: 0,
         read_seq: None,
         mentions: 0,
+        topic: String::new(),
+        can: Vec::new(),
+        restricted: false,
     })
 }
 
 /// Deletes a channel and its messages. Returns whether it existed.
 pub fn delete_channel(conn: &Connection, id: &str) -> Result<bool> {
+    conn.execute(
+        "DELETE FROM reactions WHERE msg_id IN (SELECT id FROM messages WHERE channel_id = ?1)",
+        [id],
+    )?;
+    for table in ["mentions", "read_state", "channel_acl"] {
+        conn.execute(&format!("DELETE FROM {table} WHERE channel = ?1"), [id])?;
+    }
     conn.execute("DELETE FROM messages WHERE channel_id = ?1", [id])?;
     Ok(conn.execute("DELETE FROM channels WHERE id = ?1", [id])? > 0)
 }
@@ -1114,9 +1294,13 @@ fn row_to_ban(r: &rusqlite::Row<'_>) -> rusqlite::Result<Ban> {
     })
 }
 
+const MEMBER_COLUMNS: &str = "id, name, role, muted_until,
+    (SELECT group_concat(grp) FROM group_members WHERE user = users.id)";
+
 fn row_to_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
     let role: String = r.get(2)?;
     let muted_until: Option<i64> = r.get(3)?;
+    let groups: Option<String> = r.get(4)?;
     Ok(Member {
         id: r.get(0)?,
         name: r.get(1)?,
@@ -1124,6 +1308,9 @@ fn row_to_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
         online: false,
         gone: false,
         muted_until: muted_until.filter(|until| *until > now_ms()),
+        groups: groups
+            .map(|g| g.split(',').map(str::to_owned).collect())
+            .unwrap_or_default(),
     })
 }
 
@@ -1137,7 +1324,8 @@ const CHANNEL_COLUMNS: &str = "c.id, c.name, c.kind, c.position,
       WHERE mn.user = ?1 AND mn.channel = c.id AND mn.seq > COALESCE(rs.seq, 0))
     + (SELECT COUNT(*) FROM messages m
         WHERE m.channel_id = c.id AND m.mention_all = 1 AND m.del_ts IS NULL
-          AND m.author != ?1 AND m.seq > COALESCE(rs.seq, 0))";
+          AND m.author != ?1 AND m.seq > COALESCE(rs.seq, 0)),
+    c.topic";
 
 fn row_to_channel(r: &rusqlite::Row<'_>) -> rusqlite::Result<Channel> {
     let kind: String = r.get(2)?;
@@ -1149,6 +1337,9 @@ fn row_to_channel(r: &rusqlite::Row<'_>) -> rusqlite::Result<Channel> {
         last_seq: r.get(4)?,
         read_seq: r.get(5)?,
         mentions: r.get(6)?,
+        topic: r.get(7)?,
+        can: Vec::new(),
+        restricted: false,
     })
 }
 

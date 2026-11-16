@@ -1395,3 +1395,208 @@ async fn read_state_mentions_and_notification_settings() {
     .await;
     assert!(ready["channels"][0]["read_seq"].is_null());
 }
+
+fn channel_named<'a>(ready: &'a Value, name: &str) -> Option<&'a Value> {
+    ready["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == name)
+}
+
+impl Client {
+    /// The next `ready` that satisfies `test`: the state after a change.
+    async fn resynced(&mut self, test: impl Fn(&Value) -> bool) -> Value {
+        loop {
+            let frame = self.recv_t("ready").await;
+            if test(&frame) {
+                return frame;
+            }
+        }
+    }
+
+    /// Fails if a frame of type `t` arrives within a short while.
+    async fn expect_no(&mut self, t: &str) {
+        let wait = tokio::time::timeout(Duration::from_millis(300), self.recv_t(t)).await;
+        assert!(wait.is_err(), "unexpected {t}: {:?}", wait.ok());
+    }
+}
+
+#[tokio::test]
+async fn private_channels_are_seen_only_by_their_audience() {
+    let (server, mut owner, _, mut others) = server_with(&["Mia", "Max"]).await;
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+
+    // Members cannot make groups or lists.
+    assert_eq!(
+        mia.refused(json!({"k": "group_create", "name": "mine"}))
+            .await,
+        "forbidden"
+    );
+
+    owner
+        .acted(json!({"k": "group_create", "name": "raid", "color": "#aa3355"}))
+        .await;
+    let ready = owner
+        .resynced(|r| !r["groups"].as_array().unwrap().is_empty())
+        .await;
+    let group = ready["groups"][0]["id"].as_str().unwrap().to_owned();
+    owner
+        .acted(json!({"k": "group_member", "group": group, "user": mia.id, "on": true}))
+        .await;
+    owner
+        .acted(json!({"k": "channel_create", "name": "raid-plans", "kind": "text"}))
+        .await;
+    let ready = owner
+        .resynced(|r| channel_named(r, "raid-plans").is_some())
+        .await;
+    let secret = channel_named(&ready, "raid-plans").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        owner
+            .refused(
+                json!({"k": "acl_set", "channel": secret, "perm": "view", "subjects": ["g:nope"]})
+            )
+            .await,
+        "bad_request"
+    );
+    owner
+        .acted(json!({"k": "acl_set", "channel": secret, "perm": "view",
+                      "subjects": [format!("g:{group}")]}))
+        .await;
+
+    // Mia is in the group and sees it, marked as restricted; Max is told
+    // nothing about it anymore.
+    let seen = mia
+        .resynced(|r| channel_named(r, "raid-plans").is_some_and(|c| c["restricted"] == true))
+        .await;
+    assert_eq!(seen["me"]["groups"], json!([group]));
+    max.resynced(|r| channel_named(r, "raid-plans").is_none())
+        .await;
+
+    owner.say(&secret, "secretsecretsec1", "the plan").await;
+    assert_eq!(mia.recv_t("message").await["m"]["content"], "the plan");
+    max.expect_no("message").await;
+    // Every way in looks like the channel does not exist.
+    max.send(json!({"t": "history", "channel": secret})).await;
+    assert_eq!(max.recv_t("error").await["code"], "not_found");
+    max.say(&secret, "intruderintruder", "hello?").await;
+    assert_eq!(max.recv_t("error").await["code"], "not_found");
+    let sig = max.sign(&auth::react_payload(
+        &max.server_id,
+        &secret,
+        "secretsecretsec1",
+        1,
+        true,
+        "👀",
+    ));
+    max.send(
+        json!({"t": "react", "channel": secret, "id": "secretsecretsec1", "emoji": "👀",
+                    "on": true, "ts": 1, "sig": sig}),
+    )
+    .await;
+    assert_eq!(max.recv_t("error").await["code"], "not_found");
+    max.send(json!({"t": "messages_get", "channel": secret, "ids": ["secretsecretsec1"]}))
+        .await;
+    assert_eq!(max.recv_t("error").await["code"], "not_found");
+    max.send(json!({"t": "reactions_get", "id": "secretsecretsec1"}))
+        .await;
+    assert_eq!(max.recv_t("error").await["code"], "not_found");
+    max.delete(&secret, "secretsecretsec1").await;
+    assert_eq!(max.recv_t("error").await["code"], "not_found");
+    max.send(json!({"t": "acl_get", "channel": secret})).await;
+    assert_eq!(max.recv_t("error").await["code"], "forbidden");
+    // Someone who cannot see a channel cannot be pinged into knowing of it.
+    let meta = json!({"at": [max.id]}).to_string();
+    let sig = mia.sign(&auth::message_payload_v2(
+        &mia.server_id,
+        &secret,
+        "pingmaxpingmax01",
+        1,
+        &meta,
+        "max!",
+    ));
+    mia.send(
+        json!({"t": "send", "channel": secret, "id": "pingmaxpingmax01", "ts": 1,
+                    "content": "max!", "meta": meta, "sig": sig}),
+    )
+    .await;
+    assert_eq!(mia.recv_t("error").await["code"], "bad_request");
+    // A fresh connection gets the same view.
+    let (_, ready) = Client::connect(
+        &server,
+        max.key.clone(),
+        Join {
+            name: "Max",
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(channel_named(&ready, "raid-plans").is_none());
+
+    // Announcements: everyone reads, only moderators write.
+    let general = channel_id(&ready, "text");
+    owner
+        .acted(json!({"k": "acl_set", "channel": general, "perm": "send", "subjects": ["r:mod"]}))
+        .await;
+    let ready = mia
+        .resynced(|r| {
+            channel_named(r, "general")
+                .is_some_and(|c| !c["can"].as_array().unwrap().contains(&json!("send")))
+        })
+        .await;
+    assert!(
+        channel_named(&ready, "general").unwrap()["can"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("react"))
+    );
+    mia.say(&general, "notallowednotall", "me too").await;
+    assert_eq!(mia.recv_t("error").await["code"], "not_found");
+    owner.say(&general, "announceannounce", "news").await;
+    assert_eq!(mia.recv_t("message").await["m"]["content"], "news");
+    // Lists can be read back by admins, and removed.
+    owner
+        .send(json!({"t": "acl_get", "channel": general}))
+        .await;
+    assert_eq!(owner.recv_t("acl").await["lists"]["send"], json!(["r:mod"]));
+    owner
+        .acted(json!({"k": "acl_set", "channel": general, "perm": "send", "subjects": null}))
+        .await;
+    mia.resynced(|r| {
+        channel_named(r, "general")
+            .is_some_and(|c| c["can"].as_array().unwrap().contains(&json!("send")))
+    })
+    .await;
+
+    // Out of the group, out of the channel.
+    owner
+        .acted(json!({"k": "group_member", "group": group, "user": mia.id, "on": false}))
+        .await;
+    mia.resynced(|r| channel_named(r, "raid-plans").is_none())
+        .await;
+    owner.say(&secret, "secretsecretsec2", "without mia").await;
+    mia.expect_no("message").await;
+
+    // A group that guards a channel cannot be deleted from under it: the
+    // emptied list would open the channel to everyone.
+    assert_eq!(
+        owner
+            .refused(json!({"k": "group_delete", "id": group}))
+            .await,
+        "bad_request"
+    );
+    owner
+        .acted(json!({"k": "channel_update", "id": secret, "name": "raids", "topic": "Thursdays"}))
+        .await;
+    let ready = owner
+        .resynced(|r| channel_named(r, "raids").is_some())
+        .await;
+    assert_eq!(
+        channel_named(&ready, "raids").unwrap()["topic"],
+        "Thursdays"
+    );
+}

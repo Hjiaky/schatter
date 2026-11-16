@@ -343,6 +343,7 @@ fn admit(
                 online: false,
                 gone: false,
                 muted_until: None,
+                groups: Vec::new(),
             }
         }
     };
@@ -361,6 +362,49 @@ fn admit(
         tracing::info!("{} ({}) claimed ownership", member.name, &member.id[..8]);
     }
     Ok(member)
+}
+
+/// Everything a client needs to show the server, as `me` may see it.
+fn ready_for(app: &App, me: &Member) -> Result<ServerMsg> {
+    let mut channels = app.db.channels(&me.id)?;
+    channels.retain(|c| app.can(me, Perm::View, c));
+    for c in &mut channels {
+        c.can = Perm::ALL
+            .into_iter()
+            .filter(|perm| app.can(me, *perm, c))
+            .map(Perm::as_str)
+            .collect();
+        c.restricted = app.restricted(&c.id);
+    }
+    Ok(ServerMsg::Ready {
+        me: me.clone(),
+        server: app.server_info(),
+        channels,
+        members: app.members()?,
+        voice: app.voice_states(me),
+        prefs: app.db.notify_prefs(&me.id)?,
+        groups: app.db.groups()?,
+    })
+}
+
+/// What someone may see or do has changed (a role, a group, an access
+/// list, a channel): they are simply told everything again, and clients
+/// rebuild from it as they do after connecting. `user`: only them.
+// ponytail: a whole `ready` to every online session per change; send a
+// diff if a server ever has thousands online.
+fn resync(app: &App, user: Option<&str>) -> Result<()> {
+    let users = match user {
+        Some(user) => vec![user.to_owned()],
+        None => app.online_users().into_iter().collect(),
+    };
+    for user in users {
+        if let Some(mut member) = app.db.user(&user)? {
+            member.online = app.is_online(&user);
+            app.send_to_user(&user, &ready_for(app, &member)?);
+        }
+    }
+    app.voice_reconcile();
+    Ok(())
 }
 
 struct Conn {
@@ -382,17 +426,7 @@ impl Conn {
     async fn run(&self, mut me: Member, came_online: bool, stream: &mut Stream) -> Result<()> {
         let app = &self.app;
         me.online = true;
-        app.send_to(
-            self.session,
-            &ServerMsg::Ready {
-                me: me.clone(),
-                server: app.server_info(),
-                channels: app.db.channels(&self.user)?,
-                members: app.members()?,
-                voice: app.voice_states(),
-                prefs: app.db.notify_prefs(&self.user)?,
-            },
-        );
+        app.send_to(self.session, &ready_for(app, &me)?);
         if came_online {
             app.broadcast(&ServerMsg::Member { member: me });
         }
@@ -581,6 +615,16 @@ impl Conn {
                 .react(&me, &channel, &id, &emoji, on, ts, &sig)
                 .map_err(|r| r.with_ref(&id)),
 
+            ClientMsg::AclGet { channel } => {
+                require(&me, Role::Admin)?;
+                if !channel.is_empty() && app.db.channel(&channel)?.is_none() {
+                    return Err(Reject::not_found("Channel"));
+                }
+                let lists = app.db.acl(&channel)?;
+                app.send_to(self.session, &ServerMsg::Acl { channel, lists });
+                Ok(())
+            }
+
             ClientMsg::Read { channel, seq } => {
                 self.channel(&me, &channel, ChannelKind::Text, Perm::View)?;
                 let seq = app.db.set_read(&self.user, &channel, seq)?;
@@ -647,11 +691,12 @@ impl Conn {
             ClientMsg::VoiceJoin { channel, sdp } => {
                 self.limit(&self.voice)?;
                 active(&me)?;
-                self.channel(&me, &channel, ChannelKind::Voice, Perm::Speak)?;
+                let joined = self.channel(&me, &channel, ChannelKind::Voice, Perm::View)?;
                 if sdp.len() > 32 * 1024 {
                     return Err(Reject::bad("Offer too large."));
                 }
-                app.voice_join(self.session, &self.user, &channel, sdp);
+                let listen_only = !app.can(&me, Perm::Speak, &joined);
+                app.voice_join(self.session, &self.user, &channel, sdp, listen_only);
                 Ok(())
             }
 
@@ -676,6 +721,11 @@ impl Conn {
             ClientMsg::ScreenStart { audio } => {
                 self.limit(&self.voice)?;
                 active(&me)?;
+                if let Some(channel) = app.voice_channel_of(&self.user)
+                    && !app.allowed(&me, Perm::Share, &channel)
+                {
+                    return Err(Reject::forbidden());
+                }
                 if !app.screen_share(self.session, true, audio) {
                     return Err(Reject::bad("Join a voice channel first."));
                 }
@@ -835,6 +885,8 @@ impl Conn {
                     if self.commit(audit, |tx| db::set_owner(tx, &user))?.is_some() {
                         self.broadcast_member(&me.id)?;
                         self.broadcast_member(&user)?;
+                        resync(app, Some(&me.id))?;
+                        resync(app, Some(&user))?;
                     }
                 } else {
                     if role >= me.role {
@@ -845,6 +897,8 @@ impl Conn {
                         .is_some()
                     {
                         self.broadcast_member(&user)?;
+                        // What they may see and do follows their role.
+                        resync(app, Some(&user))?;
                     }
                 }
             }
@@ -986,7 +1040,154 @@ impl Conn {
                 if let Some(channel) =
                     self.commit(audit, |tx| db::insert_channel(tx, &id, &name, kind))?
                 {
+                    // For clients from before access lists; the others take
+                    // it, with what they may do in it, from the resync.
                     app.broadcast(&ServerMsg::Channel { channel });
+                    resync(app, None)?;
+                }
+            }
+
+            Action::ChannelUpdate {
+                id,
+                name,
+                topic,
+                position,
+            } => {
+                require(me, Role::Admin)?;
+                if app.db.channel(&id)?.is_none() {
+                    return Err(Reject::not_found("Channel"));
+                }
+                let name = match name {
+                    Some(name) => Some(
+                        clean_name(&name, MAX_CHANNEL_NAME_LEN)
+                            .ok_or_else(|| Reject::bad("Channel names must be 1–48 characters."))?,
+                    ),
+                    None => None,
+                };
+                let topic = topic.map(|t| t.trim().to_owned());
+                if topic.as_deref().is_some_and(|t| {
+                    t.chars().count() > MAX_TOPIC_LEN || t.chars().any(char::is_control)
+                }) {
+                    return Err(Reject::bad(
+                        "Topics are one line of at most 200 characters.",
+                    ));
+                }
+                if position.is_some_and(|p| !(0..=100_000).contains(&p)) {
+                    return Err(Reject::bad("Invalid position."));
+                }
+                if self
+                    .commit(audit, |tx| {
+                        db::update_channel(tx, &id, name.as_deref(), topic.as_deref(), position)
+                    })?
+                    .is_some()
+                {
+                    resync(app, None)?;
+                }
+            }
+
+            Action::AclSet {
+                channel,
+                perm,
+                subjects,
+            } => {
+                require(me, Role::Admin)?;
+                if !channel.is_empty() && app.db.channel(&channel)?.is_none() {
+                    return Err(Reject::not_found("Channel"));
+                }
+                let perm = Perm::parse(&perm).ok_or_else(|| Reject::bad("Unknown permission."))?;
+                if let Some(subjects) = &subjects {
+                    if subjects.len() > MAX_ACL_SUBJECTS {
+                        return Err(Reject::bad("That list is too long."));
+                    }
+                    let groups = app.db.groups()?;
+                    for subject in subjects {
+                        let known = match subject.split_once(':') {
+                            Some(("u", id)) => app.db.user(id)?.is_some(),
+                            Some(("g", id)) => groups.iter().any(|g| g.id == id),
+                            Some(("r", role)) => Role::parse(role).is_some(),
+                            _ => false,
+                        };
+                        if !known {
+                            return Err(Reject::bad(
+                                "That list names someone or something unknown.",
+                            ));
+                        }
+                    }
+                }
+                if self
+                    .commit(audit, |tx| {
+                        db::set_acl(tx, &channel, perm.as_str(), subjects.as_deref())
+                    })?
+                    .is_some()
+                {
+                    resync(app, None)?;
+                }
+            }
+
+            Action::GroupCreate { name, color } => {
+                require(me, Role::Admin)?;
+                let name = clean_name(&name, MAX_NAME_LEN)
+                    .ok_or_else(|| Reject::bad("Group names must be 1–32 characters."))?;
+                check_color(color.as_deref())?;
+                let id = auth::random_hex::<8>();
+                if self
+                    .commit(audit, |tx| {
+                        db::insert_group(tx, &id, &name, color.as_deref())
+                    })?
+                    .is_some()
+                {
+                    resync(app, None)?;
+                }
+            }
+
+            Action::GroupUpdate { id, name, color } => {
+                require(me, Role::Admin)?;
+                let name = match name {
+                    Some(name) => Some(
+                        clean_name(&name, MAX_NAME_LEN)
+                            .ok_or_else(|| Reject::bad("Group names must be 1–32 characters."))?,
+                    ),
+                    None => None,
+                };
+                check_color(color.as_deref())?;
+                if self
+                    .commit(audit, |tx| {
+                        db::update_group(tx, &id, name.as_deref(), color.as_deref())
+                    })?
+                    .is_some()
+                {
+                    resync(app, None)?;
+                }
+            }
+
+            Action::GroupDelete { id } => {
+                require(me, Role::Admin)?;
+                if app.db.group_in_use(&id)? {
+                    return Err(Reject::bad(
+                        "This group is on the access list of a channel. Take it off there first.",
+                    ));
+                }
+                if self
+                    .commit(audit, |tx| db::delete_group(tx, &id))?
+                    .is_some()
+                {
+                    resync(app, None)?;
+                }
+            }
+
+            Action::GroupMember { group, user, on } => {
+                require(me, Role::Admin)?;
+                if !app.db.groups()?.iter().any(|g| g.id == group) {
+                    return Err(Reject::not_found("Group"));
+                }
+                if app.db.user(&user)?.is_none() {
+                    return Err(Reject::not_found("Member"));
+                }
+                if self
+                    .commit(audit, |tx| db::set_group_member(tx, &group, &user, on))?
+                    .is_some()
+                {
+                    resync(app, None)?;
                 }
             }
 
@@ -1069,7 +1270,7 @@ impl Conn {
         }
         let info = meta.map(check_meta).transpose()?.unwrap_or_default();
         // Checked like a new message, but an edit pings nobody.
-        self.check_mentions(me, &info)?;
+        self.check_mentions(me, channel, &info)?;
         if info.re != message.reply_to {
             return Err(Reject::bad(
                 "An edit cannot change what a message replies to.",
@@ -1098,13 +1299,16 @@ impl Conn {
     }
 
     /// Who a message may ping: members, and everyone only by a moderator.
-    fn check_mentions(&self, me: &Member, info: &MetaInfo) -> Reply<Vec<String>> {
-        if info.all || info.here {
-            require(me, Role::Mod)?;
+    fn check_mentions(&self, me: &Member, channel: &str, info: &MetaInfo) -> Reply<Vec<String>> {
+        let app = &self.app;
+        if (info.all || info.here) && !app.allowed(me, Perm::MentionEveryone, channel) {
+            return Err(Reject::forbidden());
         }
         for user in &info.at {
-            if self.app.db.user(user)?.is_none() {
-                return Err(Reject::bad("You can only mention members."));
+            // Someone who cannot see the channel is not told about it.
+            match app.db.user(user)? {
+                Some(member) if app.allowed(&member, Perm::View, channel) => {}
+                _ => return Err(Reject::bad("You can only mention members of this channel.")),
             }
         }
         Ok(info.at.clone())
@@ -1127,7 +1331,7 @@ impl Conn {
         if !is_emoji(emoji) {
             return Err(Reject::bad("Reactions are emoji."));
         }
-        self.channel(me, channel, ChannelKind::Text, Perm::View)?;
+        self.channel(me, channel, ChannelKind::Text, Perm::React)?;
         match app.db.message_ref(id)? {
             Some(message) if message.channel == channel => {}
             _ => return Err(Reject::not_found("Message")),
@@ -1173,7 +1377,14 @@ impl Conn {
         if author == me.id {
             app.db.delete_message(id, &me.id, ts, sig)?;
         } else {
-            self.below(me, &author)?;
+            // Whoever may manage messages here, over anyone they do not
+            // rank below; a moderator only over those strictly below.
+            let author_role = app.db.user(&author)?.map_or(Role::Member, |a| a.role);
+            let outranked =
+                author_role > me.role || (me.role >= Role::Mod && author_role == me.role);
+            if !app.allowed(me, Perm::ManageMessages, channel) || outranked {
+                return Err(Reject::forbidden());
+            }
             // Moderation is logged. The entry carries the moderator's
             // signature over the deletion, which is what they signed.
             let act = serde_json::json!({
@@ -1246,10 +1457,15 @@ impl Conn {
                 _ => return Err(Reject::not_found("The message you reply to")),
             }
         }
-        let mut mentions = self.check_mentions(me, &info)?;
+        let mut mentions = self.check_mentions(me, channel, &info)?;
         if info.here {
             // Everyone online now, which is who would see a ping "here".
             mentions.extend(app.online_users());
+            let seeing = |user: &String| {
+                let member = app.db.user(user).ok().flatten();
+                member.is_some_and(|m| app.allowed(&m, Perm::View, channel))
+            };
+            mentions.retain(seeing);
         }
         mentions.retain(|user| user != &me.id);
         mentions.sort();
@@ -1303,6 +1519,15 @@ fn active(me: &Member) -> Reply {
         ));
     }
     Ok(())
+}
+
+fn check_color(color: Option<&str>) -> Reply {
+    match color {
+        Some(c) if !(c.len() == 7 && c.starts_with('#') && auth::is_hex(&c[1..], 6)) => {
+            Err(Reject::bad("Colours look like #a1b2c3."))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Reasons are shown to the person concerned and kept in the audit log.
