@@ -157,7 +157,7 @@ function start() {
     // Global keys: the new accelerator is tried first, the old one is dropped only if that worked.
     const held = { mute: null, deafen: null };
     // Same rule as the settings: Control, Alt or Super in the combination, or F1 to F24 alone. Shift or a bare letter would block typing.
-    const allowed = (a) =>
+    const keyOk = (a) =>
       a.length <= 40 &&
       (/^F([1-9]|1\d|2[0-4])$/.test(a) || a.split('+').slice(0, -1).some((m) => ['Control', 'Alt', 'Super'].includes(m)));
     ipcMain.handle('keys', (_e, keys) => {
@@ -168,7 +168,7 @@ function start() {
         if (want) {
           let ok = false;
           try {
-            ok = allowed(want) && globalShortcut.register(want, () => win.webContents.send('key', name));
+            ok = keyOk(want) && globalShortcut.register(want, () => win.webContents.send('key', name));
           } catch {} // an accelerator Electron cannot parse throws
           if (!ok) {
             refused.push(name);
@@ -293,11 +293,14 @@ async function runChecks(win) {
     return got.join() === 'mute' ? '' : `page got ${got}`;
   });
   await check('keys-rule', async () => {
-    const before = globalShortcut.isRegistered('A') || globalShortcut.isRegistered('Shift+A');
+    // Not `isRegistered`: once any key is held it answers true for every accelerator (Electron 44, Linux).
+    const tried = [];
+    const register = globalShortcut.register;
+    globalShortcut.register = (a, f) => (tried.push(a), register.call(globalShortcut, a, f));
     const a = await run(`schatterDesktop.setKeys({ mute: 'A', deafen: null })`);
     const b = await run(`schatterDesktop.setKeys({ mute: 'Shift+A', deafen: null })`);
-    const now = globalShortcut.isRegistered('A') || globalShortcut.isRegistered('Shift+A');
-    return a.join() === 'mute' && b.join() === 'mute' && !before && !now ? '' : `got ${a} / ${b}`;
+    globalShortcut.register = register;
+    return a.join() === 'mute' && b.join() === 'mute' && !tried.length ? '' : `got ${a} / ${b}, tried to register ${tried}`;
   });
   await check('close', async () => {
     win.show();
