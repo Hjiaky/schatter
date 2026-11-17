@@ -42,6 +42,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/avatar/{hash}", get(avatar))
         .route("/api/file/{hash}", get(avatar))
         .route("/f/{hash}/{name}", get(download))
+        .route("/desktop/{file}", get(desktop))
         .route(
             "/api/upload/{ticket}",
             put(upload)
@@ -293,6 +294,59 @@ async fn download(
     h.insert(
         HeaderName::from_static("cross-origin-resource-policy"),
         HeaderValue::from_static("cross-origin"),
+    );
+    response
+}
+
+/// A desktop package the scan at start listed; nothing else is opened.
+async fn desktop(
+    State(app): State<Arc<App>>,
+    path: Result<Path<String>, axum::extract::rejection::PathRejection>,
+) -> Response {
+    use tokio::io::AsyncReadExt;
+    let Ok(Path(name)) = path else {
+        return not_found();
+    };
+    let listed = app
+        .desktop
+        .iter()
+        .flat_map(|d| d.packages())
+        .find(|p| p.file == name);
+    let Some(package) = listed else {
+        return not_found();
+    };
+    let Ok(file) =
+        tokio::fs::File::open(app.cfg.data_dir.join("desktop").join(&package.file)).await
+    else {
+        return not_found();
+    };
+    // Chunks read from disk as the client takes them; never the whole file.
+    let body =
+        axum::body::Body::from_stream(futures_util::stream::unfold(file, |mut file| async {
+            let mut buf = vec![0; 64 * 1024];
+            match file.read(&mut buf).await {
+                Ok(0) => None,
+                Ok(n) => {
+                    buf.truncate(n);
+                    Some((Ok::<_, std::io::Error>(Bytes::from(buf)), file))
+                }
+                Err(e) => Some((Err(e), file)),
+            }
+        }));
+    let mut response = Response::new(body);
+    let h = response.headers_mut();
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(package.size));
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    h.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("attachment"),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
     );
     response
 }

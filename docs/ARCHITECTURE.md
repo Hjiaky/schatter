@@ -37,6 +37,7 @@ where it is going. Sections marked **planned** are not implemented.
               ▼
   ┌──────────────────────────── schatter (server/, Rust) ──────────────────┐
   │ web.rs    embedded client, /ws upgrade, /api/info                      │
+  │ desktop.rs  desktop app packages from data/desktop, found once at start │
   │ ws.rs     handshake, request dispatch, permissions, rate limits        │
   │ app.rs    sessions, presence, voice membership, broadcast              │
   │ voice.rs  SFU: forwards Opus packets between participants (str0m)      │
@@ -142,6 +143,25 @@ so the previous binary still starts on a migrated database. A server lists its
 capabilities in `features` (in `/api/info` and the handshake) and a client
 offers only what is listed, because one client talks to servers of many
 versions.
+
+### Desktop app download
+
+The operator puts `Schatter-<n.n.n>.AppImage` and `Schatter-<n.n.n>-setup.exe`
+into `{data_dir}/desktop/`. At start the server lists the highest version
+(numeric compare; symlinks and directories are ignored) and hashes the files.
+`/api/info` then carries `desktop: {version, linux?, windows?}` with
+`{url, sha256, size}` per package, and `features` gains `desktop`. `GET
+/desktop/{file}` streams a listed file as an attachment, without login; any
+other name is a bare 404, so nothing outside the directory is ever opened.
+
+Trust: whoever runs a server can hand its visitors any program under that
+name. In the browser a server can only touch its own page; the app holds the
+user's identity key for every server. So the browser client offers the
+download only from the server whose page it was loaded from, the app's notice
+("Version x is available from <server>") names the server that offers the
+version, and the app never downloads or installs by itself. A `desktop` field
+with a foreign or malformed `url`, or a version that is not `n.n.n`, is
+ignored. The Windows installer is unsigned until there is a certificate.
 
 ### Voice
 

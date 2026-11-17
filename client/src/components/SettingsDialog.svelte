@@ -3,7 +3,7 @@
   import { exportIdentity } from '../lib/identity';
   import { type DesktopKey, MAX_NAME_LEN } from '../lib/protocol';
   import { GATE_MAX_DB, GATE_MIN_DB, keyLabel } from '../lib/settings.svelte';
-  import { copyText, shortId } from '../lib/util';
+  import { copyText, formatBytes, shortId } from '../lib/util';
   import Avatar from './Avatar.svelte';
   import Modal from './Modal.svelte';
 
@@ -439,6 +439,17 @@
       <p class="hint">The browser did not allow notifications for this page.</p>
     {/if}
   </section>
+
+  {#if app.homeOffer}
+    {@const offer = app.homeOffer}
+    <section>
+      <h3>Get the desktop app</h3>
+      <p class="hint">
+        <a href={offer.href} target="_blank" rel="noopener" data-testid="desktop-download">Download version {offer.version}</a>
+        ({formatBytes(offer.size)}). SHA-256: <code>{offer.sha256}</code>
+      </p>
+    </section>
+  {/if}
 
   {#if voice.canShare}
     <section>

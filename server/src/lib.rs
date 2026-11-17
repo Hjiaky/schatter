@@ -5,6 +5,7 @@ pub mod app;
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod desktop;
 pub mod files;
 pub mod limits;
 pub mod media;

@@ -68,9 +68,35 @@
   </div>
 {/if}
 
+{#if app.desktopNotice}
+  {@const n = app.desktopNotice}
+  <p class="update" role="status" data-testid="desktop-notice">
+    <span>
+      Version {n.version} of the app is available from {n.server}.
+      <a href={n.href} target="_blank" rel="noopener" onclick={() => app.noticed(n.version)}>Download</a>
+    </span>
+    <button class="btn" onclick={() => app.noticed(n.version)}>Dismiss</button>
+  </p>
+{/if}
+
 <Dialogs />
 
 <style>
+  .update {
+    position: fixed;
+    bottom: var(--s4);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    gap: var(--s3);
+    padding: var(--s2) var(--s4);
+    border-radius: var(--radius);
+    background: var(--bg-3);
+    font-size: var(--fs-s);
+  }
+
   .shell {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;

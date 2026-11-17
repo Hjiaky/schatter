@@ -255,6 +255,7 @@ pub struct App {
     pub cfg: Config,
     pub db: Db,
     pub files: crate::files::Store,
+    pub desktop: Option<crate::desktop::Desktop>,
     pub tickets: crate::files::Tickets,
     pub key: ServerKey,
     pub voice: VoiceHandle,
@@ -288,6 +289,7 @@ impl App {
             .per_forwarded_ip_limit()
             .map(|per_ip| Limits::new(cfg.max_connections, Some(per_ip)));
         let icon = db.meta("icon").ok().flatten();
+        let desktop = crate::desktop::scan(&cfg.data_dir.join("desktop"));
         Self {
             ws_limits,
             blocked: Mutex::new(HashMap::new()),
@@ -295,6 +297,7 @@ impl App {
             cfg,
             db,
             files,
+            desktop,
             tickets: crate::files::Tickets::default(),
             key,
             voice,
@@ -323,9 +326,14 @@ impl App {
             member_invites: hub.member_invites,
             open: self.cfg.open,
             version: env!("CARGO_PKG_VERSION"),
-            features: proto::FEATURES,
+            features: proto::FEATURES
+                .iter()
+                .copied()
+                .chain(self.desktop.is_some().then_some("desktop"))
+                .collect(),
             limits: proto::limits(&self.cfg),
             icon: hub.icon.clone(),
+            desktop: self.desktop.as_ref().map(|d| d.info()),
         }
     }
 

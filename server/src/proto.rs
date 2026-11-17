@@ -115,13 +115,16 @@ pub struct ServerInfo {
     /// Whether anyone may join without an invite.
     pub open: bool,
     pub version: &'static str,
-    pub features: &'static [&'static str],
+    pub features: Vec<&'static str>,
     pub limits: Limits,
     /// Whether every member may create invites, not only moderators.
     pub member_invites: bool,
     /// The server's picture: `/api/avatar/{icon}`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// Desktop app packages this server hands out (`desktop.rs`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop: Option<serde_json::Value>,
 }
 
 /// Limits a client has to respect, sent instead of compiled into it.

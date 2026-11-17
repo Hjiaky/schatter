@@ -18,6 +18,40 @@ export interface ServerInfo {
   member_invites?: boolean;
   /** The server's picture: `/api/avatar/{icon}`. */
   icon?: string;
+  /** Desktop app packages this server hands out. */
+  desktop?: { version: string; linux?: DesktopPackage; windows?: DesktopPackage };
+}
+
+export interface DesktopPackage {
+  url: string;
+  sha256: string;
+  size: number;
+}
+
+const VERSION = /^\d+\.\d+\.\d+$/;
+
+/** Whether version `a` is above `b`, part by part as numbers (0.10.0 is above 0.9.0). False unless both are `n.n.n`. */
+export function newerVersion(a: string, b: string): boolean {
+  if (!VERSION.test(a) || !VERSION.test(b)) return false;
+  const [x, y] = [a, b].map((v) => v.split('.').map(Number));
+  const i = x.findIndex((n, k) => n !== y[k]);
+  return i >= 0 && x[i] > y[i];
+}
+
+/** The package this system can run, if the server offers one and says nothing odd about it. `base` is the server's address. */
+export function desktopOffer(
+  info: ServerInfo,
+  base: string,
+): { version: string; href: string; sha256: string; size: number } | null {
+  const d = info.desktop;
+  if (!d || typeof d.version !== 'string' || !VERSION.test(d.version)) return null;
+  const ua = navigator.userAgent;
+  const p = ua.includes('Windows') ? d.windows : ua.includes('Linux') && !ua.includes('Android') ? d.linux : undefined;
+  if (!p || typeof p.url !== 'string' || !p.url.startsWith('/desktop/')) return null;
+  if (typeof p.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(p.sha256) || !Number.isFinite(p.size)) return null;
+  const href = new URL(p.url, base);
+  if (href.origin !== new URL(base).origin) return null;
+  return { version: d.version, href: href.href, sha256: p.sha256, size: p.size };
 }
 
 export interface Member {

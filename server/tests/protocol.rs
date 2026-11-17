@@ -29,6 +29,10 @@ impl Drop for TestServer {
 
 async fn start(extra_args: &[&str]) -> TestServer {
     let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    start_in(dir, extra_args).await
+}
+
+async fn start_in(dir: std::path::PathBuf, extra_args: &[&str]) -> TestServer {
     let mut args = vec![
         "schatter".to_owned(),
         "--listen=127.0.0.1:0".to_owned(),
@@ -3197,4 +3201,65 @@ async fn moderators_keep_the_files_in_order() {
             .count()
     };
     assert_eq!((acts("file_move"), acts("file_delete")), (2, 2));
+}
+
+const PACKAGE: &str = "Schatter-0.1.0.AppImage";
+
+async fn server_with_package() -> TestServer {
+    let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    std::fs::create_dir_all(dir.join("desktop")).unwrap();
+    std::fs::write(dir.join("desktop").join(PACKAGE), b"abc").unwrap();
+    start_in(dir, &[]).await
+}
+
+#[tokio::test]
+async fn info_lists_desktop_package() {
+    let server = server_with_package().await;
+    let (_, body) = http_get(&server, "/api/info").await;
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(info["desktop"]["version"], "0.1.0");
+    assert_eq!(
+        info["desktop"]["linux"],
+        json!({"url": format!("/desktop/{PACKAGE}"), "size": 3,
+               "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"})
+    );
+    assert!(info["desktop"].get("windows").is_none());
+    assert!(
+        info["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("desktop"))
+    );
+}
+
+#[tokio::test]
+async fn desktop_download_serves_only_listed() {
+    let server = server_with_package().await;
+    let (head, body) = http_get(&server, &format!("/desktop/{PACKAGE}")).await;
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+    assert!(
+        head.contains("content-type: application/octet-stream"),
+        "{head}"
+    );
+    assert!(head.contains("content-disposition: attachment"), "{head}");
+    assert!(head.contains("content-length: 3"), "{head}");
+    assert_eq!(body, b"abc");
+    for path in ["/desktop/..%2Fschatter.db", "/desktop/other.AppImage"] {
+        let (head, _) = http_get(&server, path).await;
+        assert!(head.starts_with("http/1.1 404"), "{path}: {head}");
+    }
+}
+
+#[tokio::test]
+async fn info_without_packages_has_no_desktop() {
+    let server = start(&[]).await;
+    let (_, body) = http_get(&server, "/api/info").await;
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    assert!(info.get("desktop").is_none());
+    assert!(
+        !info["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("desktop"))
+    );
 }

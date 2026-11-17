@@ -1,7 +1,7 @@
 import { importIdentity, loadIdentity, saveIdentity, type Identity } from './identity';
 import { filesLabel } from './files';
 import { plainText } from './markup';
-import { MAX_NAME_LEN, type ChannelKind, type DesktopKey, type Message } from './protocol';
+import { MAX_NAME_LEN, desktopOffer, newerVersion, type ChannelKind, type DesktopKey, type Message } from './protocol';
 import { ServerConn, type ConnHooks } from './server.svelte';
 import { LocalSounds } from './sounds.svelte';
 import { Settings } from './settings.svelte';
@@ -107,7 +107,7 @@ export class App {
     });
     // A window hidden to the tray may not blur.
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) this.focused = false;
+      this.focused = document.visibilityState === 'visible' && document.hasFocus();
     });
 
     this.bridgeDesktop();
@@ -117,6 +117,31 @@ export class App {
 
   /** Saved global keys that the desktop could not register (another program holds them). */
   desktopKeysRefused = $state<DesktopKey[]>([]);
+
+  /** The app only: a newer version some connected server hands out, not yet noticed. */
+  get desktopNotice(): { version: string; href: string; server: string } | null {
+    const mine = typeof window !== 'undefined' ? window.schatterDesktop?.version : undefined;
+    if (!mine) return null;
+    for (const s of this.servers) {
+      const o = s.info && desktopOffer(s.info, s.base);
+      if (o && newerVersion(o.version, mine) && newerVersion(o.version, this.settings.data.desktopNoticed)) {
+        return { version: o.version, href: o.href, server: s.name };
+      }
+    }
+    return null;
+  }
+
+  noticed(version: string): void {
+    this.settings.data.desktopNoticed = version;
+    this.settings.save();
+  }
+
+  /** The browser only: the package of the server this page came from. */
+  get homeOffer(): ReturnType<typeof desktopOffer> {
+    const home = originBase();
+    const info = home && !window.schatterDesktop ? this.servers.find((s) => s.base === home)?.info : null;
+    return info && home ? desktopOffer(info, home) : null;
+  }
 
   /** Registers the keys; resolves to the names refused. */
   async applyDesktopKeys(keys: Record<DesktopKey, string | null>): Promise<DesktopKey[]> {
