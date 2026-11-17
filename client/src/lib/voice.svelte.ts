@@ -1,6 +1,8 @@
 import type { ScreenSlots, VoiceState } from './protocol';
 import type { ServerConn } from './server.svelte';
 import type { Settings } from './settings.svelte';
+// The voice detector for the gate (RNNoise as WebAssembly), built into the server like every other file of the client.
+import rnnoiseUrl from '@jitsi/rnnoise-wasm/dist/rnnoise.wasm?url';
 
 export type VoiceStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'failed';
 
@@ -120,6 +122,8 @@ export class Voice {
   micLevel = $state<number | null>(null);
   /** The gate hears speech right now. */
   micOpen = $state(false);
+  /** The gate can tell a voice from noise; false where it goes by loudness alone. */
+  micVoice = $state(false);
   /** The microphone runs for the test in the settings, outside a call. */
   testing = $state(false);
   /** We play our own outgoing sound back to ourselves. */
@@ -144,6 +148,8 @@ export class Voice {
   private stream: MediaStream | null = null;
   private mic: Mic | null = null;
   private gateModule: Promise<void> | null = null;
+  /** The voice detector's code, fetched once; null where it could not be had. */
+  private detector: Promise<ArrayBuffer | null> | null = null;
   private monitorEl: HTMLAudioElement | null = null;
   private sound: { source: AudioBufferSourceNode; gain: GainNode } | null = null;
   private decoded = new Map<string, AudioBuffer>();
@@ -761,6 +767,7 @@ export class Voice {
     this.mic = null;
     this.micLevel = null;
     this.micOpen = false;
+    this.micVoice = false;
     this.testing = false;
     this.syncMonitor();
     this.detachMeter(this.localMeter);
@@ -1041,6 +1048,12 @@ export class Voice {
     try {
       this.gateModule ??= ctx.audioWorklet.addModule(new URL('gate-worklet.js', document.baseURI));
       await this.gateModule;
+      // Without the detector the gate still works, by loudness alone.
+      this.detector ??= fetch(rnnoiseUrl)
+        .then((r) => (r.ok ? r.arrayBuffer() : null))
+        .catch(() => null);
+      const rnnoise = await this.detector;
+      if (!rnnoise) this.detector = null;
       const source = ctx.createMediaStreamSource(stream);
       const node = new AudioWorkletNode(ctx, 'schatter-gate', {
         numberOfInputs: 1,
@@ -1048,13 +1061,15 @@ export class Voice {
         outputChannelCount: [1],
         channelCount: 1,
         channelCountMode: 'explicit',
+        processorOptions: { rnnoise },
       });
       const dest = ctx.createMediaStreamDestination();
       source.connect(node).connect(dest);
-      node.port.onmessage = (e: MessageEvent<{ db: number; open: boolean }>) => {
+      node.port.onmessage = (e: MessageEvent<{ db: number; open: boolean; voice: boolean }>) => {
         if (this.mic?.node !== node) return;
         this.micLevel = e.data.db;
         this.micOpen = e.data.open;
+        this.micVoice = e.data.voice;
       };
       return { out: dest.stream.getAudioTracks()[0], outStream: dest.stream, node, source, dest };
     } catch (err) {

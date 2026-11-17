@@ -157,3 +157,8 @@ blocked.
 
 [AGPL-3.0-or-later](LICENSE). If you run a modified Schatter for others, you
 share your changes with them.
+
+The web client contains RNNoise (BSD-3-Clause) as built by Jitsi (Apache-2.0)
+for the voice gate; both licences are in
+[client/public/rnnoise-license.txt](client/public/rnnoise-license.txt) and are
+served with the client.

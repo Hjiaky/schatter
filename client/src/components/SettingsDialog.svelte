@@ -294,9 +294,11 @@
         </span>
       </label>
       <p class="hint">
-        {micLive
-          ? 'Speak: the bar should pass the slider. Stay quiet: it should stay left of it.'
-          : 'Start the test, or join a voice channel, to see your level here.'}
+        {!micLive
+          ? 'Start the test, or join a voice channel, to see your level here.'
+          : voice.micVoice
+            ? 'Speak: the bar should pass the slider and change colour. Typing may pass the slider too, but only a voice keeps the microphone open.'
+            : 'Speak: the bar should pass the slider. Stay quiet: it should stay left of it. This browser cannot tell a voice from noise, so anything louder opens the microphone.'}
       </p>
       <label class="field">
         <span class="label">

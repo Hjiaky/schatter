@@ -11,6 +11,7 @@
     "check": "svelte-check --tsconfig ./tsconfig.json"
   },
   "dependencies": {
+    "@jitsi/rnnoise-wasm": "0.2.1",
     "@noble/curves": "^2.4.0"
   },
   "devDependencies": {

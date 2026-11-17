@@ -21,8 +21,10 @@ struct Assets;
 
 /// The client talks to other Schatter servers too, hence `connect-src *`.
 /// Scripts may only come from this binary, which protects the identity key
-/// kept in the browser.
-const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+/// kept in the browser. `wasm-unsafe-eval` lets the page compile WebAssembly
+/// (the voice detector of the gate, also from this binary); it does not allow
+/// `eval` or any other way of turning text into script.
+const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; \
                    img-src 'self' data: blob: https: http:; media-src 'self' blob: https: http:; connect-src *; \
                    base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 

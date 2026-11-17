@@ -151,6 +151,15 @@ track up, one track down per other participant. Signalling rides the same
 WebSocket (`voice_join` → `voice_answer`, then server-initiated
 `voice_offer` / `voice_sdp` whenever participants come and go).
 
+Before the microphone is sent it passes a voice gate in the client
+(`client/public/gate-worklet.js`, on the audio thread). In the mode "When I
+speak" the gate passes sound only while it hears a voice louder than the
+threshold the user set. What is a voice is decided by RNNoise, a small neural
+network compiled to WebAssembly and built into the server binary like the rest
+of the client; the sound itself is not altered, only delayed by 30 ms. Where
+WebAssembly is not to be had the gate goes by loudness alone, and where the
+browser has no AudioWorklet the microphone is sent as it is.
+
 The server is a selective forwarding unit. It does not decode, mix or buffer
 audio; each RTP packet is forwarded on arrival, so the server adds one network
 hop of latency and almost no CPU. It is ICE-lite with host candidates on a
@@ -200,7 +209,9 @@ permissions are **planned**.
   it, like every SFU without end-to-end encryption. Messages are stored in
   plain text on the server.
 - The web client keeps the private key in browser storage, guarded by a
-  strict content security policy (scripts only from the server binary). A
+  strict content security policy (scripts only from the server binary; the
+  one addition is `wasm-unsafe-eval`, which lets the page compile the
+  WebAssembly of the voice gate and does not allow `eval`). A
   server operator serving a modified client could still steal keys of people
   who use *that* web client; the **planned** desktop app removes this by not
   loading code from servers at all.
