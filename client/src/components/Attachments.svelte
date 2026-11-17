@@ -33,8 +33,8 @@
             <button
               class="picture"
               data-testid="file-image"
-              style:aspect-ratio="{f.w} / {f.ht}"
-              style:width="{f.w}px"
+              style:aspect-ratio={f.w ? `${f.w} / ${f.ht}` : undefined}
+              style:width={f.w ? `${f.w}px` : undefined}
               aria-label="Open {f.name}"
               onclick={() => (viewing = f)}
             >

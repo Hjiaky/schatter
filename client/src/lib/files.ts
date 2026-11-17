@@ -1,6 +1,8 @@
 // File helpers that need no connection. Only `thumbnail` touches the DOM, and only when called,
 // so Node can import this file.
 
+import type { MetaFile } from './protocol';
+
 const JPEG_DROP = new Set([0xe1, 0xed]); // APP1 (Exif, XMP), APP13 (Photoshop)
 const PNG_DROP = new Set(['tEXt', 'iTXt', 'zTXt', 'eXIf']);
 
@@ -124,6 +126,31 @@ export function validFolder(s: string): boolean {
   if (s === '/') return true;
   const names = s.slice(1).split('/');
   return names.length <= 8 && names.every((n) => plain(n, 64));
+}
+
+const isHash = (x: unknown): x is string => typeof x === 'string' && /^[0-9a-f]{64}$/.test(x);
+const isSide = (x: unknown): x is number => Number.isInteger(x) && (x as number) >= 1 && (x as number) <= 65535;
+
+/**
+ * The files a message's signed `meta` lists, in a shape that is safe to show. Any member can sign
+ * anything, so whatever does not fit is dropped: a size goes into CSS, a hash into a keyed list.
+ */
+export function parseMetaFiles(raw: unknown): MetaFile[] {
+  if (!Array.isArray(raw)) return [];
+  const out: MetaFile[] = [];
+  for (const f of raw as Record<string, unknown>[]) {
+    if (out.length >= 10) break;
+    if (typeof f !== 'object' || f === null) continue;
+    const { h, n, s, m, w, ht, t } = f;
+    if (!isHash(h) || typeof n !== 'string' || !validFileName(n)) continue;
+    if (!Number.isSafeInteger(s) || (s as number) < 1 || out.some((x) => x.h === h)) continue;
+    const file: MetaFile = { h, n, s: s as number, m: typeof m === 'string' ? m.slice(0, 100) : 'application/octet-stream' };
+    if (isSide(w) && isSide(ht)) Object.assign(file, { w, ht });
+    if (isHash(t)) file.t = t;
+    if (f.sp === true) file.sp = true;
+    out.push(file);
+  }
+  return out;
 }
 
 const THUMB_EDGE = 480;

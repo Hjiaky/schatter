@@ -1,6 +1,6 @@
 // Self-check for src/lib/files.ts: `node scripts/files.check.mjs`.
 import assert from 'node:assert/strict';
-import { safeFileName, sha256Hex, stripMetadata, validFileName, validFolder, folderTree } from '../src/lib/files.ts';
+import { safeFileName, sha256Hex, stripMetadata, validFileName, validFolder, folderTree, parseMetaFiles } from '../src/lib/files.ts';
 
 const u8 = (...a) => Uint8Array.from(a.flatMap((x) => (typeof x === 'number' ? [x] : [...x])));
 const seg = (marker, body) => u8(0xff, marker, (body.length + 2) >> 8, (body.length + 2) & 255, body);
@@ -102,5 +102,50 @@ for (const bad of ['', 'maps', '/maps/', '//a', '/a//b', '/..', '/a/.', '/a\\b']
 const tree = folderTree(['/a/b', '/a-b', '/a b', '/maps', '/map', '/']);
 assert.deepEqual(tree, ['/', '/a', '/a/b', '/a b', '/a-b', '/map', '/maps']);
 assert.deepEqual(folderTree([]), ['/']);
+
+// Signed file lists are checked before anything is shown: a member's own client can sign anything.
+const H = 'a'.repeat(64);
+const T = 'b'.repeat(64);
+const file = (o = {}) => ({ h: H, n: 'a.png', s: 10, m: 'image/png', ...o });
+assert.deepEqual(parseMetaFiles([file({ w: 40, ht: 30, t: T, sp: true })]), [
+  { h: H, n: 'a.png', s: 10, m: 'image/png', w: 40, ht: 30, t: T, sp: true },
+]);
+for (const raw of [undefined, null, 'x', 5, { 0: file() }]) assert.deepEqual(parseMetaFiles(raw), [], String(raw));
+// Entries without a usable hash, name or size are dropped, the rest kept.
+for (const bad of [
+  null,
+  'x',
+  file({ h: 'A'.repeat(64) }),
+  file({ h: H.slice(1) }),
+  file({ h: 5 }),
+  file({ n: 'a/b' }),
+  file({ n: '' }),
+  file({ n: 7 }),
+  file({ s: 0 }),
+  file({ s: -1 }),
+  file({ s: 1.5 }),
+  file({ s: '10' }),
+  file({ s: 2 ** 53 }),
+]) {
+  assert.deepEqual(parseMetaFiles([bad, file({ h: T })]), [file({ h: T })], JSON.stringify(bad));
+}
+// A missing or odd type becomes an opaque file; a long one is cut.
+const { m: _, ...noType } = file();
+assert.equal(parseMetaFiles([noType])[0].m, 'application/octet-stream');
+assert.equal(parseMetaFiles([file({ m: 5 })])[0].m, 'application/octet-stream');
+assert.equal(parseMetaFiles([file({ m: 'x'.repeat(300) })])[0].m.length, 100);
+// Sizes go into CSS: only both, only whole numbers in range.
+const css = '1;position:fixed;inset:0;background:url(https://evil.example/x)';
+for (const [w, ht] of [[css, 30], [40, css], [40, undefined], [0, 30], [40, 65536], [40.5, 30], ['40', '30']]) {
+  const [out] = parseMetaFiles([file({ w, ht })]);
+  assert.ok(!('w' in out) && !('ht' in out), `${w} ${ht}`);
+}
+assert.equal(parseMetaFiles([file({ w: 65535, ht: 1 })])[0].w, 65535);
+assert.ok(!('t' in parseMetaFiles([file({ t: 'zz' })])[0]));
+assert.ok(!('sp' in parseMetaFiles([file({ sp: 'yes' })])[0]));
+// The same hash twice would break a keyed list; the second goes. At most ten.
+assert.deepEqual(parseMetaFiles([file(), file({ n: 'b.png' })]), [file()]);
+const many = Array.from({ length: 12 }, (_, i) => file({ h: i.toString(16).padStart(64, '0') }));
+assert.equal(parseMetaFiles(many).length, 10);
 
 console.log('files.check ok');

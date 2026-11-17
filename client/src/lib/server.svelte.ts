@@ -37,7 +37,7 @@ import {
   type Storage,
   type VoiceState,
 } from './protocol';
-import { safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
+import { parseMetaFiles, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
 import { loadJson, randomHex, saveJson, ulid } from './util';
 
 export interface UiMessage extends Message {
@@ -84,7 +84,7 @@ function decodeMeta(meta: string | undefined): MetaFields {
       at: Array.isArray(m.at) ? m.at.filter((x): x is string => typeof x === 'string') : undefined,
       all: m.all === true,
       here: m.here === true,
-      files: Array.isArray(m.files) ? (m.files as MetaFile[]) : undefined,
+      files: m.files === undefined ? undefined : parseMetaFiles(m.files),
       dir: typeof m.dir === 'string' ? m.dir : undefined,
     };
   } catch {
@@ -1236,9 +1236,11 @@ export class ServerConn {
   /** The files a message shows: what its signed `meta` lists, joined by hash with what the server still holds. */
   filesOf(m: UiMessage): ShownFile[] {
     const listed = decodeMeta(m.meta).files ?? [];
+    // The server's list is not signed either; a broken one must not stop the channel from showing.
+    const refs = Array.isArray(m.files) ? m.files : [];
     return listed.map((f) => {
-      const ref = m.files?.find((r) => r.h === f.h);
-      if (ref) return { ...f, id: ref.id, name: ref.n, gone: false };
+      const ref = refs.find((r) => r?.h === f.h);
+      if (ref) return { ...f, id: ref.id, name: typeof ref.n === 'string' ? ref.n : f.n, gone: false };
       // Our own message waits for the server's answer, which carries the refs.
       return { ...f, name: f.n, gone: !m.pending };
     });
