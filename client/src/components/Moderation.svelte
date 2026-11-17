@@ -51,6 +51,10 @@
         return 'deleted a channel';
       case 'server_update':
         return a.name ? `renamed the server to ${a.name}` : `changed who may invite to ${a.invites_by}`;
+      case 'file_move':
+        return `moved file ${a.from} to ${a.folder === '/' ? '' : a.folder}/${a.name}`;
+      case 'file_delete':
+        return `deleted file ${a.name}`;
       case 'message_delete':
         return `deleted a message by ${typeof a.author === 'string' ? conn.memberName(a.author) : 'someone'}`;
       default:

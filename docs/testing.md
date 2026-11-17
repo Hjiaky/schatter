@@ -208,6 +208,24 @@ The automated test covers a small picture, a text file and a spoiler. These need
 - [ ] **Phone.** The paperclip opens the phone's file picker, thumbnails fit the screen, and the
   picture viewer closes with a tap outside.
 
+## File browser
+
+The automated test covers renaming, moving a file into a new folder, uploading and deleting. These
+need a person.
+
+- [ ] **Many files.** A channel with a few hundred files, in several folders: the list scrolls,
+  sorting by each column head works, a second click turns it around, and folders stay on top.
+- [ ] **Long names.** A file with a name of 200 characters and one with unusual letters: the row
+  stays one line, the full name shows when the pointer rests on it, and rename keeps it intact.
+- [ ] **Drop and many at once.** Drag twelve files onto the list: they arrive as two messages in
+  the channel, in the folder that was open.
+- [ ] **Phone-width screen.** The folders are above the list, the date and sender are left out,
+  and the actions menu stays on the screen.
+- [ ] **Two moderators.** Both have the browser open. One moves or deletes a file: the other's
+  list changes without reloading. A moderator does not get Rename, Move or Delete on a file of
+  another moderator or an admin, only Download and Show in chat.
+- [ ] **Storage.** An admin sees "used of quota" in the title; a moderator sees none.
+
 ## The hosted server
 
 - [ ] **Phone.** Join, write, voice and watching a screen share work in a phone browser.

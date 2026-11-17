@@ -145,7 +145,10 @@ export type Action =
   | { k: 'group_update'; id: string; name?: string; color?: string }
   | { k: 'group_delete'; id: string }
   | { k: 'group_member'; group: string; user: string; on: boolean }
-  | { k: 'server_update'; name?: string; invites_by?: 'mod' | 'member' };
+  | { k: 'server_update'; name?: string; invites_by?: 'mod' | 'member' }
+  /** `from` is where the file is now: folder and name as one string (`/maps/a.zip`). */
+  | { k: 'file_move'; file: string; from: string; folder: string; name: string }
+  | { k: 'file_delete'; file: string; name: string };
 
 export interface Channel {
   id: string;
@@ -218,6 +221,26 @@ export interface FileRef {
   n: string;
 }
 
+/** A file as the browser lists it. */
+export interface FileEntry {
+  id: string;
+  folder: string;
+  name: string;
+  hash: string;
+  thumb?: string;
+  size: number;
+  mime: string;
+  uploader: string;
+  ts: number;
+  msg: string;
+}
+
+/** Bytes kept and the most the server takes; sent to admins. */
+export interface Storage {
+  used: number;
+  quota: number;
+}
+
 export interface Message {
   seq: number;
   id: string;
@@ -284,6 +307,7 @@ export type ClientMsg =
   | { t: 'edit'; channel: string; id: string; ts: number; content: string; meta?: string; sig: string }
   | { t: 'react'; channel: string; id: string; emoji: string; on: boolean; ts: number; sig: string }
   | { t: 'reactions_get'; id: string }
+  | { t: 'files_list'; channel: string }
   | { t: 'file_begin'; id: string; channel: string; size: number; sha256: string }
   | { t: 'read'; channel: string; seq: number }
   | { t: 'acl_get'; channel: string }
@@ -329,10 +353,12 @@ export type ServerMsg =
       blocked?: string[];
       dm_open?: boolean;
       soundboard?: Soundboard;
+      storage?: Storage;
     }
   | { t: 'error'; code: string; message: string; ref?: string }
   | { t: 'message'; m: Message }
   | { t: 'file_ticket'; id: string; url: string }
+  | { t: 'files'; channel: string; entries: FileEntry[] }
   | { t: 'file_changed'; channel: string; msg: string; files: FileRef[] }
   | { t: 'history'; channel: string; messages: Message[]; more: boolean; more_after?: boolean }
   | { t: 'messages'; channel: string; messages: Message[]; gone: string[] }

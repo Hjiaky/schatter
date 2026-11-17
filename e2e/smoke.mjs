@@ -255,9 +255,52 @@ try {
   await olivia.getByTestId('composer').press('Enter');
   const covered = messageRow(gus, 'Do not look.');
   await covered.getByTestId('file-spoiler').waitFor();
+  if ((await covered.locator('[inert]').count()) !== 1) throw new Error('a covered spoiler can still be reached by keyboard');
   await covered.getByTestId('file-spoiler').click();
   await covered.getByTestId('file-spoiler').waitFor({ state: 'detached' });
   step('a spoiler stays covered until clicked');
+
+  // --- file browser -------------------------------------------------------
+  await gus.getByTestId('server-menu').click();
+  await gus.getByTestId('menu-notifications').waitFor();
+  if ((await gus.getByTestId('open-files').count()) !== 0) throw new Error('a plain member is offered the file browser');
+  await gus.keyboard.press('Escape');
+
+  await olivia.getByTestId('server-menu').click();
+  await olivia.getByTestId('open-files').click();
+  await olivia.getByTestId('files-tree').waitFor();
+  const notesRow = olivia.getByTestId('files-row').filter({ hasText: 'notes.txt' });
+  await notesRow.waitFor();
+  await notesRow.getByTestId('files-menu').click();
+  await olivia.getByTestId('files-rename').click();
+  await olivia.getByTestId('files-prompt-input').fill('todo.txt');
+  await olivia.getByTestId('files-prompt-ok').click();
+  await gus.getByTestId('file-tile').filter({ hasText: 'todo.txt' }).waitFor();
+  const todoRow = olivia.getByTestId('files-row').filter({ hasText: 'todo.txt' });
+  await todoRow.waitFor();
+  await todoRow.getByTestId('files-menu').click();
+  await olivia.getByTestId('files-move').click();
+  await olivia.getByTestId('files-move-new').click();
+  await olivia.getByTestId('files-prompt-input').fill('maps');
+  await olivia.getByTestId('files-prompt-ok').click();
+  await olivia.getByTestId('files-tree').getByText('maps').waitFor();
+  step('a moderator finds the file in the browser, renames and moves it');
+
+  await olivia.getByTestId('files-tree').getByText('maps').click();
+  await olivia.getByTestId('files-input').setInputFiles({ name: 'dust.txt', mimeType: 'text/plain', buffer: Buffer.from('dust\n') });
+  await olivia.getByTestId('files-row').filter({ hasText: 'dust.txt' }).waitFor();
+  await gus.getByTestId('file-tile').filter({ hasText: 'dust.txt' }).waitFor();
+  step('a file uploaded in the browser is announced in the channel');
+
+  const goneRow = olivia.getByTestId('files-row').filter({ hasText: 'todo.txt' });
+  await goneRow.getByTestId('files-menu').click();
+  await olivia.getByTestId('files-delete').click();
+  await olivia.getByTestId('files-confirm').click();
+  await goneRow.waitFor({ state: 'detached' });
+  await gus.getByTestId('file-gone').first().waitFor();
+  await olivia.keyboard.press('Escape');
+  await olivia.getByTestId('files-tree').waitFor({ state: 'detached' });
+  step('a file deleted in the browser is marked as removed in chat');
 
   // Gus looks elsewhere; Olivia mentions him.
   await gus.getByTestId('server-menu').click();

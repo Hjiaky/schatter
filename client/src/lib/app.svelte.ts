@@ -27,6 +27,7 @@ export type Dialog =
   | { kind: 'notifications'; conn: ServerConn }
   | { kind: 'channel-settings'; conn: ServerConn; channel: string }
   | { kind: 'groups'; conn: ServerConn }
+  | { kind: 'files'; conn: ServerConn; channel?: string }
   | { kind: 'confirm'; title: string; body: string; action: string; danger?: boolean; run: () => void };
 
 function originBase(): string | null {

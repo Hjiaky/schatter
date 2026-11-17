@@ -25,7 +25,10 @@
       {#if f.gone}
         <p class="hint" data-testid="file-gone">File removed</p>
       {:else}
+        {@const covered = f.sp && !revealed.has(key(f))}
         <div class="item">
+          <!-- Covered content is out of reach of the keyboard and of screen readers until revealed. -->
+          <div class="content" inert={covered}>
           {#if isPicture(f)}
             <button
               class="picture"
@@ -64,7 +67,8 @@
               </a>
             </div>
           {/if}
-          {#if f.sp && !revealed.has(key(f))}
+          </div>
+          {#if covered}
             <button class="cover" data-testid="file-spoiler" onclick={() => revealed.add(key(f))}>Spoiler, click to show</button>
           {/if}
         </div>
@@ -102,6 +106,10 @@
     max-width: 100%;
     overflow: hidden;
     border-radius: var(--radius-s);
+  }
+
+  .content {
+    display: contents;
   }
 
   .picture {

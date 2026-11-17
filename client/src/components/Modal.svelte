@@ -6,8 +6,9 @@
     title,
     onclose,
     wide = false,
+    huge = false,
     children,
-  }: { title: string; onclose: () => void; wide?: boolean; children: Snippet } = $props();
+  }: { title: string; onclose: () => void; wide?: boolean; huge?: boolean; children: Snippet } = $props();
 
   let panel = $state<HTMLDivElement>();
 
@@ -45,7 +46,7 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="backdrop" role="presentation" onpointerdown={(e) => e.target === e.currentTarget && onclose()}>
-  <div class="panel" class:wide role="dialog" aria-modal="true" aria-label={title} tabindex="-1" bind:this={panel}>
+  <div class="panel" class:wide class:huge role="dialog" aria-modal="true" aria-label={title} tabindex="-1" bind:this={panel}>
     <header>
       <h2>{title}</h2>
       <button class="icon-btn" aria-label="Close" onclick={onclose}><Icon name="x" /></button>
@@ -84,6 +85,10 @@
 
   .panel.wide {
     width: min(520px, 100%);
+  }
+
+  .panel.huge {
+    width: min(920px, 100%);
   }
 
   header {

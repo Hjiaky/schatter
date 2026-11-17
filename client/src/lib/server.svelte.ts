@@ -25,6 +25,7 @@ import {
   type ChannelKind,
   type ClientMsg,
   type Dm,
+  type FileEntry,
   type Group,
   type Member,
   type Message,
@@ -33,6 +34,7 @@ import {
   type ScreenSlots,
   type ServerInfo,
   type ServerMsg,
+  type Storage,
   type VoiceState,
 } from './protocol';
 import { safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
@@ -57,6 +59,9 @@ export interface ShownFile extends MetaFile {
   /** The server no longer has it (deleted or moved away from this message). */
   gone: boolean;
 }
+
+/** Where a file is, as the server states it: folder and name as one string. */
+const placeOf = (f: FileEntry) => (f.folder === '/' ? '' : f.folder) + '/' + f.name;
 
 /** `meta` as compact JSON, or undefined if it would say nothing. */
 function encodeMeta(fields: MetaFields): string | undefined {
@@ -197,6 +202,10 @@ export class ServerConn {
   previews = $state<Record<string, Preview>>({});
   /** Message the view should scroll to and mark, after a jump. */
   highlight = $state<string | null>(null);
+  /** The browser's view of each channel's files, as last asked. */
+  fileEntries = $state.raw<Record<string, FileEntry[]>>({});
+  /** Bytes kept and allowed; admins only. */
+  storage = $state<Storage | null>(null);
 
   invite: string | undefined;
   claim: string | undefined;
@@ -221,6 +230,8 @@ export class ServerConn {
   /** Ids whose name we already asked the server for. */
   private askedNames = new Set<string>();
   private nameQueue: string[] = [];
+  /** Channel of each file act we sent, by act id. */
+  private fileActs = new Map<string, string>();
   private leaveId: string | null = null;
   /** Whom we asked to open a conversation with, to show it once it exists. */
   private pendingDm: string | null = null;
@@ -270,6 +281,20 @@ export class ServerConn {
 
   get canManage(): boolean {
     return this.me?.role === 'owner' || this.me?.role === 'admin';
+  }
+
+  /** Text channels whose files we may manage in the browser. */
+  get managedChannels(): Channel[] {
+    return this.has('files') ? this.textChannels.filter((c) => this.can(c.id, 'manage_messages')) : [];
+  }
+
+  /** Whether we may rename, move or delete a file of this uploader: the rule for deleting messages. */
+  canActOnFile(uploader: string): boolean {
+    if (uploader === this.me?.id) return true;
+    const mine = rankOf(this.me?.role ?? 'member');
+    // A former member counts as lowest.
+    const theirs = rankOf(this.members[uploader]?.role ?? 'member');
+    return theirs < mine || (mine < 1 && theirs === 0);
   }
 
   get canModerate(): boolean {
@@ -577,8 +602,14 @@ export class ServerConn {
       case 'file_changed': {
         const item = this.logs[msg.channel]?.items.find((x) => x.id === msg.msg);
         if (item) item.files = msg.files;
+        // ponytail: the whole list is asked again on every change, capped at 5000 rows by the server; patch the entry when a channel gets there.
+        this.refreshFiles(msg.channel);
         break;
       }
+      case 'files':
+        this.fileEntries = { ...this.fileEntries, [msg.channel]: msg.entries };
+        for (const e of msg.entries) this.wantName(e.uploader);
+        break;
       case 'history':
         this.onHistory(msg.channel, msg.messages, msg.more, msg.more_after ?? false);
         break;
@@ -640,9 +671,14 @@ export class ServerConn {
       case 'members':
         for (const m of msg.members) this.formerNames[m.id] = m.name;
         break;
-      case 'acted':
+      case 'acted': {
         if (msg.id === this.leaveId) this.hooks.onLeft(this);
+        const fileChannel = this.fileActs.get(msg.id);
+        // A moderator who looks at another channel gets no file_changed for this one.
+        if (fileChannel) this.loadFiles(fileChannel);
+        this.fileActs.delete(msg.id);
         break;
+      }
       case 'deleted': {
         const log = this.logs[msg.channel];
         if (log) log.items = log.items.filter((x) => x.id !== msg.id);
@@ -801,6 +837,7 @@ export class ServerConn {
     }
 
     this.fileKey = msg.file_key ?? '';
+    this.storage = msg.storage ?? null;
     this.info = msg.server;
     this.cachedName = msg.server.name;
     this.me = msg.me;
@@ -940,6 +977,7 @@ export class ServerConn {
       this.sendTimers.delete(m.id);
     }
 
+    if (m.files?.length) this.refreshFiles(m.channel);
     const log = this.logs[m.channel];
     if (log?.loaded && log.moreAfter) {
       // Looking at an older place: the message is fetched on the way back.
@@ -1199,6 +1237,27 @@ export class ServerConn {
       // Our own message waits for the server's answer, which carries the refs.
       return { ...f, name: f.n, gone: !m.pending };
     });
+  }
+
+  /** Asks for the files of a channel; they arrive in `fileEntries`. */
+  loadFiles(channelId: string): void {
+    this.send({ t: 'files_list', channel: channelId });
+  }
+
+  /** Keeps a list we already hold current. */
+  private refreshFiles(channelId: string): void {
+    if (channelId in this.fileEntries) this.loadFiles(channelId);
+  }
+
+  /** Renames and/or moves a file; `file` carries where it is now. */
+  moveFile(channel: string, file: FileEntry, folder: string, name: string): void {
+    const id = this.act({ k: 'file_move', file: file.id, from: placeOf(file), folder, name });
+    if (id) this.fileActs.set(id, channel);
+  }
+
+  deleteFile(channel: string, file: FileEntry): void {
+    const id = this.act({ k: 'file_delete', file: file.id, name: placeOf(file) });
+    if (id) this.fileActs.set(id, channel);
   }
 
   /** Asks for permission to upload; resolves with the address to PUT to. */

@@ -6,6 +6,7 @@
   import { cleanName, copyText, preparePicture } from '../lib/util';
   import Modal from './Modal.svelte';
   import ChannelSettings from './ChannelSettings.svelte';
+  import FileBrowser from './FileBrowser.svelte';
   import Moderation from './Moderation.svelte';
   import SettingsDialog from './SettingsDialog.svelte';
 
@@ -365,6 +366,8 @@
       {/each}
     </div>
   </Modal>
+{:else if dialog?.kind === 'files'}
+  <FileBrowser conn={dialog.conn} channel={dialog.channel} onclose={close} />
 {:else if dialog?.kind === 'moderation'}
   <Moderation conn={dialog.conn} onclose={close} />
 {:else if dialog?.kind === 'moderate'}

@@ -109,6 +109,16 @@
               Invite people
             </button>
           {/if}
+          {#if ready && conn.managedChannels.length}
+            <button
+              class="menu-item"
+              role="menuitem"
+              data-testid="open-files"
+              onclick={() => menu(() => (app.dialog = { kind: 'files', conn }))}
+            >
+              Files
+            </button>
+          {/if}
           {#if ready && conn.canManage && conn.has('acl')}
             <button
               class="menu-item"
@@ -261,6 +271,16 @@
                 </span>
               {:else if conn.isUnread(c)}<span class="dot" aria-label="Unread"></span>{/if}
             </button>
+            {#if conn.managedChannels.some((x) => x.id === c.id)}
+              <button
+                class="icon-btn reveal"
+                aria-label="Files of {c.name}"
+                data-testid="open-files-{c.name}"
+                onclick={() => (app.dialog = { kind: 'files', conn, channel: c.id })}
+              >
+                <Icon name="file" size={16} />
+              </button>
+            {/if}
             {#if conn.canManage && conn.has('acl')}
               <button
                 class="icon-btn reveal"
