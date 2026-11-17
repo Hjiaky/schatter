@@ -381,6 +381,15 @@ fn ready_for(app: &App, me: &Member) -> Result<ServerMsg> {
     }
     Ok(ServerMsg::Ready {
         file_key: app.file_key(&me.id),
+        storage: if me.role >= Role::Admin {
+            Some(Storage {
+                used: app.db.storage_used()?,
+                // Decimal, as the upload check counts it.
+                quota: app.cfg.storage_quota_gb.saturating_mul(1_000 * MB) as i64,
+            })
+        } else {
+            None
+        },
         me: me.clone(),
         server: app.server_info(),
         channels,
@@ -499,6 +508,67 @@ impl Conn {
             }
             _ => Err(Reject::not_found("Channel")),
         }
+    }
+
+    /// A text channel whose files `me` may manage. Anything else, a
+    /// conversation included, is simply not theirs.
+    fn files_channel(&self, me: &Member, id: &str) -> Reply<Channel> {
+        match self.app.db.channel(id)? {
+            Some(c)
+                if c.kind == ChannelKind::Text && self.app.can(me, Perm::ManageMessages, &c) =>
+            {
+                Ok(c)
+            }
+            _ => Err(Reject::forbidden()),
+        }
+    }
+
+    /// The file `file` if `me` may change it and it is still at `place`
+    /// (folder and name as one string). Follows the rule of deleting a
+    /// message: not a file of someone of the same or a higher rank, except
+    /// one's own; someone who is no longer a member ranks lowest.
+    fn managed_file(&self, me: &Member, file: &str, place: &str) -> Reply<FileEntry> {
+        let entry = self
+            .app
+            .db
+            .file(file)?
+            .ok_or_else(|| Reject::not_found("File"))?;
+        self.files_channel(me, &entry.channel)?;
+        if entry.uploader != me.id {
+            let role = self
+                .app
+                .db
+                .user(&entry.uploader)?
+                .map_or(Role::Member, |u| u.role);
+            if role > me.role || (me.role >= Role::Mod && role == me.role) {
+                return Err(Reject::forbidden());
+            }
+        }
+        let at = if entry.folder == "/" {
+            format!("/{}", entry.name)
+        } else {
+            format!("{}/{}", entry.folder, entry.name)
+        };
+        if at != place {
+            return Err(Reject::bad(
+                "The file was moved or renamed by someone else in the meantime.",
+            ));
+        }
+        Ok(entry)
+    }
+
+    /// Tells the channel what attachments the file's message has now.
+    fn file_changed(&self, entry: &FileEntry) -> Reply {
+        let files = self.app.db.live_files(&[&entry.msg])?.remove(&entry.msg);
+        self.app.broadcast_channel(
+            &entry.channel,
+            &ServerMsg::FileChanged {
+                channel: entry.channel.clone(),
+                msg: entry.msg.clone(),
+                files: files.unwrap_or_default(),
+            },
+        );
+        Ok(())
     }
 
     /// A channel admins manage. Conversations are not among them.
@@ -867,6 +937,13 @@ impl Conn {
                 app.db
                     .set_notify_pref(&self.user, &scope, level.as_deref())?;
                 app.send_to_user(&self.user, &ServerMsg::Notify { scope, level });
+                Ok(())
+            }
+
+            ClientMsg::FilesList { channel } => {
+                self.files_channel(&me, &channel)?;
+                let entries = app.db.files_of(&channel, 5000)?;
+                app.send_to(self.session, &ServerMsg::Files { channel, entries });
                 Ok(())
             }
 
@@ -1521,6 +1598,40 @@ impl Conn {
                     .is_some()
                 {
                     app.broadcast(&ServerMsg::ChannelDeleted { id });
+                }
+            }
+
+            Action::FileMove {
+                file,
+                from,
+                folder,
+                name,
+            } => {
+                let entry = self.managed_file(me, &file, &from)?;
+                if !valid_folder(&folder) || !valid_file_name(&name) {
+                    return Err(Reject::bad("That is not a valid folder or file name."));
+                }
+                // ponytail: a move that changes nothing is refused rather than
+                // logged; the browser never offers one.
+                if (folder.as_str(), name.as_str()) == (entry.folder.as_str(), entry.name.as_str())
+                {
+                    return Err(Reject::bad("The file is already there."));
+                }
+                if self
+                    .commit(audit, |tx| db::move_file(tx, &file, &folder, &name))?
+                    .is_some()
+                {
+                    self.file_changed(&entry)?;
+                }
+            }
+
+            Action::FileDelete { file, name } => {
+                let entry = self.managed_file(me, &file, &name)?;
+                if self
+                    .commit_dropping(audit, |tx| Ok(((), db::delete_file(tx, &file)?)))?
+                    .is_some()
+                {
+                    self.file_changed(&entry)?;
                 }
             }
 

@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::proto::{
-    AuditEntry, Ban, Channel, ChannelKind, Dm, Edit, FileRef, Group, InviteInfo, Member,
+    AuditEntry, Ban, Channel, ChannelKind, Dm, Edit, FileEntry, FileRef, Group, InviteInfo, Member,
     MemberInfo, MemberName, Message, Reaction, ReactionCount, Role, Sound,
 };
 
@@ -466,6 +466,23 @@ impl Db {
 
     pub fn live_files(&self, msg_ids: &[&str]) -> Result<HashMap<String, Vec<FileRef>>> {
         live_files(&self.conn(), msg_ids)
+    }
+
+    /// The files of a channel, newest first.
+    pub fn files_of(&self, channel: &str, limit: usize) -> Result<Vec<FileEntry>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "{FILE_ENTRY} WHERE f.channel_id = ?1 ORDER BY f.rowid DESC LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map(params![channel, limit as i64], file_entry)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn file(&self, id: &str) -> Result<Option<FileEntry>> {
+        Ok(self
+            .conn()
+            .query_row(&format!("{FILE_ENTRY} WHERE f.id = ?1"), [id], file_entry)
+            .optional()?)
     }
 
     pub fn blob(&self, hash: &str) -> Result<Option<(i64, String)>> {
@@ -1463,6 +1480,40 @@ pub fn drop_files_of_message(tx: &Connection, msg: &str, keep: &[&str]) -> Resul
             tx.execute("DELETE FROM files WHERE id = ?1", [id])?;
         }
     }
+    unused_blobs(tx)
+}
+
+const FILE_ENTRY: &str = "SELECT f.id, f.channel_id, f.folder, f.name, f.hash, f.thumb, f.size,
+        b.mime, f.uploader, f.ts, f.msg_id
+    FROM files f JOIN blobs b ON b.hash = f.hash";
+
+fn file_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<FileEntry> {
+    Ok(FileEntry {
+        id: r.get(0)?,
+        channel: r.get(1)?,
+        folder: r.get(2)?,
+        name: r.get(3)?,
+        hash: r.get(4)?,
+        thumb: r.get(5)?,
+        size: r.get(6)?,
+        mime: r.get(7)?,
+        uploader: r.get(8)?,
+        ts: r.get(9)?,
+        msg: r.get(10)?,
+    })
+}
+
+pub fn move_file(tx: &Connection, id: &str, folder: &str, name: &str) -> Result<()> {
+    tx.execute(
+        "UPDATE files SET folder = ?2, name = ?3 WHERE id = ?1",
+        params![id, folder, name],
+    )?;
+    Ok(())
+}
+
+/// Removes one attachment; returns the hashes to unlink after the commit.
+pub fn delete_file(tx: &Connection, id: &str) -> Result<Vec<String>> {
+    tx.execute("DELETE FROM files WHERE id = ?1", [id])?;
     unused_blobs(tx)
 }
 

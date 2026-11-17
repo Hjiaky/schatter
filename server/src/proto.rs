@@ -373,6 +373,31 @@ pub struct FileRef {
     pub n: String,
 }
 
+/// A file of a channel as the browser lists it.
+#[derive(Debug, Clone, Serialize)]
+pub struct FileEntry {
+    pub id: String,
+    #[serde(skip)]
+    pub channel: String,
+    pub folder: String,
+    pub name: String,
+    pub hash: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumb: Option<String>,
+    pub size: i64,
+    pub mime: String,
+    pub uploader: String,
+    pub ts: i64,
+    pub msg: String,
+}
+
+/// Bytes of files kept, and the most the server is set to keep.
+#[derive(Debug, Clone, Serialize)]
+pub struct Storage {
+    pub used: i64,
+    pub quota: i64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Message {
     /// Server-assigned, strictly increasing per server. Defines ordering.
@@ -636,6 +661,10 @@ pub enum ClientMsg {
         size: u64,
         sha256: String,
     },
+    /// The files of a channel, for those who manage its messages.
+    FilesList {
+        channel: String,
+    },
     /// Who reacted to a message, with signatures.
     ReactionsGet {
         id: String,
@@ -760,6 +789,19 @@ pub enum Action {
     ChannelDelete {
         id: String,
     },
+    /// Rename or move a file. `from` is where it was, folder and name as
+    /// one string (`/maps/a.zip`), so the log reads without the file.
+    FileMove {
+        file: String,
+        from: String,
+        folder: String,
+        name: String,
+    },
+    /// `name`: where the file was, as in `file_move`'s `from`.
+    FileDelete {
+        file: String,
+        name: String,
+    },
     ChannelUpdate {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -841,6 +883,9 @@ pub enum ServerMsg {
         soundboard: Soundboard,
         /// Goes into the address of every file the member fetches (`GET /f/...?k=`).
         file_key: String,
+        /// Admins only.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        storage: Option<Storage>,
     },
     Error {
         code: &'static str,
@@ -875,7 +920,11 @@ pub enum ServerMsg {
         meta: Option<String>,
         edit: Edit,
     },
-    /// An edit dropped files of a message: the ones it still has.
+    Files {
+        channel: String,
+        entries: Vec<FileEntry>,
+    },
+    /// A file of a message was dropped, moved or renamed: the ones it still has.
     FileChanged {
         channel: String,
         msg: String,

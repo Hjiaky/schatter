@@ -2830,3 +2830,197 @@ async fn files_go_when_their_message_goes() {
         .await;
     assert!(!on_disk(&server, &h));
 }
+
+#[tokio::test]
+async fn moderators_keep_the_files_in_order() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia", "Mo", "Max"]).await;
+    let mut max = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    owner
+        .acted(json!({"k": "role", "user": mo.id, "role": "mod"}))
+        .await;
+    let (_max2, r) = again(&server, &max.key, "Max").await;
+    let key = r["file_key"].as_str().unwrap().to_owned();
+    let status = async |hash: &str, name: &str| {
+        http(&server, "GET", &get_file(hash, name, &key), b"")
+            .await
+            .0
+    };
+
+    // Three members each attach a file; Mia a second one with text.
+    let sizes = [1000, 1100, 1200, 1500];
+    let mut hashes = Vec::new();
+    for (who, id, n, content) in [
+        (0, "mod0filemia000001", sizes[0], ""),
+        (1, "mod0filemo0000001", sizes[1], ""),
+        (2, "mod0fileowner0001", sizes[2], ""),
+        (0, "mod0filemia000002", sizes[3], "keep me"),
+    ] {
+        let who = match who {
+            0 => &mut mia,
+            1 => &mut mo,
+            _ => &mut owner,
+        };
+        let h = who.upload(&server, &text, &blob(n)).await;
+        let sent = who.send_meta(&text, id, content, &file_meta(&h, n)).await;
+        assert_eq!(sent["t"], "message", "{sent}");
+        hashes.push(h);
+    }
+    let _ = max.recv_t("message").await;
+
+    // Only whoever manages messages lists a channel's files; never a DM.
+    mia.send(json!({"t": "files_list", "channel": text})).await;
+    assert_eq!(mia.recv_t("error").await["code"], "forbidden");
+    mia.send(json!({"t": "dm_open", "user": max.id})).await;
+    let dm = mia.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    mia.send(json!({"t": "files_list", "channel": dm})).await;
+    assert_eq!(mia.recv_t("error").await["code"], "forbidden");
+    mo.send(json!({"t": "files_list", "channel": dm})).await;
+    assert_eq!(mo.recv_t("error").await["code"], "forbidden");
+    mo.send(json!({"t": "files_list", "channel": text})).await;
+    let list = mo.recv_t("files").await;
+    assert_eq!(list["channel"], text.as_str());
+    let entries = list["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 4);
+    assert_eq!(entries[0]["hash"], hashes[3].as_str());
+    assert_eq!(entries[0]["msg"], "mod0filemia000002");
+    assert_eq!(entries[0]["uploader"], mia.id.as_str());
+    assert_eq!(entries[0]["size"], 1500);
+    assert_eq!(entries[0]["name"], "a.bin");
+    assert_eq!(entries[0]["folder"], "/");
+    assert!(entries[0]["mime"].is_string() && entries[0]["ts"].is_i64());
+    let id = |i: usize| entries[3 - i]["id"].as_str().unwrap().to_owned();
+    let (mia_file, mo_file, owner_file, mia_second) = (id(0), id(1), id(2), id(3));
+
+    // The owner sees how much is stored; a member does not.
+    let (_o, r) = again(&server, &owner.key, "Olivia").await;
+    assert_eq!(r["storage"]["used"], sizes.iter().sum::<usize>());
+    assert!(r["storage"]["quota"].as_i64().unwrap() > 0);
+    let (_m, r) = again(&server, &max.key, "Max").await;
+    assert!(r["storage"].is_null());
+
+    // Moving: refused for bad targets, unknown files and a stale `from`.
+    let mv = |file: &str, from: &str, folder: &str, name: &str| json!({"k": "file_move", "file": file, "from": from, "folder": folder, "name": name});
+    assert_eq!(
+        mo.refused(mv(&mia_file, "/a.bin", "maps", "a.bin")).await,
+        "bad_request"
+    );
+    assert_eq!(
+        mo.refused(mv(&mia_file, "/a.bin", "/", "b/c")).await,
+        "bad_request"
+    );
+    assert_eq!(
+        mo.refused(mv("nosuchfile", "/a.bin", "/", "b")).await,
+        "not_found"
+    );
+    assert_eq!(
+        mo.refused(mv(&mia_file, "/old.bin", "/", "b")).await,
+        "bad_request"
+    );
+    // Nothing to change.
+    assert_eq!(
+        mo.refused(mv(&mia_file, "/a.bin", "/", "a.bin")).await,
+        "bad_request"
+    );
+    // Not above one's own rank, nor outside the permission.
+    assert_eq!(
+        mo.refused(mv(&owner_file, "/a.bin", "/", "b")).await,
+        "forbidden"
+    );
+    assert_eq!(
+        mia.refused(mv(&mia_file, "/a.bin", "/", "b")).await,
+        "forbidden"
+    );
+
+    // A member's file and one's own can be moved and renamed.
+    mo.acted(mv(&mia_file, "/a.bin", "/maps", "dust.zip")).await;
+    let changed = max.recv_t("file_changed").await;
+    assert_eq!(changed["msg"], "mod0filemia000001");
+    assert_eq!(
+        changed["files"],
+        json!([{"id": mia_file, "h": hashes[0], "n": "dust.zip"}])
+    );
+    mo.acted(mv(&mo_file, "/a.bin", "/", "mine.bin")).await;
+    mo.send(json!({"t": "files_list", "channel": text})).await;
+    let list = mo.recv_t("files").await;
+    let moved = list["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == mia_file.as_str())
+        .unwrap();
+    assert_eq!(
+        (moved["folder"].as_str(), moved["name"].as_str()),
+        (Some("/maps"), Some("dust.zip"))
+    );
+    assert_eq!(status(&hashes[0], "dust.zip").await, 200);
+
+    // Deleting follows the same rules.
+    let rm = |file: &str, name: &str| json!({"k": "file_delete", "file": file, "name": name});
+    assert_eq!(mo.refused(rm(&mia_file, "/a.bin")).await, "bad_request");
+    assert_eq!(mo.refused(rm(&owner_file, "/a.bin")).await, "forbidden");
+    mo.acted(rm(&mia_second, "/a.bin")).await;
+    assert_eq!(max.recv_t("file_changed").await["msg"], "mod0filemo0000001");
+    let changed = max.recv_t("file_changed").await;
+    assert_eq!(changed["msg"], "mod0filemia000002");
+    assert_eq!(changed["files"], json!([]));
+    assert_eq!(status(&hashes[3], "a.bin").await, 404);
+    assert!(!on_disk(&server, &hashes[3]));
+    assert_eq!(status(&hashes[2], "a.bin").await, 200);
+    max.send(json!({"t": "history", "channel": text})).await;
+    let history = max.recv_t("history").await;
+    let msg = history["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "mod0filemia000002")
+        .unwrap();
+    assert_eq!(msg["content"], "keep me");
+    assert!(msg["files"].is_null());
+
+    // The author editing the text does not bring the file back.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let meta = file_meta(&hashes[3], 1500).to_string();
+    let sig = mia.sign(&auth::edit_payload(
+        &mia.server_id,
+        &text,
+        "mod0filemia000002",
+        FILE_TS + 1,
+        &meta,
+        "still here",
+    ));
+    mia.send(
+        json!({"t": "edit", "channel": text, "id": "mod0filemia000002",
+        "ts": FILE_TS + 1, "content": "still here", "meta": meta, "sig": sig}),
+    )
+    .await;
+    mia.recv_t("edited").await;
+    assert_eq!(status(&hashes[3], "a.bin").await, 404);
+    mo.send(json!({"t": "files_list", "channel": text})).await;
+    assert_eq!(
+        mo.recv_t("files").await["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+
+    // The owner may act on anyone's, and the log lists both acts, signed.
+    owner.acted(rm(&mo_file, "/mine.bin")).await;
+    mo.send(json!({"t": "audit_get"})).await;
+    let audit = mo.recv_t("audit").await;
+    let acts = |k: &str| {
+        audit["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["act"].as_str().unwrap().contains(k) && !e["sig"].is_null())
+            .count()
+    };
+    assert_eq!((acts("file_move"), acts("file_delete")), (2, 2));
+}
