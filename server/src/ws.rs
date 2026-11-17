@@ -547,6 +547,15 @@ impl Conn {
                 .send_message(&me, &channel, &id, ts, &content, meta.as_deref(), &sig)
                 .map_err(|r| r.with_ref(&id)),
 
+            ClientMsg::FileBegin {
+                id,
+                channel,
+                size,
+                sha256,
+            } => self
+                .file_begin(&me, &id, &channel, size, &sha256)
+                .map_err(|r| r.with_ref(&id)),
+
             ClientMsg::Act { id, ts, act, sig } => self
                 .act(&me, &id, ts, &act, &sig)
                 .map_err(|r| r.with_ref(&id)),
@@ -959,6 +968,78 @@ impl Conn {
                 Ok(())
             }
         }
+    }
+
+    /// Checks that `me` may upload this file now and hands out the ticket
+    /// its pieces are PUT against.
+    fn file_begin(&self, me: &Member, id: &str, channel: &str, size: u64, sha256: &str) -> Reply {
+        let app = &self.app;
+        let cfg = &app.cfg;
+        if cfg.no_uploads {
+            return Err(Reject::new(
+                "uploads_off",
+                "This server does not take uploads.",
+            ));
+        }
+        self.limit(&self.actions)?;
+        if !valid_id(id) || !auth::is_hex(sha256, 64) {
+            return Err(Reject::bad("Invalid file."));
+        }
+        let target = self.channel(me, channel, ChannelKind::Text, Perm::Send)?;
+        if target.kind == ChannelKind::Dm {
+            return Err(Reject::new(
+                "no_files_in_dm",
+                "Files cannot be sent in direct messages.",
+            ));
+        }
+        active(me)?;
+        if size == 0 || size > cfg.max_upload_mb.saturating_mul(MB) {
+            return Err(Reject::new(
+                "too_large",
+                "That file is larger than this server takes.",
+            ));
+        }
+        app.tickets.expire(&app.files);
+        let used = u64::try_from(app.db.storage_used()?).unwrap_or(0);
+        if !fits(
+            used,
+            app.tickets.pending_bytes(),
+            size,
+            cfg.storage_quota_gb.saturating_mul(1_000 * MB),
+        ) {
+            return Err(Reject::new(
+                "quota",
+                "This server has no room for more files.",
+            ));
+        }
+        let day = db::now_ms() / 86_400_000;
+        let daily = i64::try_from(cfg.upload_daily_mb.saturating_mul(MB)).unwrap_or(i64::MAX);
+        if !app.db.count_upload(&self.user, day, size as i64, daily)? {
+            return Err(Reject::new(
+                "daily_limit",
+                "You have uploaded as much as you may today. Try again tomorrow.",
+            ));
+        }
+        let Some(ticket) = app.tickets.open(&self.user, size, sha256) else {
+            return Err(Reject::new(
+                "rate_limited",
+                "Finish the uploads you started first.",
+            ));
+        };
+        let base = cfg
+            .public_url
+            .as_deref()
+            .unwrap_or("")
+            .trim_end_matches('/');
+        let url = format!("{base}/api/upload/{ticket}");
+        app.send_to(
+            self.session,
+            &ServerMsg::FileTicket {
+                id: id.to_owned(),
+                url,
+            },
+        );
+        Ok(())
     }
 
     /// A signed action: checked, applied and acknowledged with `acted`.
@@ -1828,6 +1909,14 @@ fn require(me: &Member, role: Role) -> Reply {
 }
 
 /// Someone who is timed out may read, not take part.
+const MB: u64 = 1_000_000;
+
+/// Whether `size` more bytes fit under `quota` beside what is stored and
+/// what open uploads will add.
+fn fits(used: u64, pending: u64, size: u64, quota: u64) -> bool {
+    used.saturating_add(pending).saturating_add(size) <= quota
+}
+
 fn active(me: &Member) -> Reply {
     if me.muted_until.is_some() {
         return Err(Reject::new(
@@ -2092,6 +2181,12 @@ mod tests {
             seen += 1;
         }
         assert!(seen > 1500);
+    }
+
+    #[test]
+    fn open_uploads_count_against_the_quota() {
+        assert!(!fits(4, 4, 3, 10));
+        assert!(fits(4, 3, 3, 10));
     }
 
     #[test]

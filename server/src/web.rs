@@ -5,10 +5,11 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{ConnectInfo, Path, State, WebSocketUpgrade};
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Json, Response};
-use axum::routing::get;
+use axum::routing::{get, put};
 use rust_embed::RustEmbed;
 
 use crate::app::App;
@@ -38,6 +39,12 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/info", get(info))
         .route("/api/avatar/{hash}", get(avatar))
         .route("/api/file/{hash}", get(avatar))
+        .route(
+            "/api/upload/{ticket}",
+            put(upload)
+                .options(upload_options)
+                .layer(DefaultBodyLimit::max(crate::proto::UPLOAD_CHUNK)),
+        )
         .fallback(static_file)
         .with_state(app)
 }
@@ -134,6 +141,52 @@ async fn avatar(State(app): State<Arc<App>>, Path(hash): Path<String>) -> Respon
         HeaderValue::from_static("cross-origin"),
     );
     response
+}
+
+#[derive(serde::Deserialize)]
+struct At {
+    at: u64,
+}
+
+/// One piece of an upload. The ticket in the address is the only credential,
+/// so any origin may send it.
+async fn upload(
+    State(app): State<Arc<App>>,
+    Path(ticket): Path<String>,
+    Query(At { at }): Query<At>,
+    body: Bytes,
+) -> Response {
+    use crate::files::Piece;
+    let cors = [(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")];
+    match app
+        .tickets
+        .put(&app.files, &app.db, &ticket, at, &body)
+        .await
+    {
+        Piece::Stored => (StatusCode::NO_CONTENT, cors).into_response(),
+        Piece::Done => (StatusCode::CREATED, cors).into_response(),
+        Piece::WrongOffset(at) => (
+            StatusCode::CONFLICT,
+            cors,
+            Json(serde_json::json!({ "at": at })),
+        )
+            .into_response(),
+        Piece::Mismatch => (StatusCode::UNPROCESSABLE_ENTITY, cors).into_response(),
+        Piece::Unknown => (StatusCode::NOT_FOUND, cors).into_response(),
+    }
+}
+
+async fn upload_options() -> Response {
+    (
+        StatusCode::NO_CONTENT,
+        [
+            (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+            (header::ACCESS_CONTROL_ALLOW_METHODS, "PUT, OPTIONS"),
+            (header::ACCESS_CONTROL_ALLOW_HEADERS, "content-type"),
+            (header::ACCESS_CONTROL_MAX_AGE, "86400"),
+        ],
+    )
+        .into_response()
 }
 
 async fn static_file(uri: Uri) -> Response {

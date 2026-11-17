@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::Config;
+
 pub const PROTOCOL_VERSION: u32 = 1;
 
 pub const MAX_NAME_LEN: usize = 32;
@@ -30,7 +32,7 @@ pub const MAX_FRAME_LEN: usize = MAX_AVATAR_LEN / 3 * 4 + 4096;
 /// any age. One tag per capability that ships by itself.
 pub const FEATURES: &[&str] = &[
     "msg2", "act", "mod", "edit", "reply", "react", "read", "mention", "acl", "dm", "presence",
-    "avatar", "sound",
+    "avatar", "sound", "files",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -135,16 +137,35 @@ pub struct Limits {
     pub avatar: usize,
     /// Pixels of its longer side.
     pub avatar_side: u32,
+    /// Bytes of one uploaded file; 0 when this server takes no uploads.
+    pub upload: u64,
+    /// Bytes of one piece of an upload.
+    pub upload_chunk: usize,
+    /// Files one message can carry.
+    pub files_per_msg: usize,
 }
 
-pub const LIMITS: Limits = Limits {
-    content: MAX_CONTENT_LEN,
-    meta: MAX_META_LEN,
-    name: MAX_NAME_LEN,
-    channel_name: MAX_CHANNEL_NAME_LEN,
-    avatar: MAX_AVATAR_LEN,
-    avatar_side: MAX_AVATAR_SIDE,
-};
+/// Small enough to pass a proxy that limits bodies to 1 MB.
+pub const UPLOAD_CHUNK: usize = 512 * 1024;
+pub const FILES_PER_MSG: usize = 10;
+
+pub fn limits(cfg: &Config) -> Limits {
+    Limits {
+        content: MAX_CONTENT_LEN,
+        meta: MAX_META_LEN,
+        name: MAX_NAME_LEN,
+        channel_name: MAX_CHANNEL_NAME_LEN,
+        avatar: MAX_AVATAR_LEN,
+        avatar_side: MAX_AVATAR_SIDE,
+        upload: if cfg.no_uploads {
+            0
+        } else {
+            cfg.max_upload_mb.saturating_mul(1_000_000)
+        },
+        upload_chunk: UPLOAD_CHUNK,
+        files_per_msg: FILES_PER_MSG,
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Member {
@@ -596,6 +617,13 @@ pub enum ClientMsg {
         #[serde(default)]
         level: Option<String>,
     },
+    /// Asks to upload a file; the answer is a `file_ticket`.
+    FileBegin {
+        id: String,
+        channel: String,
+        size: u64,
+        sha256: String,
+    },
     /// Who reacted to a message, with signatures.
     ReactionsGet {
         id: String,
@@ -771,6 +799,11 @@ pub enum Action {
 // Built, written to the socket and dropped: boxing the large ones would buy nothing.
 #[allow(clippy::large_enum_variant)]
 pub enum ServerMsg {
+    /// Where to PUT the pieces of the file `id` asked for.
+    FileTicket {
+        id: String,
+        url: String,
+    },
     Challenge {
         v: u32,
         server: ServerInfo,

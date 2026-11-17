@@ -216,6 +216,7 @@ pub struct App {
     pub cfg: Config,
     pub db: Db,
     pub files: crate::files::Store,
+    pub tickets: crate::files::Tickets,
     pub key: ServerKey,
     pub voice: VoiceHandle,
     /// Connections per client address as a trusted proxy reports it.
@@ -255,6 +256,7 @@ impl App {
             cfg,
             db,
             files,
+            tickets: crate::files::Tickets::default(),
             key,
             voice,
             hub: Mutex::new(Hub {
@@ -282,7 +284,7 @@ impl App {
             open: self.cfg.open,
             version: env!("CARGO_PKG_VERSION"),
             features: proto::FEATURES,
-            limits: proto::LIMITS,
+            limits: proto::limits(&self.cfg),
             icon: hub.icon.clone(),
         }
     }

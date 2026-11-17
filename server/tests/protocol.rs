@@ -724,7 +724,14 @@ async fn signed_actions_leaving_and_message_metadata() {
 
 /// Claims the server and lets `names` in through one invite.
 async fn server_with(names: &[&str]) -> (TestServer, Client, Value, Vec<Client>) {
-    let server = start(&[]).await;
+    server_with_args(&[], names).await
+}
+
+async fn server_with_args(
+    args: &[&str],
+    names: &[&str],
+) -> (TestServer, Client, Value, Vec<Client>) {
+    let server = start(args).await;
     let (mut owner, ready) = Client::connect(
         &server,
         new_key(),
@@ -1927,4 +1934,262 @@ async fn the_soundboard_gives_each_role_its_sounds() {
         .send(json!({"t": "sound_slots", "member": 2, "mod": 6, "admin": 2000}))
         .await;
     assert_eq!(owner.recv_t("error").await["code"], "bad_request");
+}
+
+/// One request; returns status, lower-cased head and body. The server may
+/// answer and hang up before it has read a body it refuses, so a failed
+/// write is not an error here.
+async fn http(
+    server: &TestServer,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> (u16, String, Vec<u8>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut tcp = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    let head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         Content-Length: {}\r\n\r\n",
+        body.len()
+    );
+    let _ = tcp.write_all(head.as_bytes()).await;
+    let _ = tcp.write_all(body).await;
+    let mut response = Vec::new();
+    let _ = tcp.read_to_end(&mut response).await;
+    let split = response
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("a response head");
+    let head = String::from_utf8_lossy(&response[..split]).to_lowercase();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    (status, head, response[split + 4..].to_vec())
+}
+
+const CHUNK: usize = 512 * 1024;
+
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    hex::encode(sha2::Sha256::digest(bytes))
+}
+
+/// Bytes that are not a known picture type and differ along their length.
+fn blob(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i * 7 % 251) as u8).collect()
+}
+
+impl Client {
+    /// Asks to upload; returns the `file_ticket` or the `error`.
+    async fn begin(&mut self, channel: &str, size: u64, sha256: &str) -> Value {
+        self.send(json!({
+            "t": "file_begin", "id": "fileidfileidfile1", "channel": channel,
+            "size": size, "sha256": sha256,
+        }))
+        .await;
+        loop {
+            let frame = self.recv().await;
+            if frame["t"] == "file_ticket" || frame["t"] == "error" {
+                return frame;
+            }
+        }
+    }
+
+    async fn begin_with(&mut self, channel: &str, bytes: &[u8]) -> Value {
+        self.begin(channel, bytes.len() as u64, &sha256(bytes))
+            .await
+    }
+
+    /// Uploads `bytes` in pieces; returns the hash.
+    async fn upload(&mut self, server: &TestServer, channel: &str, bytes: &[u8]) -> String {
+        let ticket = self.begin_with(channel, bytes).await;
+        assert_eq!(ticket["t"], "file_ticket", "{ticket}");
+        let url = ticket["url"].as_str().unwrap();
+        let mut at = 0;
+        for piece in bytes.chunks(CHUNK) {
+            let (status, _, _) = http(server, "PUT", &format!("{url}?at={at}"), piece).await;
+            at += piece.len();
+            assert_eq!(status, if at == bytes.len() { 201 } else { 204 });
+        }
+        sha256(bytes)
+    }
+}
+
+fn put_url(ticket: &Value, at: usize) -> String {
+    format!("{}?at={at}", ticket["url"].as_str().unwrap())
+}
+
+#[tokio::test]
+async fn files_are_uploaded_in_pieces() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia", "Max", "Tim"]).await;
+    let mut tim = others.pop().unwrap();
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    assert_eq!(ready["server"]["limits"]["upload"], 25_000_000);
+    assert_eq!(ready["server"]["limits"]["upload_chunk"], CHUNK);
+
+    // Three pieces; a wrong offset is told where the server is.
+    let file = blob(1_200_000);
+    let ticket = mia.begin_with(&text, &file).await;
+    assert_eq!(ticket["t"], "file_ticket", "{ticket}");
+    assert_eq!(ticket["id"], "fileidfileidfile1");
+    assert!(ticket["url"].as_str().unwrap().starts_with("/api/upload/"));
+    let (s, _, _) = http(&server, "PUT", &put_url(&ticket, 0), &file[..CHUNK]).await;
+    assert_eq!(s, 204);
+    let (s, _, body) = http(
+        &server,
+        "PUT",
+        &put_url(&ticket, 0),
+        &file[CHUNK..2 * CHUNK],
+    )
+    .await;
+    assert_eq!((s, body), (409, br#"{"at":524288}"#.to_vec()));
+    let (s, _, _) = http(
+        &server,
+        "PUT",
+        &put_url(&ticket, CHUNK),
+        &file[CHUNK..2 * CHUNK],
+    )
+    .await;
+    assert_eq!(s, 204);
+    let (s, _, _) = http(
+        &server,
+        "PUT",
+        &put_url(&ticket, 2 * CHUNK),
+        &file[2 * CHUNK..],
+    )
+    .await;
+    assert_eq!(s, 201);
+    // Done: the ticket is gone. The server never says it already has a file.
+    let (s, _, _) = http(&server, "PUT", &put_url(&ticket, 2 * CHUNK), b"x").await;
+    assert_eq!(s, 404);
+    let stored = server
+        .dir
+        .join("files")
+        .join(&sha256(&file)[..2])
+        .join(sha256(&file));
+    assert_eq!(std::fs::read(stored).unwrap(), file);
+    let again = mia.begin_with(&text, &file).await;
+    assert_eq!(again["t"], "file_ticket", "{again}");
+
+    let short = blob(300_000);
+    assert_eq!(owner.upload(&server, &text, &short).await, sha256(&short));
+
+    // A wrong hash is found out with the last piece and the upload dropped.
+    let small = blob(10);
+    let ticket = mia.begin(&text, 10, &sha256(b"something else")).await;
+    let (s, _, _) = http(&server, "PUT", &put_url(&ticket, 0), &small).await;
+    assert_eq!(s, 422);
+    let (s, _, _) = http(&server, "PUT", &put_url(&ticket, 0), &small).await;
+    assert_eq!(s, 404);
+
+    // A piece over the limit is refused (413 by the body limit, before the
+    // ticket sees it) and not stored: the ticket still takes the right piece.
+    let ticket = mia.begin(&text, 2_000_000, &sha256(b"never")).await;
+    let (s, _, _) = http(&server, "PUT", &put_url(&ticket, 0), &blob(CHUNK + 1)).await;
+    assert!(s == 413 || s == 422, "{s}");
+    let (s, _, _) = http(&server, "PUT", &put_url(&ticket, 0), &blob(CHUNK)).await;
+    assert_eq!(s, if s == 422 { 404 } else { 204 });
+    let (s, _, _) = http(&server, "PUT", &put_url(&ticket, CHUNK), &blob(CHUNK)).await;
+    assert_eq!(s, 204, "the oversized piece left nothing behind");
+
+    // Sizes.
+    for size in [0, 25_000_001] {
+        let err = mia.begin(&text, size, &sha256(b"x")).await;
+        assert_eq!(err["code"], "too_large", "{err}");
+        assert_eq!(err["ref"], "fileidfileidfile1");
+    }
+    // A hash that is not a hash never reaches the disk.
+    let err = mia.begin(&text, 5, "../../etc/passwd").await;
+    assert_eq!(err["code"], "bad_request");
+
+    // Not in a conversation between two.
+    mia.send(json!({"t": "dm_open", "user": max.id})).await;
+    let dm = mia.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let err = mia.begin_with(&dm, b"hello").await;
+    assert_eq!(err["code"], "no_files_in_dm", "{err}");
+
+    // Nor while timed out.
+    let until = schatter_server::db::now_ms() + 60_000;
+    owner
+        .acted(json!({"k": "timeout", "user": tim.id, "until": until}))
+        .await;
+    let err = tim.begin_with(&text, b"hello").await;
+    assert_eq!(err["code"], "timed_out", "{err}");
+
+    // At most four open tickets.
+    for _ in 0..4 {
+        let ticket = max.begin_with(&text, b"hello").await;
+        assert_eq!(ticket["t"], "file_ticket", "{ticket}");
+    }
+    let err = max.begin_with(&text, b"hello").await;
+    assert_eq!(err["code"], "rate_limited", "{err}");
+
+    // Two members send the same bytes at once, piece by piece.
+    let file = blob(CHUNK + 100);
+    let a = owner.begin_with(&text, &file).await;
+    let b = mia.begin_with(&text, &file).await;
+    let (url_a, url_b) = (put_url(&a, 0), put_url(&b, 0));
+    let first = |url: &str| url.to_owned();
+    assert_eq!(
+        http(&server, "PUT", &first(&url_a), &file[..CHUNK]).await.0,
+        204
+    );
+    assert_eq!(
+        http(&server, "PUT", &first(&url_b), &file[..CHUNK]).await.0,
+        204
+    );
+    assert_eq!(
+        http(&server, "PUT", &put_url(&a, CHUNK), &file[CHUNK..])
+            .await
+            .0,
+        201
+    );
+    assert_eq!(
+        http(&server, "PUT", &put_url(&b, CHUNK), &file[CHUNK..])
+            .await
+            .0,
+        201
+    );
+
+    // A browser at another address may PUT.
+    let (s, head, _) = http(&server, "OPTIONS", "/api/upload/x", b"").await;
+    assert_eq!(s, 204);
+    assert!(head.contains("access-control-allow-origin: *"), "{head}");
+    let allow = head
+        .lines()
+        .find(|l| l.starts_with("access-control-allow-methods"))
+        .expect("allowed methods");
+    assert!(allow.contains("put"), "{head}");
+    let (s, head, _) = http(&server, "PUT", "/api/upload/nosuchticket?at=0", b"x").await;
+    assert_eq!(s, 404);
+    assert!(head.contains("access-control-allow-origin: *"), "{head}");
+}
+
+#[tokio::test]
+async fn the_day_counts_from_file_begin() {
+    let (_server, _owner, ready, mut others) = server_with_args(
+        &["--max-upload-mb", "1", "--upload-daily-mb", "2"],
+        &["Mia"],
+    )
+    .await;
+    let mut mia = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    let file = blob(1_000_000);
+    for _ in 0..2 {
+        assert_eq!(mia.begin_with(&text, &file).await["t"], "file_ticket");
+    }
+    let err = mia.begin_with(&text, &file).await;
+    assert_eq!(err["code"], "daily_limit", "{err}");
+}
+
+#[tokio::test]
+async fn no_uploads_switches_files_off() {
+    let (_server, _owner, ready, mut others) = server_with_args(&["--no-uploads"], &["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    assert_eq!(ready["server"]["limits"]["upload"], 0);
+    let err = mia.begin_with(&channel_id(&ready, "text"), b"hello").await;
+    assert_eq!(err["code"], "uploads_off", "{err}");
 }
