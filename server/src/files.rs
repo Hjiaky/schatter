@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
@@ -16,6 +16,7 @@ use crate::proto::UPLOAD_CHUNK;
 const TICKET_LIFETIME: Duration = Duration::from_secs(30 * 60);
 const TICKETS_PER_MEMBER: usize = 4;
 
+#[derive(Clone)]
 pub struct Store {
     root: PathBuf,
 }
@@ -89,27 +90,39 @@ struct Open {
     hash: String,
     written: u64,
     started: Instant,
-    /// Taken while a piece is being appended, so two pieces of one ticket
-    /// cannot interleave.
+    /// Taken while a piece is being appended: that is also how a ticket in
+    /// flight is told from one that is idle.
     hasher: Option<Sha256>,
+}
+
+type Map = Arc<Mutex<HashMap<String, Open>>>;
+
+fn locked(map: &Map) -> MutexGuard<'_, HashMap<String, Open>> {
+    map.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Uploads in progress. In memory: a restart ends them, and the client
 /// starts the file again.
 #[derive(Default)]
 pub struct Tickets {
-    open: Mutex<HashMap<String, Open>>,
+    open: Map,
+}
+
+/// What the blocking part of a piece found.
+enum Written {
+    Piece(Piece),
+    /// The last piece is in place; only the database row is missing.
+    Kept {
+        open: Open,
+        mime: &'static str,
+    },
 }
 
 impl Tickets {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Open>> {
-        self.open.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     /// A ticket for `user` to upload `size` bytes of `hash`; `None` when
     /// they have four open already.
     pub fn open(&self, user: &str, size: u64, hash: &str) -> Option<String> {
-        let mut open = self.lock();
+        let mut open = locked(&self.open);
         if open.values().filter(|o| o.user == user).count() >= TICKETS_PER_MEMBER {
             return None;
         }
@@ -128,15 +141,21 @@ impl Tickets {
         Some(ticket)
     }
 
-    /// Sizes of the open tickets: room the quota has promised already.
-    pub fn pending_bytes(&self) -> u64 {
-        self.lock().values().map(|o| o.size).sum()
+    /// A ticket nobody will use after all.
+    pub fn close(&self, ticket: &str) {
+        locked(&self.open).remove(ticket);
     }
 
-    /// Drops tickets that ran out, and what they wrote.
+    /// Sizes of the open tickets: room the quota has promised already.
+    pub fn pending_bytes(&self) -> u64 {
+        locked(&self.open).values().map(|o| o.size).sum()
+    }
+
+    /// Drops tickets that ran out, and what they wrote. One with a piece
+    /// being written is left to finish it.
     pub fn expire(&self, store: &Store) {
-        self.lock().retain(|ticket, o| {
-            let alive = o.started.elapsed() < TICKET_LIFETIME;
+        locked(&self.open).retain(|ticket, o| {
+            let alive = o.hasher.is_none() || o.started.elapsed() < TICKET_LIFETIME;
             if !alive {
                 let _ = std::fs::remove_file(store.tmp(ticket));
             }
@@ -148,23 +167,27 @@ impl Tickets {
     /// checks the hash and keeps the file.
     pub async fn put(&self, store: &Store, db: &Db, ticket: &str, at: u64, piece: &[u8]) -> Piece {
         let (mut hasher, written, size) = {
-            let mut open = self.lock();
+            let mut open = locked(&self.open);
             let Some(o) = open.get_mut(ticket) else {
+                drop(open);
+                // Where abandoned uploads are noticed when no one begins another.
+                self.expire(store);
                 return Piece::Unknown;
+            };
+            let written = o.written;
+            let Some(hasher) = o.hasher.take() else {
+                // Another piece of this ticket is being written.
+                return Piece::WrongOffset(written);
             };
             if o.started.elapsed() >= TICKET_LIFETIME {
                 open.remove(ticket);
                 let _ = std::fs::remove_file(store.tmp(ticket));
                 return Piece::Unknown;
             }
-            let written = o.written;
             if at != written {
+                o.hasher = Some(hasher);
                 return Piece::WrongOffset(written);
             }
-            let Some(hasher) = o.hasher.take() else {
-                // Another piece of this ticket is being written.
-                return Piece::WrongOffset(written);
-            };
             if piece.len() > UPLOAD_CHUNK || written + piece.len() as u64 > o.size {
                 open.remove(ticket);
                 let _ = std::fs::remove_file(store.tmp(ticket));
@@ -173,59 +196,75 @@ impl Tickets {
             (hasher, written, o.size)
         };
 
-        // The disk and the hash are not the runtime's to wait for.
-        let tmp = store.tmp(ticket);
+        // A blocking task runs to the end even when the request is dropped,
+        // so the file, the hash and `written` always agree.
+        let map = self.open.clone();
+        let store = store.clone();
+        let ticket = ticket.to_owned();
         let data = piece.to_vec();
         let last = written + data.len() as u64 == size;
-        let work = tokio::task::spawn_blocking(move || -> io::Result<(Sha256, Vec<u8>)> {
-            std::fs::OpenOptions::new()
+        let work = tokio::task::spawn_blocking(move || -> Written {
+            let tmp = store.tmp(&ticket);
+            let drop_it = |why: &dyn std::fmt::Debug| {
+                tracing::warn!("upload piece: {why:?}");
+                locked(&map).remove(&ticket);
+                let _ = std::fs::remove_file(&tmp);
+                Written::Piece(Piece::Unknown)
+            };
+            let appended = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(&tmp)?
-                .write_all(&data)?;
-            hasher.update(&data);
-            let mut head = Vec::new();
-            if last {
-                std::fs::File::open(&tmp)?.take(64).read_to_end(&mut head)?;
+                .open(&tmp)
+                .and_then(|mut f| f.write_all(&data));
+            if let Err(e) = appended {
+                return drop_it(&e);
             }
-            Ok((hasher, head))
+            hasher.update(&data);
+            let mut open = locked(&map);
+            let Some(o) = open.get_mut(&ticket) else {
+                drop(open);
+                let _ = std::fs::remove_file(&tmp);
+                return Written::Piece(Piece::Unknown);
+            };
+            o.written += data.len() as u64;
+            if !last {
+                o.hasher = Some(hasher);
+                return Written::Piece(Piece::Stored);
+            }
+            let o = open.remove(&ticket).expect("just found");
+            drop(open);
+            if hex::encode(hasher.finalize()) != o.hash {
+                let _ = std::fs::remove_file(&tmp);
+                return Written::Piece(Piece::Mismatch);
+            }
+            let mut head = Vec::new();
+            let kept = std::fs::File::open(&tmp)
+                .and_then(|f| f.take(64).read_to_end(&mut head))
+                .and_then(|_| store.keep(&ticket, &o.hash));
+            match kept {
+                Ok(()) => Written::Kept {
+                    mime: crate::media::kind(&head).0,
+                    open: o,
+                },
+                Err(e) => drop_it(&e),
+            }
         })
         .await;
 
-        let mut open = self.lock();
-        let (hasher, head) = match work {
-            Ok(Ok(done)) => done,
-            failed => {
-                tracing::warn!("writing an upload piece: {failed:?}");
-                open.remove(ticket);
-                let _ = std::fs::remove_file(store.tmp(ticket));
-                return Piece::Unknown;
+        match work {
+            Ok(Written::Piece(piece)) => piece,
+            Ok(Written::Kept { open, mime }) => {
+                let size = open.size as i64;
+                match db.finish_upload(&open.hash, size, mime, &open.user, crate::db::now_ms()) {
+                    Ok(()) => Piece::Done,
+                    Err(e) => {
+                        tracing::warn!("recording an upload: {e:#}");
+                        Piece::Unknown
+                    }
+                }
             }
-        };
-        let o = open.get_mut(ticket).expect("only this call removes it");
-        o.written += piece.len() as u64;
-        if !last {
-            o.hasher = Some(hasher);
-            return Piece::Stored;
-        }
-        let o = open.remove(ticket).expect("just found");
-        drop(open);
-        if hex::encode(hasher.finalize()) != o.hash {
-            let _ = std::fs::remove_file(store.tmp(ticket));
-            return Piece::Mismatch;
-        }
-        let (mime, _) = crate::media::kind(&head);
-        let kept = store
-            .keep(ticket, &o.hash)
-            .map_err(anyhow::Error::from)
-            .and_then(|()| {
-                db.finish_upload(&o.hash, o.size as i64, mime, &o.user, crate::db::now_ms())
-            });
-        match kept {
-            Ok(()) => Piece::Done,
             Err(e) => {
-                tracing::warn!("keeping an upload: {e:#}");
-                let _ = std::fs::remove_file(store.tmp(ticket));
+                tracing::warn!("upload piece task: {e}");
                 Piece::Unknown
             }
         }
@@ -246,6 +285,39 @@ mod tests {
         assert!(tickets.open("u", 50, "h").is_none());
         assert!(tickets.open("other", 5, "h").is_some());
         assert_eq!(tickets.pending_bytes(), 105);
+    }
+
+    #[tokio::test]
+    async fn expiry_leaves_a_piece_in_flight_alone_and_put_survives_a_removed_ticket() {
+        use super::{Instant, Piece, TICKET_LIFETIME};
+        let dir =
+            std::env::temp_dir().join(format!("schatter-files-{}", crate::auth::random_hex::<8>()));
+        let store = Store::open(&dir).unwrap();
+        let db = crate::db::Db::in_memory().unwrap();
+        let tickets = Tickets::default();
+        let old = Instant::now() - TICKET_LIFETIME - std::time::Duration::from_secs(1);
+        let busy = tickets.open("u", 10, "h").unwrap();
+        let idle = tickets.open("u", 10, "h").unwrap();
+        for t in [&busy, &idle] {
+            tickets.open.lock().unwrap().get_mut(t).unwrap().started = old;
+        }
+        // A piece of `busy` is being written: its hasher is out.
+        tickets.open.lock().unwrap().get_mut(&busy).unwrap().hasher = None;
+        tickets.expire(&store);
+        {
+            let open = tickets.open.lock().unwrap();
+            assert!(open.contains_key(&busy));
+            assert!(!open.contains_key(&idle));
+        }
+        assert_eq!(
+            tickets.put(&store, &db, &idle, 0, b"x").await,
+            Piece::Unknown
+        );
+        assert_eq!(
+            tickets.put(&store, &db, &busy, 0, b"x").await,
+            Piece::WrongOffset(0)
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

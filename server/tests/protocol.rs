@@ -2086,11 +2086,31 @@ async fn files_are_uploaded_in_pieces() {
     // ticket sees it) and not stored: the ticket still takes the right piece.
     let ticket = mia.begin(&text, 2_000_000, &sha256(b"never")).await;
     let (s, _, _) = http(&server, "PUT", &put_url(&ticket, 0), &blob(CHUNK + 1)).await;
-    assert!(s == 413 || s == 422, "{s}");
+    assert_eq!(s, 413);
     let (s, _, _) = http(&server, "PUT", &put_url(&ticket, 0), &blob(CHUNK)).await;
-    assert_eq!(s, if s == 422 { 404 } else { 204 });
-    let (s, _, _) = http(&server, "PUT", &put_url(&ticket, CHUNK), &blob(CHUNK)).await;
     assert_eq!(s, 204, "the oversized piece left nothing behind");
+    let (s, _, _) = http(&server, "PUT", &put_url(&ticket, CHUNK), &blob(CHUNK)).await;
+    assert_eq!(s, 204);
+
+    // The same piece twice at once: one is taken, the other told where we are.
+    let file = blob(CHUNK + 100);
+    let ticket = mia.begin_with(&text, &file).await;
+    let url = put_url(&ticket, 0);
+    let (one, two) = tokio::join!(
+        http(&server, "PUT", &url, &file[..CHUNK]),
+        http(&server, "PUT", &url, &file[..CHUNK]),
+    );
+    let mut statuses = [one.0, two.0];
+    statuses.sort();
+    assert_eq!(statuses, [204, 409]);
+    let (s, _, _) = http(&server, "PUT", &put_url(&ticket, CHUNK), &file[CHUNK..]).await;
+    assert_eq!(s, 201);
+    let stored = server
+        .dir
+        .join("files")
+        .join(&sha256(&file)[..2])
+        .join(sha256(&file));
+    assert_eq!(std::fs::read(stored).unwrap(), file);
 
     // Sizes.
     for size in [0, 25_000_001] {
@@ -2183,6 +2203,29 @@ async fn the_day_counts_from_file_begin() {
     }
     let err = mia.begin_with(&text, &file).await;
     assert_eq!(err["code"], "daily_limit", "{err}");
+}
+
+#[tokio::test]
+async fn a_refused_ticket_does_not_use_up_the_day() {
+    let (server, _owner, ready, mut others) = server_with_args(
+        &["--max-upload-mb", "1", "--upload-daily-mb", "1"],
+        &["Mia"],
+    )
+    .await;
+    let mut mia = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    let small = blob(100_000);
+    let first = mia.begin_with(&text, &small).await;
+    for _ in 0..3 {
+        assert_eq!(mia.begin_with(&text, &small).await["t"], "file_ticket");
+    }
+    let big = blob(500_000);
+    assert_eq!(mia.begin_with(&text, &big).await["code"], "rate_limited");
+    // Finish one upload to free a slot. Had the refused 500 kB counted, the
+    // day (1 MB) would be spent by now.
+    let (s, _, _) = http(&server, "PUT", &put_url(&first, 0), &small).await;
+    assert_eq!(s, 201);
+    assert_eq!(mia.begin_with(&text, &big).await["t"], "file_ticket");
 }
 
 #[tokio::test]

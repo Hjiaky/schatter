@@ -1012,20 +1012,22 @@ impl Conn {
                 "This server has no room for more files.",
             ));
         }
-        let day = db::now_ms() / 86_400_000;
-        let daily = i64::try_from(cfg.upload_daily_mb.saturating_mul(MB)).unwrap_or(i64::MAX);
-        if !app.db.count_upload(&self.user, day, size as i64, daily)? {
-            return Err(Reject::new(
-                "daily_limit",
-                "You have uploaded as much as you may today. Try again tomorrow.",
-            ));
-        }
+        // The ticket first: a refused fifth one must not use up the day.
         let Some(ticket) = app.tickets.open(&self.user, size, sha256) else {
             return Err(Reject::new(
                 "rate_limited",
                 "Finish the uploads you started first.",
             ));
         };
+        let day = db::now_ms() / 86_400_000;
+        let daily = i64::try_from(cfg.upload_daily_mb.saturating_mul(MB)).unwrap_or(i64::MAX);
+        if !app.db.count_upload(&self.user, day, size as i64, daily)? {
+            app.tickets.close(&ticket);
+            return Err(Reject::new(
+                "daily_limit",
+                "You have uploaded as much as you may today. Try again tomorrow.",
+            ));
+        }
         let base = cfg
             .public_url
             .as_deref()
@@ -1908,7 +1910,6 @@ fn require(me: &Member, role: Role) -> Reply {
     Ok(())
 }
 
-/// Someone who is timed out may read, not take part.
 const MB: u64 = 1_000_000;
 
 /// Whether `size` more bytes fit under `quota` beside what is stored and
@@ -1917,6 +1918,7 @@ fn fits(used: u64, pending: u64, size: u64, quota: u64) -> bool {
     used.saturating_add(pending).saturating_add(size) <= quota
 }
 
+/// Someone who is timed out may read, not take part.
 fn active(me: &Member) -> Reply {
     if me.muted_until.is_some() {
         return Err(Reject::new(
