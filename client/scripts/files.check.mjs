@@ -1,6 +1,6 @@
 // Self-check for src/lib/files.ts: `node scripts/files.check.mjs`.
 import assert from 'node:assert/strict';
-import { safeFileName, sha256Hex, stripMetadata, validFileName, validFolder, folderTree, parseMetaFiles, pictureType } from '../src/lib/files.ts';
+import { safeFileName, sha256Hex, stripMetadata, validFileName, validFolder, folderTree, parseMetaFiles, pictureType, filesLabel } from '../src/lib/files.ts';
 
 const u8 = (...a) => Uint8Array.from(a.flatMap((x) => (typeof x === 'number' ? [x] : [...x])));
 const seg = (marker, body) => u8(0xff, marker, (body.length + 2) >> 8, (body.length + 2) & 255, body);
@@ -159,5 +159,11 @@ assert.equal(pictureType(u8(0, 0, 0, 0x1c, ascii('ftypavis'))), 'image/avif');
 for (const other of [u8(ascii('<html><script>')), u8(ascii('<svg xmlns')), u8(0, 0, 0, 0x1c, ascii('ftypisom')), u8(ascii('RIFF')), u8()]) {
   assert.equal(pictureType(other), 'application/octet-stream');
 }
+
+// A message that is only files is named by them where a line of text is shown.
+const metaOf = (...names) => JSON.stringify({ files: names.map((n, i) => file({ h: i.toString(16).padStart(64, '0'), n })) });
+assert.equal(filesLabel(metaOf('holiday.jpg')), '📎 holiday.jpg');
+assert.equal(filesLabel(metaOf('a', 'b', 'c')), '📎 3 files');
+for (const none of [undefined, '', '{}', '{"files":[]}', 'not json', '{"files":"x"}']) assert.equal(filesLabel(none), '', none);
 
 console.log('files.check ok');

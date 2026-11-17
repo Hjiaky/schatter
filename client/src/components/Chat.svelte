@@ -4,6 +4,7 @@
   import { MAX_CONTENT_LEN, type Channel, type MetaFile } from '../lib/protocol';
   import type { ServerConn, UiMessage } from '../lib/server.svelte';
   import { plainText } from '../lib/markup';
+  import { filesLabel } from '../lib/files';
   import { dayKey, formatDay, formatFull, formatTime, formatBytes } from '../lib/util';
   import EmojiPicker from './EmojiPicker.svelte';
   import Rich from './Rich.svelte';
@@ -185,7 +186,7 @@
     const p = conn.preview(channel.id, id);
     if (p === undefined) return '…';
     if (p === null) return 'Original message was deleted';
-    return `${conn.memberName(p.author)}: ${plainText(p.content, nameOf).slice(0, 140)}`;
+    return `${conn.memberName(p.author)}: ${p.content ? plainText(p.content, nameOf).slice(0, 140) : filesLabel(p.meta)}`;
   }
 
   // Scroll to a message that was jumped to, and mark it for a moment.

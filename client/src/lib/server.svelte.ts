@@ -93,7 +93,7 @@ function decodeMeta(meta: string | undefined): MetaFields {
 }
 
 /** What is shown of a message someone replied to; null if it is gone. */
-export type Preview = { author: string; content: string } | null;
+export type Preview = { author: string; content: string; meta?: string } | null;
 
 type Cursor = 'newest' | 'before' | 'after' | 'around';
 
@@ -629,7 +629,7 @@ export class ServerConn {
         else delete this.prefs[msg.scope];
         break;
       case 'messages':
-        for (const m of msg.messages) this.previews[m.id] = { author: m.author, content: m.content };
+        for (const m of msg.messages) this.previews[m.id] = { author: m.author, content: m.content, meta: m.meta };
         for (const id of msg.gone) this.previews[id] = null;
         break;
       case 'edited': {
@@ -641,7 +641,7 @@ export class ServerConn {
           item.verified = null;
           this.queueVerify(msg.channel, msg.id);
         }
-        if (this.previews[msg.id]) this.previews[msg.id] = { ...this.previews[msg.id]!, content: msg.content };
+        if (this.previews[msg.id]) this.previews[msg.id] = { ...this.previews[msg.id]!, content: msg.content, meta: msg.meta };
         break;
       }
       case 'reaction': {
@@ -957,7 +957,7 @@ export class ServerConn {
   /** What to show for the message `id` that something in `channel` replies to. */
   preview(channel: string, id: string): Preview | undefined {
     const loaded = this.logs[channel]?.items.find((x) => x.id === id);
-    if (loaded) return { author: loaded.author, content: loaded.content };
+    if (loaded) return { author: loaded.author, content: loaded.content, meta: loaded.meta };
     if (id in this.previews) return this.previews[id];
     this.wantPreview(channel, id);
     return undefined;

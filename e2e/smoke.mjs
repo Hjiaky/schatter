@@ -265,6 +265,13 @@ try {
   if (body !== 'some notes\n') throw new Error(`the download returned ${JSON.stringify(body)}`);
   step('a file that is no picture is offered for download');
 
+  const notesMessage = gus.locator('[data-testid="message"]', { has: noteTile });
+  await notesMessage.hover();
+  await notesMessage.getByTestId('message-reply').click();
+  await say(gus, 'Got the notes.');
+  await messageRow(olivia, 'Got the notes.').getByTestId('reply-quote').filter({ hasText: 'Olivia: 📎 notes.txt' }).waitFor();
+  step('a reply to a message that is only a file names the file');
+
   await olivia.getByTestId('attach-file').setInputFiles({ name: 'secret.png', mimeType: 'image/png', buffer: png });
   await olivia.getByTestId('chip-spoiler').click();
   await olivia.locator('[data-testid="chip"][data-state="done"]').waitFor();

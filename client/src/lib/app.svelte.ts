@@ -1,4 +1,5 @@
 import { importIdentity, loadIdentity, saveIdentity, type Identity } from './identity';
+import { filesLabel } from './files';
 import { plainText } from './markup';
 import { MAX_NAME_LEN, type ChannelKind, type Message } from './protocol';
 import { ServerConn, type ConnHooks } from './server.svelte';
@@ -134,7 +135,7 @@ export class App {
     const where = ch?.kind === 'dm' ? `a direct message · ${conn.name}` : `#${ch?.name ?? '…'} · ${conn.name}`;
     // The same tag in every tab of this browser: one notification, not several.
     const n = new Notification(`${conn.memberName(m.author)} in ${where}`, {
-      body: plainText(m.content, (id) => conn.memberName(id)).slice(0, 200),
+      body: (m.content ? plainText(m.content, (id) => conn.memberName(id)) : filesLabel(m.meta)).slice(0, 200),
       tag: m.id,
     });
     n.onclick = () => {
