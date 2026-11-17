@@ -188,6 +188,26 @@ Built 2026-11-17, not deployed. A program played a test tone; nobody has heard i
 - [ ] **Notice.** The start of a conversation says that it is private from members and readable by
   whoever runs the server.
 
+## Files
+
+The automated test covers a small picture, a text file and a spoiler. These need a person.
+
+- [ ] **A phone photo.** Send a photo straight from a phone camera. The others see it right side
+  up, and its location data is gone: download the original and look at its details. Switch
+  "Remove location data from photos" off in the settings and send another: now the location
+  stays.
+- [ ] **A big file.** Send a file of about 25 MB. The chip shows progress, the send button waits,
+  and the others can download it. A file just over the limit is refused with a sentence before
+  anything is sent.
+- [ ] **Video.** Send a video. It does not load until someone presses play, and dragging the
+  slider jumps without downloading all of it first.
+- [ ] **Paste and drop.** Paste a screenshot into the message box, and drag a file onto it. Each
+  becomes a chip. Neither works in a direct message, which has no paperclip.
+- [ ] **A slow line.** Throttle the network, start an upload and remove the chip halfway: the
+  upload stops. Add it again and send: it arrives whole.
+- [ ] **Phone.** The paperclip opens the phone's file picker, thumbnails fit the screen, and the
+  picture viewer closes with a tap outside.
+
 ## The hosted server
 
 - [ ] **Phone.** Join, write, voice and watching a screen share work in a phone browser.

@@ -30,6 +30,7 @@
     { perm: 'react', label: 'React', kinds: ['text'], everyone: true },
     { perm: 'mention_everyone', label: 'Ping @everyone', kinds: ['text'], everyone: false },
     { perm: 'manage_messages', label: "Delete others' messages", kinds: ['text'], everyone: false },
+    { perm: 'attach', label: 'Attach files', kinds: ['text'], everyone: true },
     { perm: 'speak', label: 'Speak', kinds: ['voice'], everyone: true },
     { perm: 'share', label: 'Share a screen', kinds: ['voice'], everyone: true },
   ];

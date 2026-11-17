@@ -1,14 +1,15 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { app } from '../lib/app.svelte';
-  import { MAX_CONTENT_LEN, type Channel } from '../lib/protocol';
+  import { MAX_CONTENT_LEN, type Channel, type MetaFile } from '../lib/protocol';
   import type { ServerConn, UiMessage } from '../lib/server.svelte';
   import { plainText } from '../lib/markup';
-  import { dayKey, formatDay, formatFull, formatTime } from '../lib/util';
+  import { dayKey, formatDay, formatFull, formatTime, formatBytes } from '../lib/util';
   import EmojiPicker from './EmojiPicker.svelte';
   import Rich from './Rich.svelte';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
+  import Attachments from './Attachments.svelte';
   import ScreenStage from './ScreenStage.svelte';
 
   let { conn, channel }: { conn: ServerConn; channel: Channel } = $props();
@@ -275,9 +276,82 @@
     grow();
   });
 
+  // Files waiting in the composer. Each uploads as soon as it is added.
+  interface Chip {
+    file: File;
+    spoiler: boolean;
+    sent: number;
+    of: number;
+    done?: MetaFile;
+    error?: string;
+    stop: AbortController;
+  }
+  let chips = $state<Chip[]>([]);
+  let fileInput = $state<HTMLInputElement>();
+  const canAttach = $derived(!dm && !editing && !!conn.info?.limits?.upload && conn.can(channel.id, 'attach'));
+  const waiting = $derived(chips.some((c) => !c.done));
+
+  // What was waiting for another channel is dropped.
+  $effect(() => {
+    void channel.id;
+    return () => {
+      for (const c of chips) c.stop.abort();
+      chips = [];
+    };
+  });
+
+  function addFiles(list: Iterable<File>) {
+    const max = conn.info?.limits?.upload ?? 0;
+    const most = conn.info?.limits?.files_per_msg ?? 10;
+    for (const file of list) {
+      if (chips.length >= most) {
+        conn.notice = `A message carries at most ${most} files.`;
+        break;
+      }
+      if (file.size === 0) {
+        conn.notice = `${file.name} is empty.`;
+        continue;
+      }
+      if (file.size > max) {
+        conn.notice = `${file.name} is larger than the ${formatBytes(max)} this server takes.`;
+        continue;
+      }
+      const chip: Chip = $state({ file, spoiler: false, sent: 0, of: file.size, stop: new AbortController() });
+      chips.push(chip);
+      // The spoiler flag is added when sending, so a toggle during the upload still counts.
+      conn
+        .upload(channel.id, file, {
+          spoiler: false,
+          onProgress: (sent, of) => ((chip.sent = sent), (chip.of = of)),
+          signal: chip.stop.signal,
+        })
+        .then((f) => (chip.done = f))
+        .catch((e) => {
+          if (!chip.stop.signal.aborted) chip.error = e instanceof Error ? e.message : 'The upload failed.';
+        });
+    }
+  }
+
+  function removeChip(chip: Chip) {
+    chip.stop.abort();
+    chips = chips.filter((c) => c !== chip);
+  }
+
+  function onPaste(e: ClipboardEvent) {
+    if (!canAttach || !e.clipboardData?.files.length) return;
+    e.preventDefault();
+    addFiles(e.clipboardData.files);
+  }
+
+  function onDrop(e: DragEvent) {
+    if (!canAttach || !e.dataTransfer?.files.length) return;
+    e.preventDefault();
+    addFiles(e.dataTransfer.files);
+  }
+
   function send() {
     const text = draft.trim();
-    if (!text || !conn.connected) return;
+    if ((!text && !(chips.length && !editing)) || !conn.connected || waiting) return;
     const { content, at, all, here } = resolveMentions(text);
     if (content.length > MAX_CONTENT_LEN) {
       conn.notice = 'That message is too long.';
@@ -293,11 +367,26 @@
     // Writing something means being back in the present.
     if (log?.moreAfter) conn.present(channel.id);
     if (replyTo && replyPing && replyTo.author !== conn.me?.id) at.push(replyTo.author);
-    conn.sendMessage(channel.id, content, { re: replyTo?.id, at, all, here });
+    const files = chips.map((c) => ({ ...c.done!, ...(c.spoiler ? { sp: true as const } : {}) }));
+    try {
+      conn.sendMessage(channel.id, content, { re: replyTo?.id, at, all, here, files });
+    } catch (e) {
+      conn.notice = e instanceof Error ? e.message : 'The message could not be sent.';
+      return;
+    }
+    chips = [];
     replyTo = null;
     picks = [];
     draft = '';
     stick = true;
+  }
+
+  function retry(m: UiMessage) {
+    try {
+      conn.retryMessage(channel.id, m.id);
+    } catch (e) {
+      conn.notice = e instanceof Error ? e.message : 'The message could not be sent.';
+    }
   }
 
   function onKey(e: KeyboardEvent) {
@@ -452,6 +541,7 @@
               <span class="edited hint" title="Edited {formatFull(m.edit.ts)}">(edited)</span>
             {/if}
           </div>
+          <Attachments {conn} message={m} />
           {#if m.reactions?.length}
             <div class="reactions">
               {#each m.reactions as r (r.e)}
@@ -506,7 +596,7 @@
           {#if m.failed}
             <p class="flag">
               <span>{m.failed}</span>
-              <button class="link" onclick={() => conn.retryMessage(channel.id, m.id)}>Send again</button>
+              <button class="link" onclick={() => retry(m)}>Send again</button>
               <button class="link" onclick={() => conn.discardMessage(channel.id, m.id)}>Discard</button>
             </p>
           {/if}
@@ -581,8 +671,51 @@
   {#if !timedOutUntil && !conn.can(channel.id, 'send')}
     <p class="notice quiet" role="status" data-testid="read-only">You can read here, but not write.</p>
   {/if}
-  <div class="composer" hidden={!!timedOutUntil || !conn.can(channel.id, 'send')}>
+  {#if chips.length}
+    <ul class="pending">
+      {#each chips as c (c.stop)}
+        <li data-testid="chip" data-state={c.error ? 'failed' : c.done ? 'done' : 'uploading'}>
+          <span class="name truncate">{c.file.name}</span>
+          {#if c.error}
+            <span class="error-text">{c.error}</span>
+          {:else if !c.done}
+            <progress value={c.sent} max={c.of}></progress>
+          {:else}
+            <span class="hint">{formatBytes(c.file.size)}</span>
+          {/if}
+          <label class="hint"><input type="checkbox" data-testid="chip-spoiler" bind:checked={c.spoiler} /> Spoiler</label>
+          <button class="icon-btn" aria-label="Remove {c.file.name}" data-testid="chip-remove" onclick={() => removeChip(c)}>
+            <Icon name="x" size={14} />
+          </button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+  <div
+    class="composer"
+    hidden={!!timedOutUntil || !conn.can(channel.id, 'send')}
+    role="presentation"
+    ondragover={(e) => canAttach && e.preventDefault()}
+    ondrop={onDrop}
+  >
+    {#if canAttach}
+      <button class="icon-btn" aria-label="Attach files" data-testid="attach" onclick={() => fileInput?.click()}>
+        <Icon name="clip" />
+      </button>
+      <input
+        bind:this={fileInput}
+        type="file"
+        multiple
+        hidden
+        data-testid="attach-file"
+        onchange={(e) => {
+          addFiles(e.currentTarget.files ?? []);
+          e.currentTarget.value = '';
+        }}
+      />
+    {/if}
     <textarea
+      onpaste={onPaste}
       oninput={findSuggest}
       onclick={findSuggest}
       onkeyup={(e) => {
@@ -601,8 +734,15 @@
     {#if draft.length > MAX_CONTENT_LEN - 400}
       <span class="count hint">{MAX_CONTENT_LEN - draft.length}</span>
     {/if}
-    {#if draft.trim()}
-      <button class="icon-btn send" aria-label="Send" data-testid="send" onclick={send}>
+    {#if draft.trim() || chips.length}
+      <button
+        class="icon-btn send"
+        aria-label="Send"
+        data-testid="send"
+        disabled={waiting}
+        title={waiting ? 'Waiting for the files to arrive' : undefined}
+        onclick={send}
+      >
         <Icon name="send" />
       </button>
     {/if}
@@ -934,6 +1074,29 @@
 
   textarea::placeholder {
     color: var(--text-3);
+  }
+
+  .pending {
+    display: grid;
+    gap: var(--s1);
+    padding: 0 var(--s4) var(--s2);
+    list-style: none;
+  }
+
+  .pending li {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    font-size: var(--fs-s);
+  }
+
+  .pending .name {
+    flex: 0 1 220px;
+  }
+
+  .pending progress {
+    flex: 1;
+    max-width: 160px;
   }
 
   .count {

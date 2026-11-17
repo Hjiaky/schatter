@@ -207,6 +207,58 @@ try {
   await messageRow(gus, 'Noted.').getByTestId('reply-quote').filter({ hasText: 'Olivia: Some plain words.' }).waitFor();
   step('an edit replaces the text everywhere and verifies');
 
+  // --- files --------------------------------------------------------------
+  const png = Buffer.from(
+    await olivia.evaluate(async () => {
+      const c = document.createElement('canvas');
+      c.width = 40;
+      c.height = 30;
+      const g = c.getContext('2d');
+      g.fillStyle = '#c33';
+      g.fillRect(0, 0, 40, 30);
+      const blob = await new Promise((ok) => c.toBlob(ok, 'image/png'));
+      return Array.from(new Uint8Array(await blob.arrayBuffer()));
+    }),
+  );
+  await olivia.getByTestId('attach').waitFor();
+  await olivia.getByTestId('attach-file').setInputFiles({ name: 'red.png', mimeType: 'image/png', buffer: png });
+  await olivia.locator('[data-testid="chip"][data-state="done"]').waitFor();
+  await olivia.getByTestId('composer').fill('A picture.');
+  await olivia.getByTestId('composer').press('Enter');
+  await olivia.getByTestId('chip').waitFor({ state: 'detached' });
+  const pictured = messageRow(gus, 'A picture.');
+  const img = pictured.getByTestId('file-image').locator('img');
+  await waitFor('the thumbnail to load', async () => (await img.evaluate((i) => i.naturalWidth).catch(() => 0)) > 0);
+  await waitFor('the picture message to verify', async () => (await pictured.getAttribute('data-verified')) === 'true');
+  await pictured.getByTestId('file-image').click();
+  await gus.getByTestId('viewer').waitFor();
+  await gus.keyboard.press('Escape');
+  await gus.getByTestId('viewer').waitFor({ state: 'detached' });
+  step('a picture attached to a message shows as a thumbnail for the others');
+
+  await olivia.getByTestId('attach-file').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('some notes\n') });
+  await olivia.locator('[data-testid="chip"][data-state="done"]').waitFor();
+  // A message with files and no text goes out as it is.
+  await olivia.getByTestId('send').click();
+  const noteTile = gus.getByTestId('file-tile').filter({ hasText: 'notes.txt' });
+  await noteTile.waitFor();
+  if (!(await noteTile.innerText()).includes('11 B')) throw new Error('the tile does not say how big the file is');
+  const href = await noteTile.getByTestId('file-download').getAttribute('href');
+  const body = await gus.evaluate(async (u) => (await fetch(u)).text(), href);
+  if (body !== 'some notes\n') throw new Error(`the download returned ${JSON.stringify(body)}`);
+  step('a file that is no picture is offered for download');
+
+  await olivia.getByTestId('attach-file').setInputFiles({ name: 'secret.png', mimeType: 'image/png', buffer: png });
+  await olivia.getByTestId('chip-spoiler').click();
+  await olivia.locator('[data-testid="chip"][data-state="done"]').waitFor();
+  await olivia.getByTestId('composer').fill('Do not look.');
+  await olivia.getByTestId('composer').press('Enter');
+  const covered = messageRow(gus, 'Do not look.');
+  await covered.getByTestId('file-spoiler').waitFor();
+  await covered.getByTestId('file-spoiler').click();
+  await covered.getByTestId('file-spoiler').waitFor({ state: 'detached' });
+  step('a spoiler stays covered until clicked');
+
   // Gus looks elsewhere; Olivia mentions him.
   await gus.getByTestId('server-menu').click();
   await gus.getByTestId('menu-notifications').click();
@@ -314,6 +366,7 @@ try {
   await gus.getByTestId('member-message').click();
   await gus.getByTestId('channel-title').filter({ hasText: 'Olivia' }).waitFor();
   await gus.getByTestId('dm-notice').waitFor();
+  if ((await gus.getByTestId('attach').count()) !== 0) throw new Error('a direct message offers files');
   await say(gus, 'Psst, only for you.');
   await olivia.getByTestId('dm-badge').filter({ hasText: '1' }).waitFor();
   await olivia.getByTestId(`dm-${gusId}`).click();

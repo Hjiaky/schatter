@@ -20,10 +20,11 @@ where it is going. Sections marked **planned** are not implemented.
 3. **Authors sign what they say.** Every message carries its author's
    signature. Servers order and store messages but cannot forge or alter them.
    This is the property federation and mesh relaying are built on.
-4. **One binary, one file, one port number.** The server is a single
+4. **One binary, one data directory, one port number.** The server is a single
    executable containing the web client and its own HTTPS, storing everything
-   in one SQLite file, listening on one port number (TCP for the app, UDP for
-   voice).
+   in one data directory (a SQLite file, and the files people attach to
+   messages next to it), listening on one port number (TCP for the app, UDP
+   for voice).
 5. **Nothing phones home.** No telemetry, no CDN, no external fonts, no STUN
    or TURN service operated by someone else.
 

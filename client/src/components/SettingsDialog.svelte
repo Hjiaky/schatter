@@ -175,6 +175,10 @@
       <span>People without a picture get a small face that talks, instead of their initials</span>
     </label>
     {#if pictureError}<p class="error-text" role="alert">{pictureError}</p>{/if}
+    <label class="check">
+      <input type="checkbox" data-testid="strip-location" bind:checked={s.stripLocation} onchange={() => changed(false)} />
+      <span>Remove location data from photos before they are sent</span>
+    </label>
   </section>
 
   <section>

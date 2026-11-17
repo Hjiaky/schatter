@@ -1,0 +1,162 @@
+<script lang="ts" module>
+  import { SvelteSet } from 'svelte/reactivity';
+  // Spoilers a reader has uncovered; kept until the page is reloaded.
+  const revealed = new SvelteSet<string>();
+</script>
+
+<script lang="ts">
+  import type { ServerConn, ShownFile, UiMessage } from '../lib/server.svelte';
+  import { formatBytes } from '../lib/util';
+  import Icon from './Icon.svelte';
+  import Modal from './Modal.svelte';
+
+  let { conn, message }: { conn: ServerConn; message: UiMessage } = $props();
+
+  const files = $derived(conn.filesOf(message));
+  let viewing = $state<ShownFile | null>(null);
+
+  const isPicture = (f: ShownFile) => !!f.t && f.m.startsWith('image/');
+  const key = (f: ShownFile) => `${message.id}:${f.h}`;
+</script>
+
+{#if files.length}
+  <div class="files">
+    {#each files as f (f.h)}
+      {#if f.gone}
+        <p class="hint" data-testid="file-gone">File removed</p>
+      {:else}
+        <div class="item">
+          {#if isPicture(f)}
+            <button
+              class="picture"
+              data-testid="file-image"
+              style:aspect-ratio="{f.w} / {f.ht}"
+              style:width="{f.w}px"
+              aria-label="Open {f.name}"
+              onclick={() => (viewing = f)}
+            >
+              {#await conn.checkedUrl(f.t!, f.name)}
+                <span class="hint">Loading</span>
+              {:then url}
+                <img src={url} alt={f.name} />
+              {:catch e}
+                <span class="error-text">{e.message}</span>
+              {/await}
+            </button>
+          {:else if f.m.startsWith('video/')}
+            <!-- svelte-ignore a11y_media_has_caption -->
+            <video controls preload="none" src={conn.fileUrl(f.h, f.name)}></video>
+          {:else if f.m.startsWith('audio/')}
+            <audio controls preload="none" src={conn.fileUrl(f.h, f.name)}></audio>
+          {:else}
+            <div class="tile" data-testid="file-tile">
+              <Icon name="file" size={24} />
+              <span class="name truncate">{f.name}</span>
+              <span class="hint">{formatBytes(f.s)}</span>
+              <a
+                class="icon-btn"
+                data-testid="file-download"
+                aria-label="Download {f.name}"
+                href={conn.fileUrl(f.h, f.name)}
+                download={f.name}
+              >
+                <Icon name="download" />
+              </a>
+            </div>
+          {/if}
+          {#if f.sp && !revealed.has(key(f))}
+            <button class="cover" data-testid="file-spoiler" onclick={() => revealed.add(key(f))}>Spoiler, click to show</button>
+          {/if}
+        </div>
+      {/if}
+    {/each}
+  </div>
+{/if}
+
+{#if viewing}
+  {@const f = viewing}
+  <Modal title={f.name} wide onclose={() => (viewing = null)}>
+    <div class="viewer" data-testid="viewer">
+      {#await conn.checkedUrl(f.h, f.name)}
+        <p class="hint">Loading</p>
+      {:then url}
+        <img src={url} alt={f.name} />
+      {:catch e}
+        <p class="error-text">{e.message}</p>
+      {/await}
+      <a href={conn.fileUrl(f.h, f.name)} target="_blank" rel="noopener">Open original</a>
+    </div>
+  </Modal>
+{/if}
+
+<style>
+  .files {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s2);
+    margin-top: var(--s1);
+  }
+
+  .item {
+    position: relative;
+    max-width: 100%;
+    overflow: hidden;
+    border-radius: var(--radius-s);
+  }
+
+  .picture {
+    display: block;
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    background: var(--bg-3);
+    cursor: zoom-in;
+  }
+
+  .picture img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  video {
+    max-width: min(100%, 420px);
+  }
+
+  .tile {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    padding: var(--s2) var(--s3);
+    background: var(--bg-2);
+    border-radius: var(--radius-s);
+    max-width: 360px;
+  }
+
+  .name {
+    min-width: 0;
+  }
+
+  .cover {
+    position: absolute;
+    inset: 0;
+    border: 0;
+    color: var(--text);
+    font-size: var(--fs-s);
+    background: color-mix(in srgb, var(--bg-3) 60%, transparent);
+    backdrop-filter: blur(16px);
+    cursor: pointer;
+  }
+
+  .viewer {
+    display: grid;
+    gap: var(--s3);
+    justify-items: start;
+  }
+
+  .viewer img {
+    max-width: 100%;
+    max-height: 70vh;
+  }
+</style>
