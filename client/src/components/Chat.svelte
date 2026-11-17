@@ -640,7 +640,7 @@
   />
 {/if}
 
-<footer>
+<footer class:older={!!log?.moreAfter}>
   {#if log?.moreAfter}
     <button
       class="present chip"
@@ -954,7 +954,12 @@
     flex: 1;
   }
 
-  /* Rides the top edge of the footer, over the messages it leads away from. */
+  /* Rides the top edge of the footer, over the messages it leads away from.
+     The footer makes room, so the chip does not touch what is written below it. */
+  footer.older {
+    padding-top: calc(var(--h-chip) / 2 + var(--s2));
+  }
+
   .present {
     position: absolute;
     top: 0;
@@ -1112,7 +1117,7 @@
   textarea {
     flex: 1;
     min-width: 0;
-    min-height: 32px;
+    min-height: var(--h-icon);
     max-height: 200px;
     padding: 4px 0;
     border: 0;

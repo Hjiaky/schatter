@@ -70,7 +70,7 @@
     display: grid;
     place-items: center;
     width: 40px;
-    height: 40px;
+    height: var(--h-control);
     flex: none;
     border-radius: 50%;
     color: var(--text-2);

@@ -365,7 +365,7 @@
     display: flex;
     align-items: center;
     gap: var(--s2);
-    min-height: 32px;
+    min-height: var(--h-icon);
     padding: 0 var(--s2);
     border-radius: var(--radius-s);
     color: var(--text-2);
@@ -412,7 +412,7 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr) 72px 96px minmax(0, 96px) 36px;
     align-items: center;
-    min-height: 36px;
+    min-height: var(--h-row);
     border-radius: var(--radius-s);
   }
 
@@ -437,7 +437,7 @@
   }
 
   .folder {
-    min-height: 36px;
+    min-height: var(--h-row);
   }
 
   @media (max-width: 640px) {

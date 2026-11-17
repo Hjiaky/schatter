@@ -601,7 +601,7 @@
     align-items: center;
     gap: var(--s2);
     width: 100%;
-    height: 40px;
+    height: var(--h-control);
     padding: 0 var(--s2);
     border-radius: var(--radius-s);
     font-weight: var(--w-strong);
@@ -655,7 +655,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    height: 32px;
+    height: var(--h-icon);
     padding-left: var(--s2);
   }
 
@@ -686,7 +686,7 @@
     display: flex;
     align-items: center;
     gap: var(--s2);
-    height: 36px;
+    height: var(--h-row);
     padding: 0 var(--s2);
     border-radius: var(--radius-s);
   }
@@ -704,7 +704,7 @@
   .reveal {
     opacity: 0;
     width: 28px;
-    height: 28px;
+    height: var(--h-small);
     margin-right: var(--s1);
   }
 
@@ -742,7 +742,7 @@
 
   .screen {
     width: 28px;
-    height: 28px;
+    height: var(--h-small);
     margin-right: var(--s1);
     flex: none;
   }
@@ -764,7 +764,7 @@
     gap: var(--s2);
     flex: 1;
     min-width: 0;
-    height: 32px;
+    height: var(--h-icon);
     padding: 0 var(--s2);
     border-radius: var(--radius-s);
     font-size: var(--fs-s);

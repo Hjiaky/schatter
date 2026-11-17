@@ -381,7 +381,7 @@
 
   .editor input[type='color'] {
     width: 40px;
-    height: 40px;
+    height: var(--h-control);
     padding: 0;
     border: 0;
     background: none;

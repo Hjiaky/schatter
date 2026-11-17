@@ -640,7 +640,7 @@
 
   .key {
     flex: 1;
-    min-height: 40px;
+    min-height: var(--h-control);
     display: flex;
     align-items: center;
     color: var(--text-2);
@@ -656,7 +656,7 @@
     display: flex;
     align-items: center;
     gap: var(--s3);
-    min-height: 32px;
+    min-height: var(--h-icon);
     color: var(--text-2);
     cursor: pointer;
   }
@@ -765,7 +765,7 @@
   .meter {
     position: relative;
     display: block;
-    height: 28px;
+    height: var(--h-small);
     border-radius: var(--radius-s);
     background: var(--fill);
     overflow: hidden;
@@ -800,14 +800,14 @@
   .meter input::-webkit-slider-thumb {
     appearance: none;
     width: 4px;
-    height: 28px;
+    height: var(--h-small);
     border-radius: var(--radius-full);
     background: var(--text);
   }
 
   .meter input::-moz-range-thumb {
     width: 4px;
-    height: 28px;
+    height: var(--h-small);
     border: 0;
     border-radius: var(--radius-full);
     background: var(--text);

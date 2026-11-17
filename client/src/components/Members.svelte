@@ -266,7 +266,7 @@
   }
 
   .head {
-    height: 32px;
+    height: var(--h-icon);
     display: flex;
     align-items: center;
     padding-left: var(--s2);
@@ -287,7 +287,7 @@
     align-items: center;
     gap: var(--s3);
     width: 100%;
-    height: 40px;
+    height: var(--h-control);
     padding: 0 var(--s2);
     border-radius: var(--radius-s);
     color: var(--text-2);

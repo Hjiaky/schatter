@@ -201,25 +201,25 @@
 
 [data-theme='dawn'] {
   color-scheme: light;
-  --surface-rail: #f2d0c8;
-  --surface-side: #fbd9d0;
-  --surface: #ffe4db;
-  --fill: #f6d4cb;
-  --fill-hover: #eac8c0;
+  --surface-rail: #e9d5c8;
+  --surface-side: #f1ddd0;
+  --surface: #fde8dc;
+  --fill: #ecd8cb;
+  --fill-hover: #e0cdc0;
   --ring: rgb(90 40 30 / 0.12);
   --shadow: 0 8px 32px rgb(100 50 40 / 0.18);
 
-  --text: #38231d;
-  --text-2: #614943;
-  --text-3: #715751;
+  --text: #33261d;
+  --text-2: #5b4c43;
+  --text-3: #6a5b51;
 
-  --accent-l: 0.438;
-  --accent-c: 0.085;
-  --accent-h: 200;
+  --accent-l: 0.442;
+  --accent-c: 0.1;
+  --accent-h: 315;
   --accent-lift: -0.05;
-  --on-accent: #ffe4db;
-  --danger: #a73439;
-  --on-danger: #ffe4db;
+  --on-accent: #fde8dc;
+  --danger: #a8353a;
+  --on-danger: #fde8dc;
   --live: var(--accent);
   --veil: rgb(80 45 40 / 0.34);
 }

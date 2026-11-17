@@ -1,4 +1,4 @@
-import type { Accent } from './themes';
+import { type Accent, THEMES } from './themes';
 import { loadJson, saveJson } from './util';
 
 const KEY = 'schatter.settings';
@@ -115,7 +115,8 @@ function load(): SettingsData {
       ([, v]) => typeof v === 'string' && /^\d+\.\d+\.\d+$/.test(v),
     ),
   ) as Record<string, string>;
-  if (typeof data.theme !== 'string' || !data.theme) data.theme = 'system';
+  // A theme this version does not have (a newer one was here before): the system decides.
+  if (!THEMES.some((t) => t.id === data.theme)) data.theme = 'system';
   const a = data.accent as Partial<Accent> | null;
   data.accent =
     a && typeof a === 'object' && Number.isFinite(a.hue) && Number.isFinite(a.chroma)

@@ -1,5 +1,5 @@
 // Holds every stylesheet to the tokens: no colour, type size, weight, radius,
-// layer or duration of its own, no variable that nobody defines, no breakpoint
+// control height, layer or duration of its own, no variable that nobody defines, no breakpoint
 // outside the three. docs/design/identity.md, section 10.1.
 //
 //   node client/scripts/style.check.mjs
@@ -75,6 +75,10 @@ const rules = [
       !value.split(/\s+/).every((v) => /^(0|50%|inherit|var\(--radius(-xs|-s|-l|-full)?\))$/.test(v))
         ? value
         : null,
+  },
+  {
+    name: 'the height of a control, written out (--h-control, -row, -icon, -small, -chip, -count)',
+    test: (prop, value) => (/^(min-)?height$/.test(prop) && /^(40|36|32|28|26|18)px$/.test(value) ? value : null),
   },
   {
     // 0, 1 and -1 order things inside one component; anything above is a layer of the app.

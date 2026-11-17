@@ -244,7 +244,7 @@ button follow, because they are all the accent.
 | `paper` | Paper | A warmer light theme: sepia paper, ink-blue accent |
 | `plum` | Plum | Aubergine ground, gold accent |
 | `tide` | Tide | Night-sea ground, aqua accent |
-| `dawn` | Dawn | Light, rose-peach ground, deep teal accent |
+| `dawn` | Dawn | Light, peach ground, plum accent |
 
 The last three are the "colourful" ones. Their grounds carry a hue at a chroma of about 0.04;
 writing and controls are tinted the same way, so the room is coloured evenly rather than
@@ -343,6 +343,7 @@ new dependency. `pnpm --dir client check` runs the first two after `svelte-check
   such as `hsl(var(--h) 16% 42%)`, is a token;
 - `font-size`, `font-weight`, `border-radius`, `z-index` or a duration that is not a token
   (allowed: `0`, `50%`, `inherit`, `em` sizes);
+- a `height` or `min-height` that is one of the six control heights, written as pixels;
 - a `var(--name)` that nothing defines;
 - a media query width that is not one of the three breakpoints.
 

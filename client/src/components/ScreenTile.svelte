@@ -177,7 +177,7 @@
     display: flex;
     align-items: center;
     gap: var(--s2);
-    min-height: 40px;
+    min-height: var(--h-control);
     padding: var(--s4) var(--s3) var(--s1);
     font-size: var(--fs-s);
     color: var(--on-media);
