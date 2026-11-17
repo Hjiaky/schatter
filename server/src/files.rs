@@ -107,6 +107,8 @@ pub enum Piece {
 
 struct Open {
     user: String,
+    /// The id of the `file_begin` that asked for it, for `file_cancel`.
+    begin: String,
     size: u64,
     hash: String,
     written: u64,
@@ -134,15 +136,15 @@ enum Written {
     Piece(Piece),
     /// The last piece is in place; only the database row is missing.
     Kept {
-        open: Open,
+        open: Box<Open>,
         mime: &'static str,
     },
 }
 
 impl Tickets {
-    /// A ticket for `user` to upload `size` bytes of `hash`; `None` when
-    /// they have four open already.
-    pub fn open(&self, user: &str, size: u64, hash: &str) -> Option<String> {
+    /// A ticket for `user` to upload `size` bytes of `hash`, asked for by
+    /// the `file_begin` called `begin`; `None` when they have four open already.
+    pub fn open(&self, user: &str, begin: &str, size: u64, hash: &str) -> Option<String> {
         let mut open = locked(&self.open);
         if open.values().filter(|o| o.user == user).count() >= TICKETS_PER_MEMBER {
             return None;
@@ -152,6 +154,7 @@ impl Tickets {
             ticket.clone(),
             Open {
                 user: user.to_owned(),
+                begin: begin.to_owned(),
                 size,
                 hash: hash.to_owned(),
                 written: 0,
@@ -165,6 +168,28 @@ impl Tickets {
     /// A ticket nobody will use after all.
     pub fn close(&self, ticket: &str) {
         locked(&self.open).remove(ticket);
+    }
+
+    /// Ends what `user` began as `begin`; an id that names nothing is no error.
+    pub fn cancel(&self, store: &Store, user: &str, begin: &str) {
+        self.end(store, |o| o.user == user && o.begin == begin);
+    }
+
+    /// Ends every upload of `user`: they went offline or are no longer a member.
+    pub fn close_user(&self, store: &Store, user: &str) {
+        self.end(store, |o| o.user == user);
+    }
+
+    /// Drops the matching tickets and what they wrote. A piece being written
+    /// for one of them finds its ticket gone and removes its file itself.
+    fn end(&self, store: &Store, gone: impl Fn(&Open) -> bool) {
+        locked(&self.open).retain(|ticket, o| {
+            let keep = !gone(o);
+            if !keep {
+                let _ = std::fs::remove_file(store.tmp(ticket));
+            }
+            keep
+        });
     }
 
     /// Sizes of the open tickets: room the quota has promised already.
@@ -265,7 +290,7 @@ impl Tickets {
             match read {
                 Ok(_) => Written::Kept {
                     mime: crate::media::kind(&head).0,
-                    open: o,
+                    open: Box::new(o),
                 },
                 Err(e) => drop_it(&e),
             }
@@ -311,10 +336,10 @@ mod tests {
         let tickets = Tickets::default();
         assert_eq!(tickets.pending_bytes(), 0);
         for size in [10, 20, 30, 40] {
-            assert!(tickets.open("u", size, "h").is_some());
+            assert!(tickets.open("u", "b", size, "h").is_some());
         }
-        assert!(tickets.open("u", 50, "h").is_none());
-        assert!(tickets.open("other", 5, "h").is_some());
+        assert!(tickets.open("u", "b", 50, "h").is_none());
+        assert!(tickets.open("other", "b", 5, "h").is_some());
         assert_eq!(tickets.pending_bytes(), 105);
     }
 
@@ -327,8 +352,8 @@ mod tests {
         let db = crate::db::Db::in_memory().unwrap();
         let tickets = Tickets::default();
         let old = Instant::now() - TICKET_LIFETIME - std::time::Duration::from_secs(1);
-        let busy = tickets.open("u", 10, "h").unwrap();
-        let idle = tickets.open("u", 10, "h").unwrap();
+        let busy = tickets.open("u", "b", 10, "h").unwrap();
+        let idle = tickets.open("u", "b", 10, "h").unwrap();
         for t in [&busy, &idle] {
             tickets.open.lock().unwrap().get_mut(t).unwrap().started = old;
         }

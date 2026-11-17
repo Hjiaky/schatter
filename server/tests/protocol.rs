@@ -1991,8 +1991,14 @@ fn blob(len: usize) -> Vec<u8> {
 impl Client {
     /// Asks to upload; returns the `file_ticket` or the `error`.
     async fn begin(&mut self, channel: &str, size: u64, sha256: &str) -> Value {
+        self.begin_as("fileidfileidfile1", channel, size, sha256)
+            .await
+    }
+
+    /// `begin` with the id the request goes by.
+    async fn begin_as(&mut self, id: &str, channel: &str, size: u64, sha256: &str) -> Value {
         self.send(json!({
-            "t": "file_begin", "id": "fileidfileidfile1", "channel": channel,
+            "t": "file_begin", "id": id, "channel": channel,
             "size": size, "sha256": sha256,
         }))
         .await;
@@ -2197,6 +2203,80 @@ async fn files_are_uploaded_in_pieces() {
     let (s, head, _) = http(&server, "PUT", "/api/upload/nosuchticket?at=0", b"x").await;
     assert_eq!(s, 404);
     assert!(head.contains("access-control-allow-origin: *"), "{head}");
+}
+
+#[tokio::test]
+async fn tickets_end_with_a_cancel_a_disconnect_or_a_kick() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    let file = blob(CHUNK + 100);
+    let hash = sha256(&file);
+    let tmp = |ticket: &Value| {
+        let url = ticket["url"].as_str().unwrap();
+        server
+            .dir
+            .join("files/tmp")
+            .join(url.rsplit('/').next().unwrap())
+    };
+
+    // Four open, the first one half sent.
+    let mut first = Value::Null;
+    for i in 0..4 {
+        let id = format!("cancelcancel{i:05}");
+        let ticket = mia.begin_as(&id, &text, file.len() as u64, &hash).await;
+        assert_eq!(ticket["t"], "file_ticket", "{ticket}");
+        if i == 0 {
+            first = ticket;
+        }
+    }
+    let (s, _, _) = http(&server, "PUT", &put_url(&first, 0), &file[..CHUNK]).await;
+    assert_eq!(s, 204);
+    assert!(tmp(&first).exists());
+    assert_eq!(mia.begin_with(&text, &file).await["code"], "rate_limited");
+
+    // An unknown id, or someone else's, changes nothing. (Max's round trip
+    // makes sure his cancel was handled before Mia asks again.)
+    mia.send(json!({"t": "file_cancel", "id": "nosuchbeginid0001"}))
+        .await;
+    max.send(json!({"t": "file_cancel", "id": "cancelcancel00000"}))
+        .await;
+    assert_eq!(max.begin_with(&text, b"x").await["t"], "file_ticket");
+    assert_eq!(mia.begin_with(&text, &file).await["code"], "rate_limited");
+
+    // Mia's own cancel ends the ticket and frees its place.
+    mia.send(json!({"t": "file_cancel", "id": "cancelcancel00000"}))
+        .await;
+    assert_eq!(mia.begin_with(&text, &file).await["t"], "file_ticket");
+    assert!(!tmp(&first).exists());
+    let (s, _, _) = http(&server, "PUT", &put_url(&first, CHUNK), &file[CHUNK..]).await;
+    assert_eq!(s, 404);
+
+    // Gone offline: nobody is left to finish them.
+    let key = mia.key.clone();
+    let mia_id = mia.id.clone();
+    drop(mia);
+    loop {
+        let update = owner.recv_t("member").await;
+        if update["member"]["id"] == mia_id.as_str() && update["member"]["online"] == false {
+            break;
+        }
+    }
+    let (mut mia, _) = again(&server, &key, "Mia").await;
+    for i in 0..4 {
+        let id = format!("againagain{i:07}");
+        let ticket = mia.begin_as(&id, &text, file.len() as u64, &hash).await;
+        assert_eq!(ticket["t"], "file_ticket", "{ticket}");
+    }
+
+    // A kicked member's ticket stops working at once.
+    let ticket = max.begin_with(&text, &file).await;
+    owner
+        .acted(json!({"k": "kick", "user": max.id, "reason": "test"}))
+        .await;
+    let (s, _, _) = http(&server, "PUT", &put_url(&ticket, 0), &file[..CHUNK]).await;
+    assert_eq!(s, 404);
 }
 
 #[tokio::test]

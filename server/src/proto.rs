@@ -661,6 +661,10 @@ pub enum ClientMsg {
         size: u64,
         sha256: String,
     },
+    /// The upload begun as `id` was given up; its ticket can go.
+    FileCancel {
+        id: String,
+    },
     /// The files of a channel, for those who manage its messages.
     FilesList {
         channel: String,

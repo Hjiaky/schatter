@@ -627,6 +627,11 @@ impl Conn {
                 .file_begin(&me, &id, &channel, size, &sha256)
                 .map_err(|r| r.with_ref(&id)),
 
+            ClientMsg::FileCancel { id } => {
+                app.tickets.cancel(&app.files, &self.user, &id);
+                Ok(())
+            }
+
             ClientMsg::Act { id, ts, act, sig } => self
                 .act(&me, &id, ts, &act, &sig)
                 .map_err(|r| r.with_ref(&id)),
@@ -1094,7 +1099,7 @@ impl Conn {
             ));
         }
         // The ticket first: a refused fifth one must not use up the day.
-        let Some(ticket) = app.tickets.open(&self.user, size, sha256) else {
+        let Some(ticket) = app.tickets.open(&self.user, id, size, sha256) else {
             return Err(Reject::new(
                 "rate_limited",
                 "Finish the uploads you started first.",

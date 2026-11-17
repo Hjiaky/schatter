@@ -144,7 +144,8 @@ http  server → 204                     piece stored
               201                      last piece stored, size and hash match
               409 + {"at": n}          wrong offset; n is what the server has
               422                      size or hash wrong; the upload is discarded
-              404                      no such ticket (expired, used, server restarted)
+              404                      no such ticket (expired, used, cancelled, server restarted)
+ws    client → file_cancel {id}        the upload begun as `id` is given up
 ws    client → send {…, meta: {"files":[…], "dir":"/maps"}}
 ```
 
@@ -155,6 +156,11 @@ ws    client → send {…, meta: {"files":[…], "dir":"/maps"}}
 - `url` is `{base}/api/upload/{ticket}`. The ticket is 128 random bits and is the whole proof:
   no other credential is sent. It lives in memory, bound to user, size and hash, for 30 minutes
   or until the upload ends either way. At most 4 open tickets per member.
+- A ticket also ends, with what it wrote, when its member sends `file_cancel` with the id of its
+  `file_begin` (the client does when an upload is removed or fails for good; an unknown id is
+  ignored), when the member's last connection closes, and when the member is kicked, banned or
+  leaves. An abandoned upload would otherwise hold one of the four places for 30 minutes. The
+  day's bytes stay counted. The hourly task also drops tickets that ran out.
 - Pieces are sent one after the other. `limits.upload_chunk` is 512 KiB, so the upload passes a
   proxy with a 1 MB body limit. The server appends a piece only when `at` equals what it has,
   hashes while writing, and never accepts more than `size` bytes.

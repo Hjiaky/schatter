@@ -473,6 +473,9 @@ impl App {
         let offline = !hub.sessions.values().any(|s| s.user == removed.user);
         if offline {
             keys_offline(&mut hub.keys, &removed.user, Instant::now());
+            drop(hub);
+            // Nobody is left to finish them, and their place counts against the member.
+            self.tickets.close_user(&self.files, &removed.user);
         }
         offline
     }
@@ -640,6 +643,7 @@ impl App {
     /// what is already queued for them and `reason`.
     pub fn close_user(&self, user: &str, reason: Option<&ServerMsg>) {
         let reason = reason.map(frame);
+        self.tickets.close_user(&self.files, user);
         let mut hub = self.hub();
         hub.keys.retain(|_, k| k.user != user);
         for s in hub.sessions.values().filter(|s| s.user == user) {
