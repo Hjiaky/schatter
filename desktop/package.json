@@ -6,9 +6,31 @@
   "type": "module",
   "scripts": {
     "start": "electron .",
-    "check": "node check.mjs"
+    "check": "node check.mjs",
+    "dist": "node build.mjs"
   },
   "devDependencies": {
-    "electron": "^44.0.0"
+    "electron": "^44.0.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "de.schatter.desktop",
+    "productName": "Schatter",
+    "files": [
+      "main.js",
+      "preload.js",
+      "icons/*.png",
+      "client/**"
+    ],
+    "linux": {
+      "target": "AppImage",
+      "artifactName": "Schatter-${version}.${ext}",
+      "category": "Network"
+    },
+    "win": {
+      "target": "nsis",
+      "artifactName": "Schatter-${version}-setup.${ext}"
+    },
+    "publish": null
   }
 }

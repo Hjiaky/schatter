@@ -120,6 +120,24 @@ docker run -d --name schatter -p 443:443/tcp -p 443:443/udp -v schatter-data:/da
 `SCHATTER_VOICE_IP` is required in a container, because the server cannot see
 the host's address from inside.
 
+## Desktop app: releases
+
+The desktop app (`desktop/`) is released as an AppImage and a Windows
+installer. To cut a release:
+
+1. Bump `version` in `desktop/package.json` and commit.
+2. Tag it `v<version>` (it must match, or the workflow fails) and push the tag.
+
+`.github/workflows/release.yml` builds both packages, runs the app's checks on
+Linux, and publishes `Schatter-<version>.AppImage`,
+`Schatter-<version>-setup.exe` and `SHA256SUMS` as a GitHub release. The
+packages are not signed.
+
+To verify a download: `sha256sum -c SHA256SUMS`.
+
+A server offers the app to its users when the two files are in
+`data/desktop/` next to its database, under exactly these names.
+
 ## Development
 
 ```bash

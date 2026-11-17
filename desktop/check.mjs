@@ -8,7 +8,8 @@ const csp = rs.match(/const CSP: &str = "((?:[^"\\]|\\.|\\\n)*)"/)[1].replace(/\
 
 const names = ['origin', 'bridge', 'permission', 'navigation', 'csp', 'single', 'tray', 'keys', 'keys-refused', 'key-event', 'keys-rule', 'notify', 'close'];
 // CI has no display. Locally the window opens briefly.
-const args = ['.', '--auto', ...(process.env.CI ? ['--ozone-platform=headless'] : [])];
+// --no-sandbox: ubuntu-latest forbids the unprivileged user namespaces Electron's sandbox needs.
+const args = ['.', '--auto', ...(process.env.CI ? ['--ozone-platform=headless', '--no-sandbox'] : [])];
 const child = spawn('node_modules/.bin/electron', args, {
   cwd: import.meta.dirname,
   env: { ...process.env, SCHATTER_CSP: csp },
