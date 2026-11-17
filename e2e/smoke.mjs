@@ -90,6 +90,8 @@ async function person(name, url, viewport = { width: 1280, height: 800 }, from =
     viewport,
     colorScheme,
     deviceScaleFactor: shots ? 2 : 1,
+    // A picture shows things as they come to rest, not halfway through a fade.
+    reducedMotion: shots ? 'reduce' : 'no-preference',
   });
   // Headless browsers have no screen to capture; stand in a moving picture
   // with sound for it.
@@ -170,7 +172,7 @@ try {
   await olivia.keyboard.press('Escape');
   step('owner creates an invite link');
 
-  const stranger = await browser.newContext({ colorScheme, deviceScaleFactor: shots ? 2 : 1 });
+  const stranger = await browser.newContext({ colorScheme, deviceScaleFactor: shots ? 2 : 1, reducedMotion: shots ? 'reduce' : 'no-preference' });
   await wearTheme(stranger);
   const strangerPage = await stranger.newPage();
   await strangerPage.goto(`http://127.0.0.1:${port}/`);

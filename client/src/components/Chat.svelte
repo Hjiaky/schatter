@@ -640,15 +640,10 @@
   />
 {/if}
 
-<footer class:older={!!log?.moreAfter}>
+<footer>
   {#if log?.moreAfter}
-    <button
-      class="present chip"
-      data-testid="jump-present"
-      title="You are looking at older messages"
-      onclick={() => conn.present(channel.id)}
-    >
-      <Icon name="chevron" size={14} /> Jump to present
+    <button class="present" data-testid="jump-present" onclick={() => conn.present(channel.id)}>
+      You are looking at older messages. <span class="link">Jump to present</span>
     </button>
   {/if}
   {#if editing}
@@ -826,7 +821,6 @@
     transform: translateY(-50%);
     opacity: 0;
     pointer-events: none;
-    transition: opacity var(--dur) var(--ease);
   }
 
   .msg:hover .tools,
@@ -954,23 +948,19 @@
     flex: 1;
   }
 
-  /* Rides the top edge of the footer, over the messages it leads away from.
-     The footer makes room, so the chip does not touch what is written below it. */
-  footer.older {
-    padding-top: calc(var(--h-chip) / 2 + var(--s2));
+  /* A line of writing above the composer: what you are looking at, and the way
+     back. The whole line can be clicked; the way back is what is underlined. */
+  .present {
+    display: block;
+    width: 100%;
+    padding: 0 var(--s3) var(--s2);
+    font-size: var(--fs-s);
+    color: var(--text-3);
+    text-align: center;
   }
 
-  .present {
-    position: absolute;
-    top: 0;
-    left: 50%;
-    z-index: 1;
-    transform: translate(-50%, -50%);
-    font-size: var(--fs-s);
-    color: var(--text-2);
-    box-shadow:
-      0 0 0 1px var(--ring),
-      var(--shadow);
+  .present:hover .link {
+    color: var(--text);
   }
 
   .messages {

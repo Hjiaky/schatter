@@ -288,7 +288,7 @@ components. A component's own `<style>` holds layout: grid, flex, gaps, position
 | Float | `.float`: one corner, a ring and a shadow. A menu stands on `--fill`; a float that holds controls of its own (`.float.ground`: the emoji picker; a dialog) stands on `--surface` |
 | Count | `.count`: unread mentions, on a server and on a channel |
 | Dot | `.dot`: something new, without a number |
-| Chip | `.chip`: a reaction. `aria-pressed="true"` means it is yours |
+| Chip | `.chip`: a reaction. `aria-pressed="true"` means it is yours; its ground is the accent mixed into `--fill`, solid |
 | Toolbar | `.toolbar`: icon buttons that belong together, on one piece of ground |
 | Segmented control | `.seg`: one of a few, all in view |
 | Swatch | `.swatch` (`.small`): a colour somebody chose |
@@ -303,7 +303,8 @@ The message toolbar sat half on the top edge of its message row. It was the most
 detail the app had, and it was there by accident of one `top: -14px`. It is now a rule (L6).
 
 **The rule.** A small control that belongs to an object sits **centred on the edge** of that
-object, and is cut out of what lies behind it by a ring in that colour: class `.rides`
+object, is **solid** (no see-through ground and no fading in: the edge must not show through
+it), and is cut out of what lies behind it by a ring in that colour: class `.rides`
 (`box-shadow: 0 0 0 2px var(--ground, var(--surface))`). `--ground` names what is behind it where
 that is not the main surface. Where it sits is the component's business, and is always "on the
 edge, moved by half of itself", never a number of pixels.
@@ -314,14 +315,14 @@ edge, moved by half of itself", never a number of pixels.
 | Reactions | Bottom edge of the row, where the writing starts | The row ends at the middle of the chips (`margin-bottom` of half a chip on the row, the same negative on the reactions) and keeps the other half free below, so nothing is ever covered. The row grows by half a chip instead of a whole one |
 | Add a reaction | Last in the row of reactions | Shown once a message has a reaction |
 | Unread count on a server | The rim of the round picture | `--ground: var(--surface-rail)` |
-| Jump to present | Top edge of the footer, centred | A chip over the messages it leads away from |
 
 **Reactions at rest.** A row has no visible edge until it is hovered, marked or mentioned. At
 rest the chips sit in the gap between two messages; on hover the row's tone appears and ends at
 their centre line, which mirrors the toolbar at the top.
 
 **Where not.** Primary actions, anything in a dialog or a form, anything larger than
-`--h-icon`. One edge control per corner. A message whose signature failed, or that failed to
+`--h-icon`, and anything that is a sentence: "You are looking at older messages. Jump to present"
+is a line of writing above the composer with the way back underlined (D7). One edge control per corner. A message whose signature failed, or that failed to
 send, keeps its reactions inside the row: the warning comes last and must not be overlapped.
 
 **Touch.** Without hover the toolbar is in the flow and always visible, as before. Reactions are
@@ -415,6 +416,8 @@ Put to the operator on 2026-11-17.
 | D4 | Reactions on the edge? | Built, to be judged from screenshots. |
 | D5 | How does the theme follow the system? | One choice: "Same as the system" means Moss dark or light. No separate day and night pick. |
 | D6 | Is "recognisable in a screenshot" a goal? | Yes, third of three (§1). |
+| D7 | "Jump to present" as a chip on the footer's edge? | No. Tried and seen; it is clickable text. |
+| D8 | May an edge control be see-through? | No. The pressed chip stood on a 16 % tint and the toolbar faded in; both let the row's edge show through. The tint is now mixed into the control's tone, and the toolbar appears at once. |
 
 Decided by the builder, open to objection:
 

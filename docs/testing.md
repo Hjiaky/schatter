@@ -299,10 +299,10 @@ theme, `node e2e/smoke.mjs --shots DIR --theme ID` pictures of the app in one.
   on and next to the accent stays readable everywhere. Untick: the theme's accent is back.
 - [ ] **Edge controls.** Hover a message: the toolbar sits half on the row's top edge. A message
   with reactions: the chips sit half on its bottom edge, under the writing, and never cover the
-  next message. Many reactions on a narrow window wrap; only the last line is on the edge. The
+  next message. Neither lets the row's edge show through, your own reaction included. Many reactions on a narrow window wrap; only the last line is on the edge. The
   last chip adds a reaction.
-- [ ] **Jump to present.** Scroll far up in a long channel: a chip sits on the top edge of the
-  footer and brings you back.
+- [ ] **Jump to present.** Scroll far up in a long channel: a line above the composer says that
+  you are looking at older messages; a click on it brings you back.
 - [ ] **Phone.** Appearance works on a phone; the browser's bar takes the theme's colour.
 - [ ] **Firefox and Safari.** Themes and an own accent look as in Chromium.
 - [ ] **Desktop app.** The window, the launcher and the tab show the new mark (ink ground, moss

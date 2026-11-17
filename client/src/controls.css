@@ -216,7 +216,9 @@
   height: 8px;
 }
 
-/* A small pressable piece of state: a reaction. Pressed means it is yours. */
+/* A small pressable piece of state: a reaction. Pressed means it is yours.
+   Its ground is solid in both states: a chip can ride an edge (below), and an
+   edge must not show through it. */
 .chip {
   display: inline-flex;
   align-items: center;
@@ -237,7 +239,7 @@
 }
 
 .chip[aria-pressed='true'] {
-  background: var(--accent-soft);
+  background: color-mix(in srgb, var(--accent) 16%, var(--fill));
   outline-color: var(--accent);
 }
 
@@ -290,7 +292,7 @@
 /* ---- edge controls ------------------------------------------------------- */
 
 /* A small control that belongs to something rides its edge: centred on the
-   edge, and cut out of what lies behind it by a ring in that colour. Where it
+   edge, solid, and cut out of what lies behind it by a ring in that colour. Where it
    sits is the component's business; --ground names what is behind it where
    that is not the main surface. docs/design/identity.md, section 9. */
 .rides {
