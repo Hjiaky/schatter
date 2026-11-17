@@ -1095,7 +1095,22 @@ impl Conn {
         audit: &Audit<'_>,
         change: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
     ) -> Reply<Option<T>> {
+        self.commit_dropping(audit, |tx| Ok((change(tx)?, Vec::new())))
+    }
+
+    /// Like [`Self::commit`], for a change that may leave blobs unused: it
+    /// returns their hashes too, which are unlinked after the commit and
+    /// before the acknowledgement.
+    fn commit_dropping<T>(
+        &self,
+        audit: &Audit<'_>,
+        change: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(T, Vec<String>)>,
+    ) -> Reply<Option<T>> {
         let done = self.app.db.audited(audit, change)?;
+        let done = done.map(|(out, gone)| {
+            self.app.files.remove(&gone);
+            out
+        });
         if done.is_none() && self.app.db.audit_actor(audit.id)?.as_deref() != Some(audit.actor) {
             return Err(Reject::bad("Duplicate action id."));
         }
@@ -1254,11 +1269,15 @@ impl Conn {
                     return Err(Reject::bad("The ban would already be over."));
                 }
                 let purge = purge.filter(|seconds| *seconds > 0);
-                let done = self.commit(audit, |tx| {
+                let done = self.commit_dropping(audit, |tx| {
                     db::insert_ban(tx, &user, &me.id, until, reason.as_deref())?;
-                    purge
-                        .map(|seconds| db::purge_messages(tx, &user, &me.id, seconds))
-                        .transpose()
+                    match purge {
+                        Some(seconds) => {
+                            let (since_seq, gone) = db::purge_messages(tx, &user, &me.id, seconds)?;
+                            Ok((Some(since_seq), gone))
+                        }
+                        None => Ok((None, Vec::new())),
+                    }
                 })?;
                 if let Some(purged) = done {
                     if block_addr {
@@ -1498,7 +1517,7 @@ impl Conn {
                 self.managed(&id)?;
                 app.voice_close_channel(&id);
                 if self
-                    .commit(audit, |tx| db::delete_channel(tx, &id))?
+                    .commit_dropping(audit, |tx| db::delete_channel(tx, &id))?
                     .is_some()
                 {
                     app.broadcast(&ServerMsg::ChannelDeleted { id });
@@ -1569,11 +1588,14 @@ impl Conn {
         }
         let info = meta.map(check_meta).transpose()?.unwrap_or_default();
         check_content(content, !info.files.is_empty())?;
-        // Until editing may drop files, an edit keeps the original's as they
-        // were, down to the picture sizes and spoiler flags.
-        let files_of = |meta: Option<&str>| {
+        // An edit may drop files, never add or change one: each of its
+        // entries is one of the stored meta's, as signed, in the same order.
+        // Only the latest meta is stored, and edits only shrink the list, so
+        // this is the same rule as against the first version.
+        let files_of = |meta: Option<&str>| -> Vec<serde_json::Value> {
             meta.and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok())
-                .and_then(|v| v.get("files").cloned())
+                .and_then(|v| v.get("files").and_then(|f| f.as_array().cloned()))
+                .unwrap_or_default()
         };
         let before = message
             .meta
@@ -1581,8 +1603,13 @@ impl Conn {
             .map(check_meta)
             .and_then(Result::ok)
             .unwrap_or_default();
-        if files_of(meta) != files_of(message.meta.as_deref()) || info.dir != before.dir {
-            return Err(Reject::bad("An edit cannot change the files of a message."));
+        let (listed, stored) = (files_of(meta), files_of(message.meta.as_deref()));
+        let mut rest = stored.iter();
+        let subset = listed.iter().all(|f| rest.any(|s| s == f));
+        if !subset || info.dir != before.dir {
+            return Err(Reject::bad(
+                "An edit can remove files from a message, not add or change them.",
+            ));
         }
         // Checked like a new message, but an edit pings nobody.
         self.check_mentions(me, channel, &info)?;
@@ -1596,7 +1623,9 @@ impl Conn {
         if !auth::verify(&self.user, &payload, sig) {
             return Err(Reject::new("bad_signature", "Signature check failed."));
         }
-        app.db.edit_message(id, content, meta, ts, sig)?;
+        let keep: Vec<&str> = info.files.iter().map(|f| f.h.as_str()).collect();
+        app.files
+            .remove(&app.db.edit_message(id, content, meta, ts, sig, &keep)?);
         app.broadcast_channel(
             channel,
             &ServerMsg::Edited {
@@ -1610,6 +1639,17 @@ impl Conn {
                 },
             },
         );
+        if listed.len() < stored.len() {
+            let files = app.db.live_files(&[id])?.remove(id).unwrap_or_default();
+            app.broadcast_channel(
+                channel,
+                &ServerMsg::FileChanged {
+                    channel: channel.to_owned(),
+                    msg: id.to_owned(),
+                    files,
+                },
+            );
+        }
         Ok(())
     }
 
@@ -1690,7 +1730,8 @@ impl Conn {
             return Err(Reject::new("bad_signature", "Signature check failed."));
         }
         if author == me.id {
-            app.db.delete_message(id, &me.id, ts, sig)?;
+            app.files
+                .remove(&app.db.delete_message(id, &me.id, ts, sig)?);
         } else {
             // Whoever may manage messages here, over anyone they do not
             // rank below; a moderator only over those strictly below.
@@ -1715,7 +1756,9 @@ impl Conn {
                 act: &act,
                 sig: None,
             };
-            self.commit(&audit, |tx| db::delete_message(tx, id, &me.id, ts, sig))?;
+            self.commit_dropping(&audit, |tx| {
+                Ok(((), db::delete_message(tx, id, &me.id, ts, sig)?))
+            })?;
         }
         app.broadcast_channel(
             channel,
@@ -1852,6 +1895,9 @@ impl Conn {
                 Ok(())
             }
             InsertMessage::DuplicateId => Err(Reject::bad("Duplicate message id.")),
+            InsertMessage::UploadUsed => Err(Reject::bad(
+                "A file of this message was already attached to another message.",
+            )),
         }
     }
 

@@ -2684,3 +2684,149 @@ async fn files_are_served_to_those_who_may_see_them() {
     let (_back, r) = again(&server, &tim_signing, "Tim").await;
     assert_eq!(r["file_key"], tim_key.as_str());
 }
+
+fn on_disk(server: &TestServer, hash: &str) -> bool {
+    server
+        .dir
+        .join("files")
+        .join(&hash[..2])
+        .join(hash)
+        .exists()
+}
+
+#[tokio::test]
+async fn files_go_when_their_message_goes() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    let (_max2, r) = again(&server, &max.key, "Max").await;
+    let key = r["file_key"].as_str().unwrap().to_owned();
+    let status = async |hash: &str| {
+        http(&server, "GET", &get_file(hash, "a.bin", &key), b"")
+            .await
+            .0
+    };
+
+    // A deleted message takes its file along, from the disk too.
+    let one = blob(1000);
+    let h = mia.upload(&server, &text, &one).await;
+    let sent = mia
+        .send_meta(&text, "gonewithmessage01", "", &file_meta(&h, 1000))
+        .await;
+    assert_eq!(sent["t"], "message", "{sent}");
+    assert_eq!(status(&h).await, 200);
+    mia.delete(&text, "gonewithmessage01").await;
+    mia.recv_t("deleted").await;
+    assert_eq!(status(&h).await, 404);
+    assert!(!on_disk(&server, &h));
+
+    // The same bytes in two messages: the file stays until both are gone.
+    let two = blob(1100);
+    for id in ["samebytesfirst001", "samebytessecond01"] {
+        let h = mia.upload(&server, &text, &two).await;
+        let sent = mia.send_meta(&text, id, "", &file_meta(&h, 1100)).await;
+        assert_eq!(sent["t"], "message", "{sent}");
+    }
+    let h = sha256(&two);
+    mia.delete(&text, "samebytesfirst001").await;
+    mia.recv_t("deleted").await;
+    assert_eq!(status(&h).await, 200);
+    assert!(on_disk(&server, &h));
+    mia.delete(&text, "samebytessecond01").await;
+    mia.recv_t("deleted").await;
+    assert_eq!(status(&h).await, 404);
+    assert!(!on_disk(&server, &h));
+
+    // An edit may drop files, never add or change one.
+    let (x, y, z) = (blob(1200), blob(1300), blob(1400));
+    let (hx, hy, hz) = (
+        mia.upload(&server, &text, &x).await,
+        mia.upload(&server, &text, &y).await,
+        mia.upload(&server, &text, &z).await,
+    );
+    let entry = |h: &str, n: usize| json!({"h": h, "n": "a.bin", "s": n});
+    let both = json!({"files": [entry(&hx, 1200), entry(&hy, 1300)]});
+    let sent = mia.send_meta(&text, "editdropsfile0001", "x", &both).await;
+    assert_eq!(sent["t"], "message", "{sent}");
+    let edit = |mia: &Client, meta: &Value, content: &str| {
+        let meta = meta.to_string();
+        let sig = mia.sign(&auth::edit_payload(
+            &mia.server_id,
+            &text,
+            "editdropsfile0001",
+            FILE_TS + 1,
+            &meta,
+            content,
+        ));
+        json!({"t": "edit", "channel": text, "id": "editdropsfile0001", "ts": FILE_TS + 1,
+               "content": content, "meta": meta, "sig": sig})
+    };
+    // Edits count as messages for the rate limit.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    for (meta, content) in [
+        (json!({"files": [entry(&hx, 1200), entry(&hz, 1400)]}), "x"),
+        (json!({"files": [entry(&hy, 1300), entry(&hx, 1200)]}), "x"),
+        (
+            json!({"files": [entry(&hx, 1200), entry(&hy, 1300), entry(&hz, 1400)]}),
+            "x",
+        ),
+        (json!({}), ""),
+    ] {
+        let frame = edit(&mia, &meta, content);
+        mia.send(frame).await;
+        assert_eq!(mia.recv_t("error").await["code"], "bad_request", "{meta}");
+    }
+    assert_eq!(status(&hy).await, 200);
+    let frame = edit(&mia, &json!({"files": [entry(&hx, 1200)]}), "x");
+    mia.send(frame).await;
+    mia.recv_t("edited").await;
+    let changed = max.recv_t("file_changed").await;
+    assert_eq!(changed["channel"], text.as_str());
+    assert_eq!(changed["msg"], "editdropsfile0001");
+    assert_eq!(changed["files"].as_array().unwrap().len(), 1, "{changed}");
+    assert_eq!(changed["files"][0]["h"], hx.as_str());
+    assert_eq!(status(&hy).await, 404);
+    assert!(!on_disk(&server, &hy));
+    assert_eq!(status(&hx).await, 200);
+
+    // A ban with purge takes the banned member's files.
+    owner
+        .acted(json!({"k": "ban", "user": mia.id, "purge": 3600}))
+        .await;
+    assert_eq!(status(&hx).await, 404);
+    assert!(!on_disk(&server, &hx));
+
+    // So does deleting the channel.
+    owner
+        .acted(json!({"k": "channel_create", "name": "doomed", "kind": "text"}))
+        .await;
+    let ready = owner
+        .resynced(|r| {
+            r["channels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["name"] == "doomed")
+        })
+        .await;
+    let doomed = ready["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "doomed")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let h = max.upload(&server, &doomed, &blob(1500)).await;
+    let sent = max
+        .send_meta(&doomed, "doomedfile0000001", "", &file_meta(&h, 1500))
+        .await;
+    assert_eq!(sent["t"], "message", "{sent}");
+    assert!(on_disk(&server, &h));
+    owner
+        .acted(json!({"k": "channel_delete", "id": doomed}))
+        .await;
+    assert!(!on_disk(&server, &h));
+}

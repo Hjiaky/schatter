@@ -162,6 +162,20 @@ impl Server {
             }
         });
 
+        // Uploads nobody attached within a day are forgotten.
+        let sweeper = app.clone();
+        tokio::spawn(async move {
+            let mut hourly = tokio::time::interval(Duration::from_secs(3600));
+            loop {
+                hourly.tick().await;
+                let before = db::now_ms() - 24 * 3_600_000;
+                match sweeper.db.drop_stale_uploads(before) {
+                    Ok(gone) => sweeper.files.remove(&gone),
+                    Err(e) => tracing::error!("dropping stale uploads: {e:#}"),
+                }
+            }
+        });
+
         Ok(Self {
             app,
             addr,

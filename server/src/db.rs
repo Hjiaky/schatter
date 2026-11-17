@@ -374,6 +374,8 @@ pub struct FileRow<'a> {
 pub enum InsertMessage {
     Inserted(Box<Message>),
     DuplicateId,
+    /// An upload the message names was taken by another message meanwhile.
+    UploadUsed,
 }
 
 impl Db {
@@ -1132,7 +1134,9 @@ impl Db {
                 params![user, new.channel, seq],
             )?;
         }
-        add_files(&tx, new.files, new.author)?;
+        if !add_files(&tx, new.files, new.author)? {
+            return Ok(InsertMessage::UploadUsed);
+        }
         tx.commit()?;
         Ok(InsertMessage::Inserted(Box::new(Message {
             seq,
@@ -1265,6 +1269,8 @@ impl Db {
 
     /// Replaces text and metadata with an edit. The earlier text is not kept:
     /// people edit to take back what they wrote.
+    /// `keep`: the hashes of the files the edited message still lists; the
+    /// rest are dropped. Returns the hashes of the blobs to unlink.
     pub fn edit_message(
         &self,
         id: &str,
@@ -1272,13 +1278,29 @@ impl Db {
         meta: Option<&str>,
         ts: i64,
         sig: &str,
-    ) -> Result<()> {
-        self.conn().execute(
+        keep: &[&str],
+    ) -> Result<Vec<String>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute(
             "UPDATE messages SET content = ?2, meta = ?3, edit_ts = ?4, edit_sig = ?5
              WHERE id = ?1 AND del_ts IS NULL",
             params![id, content, meta, ts, sig],
         )?;
-        Ok(())
+        let gone = drop_files_of_message(&tx, id, keep)?;
+        tx.commit()?;
+        Ok(gone)
+    }
+
+    /// Forgets uploads that were never attached to a message. Returns the
+    /// hashes of the blobs to unlink.
+    pub fn drop_stale_uploads(&self, before: i64) -> Result<Vec<String>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM uploads WHERE ts < ?1", [before])?;
+        let gone = unused_blobs(&tx)?;
+        tx.commit()?;
+        Ok(gone)
     }
 
     // ---- reactions ----
@@ -1337,8 +1359,13 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn delete_message(&self, id: &str, by: &str, ts: i64, sig: &str) -> Result<()> {
-        delete_message(&self.conn(), id, by, ts, sig)
+    /// Returns the hashes of the blobs to unlink once this is committed.
+    pub fn delete_message(&self, id: &str, by: &str, ts: i64, sig: &str) -> Result<Vec<String>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let gone = delete_message(&tx, id, by, ts, sig)?;
+        tx.commit()?;
+        Ok(gone)
     }
 
     // ---- invites ----
@@ -1400,7 +1427,9 @@ fn drop_unused_files(conn: &Connection) -> Result<()> {
 }
 
 /// Stores the attachments of a message and drops the uploads they came from.
-pub fn add_files(tx: &Connection, rows: &[FileRow], user: &str) -> Result<()> {
+/// `false`: an upload was used by another message first; nothing is stored
+/// for good until the caller commits, so it must not.
+pub fn add_files(tx: &Connection, rows: &[FileRow], user: &str) -> Result<bool> {
     for f in rows {
         // The row that proves the member holds the upload backs one
         // attachment; losing a race for it undoes the whole message.
@@ -1409,7 +1438,9 @@ pub fn add_files(tx: &Connection, rows: &[FileRow], user: &str) -> Result<()> {
                 "DELETE FROM uploads WHERE user = ?1 AND hash = ?2",
                 [user, hash],
             )?;
-            anyhow::ensure!(n == 1, "the upload of {hash} is already used");
+            if n != 1 {
+                return Ok(false);
+            }
         }
         tx.execute(
             "INSERT INTO files (id, channel_id, folder, name, hash, thumb, size, uploader, ts, msg_id)
@@ -1417,7 +1448,28 @@ pub fn add_files(tx: &Connection, rows: &[FileRow], user: &str) -> Result<()> {
             params![f.id, f.channel, f.folder, f.name, f.hash, f.thumb, f.size, f.uploader, f.ts, f.msg],
         )?;
     }
-    Ok(())
+    Ok(true)
+}
+
+/// Removes the attachments of `msg` whose hash is not in `keep`. Returns
+/// the hashes of the blobs no one names any more, to unlink after the commit.
+pub fn drop_files_of_message(tx: &Connection, msg: &str, keep: &[&str]) -> Result<Vec<String>> {
+    let mut stmt = tx.prepare("SELECT id, hash FROM files WHERE msg_id = ?1")?;
+    let rows: Vec<(String, String)> = stmt
+        .query_map([msg], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, hash) in rows {
+        if !keep.contains(&hash.as_str()) {
+            tx.execute("DELETE FROM files WHERE id = ?1", [id])?;
+        }
+    }
+    unused_blobs(tx)
+}
+
+/// Removes every attachment of a channel; like [`drop_files_of_message`].
+pub fn drop_files_of_channel(tx: &Connection, channel: &str) -> Result<Vec<String>> {
+    tx.execute("DELETE FROM files WHERE channel_id = ?1", [channel])?;
+    unused_blobs(tx)
 }
 
 /// Deletes the `blobs` rows nothing names any more and returns their
@@ -1600,7 +1652,13 @@ pub fn delete_ban(conn: &Connection, user: &str) -> Result<bool> {
 
 /// Empties a message and leaves a tombstone, so that its id stays taken and
 /// the signed original cannot be replayed into the channel.
-pub fn delete_message(conn: &Connection, id: &str, by: &str, ts: i64, sig: &str) -> Result<()> {
+pub fn delete_message(
+    conn: &Connection,
+    id: &str,
+    by: &str,
+    ts: i64,
+    sig: &str,
+) -> Result<Vec<String>> {
     conn.execute(
         "UPDATE messages SET content = '', meta = NULL, sig = '', edit_sig = NULL,
              del_by = ?2, del_ts = ?3, del_sig = ?4
@@ -1613,13 +1671,19 @@ pub fn delete_message(conn: &Connection, id: &str, by: &str, ts: i64, sig: &str)
              (SELECT channel_id, seq FROM messages WHERE id = ?1)",
         [id],
     )?;
-    Ok(())
+    drop_files_of_message(conn, id, &[])
 }
 
 /// Deletes what `user` wrote in channels in the last `seconds`, on the
 /// authority of the moderator `by`. Conversations are not a moderator's to
-/// reach into. Returns the `seq` after which their messages are gone.
-pub fn purge_messages(conn: &Connection, user: &str, by: &str, seconds: i64) -> Result<i64> {
+/// reach into. Returns the `seq` after which their messages are gone, and
+/// the hashes of the blobs to unlink.
+pub fn purge_messages(
+    conn: &Connection,
+    user: &str,
+    by: &str,
+    seconds: i64,
+) -> Result<(i64, Vec<String>)> {
     let now = now_ms();
     let cutoff = now.saturating_sub(seconds.saturating_mul(1000));
     let since_seq: i64 = conn.query_row(
@@ -1638,12 +1702,17 @@ pub fn purge_messages(conn: &Connection, user: &str, by: &str, seconds: i64) -> 
         params![user, since_seq],
     )?;
     conn.execute(
+        "DELETE FROM files WHERE msg_id IN
+             (SELECT id FROM messages WHERE author = ?1 AND seq > ?2 AND channel_id NOT IN (SELECT id FROM channels WHERE kind = 'dm'))",
+        params![user, since_seq],
+    )?;
+    conn.execute(
         "UPDATE messages SET content = '', meta = NULL, sig = '', edit_sig = NULL,
              del_by = ?3, del_ts = ?4
          WHERE author = ?1 AND seq > ?2 AND channel_id NOT IN (SELECT id FROM channels WHERE kind = 'dm') AND del_ts IS NULL",
         params![user, since_seq, by, now],
     )?;
-    Ok(since_seq)
+    Ok((since_seq, unused_blobs(conn)?))
 }
 
 /// Returns whether the invite existed.
@@ -1681,8 +1750,9 @@ pub fn insert_channel(
     })
 }
 
-/// Deletes a channel and its messages. Returns whether it existed.
-pub fn delete_channel(conn: &Connection, id: &str) -> Result<bool> {
+/// Deletes a channel and its messages. Returns whether it existed, and the
+/// hashes of the blobs to unlink.
+pub fn delete_channel(conn: &Connection, id: &str) -> Result<(bool, Vec<String>)> {
     conn.execute(
         "DELETE FROM reactions WHERE msg_id IN (SELECT id FROM messages WHERE channel_id = ?1)",
         [id],
@@ -1691,7 +1761,8 @@ pub fn delete_channel(conn: &Connection, id: &str) -> Result<bool> {
         conn.execute(&format!("DELETE FROM {table} WHERE channel = ?1"), [id])?;
     }
     conn.execute("DELETE FROM messages WHERE channel_id = ?1", [id])?;
-    Ok(conn.execute("DELETE FROM channels WHERE id = ?1", [id])? > 0)
+    let existed = conn.execute("DELETE FROM channels WHERE id = ?1", [id])? > 0;
+    Ok((existed, drop_files_of_channel(conn, id)?))
 }
 
 pub fn insert_invite(
@@ -1998,6 +2069,20 @@ mod tests {
         drop(conn);
         drop(db);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn stale_uploads_go_after_a_day() {
+        let db = Db::in_memory().unwrap();
+        let hour = 3_600_000;
+        let now = now_ms();
+        db.finish_upload("old", 1, "x/y", "u", now - 25 * hour)
+            .unwrap();
+        db.finish_upload("new", 1, "x/y", "u", now - 23 * hour)
+            .unwrap();
+        assert_eq!(db.drop_stale_uploads(now - 24 * hour).unwrap(), ["old"]);
+        assert!(db.uploaded("u", "old").unwrap().is_none());
+        assert!(db.uploaded("u", "new").unwrap().is_some());
     }
 
     #[test]

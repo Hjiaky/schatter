@@ -875,6 +875,12 @@ pub enum ServerMsg {
         meta: Option<String>,
         edit: Edit,
     },
+    /// An edit dropped files of a message: the ones it still has.
+    FileChanged {
+        channel: String,
+        msg: String,
+        files: Vec<FileRef>,
+    },
     Reaction {
         channel: String,
         id: String,
