@@ -176,7 +176,7 @@
     padding: var(--s3);
     margin-bottom: var(--s2);
     border-radius: var(--radius-s);
-    background: var(--bg-3);
+    background: var(--fill);
   }
 
   .choices {

@@ -519,7 +519,7 @@
     grid-template-columns: 1fr 1fr;
     padding: var(--s1);
     border-radius: var(--radius-s);
-    background: var(--bg-3);
+    background: var(--fill);
   }
 
   .seg button {
@@ -531,7 +531,7 @@
   }
 
   .seg button[aria-checked='true'] {
-    background: var(--bg-2);
+    background: var(--surface);
     color: var(--text);
   }
 

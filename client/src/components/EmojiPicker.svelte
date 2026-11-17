@@ -77,8 +77,8 @@
     gap: var(--s2);
     padding: var(--s3);
     border-radius: var(--radius);
-    background: var(--bg-2);
-    box-shadow: var(--shadow, 0 8px 32px rgb(0 0 0 / 0.18));
+    background: var(--surface);
+    box-shadow: var(--shadow);
   }
 
   .list {
@@ -104,7 +104,7 @@
 
   .grid button:hover,
   .grid button:focus-visible {
-    background: var(--bg-3);
+    background: var(--fill);
   }
 
   @media (max-width: 760px) {

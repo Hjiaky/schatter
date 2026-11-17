@@ -374,7 +374,7 @@
 
   .node:hover,
   .node.on {
-    background: var(--bg-3);
+    background: var(--fill);
     color: var(--text);
   }
 
@@ -417,7 +417,7 @@
   }
 
   .row:hover:not(.head) {
-    background: var(--bg-3);
+    background: var(--fill);
   }
 
   .cell {

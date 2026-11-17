@@ -815,7 +815,7 @@
     right: 0;
     display: flex;
     border-radius: var(--radius-s);
-    background: var(--bg-2);
+    background: var(--surface);
     opacity: 0;
     pointer-events: none;
   }
@@ -855,8 +855,8 @@
     padding: var(--s1);
     list-style: none;
     border-radius: var(--radius-s);
-    background: var(--bg-2);
-    box-shadow: var(--shadow, 0 8px 32px rgb(0 0 0 / 0.18));
+    background: var(--surface);
+    box-shadow: var(--shadow);
   }
 
   .suggest button {
@@ -866,7 +866,7 @@
   }
 
   .suggest button[aria-selected='true'] {
-    background: var(--bg-3);
+    background: var(--fill);
   }
 
   .suggest .hint {
@@ -917,7 +917,7 @@
     height: 26px;
     padding: 0 var(--s2);
     border-radius: 13px;
-    background: var(--bg-3);
+    background: var(--fill);
     outline: 1px solid transparent;
   }
 
@@ -995,7 +995,7 @@
   }
 
   .msg:hover {
-    background: var(--bg-1);
+    background: var(--surface-side);
   }
 
   .msg.pending .text {
@@ -1081,7 +1081,7 @@
     gap: var(--s2);
     padding: var(--s2) var(--s2) var(--s2) var(--s4);
     border-radius: var(--radius);
-    background: var(--bg-3);
+    background: var(--fill);
     outline: 2px solid transparent;
     transition: outline-color 0.14s var(--ease);
   }

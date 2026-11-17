@@ -296,7 +296,7 @@
 
   .member:hover,
   .member[aria-expanded='true'] {
-    background: var(--bg-3);
+    background: var(--fill);
     color: var(--text);
   }
 

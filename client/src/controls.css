@@ -1,0 +1,163 @@
+/*
+ * Shared parts. A component's own <style> holds layout; what a control looks
+ * like is decided here, once. docs/design/identity.md, section 8.
+ */
+
+/* ---- controls ---------------------------------------------------------- */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  min-height: 40px;
+  padding: 0 var(--s4);
+  border-radius: var(--radius-s);
+  background: var(--fill);
+  color: var(--text);
+  white-space: nowrap;
+  transition: background 0.14s var(--ease);
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--fill-hover);
+}
+
+.btn.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: var(--accent-strong);
+}
+
+.btn.danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.btn.danger:hover:not(:disabled) {
+  background: var(--danger);
+  color: var(--on-danger);
+}
+
+.btn.quiet {
+  background: transparent;
+  color: var(--text-2);
+}
+
+.btn.quiet:hover:not(:disabled) {
+  background: var(--fill);
+  color: var(--text);
+}
+
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-s);
+  color: var(--text-3);
+  flex: none;
+  transition:
+    background 0.14s var(--ease),
+    color 0.14s var(--ease);
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--fill);
+  color: var(--text);
+}
+
+.icon-btn.on {
+  color: var(--danger);
+}
+
+.field {
+  display: grid;
+  gap: var(--s2);
+}
+
+.label {
+  font-size: var(--fs-s);
+  color: var(--text-3);
+}
+
+.input,
+.select {
+  width: 100%;
+  min-height: 40px;
+  padding: var(--s2) var(--s3);
+  border-radius: var(--radius-s);
+  border: 0;
+  background: var(--fill);
+  outline: 2px solid transparent;
+  outline-offset: 0;
+  transition: outline-color 0.14s var(--ease);
+}
+
+.input::placeholder {
+  color: var(--text-3);
+}
+
+.input:focus,
+.select:focus {
+  outline-color: var(--accent);
+}
+
+.hint {
+  font-size: var(--fs-s);
+  color: var(--text-3);
+}
+
+.error-text {
+  font-size: var(--fs-s);
+  color: var(--danger);
+}
+
+.mono {
+  font-family: var(--mono);
+  font-size: var(--fs-s);
+}
+
+.truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* ---- floating surfaces -------------------------------------------------- */
+
+.popover {
+  position: absolute;
+  z-index: 30;
+  min-width: 208px;
+  padding: var(--s2);
+  border-radius: var(--radius);
+  background: var(--fill);
+  box-shadow: 0 0 0 1px var(--ring);
+  animation: settle 0.14s var(--ease);
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  width: 100%;
+  min-height: 36px;
+  padding: 0 var(--s3);
+  border-radius: var(--radius-s);
+  color: var(--text-2);
+  transition: background 0.14s var(--ease);
+}
+
+.menu-item:hover:not(:disabled) {
+  background: var(--fill-hover);
+  color: var(--text);
+}
+
+.menu-item.danger {
+  color: var(--danger);
+}

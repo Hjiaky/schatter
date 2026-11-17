@@ -272,7 +272,7 @@
     grid-template-columns: minmax(0, 1fr);
     gap: var(--s3);
     padding: var(--s3) var(--s4) var(--s4);
-    background: var(--bg-2);
+    background: var(--surface);
     animation: settle 0.14s var(--ease);
   }
 
@@ -362,7 +362,7 @@
   }
 
   .pad.add {
-    background: var(--bg-3);
+    background: var(--fill);
     color: var(--text-2);
     text-shadow: none;
   }

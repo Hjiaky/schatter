@@ -1,0 +1,71 @@
+/*
+ * Colour. One block per theme, and a theme sets these names and nothing else:
+ * no spacing, no shape, no selectors. That is why no theme can break a layout.
+ * scripts/theme.check.mjs holds every block to the list and to the contrast
+ * rules in docs/design/identity.md, section 7.
+ *
+ *   --surface-rail   server rail; behind the tiles of a voice stage
+ *   --surface-side   channel list, member list; a hovered message row
+ *   --surface        main area, dialogs
+ *   --fill           controls, chips, menus, inputs
+ *   --fill-hover     a hovered control
+ *   --ring           hairline around a floating surface
+ *   --shadow         under a floating surface
+ *   --text, -2, -3   body, secondary, quiet
+ *   --accent-l/c/h   the accent as OKLCH; --accent-lift is the step to its hovered tone
+ *   --on-accent      writing on the accent
+ *   --danger         destructive actions and errors; --on-danger is writing on it
+ *   --live           speaking, in voice, sharing
+ *   --veil           behind a dialog
+ */
+:root {
+  color-scheme: dark;
+  --surface-rail: #1b1a17;
+  --surface-side: #201f1c;
+  --surface: #262421;
+  --fill: #2f2d29;
+  --fill-hover: #3a3732;
+  --ring: rgb(240 232 215 / 0.08);
+  --shadow: 0 8px 32px rgb(0 0 0 / 0.28);
+
+  --text: #e7e2d7;
+  --text-2: #b4ae9f;
+  --text-3: #8f8a7d;
+
+  --accent-l: 0.756;
+  --accent-c: 0.061;
+  --accent-h: 129.9;
+  --accent-lift: 0.046;
+  --on-accent: #1c2116;
+  --danger: #d09a8a;
+  --on-danger: #262421;
+  --live: var(--accent);
+  --veil: rgb(18 17 15 / 0.6);
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --surface-rail: #e6e1d4;
+    --surface-side: #ece8dd;
+    --surface: #f6f3eb;
+    --fill: #e9e4d8;
+    --fill-hover: #ddd7c8;
+    --ring: rgb(50 45 30 / 0.1);
+    --shadow: 0 8px 32px rgb(60 55 42 / 0.16);
+
+    --text: #2b2a26;
+    --text-2: #56534b;
+    --text-3: #736f65;
+
+    --accent-l: 0.511;
+    --accent-c: 0.08;
+    --accent-h: 132.2;
+    --accent-lift: -0.05;
+    --on-accent: #f6f3eb;
+    --danger: #a25644;
+    --on-danger: #f6f3eb;
+    --live: var(--accent);
+    --veil: rgb(60 55 42 / 0.32);
+  }
+}

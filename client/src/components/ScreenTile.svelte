@@ -150,7 +150,7 @@
     display: grid;
     place-items: center;
     border-radius: var(--radius);
-    background: var(--bg-0);
+    background: var(--surface-rail);
     overflow: hidden;
   }
 

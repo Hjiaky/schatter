@@ -93,7 +93,7 @@
     gap: var(--s3);
     padding: var(--s2) var(--s4);
     border-radius: var(--radius);
-    background: var(--bg-3);
+    background: var(--fill);
     font-size: var(--fs-s);
   }
 
@@ -115,13 +115,13 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
-    background: var(--bg-2);
+    background: var(--surface);
   }
 
   .members {
     width: 224px;
     min-height: 0;
-    background: var(--bg-1);
+    background: var(--surface-side);
   }
 
   .members-hidden .members {

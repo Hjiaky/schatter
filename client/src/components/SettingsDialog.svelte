@@ -575,7 +575,7 @@
     grid-auto-columns: 1fr;
     padding: var(--s1);
     border-radius: var(--radius-s);
-    background: var(--bg-3);
+    background: var(--fill);
   }
 
   .seg button {
@@ -592,7 +592,7 @@
     display: block;
     height: 28px;
     border-radius: var(--radius-s);
-    background: var(--bg-3);
+    background: var(--fill);
     overflow: hidden;
   }
 
@@ -647,7 +647,7 @@
   }
 
   .seg button[aria-checked='true'] {
-    background: var(--bg-2);
+    background: var(--surface);
     color: var(--text);
   }
 </style>

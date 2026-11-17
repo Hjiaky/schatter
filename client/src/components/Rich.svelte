@@ -59,7 +59,7 @@
   blockquote {
     margin: 2px 0;
     padding-left: var(--s3);
-    border-left: 3px solid var(--bg-3);
+    border-left: 3px solid var(--fill);
     color: var(--text-2);
   }
 
@@ -68,7 +68,7 @@
     font-size: 0.92em;
     padding: 1px 4px;
     border-radius: 4px;
-    background: var(--bg-3);
+    background: var(--fill);
   }
 
   .pre {
@@ -80,7 +80,7 @@
     margin: 0;
     padding: var(--s3);
     border-radius: var(--radius-s);
-    background: var(--bg-3);
+    background: var(--fill);
     overflow-x: auto;
   }
 
@@ -98,7 +98,7 @@
     border-radius: 6px;
     font-size: var(--fs-s);
     color: var(--text-2);
-    background: var(--bg-2);
+    background: var(--surface);
     opacity: 0;
   }
 
@@ -110,7 +110,7 @@
   .at {
     padding: 0 3px;
     border-radius: 4px;
-    background: var(--bg-3);
+    background: var(--fill);
     font-weight: 500;
   }
 
@@ -129,7 +129,7 @@
   }
 
   .spoiler.shown {
-    background: var(--bg-3);
+    background: var(--fill);
     cursor: auto;
   }
 

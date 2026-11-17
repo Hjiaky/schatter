@@ -58,7 +58,7 @@
     font-size: 11px;
     line-height: 18px;
     text-align: center;
-    color: var(--bg-1);
+    color: var(--on-accent);
     background: var(--accent);
   }
 
@@ -68,7 +68,7 @@
     align-items: center;
     gap: var(--s2);
     padding: var(--s2) 0;
-    background: var(--bg-0);
+    background: var(--surface-rail);
     scrollbar-width: none;
   }
 
@@ -87,12 +87,12 @@
   }
 
   .server:hover {
-    background: var(--bg-3);
+    background: var(--fill);
     color: var(--text);
   }
 
   .server.active {
-    background: var(--bg-3);
+    background: var(--fill);
     color: var(--text);
   }
 

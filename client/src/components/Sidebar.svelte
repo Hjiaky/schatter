@@ -544,7 +544,7 @@
 
   .banner.folded {
     height: 16px;
-    background: var(--bg-3);
+    background: var(--fill);
   }
 
   .banner .fold {
@@ -584,7 +584,7 @@
     flex-direction: column;
     min-height: 0;
     min-width: 0;
-    background: var(--bg-1);
+    background: var(--surface-side);
   }
 
   header {
@@ -614,7 +614,7 @@
 
   button.title:hover,
   button.title[aria-expanded='true'] {
-    background: var(--bg-3);
+    background: var(--fill);
   }
 
   .chev {
@@ -668,11 +668,11 @@
   }
 
   .row:hover {
-    background: var(--bg-2);
+    background: var(--surface);
   }
 
   .row.active {
-    background: var(--bg-3);
+    background: var(--fill);
     color: var(--text);
   }
 
@@ -705,7 +705,7 @@
     font-size: var(--fs-s);
     line-height: 18px;
     text-align: center;
-    color: var(--bg-1);
+    color: var(--on-accent);
     background: var(--accent);
   }
 
@@ -755,7 +755,7 @@
   }
 
   .occupant-row:has(button:not(:disabled)):hover {
-    background: var(--bg-2);
+    background: var(--surface);
   }
 
   .screen {
@@ -818,7 +818,7 @@
     margin: 0 var(--s2);
     padding: var(--s3) var(--s2) var(--s2);
     border-radius: var(--radius);
-    background: var(--bg-2);
+    background: var(--surface);
   }
 
   .voice.note {
@@ -859,7 +859,7 @@
   }
 
   .me:hover {
-    background: var(--bg-3);
+    background: var(--fill);
   }
 
   .gear {
