@@ -1,6 +1,6 @@
 // Self-check for desktopOffer and newerVersion in src/lib/protocol.ts: `node scripts/desktop.check.mjs`.
 import assert from 'node:assert/strict';
-import { desktopOffer, newerVersion } from '../src/lib/protocol.ts';
+import { desktopOffer, newerVersion, shouldNotice } from '../src/lib/protocol.ts';
 
 const sha = 'a'.repeat(64);
 const pkg = (over = {}) => ({ url: '/desktop/Schatter-1.0.0.AppImage', sha256: sha, size: 5, ...over });
@@ -26,4 +26,9 @@ assert.ok(newerVersion('0.10.0', '0.9.0'));
 assert.ok(!newerVersion('0.9.0', '0.10.0'));
 assert.ok(!newerVersion('1.0.0', '1.0.0'));
 assert.ok(!newerVersion('1.0', '0.1.0'));
+assert.ok(shouldNotice('0.2.0', '0.1.0', ''));
+assert.ok(!shouldNotice('0.1.0', '0.1.0', ''));
+assert.ok(!shouldNotice('0.1.0', '0.2.0', ''));
+assert.ok(!shouldNotice('0.2.0', '0.1.0', '0.2.0'));
+assert.ok(shouldNotice('0.3.0', '0.1.0', '0.2.0'));
 console.log('ok');

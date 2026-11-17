@@ -42,7 +42,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/avatar/{hash}", get(avatar))
         .route("/api/file/{hash}", get(avatar))
         .route("/f/{hash}/{name}", get(download))
-        .route("/desktop/{file}", get(desktop))
+        .route("/desktop/", get(desktop))
+        .route("/desktop/{*file}", get(desktop))
         .route(
             "/api/upload/{ticket}",
             put(upload)
@@ -299,14 +300,9 @@ async fn download(
 }
 
 /// A desktop package the scan at start listed; nothing else is opened.
-async fn desktop(
-    State(app): State<Arc<App>>,
-    path: Result<Path<String>, axum::extract::rejection::PathRejection>,
-) -> Response {
+async fn desktop(State(app): State<Arc<App>>, path: Option<Path<String>>) -> Response {
     use tokio::io::AsyncReadExt;
-    let Ok(Path(name)) = path else {
-        return not_found();
-    };
+    let name = path.map(|Path(n)| n).unwrap_or_default();
     let listed = app
         .desktop
         .iter()
@@ -315,11 +311,18 @@ async fn desktop(
     let Some(package) = listed else {
         return not_found();
     };
-    let Ok(file) =
-        tokio::fs::File::open(app.cfg.data_dir.join("desktop").join(&package.file)).await
-    else {
+    let path = app.cfg.data_dir.join("desktop").join(&package.file);
+    // The scan listed a regular file of this size; a name swapped for a link
+    // or another file since is refused.
+    let intact = tokio::fs::symlink_metadata(&path)
+        .await
+        .is_ok_and(|m| m.is_file() && m.len() == package.size);
+    let Ok(file) = tokio::fs::File::open(&path).await else {
         return not_found();
     };
+    if !intact {
+        return not_found();
+    }
     // Chunks read from disk as the client takes them; never the whole file.
     let body =
         axum::body::Body::from_stream(futures_util::stream::unfold(file, |mut file| async {

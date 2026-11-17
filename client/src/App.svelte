@@ -73,9 +73,9 @@
   <p class="update" role="status" data-testid="desktop-notice">
     <span>
       Version {n.version} of the app is available from {n.server}.
-      <a href={n.href} target="_blank" rel="noopener" onclick={() => app.noticed(n.version)}>Download</a>
+      <a href={n.href} target="_blank" rel="noopener" onclick={() => app.noticed(n.base, n.version)}>Download</a>
     </span>
-    <button class="btn" onclick={() => app.noticed(n.version)}>Dismiss</button>
+    <button class="btn" onclick={() => app.noticed(n.base, n.version)}>Dismiss</button>
   </p>
 {/if}
 

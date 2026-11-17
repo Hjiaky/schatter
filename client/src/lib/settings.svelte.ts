@@ -44,8 +44,8 @@ export interface SettingsData {
   screenVolumes: Record<string, number>;
   /** Photos lose the places they remember (GPS, camera) before they are uploaded. */
   stripLocation: boolean;
-  /** Newest app version the desktop app already told about. */
-  desktopNoticed: string;
+  /** Newest app version the desktop app already told about, per server address. */
+  desktopNoticed: Record<string, string>;
 }
 
 const defaults: SettingsData = {
@@ -69,7 +69,7 @@ const defaults: SettingsData = {
   screenHint: 'detail',
   screenVolumes: {},
   stripLocation: true,
-  desktopNoticed: '',
+  desktopNoticed: {},
 };
 
 const RES: Record<ScreenRes, { width: number; height: number } | null> = {
@@ -100,7 +100,12 @@ function load(): SettingsData {
   const k = data.desktopKeys as Partial<SettingsData['desktopKeys']> | null;
   const key = (v: unknown) => (typeof v === 'string' && v ? v : null);
   data.desktopKeys = { mute: key(k?.mute), deafen: key(k?.deafen) };
-  if (typeof data.desktopNoticed !== 'string' || !/^\d+\.\d+\.\d+$/.test(data.desktopNoticed)) data.desktopNoticed = '';
+  const noticed = data.desktopNoticed as Record<string, unknown> | null;
+  data.desktopNoticed = Object.fromEntries(
+    Object.entries(typeof noticed === 'object' && noticed ? noticed : {}).filter(
+      ([, v]) => typeof v === 'string' && /^\d+\.\d+\.\d+$/.test(v),
+    ),
+  ) as Record<string, string>;
   return data;
 }
 

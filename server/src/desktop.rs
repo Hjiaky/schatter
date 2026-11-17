@@ -22,9 +22,7 @@ impl Desktop {
     pub fn packages(&self) -> impl Iterator<Item = &Package> {
         self.linux.iter().chain(&self.windows)
     }
-}
 
-impl Desktop {
     /// The `desktop` field of `/api/info`.
     pub fn info(&self) -> serde_json::Value {
         let one = |p: &Option<Package>| {
@@ -144,6 +142,7 @@ mod tests {
         assert_eq!(s.version, "0.10.0");
         assert_eq!(s.linux.unwrap().file, "Schatter-0.10.0.AppImage");
         assert!(s.windows.is_none());
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
@@ -151,11 +150,31 @@ mod tests {
         let d = dir();
         std::fs::write(d.join("evil.exe"), b"x").unwrap();
         std::fs::write(d.join("Schatter-1.0.AppImage"), b"x").unwrap();
-        std::fs::write(d.join("real"), b"x").unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(d.join("real"), d.join("Schatter-1.0.0.AppImage")).unwrap();
-        std::fs::create_dir(d.join("Schatter-2.0.0-setup.exe")).unwrap();
         assert!(scan(&d).is_none());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_ignores_symlink() {
+        let d = dir();
+        let outside = dir();
+        std::fs::write(outside.join("secret"), b"x").unwrap();
+        std::fs::write(d.join("Schatter-0.1.0.AppImage"), b"x").unwrap();
+        std::os::unix::fs::symlink(outside.join("secret"), d.join("Schatter-1.0.0.AppImage"))
+            .unwrap();
+        assert_eq!(scan(&d).unwrap().version, "0.1.0");
+        std::fs::remove_dir_all(d).unwrap();
+        std::fs::remove_dir_all(outside).unwrap();
+    }
+
+    #[test]
+    fn scan_ignores_directory() {
+        let d = dir();
+        std::fs::write(d.join("Schatter-0.1.0.AppImage"), b"x").unwrap();
+        std::fs::create_dir(d.join("Schatter-1.0.0.AppImage")).unwrap();
+        assert_eq!(scan(&d).unwrap().version, "0.1.0");
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

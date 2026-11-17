@@ -38,6 +38,11 @@ export function newerVersion(a: string, b: string): boolean {
   return i >= 0 && x[i] > y[i];
 }
 
+/** Whether the app (version `own`) should tell about `offered`; `noticed` is the newest it told about before, '' for none. */
+export function shouldNotice(offered: string, own: string, noticed: string): boolean {
+  return newerVersion(offered, own) && (noticed === '' || newerVersion(offered, noticed));
+}
+
 /** The package this system can run, if the server offers one and says nothing odd about it. `base` is the server's address. */
 export function desktopOffer(
   info: ServerInfo,

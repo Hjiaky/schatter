@@ -1,7 +1,7 @@
 import { importIdentity, loadIdentity, saveIdentity, type Identity } from './identity';
 import { filesLabel } from './files';
 import { plainText } from './markup';
-import { MAX_NAME_LEN, desktopOffer, newerVersion, type ChannelKind, type DesktopKey, type Message } from './protocol';
+import { MAX_NAME_LEN, desktopOffer, shouldNotice, type ChannelKind, type DesktopKey, type Message } from './protocol';
 import { ServerConn, type ConnHooks } from './server.svelte';
 import { LocalSounds } from './sounds.svelte';
 import { Settings } from './settings.svelte';
@@ -119,20 +119,21 @@ export class App {
   desktopKeysRefused = $state<DesktopKey[]>([]);
 
   /** The app only: a newer version some connected server hands out, not yet noticed. */
-  get desktopNotice(): { version: string; href: string; server: string } | null {
+  get desktopNotice(): { version: string; href: string; server: string; base: string } | null {
     const mine = typeof window !== 'undefined' ? window.schatterDesktop?.version : undefined;
     if (!mine) return null;
     for (const s of this.servers) {
       const o = s.info && desktopOffer(s.info, s.base);
-      if (o && newerVersion(o.version, mine) && newerVersion(o.version, this.settings.data.desktopNoticed)) {
-        return { version: o.version, href: o.href, server: s.name };
+      if (o && shouldNotice(o.version, mine, this.settings.data.desktopNoticed[s.base] ?? '')) {
+        // The host, not the name: a server chooses its own name.
+        return { version: o.version, href: o.href, server: new URL(s.base).host, base: s.base };
       }
     }
     return null;
   }
 
-  noticed(version: string): void {
-    this.settings.data.desktopNoticed = version;
+  noticed(base: string, version: string): void {
+    this.settings.data.desktopNoticed[base] = version;
     this.settings.save();
   }
 

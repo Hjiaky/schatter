@@ -3244,7 +3244,12 @@ async fn desktop_download_serves_only_listed() {
     assert!(head.contains("content-disposition: attachment"), "{head}");
     assert!(head.contains("content-length: 3"), "{head}");
     assert_eq!(body, b"abc");
-    for path in ["/desktop/..%2Fschatter.db", "/desktop/other.AppImage"] {
+    for path in [
+        "/desktop/..%2Fschatter.db",
+        "/desktop/other.AppImage",
+        "/desktop/",
+        "/desktop/a/b",
+    ] {
         let (head, _) = http_get(&server, path).await;
         assert!(head.starts_with("http/1.1 404"), "{path}: {head}");
     }
@@ -3262,4 +3267,17 @@ async fn info_without_packages_has_no_desktop() {
             .unwrap()
             .contains(&json!("desktop"))
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn desktop_download_refuses_a_replaced_file() {
+    let server = server_with_package().await;
+    let path = server.dir.join("desktop").join(PACKAGE);
+    let other = server.dir.join("other");
+    std::fs::write(&other, b"abc").unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&other, &path).unwrap();
+    let (head, _) = http_get(&server, &format!("/desktop/{PACKAGE}")).await;
+    assert!(head.starts_with("http/1.1 404"), "{head}");
 }
