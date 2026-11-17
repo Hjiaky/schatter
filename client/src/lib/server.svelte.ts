@@ -1356,7 +1356,7 @@ export class ServerConn {
         if (++tries >= 5) throw new Error('The server and this client disagree about the upload.');
         at = Number(((await res.json().catch(() => ({}))) as { at?: number }).at ?? at);
       } else if (res.status === 404) {
-        throw new Error('The upload ran out of time. Try again.');
+        throw new Error('The upload was interrupted. Try again.');
       } else if (res.status === 422) {
         throw new Error('The file was damaged on the way, or is not what was announced. Try again.');
       } else {

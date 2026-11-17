@@ -426,7 +426,9 @@ fn resync(app: &App, user: Option<&str>) -> Result<()> {
         if let Some(mut member) = app.db.user(&user)? {
             member.online = app.is_online(&user);
             app.send_to_user(&user, &ready_for(app, &member)?);
-            app.send_to_user(&user, &dm_peer_names(app, &member)?);
+            if let Some(names) = dm_peer_names(app, &member)? {
+                app.send_to_user(&user, &names);
+            }
         }
     }
     app.voice_reconcile();
@@ -436,11 +438,11 @@ fn resync(app: &App, user: Option<&str>) -> Result<()> {
 /// Names of the people `me` has a conversation with who are not members
 /// anymore. `ready` lists members only, so without this the conversation
 /// would show a bare key. Only these peers are named, never all former members.
-fn dm_peer_names(app: &App, me: &Member) -> Result<ServerMsg> {
+fn dm_peer_names(app: &App, me: &Member) -> Result<Option<ServerMsg>> {
     let ids: Vec<String> = app.db.dms(&me.id)?.into_iter().map(|dm| dm.peer).collect();
     let mut members = app.db.user_names(&ids)?;
     members.retain(|m| m.gone);
-    Ok(ServerMsg::Members { members })
+    Ok((!members.is_empty()).then_some(ServerMsg::Members { members }))
 }
 
 struct Conn {
@@ -464,7 +466,9 @@ impl Conn {
         let app = &self.app;
         me.online = true;
         app.send_to(self.session, &ready_for(app, &me)?);
-        app.send_to(self.session, &dm_peer_names(app, &me)?);
+        if let Some(names) = dm_peer_names(app, &me)? {
+            app.send_to(self.session, &names);
+        }
         if came_online {
             app.broadcast(&ServerMsg::Member { member: me });
         }

@@ -115,7 +115,7 @@ export async function sha256Hex(bytes: BufferSource): Promise<string> {
 
 const bytesOf = (s: string) => new TextEncoder().encode(s).length;
 const plain = (s: string, max: number) =>
-  bytesOf(s) >= 1 && bytesOf(s) <= max && s !== '.' && s !== '..' && !/[/\\\p{Cc}]/u.test(s);
+  bytesOf(s) >= 1 && bytesOf(s) <= max && s !== '.' && s !== '..' && !/[/\\\p{Cc}\p{Cs}]/u.test(s);
 
 /** The server's rule for a file name: 1 to 255 bytes, no `/`, `\` or control characters. */
 export const validFileName = (s: string): boolean => plain(s, 255);

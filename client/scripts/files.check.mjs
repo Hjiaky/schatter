@@ -166,4 +166,10 @@ assert.equal(filesLabel(metaOf('holiday.jpg')), '📎 holiday.jpg');
 assert.equal(filesLabel(metaOf('a', 'b', 'c')), '📎 3 files');
 for (const none of [undefined, '', '{}', '{"files":[]}', 'not json', '{"files":"x"}']) assert.equal(filesLabel(none), '', none);
 
+// A lone surrogate is no file name: it cannot be put into an address.
+{
+  assert.equal(validFileName('a\uD800'), false);
+  assert.equal(validFileName('a😀'), true);
+}
+
 console.log('files.check ok');

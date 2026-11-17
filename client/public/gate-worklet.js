@@ -73,9 +73,15 @@ const DETECTOR_GAIN = 0.25;
 export class VoiceDetector {
   constructor(bytes) {
     let wasm;
+    // Kept, like `heap` below: nothing may be allocated on the audio thread.
+    // Growing the memory detaches the view (its length becomes 0).
+    let bytes8;
     const env = {
       // memcpy for large blocks.
-      b: (to, from, n) => new Uint8Array(wasm.c.buffer).copyWithin(to, from, from + n),
+      b: (to, from, n) => {
+        if (!bytes8?.length) bytes8 = new Uint8Array(wasm.c.buffer);
+        bytes8.copyWithin(to, from, from + n);
+      },
       // Grow the memory to at least `size` bytes.
       a: (size) => {
         try {
