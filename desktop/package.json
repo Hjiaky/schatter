@@ -1,0 +1,14 @@
+{
+  "name": "schatter-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "main": "main.js",
+  "type": "module",
+  "scripts": {
+    "start": "electron .",
+    "check": "node check.mjs"
+  },
+  "devDependencies": {
+    "electron": "^44.0.0"
+  }
+}

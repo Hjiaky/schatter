@@ -1,0 +1,30 @@
+// Starts the app with --auto and fails unless every CHECK line is ok.
+import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+
+// The server's CSP, joined the way rustc joins the string literal (a trailing `\` eats the newline and indent).
+const rs = readFileSync(new URL('../server/src/web.rs', import.meta.url), 'utf8');
+const csp = rs.match(/const CSP: &str = "((?:[^"\\]|\\.|\\\n)*)"/)[1].replace(/\\\n\s*/g, '');
+
+const names = ['origin', 'bridge', 'navigation', 'csp', 'single'];
+// CI has no display. Locally the window opens briefly.
+const args = ['.', '--auto', ...(process.env.CI ? ['--ozone-platform=headless'] : [])];
+const child = spawn('node_modules/.bin/electron', args, {
+  cwd: new URL('.', import.meta.url).pathname,
+  env: { ...process.env, SCHATTER_CSP: csp },
+});
+let out = '';
+child.stdout.on('data', (d) => (out += d));
+child.stderr.on('data', (d) => (out += d));
+const kill = setTimeout(() => child.kill(), 60_000);
+child.on('close', (code) => {
+  clearTimeout(kill);
+  const lines = out.split('\n').filter((l) => l.startsWith('CHECK ') && !l.includes('claim='));
+  console.log(lines.join('\n'));
+  const bad = names.filter((n) => !lines.includes(`CHECK ${n} ok`));
+  if (bad.length || code !== 0) {
+    console.error(`failed: ${bad.join(', ') || 'exit ' + code}`);
+    if (!lines.length) console.error(out.split('\n').filter((l) => !l.includes('claim=')).slice(-15).join('\n'));
+    process.exit(1);
+  }
+});

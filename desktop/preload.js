@@ -1,0 +1,12 @@
+// Sandboxed preload: CommonJS, and the only thing the page gets from Electron.
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('schatterDesktop', {
+  version: ipcRenderer.sendSync('version'),
+  setVoiceState: (s) => ipcRenderer.send('voice-state', s),
+  setUnread: (n) => ipcRenderer.send('unread', n),
+  setKeys: (keys) => ipcRenderer.invoke('keys', keys),
+  notify: (n) => ipcRenderer.send('notify', n),
+  onKey: (fn) => ipcRenderer.on('key', (_e, k) => fn(k)),
+  onOpen: (fn) => ipcRenderer.on('open', (_e, o) => fn(o)),
+});

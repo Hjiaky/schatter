@@ -444,3 +444,21 @@ export const reactPayload = (
   on: boolean,
   emoji: string,
 ) => `schatter-react-v1\n${serverId}\n${channelId}\n${msgId}\n${ts}\n${on ? '+' : '-'}\n${emoji}`;
+
+/** The bridge the Electron shell (`desktop/preload.js`) puts on `window`; absent in a browser. */
+export type DesktopKey = 'mute' | 'deafen';
+export interface DesktopBridge {
+  version: string;
+  setVoiceState(s: 'off' | 'live' | 'muted' | 'deaf'): void;
+  setUnread(n: number): void;
+  /** Resolves to the names of the keys that could not be registered. */
+  setKeys(keys: Record<DesktopKey, string | null>): Promise<DesktopKey[]>;
+  notify(n: { title: string; body: string; tag: string; server: string; channel: string }): void;
+  onKey(fn: (k: DesktopKey | 'leave') => void): void;
+  onOpen(fn: (o: { server: string; channel: string }) => void): void;
+}
+declare global {
+  interface Window {
+    schatterDesktop?: DesktopBridge;
+  }
+}

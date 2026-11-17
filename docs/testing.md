@@ -288,6 +288,18 @@ need a person.
   Chromium only.
 - [ ] **Bad network.** Switch Wi-Fi off and on during a call: voice comes back by itself.
 
+## Desktop app
+
+Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm install`, `npm start`.
+`npm run check` is the automated part (origin, bridge, navigation, CSP, single instance).
+
+- [ ] **Window.** It opens with the "add a server" screen. Add a server, sign in, join voice: the
+  microphone works without a permission prompt.
+- [ ] **Screen share.** Share a screen: the system's own picker appears; the share shows for the
+  others.
+- [ ] **Links.** A link in a message opens in the system browser, not in the app.
+- [ ] **Second start.** Starting `npm start` again shows the running window, no second one.
+
 ## Known and not worth reporting
 
 No notification sound, no list of who reacted, no button to hand over ownership, channels are
