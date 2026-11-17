@@ -260,6 +260,35 @@ try {
   await covered.getByTestId('file-spoiler').waitFor({ state: 'detached' });
   step('a spoiler stays covered until clicked');
 
+  // More files than the server lets one member upload at once: the client takes turns.
+  const chipsIn = (state) => olivia.locator(`[data-testid="chip"][data-state="${state}"]`).count();
+  const parts = Array.from({ length: 6 }, (_, i) => ({ name: `part${i + 1}.txt`, mimeType: 'text/plain', buffer: Buffer.from(`part ${i + 1}\n`) }));
+  await olivia.getByTestId('attach-file').setInputFiles(parts);
+  await waitFor('the six uploads to end', async () => (await olivia.getByTestId('chip').count()) === 6 && (await chipsIn('uploading')) === 0);
+  if ((await chipsIn('done')) !== 6) throw new Error(`${await chipsIn('failed')} of six uploads failed`);
+  await olivia.getByTestId('composer').fill('Six parts.');
+  await olivia.getByTestId('composer').press('Enter');
+  const partTiles = messageRow(gus, 'Six parts.').getByTestId('file-tile');
+  await waitFor('six files in one message', async () => (await partTiles.count()) === 6);
+  step('six files attached at once all finish and arrive in one message');
+
+  // Uploads removed half way give their place back: five in a row, more than the server's four.
+  const held = [];
+  await olivia.route('**/api/upload/**', (route) => held.push(route));
+  for (let i = 0; i < 5; i++) {
+    await olivia.getByTestId('attach-file').setInputFiles({ name: `stuck${i}.txt`, mimeType: 'text/plain', buffer: Buffer.from(`stuck ${i}\n`) });
+    await waitFor('the upload to be under way', async () => held.length === i + 1);
+    await olivia.getByTestId('chip-remove').click();
+    await olivia.getByTestId('chip').waitFor({ state: 'detached' });
+  }
+  await olivia.unroute('**/api/upload/**');
+  for (const route of held) await route.abort().catch(() => {});
+  await olivia.getByTestId('attach-file').setInputFiles({ name: 'free.txt', mimeType: 'text/plain', buffer: Buffer.from('free\n') });
+  await olivia.locator('[data-testid="chip"][data-state="done"]').waitFor();
+  await olivia.getByTestId('chip-remove').click();
+  await olivia.getByTestId('chip').waitFor({ state: 'detached' });
+  step('uploads removed half way give their place back');
+
   // --- file browser -------------------------------------------------------
   await gus.getByTestId('server-menu').click();
   await gus.getByTestId('menu-notifications').waitFor();

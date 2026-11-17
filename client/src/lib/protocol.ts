@@ -309,6 +309,7 @@ export type ClientMsg =
   | { t: 'reactions_get'; id: string }
   | { t: 'files_list'; channel: string }
   | { t: 'file_begin'; id: string; channel: string; size: number; sha256: string }
+  | { t: 'file_cancel'; id: string }
   | { t: 'read'; channel: string; seq: number }
   | { t: 'acl_get'; channel: string }
   | { t: 'dm_open'; user: string }

@@ -240,6 +240,9 @@ export class ServerConn {
   private auditBefore: number | null = null;
   /** Uploads waiting for the server's ticket, by the id of their `file_begin`. */
   private tickets = new Map<string, { ok(url: string): void; fail(e: Error): void }>();
+  /** Uploads running now, and those waiting for one of them to end. */
+  private uploading = 0;
+  private uploadQueue: (() => void)[] = [];
   /** Pictures already fetched and checked, by hash. */
   private checked = new Map<string, Promise<string>>();
   /** Secret the server wants on every file address. */
@@ -1267,13 +1270,15 @@ export class ServerConn {
     if (id) this.fileActs.set(id, channel);
   }
 
-  /** Asks for permission to upload; resolves with the address to PUT to. */
-  private ticket(channel: string, size: number, sha256: string): Promise<string> {
-    const id = ulid();
+  /** Asks for permission to upload as `id`; resolves with the address to PUT to. */
+  private ticket(id: string, channel: string, size: number, sha256: string, signal: AbortSignal): Promise<string> {
     return new Promise<string>((ok, fail) => {
       const timer = setTimeout(() => done(() => fail(new Error('The server did not respond.'))), SEND_TIMEOUT_MS);
+      const abort = () => done(() => fail(signal.reason));
+      signal.addEventListener('abort', abort, { once: true });
       const done = (f: () => void) => {
         clearTimeout(timer);
+        signal.removeEventListener('abort', abort);
         this.tickets.delete(id);
         f();
       };
@@ -1290,7 +1295,19 @@ export class ServerConn {
   /** Sends one blob in pieces, resuming where the server says it is. */
   private async transfer(channel: string, data: Blob, sha256: string, signal: AbortSignal, progress: (n: number) => void) {
     if (data.size === 0) throw new Error('This file is empty.');
-    const url = await this.ticket(channel, data.size, sha256);
+    signal.throwIfAborted();
+    const id = ulid();
+    try {
+      await this.pieces(await this.ticket(id, channel, data.size, sha256, signal), data, signal, progress);
+    } catch (e) {
+      // The ticket would hold one of our four places for half an hour. The server handles frames
+      // in order, so this also ends a ticket that is still on its way; an unknown id is ignored.
+      this.send({ t: 'file_cancel', id });
+      throw e;
+    }
+  }
+
+  private async pieces(url: string, data: Blob, signal: AbortSignal, progress: (n: number) => void) {
     const chunk = this.info?.limits?.upload_chunk ?? 512 * 1024;
     let at = 0;
     let tries = 0;
@@ -1325,6 +1342,38 @@ export class ServerConn {
     }
   }
 
+  /**
+   * Waits until fewer than two uploads run. Each holds at most one ticket at a time (the thumbnail
+   * ends before the file begins), so chat and the file browser together stay within the server's
+   * four per member.
+   */
+  private async uploadTurn(signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    if (this.uploading < 2) {
+      this.uploading++;
+      return;
+    }
+    await new Promise<void>((ok, fail) => {
+      const go = () => {
+        signal.removeEventListener('abort', quit);
+        ok();
+      };
+      const quit = () => {
+        this.uploadQueue = this.uploadQueue.filter((g) => g !== go);
+        fail(signal.reason);
+      };
+      signal.addEventListener('abort', quit, { once: true });
+      this.uploadQueue.push(go);
+    });
+  }
+
+  /** An upload ended: its turn goes to the next one waiting. */
+  private uploadDone(): void {
+    const next = this.uploadQueue.shift();
+    if (next) next();
+    else this.uploading--;
+  }
+
   /** Uploads a file (and its thumbnail) to a channel; the result goes into the message's `files`. */
   async upload(
     channelId: string,
@@ -1334,6 +1383,19 @@ export class ServerConn {
     const max = this.info?.limits?.upload ?? 0;
     if (!max) throw new Error('This server takes no uploads.');
     if (file.size > max) throw new Error(`This file is larger than the ${Math.round(max / 1e6)} MB this server takes.`);
+    await this.uploadTurn(opts.signal);
+    try {
+      return await this.uploadNow(channelId, file, opts);
+    } finally {
+      this.uploadDone();
+    }
+  }
+
+  private async uploadNow(
+    channelId: string,
+    file: File,
+    opts: { spoiler: boolean; onProgress(sent: number, of: number): void; signal: AbortSignal },
+  ): Promise<MetaFile> {
     // ponytail: the whole file is held in memory to strip and hash it; streaming needs an incremental hash.
     let bytes: Uint8Array = new Uint8Array(await file.arrayBuffer());
     if (this.hooks.stripLocation()) bytes = stripMetadata(bytes);
