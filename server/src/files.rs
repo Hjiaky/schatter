@@ -71,6 +71,9 @@ impl Store {
 
     /// Unlinks files whose blob the database dropped. A hash that has a
     /// blob row again was uploaded since, and its file stays.
+    // ponytail: orphans on disk after a crash between the commit and this
+    // unlink (or between `keep` and its blob row); a sweep at start (list
+    // files, drop those without a blobs row) when it matters.
     pub fn remove(&self, db: &Db, hashes: &[String]) {
         let _held = locked(&self.lock);
         for h in hashes {
@@ -124,8 +127,9 @@ fn locked<T>(map: &Mutex<T>) -> MutexGuard<'_, T> {
     map.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Uploads in progress. In memory: a restart ends them, and the client
-/// starts the file again.
+/// Uploads in progress.
+// ponytail: tickets in memory, lost on restart; the client starts the file
+// again. Persist them (and keep `tmp/`) if long uploads across restarts matter.
 #[derive(Default)]
 pub struct Tickets {
     open: Map,
