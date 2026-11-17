@@ -642,12 +642,12 @@ async fn signed_actions_leaving_and_message_metadata() {
     forged["sig"] = json!(v1);
     member.send(forged).await;
     assert_eq!(member.recv_t("error").await["code"], "bad_signature");
-    // Keys that will mean something later are refused until they do.
+    // Keys the server checks are refused when they are wrong.
     let mut early = frame;
     early["id"] = json!("metametametametc");
     early["meta"] = json!(r#"{"files":[]}"#);
     member.send(early).await;
-    assert_eq!(member.recv_t("error").await["code"], "unsupported");
+    assert_eq!(member.recv_t("error").await["code"], "bad_request");
     member.say(&text, "plainplainplainp", "plain").await;
     assert!(owner.recv_t("message").await["m"].get("meta").is_none());
 
@@ -2235,4 +2235,219 @@ async fn no_uploads_switches_files_off() {
     assert_eq!(ready["server"]["limits"]["upload"], 0);
     let err = mia.begin_with(&channel_id(&ready, "text"), b"hello").await;
     assert_eq!(err["code"], "uploads_off", "{err}");
+}
+
+const FILE_TS: i64 = 1_700_000_000_000;
+
+impl Client {
+    /// Sends a message with `meta` and returns the first reply that is a
+    /// `message` or an `error`.
+    async fn send_meta(&mut self, channel: &str, id: &str, content: &str, meta: &Value) -> Value {
+        let meta = meta.to_string();
+        let sig = self.sign(&auth::message_payload_v2(
+            &self.server_id,
+            channel,
+            id,
+            FILE_TS,
+            &meta,
+            content,
+        ));
+        self.send(json!({
+            "t": "send", "channel": channel, "id": id, "ts": FILE_TS,
+            "content": content, "meta": meta, "sig": sig,
+        }))
+        .await;
+        loop {
+            let frame = self.recv().await;
+            if frame["t"] == "message" || frame["t"] == "error" {
+                return frame;
+            }
+        }
+    }
+}
+
+fn file_meta(hash: &str, size: usize) -> Value {
+    json!({"files": [{"h": hash, "n": "a.bin", "s": size}]})
+}
+
+#[tokio::test]
+async fn a_message_carries_files() {
+    let (server, _owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+
+    // Empty text is fine with a file; everyone sees it, history too.
+    let file = blob(1000);
+    let hash = mia.upload(&server, &text, &file).await;
+    let got = mia
+        .send_meta(&text, "fileonlyfileonly01", "", &file_meta(&hash, 1000))
+        .await;
+    assert_eq!(got["t"], "message", "{got}");
+    let files = got["m"]["files"].as_array().unwrap().clone();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["h"], hash.as_str());
+    assert_eq!(files[0]["n"], "a.bin");
+    let id = files[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        max.recv_t("message").await["m"]["files"][0]["id"],
+        id.as_str()
+    );
+    max.send(json!({"t": "history", "channel": text})).await;
+    let history = max.recv_t("history").await;
+    assert_eq!(
+        history["messages"][0]["files"],
+        json!([{"id": id, "h": hash, "n": "a.bin"}])
+    );
+    assert!(history["messages"][0]["meta"].is_string());
+
+    // Not a file somebody else uploaded, nor one nobody did.
+    let theirs = max.upload(&server, &text, &blob(2000)).await;
+    let err = mia
+        .send_meta(&text, "stolenstolenstol01", "x", &file_meta(&theirs, 2000))
+        .await;
+    assert_eq!(err["t"], "error", "{err}");
+    let nobody = sha256(b"never uploaded");
+    let err = mia
+        .send_meta(&text, "nobodynobodynob01", "x", &file_meta(&nobody, 14))
+        .await;
+    assert_eq!(err["t"], "error", "{err}");
+    // The size must be the real one.
+    let mine = mia.upload(&server, &text, &blob(3000)).await;
+    let err = mia
+        .send_meta(&text, "wrongsizewrongsi01", "x", &file_meta(&mine, 3001))
+        .await;
+    assert_eq!(err["t"], "error", "{err}");
+    // A thumbnail of 100 KB is too big, and one that is no picture is none.
+    let big = png(400, 400);
+    assert!(big.len() < 64 * 1024);
+    let mut pic = big.clone();
+    pic.resize(100 * 1024, 0);
+    let pic_hash = mia.upload(&server, &text, &pic).await;
+    let meta = json!({"files": [{"h": mine, "n": "a", "s": 3000, "t": pic_hash}]});
+    let err = mia.send_meta(&text, "bigthumbbigthumb01", "x", &meta).await;
+    assert_eq!(err["t"], "error", "{err}");
+    let meta = json!({"files": [{"h": mine, "n": "a", "s": 3000, "t": mine}]});
+    let err = mia.send_meta(&text, "samethumbsamethu01", "x", &meta).await;
+    assert_eq!(err["t"], "error", "{err}");
+    // Neither refusal used up the upload.
+    let small = png(8, 8);
+    let thumb = mia.upload(&server, &text, &small).await;
+    let meta = json!({"files": [{"h": mine, "n": "a", "s": 3000, "t": thumb, "m": "x/y"}]});
+    let ok = mia.send_meta(&text, "thumbokthumbokth01", "x", &meta).await;
+    assert_eq!(ok["t"], "message", "{ok}");
+    // The upload went with the message: it cannot be attached again.
+    let err = mia
+        .send_meta(&text, "again0again0again1", "x", &file_meta(&mine, 3000))
+        .await;
+    assert_eq!(err["t"], "error", "{err}");
+}
+
+#[tokio::test]
+async fn attaching_needs_the_permission_and_folders_need_manage_messages() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    let twice = mia.upload(&server, &text, &blob(4000)).await;
+
+    let first = mia
+        .send_meta(&text, "dupedupedupedupe01", "x", &file_meta(&twice, 4000))
+        .await;
+    assert_eq!(first["t"], "message", "{first}");
+
+    // An edit keeps the files as they were.
+    let edit = |mia: &Client, meta: &Value, content: &str| {
+        let meta = meta.to_string();
+        let sig = mia.sign(&auth::edit_payload(
+            &mia.server_id,
+            &text,
+            "dupedupedupedupe01",
+            FILE_TS + 1,
+            &meta,
+            content,
+        ));
+        json!({"t": "edit", "channel": text, "id": "dupedupedupedupe01", "ts": FILE_TS + 1,
+               "content": content, "meta": meta, "sig": sig})
+    };
+    let frame = edit(&mia, &file_meta(&twice, 3999), "");
+    mia.send(frame).await;
+    assert_eq!(mia.recv_t("error").await["code"], "bad_request");
+    let frame = edit(&mia, &file_meta(&twice, 4000), "caption");
+    mia.send(frame).await;
+    assert_eq!(mia.recv_t("edited").await["content"], "caption");
+
+    let twice = mia.upload(&server, &text, &blob(4100)).await;
+    // One upload cannot back two attachments of the same message.
+    let meta = json!({"files": [
+        {"h": twice, "n": "a", "s": 4100}, {"h": twice, "n": "b", "s": 4100}]});
+    let err = mia.send_meta(&text, "twice0twice0twice1", "x", &meta).await;
+    assert_eq!(err["t"], "error", "{err}");
+    // `attach` limited to moderators: the member may not even begin.
+    assert!(
+        ready["channels"][0]["can"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("attach"))
+    );
+    owner
+        .acted(json!({"k": "acl_set", "channel": text, "perm": "attach", "subjects": ["r:mod"]}))
+        .await;
+    let err = mia.begin_with(&text, b"hello").await;
+    assert_eq!(err["code"], "forbidden", "{err}");
+    let (_, again) = Client::connect(
+        &server,
+        mia.key.clone(),
+        Join {
+            name: "Mia",
+            ..Default::default()
+        },
+    )
+    .await;
+    let can = channel_named(&again, "general").unwrap()["can"].clone();
+    assert!(!can.as_array().unwrap().contains(&json!("attach")), "{can}");
+    // A file uploaded before is not attachable either.
+    let err = mia
+        .send_meta(&text, "lateattachlateat01", "x", &file_meta(&twice, 4100))
+        .await;
+    assert_eq!(err["code"], "forbidden", "{err}");
+    owner
+        .acted(json!({"k": "acl_set", "channel": text, "perm": "attach", "subjects": null}))
+        .await;
+
+    // Folders other than the root need `manage_messages`.
+    let tree =
+        |h: &str, dir: &str| json!({"dir": dir, "files": [{"h": h, "n": "m.png", "s": 4100}]});
+    let err = mia
+        .send_meta(&text, "plaindirplaindir01", "x", &tree(&twice, "/maps"))
+        .await;
+    assert_eq!(err["code"], "forbidden", "{err}");
+    owner
+        .send(json!({"t": "set_role", "user": max.id, "role": "mod"}))
+        .await;
+    max.recv_t("member").await;
+    let hash = max.upload(&server, &text, &blob(5000)).await;
+    let ok = max
+        .send_meta(
+            &text,
+            "moddirmoddirmoddir1",
+            "x",
+            &json!({"dir": "/maps",
+            "files": [{"h": hash, "n": "m.png", "s": 5000}]}),
+        )
+        .await;
+    assert_eq!(ok["t"], "message", "{ok}");
+
+    // Not in a direct message.
+    mia.send(json!({"t": "dm_open", "user": max.id})).await;
+    let dm = mia.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let err = mia
+        .send_meta(&dm, "dmfilesdmfilesdm01", "x", &file_meta(&twice, 4100))
+        .await;
+    assert_eq!(err["code"], "no_files_in_dm", "{err}");
+    let err = mia.begin_with(&dm, b"hello").await;
+    assert_eq!(err["code"], "no_files_in_dm", "{err}");
 }

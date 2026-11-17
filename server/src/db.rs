@@ -1,5 +1,6 @@
 //! SQLite persistence. One file, no external database to run.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -7,8 +8,8 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::proto::{
-    AuditEntry, Ban, Channel, ChannelKind, Dm, Edit, Group, InviteInfo, Member, MemberInfo,
-    MemberName, Message, Reaction, ReactionCount, Role, Sound,
+    AuditEntry, Ban, Channel, ChannelKind, Dm, Edit, FileRef, Group, InviteInfo, Member,
+    MemberInfo, MemberName, Message, Reaction, ReactionCount, Role, Sound,
 };
 
 pub struct Db {
@@ -240,6 +241,8 @@ pub struct NewMessage<'a> {
     pub mention_all: bool,
     pub ts: i64,
     pub sig: &'a str,
+    /// Attachments, written in the same transaction.
+    pub files: &'a [FileRow<'a>],
 }
 
 /// Which page of a channel's history is asked for.
@@ -260,6 +263,7 @@ pub struct MessageRef {
     pub author: String,
     pub edit_ts: Option<i64>,
     pub reply_to: Option<String>,
+    pub meta: Option<String>,
 }
 
 const MESSAGE_COLUMNS: &str =
@@ -280,14 +284,38 @@ fn row_to_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
         meta: r.get(8)?,
         edit: edit_ts.zip(edit_sig).map(|(ts, sig)| Edit { ts, sig }),
         reactions: Vec::new(),
+        files: Vec::new(),
         // Until `attach_reader_view` has run: whether it pings everyone.
         ping: r.get(11)?,
     })
 }
 
+/// The attachments that still exist, per message, oldest first.
+fn live_files(conn: &Connection, msg_ids: &[&str]) -> Result<HashMap<String, Vec<FileRef>>> {
+    let mut stmt =
+        conn.prepare_cached("SELECT id, hash, name FROM files WHERE msg_id = ?1 ORDER BY rowid")?;
+    let mut out = HashMap::new();
+    for msg in msg_ids {
+        let rows = stmt.query_map([msg], |r| {
+            Ok(FileRef {
+                id: r.get(0)?,
+                h: r.get(1)?,
+                n: r.get(2)?,
+            })
+        })?;
+        let files: Vec<FileRef> = rows.collect::<rusqlite::Result<_>>()?;
+        if !files.is_empty() {
+            out.insert((*msg).to_owned(), files);
+        }
+    }
+    Ok(out)
+}
+
 /// Fills in what depends on who reads: the reaction summaries and whether
-/// the message pings `me`.
+/// the message pings `me`, and the attachments.
 fn attach_reader_view(conn: &Connection, messages: &mut [Message], me: &str) -> Result<()> {
+    let ids: Vec<&str> = messages.iter().map(|m| m.id.as_str()).collect();
+    let mut files = live_files(conn, &ids)?;
     let mut stmt = conn.prepare_cached(
         "SELECT emoji, COUNT(*), MAX(user = ?2) FROM reactions
          WHERE msg_id = ?1 GROUP BY emoji ORDER BY MIN(ts)",
@@ -306,6 +334,7 @@ fn attach_reader_view(conn: &Connection, messages: &mut [Message], me: &str) -> 
             })
         })?;
         m.reactions = rows.collect::<rusqlite::Result<_>>()?;
+        m.files = files.remove(&m.id).unwrap_or_default();
     }
     Ok(())
 }
@@ -431,6 +460,10 @@ impl Db {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?)
+    }
+
+    pub fn live_files(&self, msg_ids: &[&str]) -> Result<HashMap<String, Vec<FileRef>>> {
+        live_files(&self.conn(), msg_ids)
     }
 
     pub fn blob(&self, hash: &str) -> Result<Option<(i64, String)>> {
@@ -1086,6 +1119,7 @@ impl Db {
                 params![user, new.channel, seq],
             )?;
         }
+        add_files(&tx, new.files, new.author)?;
         tx.commit()?;
         Ok(InsertMessage::Inserted(Box::new(Message {
             seq,
@@ -1099,6 +1133,15 @@ impl Db {
             sig: new.sig.to_owned(),
             edit: None,
             reactions: Vec::new(),
+            files: new
+                .files
+                .iter()
+                .map(|f| FileRef {
+                    id: f.id.to_owned(),
+                    h: f.hash.to_owned(),
+                    n: f.name.to_owned(),
+                })
+                .collect(),
             ping: false,
         })))
     }
@@ -1190,7 +1233,7 @@ impl Db {
         Ok(self
             .conn()
             .query_row(
-                "SELECT seq, channel_id, author, edit_ts, reply_to FROM messages
+                "SELECT seq, channel_id, author, edit_ts, reply_to, meta FROM messages
                  WHERE id = ?1 AND del_ts IS NULL",
                 [id],
                 |r| {
@@ -1200,6 +1243,7 @@ impl Db {
                         author: r.get(2)?,
                         edit_ts: r.get(3)?,
                         reply_to: r.get(4)?,
+                        meta: r.get(5)?,
                     })
                 },
             )
@@ -1345,14 +1389,19 @@ fn drop_unused_files(conn: &Connection) -> Result<()> {
 /// Stores the attachments of a message and drops the uploads they came from.
 pub fn add_files(tx: &Connection, rows: &[FileRow], user: &str) -> Result<()> {
     for f in rows {
+        // The row that proves the member holds the upload backs one
+        // attachment; losing a race for it undoes the whole message.
+        for hash in std::iter::once(f.hash).chain(f.thumb) {
+            let n = tx.execute(
+                "DELETE FROM uploads WHERE user = ?1 AND hash = ?2",
+                [user, hash],
+            )?;
+            anyhow::ensure!(n == 1, "the upload of {hash} is already used");
+        }
         tx.execute(
             "INSERT INTO files (id, channel_id, folder, name, hash, thumb, size, uploader, ts, msg_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![f.id, f.channel, f.folder, f.name, f.hash, f.thumb, f.size, f.uploader, f.ts, f.msg],
-        )?;
-        tx.execute(
-            "DELETE FROM uploads WHERE user = ?1 AND hash = ?2",
-            [user, f.hash],
         )?;
     }
     Ok(())
@@ -1789,6 +1838,7 @@ mod tests {
             mention_all: false,
             ts: 0,
             sig: "s",
+            files: &[],
         }
     }
 

@@ -365,6 +365,14 @@ pub struct Channel {
     pub restricted: bool,
 }
 
+/// An attachment of a message that still exists, under its current name.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FileRef {
+    pub id: String,
+    pub h: String,
+    pub n: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Message {
     /// Server-assigned, strictly increasing per server. Defines ordering.
@@ -396,6 +404,10 @@ pub struct Message {
     /// live message the client reads it from `meta`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ping: bool,
+    /// The attachments that still exist. Set by the server, not signed: an
+    /// entry of the signed `meta.files` that is missing here was removed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileRef>,
 }
 
 /// `sig` is by the author over [`crate::auth::edit_payload`].

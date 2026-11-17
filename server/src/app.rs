@@ -103,10 +103,12 @@ pub enum Perm {
     Speak,
     /// Share a screen.
     Share,
+    /// Put files into messages and into the file browser.
+    Attach,
 }
 
 impl Perm {
-    pub const ALL: [Perm; 7] = [
+    pub const ALL: [Perm; 8] = [
         Perm::View,
         Perm::Send,
         Perm::React,
@@ -114,6 +116,7 @@ impl Perm {
         Perm::ManageMessages,
         Perm::Speak,
         Perm::Share,
+        Perm::Attach,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -125,6 +128,7 @@ impl Perm {
             Perm::ManageMessages => "manage_messages",
             Perm::Speak => "speak",
             Perm::Share => "share",
+            Perm::Attach => "attach",
         }
     }
 

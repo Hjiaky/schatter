@@ -992,6 +992,9 @@ impl Conn {
                 "Files cannot be sent in direct messages.",
             ));
         }
+        if !app.can(me, Perm::Attach, &target) {
+            return Err(Reject::forbidden());
+        }
         active(me)?;
         if size == 0 || size > cfg.max_upload_mb.saturating_mul(MB) {
             return Err(Reject::new(
@@ -1552,7 +1555,6 @@ impl Conn {
         let app = &self.app;
         self.limit(&self.messages)?;
         active(me)?;
-        check_content(content)?;
         self.channel(me, channel, ChannelKind::Text, Perm::Send)?;
         let message = match app.db.message_ref(id)? {
             Some(message) if message.channel == channel => message,
@@ -1565,6 +1567,22 @@ impl Conn {
             return Err(Reject::bad("A newer edit of this message exists."));
         }
         let info = meta.map(check_meta).transpose()?.unwrap_or_default();
+        check_content(content, !info.files.is_empty())?;
+        // Until editing may drop files, an edit keeps the original's as they
+        // were, down to the picture sizes and spoiler flags.
+        let files_of = |meta: Option<&str>| {
+            meta.and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok())
+                .and_then(|v| v.get("files").cloned())
+        };
+        let before = message
+            .meta
+            .as_deref()
+            .map(check_meta)
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        if files_of(meta) != files_of(message.meta.as_deref()) || info.dir != before.dir {
+            return Err(Reject::bad("An edit cannot change the files of a message."));
+        }
         // Checked like a new message, but an edit pings nobody.
         self.check_mentions(me, channel, &info)?;
         if info.re != message.reply_to {
@@ -1733,7 +1751,6 @@ impl Conn {
         if !valid_id(id) {
             return Err(Reject::bad("Invalid message id."));
         }
-        check_content(content)?;
         let target = self.channel(me, channel, ChannelKind::Text, Perm::Send)?;
         let peer = self.dm_peer(channel)?;
         if let Some(peer) = &peer {
@@ -1759,6 +1776,7 @@ impl Conn {
             }
             None => auth::message_payload(app.key.id(), channel, id, ts, content),
         };
+        check_content(content, !info.files.is_empty())?;
         if let Some(target) = &info.re {
             // A reply points at a message that is there, in this channel.
             match app.db.message_ref(target)? {
@@ -1783,6 +1801,31 @@ impl Conn {
             return Err(Reject::new("bad_signature", "Signature check failed."));
         }
 
+        let ids: Vec<String> = info
+            .files
+            .iter()
+            .map(|_| auth::random_hex::<16>())
+            .collect();
+        let now = db::now_ms();
+        let mut rows = Vec::new();
+        if !info.files.is_empty() {
+            self.check_files(me, &target, &info)?;
+            for (f, fid) in info.files.iter().zip(&ids) {
+                rows.push(db::FileRow {
+                    id: fid,
+                    channel,
+                    folder: &info.dir,
+                    name: &f.n,
+                    hash: &f.h,
+                    thumb: f.t.as_deref(),
+                    size: f.s as i64,
+                    uploader: &self.user,
+                    ts: now,
+                    msg: id,
+                });
+            }
+        }
+
         match app.db.insert_message(&NewMessage {
             id,
             channel,
@@ -1794,6 +1837,7 @@ impl Conn {
             mention_all: info.all,
             ts,
             sig,
+            files: &rows,
         })? {
             InsertMessage::Inserted(m) => {
                 // The first message is how the other side learns that the
@@ -1808,6 +1852,48 @@ impl Conn {
             }
             InsertMessage::DuplicateId => Err(Reject::bad("Duplicate message id.")),
         }
+    }
+
+    /// Whether `me` may put these files into a message of `channel`: each
+    /// is an upload of theirs that has not been used, of the size stated.
+    fn check_files(&self, me: &Member, channel: &Channel, info: &MetaInfo) -> Reply {
+        let app = &self.app;
+        if channel.kind == ChannelKind::Dm {
+            return Err(Reject::new(
+                "no_files_in_dm",
+                "Files cannot be sent in direct messages.",
+            ));
+        }
+        if !app.can(me, Perm::Attach, channel) {
+            return Err(Reject::forbidden());
+        }
+        if info.dir != "/" && !app.can(me, Perm::ManageMessages, channel) {
+            return Err(Reject::forbidden());
+        }
+        // One `uploads` row backs one attachment, so no hash twice.
+        let mut seen = std::collections::HashSet::new();
+        let missing = || Reject::bad("A file of this message was not uploaded by you.");
+        for f in &info.files {
+            let Some((size, _)) = app.db.uploaded(&me.id, &f.h)? else {
+                return Err(missing());
+            };
+            if size != f.s as i64 {
+                return Err(Reject::bad("The size of a file is not what was uploaded."));
+            }
+            if let Some(t) = &f.t {
+                let (size, mime) = app.db.uploaded(&me.id, t)?.ok_or_else(missing)?;
+                if size > MAX_THUMB || !mime.starts_with("image/") {
+                    return Err(Reject::bad("A thumbnail is a picture of at most 64 KB."));
+                }
+            }
+            if std::iter::once(&f.h)
+                .chain(f.t.as_ref())
+                .any(|h| !seen.insert(h))
+            {
+                return Err(Reject::bad("A file can be attached once only."));
+            }
+        }
+        Ok(())
     }
 
     fn broadcast_member(&self, user: &str) -> Reply {
@@ -1953,8 +2039,9 @@ fn valid_id(id: &str) -> bool {
     (16..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-fn check_content(content: &str) -> Reply {
-    if content.trim().is_empty() {
+/// A message needs text unless it carries files.
+fn check_content(content: &str, has_files: bool) -> Reply {
+    if content.trim().is_empty() && !has_files {
         return Err(Reject::bad("Message is empty."));
     }
     if content.chars().count() > MAX_CONTENT_LEN || content.contains('\0') {
@@ -1963,13 +2050,20 @@ fn check_content(content: &str) -> Reply {
     Ok(())
 }
 
-/// Keys of `meta` that later versions give a meaning. Until this server
-/// knows how to check them it refuses them, so nothing unchecked is stored
-/// under a name that will be trusted later.
-const META_RESERVED: &[&str] = &["files"];
+/// Bytes a thumbnail may have.
+const MAX_THUMB: i64 = 64 * 1024;
+
+/// One of the files `meta` says the message carries.
+#[derive(Debug, PartialEq)]
+struct MetaFile {
+    h: String,
+    n: String,
+    s: u64,
+    t: Option<String>,
+}
 
 /// What `meta` says that the server acts on.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, PartialEq)]
 struct MetaInfo {
     /// Id of the message this one replies to.
     re: Option<String>,
@@ -1978,6 +2072,91 @@ struct MetaInfo {
     /// Pings everyone who can see the channel / everyone online.
     all: bool,
     here: bool,
+    files: Vec<MetaFile>,
+    /// Folder the files start in.
+    dir: String,
+}
+
+impl Default for MetaInfo {
+    fn default() -> Self {
+        MetaInfo {
+            re: None,
+            at: Vec::new(),
+            all: false,
+            here: false,
+            files: Vec::new(),
+            dir: "/".to_owned(),
+        }
+    }
+}
+
+/// A file or folder name: 1 to `max` bytes, no `/`, `\` or control
+/// characters, not `.` or `..`.
+fn valid_name(s: &str, max: usize) -> bool {
+    (1..=max).contains(&s.len())
+        && s != "."
+        && s != ".."
+        && !s.chars().any(|c| c == '/' || c == '\\' || c.is_control())
+}
+
+pub fn valid_file_name(s: &str) -> bool {
+    valid_name(s, 255)
+}
+
+/// `/`, or `/` and one to eight names of at most 64 bytes joined by `/`.
+pub fn valid_folder(s: &str) -> bool {
+    match s.strip_prefix('/') {
+        Some("") => true,
+        Some(rest) => {
+            let mut names = rest.split('/');
+            names.clone().count() <= 8 && names.all(|n| valid_name(n, 64))
+        }
+        None => false,
+    }
+}
+
+fn check_file(v: &serde_json::Value) -> Reply<MetaFile> {
+    use serde_json::Value;
+    let bad = || Reject::bad("Invalid file in the message metadata.");
+    let Value::Object(f) = v else {
+        return Err(bad());
+    };
+    let text = |key: &str| f.get(key).and_then(Value::as_str);
+    let h = text("h").filter(|h| auth::is_hex(h, 64)).ok_or_else(bad)?;
+    let n = text("n").filter(|n| valid_file_name(n)).ok_or_else(bad)?;
+    let s = f
+        .get("s")
+        .and_then(Value::as_u64)
+        .filter(|s| *s > 0)
+        .ok_or_else(bad)?;
+    let t = match f.get("t") {
+        None => None,
+        Some(Value::String(t)) if auth::is_hex(t, 64) => Some(t.clone()),
+        Some(_) => return Err(bad()),
+    };
+    // Shown by clients and never trusted, so only its size is checked.
+    if f.get("m")
+        .is_some_and(|m| !m.as_str().is_some_and(|m| m.len() <= 100))
+    {
+        return Err(bad());
+    }
+    let side = |key: &str| match f.get(key) {
+        None => Ok(false),
+        Some(v) if v.as_u64().is_some_and(|n| (1..=65535).contains(&n)) => Ok(true),
+        Some(_) => Err(bad()),
+    };
+    if side("w")? != side("ht")? {
+        return Err(bad());
+    }
+    if f.get("sp").is_some_and(|sp| sp != &Value::Bool(true)) {
+        return Err(bad());
+    }
+    Ok(MetaFile {
+        h: h.to_owned(),
+        n: n.to_owned(),
+        s,
+        t,
+    })
 }
 
 /// `meta` is stored and passed on byte for byte; it is only checked here.
@@ -1988,12 +2167,6 @@ fn check_meta(meta: &str) -> Reply<MetaInfo> {
     }
     let map: serde_json::Map<String, Value> = serde_json::from_str(meta)
         .map_err(|_| Reject::bad("Message metadata must be a JSON object."))?;
-    if META_RESERVED.iter().any(|key| map.contains_key(*key)) {
-        return Err(Reject::new(
-            "unsupported",
-            "This server does not support that kind of message yet.",
-        ));
-    }
     let re = match map.get("re") {
         None => None,
         Some(Value::String(id)) if valid_id(id) => Some(id.clone()),
@@ -2015,11 +2188,25 @@ fn check_meta(meta: &str) -> Reply<MetaInfo> {
         Some(Value::Bool(true)) => Ok(true),
         Some(_) => Err(Reject::bad("Invalid message metadata.")),
     };
+    let files = match map.get("files") {
+        None => Vec::new(),
+        Some(Value::Array(list)) if (1..=FILES_PER_MSG).contains(&list.len()) => {
+            list.iter().map(check_file).collect::<Reply<_>>()?
+        }
+        Some(_) => return Err(Reject::bad("A message carries 1 to 10 files.")),
+    };
+    let dir = match map.get("dir") {
+        None => "/",
+        Some(Value::String(dir)) if valid_folder(dir) => dir,
+        Some(_) => return Err(Reject::bad("Invalid folder.")),
+    };
     Ok(MetaInfo {
         re,
         at,
         all: flag("all")?,
         here: flag("here")?,
+        files,
+        dir: dir.to_owned(),
     })
 }
 
@@ -2129,14 +2316,12 @@ mod tests {
     }
 
     #[test]
-    fn meta_is_a_json_object_on_one_line_without_reserved_keys() {
+    fn meta_is_a_json_object_on_one_line() {
         assert_eq!(check_meta("{}").ok(), Some(MetaInfo::default()));
         assert!(check_meta(r#"{"x":[1,{"y":null}]}"#).is_ok());
         assert!(check_meta("[]").is_err());
         assert!(check_meta("").is_err());
         assert!(check_meta("{\n}").is_err());
-        let code = |meta: &str| check_meta(meta).unwrap_err().code;
-        assert_eq!(code(r#"{"files":[]}"#), "unsupported");
         let long = format!(r#"{{"x":"{}"}}"#, "a".repeat(MAX_META_LEN));
         assert!(check_meta(&long).is_err());
 
@@ -2151,6 +2336,72 @@ mod tests {
         assert!(check_meta(r#"{"here":"yes"}"#).is_err());
         let many = vec![format!("\"{user}\""); MAX_MENTIONS + 1].join(",");
         assert!(check_meta(&format!(r#"{{"at":[{many}]}}"#)).is_err());
+    }
+
+    #[test]
+    fn meta_files_and_folders_are_checked() {
+        let h = "ab".repeat(32);
+        let t = "cd".repeat(32);
+        let one = |file: &str| check_meta(&format!(r#"{{"files":[{file}]}}"#));
+        let info = check_meta(
+            &format!(
+                r#"{{"files":[{{"h":"{h}","n":"holiday.jpg","s":482113,"m":"image/jpeg",
+               "w":2048,"ht":1536,"t":"{t}","sp":true}}],"dir":"/maps"}}"#
+            )
+            .replace('\n', ""),
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(info.dir, "/maps");
+        assert_eq!(
+            info.files,
+            [MetaFile {
+                h: h.clone(),
+                n: "holiday.jpg".into(),
+                s: 482113,
+                t: Some(t.clone())
+            }]
+        );
+        assert_eq!(check_meta("{}").ok().unwrap().dir, "/");
+        assert!(one(&format!(r#"{{"h":"{h}","n":"a","s":1}}"#)).is_ok());
+
+        let bad = |file: String| assert!(one(&file).is_err(), "{file}");
+        bad(r#"{"h":"abc","n":"a","s":1}"#.to_string());
+        bad(format!(r#"{{"h":"{h}","n":"a","s":1,"t":"zz"}}"#));
+        for n in ["a/b", "..", ".", "", r"a\\b", r"a\nb", &"x".repeat(256)] {
+            bad(format!(r#"{{"h":"{h}","n":"{n}","s":1}}"#));
+        }
+        bad(format!(r#"{{"h":"{h}","n":"a","s":0}}"#));
+        bad(format!(r#"{{"h":"{h}","n":"a","s":1,"w":5}}"#));
+        bad(format!(r#"{{"h":"{h}","n":"a","s":1,"w":0,"ht":5}}"#));
+        bad(format!(r#"{{"h":"{h}","n":"a","s":1,"sp":1}}"#));
+        bad(format!(
+            r#"{{"h":"{h}","n":"a","s":1,"m":"{}"}}"#,
+            "x".repeat(101)
+        ));
+        assert!(check_meta(r#"{"files":[]}"#).is_err());
+        let file = format!(r#"{{"h":"{h}","n":"a","s":1}}"#);
+        let many = |n: usize| format!(r#"{{"files":[{}]}}"#, vec![file.as_str(); n].join(","));
+        assert!(check_meta(&many(10)).is_ok());
+        assert!(check_meta(&many(11)).is_err());
+
+        let dir = |d: &str| check_meta(&format!(r#"{{"files":[{file}],"dir":"{d}"}}"#));
+        for ok in ["/", "/a", "/a/b c", "/a/b/c/d/e/f/g/h"] {
+            assert!(dir(ok).is_ok(), "{ok}");
+        }
+        let long = format!("/{}", "x".repeat(65));
+        for bad in [
+            "maps",
+            "/a//b",
+            "/a/",
+            "/a/b/c/d/e/f/g/h/i",
+            "/..",
+            "/a/./b",
+            &long[..],
+        ] {
+            assert!(dir(bad).is_err(), "{bad}");
+        }
+        assert!(dir(&format!("/{}", "x".repeat(64))).is_ok());
     }
 
     #[test]
