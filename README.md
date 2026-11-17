@@ -165,10 +165,17 @@ cargo test
 node e2e/smoke.mjs
 ```
 
+```bash
+pnpm --dir client check
+```
+
 `cargo test` covers the protocol with real WebSocket clients, a real TLS
 handshake, and thousands of malformed inputs to the voice engine. The end-to-end script drives Chromium through claiming a server,
 inviting, chatting and a three-person voice call, and checks that audio
 actually arrives (needs Playwright, a built client and a built server).
+`pnpm --dir client check` checks the types and holds the stylesheets to the design
+tokens and every theme to readable contrast; how the client looks, and how to add
+a theme, is in [docs/design/identity.md](docs/design/identity.md).
 
 ## How it works
 

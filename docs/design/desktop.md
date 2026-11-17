@@ -33,6 +33,9 @@ Renderer to main:
 - `setUnread(n)` — a dot on the tray icon when `n > 0` (mentions and direct messages only).
 - `setKeys({mute, deafen, talk})` — accelerators, or `null` for none.
 - `notify({title, body, tag, server, channel})` — a system notification.
+- `setBackground('#rrggbb')` — the theme's main surface. The window takes it as its background and
+  keeps it in `look.json` in its data directory, so the next start is not white before the page has
+  loaded ([identity.md](identity.md), section 7.4).
 
 Main to renderer:
 
@@ -45,7 +48,8 @@ The preload script exposes exactly these with `contextBridge`. `nodeIntegration`
 ## 4. Tray
 
 - Four icons, drawn as PNG: grey (not in voice), green (in voice), red with a struck microphone
-  (muted), red with struck headphones (deafened).
+  (muted), red with struck headphones (deafened). The green and the red are the interface's accent
+  and danger hues, made stronger; `icons.mjs` draws them and the app's icon.
 - Left click: show or hide the window. Menu: Show, Mute, Deafen, Leave voice, Quit.
 - Closing the window hides it; voice goes on. Quit is in the tray menu and on Ctrl+Q. The first
   close shows one notification saying so.

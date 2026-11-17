@@ -11,6 +11,12 @@ export interface Theme {
 export const THEMES: Theme[] = [
   { id: 'moss-dark', name: 'Moss' },
   { id: 'moss-light', name: 'Moss, light' },
+  { id: 'contrast-dark', name: 'High contrast' },
+  { id: 'slate', name: 'Slate' },
+  { id: 'paper', name: 'Paper' },
+  { id: 'plum', name: 'Plum' },
+  { id: 'tide', name: 'Tide' },
+  { id: 'dawn', name: 'Dawn' },
 ];
 
 /** An accent of one's own: its hue in degrees and how strong it is. The theme keeps how light it is. */

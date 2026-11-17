@@ -1,113 +1,103 @@
-# Design: identity, design language and themes
+# Identity, design language and themes
 
-Status: **proposal, 2026-11-17.** Nothing here is implemented. Written against commit `dda5934`.
+Status: built, 2026-11-17. "Not known yet" lists what still needs a person's eye, "Not built" what
+was left out. The decisions of taste were put to the operator on 2026-11-17 and are recorded under
+[Decisions](#12-decisions).
 
-Schatter already looks like one thing: warm dark surfaces, one green accent, no lines. That look
-lives in the 31 variables at the top of `client/src/app.css` and in the habits of whoever wrote
-each component. This document writes the look down as rules, names the gaps, adds themes,
-and says how to keep it consistent as the app grows.
+Schatter looked like one thing before this work: warm dark surfaces, one green accent, no lines.
+That look lived in 31 variables at the top of one stylesheet and in the habits of whoever wrote
+each component. This document writes the look down as rules, and describes what now holds the app
+to them: named tokens, themes, shared parts, and three checks.
 
 ## Contents
 
 1. [Intent](#1-intent)
 2. [How teams do this](#2-how-teams-do-this)
-3. [What exists today](#3-what-exists-today)
+3. [What was found](#3-what-was-found)
 4. [Identity](#4-identity)
 5. [Design language](#5-design-language)
 6. [Tokens](#6-tokens)
 7. [Themes](#7-themes)
-8. [Shared components](#8-shared-components)
+8. [Shared parts](#8-shared-parts)
 9. [Edge controls](#9-edge-controls)
 10. [Keeping it consistent](#10-keeping-it-consistent)
-11. [Build order](#11-build-order)
-12. [Decisions for the operator](#12-decisions-for-the-operator)
-13. [Not built](#13-not-built)
+11. [How to](#11-how-to)
+12. [Decisions](#12-decisions)
+13. [Not known yet](#13-not-known-yet)
+14. [Not built](#14-not-built)
 
 ---
 
 ## 1. Intent
 
-Three results, in this order of importance:
+Three results, in this order:
 
-1. **Someone who sees a screenshot knows it is Schatter**, in any theme.
-2. **A new screen comes out consistent without anyone trying.** The builder picks from named
+1. **A new screen comes out consistent without anyone trying.** The builder picks from named
    values and existing parts; a made-up value fails a check.
-3. **People can choose a theme**, and adding one is a single block of colour values that cannot
-   break layout.
+2. **People can choose a theme**, and adding one is a single block of colour values that cannot
+   break a layout.
+3. **Someone who sees a screenshot knows it is Schatter**, in any theme. This is why a theme
+   changes colour and nothing else.
 
-Not goals: a component library for other projects, a Figma file, Storybook, themes supplied by a
-server, user-written CSS.
+Not goals: a component library for other projects, a design-tool file, Storybook, themes supplied
+by a server, user-written CSS.
 
 ## 2. How teams do this
 
 The method is the same in every team that does it well, whatever its size. Five layers, each
 built on the one before:
 
-| Layer | What it is | Where it lives here |
+| Layer | What it is | Where |
 |---|---|---|
 | Identity | Name, mark, character, tone of the words | §4 |
 | Design language | A handful of rules that decide most visual questions | §5 |
 | Tokens | Every colour, size, radius and duration has a name; components use names only | §6 |
-| Components and patterns | One button, one badge, one menu, used everywhere | §8, §9 |
+| Parts and patterns | One button, one count, one menu, used everywhere | §8, §9 |
 | Enforcement | Checks and pictures that make drift visible before it is merged | §10 |
 
 Themes fall out of the token layer: a theme is one set of values for the colour names (§7).
 
-Large teams add things this project does not need: a separate design tool as the source of
-truth, a token build pipeline, a component workshop like Storybook, a three-level token
-hierarchy. With 21 components and one stylesheet, the code is the source of truth, and this
-document is its description.
+Large teams add things this project does not need: a design tool as the source of truth, a token
+build pipeline, a component workshop, a three-level token hierarchy. With 21 components the code
+is the source of truth and this document is its description.
 
-## 3. What exists today
+## 3. What was found
 
-Counted at `dda5934`.
+Counted at `dda5934`, before the work. Each gap names the commit step that closed it (§11 of the
+proposal, now the commit history of the branch).
 
-**What is already right**
-
-- `app.css` defines 31 variables: five surface tones, three text tones, accent and danger, a
-  4/8 spacing scale, three type sizes, two radii, one easing curve. Dark is the default; a light
-  palette follows the system setting.
-- Components use them. Across about 2,100 lines of component styles there are about 440 uses of a
-  variable and 24 colours written out by hand.
-- Shared controls are global classes: `.btn`, `.icon-btn`, `.input`, `.select`, `.field`,
-  `.popover`, `.menu-item`.
-- One icon set (`Icon.svelte`: 24 px grid, 1.6 px stroke, round ends), no icon font.
-- Interface text is consistent: sentence case, short, British spelling, no exclamation marks.
-
-**Gaps**
-
-| | Finding | Where |
+| | Finding | Closed by |
 |---|---|---|
-| G1 | **Three palettes.** The interface is warm ink with moss green. The app icon and favicon are blue-black `#171a21` with amber and mint. The tray icons are a third set (grey `#8a8a8a`, green `#5fb760`, red `#d9534f`). | `client/public/favicon*.svg`, `desktop/icons/`, `desktop/icons.mjs` |
-| G2 | **The theme cannot be chosen.** It follows the system and nothing else. There is no setting and no hook to set one. | `app.css:49` |
-| G3 | **Values outside the scales.** Radii in use: 2, 4, 6, 8, 9, 10, 13, 14 px (two are named). Type sizes: 11, 13, 15, 20, 22 px (three are named; the header comment says "three sizes"). Control heights: 18, 26, 28, 32, 36, 40 px (none named). Layers: `z-index` 5, 15, 20, 30, 40, 100 (none named). | all components |
-| G4 | **A variable that does not exist.** `var(--shadow, …)` is used twice with a fallback; `--shadow` is never defined. Other floating surfaces use a hairline ring instead of a shadow. So there are two kinds of floating surface. | `Chat.svelte:859`, `EmojiPicker.svelte:81` vs `.popover`, `Modal.svelte:81` |
-| G5 | **Same thing built twice.** The unread count exists twice with different type sizes (11 px on the server rail, 13 px in the channel list). Both write the number in `--bg-1` although `--accent-ink` exists for text on the accent. | `ServerRail.svelte:50`, `Sidebar.svelte:698` |
-| G6 | **Contrast was tuned on one surface.** Quiet text (`--text-3`, 13 px) reaches 4.5:1 on the main surface and falls short on others: 3.99:1 on a control (dark), 3.95:1 on a control and 3.84:1 on the server rail (light). Quiet text on a control is the placeholder in every input. | measured, §10.2 |
-| G7 | **Colours with no name.** White text and black scrims on video, black behind a screen share, eight soundboard colours, the default group colour. Correct in themselves; unnamed, so a theme cannot reach them and a check cannot tell them from mistakes. | `ScreenTile`, `ScreenStage`, `Soundboard`, `Sidebar:559`, `Dialogs:101` |
-| G8 | **Surface names are a ramp, used as roles.** `--bg-0` to `--bg-4` read as "darker to lighter", but in the light palette `--bg-2` is the lightest. They are really roles (rail, side, main, control, control hovered). A theme author has to find that out. | `app.css:11`, `:52` |
-
-None of this is visible as a bug. All of it is where the next ten components will drift.
+| G1 | **Three palettes.** Interface: warm ink and moss. App icon and favicon: blue-black with amber and mint. Tray icons: a third set. | The mark and tray take the interface's colours (§4, §7.4) |
+| G2 | **The theme could not be chosen.** It followed the system and nothing else. | Theme setting (§7.2) |
+| G3 | **Values outside the scales.** Radii 2, 4, 6, 8, 9, 10, 13, 14 px (two named). Type 11, 13, 15, 20, 22 px (three named). Six `z-index` numbers, none named. | Fixed tokens (§6.3), style check (§10.1) |
+| G4 | **A variable nobody defined.** `var(--shadow, …)` used twice with a fallback; other floating surfaces had a ring instead. Two kinds of floating surface. | `--shadow` is a theme token; one float (§8) |
+| G5 | **Same thing built twice or three times.** The unread count (two type sizes), the segmented control (three copies). | Shared parts (§8) |
+| G6 | **Contrast was tuned on one surface.** Quiet text reached 4.5:1 on the main surface and 3.99:1 on a control (dark), 3.84:1 on the server rail (light). In the light palette danger and accent fell short too. | Theme check (§10.2); four tones moved |
+| G7 | **Colours with no name.** White and black on video, in six places. | `--media`, `--on-media`, `--media-scrim`, `--media-veil` |
+| G8 | **Surface names were a ramp, used as roles.** `--bg-0` to `--bg-4` read as "darker to lighter", but in the light palette `--bg-2` was the lightest. | Renamed to roles (§6.2) |
 
 ## 4. Identity
 
 **Character.** A quiet room. The app stays out of the way; the people in it are the colour.
 Three words to test a design against: *quiet, warm, plain*. Loud would be: gradients, glows,
-pure black or white, saturated colour, bouncing motion, bold type.
+pure black or white, bouncing motion, bold type. The colourful themes (§7.5) tint the room; they
+do not change its manners.
 
-**Mark.** Four discs joined by a line: people scattered, still connected. The shape stays. Its
-colours are decision D1 (§12): today the mark and the interface do not share one colour.
-Whatever is chosen, the mark has fixed colours that do **not** change with the theme, so the
-launcher, the tray and the tab always show the same thing.
+**Mark.** Four discs joined by a line: people scattered, still connected. It stands on the ink of
+the server rail (`#1b1a17`) with two discs in moss (`#a3b88f`) and two in paper (`#e7e2d7`). The
+mark **does not follow the theme**: the launcher, the tray and the tab always show the same thing.
+`desktop/icons.mjs` draws the app icon and the tray icons; `client/public/favicon.svg` and
+`favicon-live.svg` are the same mark, kept in step by hand.
 
 **Name.** "Schatter", capitalised, never styled. No wordmark typeface: the name is set in the
 interface font.
 
-**Words.** The rules today's text already follows, written down so they stay:
+**Words.** The rules the interface's text already followed, written down so they stay:
 
 - Sentence case everywhere, including buttons and titles.
-- Say what happens, in the words of the person: "Remove location data from photos before they
-  are sent", not "EXIF stripping".
+- Say what happens, in the person's words: "Remove location data from photos before they are
+  sent", not "EXIF stripping".
 - Empty states state the fact and stop: "No files here." "Nobody is banned."
 - No exclamation marks, no "please", no "oops", no emoji in interface text.
 - British spelling.
@@ -115,14 +105,14 @@ interface font.
 
 ## 5. Design language
 
-Seven rules. The first four are the header comment of `app.css`, kept. A rule is worth having
-only if it settles arguments; each has the question it answers.
+Seven rules. A rule is worth having only if it settles arguments; each has the question it
+answers.
 
 | | Rule | Settles |
 |---|---|---|
 | L1 | **Tone, not lines.** Areas differ by a small step in surface tone and by space. No borders, no dividers. The one hairline is the ring around a floating surface. | "Should this have a border?" No. |
-| L2 | **One accent.** Moss marks what is *yours or new*: your reaction, an unread count, a mention, focus, the primary action. Never decoration. Danger is the only second hue. | "Can this be coloured?" Only if it is one of those. |
-| L3 | **Colour belongs to people.** Avatars, group colours, pictures and emoji carry the colour. The interface around them is neutral so they read. | "Should the panel be tinted?" No. |
+| L2 | **One accent.** It marks what is *yours or new*: your reaction, an unread count, a mention, focus, the primary action. Never decoration. Danger is the only second hue. | "Can this be coloured?" Only if it is one of those. |
+| L3 | **Colour belongs to people.** Avatars, group colours, pictures and emoji carry the colour. The interface around them is calm so they read. | "Should the panel be tinted?" The theme tints it, once, evenly. |
 | L4 | **Three sizes of type, two weights.** 13 / 15 / 20 px, weight 400 and 500. Emphasis comes from tone (`--text` against `--text-2`), not from bold or size. | "Should this be bigger or bolder?" No, make the rest quieter. |
 | L5 | **Controls appear when wanted.** Secondary controls are hidden until the pointer or focus is on their object, and are always reachable by keyboard and on touch. | "Where do I put these four buttons?" |
 | L6 | **Small controls ride the edge** of what they belong to (§9). | "Where does the toolbar, the count, the reaction go?" |
@@ -130,285 +120,330 @@ only if it settles arguments; each has the question it answers.
 
 ## 6. Tokens
 
-A token is a named value. Components use tokens only; the values live in two files.
+A token is a named value. Components use tokens only; the values live in two files under
+`client/src/theme/`.
 
-### 6.1 Two levels, not three
+### 6.1 Two levels
 
-- **Theme tokens: colour.** Named by role. Every theme sets all of them (§7).
-- **Fixed tokens: everything else.** Space, type, radius, size, layer, motion. The same in every
-  theme. This is what keeps the app recognisable when the colours change.
+- **Theme tokens: colour** (`themes.css`). Named by role. Every theme sets all of them.
+- **Fixed tokens: everything else** (`tokens.css`). Space, type, shape, heights, layers, motion.
+  The same in every theme. This is what keeps the app recognisable when the colours change.
 
 A third level (per-component tokens such as `--chip-bg`) is added only when a theme needs a
-component to differ from its role. None is needed today.
+component to differ from its role. None is needed.
 
-### 6.2 Colour roles
+### 6.2 Colour
 
-Renamed from the ramp to roles (G8). The rename is mechanical: one search-and-replace per name.
+What a theme sets, 20 names:
 
-| Token | Today | Role |
-|---|---|---|
-| `--surface-rail` | `--bg-0` | Server rail; behind tiles in a voice stage |
-| `--surface-side` | `--bg-1` | Channel list, member list; a hovered message row |
-| `--surface` | `--bg-2` | Main area, dialogs |
-| `--fill` | `--bg-3` | Controls, chips, menus, inputs |
-| `--fill-hover` | `--bg-4` | A hovered control; scrollbar thumb |
-| `--ring` | `--hairline` | Ring around floating surfaces |
-| `--text`, `--text-2`, `--text-3` | same | Body, secondary, quiet |
-| `--accent`, `--accent-strong` | same | Accent, hovered accent |
-| `--on-accent` | `--accent-ink` | Text and icons on the accent (also the unread count, G5) |
-| `--accent-soft` | same | Tint behind a mention or a marked message |
-| `--danger`, `--danger-soft`, `--on-danger` | first two exist | Destructive actions and errors |
-| `--live` | new | Speaking, in voice, sharing. Today the accent does this job; a separate name lets a theme keep them equal or not |
-| `--veil` | same | Behind a dialog |
-| `--media`, `--on-media`, `--media-scrim` | new (G7) | Black behind video, white text on it, the gradient under that text. Same in every theme: a film is not themed |
-| `--shadow` | new (G4) | See below |
+| Token | Role |
+|---|---|
+| `color-scheme` | `dark` or `light`: which native controls and scrollbars the browser draws |
+| `--surface-rail` | Server rail; behind the tiles of a voice stage |
+| `--surface-side` | Channel list, member list; a hovered message row |
+| `--surface` | Main area, dialogs. Written `#rrggbb`: the desktop window takes it as its own background |
+| `--fill` | Controls, chips, menus, inputs |
+| `--fill-hover` | A hovered control |
+| `--ring` | Hairline around a floating surface |
+| `--shadow` | Under a floating surface |
+| `--text`, `--text-2`, `--text-3` | Body, secondary, quiet |
+| `--accent-l`, `--accent-c`, `--accent-h` | The accent as OKLCH: lightness, chroma, hue |
+| `--accent-lift` | The step in lightness to the accent's hovered tone (up in dark themes, down in light) |
+| `--on-accent` | Writing on the accent |
+| `--danger`, `--on-danger` | Destructive actions and errors; writing on them |
+| `--live` | Speaking, in voice. Every theme sets it to `var(--accent)` today; the name lets one differ |
+| `--veil` | Behind a dialog |
 
-**One kind of floating surface (G4).** Menus, the emoji picker, the mention list and dialogs
-all get: `--fill` or `--surface` background, the `--ring` hairline, and `--shadow`. In dark
-themes the shadow is nearly invisible and the ring does the work; in light themes it is the
-other way round. Both are always set, so no theme has to choose.
+Worked out from those, in `tokens.css`, on every element that carries a theme: `--accent`,
+`--accent-strong`, `--accent-soft` (16 % of the accent), `--danger-soft` (14 % of danger).
 
-**Derived, not listed.** `--accent-soft` and `--danger-soft` are computed from their base colour
-with `color-mix()`, so a theme sets about 16 values instead of 20, and an accent chosen by the
-user (D3) would be one value.
+The same in every theme, because a film is not themed: `--media` (black behind video),
+`--on-media` (white on it and on a colour somebody chose), `--media-scrim`, `--media-veil`.
 
-### 6.3 Fixed tokens
+**Why the accent is three numbers.** A person may choose an accent of their own (§7.3). They
+choose hue and strength; the theme keeps the lightness, and lightness is what contrast is made
+of. The theme check proves it for every hue and strength (§10.2).
 
-| Group | Tokens | Change from today |
-|---|---|---|
-| Space | `--s1`…`--s7`: 4 8 12 16 24 32 48 | none |
-| Type | `--fs-s` 13, `--fs-m` 15, `--fs-l` 20 | 11 px (count on the rail) becomes 13; 22 px (emoji in the picker) is a size of an image, not of type, and becomes `--emoji` |
-| Weight | `--w` 400, `--w-strong` 500 | named |
-| Radius | `--radius-xs` 4, `--radius-s` 8, `--radius` 10, `--radius-l` 14, `--radius-full` | 2 and 6 fold into 4 or 8; 9 and 13 (half of a height) become `--radius-full` |
-| Height | `--h-control` 40, `--h-row` 36, `--h-icon` 32, `--h-chip` 26, `--h-count` 18 | named; 28 px goes to 26 or 32 case by case |
-| Layer | `--z-raised` 5, `--z-drawer` 20, `--z-float` 30, `--z-dialog` 100 | six numbers become four names |
-| Motion | `--dur` 140 ms, `--ease` | duration named |
-| Breakpoints | 640, 760, 1040 px | CSS variables do not work in media queries; listed here and in a comment, checked by §10.1 |
+### 6.3 Fixed
+
+| Group | Tokens |
+|---|---|
+| Space | `--s1`…`--s7`: 4 8 12 16 24 32 48 px |
+| Type | `--fs-s` 13, `--fs-m` 15, `--fs-l` 20 px; `--w` 400, `--w-strong` 500; `--font`, `--mono`; `--emoji` 22 px (an emoji as a picture to choose) |
+| Shape | `--radius-xs` 4, `--radius-s` 8, `--radius` 10, `--radius-l` 14 px, `--radius-full` |
+| Heights | `--h-control` 40, `--h-row` 36, `--h-icon` 32, `--h-small` 28, `--h-chip` 26, `--h-count` 18 px |
+| Layers | `--z-raised` 5, `--z-scrim` 15, `--z-drawer` 20, `--z-float` 30, `--z-panel` 40, `--z-dialog` 100. Inside one component, `z-index` 0, 1 and -1 are free |
+| Motion | `--dur` 140 ms, `--ease` |
+| Breakpoints | 640, 760, 1040 px. A media query cannot read a variable; they are written out and the style check holds them to the three |
 
 ## 7. Themes
 
 ### 7.1 What a theme is
 
-One block in `client/src/theme/themes.css`:
+One block in `client/src/theme/themes.css` and one line in `client/src/lib/themes.ts`:
 
 ```css
-:root[data-theme='moss-dark'] {
+[data-theme='plum'] {
   color-scheme: dark;
-  --surface-rail: #1b1a17;
-  --surface-side: #201f1c;
-  /* … every colour token from §6.2, nothing else */
+  --surface-rail: #241225;
+  /* … the other 18 names of §6.2, nothing else */
 }
 ```
 
-A theme sets **colour tokens and `color-scheme`, and nothing else**. No spacing, no radius, no
-font, no selectors. That is the whole contract: it is why a theme cannot break a layout, and why
-the app is still Schatter in any of them.
+```ts
+{ id: 'plum', name: 'Plum' },
+```
+
+A theme sets **the colour tokens, and nothing else**: no spacing, no shape, no font, no
+selectors. That is the whole contract. It is why a theme cannot break a layout, and why the app
+is still Schatter in any of them.
+
+The attribute works on any element, not only on `<html>`. The settings use that to draw a small
+picture of each theme in its own colours.
 
 ### 7.2 Choosing
 
-- New setting `theme: 'system' | <theme id>` in `SettingsData`, default `'system'`. Per device,
-  like every setting.
-- `'system'` resolves to `moss-dark` or `moss-light` by `prefers-color-scheme` and follows
-  changes while the app is open.
-- Settings gets an **Appearance** section: a row of swatches, each a small picture of the
-  theme's surfaces and accent, with "Same as the system" first.
+- Setting `theme`: `'system'` (the default) or a theme's id. Per device, like every setting.
+- `'system'` is Moss, dark or light by the system's setting, and follows it while the app is open.
+- Settings → **Appearance**: a picture of each theme, "Same as the system" first.
 
-### 7.3 No flash at start
+### 7.3 An accent of one's own
 
-The page must have the right colours before the first paint, or a person with a light theme on a
-dark system sees a dark flash on every start.
+Settings → Appearance → "An accent colour of my own": two sliders, **Colour** (hue, 0–359°) and
+**Strength** (chroma, 0–0.15). Stored as `accent: { hue, chroma } | null`. It starts at the
+theme's own accent, so switching it on changes nothing until a slider moves.
 
-- A small classic script, `client/public/theme.js`, loaded in `<head>` before the stylesheet. It
-  reads the setting from `localStorage` and sets `data-theme` on `<html>`. It is a file, not an
-  inline script: the content security policy is `script-src 'self'` (`server/src/web.rs:27`,
-  `desktop/main.js:120`) and stays that way.
-- The same module that the app uses later sets the attribute when the setting changes, so there
-  is one function that maps setting to attribute, imported by both.
-- Desktop: the window is created with `backgroundColor` set to the theme's `--surface`, so the
-  window is not white before the page loads. The renderer tells the shell the colour over the
-  existing bridge when the theme changes; the shell keeps it for the next start.
-- `<meta name="theme-color">` follows `--surface-side` (colours the browser bar on phones).
+The safety is in what is *not* offered: lightness. The page sets `--accent-h` and `--accent-c` on
+`<html>`; `--accent-l` stays the theme's. `--live`, the unread count, focus and the primary
+button follow, because they are all the accent.
 
-### 7.4 Outside the page
+### 7.4 Before the first paint, and outside the page
 
-The mark does not follow the theme (§4). The tray icons show voice state and take their colours
-from the same source as `--live`, `--danger` and `--text-3` of the default dark theme, written
-into `desktop/icons.mjs` as constants with a comment that names the tokens. The script is run by
-hand today; it stays that way.
+- `client/public/theme.js` is a plain script in `<head>`, ahead of the stylesheet. It reads the
+  settings from `localStorage`, sets `data-theme` on `<html>` and, for an own accent, the two
+  properties. Nothing is painted in the wrong theme. It is a file, not an inline script: the
+  content security policy is `script-src 'self'` and stays that way.
+- The same function is what the app calls when a setting changes (`window.schatterTheme.apply`,
+  typed in `lib/themes.ts`). One place turns the setting into what the page wears.
+- `<meta name="theme-color">` follows `--surface-side` (the browser's bar on a phone).
+- Desktop: the page tells the shell its `--surface` (`setBackground` on the bridge). The window
+  takes it as background at once and keeps it in `look.json` in its data directory, so the next
+  start is not white before the page has loaded. A first start is Moss dark.
+- The mark does not follow the theme (§4). The tray icons show voice state in the hues of the
+  accent and of danger, made stronger: a tray icon is 22 pixels on a panel whose colour nobody
+  knows, and there "quiet" would mean "unreadable".
 
-### 7.5 Colours that people choose
+### 7.5 The themes
+
+| Id | Name | What it is |
+|---|---|---|
+| `moss-dark` | Moss | The look the app always had. Also what shows if the attribute is missing |
+| `moss-light` | Moss, light | Its light counterpart |
+| `contrast-dark` | High contrast | Near-black ground, near-white writing, quiet text at 9:1 and more, a ring one can see. For people who find Moss too faint |
+| `slate` | Slate | Cool grey-blue, periwinkle accent |
+| `paper` | Paper | A warmer light theme: sepia paper, ink-blue accent |
+| `plum` | Plum | Aubergine ground, gold accent |
+| `tide` | Tide | Night-sea ground, aqua accent |
+| `dawn` | Dawn | Light, rose-peach ground, deep teal accent |
+
+The last three are the "colourful" ones. Their grounds carry a hue at a chroma of about 0.04;
+writing and controls are tinted the same way, so the room is coloured evenly rather than
+decorated (L3).
+
+### 7.6 Colours that people choose
 
 Group colours, soundboard colours and the avatar hue are **data, not theme**. They were picked
 against whatever theme the person had and are seen in everyone else's.
 
-- They are shown as a fill (swatch, tag, button), never as the colour of text on a surface.
-- Text on such a fill is `--on-media` white with the existing 1 px text shadow, or the fill is
-  clamped: avatars keep fixed saturation and lightness and vary hue only, as today
-  (`Avatar.svelte:69`).
-- If names are ever coloured by group, the colour is clamped to a lightness range per theme at
-  render time. Not built.
-
-### 7.6 Themes that ship
-
-Decision D2. Proposed for the first release of this work: **Moss dark** and **Moss light** (the
-two palettes of today, unchanged except for G6) and one more, to prove that the mechanism holds
-with a palette it was not written for. Proposed third: a **high-contrast dark**, because it
-is also the answer for people who find the quiet text too quiet.
+- They are shown as a fill (`.swatch`, a soundboard pad, an avatar), never as the colour of text
+  on a surface.
+- Writing on such a fill is `--on-media`. Avatars keep fixed saturation and lightness and vary
+  hue only (`Avatar.svelte`).
 
 ### 7.7 What every theme must pass
 
-Checked by a script (§10.2), not by eye:
+Checked by `client/scripts/theme.check.mjs`, not by eye:
 
-| Pair | Minimum |
+| Pair | At least |
 |---|---|
-| `--text`, `--text-2` on every surface and fill | 4.5:1 |
-| `--text-3` on every surface and fill | 4.5:1 |
-| `--on-accent` on `--accent`; `--on-danger` on `--danger` | 4.5:1 |
-| `--accent`, `--danger` as text on every surface | 4.5:1 |
-| `--accent` as a focus ring against every surface | 3:1 |
+| `--text`, `--text-2` on every surface, on a control and on a hovered control | 4.5:1 |
+| `--text-3` on every surface and on a control | 4.5:1 |
+| `--danger` as writing on every surface and on a control; `--on-danger` on `--danger` | 4.5:1 |
+| `--accent` as writing on every surface and on a control, **at every hue and every strength up to 0.15** | 4.5:1 |
+| `--on-accent` on `--accent` and on `--accent-strong`, likewise | 4.5:1 |
+| `--live` against every surface | 3:1 |
 
-Steps between neighbouring surfaces are deliberately small (1.06 to 1.3:1 today, rule L1) and
-are not checked.
+Steps between neighbouring surfaces are deliberately small (rule L1) and are not checked.
 
-## 8. Shared components
+## 8. Shared parts
 
-Kept as today: simple things are global classes, things with behaviour are Svelte components.
+Simple things are global classes in `client/src/controls.css`; things with behaviour are Svelte
+components. A component's own `<style>` holds layout: grid, flex, gaps, positions.
 
-| Part | Today | After |
-|---|---|---|
-| Button, icon button, input, select, field, menu item | global classes | unchanged |
-| Modal, Avatar, Icon, EmojiPicker | components | unchanged |
-| **Count** (unread number) | built twice (G5) | one class `.count` |
-| **Dot** (unread, presence) | scoped in Sidebar | one class `.dot` |
-| **Chip** (reaction; later: a tag, a filter) | scoped in Chat | one class `.chip`, pressed state = accent ring |
-| **Toolbar** (group of icon buttons on one fill) | scoped in Chat as `.tools` | one class `.toolbar` |
-| **Float** (menu, picker, suggestion list) | `.popover` plus two private copies (G4) | one class, one look |
-| **Swatch** (a chosen colour) | scoped in Dialogs, Members, Soundboard | one class `.swatch` |
+| Part | Class or component |
+|---|---|
+| Button, icon button | `.btn` (`.primary`, `.danger`, `.quiet`), `.icon-btn` |
+| Field | `.field`, `.label`, `.input`, `.select`, `.hint`, `.error-text` |
+| Menu | `.popover` with `.menu-item` |
+| Float | `.float`: one corner, a ring and a shadow. A menu stands on `--fill`; a float that holds controls of its own (`.float.ground`: the emoji picker; a dialog) stands on `--surface` |
+| Count | `.count`: unread mentions, on a server and on a channel |
+| Dot | `.dot`: something new, without a number |
+| Chip | `.chip`: a reaction. `aria-pressed="true"` means it is yours |
+| Toolbar | `.toolbar`: icon buttons that belong together, on one piece of ground |
+| Segmented control | `.seg`: one of a few, all in view |
+| Swatch | `.swatch` (`.small`): a colour somebody chose |
+| Dialog, avatar, icon, emoji picker | `Modal`, `Avatar`, `Icon`, `EmojiPicker` |
 
-`app.css` splits into four files, loaded in this order: `theme/tokens.css` (fixed tokens),
-`theme/themes.css` (colour), `base.css` (reset, body, focus, selection), `controls.css` (the
-classes above). A component's own `<style>` holds layout only: grid, flex, gaps, positions.
+The stylesheet is four files, loaded in this order by `main.ts`: `theme/tokens.css`,
+`theme/themes.css`, `base.css` (reset, page, focus), `controls.css`.
 
 ## 9. Edge controls
 
-The message toolbar sits half on the top edge of its message row. It is the most recognisable
-detail the app has, and it is there by accident of one `top: -14px`. This section makes it a
-rule (L6) and applies it to the other small controls.
+The message toolbar sat half on the top edge of its message row. It was the most recognisable
+detail the app had, and it was there by accident of one `top: -14px`. It is now a rule (L6).
 
 **The rule.** A small control that belongs to an object sits **centred on the edge** of that
-object, on its own fill, with a ring in the colour of what is behind it, so it reads as a
-separate piece laid over the edge.
+object, and is cut out of what lies behind it by a ring in that colour: class `.rides`
+(`box-shadow: 0 0 0 2px var(--ground, var(--surface))`). `--ground` names what is behind it where
+that is not the main surface. Where it sits is the component's business, and is always "on the
+edge, moved by half of itself", never a number of pixels.
 
-**Geometry.** The control's centre line is the edge: offset = half its height, taken from the
-height tokens, never a number. Inline end (right) for actions, inline start (left, aligned with
-the text) for state.
+| Control | Rides | How |
+|---|---|---|
+| Message toolbar | Top edge of the row, at the end of the line | `top: 0; transform: translateY(-50%)`. Appears on hover and focus (L5) |
+| Reactions | Bottom edge of the row, where the writing starts | The row ends at the middle of the chips (`margin-bottom` of half a chip on the row, the same negative on the reactions) and keeps the other half free below, so nothing is ever covered. The row grows by half a chip instead of a whole one |
+| Add a reaction | Last in the row of reactions | Shown once a message has a reaction |
+| Unread count on a server | The rim of the round picture | `--ground: var(--surface-rail)` |
+| Jump to present | Top edge of the footer, centred | A chip over the messages it leads away from |
 
-| Control | Rides | Today | Change |
-|---|---|---|---|
-| Message toolbar | top edge of the row, right | −14 px with 32 px buttons, background `--bg-2`, no ring | exactly half of `--h-icon`; `--fill` background; ring |
-| **Reactions** | bottom edge of the row, left, aligned with the text | inside the row, below the text | centred on the bottom edge; the row reserves half a chip below so no text is covered |
-| Unread count on a server | corner of the server picture | −2 px in from the corner | centred on the corner; ring in `--surface-rail` |
-| "Jump to present" | top edge of the composer, centred | an underlined line of text above the composer | a chip centred on the composer's top edge |
-
-**Reactions in detail.** A row has no visible edge until it is hovered, marked or mentioned, or
-carries a picture. At rest the chips sit in the gap between two messages; on hover the row's
-tone appears and ends at their centre line, which mirrors the toolbar at the top. The row with
-reactions grows by half a chip instead of a whole one. The "add reaction" button joins the row
-of chips as its last, quiet member once a message has at least one reaction.
-
-**Later candidates**, if they are ever built: a presence dot on the corner of an avatar, a
-"new messages" marker. The day label is not one: there is no line between days to ride (L1).
+**Reactions at rest.** A row has no visible edge until it is hovered, marked or mentioned. At
+rest the chips sit in the gap between two messages; on hover the row's tone appears and ends at
+their centre line, which mirrors the toolbar at the top.
 
 **Where not.** Primary actions, anything in a dialog or a form, anything larger than
-`--h-icon`. One edge control per corner. If two would meet (a narrow message with many
-reactions and the toolbar), the toolbar wins the top, reactions the bottom; they never share an
-edge.
+`--h-icon`. One edge control per corner. A message whose signature failed, or that failed to
+send, keeps its reactions inside the row: the warning comes last and must not be overlapped.
 
-**Touch and keyboard.** As today: without hover the toolbar is in the flow and always visible.
-Reactions are always visible anyway. Focus inside an edge control shows it.
+**Touch.** Without hover the toolbar is in the flow and always visible, as before. Reactions are
+always visible anyway.
 
-This is the one part of the document that has to be seen before it is decided. It is built first
-on the specimen page (§10.3) and judged there, in every theme.
+**Later candidates**, if they are ever built: a presence dot on an avatar, a "new messages"
+marker. The day label is not one: there is no line between days to ride (L1).
 
 ## 10. Keeping it consistent
 
 Rules that nothing checks last about a month. Three checks, all in the repository, none with a
-new dependency.
+new dependency. `pnpm --dir client check` runs the first two after `svelte-check`.
 
 ### 10.1 Style check
 
-`client/scripts/style.check.mjs`, run by `pnpm check` next to `svelte-check`. It reads every
-`<style>` block and CSS file outside `theme/` and fails on:
+`client/scripts/style.check.mjs` reads every `<style>` block and stylesheet and fails on:
 
-- a colour written out (`#…`, `rgb(…)`, `hsl(…)` without a token inside);
-- `font-size`, `border-radius`, `z-index` or a duration that is not a token (allowed: `0`,
-  `50%`, `inherit`, `em` sizes inside message text);
-- a `var(--name)` that no file defines (would have caught G4);
+- a colour written out (`#…`, `rgb(…)`, a named colour). A colour function built from tokens,
+  such as `hsl(var(--h) 16% 42%)`, is a token;
+- `font-size`, `font-weight`, `border-radius`, `z-index` or a duration that is not a token
+  (allowed: `0`, `50%`, `inherit`, `em` sizes);
+- a `var(--name)` that nothing defines;
 - a media query width that is not one of the three breakpoints.
 
-An exception is written at the line, with its reason: `/* style-check: avatar hue is data */`.
+The files under `theme/` are where values are allowed to be. An exception is written where it
+is, with its reason, on the line or the line above:
+
+```css
+/* style-check: a mask, not a colour */
+mask-image: linear-gradient(#000 80%, transparent);
+```
+
+There are three: that mask, the level meter (60 ms, it follows a microphone), and the waiting
+indicator (1.8 s, the one thing that loops).
 
 ### 10.2 Theme check
 
-`client/scripts/theme.check.mjs`, same place. For every theme: it sets every colour token and no
-other property; and every pair in §7.7 reaches its minimum. The measurement behind G6 is this
-check's first run.
+`client/scripts/theme.check.mjs`: every block of `themes.css` sets the 20 names of §6.2 and no
+other; every pair of §7.7 reaches its minimum; the themes in the stylesheet and in
+`lib/themes.ts` are the same list; both Moss themes exist, because the system setting needs them.
+`--table` prints every measured pair.
+
+For the accent it walks the hue circle in steps of 2° at five strengths up to `MAX_CHROMA`, which
+it reads from `theme.js`. A colour too strong for the screen is cut to what the screen can show,
+channel by channel, as browsers do, and measured as cut.
 
 ### 10.3 Specimen page
 
-One page in the client, reached at `#specimen` in a development build and left out of the
-release build: every shared part in every state (rest, hover, focus, pressed, disabled), a
-message with every decoration (reply, reactions, attachment, mention, pending), the token
-tables as swatches. It is where a new part is built first and where a theme is judged.
+`/#specimen` in a development build (`pnpm --dir client dev`): every token and every shared part
+on one page, with a row of chips to switch the theme, and three messages laid out as in the chat
+to show the edge controls. A new part is built there first; a theme is judged there. The release
+build leaves the page out (`main.ts`).
 
-`e2e/smoke.mjs --shots` already saves screenshots in a chosen colour scheme. It gains a pass
-over the specimen page in every theme. The pictures are attached to a pull request that touches
-styles; the reviewer looks at them. No automatic pixel comparison: fonts differ between
-machines, and the false alarms would teach everyone to ignore it.
+`node e2e/specimen.mjs DIR` starts the dev server and saves one full-length picture per theme.
+`node e2e/smoke.mjs --shots DIR --theme ID` takes the smoke test's screenshots of the real app in
+a theme. Nothing compares pictures: fonts differ between machines, and false alarms would teach
+everyone to ignore it. The pictures go with a change that touches styles; a person looks.
 
 ### 10.4 Habits
 
 - A feature's design document names the tokens and parts it uses. A new token or shared part is
   a line in this document in the same change.
-- When built, this document's status changes to "built" and it becomes the reference, the way
-  `desktop.md` did.
+- A value that is not on a scale is a question ("which token is this?") before it is an exception.
 
-## 11. Build order
+## 11. How to
 
-Each step is one pull request and leaves the app working. Steps 1 to 3 change nothing a person
-can see; the screenshots before and after prove it.
+**Add a theme.** One block in `themes.css` with the 20 names, one line in `lib/themes.ts`. Run
+`pnpm --dir client check`: it says which pair is too faint and by how much. Look at it:
+`/#specimen=<id>`. Nothing else changes: the settings, the specimen page and the pictures pick it
+up from the list.
 
-| | Step | Visible change |
+**Add a shared part.** Build it on the specimen page, as a class in `controls.css` using tokens
+only. Add a row to §8.
+
+**Add a token.** Fixed: `tokens.css` and §6.3. Colour: every theme block, `TOKENS` in
+`theme.check.mjs`, and §6.2. A new colour token is rare; first ask which existing role it is.
+
+**Change the mark.** `desktop/icons.mjs` (then `node icons.mjs`) and the two SVGs in
+`client/public/`.
+
+## 12. Decisions
+
+Put to the operator on 2026-11-17.
+
+| | Question | Decision |
 |---|---|---|
-| 1 | Split `app.css`; rename colour tokens to roles; name radii, heights, layers, duration; define `--shadow`, `--media…`, `--live` | none |
-| 2 | Style check and theme check in `pnpm check`; fix what they find (G3, G4, G6, G7) | quiet text slightly stronger on controls |
-| 3 | Specimen page; screenshots per theme | none |
-| 4 | Shared parts: count, dot, chip, toolbar, float, swatch (G5) | count on the rail 2 px larger; floats look alike |
-| 5 | Theme choice: `data-theme`, setting, `theme.js`, Appearance section, window background (G2) | new setting |
-| 6 | Edge controls: toolbar to the rule, reactions on the edge, the rest of §9 | yes |
-| 7 | Mark and tray colours by D1 (G1) | yes |
-| 8 | Third theme by D2 | new theme |
+| D1 | The mark was blue-black, amber and mint; the interface warm ink and moss. Which gives way? | The mark is redrawn in the interface's colours. Shape unchanged. |
+| D2 | Which themes ship? | Moss dark and light, High contrast, Slate, a warm light variant (Paper), and three colourful ones, left to the builder to choose (Plum, Tide, Dawn) and to the operator to judge. |
+| D3 | May a person pick their own accent colour? | Yes, with a safety clamp (§7.3). |
+| D4 | Reactions on the edge? | Built, to be judged from screenshots. |
+| D5 | How does the theme follow the system? | One choice: "Same as the system" means Moss dark or light. No separate day and night pick. |
+| D6 | Is "recognisable in a screenshot" a goal? | Yes, third of three (§1). |
 
-Steps 6, 7 and 8 do not depend on each other.
+Decided by the builder, open to objection:
 
-## 12. Decisions for the operator
+- **A server cannot set a theme.** A server shows itself through its name, picture and banner.
+  The client is the person's, not the server's: a server that can restyle the client can imitate
+  another server or hide a warning.
+- **Lightness is not offered for an own accent.** It is the one part that can make writing
+  unreadable.
 
-Taste, not engineering. Each has a proposal; the document assumes it until decided otherwise.
+## 13. Not known yet
 
-| | Question | Proposal | Why |
-|---|---|---|---|
-| D1 | The mark is blue-black, amber and mint; the interface is warm ink and moss. Which gives way? | **Redraw the mark in the interface's colours**: `--surface-rail` ground, moss and paper discs. | The interface palette is the more deliberate of the two and is what people look at for hours. Two SVGs, one PNG, one script. The other way round means repainting the whole app. |
-| D2 | Which themes ship? | Moss dark, Moss light, one high-contrast dark. | §7.6. More can follow at one block each. |
-| D3 | May a person pick their own accent colour? | **Not yet.** Build tokens so it is one value (§6.2); offer it only together with a contrast clamp. | A free colour picker is the fastest way to an unreadable app. |
-| D4 | Reactions on the edge (§9)? | **Yes, after seeing it on the specimen page.** | It is the detail this document was started for; it should be judged by eye, not by argument. |
-| D5 | May a server set a theme for its members? | **No.** A server shows itself through its name, picture and banner. | The client is the person's, not the server's: a server that can restyle the client can imitate another server or hide a warning. |
+1. **The desktop app, by eye.** The shell's part (window background from `look.json`, the new
+   icons in the tray and the launcher) was written without Electron at hand; `npm run check` in
+   `desktop/` and the hand checks in `docs/testing.md` have to be run on a real desktop.
+2. **Firefox and Safari.** The checks and pictures use Chromium. The accent needs `oklch()` and
+   `color-mix()`: Chrome 111, Firefox 113, Safari 16.2 (all 2023). An older browser shows the app
+   without accent colour.
+3. **Reactions on the edge with many reactions.** Several lines of chips wrap inside the row and
+   only the last line rides the edge. Seen with one line; not yet with three.
+4. **The three colourful themes for hours.** They pass every contrast rule. Whether a tinted
+   ground stays pleasant through an evening is a thing only use tells.
 
-## 13. Not built
+## 14. Not built
 
 - Themes from a file or from a server, user CSS.
-- Density setting (compact rows). The height tokens of §6.3 would make it one more attribute,
-  `data-density`; nobody has asked.
+- A separate theme for day and for night (D5).
+- A density setting (compact rows). The height tokens would make it one more attribute; nobody
+  has asked.
 - A typeface of its own. The system font stays: nothing is downloaded, and it is what the
   person's other apps use.
-- Automatic screenshot comparison (§10.3).
-- Names coloured by group (§7.5).
+- Automatic comparison of pictures (§10.3).
+- Names coloured by group. If built, the colour is clamped to a lightness range per theme (§7.6).
+- A light high-contrast theme.

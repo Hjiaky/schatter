@@ -48,7 +48,9 @@ where it is going. Sections marked **planned** are not implemented.
 ```
 
 The client holds the user's key, a list of servers, and one connection per
-server. All servers are connected at once; one identity spans them.
+server. All servers are connected at once; one identity spans them. How it
+looks (the mark, the design rules, tokens, themes, and the checks that hold
+them) is in [`docs/design/identity.md`](design/identity.md).
 
 ## Protocol v1
 
