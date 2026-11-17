@@ -151,8 +151,13 @@ struct KeyQuery {
 }
 
 /// Every refusal is the same bare 404: it must not tell whether a file exists.
+/// A page from another address may read it, as it may read the file.
 fn not_found() -> Response {
-    StatusCode::NOT_FOUND.into_response()
+    (
+        StatusCode::NOT_FOUND,
+        [(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")],
+    )
+        .into_response()
 }
 
 /// The bytes of one `bytes=a-b`, `a-` or `-n` range; `None` for anything else

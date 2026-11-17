@@ -2668,6 +2668,8 @@ async fn files_are_served_to_those_who_may_see_them() {
     // may not view the channel, a hash nobody attached.
     let (s, head, body) = http(&server, "GET", &format!("/f/{h}/p.png"), b"").await;
     assert_eq!((s, body.len()), (404, 0), "{head}");
+    // Readable from another page's address, so a client can tell it from a network error.
+    assert!(head.contains("access-control-allow-origin: *"), "{head}");
     for path in [
         get_file(&h, "p.png", &"0".repeat(32)),
         get_file(&h[1..], "p.png", &max_key),

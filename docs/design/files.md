@@ -223,7 +223,9 @@ needs `manage_messages` in the channel: only those who see the tree put things i
 - The server maps the key to the member and answers only if a `files` row with this `hash` or
   `thumb` is in a channel the member may `view` now. Knowing a hash is not enough.
 - `name` is for the browser's save dialog and is not looked at.
-- Anything else is 404, never 403: the answer must not say whether the file exists.
+- Anything else is 404, never 403: the answer must not say whether the file exists. The 404 is
+  empty and carries only `Access-Control-Allow-Origin: *`, so a page from another address can
+  tell it from a network error.
 
 ### 7.2 Headers
 
