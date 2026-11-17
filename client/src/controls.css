@@ -298,3 +298,9 @@
 .rides {
   box-shadow: 0 0 0 2px var(--ground, var(--surface));
 }
+
+/* The toolbar straddles two rows of different tone, so no one ground colour
+   fits: its own hairline cuts it out. */
+.toolbar.rides {
+  box-shadow: 0 0 0 1px var(--ring);
+}

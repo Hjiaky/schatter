@@ -239,6 +239,23 @@ try {
   await chip.filter({ hasText: '1' }).waitFor();
   await chip.click();
   await formatted.getByTestId('reaction').filter({ hasText: '2' }).waitFor();
+  // The toolbar of the row below must not cover the reactions that hang above it.
+  // Only a row that continues its author's last one lies close enough to do so.
+  const noted = messageRow(gus, 'Noted.');
+  await noted.hover();
+  await noted.getByTestId('message-react').click();
+  await gus.getByTestId('emoji-search').fill('thumbs up');
+  await gus.getByTestId('emoji-picker').getByRole('button', { name: 'thumbs up' }).click();
+  await noted.getByTestId('reaction').waitFor();
+  await say(gus, 'And one more thing.');
+  const below = gus.locator('.msg.reacted + .msg:not(.head)').first();
+  await below.hover();
+  const clash = await below.evaluate((row) => {
+    const chips = row.previousElementSibling.querySelector('.reactions').getBoundingClientRect();
+    const tools = row.querySelector('.tools').getBoundingClientRect();
+    return tools.top < chips.bottom - 0.5 ? `${tools.top} < ${chips.bottom}` : '';
+  });
+  if (clash) throw new Error(`the toolbar covers the reactions of the row above: ${clash}`);
   await formatted.hover();
   await shot(gus, 'reactions');
   step('reactions are counted for everyone');
@@ -1051,11 +1068,13 @@ try {
   if (early?.[0] !== other || early?.[1] !== '250') throw new Error(`before the app started the page wore ${early}, not ${other} with hue 250`);
   step('a theme and an accent of one\'s own are worn at once, and after a reload before the app starts');
 
-  if (shots) {
+  {
     const phone = await browser.newContext({
       viewport: { width: 390, height: 780 },
       deviceScaleFactor: 2,
       colorScheme: 'light',
+      hasTouch: true,
+      isMobile: true,
     });
     await wearTheme(phone);
     const page = await phone.newPage();
@@ -1066,6 +1085,20 @@ try {
     await page.getByTestId('composer').waitFor();
     await messageRow(page, 'Nothing to add').waitFor();
     await shot(page, 'main-phone-light');
+    const last = messageRow(page, 'Nothing to add');
+    await last.getByTestId('message-react').click();
+    await page.getByTestId('emoji-search').fill('thumbs up');
+    await page.getByTestId('emoji-picker').getByRole('button', { name: 'thumbs up' }).click();
+    const reacted = page.locator('.msg.reacted').first();
+    await reacted.waitFor();
+    const clash = await reacted.evaluate((row) => {
+      if (!matchMedia('(hover: none)').matches) return 'this is not a touch page';
+      const chips = row.querySelector('.reactions').getBoundingClientRect();
+      const tools = row.querySelector('.tools').getBoundingClientRect();
+      return tools.top < chips.bottom - 0.5 ? 'the toolbar overlaps the reactions' : '';
+    });
+    if (clash) throw new Error(`on a phone: ${clash}`);
+    step('on a phone the toolbar sits under the reactions');
     await phone.close();
   }
 

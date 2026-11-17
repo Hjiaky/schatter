@@ -70,6 +70,25 @@
   --danger-soft: color-mix(in srgb, var(--danger) 14%, transparent);
 }
 
+/* Browsers without oklch() or color-mix() (before Chrome 111, Firefox 113,
+   Safari 16.2): the accent is the text colour, which every theme keeps readable
+   against its surfaces and against --on-accent; the soft tones are the fill. */
+@supports not (color: oklch(0 0 0)) {
+  :root,
+  [data-theme] {
+    --accent: var(--text);
+    --accent-strong: var(--text);
+  }
+}
+
+@supports not (color: color-mix(in srgb, red, blue)) {
+  :root,
+  [data-theme] {
+    --accent-soft: var(--fill);
+    --danger-soft: var(--fill);
+  }
+}
+
 :root {
   /* A film is not themed: black behind video, white writing on it. */
   --media: #000;
