@@ -244,6 +244,8 @@ try {
   await noteTile.waitFor();
   if (!(await noteTile.innerText()).includes('11 B')) throw new Error('the tile does not say how big the file is');
   const href = await noteTile.getByTestId('file-download').getAttribute('href');
+  // A file of another server must not take the app's tab (and its call) away.
+  if ((await noteTile.getByTestId('file-download').getAttribute('target')) !== '_blank') throw new Error('a download link opens in the app tab');
   const body = await gus.evaluate(async (u) => (await fetch(u)).text(), href);
   if (body !== 'some notes\n') throw new Error(`the download returned ${JSON.stringify(body)}`);
   step('a file that is no picture is offered for download');
@@ -312,6 +314,7 @@ try {
   const notesRow = olivia.getByTestId('files-row').filter({ hasText: 'notes.txt' });
   await notesRow.waitFor();
   await notesRow.getByTestId('files-menu').click();
+  if ((await olivia.getByTestId('files-download').getAttribute('target')) !== '_blank') throw new Error('the browser download opens in the app tab');
   await olivia.getByTestId('files-rename').click();
   await olivia.getByTestId('files-prompt-input').fill('todo.txt');
   await olivia.getByTestId('files-prompt-ok').click();

@@ -62,6 +62,8 @@
                 aria-label="Download {f.name}"
                 href={conn.fileUrl(f.h, f.name)}
                 download={f.name}
+                target="_blank"
+                rel="noopener"
               >
                 <Icon name="download" />
               </a>
