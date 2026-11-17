@@ -569,23 +569,6 @@
     accent-color: var(--accent);
   }
 
-  .seg {
-    display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: 1fr;
-    padding: var(--s1);
-    border-radius: var(--radius-s);
-    background: var(--fill);
-  }
-
-  .seg button {
-    height: 32px;
-    border-radius: var(--radius-xs);
-    text-align: center;
-    color: var(--text-2);
-    transition: background var(--dur) var(--ease);
-  }
-
   /* The level bar lies under the slider, so the thumb marks the threshold on it. */
   .meter {
     position: relative;
@@ -645,10 +628,5 @@
   input[type='range'] {
     width: 100%;
     accent-color: var(--accent);
-  }
-
-  .seg button[aria-checked='true'] {
-    background: var(--surface);
-    color: var(--text);
   }
 </style>

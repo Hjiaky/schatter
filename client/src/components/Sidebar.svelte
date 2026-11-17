@@ -236,7 +236,7 @@
                 <Avatar id={c.peer ?? ''} name={conn.channelLabel(c)} size={20} src={conn.avatarOf(c.peer ?? '')} />
                 <span class="truncate">{conn.channelLabel(c)}</span>
                 {#if conn.mentions[c.id]}
-                  <span class="badge" data-testid="dm-badge">{conn.mentions[c.id]}</span>
+                  <span class="count" data-testid="dm-badge">{conn.mentions[c.id]}</span>
                 {:else if conn.isUnread(c)}<span class="dot" aria-label="Unread"></span>{/if}
               </button>
             </div>
@@ -267,7 +267,7 @@
               <span class="glyph"><Icon name={c.restricted ? 'lock' : 'hash'} size={16} /></span>
               <span class="truncate">{c.name}</span>
               {#if conn.mentions[c.id]}
-                <span class="badge" data-testid="mention-badge" aria-label="{conn.mentions[c.id]} mentions">
+                <span class="count" data-testid="mention-badge" aria-label="{conn.mentions[c.id]} mentions">
                   {conn.mentions[c.id]}
                 </span>
               {:else if conn.isUnread(c)}<span class="dot" aria-label="Unread"></span>{/if}
@@ -695,27 +695,9 @@
     color: var(--text-3);
   }
 
-  .badge {
-    margin-left: auto;
-    flex: none;
-    min-width: 18px;
-    height: 18px;
-    padding: 0 5px;
-    border-radius: var(--radius-full);
-    font-size: var(--fs-s);
-    line-height: 18px;
-    text-align: center;
-    color: var(--on-accent);
-    background: var(--accent);
-  }
-
+  .count,
   .dot {
-    width: 6px;
-    height: 6px;
     margin-left: auto;
-    flex: none;
-    border-radius: 50%;
-    background: var(--accent);
   }
 
   /* Secondary controls stay out of sight until they are wanted. */

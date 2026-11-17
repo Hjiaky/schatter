@@ -130,14 +130,28 @@
 
 /* ---- floating surfaces -------------------------------------------------- */
 
+/* Whatever floats over the page looks the same: one corner, a hairline ring
+   and a shadow. Dark themes are held by the ring, light ones by the shadow.
+   A menu stands on the tone of a control; a float that holds controls of its
+   own (.float.ground: the emoji picker, a dialog) stands on the main surface. */
+.float,
+.popover {
+  border-radius: var(--radius);
+  background: var(--fill);
+  box-shadow:
+    0 0 0 1px var(--ring),
+    var(--shadow);
+}
+
+.float.ground {
+  background: var(--surface);
+}
+
 .popover {
   position: absolute;
   z-index: var(--z-float);
   min-width: 208px;
   padding: var(--s2);
-  border-radius: var(--radius);
-  background: var(--fill);
-  box-shadow: 0 0 0 1px var(--ring);
   animation: settle var(--dur) var(--ease);
 }
 
@@ -160,4 +174,115 @@
 
 .menu-item.danger {
   color: var(--danger);
+}
+
+/* ---- small parts --------------------------------------------------------- */
+
+/* How many: unread mentions on a server or a channel. */
+.count {
+  flex: none;
+  min-width: var(--h-count);
+  height: var(--h-count);
+  padding: 0 5px;
+  border-radius: var(--radius-full);
+  font-size: var(--fs-s);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--h-count);
+  text-align: center;
+  color: var(--on-accent);
+  background: var(--accent);
+}
+
+/* Something new, without a number. */
+.dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* A colour somebody chose: a group, a sound. The colour comes from the markup. */
+.swatch {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+
+.swatch.small {
+  width: 8px;
+  height: 8px;
+}
+
+/* A small pressable piece of state: a reaction. Pressed means it is yours. */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  height: var(--h-chip);
+  padding: 0 var(--s2);
+  border-radius: var(--radius-full);
+  background: var(--fill);
+  outline: 1px solid transparent;
+  outline-offset: -1px;
+  transition:
+    background var(--dur) var(--ease),
+    outline-color var(--dur) var(--ease);
+}
+
+.chip:hover:not(:disabled) {
+  background: var(--fill-hover);
+}
+
+.chip[aria-pressed='true'] {
+  background: var(--accent-soft);
+  outline-color: var(--accent);
+}
+
+.chip .n {
+  font-size: var(--fs-s);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+
+.chip[aria-pressed='true'] .n {
+  color: var(--text);
+}
+
+/* Icon buttons that belong together, on one piece of ground. */
+.toolbar {
+  display: flex;
+  border-radius: var(--radius-s);
+  background: var(--fill);
+  box-shadow: 0 0 0 1px var(--ring);
+}
+
+.toolbar .icon-btn:hover:not(:disabled) {
+  background: var(--fill-hover);
+}
+
+/* One of a few, all in view. The chosen one is marked with aria-checked,
+   aria-selected or aria-pressed, whichever fits its role. */
+.seg {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  padding: var(--s1);
+  border-radius: var(--radius-s);
+  background: var(--fill);
+}
+
+.seg button {
+  height: var(--h-icon);
+  border-radius: var(--radius-xs);
+  text-align: center;
+  color: var(--text-2);
+  transition: background var(--dur) var(--ease);
+}
+
+.seg button:is([aria-checked='true'], [aria-selected='true'], [aria-pressed='true']) {
+  background: var(--surface);
+  color: var(--text);
 }

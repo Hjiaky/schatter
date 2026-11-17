@@ -581,7 +581,7 @@
             </p>
           {/if}
           {#if !m.pending && !m.failed}
-            <div class="tools" class:open={pickerFor?.id === m.id}>
+            <div class="tools toolbar" class:open={pickerFor?.id === m.id}>
               {#if canReact && conn.has('react')}
                 <button class="icon-btn" aria-label="Add reaction" data-testid="message-react" onclick={() => (pickerFor = m)}>
                   <Icon name="smile" size={16} />
@@ -663,7 +663,7 @@
     </p>
   {/if}
   {#if suggest && candidates.length > 0}
-    <ul class="suggest card" role="listbox" aria-label="Mention" data-testid="mention-list">
+    <ul class="suggest float" role="listbox" aria-label="Mention" data-testid="mention-list">
       {#each candidates as c, i (c.id ?? c.label)}
         <li>
           <button
@@ -748,7 +748,7 @@
       onkeydown={onKey}
     ></textarea>
     {#if draft.length > MAX_CONTENT_LEN - 400}
-      <span class="count hint">{MAX_CONTENT_LEN - draft.length}</span>
+      <span class="remaining hint">{MAX_CONTENT_LEN - draft.length}</span>
     {/if}
     {#if draft.trim() || chips.length}
       <button
@@ -813,9 +813,6 @@
     position: absolute;
     top: -14px;
     right: 0;
-    display: flex;
-    border-radius: var(--radius-s);
-    background: var(--surface);
     opacity: 0;
     pointer-events: none;
   }
@@ -833,6 +830,7 @@
       opacity: 0.7;
       pointer-events: auto;
       background: none;
+      box-shadow: none;
     }
   }
 
@@ -854,9 +852,6 @@
     margin: 0;
     padding: var(--s1);
     list-style: none;
-    border-radius: var(--radius-s);
-    background: var(--surface);
-    box-shadow: var(--shadow);
   }
 
   .suggest button {
@@ -866,7 +861,7 @@
   }
 
   .suggest button[aria-selected='true'] {
-    background: var(--fill);
+    background: var(--fill-hover);
   }
 
   .suggest .hint {
@@ -908,26 +903,6 @@
     flex-wrap: wrap;
     gap: var(--s1);
     padding: 2px 0;
-  }
-
-  .chip {
-    display: flex;
-    align-items: center;
-    gap: var(--s1);
-    height: 26px;
-    padding: 0 var(--s2);
-    border-radius: var(--radius-full);
-    background: var(--fill);
-    outline: 1px solid transparent;
-  }
-
-  .chip[aria-pressed='true'] {
-    outline-color: var(--accent);
-  }
-
-  .chip .n {
-    font-size: var(--fs-s);
-    color: var(--text-2);
   }
 
   .mode,
@@ -1131,8 +1106,8 @@
     max-width: 160px;
   }
 
-  .count {
-    line-height: 32px;
+  .remaining {
+    line-height: var(--h-icon);
   }
 
   .send {

@@ -290,7 +290,7 @@
       </p>
       {#each c.groups as g (g.id)}
         <div class="copy-row">
-          <span class="swatch" style:background={g.color ?? 'var(--text-3)'}></span>
+          <span class="swatch" style:background={g.color}></span>
           <span class="truncate grow">{g.name}</span>
           <span class="hint">{Object.values(c.members).filter((m) => m.groups?.includes(g.id)).length} members</span>
           <button class="btn danger" onclick={() => c.deleteGroup(g.id)}>Delete</button>
@@ -479,11 +479,7 @@
   }
 
   .swatch {
-    width: 14px;
-    height: 14px;
-    flex: none;
     align-self: center;
-    border-radius: 50%;
   }
 
   .grow {
@@ -512,27 +508,6 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: var(--s4);
-  }
-
-  .seg {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    padding: var(--s1);
-    border-radius: var(--radius-s);
-    background: var(--fill);
-  }
-
-  .seg button {
-    height: 32px;
-    border-radius: var(--radius-xs);
-    text-align: center;
-    color: var(--text-2);
-    transition: background var(--dur) var(--ease);
-  }
-
-  .seg button[aria-checked='true'] {
-    background: var(--surface);
-    color: var(--text);
   }
 
   .icon-row {

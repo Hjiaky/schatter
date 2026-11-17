@@ -82,7 +82,7 @@
               <Avatar id={m.id} name={m.name} size={28} dim={!m.online} src={conn.pictureUrl(m.avatar)} />
               <span class="truncate">{m.name}</span>
               {#each conn.groups.filter((g) => m.groups?.includes(g.id)) as g (g.id)}
-                <span class="tag" title={g.name} style:background={g.color ?? 'var(--text-3)'}></span>
+                <span class="swatch small" title={g.name} style:background={g.color}></span>
               {/each}
               {#if timedOut(m)}
                 <span class="role">timed out</span>
@@ -302,13 +302,6 @@
 
   .member.away {
     color: var(--text-3);
-  }
-
-  .tag {
-    width: 8px;
-    height: 8px;
-    flex: none;
-    border-radius: 50%;
   }
 
   .groups-head {

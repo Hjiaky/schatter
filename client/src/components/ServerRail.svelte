@@ -51,15 +51,6 @@
     position: absolute;
     right: -2px;
     bottom: -2px;
-    min-width: 18px;
-    height: 18px;
-    padding: 0 5px;
-    border-radius: var(--radius-full);
-    font-size: var(--fs-s);
-    line-height: 18px;
-    text-align: center;
-    color: var(--on-accent);
-    background: var(--accent);
   }
 
   .rail {
@@ -113,9 +104,5 @@
     position: absolute;
     top: 4px;
     right: 4px;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--accent);
   }
 </style>

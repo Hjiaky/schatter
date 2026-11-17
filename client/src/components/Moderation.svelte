@@ -145,24 +145,7 @@
 
 <style>
   .seg {
-    display: grid;
-    grid-template-columns: 1fr 1fr 1fr;
-    padding: var(--s1);
-    border-radius: var(--radius-s);
-    background: var(--fill);
     margin-bottom: var(--s4);
-  }
-
-  .seg button {
-    height: 32px;
-    border-radius: var(--radius-xs);
-    text-align: center;
-    color: var(--text-2);
-  }
-
-  .seg button[aria-selected='true'] {
-    background: var(--surface);
-    color: var(--text);
   }
 
   .list {

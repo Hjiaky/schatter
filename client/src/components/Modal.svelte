@@ -78,7 +78,9 @@
     flex-direction: column;
     border-radius: var(--radius-l);
     background: var(--surface);
-    box-shadow: 0 0 0 1px var(--ring);
+    box-shadow:
+      0 0 0 1px var(--ring),
+      var(--shadow);
     outline: none;
     animation: settle var(--dur) var(--ease);
   }

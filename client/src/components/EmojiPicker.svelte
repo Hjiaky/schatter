@@ -39,7 +39,7 @@
   </div>
 {/snippet}
 
-<div class="picker card" role="dialog" aria-label="Choose an emoji" data-testid="emoji-picker" use:dismissable={onclose}>
+<div class="picker float ground" role="dialog" aria-label="Choose an emoji" data-testid="emoji-picker" use:dismissable={onclose}>
   <input
     class="input"
     type="search"
@@ -76,9 +76,6 @@
     flex-direction: column;
     gap: var(--s2);
     padding: var(--s3);
-    border-radius: var(--radius);
-    background: var(--surface);
-    box-shadow: var(--shadow);
   }
 
   .list {

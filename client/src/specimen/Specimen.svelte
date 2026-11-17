@@ -130,6 +130,47 @@
   </section>
 
   <section>
+    <h2>Small parts</h2>
+    <div class="row">
+      <span class="count">3</span>
+      <span class="count">128</span>
+      <span class="dot" aria-label="Unread"></span>
+      <span class="swatch" style:background="#5b8c5a"></span>
+      <span class="swatch small" style:background="#44689c"></span>
+      <span class="swatch"></span>
+    </div>
+    <div class="row">
+      <button class="chip" aria-pressed="false">❤️ <span class="n">2</span></button>
+      <button class="chip" aria-pressed="true">👍 <span class="n">5</span></button>
+      <button class="chip" aria-pressed="false">🎉 <span class="n">1</span></button>
+      <div class="toolbar">
+        <button class="icon-btn" aria-label="Add reaction"><Icon name="smile" size={16} /></button>
+        <button class="icon-btn" aria-label="Reply"><Icon name="reply" size={16} /></button>
+        <button class="icon-btn" aria-label="Delete message"><Icon name="trash" size={16} /></button>
+      </div>
+    </div>
+    <div class="seg narrow" role="radiogroup" aria-label="Transmit mode">
+      <button role="radio" aria-checked="true">Voice</button>
+      <button role="radio" aria-checked="false">Always</button>
+      <button role="radio" aria-checked="false">Key</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Floats</h2>
+    <div class="row top">
+      <div class="popover still">
+        <button class="menu-item"><Icon name="reply" /> Reply</button>
+        <button class="menu-item danger"><Icon name="trash" /> Delete message</button>
+      </div>
+      <div class="float ground panel">
+        <input id="specimen-search" class="input" placeholder="Search emoji" />
+        <p class="hint">A float that holds controls stands on the main surface.</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
     <h2>People</h2>
     <div class="row">
       {#each people as [id, name] (id)}
@@ -196,6 +237,21 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--s3);
+  }
+
+  .row.top {
+    align-items: flex-start;
+  }
+
+  .narrow {
+    max-width: 320px;
+  }
+
+  .panel {
+    display: grid;
+    gap: var(--s2);
+    width: 240px;
+    padding: var(--s3);
   }
 
   .row.end {
