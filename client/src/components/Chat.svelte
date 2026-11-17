@@ -325,7 +325,13 @@
           onProgress: (sent, of) => ((chip.sent = sent), (chip.of = of)),
           signal: chip.stop.signal,
         })
-        .then((f) => (chip.done = f))
+        .then((f) => {
+          // One upload backs one attachment: the same bytes twice would fail the whole message.
+          if (chips.some((c) => c !== chip && c.done?.h === f.h)) {
+            conn.notice = 'That file is already attached.';
+            chips = chips.filter((c) => c !== chip);
+          } else chip.done = f;
+        })
         .catch((e) => {
           if (!chip.stop.signal.aborted) chip.error = e instanceof Error ? e.message : 'The upload failed.';
         });

@@ -289,6 +289,17 @@ try {
   await olivia.getByTestId('chip').waitFor({ state: 'detached' });
   step('uploads removed half way give their place back');
 
+  const twice = { name: 'twice.txt', mimeType: 'text/plain', buffer: Buffer.from('twice\n') };
+  await olivia.getByTestId('attach-file').setInputFiles(twice);
+  await olivia.locator('[data-testid="chip"][data-state="done"]').waitFor();
+  await olivia.getByTestId('attach-file').setInputFiles(twice);
+  await olivia.getByText('That file is already attached.').waitFor();
+  await waitFor('one chip for the same file', async () => (await olivia.getByTestId('chip').count()) === 1);
+  await olivia.getByTestId('composer').fill('Once.');
+  await olivia.getByTestId('composer').press('Enter');
+  await messageRow(gus, 'Once.').getByTestId('file-tile').waitFor();
+  step('the same file added twice is attached once');
+
   // --- file browser -------------------------------------------------------
   await gus.getByTestId('server-menu').click();
   await gus.getByTestId('menu-notifications').waitFor();

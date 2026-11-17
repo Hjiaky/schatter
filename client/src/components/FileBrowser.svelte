@@ -159,13 +159,14 @@
         const row: Upload = $state({ name: file.name, sent: 0, of: file.size });
         ups.push(row);
         try {
-          done.push(
-            await conn.upload(ch, file, {
-              spoiler: false,
-              onProgress: (sent, of) => ((row.sent = sent), (row.of = of)),
-              signal: new AbortController().signal,
-            }),
-          );
+          const f = await conn.upload(ch, file, {
+            spoiler: false,
+            onProgress: (sent, of) => ((row.sent = sent), (row.of = of)),
+            signal: new AbortController().signal,
+          });
+          // One upload backs one attachment: the same bytes twice would fail the whole message.
+          if (done.some((d) => d.h === f.h)) conn.notice = 'That file is already attached.';
+          else done.push(f);
         } catch (e) {
           conn.notice = e instanceof Error ? e.message : 'The upload failed.';
         }
