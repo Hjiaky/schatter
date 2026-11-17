@@ -6,7 +6,7 @@ hosted server; write the date and what went wrong under it when it did not.
 
 Automated, and not repeated here: `cargo test -p schatter-server` (rules of the protocol,
 permissions, direct messages, moderation), `node client/scripts/gate.check.mjs` (the voice gate
-with made-up sounds) and `node e2e/smoke.mjs` (38 steps in two to three browsers, with fake
+with made-up sounds), `node client/scripts/desktop.check.mjs` (the desktop offer and version rules) and `node e2e/smoke.mjs` (38 steps in two to three browsers, with fake
 microphone and screen).
 
 **Setup:** two people, or two browser profiles (a private window counts as a second person). "A" is
@@ -291,12 +291,14 @@ need a person.
 ## Desktop app
 
 Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm install`, `npm start`.
-`npm run check` is the automated part (origin, bridge, navigation, CSP, single instance, tray image, global keys, close hides).
+`npm run check` is the automated part (origin, bridge, client rendered, permissions, screen-source order, navigation, CSP, single instance, tray image, global keys, close hides). The menu of screen sources is a hand check below.
 
 - [ ] **Window.** It opens with the "add a server" screen. Add a server, sign in, join voice: the
   microphone works without a permission prompt.
-- [ ] **Screen share.** Share a screen: the system's own picker appears; the share shows for the
-  others.
+- [ ] **Screen share.** Share a screen. On Linux with Wayland the system's own picker appears. On
+  Windows and X11 the app opens a menu at the pointer: screens first, then windows, by name. Pick
+  one: the share shows that source for the others. Close the menu without picking: nothing is
+  shared. Full screen on a watched share works in the app.
 - [ ] **Links.** A link in a message opens in the system browser, not in the app.
 - [ ] **Second start.** Starting `npm start` again shows the running window, no second one.
 - [ ] **Tray states.** The tray icon is grey outside voice, green in voice, red when muted, red with
@@ -309,7 +311,8 @@ Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm ins
   key labelled Y): that key, not the one labelled Z, must fire it (unverified).
 - [ ] **Close to tray.** Close the window during a call: the first time a notice says the app
   keeps running; voice goes on. A click on the tray icon (or Show) brings the window back.
-- [ ] **Quit.** Tray menu Quit and `Ctrl+Q` end the app: `pgrep -f schatter-desktop` prints nothing.
+- [ ] **Quit.** Tray menu Quit and `Ctrl+Q` end the app: `pgrep -f 'desktop/node_modules/electron|Schatter-.*AppImage'` prints
+  nothing (that matches both `npm start` and the AppImage).
 
 ## Known and not worth reporting
 

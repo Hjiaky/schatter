@@ -165,6 +165,18 @@ server that offers the version (never the name the server gives itself), and the
 with a foreign or malformed `url`, or a version that is not `n.n.n`, is
 ignored. The Windows installer is unsigned until there is a certificate.
 
+### Desktop shell
+
+`desktop/` is an Electron shell around the same client build. It serves the
+files from `app://schatter/` (with the server's CSP) and runs the page with
+`nodeIntegration` off, `contextIsolation` on and the sandbox on. The page's
+only way out is `window.schatterDesktop`: `version`, `setVoiceState`,
+`setUnread`, `setKeys`, `notify`, `onKey`, `onOpen`. Main treats every
+argument as untrusted: states and keys are checked against fixed sets, text is
+cut short, and only `app://schatter` gets the microphone, screen capture,
+notification, full screen and clipboard-write permissions. Other links open
+in the system browser. Details: `docs/design/desktop.md`.
+
 ### Voice
 
 Voice channels are rooms you are either in or not; there is no call to start.

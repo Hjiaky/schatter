@@ -1,6 +1,6 @@
 # Desktop app (Linux first)
 
-Status: proposed, not approved. Nothing is built except a throwaway spike.
+Status: built. Tray, global keys, notifications, release build and the download from the server are in; "Not known yet" lists what still needs a person at a real desktop, and "Not built" what was left out.
 
 ## 1. What it is for
 

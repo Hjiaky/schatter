@@ -133,10 +133,17 @@ Linux, and publishes `Schatter-<version>.AppImage`,
 `Schatter-<version>-setup.exe` and `SHA256SUMS` as a GitHub release. The
 packages are not signed.
 
-To verify a download: `sha256sum -c SHA256SUMS`.
+To verify a download: `sha256sum -c --ignore-missing SHA256SUMS`.
 
 A server offers the app to its users when the two files are in
-`data/desktop/` next to its database, under exactly these names.
+`data/desktop/` next to its database, under exactly these names. The server
+reads that directory at start only: restart it after copying new files.
+
+Distributions that forbid unprivileged user namespaces (Ubuntu 24.04 and
+later) may refuse to start the AppImage, because Electron's sandbox needs
+them. Allow it for this one program (an AppArmor profile for the AppImage) or
+set `kernel.apparmor_restrict_unprivileged_userns=0`; the app does not turn
+its sandbox off.
 
 ## Development
 
