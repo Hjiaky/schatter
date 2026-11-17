@@ -311,6 +311,12 @@ Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm ins
   key labelled Y): that key, not the one labelled Z, must fire it (unverified).
 - [ ] **Close to tray.** Close the window during a call: the first time a notice says the app
   keeps running; voice goes on. A click on the tray icon (or Show) brings the window back.
+- [ ] **Keys reach the desktop (Linux, Wayland).** On start the app writes
+  `~/.local/share/applications/schatter-desktop.desktop`; without that file the desktop's portal
+  refuses the app ("An app id is required") while Electron still reports the key as registered.
+  To see it from outside: `busctl --user monitor | grep -E 'GlobalShortcuts +Member=BindShortcuts|An app id'`
+  while setting a key in the settings must print `BindShortcuts` and no error. The desktop may
+  ask once to confirm the keys.
 - [ ] **Quit.** Tray menu Quit and `Ctrl+Q` end the app: `pgrep -f 'desktop/node_modules/electron|Schatter-.*AppImage|schatter-desktop'` prints
   nothing (that matches both `npm start` and the AppImage).
 

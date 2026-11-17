@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
 import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, Menu, net, Notification, protocol, session, shell, Tray } from 'electron';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -10,6 +12,33 @@ const root = path.resolve(
   process.env.SCHATTER_CLIENT ??
     (app.isPackaged ? path.join(import.meta.dirname, 'client') : path.join(import.meta.dirname, '../client/dist')),
 );
+// Linux: the desktop's portal (global keys on Wayland) only serves an app it can find a
+// .desktop file for, under the name in package.json's `desktopName`. An AppImage installs none,
+// so the app writes its own. Without it `globalShortcut.register` still answers true and no key
+// ever arrives. Must be there before Electron registers with the portal, so: now, synchronously.
+const DESKTOP_FILE = 'schatter-desktop.desktop';
+const desktopEntry = (exec) =>
+  `[Desktop Entry]\nType=Application\nName=Schatter\nComment=Voice and text chat\nExec=${exec}\nTerminal=false\nCategories=Network;Chat;\nStartupWMClass=schatter-desktop\n`;
+if (process.platform === 'linux' && !probe && !process.env.CI) {
+  // Packaged: the AppImage's own path, not the mount it runs from. In development: Electron plus this
+  // directory (APPIMAGE may be set there by whatever started us, so it is not looked at).
+  const quote = (p) => `"${p.replace(/(["\\`$])/g, '\\$1')}"`;
+  const exec = !app.isPackaged ? `${quote(process.execPath)} ${quote(import.meta.dirname)}` : quote(process.env.APPIMAGE || process.execPath);
+  const dir = path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share'), 'applications');
+  const file = path.join(dir, DESKTOP_FILE);
+  const want = desktopEntry(exec);
+  try {
+    if (fs.readFileSync(file, 'utf8') !== want) throw 0;
+  } catch {
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(file, want);
+    } catch (e) {
+      console.error(`could not write ${file}: keys outside the window will not work (${e.message})`);
+    }
+  }
+}
+
 // Same string as `CSP` in server/src/web.rs; desktop/check.mjs compares the two.
 const CSP =
   "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; " +

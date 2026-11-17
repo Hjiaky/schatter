@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "main": "main.js",
+  "desktopName": "schatter-desktop.desktop",
   "type": "module",
   "scripts": {
     "start": "electron .",
