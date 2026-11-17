@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 const rs = readFileSync(new URL('../server/src/web.rs', import.meta.url), 'utf8');
 const csp = rs.match(/const CSP: &str = "((?:[^"\\]|\\.|\\\n)*)"/)[1].replace(/\\\n\s*/g, '');
 
-const names = ['origin', 'bridge', 'permission', 'navigation', 'csp', 'single', 'tray', 'keys', 'keys-refused', 'key-event', 'keys-rule', 'close'];
+const names = ['origin', 'bridge', 'permission', 'navigation', 'csp', 'single', 'tray', 'keys', 'keys-refused', 'key-event', 'keys-rule', 'notify', 'close'];
 // CI has no display. Locally the window opens briefly.
 const args = ['.', '--auto', ...(process.env.CI ? ['--ozone-platform=headless'] : [])];
 const child = spawn('node_modules/.bin/electron', args, {

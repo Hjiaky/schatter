@@ -182,6 +182,29 @@ function start() {
     });
     app.on('will-quit', () => globalShortcut.unregisterAll());
 
+    // What the page sends is untrusted: strings only, cut short; a later notification with the same tag replaces the earlier one.
+    const shown = new Map();
+    const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
+    ipcMain.on('notify', (_e, n) => {
+      const title = str(n?.title, 200);
+      const body = str(n?.body, 500);
+      const tag = str(n?.tag, 100);
+      const open = { server: str(n?.server, 500), channel: str(n?.channel, 100) };
+      const click = () => {
+        win.show();
+        win.focus();
+        win.webContents.send('open', open);
+      };
+      if (auto) return click();
+      if (!Notification.isSupported()) return;
+      shown.get(tag)?.close();
+      const note = new Notification({ title, body });
+      note.on('click', click);
+      note.on('close', () => shown.get(tag) === note && shown.delete(tag));
+      shown.set(tag, note);
+      note.show();
+    });
+
     win = new BrowserWindow({
       width: 1100,
       height: 760,
@@ -297,10 +320,24 @@ async function runChecks(win) {
     const tried = [];
     const register = globalShortcut.register;
     globalShortcut.register = (a, f) => (tried.push(a), register.call(globalShortcut, a, f));
-    const a = await run(`schatterDesktop.setKeys({ mute: 'A', deafen: null })`);
-    const b = await run(`schatterDesktop.setKeys({ mute: 'Shift+A', deafen: null })`);
-    globalShortcut.register = register;
+    let a, b;
+    try {
+      a = await run(`schatterDesktop.setKeys({ mute: 'A', deafen: null })`);
+      b = await run(`schatterDesktop.setKeys({ mute: 'Shift+A', deafen: null })`);
+    } finally {
+      globalShortcut.register = register;
+    }
     return a.join() === 'mute' && b.join() === 'mute' && !tried.length ? '' : `got ${a} / ${b}, tried to register ${tried}`;
+  });
+  await check('notify', async () => {
+    await run(`window.gotOpen = []; schatterDesktop.onOpen((o) => gotOpen.push(o))`);
+    win.hide();
+    await run(`schatterDesktop.notify({ title: 'a', body: 'b', tag: 't', server: 'https://s.example', channel: 'c1' })`);
+    await new Promise((r) => setTimeout(r, 500));
+    const got = await run('gotOpen');
+    return got.length === 1 && got[0].server === 'https://s.example' && got[0].channel === 'c1' && win.isVisible()
+      ? ''
+      : `page got ${JSON.stringify(got)}, visible ${win.isVisible()}`;
   });
   await check('close', async () => {
     win.show();

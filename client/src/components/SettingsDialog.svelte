@@ -46,7 +46,7 @@
 
   // Asked for only here, when the user switches it on; never on load.
   async function toggleNotifications() {
-    if (s.notifications && typeof Notification !== 'undefined' && Notification.permission !== 'granted') {
+    if (s.notifications && !window.schatterDesktop && typeof Notification !== 'undefined' && Notification.permission !== 'granted') {
       const answer = await Notification.requestPermission();
       notifyDenied = answer !== 'granted';
       if (notifyDenied) s.notifications = false;
@@ -135,14 +135,14 @@
     if (!key) return '';
     const mods = [e.ctrlKey && 'Control', e.altKey && 'Alt', e.metaKey && 'Super'].filter(Boolean);
     if (!mods.length && !fkey) return '';
-    return [...mods, e.shiftKey && 'Shift', key].filter(Boolean).join('+');
+    return [...mods, e.shiftKey && !(fkey && !mods.length) && 'Shift', key].filter(Boolean).join('+');
   }
 
   async function setDesktopKey(name: DesktopKey, key: string | null) {
     notUsable = taken = null;
     const next = { ...$state.snapshot(s.desktopKeys), [name]: key };
     const refused = await app.applyDesktopKeys(next);
-    // Another key that stays refused is not this one's fault; the old key of this one is still registered.
+    // Another key that stays refused is not this one's fault. If this one was refused, the key it had before (if any) stays registered.
     app.desktopKeysRefused = refused.filter((n) => n !== name);
     if (refused.includes(name)) {
       taken = name;
@@ -430,7 +430,7 @@
         type="checkbox"
         data-testid="notifications-toggle"
         bind:checked={s.notifications}
-        disabled={typeof Notification === 'undefined'}
+        disabled={typeof Notification === 'undefined' && !window.schatterDesktop}
         onchange={toggleNotifications}
       />
       <span>Notify me about new messages while this window is in the background</span>

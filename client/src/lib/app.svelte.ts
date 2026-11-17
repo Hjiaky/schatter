@@ -105,6 +105,10 @@ export class App {
     window.addEventListener('blur', () => {
       this.focused = false;
     });
+    // A window hidden to the tray may not blur.
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.focused = false;
+    });
 
     this.bridgeDesktop();
 
@@ -134,6 +138,12 @@ export class App {
       $effect(() => desktop.setUnread(this.mentionTotal));
     });
     void this.applyDesktopKeys(this.settings.data.desktopKeys);
+    desktop.onOpen((o) => {
+      const conn = this.servers.find((s) => s.base === o.server);
+      if (!conn) return;
+      this.selectServer(conn.base);
+      this.selectChannel(conn, o.channel);
+    });
     desktop.onKey((k) => {
       const v = this.voice;
       if (k === 'leave') v.leave();
@@ -164,14 +174,15 @@ export class App {
     const level = conn.notifyLevel(m.channel);
     if (level === 'none' || (level === 'mentions' && !ping)) return;
     if (!this.settings.data.notifications || this.focused) return;
-    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    const desktop = window.schatterDesktop;
+    if (!desktop && (typeof Notification === 'undefined' || Notification.permission !== 'granted')) return;
     const ch = conn.channel(m.channel);
     const where = ch?.kind === 'dm' ? `a direct message · ${conn.name}` : `#${ch?.name ?? '…'} · ${conn.name}`;
+    const title = `${conn.memberName(m.author)} in ${where}`;
+    const body = (m.content ? plainText(m.content, (id) => conn.memberName(id)) : filesLabel(m.meta)).slice(0, 200);
+    if (desktop) return desktop.notify({ title, body, tag: m.id, server: conn.base, channel: m.channel });
     // The same tag in every tab of this browser: one notification, not several.
-    const n = new Notification(`${conn.memberName(m.author)} in ${where}`, {
-      body: (m.content ? plainText(m.content, (id) => conn.memberName(id)) : filesLabel(m.meta)).slice(0, 200),
-      tag: m.id,
-    });
+    const n = new Notification(title, { body, tag: m.id });
     n.onclick = () => {
       window.focus();
       this.selectServer(conn.base);
