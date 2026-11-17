@@ -1609,6 +1609,37 @@ async fn private_channels_are_seen_only_by_their_audience() {
 }
 
 #[tokio::test]
+async fn direct_message_peer_who_left_is_still_named() {
+    let (server, _owner, _, mut others) = server_with(&["Mia", "Max"]).await;
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    mia.send(json!({"t": "dm_open", "user": max.id})).await;
+    let dm = mia.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    mia.say(&dm, "privateprivate01", "hi").await;
+    max.act(json!({"k": "leave"})).await;
+
+    // Mia comes back later: the name must not depend on having been online
+    // when Max left.
+    let (mut mia, ready) = Client::connect(
+        &server,
+        mia.key.clone(),
+        Join {
+            name: "Mia",
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(ready["dms"][0]["peer"], max.id.as_str());
+    let named = mia.recv_t("members").await;
+    assert_eq!(named["members"][0]["id"], max.id.as_str());
+    assert_eq!(named["members"][0]["name"], "Max");
+    assert_eq!(named["members"][0]["gone"], true);
+}
+
+#[tokio::test]
 async fn direct_messages_belong_to_two_people() {
     let (server, mut owner, _, mut others) = server_with(&["Mia", "Max"]).await;
     let mut max = others.pop().unwrap();
