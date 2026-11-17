@@ -13,11 +13,12 @@
 // by default the release build is used if there is one, else the debug build.
 
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fan, mix, sentence, typing, wav } from '../client/scripts/sounds.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 
@@ -44,7 +45,21 @@ let serverLog = '';
 server.stdout.on('data', (d) => (serverLog += d));
 server.stderr.on('data', (d) => (serverLog += d));
 
+// What the browsers hear as their microphone. Chromium's own stand-in is a
+// beep, and the voice gate rightly takes a beep for noise; so one browser gets
+// made-up speech (with pauses too short for anyone to count as silent) and
+// another one made-up typing in a room with a fan.
+const soundDir = mkdtempSync(join(tmpdir(), 'schatter-e2e-sound-'));
+const microphone = (name, samples) => {
+  const file = join(soundDir, name);
+  writeFileSync(file, wav(samples));
+  return ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${file}`];
+};
+const speaking = microphone('speech.wav', sentence(-26, 1, 0.2).samples);
+const typingKeys = microphone('typing.wav', mix(typing(12, 6, -20), fan(12, -55)));
+
 let browser;
+let typist;
 const steps = [];
 const step = (name) => {
   steps.push(name);
@@ -61,8 +76,8 @@ async function waitFor(what, fn, timeout = 15000) {
   }
 }
 
-async function person(name, url, viewport = { width: 1280, height: 800 }) {
-  const context = await browser.newContext({
+async function person(name, url, viewport = { width: 1280, height: 800 }, from = browser) {
+  const context = await from.newContext({
     viewport,
     colorScheme,
     deviceScaleFactor: shots ? 2 : 1,
@@ -127,9 +142,7 @@ try {
     'the claim link',
     () => serverLog.match(/https?:\/\/\S+#claim=\S+/)?.[0],
   );
-  browser = await chromium.launch({
-    args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'],
-  });
+  browser = await chromium.launch({ args: speaking });
 
   // --- claiming and inviting -------------------------------------------
   const olivia = await person('Olivia', claimLink);
@@ -390,6 +403,8 @@ try {
   await olivia.getByTestId('open-settings').click();
   await olivia.getByTestId('mic-test').click();
   await olivia.locator('[data-testid="mic-meter"][data-open="true"]').waitFor();
+  // The gate got its voice detector: WebAssembly loads under the page's content security policy.
+  await olivia.waitForFunction(() => window.__schatter.voice.micVoice);
   await olivia.getByTestId('mic-meter').scrollIntoViewIfNeeded();
   await shot(olivia, 'mic-test');
   await olivia.keyboard.press('Escape');
@@ -649,6 +664,31 @@ try {
   await gus.getByText('You were removed from this server. Reason: enough').waitFor();
   step('a kicked person is disconnected and told why');
 
+  // Someone whose microphone hears nothing but a keyboard: the level passes
+  // the threshold again and again, and the gate stays shut all the same, or
+  // nearly: Chromium's noise suppression makes a click now and then look like
+  // a voice, so a short opening is allowed for. By loudness alone the gate
+  // would be open all the time.
+  typist = await chromium.launch({ args: typingKeys });
+  const kit = await person('Kit', inviteLink, undefined, typist);
+  await kit.getByTestId('open-settings').click();
+  await kit.getByTestId('mic-test').click();
+  await kit.waitForFunction(() => window.__schatter.voice.micVoice);
+  const heard = await kit.evaluate(async () => {
+    const { voice, settings } = window.__schatter;
+    const seen = { looks: 0, loud: 0, open: 0 };
+    for (const end = Date.now() + 12000; Date.now() < end; seen.looks++) {
+      if (voice.micLevel > settings.data.gateThreshold + 10) seen.loud++;
+      if (voice.micOpen) seen.open++;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return seen;
+  });
+  if (heard.loud < heard.looks / 4) throw new Error(`the typing was not loud enough to test anything: ${JSON.stringify(heard)}`);
+  if (heard.open > heard.looks / 5) throw new Error(`typing opened the voice gate: ${JSON.stringify(heard)}`);
+  await kit.keyboard.press('Escape');
+  step('typing louder than the threshold does not keep the voice gate open');
+
   if (shots) {
     const phone = await browser.newContext({
       viewport: { width: 390, height: 780 },
@@ -673,6 +713,8 @@ try {
   process.exitCode = 1;
 } finally {
   await browser?.close();
+  await typist?.close();
   server.kill();
   rmSync(dataDir, { recursive: true, force: true });
+  rmSync(soundDir, { recursive: true, force: true });
 }

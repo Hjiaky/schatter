@@ -5,8 +5,9 @@ cannot be automated (sound, pictures, system notifications). Tick a line when it
 hosted server; write the date and what went wrong under it when it did not.
 
 Automated, and not repeated here: `cargo test -p schatter-server` (rules of the protocol,
-permissions, direct messages, moderation) and `node e2e/smoke.mjs` (37 steps in two to three
-browsers, with fake microphone and screen).
+permissions, direct messages, moderation), `node client/scripts/gate.check.mjs` (the voice gate
+with made-up sounds) and `node e2e/smoke.mjs` (38 steps in two to three browsers, with fake
+microphone and screen).
 
 **Setup:** two people, or two browser profiles (a private window counts as a second person). "A" is
 the owner, "B" a plain member, "C" a third member where one is needed. Reload the page once after
@@ -52,18 +53,43 @@ Nothing here can be checked by a program on the real server.
 
 ## Voice gate and microphone test
 
-Built 2026-11-16, not deployed. A program checked it with a made-up tone; nobody has heard it yet.
+Built 2026-11-16, not deployed. Reported by hand on 2026-11-16: "background noise like keyboard
+is picked up constantly". The gate went by loudness alone, and a key click is as loud as speech.
+Since 2026-11-17 (not deployed) it asks a voice detector (RNNoise) and opens only for a voice
+that is also louder than the threshold. Programs measured that with recordings (see below);
+nobody has heard it yet, so every line here is open again.
 
 - [ ] **Level meter.** Settings → "Test microphone", outside a call. The bar moves with the voice
-  and turns green when the gate opens. Closing the settings ends the test (the browser's
-  microphone sign goes out).
-- [ ] **Threshold.** Stay quiet, type on the keyboard, breathe: the bar stays left of the slider,
-  or the slider is moved until it does. Speak: the bar passes it. The setting survives a reload.
-- [ ] **Hear myself.** With headphones, tick "Hear what the others hear from me". Background noise
-  is gone between sentences; the first syllable of a sentence is not cut off; the end of a
-  sentence is not cut off (otherwise raise "Keep it open after speech").
-- [ ] **In a call.** B hears nothing of A's keyboard between sentences, and A's ring is only lit
-  while A speaks.
+  and changes colour when the gate opens. The line under it says that only a voice keeps the
+  microphone open; if it says the browser cannot tell a voice from noise, the detector did not
+  load (note the browser). Closing the settings ends the test (the browser's microphone sign
+  goes out).
+- [ ] **Typing.** Test running, do not speak, type for a minute as you normally do, with the
+  microphone where it normally is. The bar passes the slider with the keys but stays grey, apart
+  from short flickers. Count the flickers: measured were about twelve a minute, a quarter of a
+  second each. Many more, or the bar staying coloured, is a failure: note keyboard, microphone
+  and browser.
+- [ ] **Threshold.** Stay quiet and breathe: the bar stays left of the slider, or the slider is
+  moved until it does. A voice in the background (a television, someone else in the room) that
+  should not be sent is kept out by moving the slider above it. Speak: the bar passes it. The
+  setting survives a reload.
+- [ ] **Hear myself, typing.** With headphones, tick "Hear what the others hear from me". Type
+  without speaking: silence, with now and then one short click. Type while speaking: the typing
+  is heard under the voice (the gate cannot remove it there) and stops within half a second
+  after the last word.
+- [ ] **Hear myself, first sounds.** Say words that begin with a hiss or a puff after a pause:
+  "so", "five", "she", "hello", "two", "people". The first sound is there. Measured on
+  recordings, about one start in twenty lost more than 20 ms of it, the worst 136 ms; a "t" or
+  "p" is the likeliest to go. If it happens with most words, that is a failure.
+- [ ] **Hear myself, ends and delay.** The end of a sentence is not cut off (otherwise raise "Keep
+  it open after speech"). Your own voice comes back a little late: the gate adds 30 ms.
+- [ ] **Whispering.** Whisper a sentence. Expected to fail: on recordings the gate let only about
+  half of a whisper through, in pieces. Whoever whispers uses "Always" or push to talk. Say if
+  that is not acceptable.
+- [ ] **Microphone muted by its own switch.** Mute the headset with its hardware switch during a
+  call, wait ten seconds, unmute, speak. No crackling, and the others hear the first word.
+- [ ] **In a call.** B hears nothing of A's keyboard between sentences beyond a rare single
+  click, and A's ring is only lit while A speaks (it may flicker once when a noise starts).
 - [ ] **Other tab.** A switches to another tab or another program and speaks. B hears the first
   word in full. (This is why the gate does not run on a timer.)
 - [ ] **Always.** Transmit → "Always": B hears A's background noise all the time again.
@@ -71,8 +97,37 @@ Built 2026-11-16, not deployed. A program checked it with a made-up tone; nobody
   the level.
 - [ ] **Changing the microphone during a call.** Pick another device in the settings: the call goes
   on with it, the meter follows.
-- [ ] **Firefox, Safari, phone.** The gate works there too; on a phone, voice comes back after an
-  incoming call or after the screen was locked.
+- [ ] **Firefox, Safari, phone.** The gate works there too, with the line under the level bar
+  saying that only a voice keeps the microphone open; on a phone, voice comes back after an
+  incoming call or after the screen was locked, and the phone does not get warm from the gate
+  (it took 2 % of one desktop processor core).
+- [ ] **A headset at another sample rate.** With a Bluetooth headset, or with the sound device set
+  to 44.1 kHz: typing is kept out and speech gets through as with the built-in microphone.
+
+What was measured, 2026-11-17, with recordings that are not in this repository:
+
+- Speech: 56 studio recordings of 8 speakers from the EARS dataset (CC BY-NC 4.0,
+  `github.com/facebookresearch/ears_dataset`, files `sentences_*` and `rainbow_*` of p001 to p006,
+  p010 and p020), high-passed at 100 Hz as a browser does.
+- Typing and other noise: the 40 "keyboard typing" clips and six other classes of ESC-50
+  (CC BY-NC, `github.com/karolpiczak/ESC-50`) and the 12 "Typing" files of MS-SNSD
+  (`github.com/microsoft/MS-SNSD`, 16 kHz).
+- Each was played to Chromium as its microphone (`--use-file-for-fake-audio-capture`), with
+  noise suppression, echo cancellation and automatic gain on as Schatter asks for them, and what
+  `getUserMedia` returned was run through both gates at the shipped settings (-45 dB, 0.3 s).
+
+| through Chromium, default settings | by loudness | with the voice detector |
+| --- | --- | --- |
+| keyboard clips (ESC-50, 200 s): gate open | 94.2 % of the time | 4.6 %, in 40 short openings; 17 of 40 clips never opened it |
+| typing (MS-SNSD, 455 s): gate open | 95.9 % | 6.1 %, in 92 openings |
+| speech (32 recordings, 7 min): speech not sent | 0.03 to 0.17 % | 0.60 to 0.65 % |
+| speech: starts that lost more than 20 ms | 0 to 1.4 % | 3.7 to 7.6 %; nine in ten lost under 19 ms, the worst 136 ms |
+
+Without the browser's processing the same typing held the new gate open 1 to 2 % of the time:
+Chromium's noise suppression makes clicks look more like a voice. Whispered speech lost 44 %.
+Other noise, unprocessed, gate open before and after: mouse clicks 63 % and 2 %, breathing 77 %
+and 8 %, a vacuum cleaner 98 % and 15 %, a washing machine 98 % and 14 %.
+`node client/scripts/gate.measure.mjs` repeats the unprocessed part on any folder of recordings.
 
 ## Pictures and member details
 
