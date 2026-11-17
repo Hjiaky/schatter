@@ -193,7 +193,12 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Guarded<T> {
         cx: &mut Context<'_>,
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
+        let this = &mut *self;
+        let wrote = Pin::new(&mut this.inner).poll_write_vectored(cx, bufs);
+        if matches!(wrote, Poll::Ready(Ok(n)) if n > 0) {
+            this.idle.as_mut().reset(Instant::now() + IDLE_TIMEOUT);
+        }
+        wrote
     }
 
     fn is_write_vectored(&self) -> bool {
@@ -221,15 +226,25 @@ mod tests {
         let mut conn = guarded(ours).await;
         // Writes for three times the timeout while the peer sends nothing
         // but keeps reading; then the read side still waits.
+        // hyper flushes with vectored writes, so those must count too.
+        for _ in 0..6 {
+            tokio::time::sleep(IDLE_TIMEOUT / 2).await;
+            let n = conn.write_vectored(&[io::IoSlice::new(b"data")]).await;
+            assert_eq!(n.unwrap(), 4);
+            theirs.read_exact(&mut [0; 4]).await.unwrap();
+        }
+        assert_still_open(&mut conn).await;
         for _ in 0..6 {
             tokio::time::sleep(IDLE_TIMEOUT / 2).await;
             conn.write_all(b"data").await.unwrap();
-            let mut got = [0; 4];
-            theirs.read_exact(&mut got).await.unwrap();
+            theirs.read_exact(&mut [0; 4]).await.unwrap();
         }
-        let mut byte = [0];
-        let read = tokio::time::timeout(Duration::from_secs(1), conn.read(&mut byte)).await;
-        assert!(read.is_err(), "still open: {read:?}");
+        assert_still_open(&mut conn).await;
+    }
+
+    async fn assert_still_open(conn: &mut Guarded<tokio::io::DuplexStream>) {
+        let read = tokio::time::timeout(Duration::from_secs(1), conn.read(&mut [0])).await;
+        assert!(read.is_err(), "closed: {read:?}");
     }
 
     #[tokio::test(start_paused = true)]

@@ -218,6 +218,23 @@ struct Hub {
     keys: HashMap<String, FileKey>,
 }
 
+/// A connection of `user` opens. Keys that had already lapsed are dropped
+/// first, so a member back after an hour gets a new key, not the old one.
+fn keys_online(keys: &mut HashMap<String, FileKey>, user: &str, now: Instant) {
+    keys.retain(|_, k| !k.lapsed(now));
+    for k in keys.values_mut().filter(|k| k.user == user) {
+        k.closed = None;
+    }
+}
+
+/// The last connection of `user` closed.
+fn keys_offline(keys: &mut HashMap<String, FileKey>, user: &str, now: Instant) {
+    keys.retain(|_, k| !k.lapsed(now));
+    for k in keys.values_mut().filter(|k| k.user == user) {
+        k.closed = Some(now);
+    }
+}
+
 /// How long a member's download key outlives their last connection.
 const FILE_KEY_GRACE: Duration = Duration::from_secs(10 * 60);
 
@@ -432,9 +449,7 @@ impl App {
             return None;
         }
         let id = self.next_session.fetch_add(1, Ordering::Relaxed);
-        for k in hub.keys.values_mut().filter(|k| k.user == user) {
-            k.closed = None;
-        }
+        keys_online(&mut hub.keys, user, Instant::now());
         hub.sessions.insert(
             id,
             Session {
@@ -457,11 +472,7 @@ impl App {
         };
         let offline = !hub.sessions.values().any(|s| s.user == removed.user);
         if offline {
-            let now = Instant::now();
-            hub.keys.retain(|_, k| !k.lapsed(now));
-            for k in hub.keys.values_mut().filter(|k| k.user == removed.user) {
-                k.closed = Some(now);
-            }
+            keys_offline(&mut hub.keys, &removed.user, Instant::now());
         }
         offline
     }
@@ -470,8 +481,10 @@ impl App {
     // ponytail: found by scanning all keys; index by user if servers get huge.
     pub fn file_key(&self, user: &str) -> String {
         let mut hub = self.hub();
-        if let Some((key, k)) = hub.keys.iter_mut().find(|(_, k)| k.user == user) {
-            k.closed = None;
+        // No `closed = None` here: `ready` is also built for members who are
+        // offline (a role change), which must not keep an expiring key alive.
+        hub.keys.retain(|_, k| !k.lapsed(Instant::now()));
+        if let Some((key, _)) = hub.keys.iter().find(|(_, k)| k.user == user) {
             return key.clone();
         }
         let key = crate::auth::random_hex::<16>();
@@ -1003,5 +1016,40 @@ mod tests {
         assert!(!key(None).lapsed(now));
         assert!(!key(Some(now)).lapsed(now + FILE_KEY_GRACE - Duration::from_secs(1)));
         assert!(key(Some(now)).lapsed(now + FILE_KEY_GRACE));
+    }
+
+    #[test]
+    fn keys_expire_once_and_are_not_revived() {
+        let now = Instant::now();
+        let later = now + FILE_KEY_GRACE + Duration::from_secs(1);
+        let mut keys = HashMap::new();
+        keys.insert(
+            "k".to_owned(),
+            FileKey {
+                user: "u".into(),
+                closed: None,
+            },
+        );
+        keys_offline(&mut keys, "u", now);
+        assert_eq!(keys["k"].closed, Some(now));
+        // Building a `ready` for the offline member (file_key) does not touch
+        // `closed`; it is only `keys_online` that clears it, and only in time.
+        let mut back = keys
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    FileKey {
+                        user: v.user.clone(),
+                        closed: v.closed,
+                    },
+                )
+            })
+            .collect();
+        keys_online(&mut back, "u", now + Duration::from_secs(5));
+        assert_eq!(back["k"].closed, None);
+        // Back after the grace time: the old key is gone, not revived.
+        keys_online(&mut keys, "u", later);
+        assert!(keys.is_empty());
     }
 }

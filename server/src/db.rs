@@ -477,11 +477,13 @@ impl Db {
             .optional()?)
     }
 
-    /// Channels with a file whose content or thumbnail this is.
+    /// Existing channels with a file whose content or thumbnail this is. A
+    /// row of a deleted channel must never authorise anything.
     pub fn channels_of_blob(&self, hash: &str) -> Result<Vec<String>> {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(
-            "SELECT DISTINCT channel_id FROM files WHERE hash = ?1 OR thumb = ?1",
+            "SELECT DISTINCT f.channel_id FROM files f JOIN channels c ON c.id = f.channel_id
+             WHERE f.hash = ?1 OR f.thumb = ?1",
         )?;
         Ok(stmt
             .query_map([hash], |r| r.get(0))?
@@ -2019,6 +2021,34 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM blobs", [], |r| r.get(0))
             .unwrap();
         assert_eq!(left, 3);
+    }
+
+    #[test]
+    fn channels_of_blob_names_only_channels_that_exist() {
+        let db = Db::in_memory().unwrap();
+        let conn = db.conn();
+        conn.execute(
+            "INSERT INTO channels (id, name, kind, position, created_at) VALUES ('live', 'x', 'text', 0, 1)",
+            [],
+        )
+        .unwrap();
+        for (id, channel) in [("f1", "live"), ("f2", "gone")] {
+            conn.execute(
+                "INSERT INTO files (id, channel_id, folder, name, hash, thumb, size, uploader, ts, msg_id)
+                 VALUES (?1, ?2, '/', 'n', 'H', 'T', 1, 'u', 1, 'm')",
+                [id, channel],
+            )
+            .unwrap();
+        }
+        drop(conn);
+        assert_eq!(db.channels_of_blob("H").unwrap(), ["live"]);
+        assert_eq!(db.channels_of_blob("T").unwrap(), ["live"]);
+        conn_delete(&db);
+        assert!(db.channels_of_blob("H").unwrap().is_empty());
+    }
+
+    fn conn_delete(db: &Db) {
+        db.conn().execute("DELETE FROM channels", []).unwrap();
     }
 
     #[test]

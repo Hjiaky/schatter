@@ -145,7 +145,7 @@ async fn avatar(State(app): State<Arc<App>>, Path(hash): Path<String>) -> Respon
 }
 
 #[derive(serde::Deserialize)]
-struct FileKey {
+struct KeyQuery {
     #[serde(default)]
     k: String,
 }
@@ -197,12 +197,12 @@ fn content_disposition(inline: bool, name: &str) -> String {
 async fn download(
     State(app): State<Arc<App>>,
     path: Result<Path<(String, String)>, axum::extract::rejection::PathRejection>,
-    query: Result<Query<FileKey>, axum::extract::rejection::QueryRejection>,
+    query: Result<Query<KeyQuery>, axum::extract::rejection::QueryRejection>,
     headers: HeaderMap,
 ) -> Response {
     use crate::app::Perm;
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
-    let (Ok(Path((hash, name))), Ok(Query(FileKey { k }))) = (path, query) else {
+    let (Ok(Path((hash, name))), Ok(Query(KeyQuery { k }))) = (path, query) else {
         return not_found();
     };
     if !crate::auth::is_hex(&hash, 64) {
