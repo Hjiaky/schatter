@@ -1,0 +1,225 @@
+/*
+ * Colour. One block per theme, and a theme sets these names and nothing else:
+ * no spacing, no shape, no selectors. That is why no theme can break a layout.
+ * scripts/theme.check.mjs holds every block to the list and to the contrast
+ * rules in docs/design/identity.md, section 7.
+ *
+ *   --surface-rail   server rail; behind the tiles of a voice stage
+ *   --surface-side   channel list, member list; a hovered message row
+ *   --surface        main area, dialogs
+ *   --fill           controls, chips, menus, inputs
+ *   --fill-hover     a hovered control
+ *   --ring           hairline around a floating surface
+ *   --shadow         under a floating surface
+ *   --text, -2, -3   body, secondary, quiet
+ *   --accent-l/c/h   the accent as OKLCH; --accent-lift is the step to its hovered tone
+ *   --on-accent      writing on the accent
+ *   --danger         destructive actions and errors; --on-danger is writing on it
+ *   --live           speaking, in voice, sharing
+ *   --veil           behind a dialog
+ *
+ * The attribute is set on <html> by public/theme.js before the first paint.
+ * It works on any element, which is how the settings draw a small picture of
+ * each theme. The first block is also what shows if the attribute is missing.
+ * A new theme: one block here, one line in lib/themes.ts.
+ */
+:root,
+[data-theme='moss-dark'] {
+  color-scheme: dark;
+  --surface-rail: #1b1a17;
+  --surface-side: #201f1c;
+  --surface: #262421;
+  --fill: #2f2d29;
+  --fill-hover: #3a3732;
+  --ring: rgb(240 232 215 / 0.08);
+  --shadow: 0 8px 32px rgb(0 0 0 / 0.28);
+
+  --text: #e7e2d7;
+  --text-2: #b4ae9f;
+  --text-3: #9a9588;
+
+  --accent-l: 0.756;
+  --accent-c: 0.061;
+  --accent-h: 129.9;
+  --accent-lift: 0.046;
+  --on-accent: #1c2116;
+  --danger: #d09a8a;
+  --on-danger: #262421;
+  --live: var(--accent);
+  --veil: rgb(18 17 15 / 0.6);
+}
+
+[data-theme='moss-light'] {
+  color-scheme: light;
+  --surface-rail: #e6e1d4;
+  --surface-side: #ece8dd;
+  --surface: #f6f3eb;
+  --fill: #e9e4d8;
+  --fill-hover: #ddd7c8;
+  --ring: rgb(50 45 30 / 0.1);
+  --shadow: 0 8px 32px rgb(60 55 42 / 0.16);
+
+  --text: #2b2a26;
+  --text-2: #56534b;
+  --text-3: #676359;
+
+  --accent-l: 0.461;
+  --accent-c: 0.08;
+  --accent-h: 132.2;
+  --accent-lift: -0.05;
+  --on-accent: #f6f3eb;
+  --danger: #9a4e3d;
+  --on-danger: #f6f3eb;
+  --live: var(--accent);
+  --veil: rgb(60 55 42 / 0.32);
+}
+
+[data-theme='contrast-dark'] {
+  color-scheme: dark;
+  --surface-rail: #080706;
+  --surface-side: #0e0d0b;
+  --surface: #141412;
+  --fill: #22221f;
+  --fill-hover: #343331;
+  --ring: rgb(255 255 250 / 0.22);
+  --shadow: 0 8px 32px rgb(0 0 0 / 0.5);
+
+  --text: #fcfaf6;
+  --text-2: #e6e4e0;
+  --text-3: #c5c4c0;
+
+  --accent-l: 0.86;
+  --accent-c: 0.11;
+  --accent-h: 130;
+  --accent-lift: 0.05;
+  --on-accent: #11190a;
+  --danger: #ffaa93;
+  --on-danger: #141412;
+  --live: var(--accent);
+  --veil: rgb(0 0 0 / 0.7);
+}
+
+[data-theme='slate'] {
+  color-scheme: dark;
+  --surface-rail: #141a22;
+  --surface-side: #1a2028;
+  --surface: #21272f;
+  --fill: #2c323b;
+  --fill-hover: #373e47;
+  --ring: rgb(215 225 245 / 0.09);
+  --shadow: 0 8px 32px rgb(0 0 0 / 0.3);
+
+  --text: #e1e7ee;
+  --text-2: #acb2b9;
+  --text-3: #959ba2;
+
+  --accent-l: 0.77;
+  --accent-c: 0.085;
+  --accent-h: 262;
+  --accent-lift: 0.045;
+  --on-accent: #0e1624;
+  --danger: #db968d;
+  --on-danger: #21272f;
+  --live: var(--accent);
+  --veil: rgb(14 16 22 / 0.62);
+}
+
+[data-theme='paper'] {
+  color-scheme: light;
+  --surface-rail: #e2d4bc;
+  --surface-side: #eadcc4;
+  --surface: #f6e8cf;
+  --fill: #e5d7bf;
+  --fill-hover: #daccb4;
+  --ring: rgb(70 50 20 / 0.12);
+  --shadow: 0 8px 32px rgb(80 60 30 / 0.18);
+
+  --text: #2e2515;
+  --text-2: #554c3b;
+  --text-3: #655b49;
+
+  --accent-l: 0.434;
+  --accent-c: 0.085;
+  --accent-h: 255;
+  --accent-lift: -0.05;
+  --on-accent: #f6e8cf;
+  --danger: #9d3d31;
+  --on-danger: #f6e8cf;
+  --live: var(--accent);
+  --veil: rgb(70 55 35 / 0.34);
+}
+
+[data-theme='plum'] {
+  color-scheme: dark;
+  --surface-rail: #241225;
+  --surface-side: #2b192c;
+  --surface: #342135;
+  --fill: #412d42;
+  --fill-hover: #4f3a50;
+  --ring: rgb(250 220 245 / 0.09);
+  --shadow: 0 8px 32px rgb(10 0 12 / 0.34);
+
+  --text: #efe4ef;
+  --text-2: #beb3bf;
+  --text-3: #a499a4;
+
+  --accent-l: 0.8;
+  --accent-c: 0.11;
+  --accent-h: 85;
+  --accent-lift: 0.045;
+  --on-accent: #1c1505;
+  --danger: #f08f87;
+  --on-danger: #342135;
+  --live: var(--accent);
+  --veil: rgb(20 10 22 / 0.62);
+}
+
+[data-theme='tide'] {
+  color-scheme: dark;
+  --surface-rail: #001d29;
+  --surface-side: #012530;
+  --surface: #0a2d3a;
+  --fill: #183a47;
+  --fill-hover: #264854;
+  --ring: rgb(200 235 250 / 0.09);
+  --shadow: 0 8px 32px rgb(0 8 14 / 0.34);
+
+  --text: #dbebf2;
+  --text-2: #abbac1;
+  --text-3: #93a2a9;
+
+  --accent-l: 0.8;
+  --accent-c: 0.1;
+  --accent-h: 185;
+  --accent-lift: 0.045;
+  --on-accent: #041a18;
+  --danger: #f09080;
+  --on-danger: #0a2d3a;
+  --live: var(--accent);
+  --veil: rgb(6 16 24 / 0.62);
+}
+
+[data-theme='dawn'] {
+  color-scheme: light;
+  --surface-rail: #e9d5c8;
+  --surface-side: #f1ddd0;
+  --surface: #fde8dc;
+  --fill: #ecd8cb;
+  --fill-hover: #e0cdc0;
+  --ring: rgb(90 40 30 / 0.12);
+  --shadow: 0 8px 32px rgb(100 50 40 / 0.18);
+
+  --text: #33261d;
+  --text-2: #5b4c43;
+  --text-3: #6a5b51;
+
+  --accent-l: 0.442;
+  --accent-c: 0.1;
+  --accent-h: 315;
+  --accent-lift: -0.05;
+  --on-accent: #fde8dc;
+  --danger: #a8353a;
+  --on-danger: #fde8dc;
+  --live: var(--accent);
+  --veil: rgb(80 45 40 / 0.34);
+}

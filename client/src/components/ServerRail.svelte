@@ -22,7 +22,7 @@
         <span class="glyph">{initials(s.name)}</span>
       {/if}
       {#if s.mentionTotal > 0}
-        <span class="count" aria-label="{s.mentionTotal} mentions">{s.mentionTotal}</span>
+        <span class="count rides" aria-label="{s.mentionTotal} mentions">{s.mentionTotal}</span>
       {:else if s.hasUnread && s.base !== app.activeBase}
         <span class="dot" aria-label="Unread messages"></span>
       {/if}
@@ -47,19 +47,12 @@
     object-fit: cover;
   }
 
+  /* Centred on the rim of the round picture, cut out of the rail. */
   .count {
+    --ground: var(--surface-rail);
     position: absolute;
-    right: -2px;
-    bottom: -2px;
-    min-width: 18px;
-    height: 18px;
-    padding: 0 5px;
-    border-radius: 9px;
-    font-size: 11px;
-    line-height: 18px;
-    text-align: center;
-    color: var(--bg-1);
-    background: var(--accent);
+    right: -3px;
+    bottom: -3px;
   }
 
   .rail {
@@ -68,7 +61,7 @@
     align-items: center;
     gap: var(--s2);
     padding: var(--s2) 0;
-    background: var(--bg-0);
+    background: var(--surface-rail);
     scrollbar-width: none;
   }
 
@@ -77,22 +70,22 @@
     display: grid;
     place-items: center;
     width: 40px;
-    height: 40px;
+    height: var(--h-control);
     flex: none;
     border-radius: 50%;
     color: var(--text-2);
     transition:
-      background 0.14s var(--ease),
-      color 0.14s var(--ease);
+      background var(--dur) var(--ease),
+      color var(--dur) var(--ease);
   }
 
   .server:hover {
-    background: var(--bg-3);
+    background: var(--fill);
     color: var(--text);
   }
 
   .server.active {
-    background: var(--bg-3);
+    background: var(--fill);
     color: var(--text);
   }
 
@@ -106,16 +99,12 @@
 
   .glyph {
     font-size: var(--fs-s);
-    font-weight: 500;
+    font-weight: var(--w-strong);
   }
 
   .dot {
     position: absolute;
     top: 4px;
     right: 4px;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--accent);
   }
 </style>

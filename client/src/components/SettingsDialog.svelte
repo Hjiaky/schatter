@@ -3,6 +3,7 @@
   import { exportIdentity } from '../lib/identity';
   import { type DesktopKey, MAX_NAME_LEN } from '../lib/protocol';
   import { GATE_MAX_DB, GATE_MIN_DB, keyLabel } from '../lib/settings.svelte';
+  import { THEMES, accentNow } from '../lib/themes';
   import { copyText, formatBytes, shortId } from '../lib/util';
   import Avatar from './Avatar.svelte';
   import Modal from './Modal.svelte';
@@ -43,6 +44,21 @@
   });
 
   let notifyDenied = $state(false);
+
+  // The page follows these two settings by itself (App.svelte); here they are only stored.
+  const maxChroma = window.schatterTheme?.maxChroma ?? 0.15;
+  const hues = Array.from({ length: 13 }, (_, i) => i * 30);
+
+  function pickTheme(id: string) {
+    s.theme = id;
+    app.settings.save();
+  }
+
+  // An accent of one's own starts where the theme's is, so switching it on changes nothing yet.
+  function toggleAccent(on: boolean) {
+    s.accent = on ? accentNow() : null;
+    app.settings.save();
+  }
 
   // Asked for only here, when the user switches it on; never on load.
   async function toggleNotifications() {
@@ -228,6 +244,89 @@
       <input type="checkbox" data-testid="strip-location" bind:checked={s.stripLocation} onchange={() => changed(false)} />
       <span>Remove location data from photos before they are sent</span>
     </label>
+  </section>
+
+  <section>
+    <h3>Appearance</h3>
+    <div class="themes" role="radiogroup" aria-label="Theme">
+      <button
+        type="button"
+        role="radio"
+        class="theme"
+        data-testid="theme-system"
+        aria-checked={s.theme === 'system'}
+        onclick={() => pickTheme('system')}
+      >
+        <span class="look split" aria-hidden="true">
+          {#each ['moss-dark', 'moss-light'] as id (id)}
+            <span class="half" data-theme={id}><i class="line"></i><i class="pill"></i></span>
+          {/each}
+        </span>
+        <span class="truncate">Same as the system</span>
+      </button>
+      {#each THEMES as t (t.id)}
+        <button
+          type="button"
+          role="radio"
+          class="theme"
+          data-testid="theme-{t.id}"
+          aria-checked={s.theme === t.id}
+          onclick={() => pickTheme(t.id)}
+        >
+          <span class="look" data-theme={t.id} aria-hidden="true">
+            <b class="rail"></b><b class="side"></b>
+            <span class="half"><i class="line"></i><i class="pill"></i></span>
+          </span>
+          <span class="truncate">{t.name}</span>
+        </button>
+      {/each}
+    </div>
+    <label class="check">
+      <input
+        type="checkbox"
+        data-testid="accent-own"
+        checked={s.accent !== null}
+        onchange={(e) => toggleAccent(e.currentTarget.checked)}
+      />
+      <span>An accent colour of my own</span>
+    </label>
+    {#if s.accent}
+      <div class="pair">
+        <label class="field">
+          <span class="label">Colour</span>
+          <span class="spectrum" aria-hidden="true">
+            {#each hues as h (h)}<i style:--hue={h}></i>{/each}
+          </span>
+          <input
+            type="range"
+            class="slider"
+            data-testid="accent-hue"
+            min="0"
+            max="359"
+            step="1"
+            bind:value={s.accent.hue}
+            oninput={() => app.settings.save()}
+          />
+        </label>
+        <label class="field">
+          <span class="label">Strength</span>
+          <span class="spectrum" aria-hidden="true">
+            {#each [0, 0.25, 0.5, 0.75, 1] as part (part)}<i class="own" style:--part={part * maxChroma}></i>{/each}
+          </span>
+          <input
+            type="range"
+            class="slider"
+            data-testid="accent-chroma"
+            min="0"
+            max={maxChroma}
+            step="0.005"
+            bind:value={s.accent.chroma}
+            oninput={() => app.settings.save()}
+          />
+        </label>
+      </div>
+      <p class="hint">The theme decides how light the accent is, so writing stays readable on it and next to it.</p>
+    {/if}
   </section>
 
   <section>
@@ -541,7 +640,7 @@
 
   .key {
     flex: 1;
-    min-height: 40px;
+    min-height: var(--h-control);
     display: flex;
     align-items: center;
     color: var(--text-2);
@@ -557,7 +656,7 @@
     display: flex;
     align-items: center;
     gap: var(--s3);
-    min-height: 32px;
+    min-height: var(--h-icon);
     color: var(--text-2);
     cursor: pointer;
   }
@@ -569,30 +668,106 @@
     accent-color: var(--accent);
   }
 
-  .seg {
+  .themes {
     display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: 1fr;
-    padding: var(--s1);
-    border-radius: var(--radius-s);
-    background: var(--bg-3);
+    grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+    gap: var(--s3);
   }
 
-  .seg button {
-    height: 32px;
-    border-radius: 6px;
-    text-align: center;
+  .theme {
+    display: grid;
+    gap: var(--s1);
+    font-size: var(--fs-s);
     color: var(--text-2);
-    transition: background 0.14s var(--ease);
+    text-align: center;
+  }
+
+  .theme[aria-checked='true'] {
+    color: var(--text);
+  }
+
+  /* A small picture of a theme: rail, side and main surface, a line of writing
+     and its accent. It carries the theme itself, so the colours are that theme's. */
+  .look {
+    display: flex;
+    height: 56px;
+    border-radius: var(--radius-s);
+    overflow: hidden;
+    background: var(--surface);
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+    box-shadow: 0 0 0 1px var(--ring);
+    transition: outline-color var(--dur) var(--ease);
+  }
+
+  .theme[aria-checked='true'] .look {
+    outline-color: var(--text-2);
+  }
+
+  .look .rail {
+    width: 10%;
+    background: var(--surface-rail);
+  }
+
+  .look .side {
+    width: 24%;
+    background: var(--surface-side);
+  }
+
+  .look .half {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    gap: var(--s1);
+    padding: var(--s2);
+    background: var(--surface);
+  }
+
+  .look .line {
+    width: 70%;
+    height: 4px;
+    border-radius: var(--radius-full);
+    background: var(--text-2);
+  }
+
+  .look .pill {
+    width: 40%;
+    height: 8px;
+    border-radius: var(--radius-full);
+    background: var(--accent);
+  }
+
+  /* What the slider below it chooses from. */
+  .spectrum {
+    display: flex;
+    height: 8px;
+    border-radius: var(--radius-full);
+    overflow: hidden;
+  }
+
+  .spectrum i {
+    flex: 1;
+    background: oklch(var(--accent-l) var(--accent-c) var(--hue));
+  }
+
+  .spectrum i.own {
+    background: oklch(var(--accent-l) var(--part) var(--accent-h));
+  }
+
+  .slider {
+    width: 100%;
+    margin: 0;
+    accent-color: var(--accent);
   }
 
   /* The level bar lies under the slider, so the thumb marks the threshold on it. */
   .meter {
     position: relative;
     display: block;
-    height: 28px;
+    height: var(--h-small);
     border-radius: var(--radius-s);
-    background: var(--bg-3);
+    background: var(--fill);
     overflow: hidden;
   }
 
@@ -601,6 +776,7 @@
     inset: 0 auto 0 0;
     background: var(--text-3, var(--text-2));
     opacity: 0.45;
+    /* style-check: the bar follows the microphone, faster than anything settles */
     transition: width 0.06s linear;
   }
 
@@ -624,16 +800,16 @@
   .meter input::-webkit-slider-thumb {
     appearance: none;
     width: 4px;
-    height: 28px;
-    border-radius: 2px;
+    height: var(--h-small);
+    border-radius: var(--radius-full);
     background: var(--text);
   }
 
   .meter input::-moz-range-thumb {
     width: 4px;
-    height: 28px;
+    height: var(--h-small);
     border: 0;
-    border-radius: 2px;
+    border-radius: var(--radius-full);
     background: var(--text);
   }
 
@@ -644,10 +820,5 @@
   input[type='range'] {
     width: 100%;
     accent-color: var(--accent);
-  }
-
-  .seg button[aria-checked='true'] {
-    background: var(--bg-2);
-    color: var(--text);
   }
 </style>

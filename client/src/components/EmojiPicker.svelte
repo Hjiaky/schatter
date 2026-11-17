@@ -39,7 +39,7 @@
   </div>
 {/snippet}
 
-<div class="picker card" role="dialog" aria-label="Choose an emoji" data-testid="emoji-picker" use:dismissable={onclose}>
+<div class="picker float ground" role="dialog" aria-label="Choose an emoji" data-testid="emoji-picker" use:dismissable={onclose}>
   <input
     class="input"
     type="search"
@@ -69,16 +69,13 @@
     position: fixed;
     right: var(--s5);
     bottom: 96px;
-    z-index: 30;
+    z-index: var(--z-float);
     width: min(352px, calc(100vw - 2 * var(--s3)));
     height: min(400px, 60vh);
     display: flex;
     flex-direction: column;
     gap: var(--s2);
     padding: var(--s3);
-    border-radius: var(--radius);
-    background: var(--bg-2);
-    box-shadow: var(--shadow, 0 8px 32px rgb(0 0 0 / 0.18));
   }
 
   .list {
@@ -97,14 +94,14 @@
 
   .grid button {
     aspect-ratio: 1;
-    border-radius: 6px;
-    font-size: 22px;
+    border-radius: var(--radius-xs);
+    font-size: var(--emoji);
     line-height: 1;
   }
 
   .grid button:hover,
   .grid button:focus-visible {
-    background: var(--bg-3);
+    background: var(--fill);
   }
 
   @media (max-width: 760px) {

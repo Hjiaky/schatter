@@ -515,6 +515,7 @@
         data-id={m.id}
         class:marked={marked === m.id}
         class:ping={m.ping}
+        class:reacted={!!m.reactions?.length && m.verified !== false && !m.failed}
         data-author={m.author}
         data-verified={m.verified === null ? 'pending' : String(m.verified)}
       >
@@ -562,7 +563,7 @@
             <div class="reactions">
               {#each m.reactions as r (r.e)}
                 <button
-                  class="chip"
+                  class="chip rides"
                   aria-pressed={r.me}
                   aria-label="{r.e}, {r.n} {r.n === 1 ? 'reaction' : 'reactions'}"
                   data-testid="reaction"
@@ -573,6 +574,11 @@
                   <span class="n">{r.n}</span>
                 </button>
               {/each}
+              {#if canReact && conn.has('react')}
+                <button class="chip rides add" aria-label="Add reaction" data-testid="reaction-add" onclick={() => (pickerFor = m)}>
+                  <Icon name="smile" size={14} />
+                </button>
+              {/if}
             </div>
           {/if}
           {#if m.verified === false}
@@ -581,7 +587,7 @@
             </p>
           {/if}
           {#if !m.pending && !m.failed}
-            <div class="tools" class:open={pickerFor?.id === m.id}>
+            <div class="tools toolbar rides" class:open={pickerFor?.id === m.id}>
               {#if canReact && conn.has('react')}
                 <button class="icon-btn" aria-label="Add reaction" data-testid="message-react" onclick={() => (pickerFor = m)}>
                   <Icon name="smile" size={16} />
@@ -637,7 +643,7 @@
 <footer>
   {#if log?.moreAfter}
     <button class="present" data-testid="jump-present" onclick={() => conn.present(channel.id)}>
-      You are looking at older messages. Jump to present
+      You are looking at older messages. <span class="link">Jump to present</span>
     </button>
   {/if}
   {#if editing}
@@ -663,7 +669,7 @@
     </p>
   {/if}
   {#if suggest && candidates.length > 0}
-    <ul class="suggest card" role="listbox" aria-label="Mention" data-testid="mention-list">
+    <ul class="suggest float" role="listbox" aria-label="Mention" data-testid="mention-list">
       {#each candidates as c, i (c.id ?? c.label)}
         <li>
           <button
@@ -748,7 +754,7 @@
       onkeydown={onKey}
     ></textarea>
     {#if draft.length > MAX_CONTENT_LEN - 400}
-      <span class="count hint">{MAX_CONTENT_LEN - draft.length}</span>
+      <span class="remaining hint">{MAX_CONTENT_LEN - draft.length}</span>
     {/if}
     {#if draft.trim() || chips.length}
       <button
@@ -788,7 +794,7 @@
   .topic {
     margin-left: var(--s3);
     font-size: var(--fs-s);
-    font-weight: 400;
+    font-weight: var(--w);
     color: var(--text-3);
   }
 
@@ -801,9 +807,7 @@
     margin-left: calc(var(--s2) * -1);
   }
 
-  .msg .body {
-    position: relative;
-  }
+  /* The toolbar rides the top edge of its message, at the end of the line. */
 
   .composer[hidden] {
     display: none;
@@ -811,11 +815,10 @@
 
   .tools {
     position: absolute;
-    top: -14px;
-    right: 0;
-    display: flex;
-    border-radius: var(--radius-s);
-    background: var(--bg-2);
+    top: 0;
+    right: var(--s5);
+    z-index: 1;
+    transform: translateY(-50%);
     opacity: 0;
     pointer-events: none;
   }
@@ -832,7 +835,9 @@
       position: static;
       opacity: 0.7;
       pointer-events: auto;
+      transform: none;
       background: none;
+      box-shadow: none;
     }
   }
 
@@ -850,13 +855,10 @@
     left: var(--s5);
     right: var(--s5);
     bottom: 100%;
-    z-index: 5;
+    z-index: var(--z-raised);
     margin: 0;
     padding: var(--s1);
     list-style: none;
-    border-radius: var(--radius-s);
-    background: var(--bg-2);
-    box-shadow: var(--shadow, 0 8px 32px rgb(0 0 0 / 0.18));
   }
 
   .suggest button {
@@ -866,7 +868,7 @@
   }
 
   .suggest button[aria-selected='true'] {
-    background: var(--bg-3);
+    background: var(--fill-hover);
   }
 
   .suggest .hint {
@@ -910,28 +912,29 @@
     padding: 2px 0;
   }
 
-  .chip {
-    display: flex;
-    align-items: center;
-    gap: var(--s1);
-    height: 26px;
-    padding: 0 var(--s2);
-    border-radius: 13px;
-    background: var(--bg-3);
-    outline: 1px solid transparent;
+  /* Reactions ride the bottom edge of their message, where the writing starts:
+     the row ends at the middle of the chips and keeps the other half free below. */
+  .msg.reacted {
+    margin-bottom: calc(var(--h-chip) / 2);
+    padding-bottom: 0;
   }
 
-  .chip[aria-pressed='true'] {
-    outline-color: var(--accent);
+  .msg.reacted .reactions {
+    position: relative;
+    margin-top: var(--s1);
+    margin-bottom: calc(var(--h-chip) / -2);
+    padding: 0;
   }
 
-  .chip .n {
-    font-size: var(--fs-s);
-    color: var(--text-2);
+  .chip.add {
+    color: var(--text-3);
   }
 
-  .mode,
-  .present {
+  .chip.add:hover {
+    color: var(--text);
+  }
+
+  .mode {
     display: flex;
     align-items: center;
     gap: var(--s2);
@@ -945,10 +948,19 @@
     flex: 1;
   }
 
+  /* A line of writing above the composer: what you are looking at, and the way
+     back. The whole line can be clicked; the way back is what is underlined. */
   .present {
-    justify-content: center;
-    text-decoration: underline;
-    text-underline-offset: 3px;
+    display: block;
+    width: 100%;
+    padding: 0 var(--s3) var(--s2);
+    font-size: var(--fs-s);
+    color: var(--text-3);
+    text-align: center;
+  }
+
+  .present:hover .link {
+    color: var(--text);
   }
 
   .messages {
@@ -983,11 +995,12 @@
   }
 
   .msg {
+    position: relative;
     display: grid;
     grid-template-columns: 36px minmax(0, 1fr);
     column-gap: var(--s4);
     padding: 2px var(--s5);
-    transition: background 0.14s var(--ease);
+    transition: background var(--dur) var(--ease);
   }
 
   .msg.head {
@@ -995,7 +1008,7 @@
   }
 
   .msg:hover {
-    background: var(--bg-1);
+    background: var(--surface-side);
   }
 
   .msg.pending .text {
@@ -1015,7 +1028,7 @@
   }
 
   .author {
-    font-weight: 500;
+    font-weight: var(--w-strong);
   }
 
   .meta time {
@@ -1031,6 +1044,7 @@
   .text.clamped {
     max-height: 18em;
     overflow: hidden;
+    /* style-check: a mask, not a colour */
     mask-image: linear-gradient(#000 80%, transparent);
   }
 
@@ -1072,7 +1086,7 @@
     font-size: var(--fs-s);
     color: var(--danger);
     padding: 0 var(--s3) var(--s2);
-    animation: settle 0.14s var(--ease);
+    animation: settle var(--dur) var(--ease);
   }
 
   .composer {
@@ -1081,9 +1095,9 @@
     gap: var(--s2);
     padding: var(--s2) var(--s2) var(--s2) var(--s4);
     border-radius: var(--radius);
-    background: var(--bg-3);
+    background: var(--fill);
     outline: 2px solid transparent;
-    transition: outline-color 0.14s var(--ease);
+    transition: outline-color var(--dur) var(--ease);
   }
 
   .composer:focus-within {
@@ -1093,7 +1107,7 @@
   textarea {
     flex: 1;
     min-width: 0;
-    min-height: 32px;
+    min-height: var(--h-icon);
     max-height: 200px;
     padding: 4px 0;
     border: 0;
@@ -1130,8 +1144,8 @@
     max-width: 160px;
   }
 
-  .count {
-    line-height: 32px;
+  .remaining {
+    line-height: var(--h-icon);
   }
 
   .send {

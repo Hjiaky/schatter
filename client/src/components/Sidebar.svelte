@@ -236,7 +236,7 @@
                 <Avatar id={c.peer ?? ''} name={conn.channelLabel(c)} size={20} src={conn.avatarOf(c.peer ?? '')} />
                 <span class="truncate">{conn.channelLabel(c)}</span>
                 {#if conn.mentions[c.id]}
-                  <span class="badge" data-testid="dm-badge">{conn.mentions[c.id]}</span>
+                  <span class="count" data-testid="dm-badge">{conn.mentions[c.id]}</span>
                 {:else if conn.isUnread(c)}<span class="dot" aria-label="Unread"></span>{/if}
               </button>
             </div>
@@ -267,7 +267,7 @@
               <span class="glyph"><Icon name={c.restricted ? 'lock' : 'hash'} size={16} /></span>
               <span class="truncate">{c.name}</span>
               {#if conn.mentions[c.id]}
-                <span class="badge" data-testid="mention-badge" aria-label="{conn.mentions[c.id]} mentions">
+                <span class="count" data-testid="mention-badge" aria-label="{conn.mentions[c.id]} mentions">
                   {conn.mentions[c.id]}
                 </span>
               {:else if conn.isUnread(c)}<span class="dot" aria-label="Unread"></span>{/if}
@@ -544,7 +544,7 @@
 
   .banner.folded {
     height: 16px;
-    background: var(--bg-3);
+    background: var(--fill);
   }
 
   .banner .fold {
@@ -556,11 +556,11 @@
     width: 20px;
     height: 20px;
     border-radius: 50%;
-    color: #fff;
-    background: rgb(0 0 0 / 0.5);
+    color: var(--on-media);
+    background: var(--media-veil);
     opacity: 0;
     transform: rotate(180deg);
-    transition: opacity 0.14s var(--ease);
+    transition: opacity var(--dur) var(--ease);
   }
 
   .banner:hover .fold,
@@ -584,7 +584,7 @@
     flex-direction: column;
     min-height: 0;
     min-width: 0;
-    background: var(--bg-1);
+    background: var(--surface-side);
   }
 
   header {
@@ -601,11 +601,11 @@
     align-items: center;
     gap: var(--s2);
     width: 100%;
-    height: 40px;
+    height: var(--h-control);
     padding: 0 var(--s2);
     border-radius: var(--radius-s);
-    font-weight: 500;
-    transition: background 0.14s var(--ease);
+    font-weight: var(--w-strong);
+    transition: background var(--dur) var(--ease);
   }
 
   .title.static {
@@ -614,14 +614,14 @@
 
   button.title:hover,
   button.title[aria-expanded='true'] {
-    background: var(--bg-3);
+    background: var(--fill);
   }
 
   .chev {
     margin-left: auto;
     color: var(--text-3);
     opacity: 0;
-    transition: opacity 0.14s var(--ease);
+    transition: opacity var(--dur) var(--ease);
   }
 
   .title:hover .chev,
@@ -655,7 +655,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    height: 32px;
+    height: var(--h-icon);
     padding-left: var(--s2);
   }
 
@@ -664,15 +664,15 @@
     align-items: center;
     border-radius: var(--radius-s);
     color: var(--text-2);
-    transition: background 0.14s var(--ease);
+    transition: background var(--dur) var(--ease);
   }
 
   .row:hover {
-    background: var(--bg-2);
+    background: var(--surface);
   }
 
   .row.active {
-    background: var(--bg-3);
+    background: var(--fill);
     color: var(--text);
   }
 
@@ -686,7 +686,7 @@
     display: flex;
     align-items: center;
     gap: var(--s2);
-    height: 36px;
+    height: var(--h-row);
     padding: 0 var(--s2);
     border-radius: var(--radius-s);
   }
@@ -695,34 +695,16 @@
     color: var(--text-3);
   }
 
-  .badge {
-    margin-left: auto;
-    flex: none;
-    min-width: 18px;
-    height: 18px;
-    padding: 0 5px;
-    border-radius: 9px;
-    font-size: var(--fs-s);
-    line-height: 18px;
-    text-align: center;
-    color: var(--bg-1);
-    background: var(--accent);
-  }
-
+  .count,
   .dot {
-    width: 6px;
-    height: 6px;
     margin-left: auto;
-    flex: none;
-    border-radius: 50%;
-    background: var(--accent);
   }
 
   /* Secondary controls stay out of sight until they are wanted. */
   .reveal {
     opacity: 0;
     width: 28px;
-    height: 28px;
+    height: var(--h-small);
     margin-right: var(--s1);
   }
 
@@ -755,12 +737,12 @@
   }
 
   .occupant-row:has(button:not(:disabled)):hover {
-    background: var(--bg-2);
+    background: var(--surface);
   }
 
   .screen {
     width: 28px;
-    height: 28px;
+    height: var(--h-small);
     margin-right: var(--s1);
     flex: none;
   }
@@ -782,7 +764,7 @@
     gap: var(--s2);
     flex: 1;
     min-width: 0;
-    height: 32px;
+    height: var(--h-icon);
     padding: 0 var(--s2);
     border-radius: var(--radius-s);
     font-size: var(--fs-s);
@@ -818,7 +800,7 @@
     margin: 0 var(--s2);
     padding: var(--s3) var(--s2) var(--s2);
     border-radius: var(--radius);
-    background: var(--bg-2);
+    background: var(--surface);
   }
 
   .voice.note {
@@ -855,18 +837,18 @@
     margin: var(--s2);
     padding: 0 var(--s2);
     border-radius: var(--radius-s);
-    transition: background 0.14s var(--ease);
+    transition: background var(--dur) var(--ease);
   }
 
   .me:hover {
-    background: var(--bg-3);
+    background: var(--fill);
   }
 
   .gear {
     margin-left: auto;
     color: var(--text-3);
     opacity: 0;
-    transition: opacity 0.14s var(--ease);
+    transition: opacity var(--dur) var(--ease);
   }
 
   .me:hover .gear,

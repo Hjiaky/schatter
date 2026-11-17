@@ -6,8 +6,9 @@ hosted server; write the date and what went wrong under it when it did not.
 
 Automated, and not repeated here: `cargo test -p schatter-server` (rules of the protocol,
 permissions, direct messages, moderation), `node client/scripts/gate.check.mjs` (the voice gate
-with made-up sounds), `node client/scripts/desktop.check.mjs` (the desktop offer and version rules) and `node e2e/smoke.mjs` (50 steps in two to three browsers, with fake
-microphone and screen).
+with made-up sounds), `node client/scripts/desktop.check.mjs` (the desktop offer and version rules), `pnpm --dir client check`
+(types; no style outside the design tokens; every theme readable with any accent) and
+`node e2e/smoke.mjs` (51 steps in two to three browsers, with fake microphone and screen).
 
 **Setup:** two people, or two browser profiles (a private window counts as a second person). "A" is
 the owner, "B" a plain member, "C" a third member where one is needed. Reload the page once after
@@ -281,6 +282,33 @@ need a person.
   another moderator or an admin, only Download and Show in chat.
 - [ ] **Storage.** An admin sees "used of quota" in the title; a moderator sees none.
 
+## Appearance
+
+Design: [design/identity.md](design/identity.md). The checks prove contrast; whether it looks
+right is for a person. `node e2e/specimen.mjs DIR` saves a picture of every shared part in every
+theme, `node e2e/smoke.mjs --shots DIR --theme ID` pictures of the app in one.
+
+- [ ] **Themes.** Settings → Appearance: each of the eight themes changes the whole app at once,
+  dialogs and menus included. Nothing is left in the old colours; nothing is unreadable. "Same as
+  the system" follows the system's light or dark setting while the app is open.
+- [ ] **No flash.** Choose a light theme on a dark system (or the other way round) and reload:
+  the page does not show the other theme first.
+- [ ] **An accent of one's own.** Tick "An accent colour of my own": nothing changes. Move
+  Colour and Strength through their whole range in a dark and in a light theme: the primary
+  button, an unread count, a mention, your own reaction and the speaking ring follow, and writing
+  on and next to the accent stays readable everywhere. Untick: the theme's accent is back.
+- [ ] **Edge controls.** Hover a message: the toolbar sits half on the row's top edge. A message
+  with reactions: the chips sit half on its bottom edge, under the writing, and never cover the
+  next message. Neither lets the row's edge show through, your own reaction included. Many reactions on a narrow window wrap; only the last line is on the edge. The
+  last chip adds a reaction.
+- [ ] **Jump to present.** Scroll far up in a long channel: a line above the composer says that
+  you are looking at older messages; a click on it brings you back.
+- [ ] **Phone.** Appearance works on a phone; the browser's bar takes the theme's colour.
+- [ ] **Firefox and Safari.** Themes and an own accent look as in Chromium.
+- [ ] **Desktop app.** The window, the launcher and the tab show the new mark (ink ground, moss
+  and paper discs). After choosing a light theme and starting the app again, the window is not
+  dark (or white) before the page appears.
+
 ## The hosted server
 
 - [ ] **Phone.** Join, write, voice and watching a screen share work in a phone browser.
@@ -302,7 +330,8 @@ Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm ins
 - [ ] **Links.** A link in a message opens in the system browser, not in the app.
 - [ ] **Second start.** Starting `npm start` again shows the running window, no second one.
 - [ ] **Tray states.** The tray icon is grey outside voice, green in voice, red when muted, red with
-  a white bar when deafened; the tooltip says which. Toggle mute and deafen in the app, from the
+  a white bar when deafened; the tooltip says which. (The green and red are new since the icons
+  took the interface's colours: check that all four can be told apart on your panel.) Toggle mute and deafen in the app, from the
   tray menu (Mute, Deafen) and Leave voice: icon and app agree. A message that pings you (or a
   direct message) while the window is hidden adds a white dot to the icon; reading it removes it.
 - [ ] **Global keys.** In Settings pick a key for Mute (for example `Ctrl+Alt+M`), join voice, give another

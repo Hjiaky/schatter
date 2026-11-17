@@ -1,3 +1,4 @@
+import { type Accent, THEMES } from './themes';
 import { loadJson, saveJson } from './util';
 
 const KEY = 'schatter.settings';
@@ -48,6 +49,10 @@ export interface SettingsData {
   stripLocation: boolean;
   /** Newest app version the desktop app already told about, per server address. */
   desktopNoticed: Record<string, string>;
+  /** A theme's id (lib/themes.ts), or `system` to follow the system between Moss dark and light. */
+  theme: string;
+  /** An accent of one's own in place of the theme's; null = the theme's. */
+  accent: Accent | null;
 }
 
 const defaults: SettingsData = {
@@ -72,6 +77,8 @@ const defaults: SettingsData = {
   screenVolumes: {},
   stripLocation: true,
   desktopNoticed: {},
+  theme: 'system',
+  accent: null,
 };
 
 const RES: Record<ScreenRes, { width: number; height: number } | null> = {
@@ -108,6 +115,13 @@ function load(): SettingsData {
       ([, v]) => typeof v === 'string' && /^\d+\.\d+\.\d+$/.test(v),
     ),
   ) as Record<string, string>;
+  // A theme this version does not have (a newer one was here before): the system decides.
+  if (!THEMES.some((t) => t.id === data.theme)) data.theme = 'system';
+  const a = data.accent as Partial<Accent> | null;
+  data.accent =
+    a && typeof a === 'object' && Number.isFinite(a.hue) && Number.isFinite(a.chroma)
+      ? { hue: Number(a.hue), chroma: Number(a.chroma) }
+      : null;
   return data;
 }
 

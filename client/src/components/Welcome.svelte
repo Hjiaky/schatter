@@ -37,7 +37,7 @@
     display: grid;
     place-items: center;
     padding: var(--s5);
-    background: var(--bg-2);
+    background: var(--surface);
   }
 
   form {

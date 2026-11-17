@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app } from './lib/app.svelte';
+  import { applyTheme, followTheme } from './lib/themes';
   import Chat from './components/Chat.svelte';
   import ConnState from './components/ConnState.svelte';
   import Dialogs from './components/Dialogs.svelte';
@@ -15,6 +16,14 @@
   $effect(() => {
     const n = app.mentionTotal;
     document.title = n > 0 ? `(${n}) Schatter` : 'Schatter';
+  });
+
+  // The page wears the chosen theme and accent. theme.js has set them once
+  // already, before the first paint; from here on they follow the settings.
+  followTheme();
+  $effect(() => {
+    const accent = app.settings.data.accent;
+    applyTheme(app.settings.data.theme, accent ? { hue: accent.hue, chroma: accent.chroma } : null);
   });
 
   // Speaking counts as being there, like typing and clicking do.
@@ -87,13 +96,13 @@
     bottom: var(--s4);
     left: 50%;
     transform: translateX(-50%);
-    z-index: 20;
+    z-index: var(--z-drawer);
     display: flex;
     align-items: center;
     gap: var(--s3);
     padding: var(--s2) var(--s4);
     border-radius: var(--radius);
-    background: var(--bg-3);
+    background: var(--fill);
     font-size: var(--fs-s);
   }
 
@@ -115,13 +124,13 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
-    background: var(--bg-2);
+    background: var(--surface);
   }
 
   .members {
     width: 224px;
     min-height: 0;
-    background: var(--bg-1);
+    background: var(--surface-side);
   }
 
   .members-hidden .members {
@@ -137,8 +146,8 @@
       display: none;
       position: absolute;
       inset: 0 0 0 auto;
-      z-index: 20;
-      animation: slide-left 0.18s var(--ease);
+      z-index: var(--z-drawer);
+      animation: slide-left var(--dur) var(--ease);
     }
 
     .members-open .members {
@@ -149,7 +158,7 @@
       display: block;
       position: absolute;
       inset: 0;
-      z-index: 15;
+      z-index: var(--z-scrim);
       background: var(--veil);
       border-radius: 0;
     }
@@ -164,9 +173,9 @@
       display: none;
       position: absolute;
       inset: 0 auto 0 0;
-      z-index: 20;
+      z-index: var(--z-drawer);
       max-width: calc(100vw - 48px);
-      animation: slide-right 0.18s var(--ease);
+      animation: slide-right var(--dur) var(--ease);
     }
 
     .nav-open .nav {
@@ -177,7 +186,7 @@
       display: block;
       position: absolute;
       inset: 0;
-      z-index: 15;
+      z-index: var(--z-scrim);
       background: var(--veil);
       border-radius: 0;
     }

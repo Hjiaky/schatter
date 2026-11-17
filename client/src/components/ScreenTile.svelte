@@ -150,7 +150,7 @@
     display: grid;
     place-items: center;
     border-radius: var(--radius);
-    background: var(--bg-0);
+    background: var(--surface-rail);
     overflow: hidden;
   }
 
@@ -177,13 +177,13 @@
     display: flex;
     align-items: center;
     gap: var(--s2);
-    min-height: 40px;
+    min-height: var(--h-control);
     padding: var(--s4) var(--s3) var(--s1);
     font-size: var(--fs-s);
-    color: #fff;
-    background: linear-gradient(transparent, rgb(0 0 0 / 0.7));
+    color: var(--on-media);
+    background: linear-gradient(transparent, var(--media-scrim));
     opacity: 0;
-    transition: opacity 0.14s var(--ease);
+    transition: opacity var(--dur) var(--ease);
   }
 
   .tile.active figcaption,
@@ -192,7 +192,7 @@
   }
 
   figcaption :global(.icon-btn) {
-    color: #fff;
+    color: var(--on-media);
   }
 
   .controls {
@@ -204,7 +204,7 @@
 
   .vol {
     width: 88px;
-    accent-color: #fff;
+    accent-color: var(--on-media);
   }
 
   /* On the full screen (alone, or with the others) the picture fills its place.
@@ -214,7 +214,7 @@
     height: 100%;
     min-height: 0;
     border-radius: 0;
-    background: #000;
+    background: var(--media);
   }
 
   .tile.full video {

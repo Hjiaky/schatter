@@ -1,0 +1,82 @@
+/*
+ * Schatter — one quiet family of surfaces.
+ * Ink, paper, stone and a single moss accent. Separation comes from space and
+ * small shifts in tone, not from lines.
+ *
+ * This file holds what is the same in every theme: space, type, shape, size,
+ * layers and motion. Colour is in themes.css. Components use these names and
+ * no values of their own (scripts/style.check.mjs). docs/design/identity.md.
+ */
+:root {
+  /* space: a 4/8 scale */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+
+  /* type: three sizes, two weights */
+  --fs-s: 13px;
+  --fs-m: 15px;
+  --fs-l: 20px;
+  --w: 400;
+  --w-strong: 500;
+  --font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', 'Noto Sans', sans-serif;
+  --mono: ui-monospace, 'SF Mono', 'Cascadia Mono', 'Roboto Mono', Menlo, Consolas, monospace;
+  /* An emoji shown as a picture to choose, not as a letter in a line. */
+  --emoji: 22px;
+
+  /* shape */
+  --radius-xs: 4px;
+  --radius-s: 8px;
+  --radius: 10px;
+  --radius-l: 14px;
+  --radius-full: 999px;
+
+  /* heights of controls */
+  --h-control: 40px;
+  --h-row: 36px;
+  --h-icon: 32px;
+  --h-small: 28px;
+  --h-chip: 26px;
+  --h-count: 18px;
+
+  /* layers, lowest first */
+  --z-raised: 5;
+  --z-scrim: 15;
+  --z-drawer: 20;
+  --z-float: 30;
+  --z-panel: 40;
+  --z-dialog: 100;
+
+  /* motion: one duration, one curve */
+  --dur: 0.14s;
+  --ease: cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+
+/*
+ * Worked out from what a theme sets, on every element that carries a theme.
+ * The accent is given as lightness, chroma and hue, so that a person's own
+ * accent (settings, Appearance) changes hue and strength and the theme keeps
+ * the lightness, and with it the contrast.
+ */
+:root,
+[data-theme] {
+  --accent: oklch(var(--accent-l) var(--accent-c) var(--accent-h));
+  --accent-strong: oklch(calc(var(--accent-l) + var(--accent-lift)) var(--accent-c) var(--accent-h));
+  --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
+  --danger-soft: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+
+:root {
+  /* A film is not themed: black behind video, white writing on it. */
+  --media: #000;
+  --on-media: #fff;
+  --media-scrim: rgb(0 0 0 / 0.7);
+  --media-veil: rgb(0 0 0 / 0.5);
+}
+
+/* Widths at which the layout changes: 640px, 760px, 1040px. A media query
+   cannot read a variable, so they are written out where they are used. */

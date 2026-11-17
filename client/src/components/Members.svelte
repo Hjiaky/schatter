@@ -82,7 +82,7 @@
               <Avatar id={m.id} name={m.name} size={28} dim={!m.online} src={conn.pictureUrl(m.avatar)} />
               <span class="truncate">{m.name}</span>
               {#each conn.groups.filter((g) => m.groups?.includes(g.id)) as g (g.id)}
-                <span class="tag" title={g.name} style:background={g.color ?? 'var(--text-3)'}></span>
+                <span class="swatch small" title={g.name} style:background={g.color}></span>
               {/each}
               {#if timedOut(m)}
                 <span class="role">timed out</span>
@@ -266,7 +266,7 @@
   }
 
   .head {
-    height: 32px;
+    height: var(--h-icon);
     display: flex;
     align-items: center;
     padding-left: var(--s2);
@@ -287,28 +287,21 @@
     align-items: center;
     gap: var(--s3);
     width: 100%;
-    height: 40px;
+    height: var(--h-control);
     padding: 0 var(--s2);
     border-radius: var(--radius-s);
     color: var(--text-2);
-    transition: background 0.14s var(--ease);
+    transition: background var(--dur) var(--ease);
   }
 
   .member:hover,
   .member[aria-expanded='true'] {
-    background: var(--bg-3);
+    background: var(--fill);
     color: var(--text);
   }
 
   .member.away {
     color: var(--text-3);
-  }
-
-  .tag {
-    width: 8px;
-    height: 8px;
-    flex: none;
-    border-radius: 50%;
   }
 
   .groups-head {

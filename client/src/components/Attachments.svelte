@@ -129,7 +129,7 @@
     padding: 0;
     border: 0;
     max-height: 300px;
-    background: var(--bg-3);
+    background: var(--fill);
     cursor: zoom-in;
   }
 
@@ -149,7 +149,7 @@
     align-items: center;
     gap: var(--s2);
     padding: var(--s2) var(--s3);
-    background: var(--bg-2);
+    background: var(--surface);
     border-radius: var(--radius-s);
     max-width: 360px;
   }
@@ -164,7 +164,7 @@
     border: 0;
     color: var(--text);
     font-size: var(--fs-s);
-    background: color-mix(in srgb, var(--bg-3) 60%, transparent);
+    background: color-mix(in srgb, var(--fill) 60%, transparent);
     backdrop-filter: blur(16px);
     cursor: pointer;
   }
