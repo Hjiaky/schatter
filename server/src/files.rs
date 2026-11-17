@@ -141,13 +141,36 @@ enum Written {
     },
 }
 
+/// Why `Tickets::open` gave no ticket.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// What is stored, what open uploads will add and this file pass the quota.
+    Full,
+    /// The member has four open already.
+    Busy,
+}
+
 impl Tickets {
     /// A ticket for `user` to upload `size` bytes of `hash`, asked for by
-    /// the `file_begin` called `begin`; `None` when they have four open already.
-    pub fn open(&self, user: &str, begin: &str, size: u64, hash: &str) -> Option<String> {
+    /// the `file_begin` called `begin`. `used` of `quota` bytes are stored.
+    /// Checked under the lock, so two members at once cannot both take the
+    /// last room.
+    pub fn open(
+        &self,
+        user: &str,
+        begin: &str,
+        size: u64,
+        hash: &str,
+        used: u64,
+        quota: u64,
+    ) -> Result<String, Refused> {
         let mut open = locked(&self.open);
+        let pending: u64 = open.values().map(|o| o.size).sum();
+        if used.saturating_add(pending).saturating_add(size) > quota {
+            return Err(Refused::Full);
+        }
         if open.values().filter(|o| o.user == user).count() >= TICKETS_PER_MEMBER {
-            return None;
+            return Err(Refused::Busy);
         }
         let ticket = crate::auth::random_hex::<16>();
         open.insert(
@@ -162,7 +185,7 @@ impl Tickets {
                 hasher: Some(Sha256::new()),
             },
         );
-        Some(ticket)
+        Ok(ticket)
     }
 
     /// A ticket nobody will use after all.
@@ -190,11 +213,6 @@ impl Tickets {
             }
             keep
         });
-    }
-
-    /// Sizes of the open tickets: room the quota has promised already.
-    pub fn pending_bytes(&self) -> u64 {
-        locked(&self.open).values().map(|o| o.size).sum()
     }
 
     /// Drops tickets that ran out, and what they wrote. One with a piece
@@ -332,15 +350,21 @@ mod tests {
     use super::{Store, Tickets};
 
     #[test]
-    fn pending_bytes_sums_open_tickets_and_four_is_the_most() {
+    fn the_quota_counts_open_tickets_and_four_is_the_most() {
+        use super::Refused;
         let tickets = Tickets::default();
-        assert_eq!(tickets.pending_bytes(), 0);
-        for size in [10, 20, 30, 40] {
-            assert!(tickets.open("u", "b", size, "h").is_some());
+        // 4 of 10 bytes stored: an upload of 4 fits, a second one beside it does not.
+        assert!(tickets.open("a", "b", 4, "h", 4, 10).is_ok());
+        assert_eq!(tickets.open("b", "b", 4, "h", 4, 10), Err(Refused::Full));
+        assert!(tickets.open("b", "b", 2, "h", 4, 10).is_ok());
+        for _ in 0..3 {
+            assert!(tickets.open("a", "b", 1, "h", 0, u64::MAX).is_ok());
         }
-        assert!(tickets.open("u", "b", 50, "h").is_none());
-        assert!(tickets.open("other", "b", 5, "h").is_some());
-        assert_eq!(tickets.pending_bytes(), 105);
+        assert_eq!(
+            tickets.open("a", "b", 1, "h", 0, u64::MAX),
+            Err(Refused::Busy)
+        );
+        assert!(tickets.open("c", "b", 1, "h", 0, u64::MAX).is_ok());
     }
 
     #[tokio::test]
@@ -352,8 +376,8 @@ mod tests {
         let db = crate::db::Db::in_memory().unwrap();
         let tickets = Tickets::default();
         let old = Instant::now() - TICKET_LIFETIME - std::time::Duration::from_secs(1);
-        let busy = tickets.open("u", "b", 10, "h").unwrap();
-        let idle = tickets.open("u", "b", 10, "h").unwrap();
+        let busy = tickets.open("u", "b", 10, "h", 0, 100).unwrap();
+        let idle = tickets.open("u", "b", 10, "h", 0, 100).unwrap();
         for t in [&busy, &idle] {
             tickets.open.lock().unwrap().get_mut(t).unwrap().started = old;
         }

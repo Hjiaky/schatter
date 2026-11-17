@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 use crate::app::{App, Out, Outbox, Perm};
 use crate::auth;
 use crate::db::{self, Audit, InsertMessage, NewMessage, Page};
+use crate::files::Refused;
 use crate::proto::*;
 use crate::voice::SessionId;
 
@@ -1087,23 +1088,22 @@ impl Conn {
         }
         app.tickets.expire(&app.files);
         let used = u64::try_from(app.db.storage_used()?).unwrap_or(0);
-        if !fits(
-            used,
-            app.tickets.pending_bytes(),
-            size,
-            cfg.storage_quota_gb.saturating_mul(1_000 * MB),
-        ) {
-            return Err(Reject::new(
-                "quota",
-                "This server has no room for more files.",
-            ));
-        }
+        let quota = cfg.storage_quota_gb.saturating_mul(1_000 * MB);
         // The ticket first: a refused fifth one must not use up the day.
-        let Some(ticket) = app.tickets.open(&self.user, id, size, sha256) else {
-            return Err(Reject::new(
-                "rate_limited",
-                "Finish the uploads you started first.",
-            ));
+        let ticket = match app.tickets.open(&self.user, id, size, sha256, used, quota) {
+            Ok(ticket) => ticket,
+            Err(Refused::Full) => {
+                return Err(Reject::new(
+                    "quota",
+                    "This server has no room for more files.",
+                ));
+            }
+            Err(Refused::Busy) => {
+                return Err(Reject::new(
+                    "rate_limited",
+                    "Finish the uploads you started first.",
+                ));
+            }
         };
         let day = db::now_ms() / 86_400_000;
         let daily = i64::try_from(cfg.upload_daily_mb.saturating_mul(MB)).unwrap_or(i64::MAX);
@@ -2161,12 +2161,6 @@ fn require(me: &Member, role: Role) -> Reply {
 
 const MB: u64 = 1_000_000;
 
-/// Whether `size` more bytes fit under `quota` beside what is stored and
-/// what open uploads will add.
-fn fits(used: u64, pending: u64, size: u64, quota: u64) -> bool {
-    used.saturating_add(pending).saturating_add(size) <= quota
-}
-
 /// Someone who is timed out may read, not take part.
 fn active(me: &Member) -> Reply {
     if me.muted_until.is_some() {
@@ -2605,12 +2599,6 @@ mod tests {
             seen += 1;
         }
         assert!(seen > 1500);
-    }
-
-    #[test]
-    fn open_uploads_count_against_the_quota() {
-        assert!(!fits(4, 4, 3, 10));
-        assert!(fits(4, 3, 3, 10));
     }
 
     #[test]
