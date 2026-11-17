@@ -32,6 +32,7 @@
       "target": "nsis",
       "artifactName": "Schatter-${version}-setup.${ext}"
     },
-    "publish": null
+    "publish": null,
+    "icon": "icons/app.png"
   }
 }
