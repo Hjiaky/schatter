@@ -2748,6 +2748,21 @@ async fn files_are_served_to_those_who_may_see_them() {
         head.contains("filename*=utf-8''gr%c3%b6%c3%9fe.txt"),
         "{head}"
     );
+    // The longest name, 255 bytes, is given whole; one byte more and none is.
+    let long = |a: &str| format!("{a}{}.txt", "%C3%A4".repeat(125));
+    let (s, head, _) = http(&server, "GET", &get_file(&ph, &long("a"), &max_key), b"").await;
+    assert_eq!(s, 200);
+    let want = format!(
+        "content-disposition: attachment; filename*=utf-8''{}\r\n",
+        long("a").to_lowercase()
+    );
+    assert!(head.contains(&want), "{head}");
+    let (s, head, _) = http(&server, "GET", &get_file(&ph, &long("aa"), &max_key), b"").await;
+    assert_eq!(s, 200);
+    assert!(
+        head.contains("content-disposition: attachment\r\n"),
+        "{head}"
+    );
 
     // The author loses the right to view: their next request fails.
     let (s, _, _) = http(&server, "GET", &get_file(&h, "p.png", &mia_key), b"").await;
