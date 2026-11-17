@@ -14,8 +14,41 @@ function join(parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
+const EXIF = [0x45, 0x78, 0x69, 0x66, 0, 0];
+
+/** The Orientation tag of an Exif APP1 segment's payload (after the length), or 1 when absent or malformed. */
+function orientation(p: Uint8Array): number {
+  if (p.length < 22 || EXIF.some((x, i) => p[i] !== x)) return 1;
+  const le = p[6] === 0x49 && p[7] === 0x49;
+  if (!le && !(p[6] === 0x4d && p[7] === 0x4d)) return 1;
+  const v = new DataView(p.buffer, p.byteOffset + 6, p.length - 6);
+  const at = v.getUint32(4, le);
+  if (at < 8 || at + 2 > v.byteLength) return 1;
+  const n = v.getUint16(at, le);
+  for (let i = 0; i < n; i++) {
+    const e = at + 2 + i * 12;
+    if (e + 12 > v.byteLength) return 1;
+    if (v.getUint16(e, le) === 0x0112 && v.getUint16(e + 2, le) === 3) {
+      const o = v.getUint16(e + 8, le);
+      return o >= 2 && o <= 8 ? o : 1;
+    }
+  }
+  return 1;
+}
+
+/** An Exif APP1 holding the orientation and nothing else: without it a phone photo shows sideways. */
+function orientationSegment(o: number): Uint8Array {
+  const body = [
+    ...EXIF, 0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, // little-endian TIFF header, IFD0 at 8
+    1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, o, 0, 0, 0, // one entry: Orientation, SHORT, 1, value
+    0, 0, 0, 0, // no next IFD
+  ];
+  return Uint8Array.from([0xff, 0xe1, 0, body.length + 2, ...body]);
+}
+
 function stripJpeg(b: Uint8Array): Uint8Array | null {
   const parts = [b.subarray(0, 2)];
+  let turned = false; // the orientation is written back once, where the first Exif segment stood
   let i = 2;
   while (i < b.length) {
     if (b[i] !== 0xff || i + 4 > b.length) return null;
@@ -27,6 +60,13 @@ function stripJpeg(b: Uint8Array): Uint8Array | null {
     const end = i + 2 + ((b[i + 2] << 8) | b[i + 3]);
     if (end > b.length || end < i + 4) return null;
     if (!JPEG_DROP.has(marker)) parts.push(b.subarray(i, end));
+    else if (marker === 0xe1 && !turned) {
+      const o = orientation(b.subarray(i + 4, end));
+      if (o > 1) {
+        turned = true;
+        parts.push(orientationSegment(o));
+      }
+    }
     i = end;
   }
   return null; // no scan data: not a picture we understand
@@ -45,6 +85,16 @@ function stripPng(b: Uint8Array): Uint8Array | null {
     i = end;
   }
   return join(parts);
+}
+
+/** A name the server accepts: no slashes or control characters, at most 255 bytes, cut between characters. */
+export function safeFileName(raw: string): string {
+  let n = raw.trim().replace(/[/\\\p{Cc}]/gu, '_');
+  const enc = new TextEncoder();
+  const chars = [...n];
+  while (enc.encode(chars.join('')).length > 255) chars.pop();
+  n = chars.join('').trim();
+  return n && n !== '.' && n !== '..' ? n : 'file';
 }
 
 /** The picture without the places it remembers: JPEG loses APP1 and APP13, PNG its text and Exif chunks. */
@@ -79,9 +129,9 @@ export function validFolder(s: string): boolean {
 const THUMB_EDGE = 480;
 const THUMB_BYTES = 64 * 1024;
 
-/** A small picture of `file`, or null when the browser cannot decode it. `w` and `h` are the original's. */
+/** A small picture of `file`, or null when the browser cannot decode it. `w` and `h` are the original's as displayed: with 'from-image' the bitmap is already turned upright. */
 export async function thumbnail(file: Blob): Promise<{ blob: Blob; w: number; h: number } | null> {
-  const bmp = await createImageBitmap(file).catch(() => null);
+  const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => null);
   if (!bmp) return null;
   try {
     const { width: w, height: h } = bmp;

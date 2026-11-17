@@ -35,7 +35,7 @@ import {
   type ServerMsg,
   type VoiceState,
 } from './protocol';
-import { sha256Hex, stripMetadata, thumbnail } from './files';
+import { safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
 import { loadJson, randomHex, saveJson, ulid } from './util';
 
 export interface UiMessage extends Message {
@@ -85,13 +85,6 @@ function decodeMeta(meta: string | undefined): MetaFields {
   } catch {
     return {};
   }
-}
-
-/** A name the server accepts: no slashes or control characters, at most 255 bytes. */
-function fileNameOf(raw: string): string {
-  let n = raw.trim().replace(/[/\\\p{Cc}]/gu, '_');
-  while (new TextEncoder().encode(n).length > 255) n = n.slice(0, -1);
-  return n.trim() && n !== '.' && n !== '..' ? n : 'file';
 }
 
 /** What is shown of a message someone replied to; null if it is gone. */
@@ -1120,6 +1113,13 @@ export class ServerConn {
     const id = ulid();
     const ts = Date.now();
     const meta = encodeMeta(this.has('mention') ? fields : { re: fields.re });
+    const lim = this.info.limits;
+    if (lim?.files_per_msg && (fields.files?.length ?? 0) > lim.files_per_msg) {
+      throw new Error(`A message carries at most ${lim.files_per_msg} files.`);
+    }
+    if (lim && meta !== undefined && new TextEncoder().encode(meta).length > lim.meta) {
+      throw new Error('Too many files or mentions for one message.');
+    }
     const sig = sign(
       identity,
       meta === undefined
@@ -1252,8 +1252,9 @@ export class ServerConn {
         throw new Error('The upload ran out of time. Try again.');
       } else if (res.status === 422) {
         throw new Error('The file was damaged on the way, or is not what was announced. Try again.');
-      } else if (++tries >= 5) {
-        throw new Error(`The server refused the upload (${res.status}).`);
+      } else {
+        if (++tries >= 5) throw new Error(`The server refused the upload (${res.status}).`);
+        await new Promise((r) => setTimeout(r, 500 * tries));
       }
     }
   }
@@ -1277,7 +1278,7 @@ export class ServerConn {
     const lead = thumb?.blob.size ?? 0;
     if (thumb) await this.transfer(channelId, thumb.blob, thumbHash!, opts.signal, (n) => opts.onProgress(n, total));
     await this.transfer(channelId, new Blob([bytes as BlobPart]), h, opts.signal, (n) => opts.onProgress(lead + n, total));
-    const out: MetaFile = { h, n: fileNameOf(file.name), s: bytes.length, m: (file.type || 'application/octet-stream').slice(0, 100) };
+    const out: MetaFile = { h, n: safeFileName(file.name), s: bytes.length, m: (file.type || 'application/octet-stream').slice(0, 100) };
     if (thumb) Object.assign(out, { w: thumb.w, ht: thumb.h, t: thumbHash });
     if (opts.spoiler) out.sp = true;
     return out;

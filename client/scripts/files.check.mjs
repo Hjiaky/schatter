@@ -1,6 +1,6 @@
 // Self-check for src/lib/files.ts: `node scripts/files.check.mjs`.
 import assert from 'node:assert/strict';
-import { sha256Hex, stripMetadata, validFileName, validFolder } from '../src/lib/files.ts';
+import { safeFileName, sha256Hex, stripMetadata, validFileName, validFolder } from '../src/lib/files.ts';
 
 const u8 = (...a) => Uint8Array.from(a.flatMap((x) => (typeof x === 'number' ? [x] : [...x])));
 const seg = (marker, body) => u8(0xff, marker, (body.length + 2) >> 8, (body.length + 2) & 255, body);
@@ -17,6 +17,41 @@ const scan = u8(1, 2, 0xff, 0xe1, 3, 0xff, 0xd9); // looks like APP1 but is imag
 const jpeg = (...p) => u8(...p);
 same(stripMetadata(jpeg(soi, app0, app1, app13, dqt, sos, scan)), jpeg(soi, app0, dqt, sos, scan));
 same(stripMetadata(jpeg(soi, app0, dqt, sos, scan)), jpeg(soi, app0, dqt, sos, scan));
+
+// Orientation survives as the only Exif content, whatever byte order the source used.
+const exif = (o, le) => {
+  const w16 = (v) => (le ? [v & 255, v >> 8] : [v >> 8, v & 255]);
+  const w32 = (v) => (le ? [v, 0, 0, 0] : [0, 0, 0, v]);
+  const gps = [71, 80, 83, 1, 2, 3]; // stands in for location data
+  const body = [69, 120, 105, 102, 0, 0, le ? [73, 73] : [77, 77], w16(42), w32(8),
+    w16(2), w16(0x010f), w16(2), w32(2), [65, 0, 0, 0], w16(0x0112), w16(3), w32(1), w16(o), [0, 0], w32(0), gps].flat();
+  return seg(0xe1, body);
+};
+for (const le of [false, true]) {
+  const out = stripMetadata(jpeg(soi, app0, exif(6, le), app13, dqt, sos, scan));
+  const kept = jpeg(soi, app0, dqt, sos, scan);
+  assert.equal(out.length, kept.length + 36); // marker, length, "Exif\0\0", 8 header, 2 count, 12 entry, 4 next
+  const at = out.indexOf(0xe1, 2) - 1; // index of the 0xff
+  assert.deepEqual([...out.subarray(at + 2, at + 4)], [0, 34]);
+  assert.deepEqual([...out.subarray(at + 4, at + 10)], [69, 120, 105, 102, 0, 0]);
+  assert.deepEqual([...out.subarray(at + 10, at + 12)], [73, 73]); // rewritten little endian
+  assert.deepEqual([...out.subarray(at + 18, at + 20)], [1, 0]); // one entry
+  assert.deepEqual([...out.subarray(at + 20, at + 22)], [0x12, 0x01]);
+  assert.equal(out[at + 28], 6);
+  assert.ok(!out.includes(71)); // no GPS bytes
+}
+for (const o of [1, 0]) {
+  same(stripMetadata(jpeg(soi, app0, exif(o, false), dqt, sos, scan)), jpeg(soi, app0, dqt, sos, scan));
+}
+same(stripMetadata(jpeg(soi, app0, seg(0xe1, [69, 120, 105, 102, 0, 0, 77, 77, 0]), dqt, sos, scan)), jpeg(soi, app0, dqt, sos, scan));
+
+// A long name is cut between characters.
+const long = safeFileName('a'.repeat(280) + '😀'.repeat(5));
+assert.ok(new TextEncoder().encode(long).length <= 255);
+assert.ok(validFileName(long));
+assert.equal(long, long.toWellFormed());
+assert.equal(safeFileName('  '), 'file');
+assert.equal(safeFileName('a/b\\c'), 'a_b_c');
 
 // Truncated or arbitrary bytes come back as they are.
 const cut = jpeg(soi, app0, app1).slice(0, -3);
