@@ -170,7 +170,14 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Guarded<T> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_write(cx, buf)
+        // A client that takes what we send is not idle, so a long download
+        // is not cut; one that takes nothing still is.
+        let this = &mut *self;
+        let wrote = Pin::new(&mut this.inner).poll_write(cx, buf);
+        if matches!(wrote, Poll::Ready(Ok(n)) if n > 0) {
+            this.idle.as_mut().reset(Instant::now() + IDLE_TIMEOUT);
+        }
+        wrote
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -197,6 +204,42 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Guarded<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
+
+    async fn guarded(stream: tokio::io::DuplexStream) -> Guarded<tokio::io::DuplexStream> {
+        let limits = Limits::new(1, None);
+        Guarded {
+            inner: stream,
+            idle: Box::pin(tokio::time::sleep(IDLE_TIMEOUT)),
+            _admission: limits.admit("10.0.0.1".parse().unwrap()).unwrap(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_that_only_writes_is_not_idle() {
+        let (ours, mut theirs) = duplex(64);
+        let mut conn = guarded(ours).await;
+        // Writes for three times the timeout while the peer sends nothing
+        // but keeps reading; then the read side still waits.
+        for _ in 0..6 {
+            tokio::time::sleep(IDLE_TIMEOUT / 2).await;
+            conn.write_all(b"data").await.unwrap();
+            let mut got = [0; 4];
+            theirs.read_exact(&mut got).await.unwrap();
+        }
+        let mut byte = [0];
+        let read = tokio::time::timeout(Duration::from_secs(1), conn.read(&mut byte)).await;
+        assert!(read.is_err(), "still open: {read:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_connection_is_closed() {
+        let (ours, _theirs) = duplex(64);
+        let mut conn = guarded(ours).await;
+        let mut byte = [0];
+        let err = conn.read(&mut byte).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
 
     #[test]
     fn slots_are_limited_and_returned() {

@@ -380,6 +380,7 @@ fn ready_for(app: &App, me: &Member) -> Result<ServerMsg> {
         c.restricted = app.restricted(&c.id);
     }
     Ok(ServerMsg::Ready {
+        file_key: app.file_key(&me.id),
         me: me.clone(),
         server: app.server_info(),
         channels,

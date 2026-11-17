@@ -105,6 +105,11 @@ pub fn kind(head: &[u8]) -> (&'static str, bool) {
     (mime, true)
 }
 
+/// Whether a stored media type may be shown from our address (see `kind`).
+pub fn inline(mime: &str) -> bool {
+    mime != "application/octet-stream"
+}
+
 fn be32(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?))
 }

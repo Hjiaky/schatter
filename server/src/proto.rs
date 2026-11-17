@@ -839,6 +839,8 @@ pub enum ServerMsg {
         /// Whether anyone may start a conversation with the user.
         dm_open: bool,
         soundboard: Soundboard,
+        /// Goes into the address of every file the member fetches (`GET /f/...?k=`).
+        file_key: String,
     },
     Error {
         code: &'static str,

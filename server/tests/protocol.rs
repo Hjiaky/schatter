@@ -1945,10 +1945,21 @@ async fn http(
     path: &str,
     body: &[u8],
 ) -> (u16, String, Vec<u8>) {
+    http_with(server, method, path, "", body).await
+}
+
+/// `extra`: header lines, each ending in `\r\n`.
+async fn http_with(
+    server: &TestServer,
+    method: &str,
+    path: &str,
+    extra: &str,
+    body: &[u8],
+) -> (u16, String, Vec<u8>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut tcp = tokio::net::TcpStream::connect(server.addr).await.unwrap();
     let head = format!(
-        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{extra}\
          Content-Length: {}\r\n\r\n",
         body.len()
     );
@@ -2450,4 +2461,226 @@ async fn attaching_needs_the_permission_and_folders_need_manage_messages() {
     assert_eq!(err["code"], "no_files_in_dm", "{err}");
     let err = mia.begin_with(&dm, b"hello").await;
     assert_eq!(err["code"], "no_files_in_dm", "{err}");
+}
+
+/// Connects again with the same identity; returns the client and its `ready`.
+async fn again(server: &TestServer, key: &SigningKey, name: &str) -> (Client, Value) {
+    let (client, ready) = Client::connect(
+        server,
+        key.clone(),
+        Join {
+            name,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(ready["t"], "ready", "{ready}");
+    (client, ready)
+}
+
+fn get_file(hash: &str, name: &str, key: &str) -> String {
+    format!("/f/{hash}/{name}?k={key}")
+}
+
+#[tokio::test]
+async fn files_are_served_to_those_who_may_see_them() {
+    let (server, mut owner, _, mut others) = server_with(&["Mia", "Max", "Tim"]).await;
+    let tim = others.pop().unwrap();
+    let max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+
+    owner
+        .acted(json!({"k": "channel_create", "name": "secret", "kind": "text"}))
+        .await;
+    let ready = owner
+        .resynced(|r| {
+            r["channels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["name"] == "secret")
+        })
+        .await;
+    let secret = ready["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "secret")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    owner
+        .acted(json!({"k": "acl_set", "channel": secret, "perm": "view",
+                      "subjects": [format!("u:{}", mia.id), format!("u:{}", max.id)]}))
+        .await;
+
+    // The keys come with `ready`; another connection gets the same one.
+    let (_mia2, r) = again(&server, &mia.key, "Mia").await;
+    let mia_key = r["file_key"].as_str().unwrap().to_owned();
+    assert_eq!(mia_key.len(), 32);
+    let (max2, r) = again(&server, &max.key, "Max").await;
+    let max_key = r["file_key"].as_str().unwrap().to_owned();
+    let (tim2, r) = again(&server, &tim.key, "Tim").await;
+    let tim_key = r["file_key"].as_str().unwrap().to_owned();
+    assert_ne!(mia_key, max_key);
+
+    // A picture with a thumbnail, and a page that must never be shown.
+    let picture = png(300, 300);
+    let thumb_bytes = png(8, 8);
+    let h = mia.upload(&server, &secret, &picture).await;
+    let t = mia.upload(&server, &secret, &thumb_bytes).await;
+    let meta = json!({"files": [{"h": h, "n": "p.png", "s": picture.len(), "t": t}]});
+    let sent = mia.send_meta(&secret, "picturepicture01", "", &meta).await;
+    assert_eq!(sent["t"], "message", "{sent}");
+    let mut page = b"<html><script>alert(1)</script>".to_vec();
+    page.resize(500, b' ');
+    let ph = mia.upload(&server, &secret, &page).await;
+    let sent = mia
+        .send_meta(
+            &secret,
+            "pagepagepagepage1",
+            "",
+            &file_meta(&ph, page.len()),
+        )
+        .await;
+    assert_eq!(sent["t"], "message", "{sent}");
+
+    let (s, head, body) = http(&server, "GET", &get_file(&h, "p.png", &max_key), b"").await;
+    assert_eq!(s, 200, "{head}");
+    assert_eq!(body, picture);
+    for want in [
+        "content-type: image/png",
+        "content-disposition: inline; filename*=utf-8''p.png",
+        "content-security-policy: default-src 'none'; sandbox",
+        "x-content-type-options: nosniff",
+        "cache-control: private, max-age=31536000, immutable",
+        "cross-origin-resource-policy: cross-origin",
+        "access-control-allow-origin: *",
+    ] {
+        assert!(head.contains(want), "{want} missing in {head}");
+    }
+    let (s, head, body) = http(&server, "GET", &get_file(&ph, "x.html", &max_key), b"").await;
+    assert_eq!(s, 200);
+    assert_eq!(body, page);
+    assert!(
+        head.contains("content-type: application/octet-stream"),
+        "{head}"
+    );
+    assert!(head.contains("content-disposition: attachment;"), "{head}");
+    assert!(head.contains("x-content-type-options: nosniff"));
+    // The thumbnail follows the same rules.
+    let (s, _, body) = http(&server, "GET", &get_file(&t, "t", &max_key), b"").await;
+    assert_eq!((s, body), (200, thumb_bytes.clone()));
+    let (s, _, _) = http(&server, "GET", &get_file(&t, "t", &tim_key), b"").await;
+    assert_eq!(s, 404);
+
+    // Refusals say nothing: no key, a made-up key, a short hash, a member who
+    // may not view the channel, a hash nobody attached.
+    let (s, head, body) = http(&server, "GET", &format!("/f/{h}/p.png"), b"").await;
+    assert_eq!((s, body.len()), (404, 0), "{head}");
+    for path in [
+        get_file(&h, "p.png", &"0".repeat(32)),
+        get_file(&h[1..], "p.png", &max_key),
+        get_file(&h, "p.png", &tim_key),
+        get_file(&sha256(b"nothing"), "p.png", &max_key),
+    ] {
+        let (s, _, _) = http(&server, "GET", &path, b"").await;
+        assert_eq!(s, 404, "{path}");
+    }
+
+    // One range.
+    let range = |r: &str| format!("Range: bytes={r}\r\n");
+    let (s, head, body) = http_with(
+        &server,
+        "GET",
+        &get_file(&ph, "x.html", &max_key),
+        &range("10-19"),
+        b"",
+    )
+    .await;
+    assert_eq!(s, 206, "{head}");
+    assert_eq!(body, page[10..20]);
+    assert!(
+        head.contains(&format!("content-range: bytes 10-19/{}", page.len())),
+        "{head}"
+    );
+    assert!(head.contains("content-security-policy"));
+    let (_, head, body) = http_with(
+        &server,
+        "GET",
+        &get_file(&ph, "x", &max_key),
+        &range("-5"),
+        b"",
+    )
+    .await;
+    assert_eq!(body, page[page.len() - 5..], "{head}");
+    let (_, _, body) = http_with(
+        &server,
+        "GET",
+        &get_file(&ph, "x", &max_key),
+        &range("490-"),
+        b"",
+    )
+    .await;
+    assert_eq!(body, page[490..]);
+    // More than one range, or nonsense: the whole file.
+    let (s, _, body) = http_with(
+        &server,
+        "GET",
+        &get_file(&ph, "x", &max_key),
+        &range("1-2,5-6"),
+        b"",
+    )
+    .await;
+    assert_eq!((s, body.len()), (200, page.len()));
+
+    // The name cannot inject headers, and is written so that it cannot.
+    let evil = "a%22b%0D%0AX-Evil%3A%201.txt";
+    let (s, head, _) = http(&server, "GET", &get_file(&ph, evil, &max_key), b"").await;
+    assert_eq!(s, 200);
+    assert!(!head.contains("x-evil"), "{head}");
+    assert!(
+        head.contains("content-disposition: attachment\r\n"),
+        "{head}"
+    );
+    let (_, head, _) = http(&server, "GET", &get_file(&ph, "a%22b.txt", &max_key), b"").await;
+    assert!(head.contains("filename*=utf-8''a%22b.txt"), "{head}");
+    let (_, head, _) = http(
+        &server,
+        "GET",
+        &get_file(&ph, "gr%C3%B6%C3%9Fe.txt", &max_key),
+        b"",
+    )
+    .await;
+    assert!(
+        head.contains("filename*=utf-8''gr%c3%b6%c3%9fe.txt"),
+        "{head}"
+    );
+
+    // The author loses the right to view: their next request fails.
+    let (s, _, _) = http(&server, "GET", &get_file(&h, "p.png", &mia_key), b"").await;
+    assert_eq!(s, 200);
+    owner
+        .acted(json!({"k": "acl_set", "channel": secret, "perm": "view",
+                      "subjects": [format!("u:{}", max.id)]}))
+        .await;
+    let (s, _, _) = http(&server, "GET", &get_file(&h, "p.png", &mia_key), b"").await;
+    assert_eq!(s, 404);
+    // A kicked member's key stops working at once.
+    let (s, _, _) = http(&server, "GET", &get_file(&h, "p.png", &max_key), b"").await;
+    assert_eq!(s, 200);
+    owner
+        .acted(json!({"k": "kick", "user": max.id, "reason": "test"}))
+        .await;
+    let (s, _, _) = http(&server, "GET", &get_file(&h, "p.png", &max_key), b"").await;
+    assert_eq!(s, 404);
+    drop(max2);
+
+    // After every connection closed, a reconnect has the same key.
+    let tim_signing = tim.key.clone();
+    drop(tim);
+    drop(tim2);
+    let (_back, r) = again(&server, &tim_signing, "Tim").await;
+    assert_eq!(r["file_key"], tim_key.as_str());
 }

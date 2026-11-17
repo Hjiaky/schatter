@@ -477,6 +477,17 @@ impl Db {
             .optional()?)
     }
 
+    /// Channels with a file whose content or thumbnail this is.
+    pub fn channels_of_blob(&self, hash: &str) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT DISTINCT channel_id FROM files WHERE hash = ?1 OR thumb = ?1",
+        )?;
+        Ok(stmt
+            .query_map([hash], |r| r.get(0))?
+            .collect::<Result<_, _>>()?)
+    }
+
     // ---- meta ----
 
     pub fn meta(&self, key: &str) -> Result<Option<String>> {

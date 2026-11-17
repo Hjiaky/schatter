@@ -23,7 +23,7 @@ struct Assets;
 /// Scripts may only come from this binary, which protects the identity key
 /// kept in the browser.
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-                   img-src 'self' data: blob: https: http:; media-src 'self' blob:; connect-src *; \
+                   img-src 'self' data: blob: https: http:; media-src 'self' blob: https: http:; connect-src *; \
                    base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 const CLIENT_MISSING: &str = "<!doctype html><meta charset=utf-8><title>Schatter</title>\
@@ -39,6 +39,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/info", get(info))
         .route("/api/avatar/{hash}", get(avatar))
         .route("/api/file/{hash}", get(avatar))
+        .route("/f/{hash}/{name}", get(download))
         .route(
             "/api/upload/{ticket}",
             put(upload)
@@ -144,6 +145,152 @@ async fn avatar(State(app): State<Arc<App>>, Path(hash): Path<String>) -> Respon
 }
 
 #[derive(serde::Deserialize)]
+struct FileKey {
+    #[serde(default)]
+    k: String,
+}
+
+/// Every refusal is the same bare 404: it must not tell whether a file exists.
+fn not_found() -> Response {
+    StatusCode::NOT_FOUND.into_response()
+}
+
+/// The bytes of one `bytes=a-b`, `a-` or `-n` range; `None` for anything else
+/// (several ranges, other units, nothing satisfiable), which gets the whole file.
+fn byte_range(header: Option<&HeaderValue>, size: u64) -> Option<(u64, u64)> {
+    let spec = header?.to_str().ok()?.strip_prefix("bytes=")?;
+    let (a, b) = spec.split_once('-')?;
+    let (start, end) = match (a, b) {
+        ("", n) => (
+            size.checked_sub(n.parse().ok().filter(|n| *n > 0)?)?,
+            size - 1,
+        ),
+        (a, "") => (a.parse().ok()?, size.checked_sub(1)?),
+        (a, b) => (
+            a.parse().ok()?,
+            b.parse::<u64>().ok()?.min(size.checked_sub(1)?),
+        ),
+    };
+    (start <= end && end < size).then_some((start, end))
+}
+
+/// `name` as `filename*=` value: every byte outside the unreserved set is
+/// escaped, so nothing in it can end the header or the parameter.
+fn content_disposition(inline: bool, name: &str) -> String {
+    let mut out = String::from(if inline { "inline" } else { "attachment" });
+    if crate::ws::valid_file_name(name) {
+        out.push_str("; filename*=UTF-8''");
+        for b in name.bytes() {
+            match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'_' | b'~' => {
+                    out.push(b as char)
+                }
+                _ => out.push_str(&format!("%{b:02X}")),
+            }
+        }
+    }
+    out
+}
+
+/// A file's bytes, for a member who may view a channel it is in. The key
+/// names the member; `name` only decorates the save dialog.
+async fn download(
+    State(app): State<Arc<App>>,
+    path: Result<Path<(String, String)>, axum::extract::rejection::PathRejection>,
+    query: Result<Query<FileKey>, axum::extract::rejection::QueryRejection>,
+    headers: HeaderMap,
+) -> Response {
+    use crate::app::Perm;
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let (Ok(Path((hash, name))), Ok(Query(FileKey { k }))) = (path, query) else {
+        return not_found();
+    };
+    if !crate::auth::is_hex(&hash, 64) {
+        return not_found();
+    }
+    let Some(member) = app.key_owner(&k) else {
+        return not_found();
+    };
+    let may = app
+        .db
+        .channels_of_blob(&hash)
+        .is_ok_and(|channels| channels.iter().any(|c| app.allowed(&member, Perm::View, c)));
+    let Some((size, mime)) = app.db.blob(&hash).ok().flatten().filter(|_| may) else {
+        return not_found();
+    };
+    let Ok(mut file) = tokio::fs::File::open(app.files.path(&hash)).await else {
+        return not_found();
+    };
+    let size = size as u64;
+    let range = byte_range(headers.get(header::RANGE), size);
+    let (start, end) = range.unwrap_or((0, size.saturating_sub(1)));
+    let len = if size == 0 { 0 } else { end - start + 1 };
+    if start > 0 && file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+        return not_found();
+    }
+    // Chunks read from disk as the client takes them; never the whole file.
+    let body = axum::body::Body::from_stream(futures_util::stream::unfold(
+        (file, len),
+        |(mut file, left)| async move {
+            if left == 0 {
+                return None;
+            }
+            let mut buf = vec![0; left.min(64 * 1024) as usize];
+            match file.read(&mut buf).await {
+                Ok(0) => None,
+                Ok(n) => {
+                    buf.truncate(n);
+                    Some((
+                        Ok::<_, std::io::Error>(Bytes::from(buf)),
+                        (file, left - n as u64),
+                    ))
+                }
+                Err(e) => Some((Err(e), (file, 0))),
+            }
+        },
+    ));
+    let mut response = Response::new(body);
+    if range.is_some() {
+        *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+        let h = response.headers_mut();
+        if let Ok(v) = HeaderValue::from_str(&format!("bytes {start}-{end}/{size}")) {
+            h.insert(header::CONTENT_RANGE, v);
+        }
+    }
+    let h = response.headers_mut();
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if let Ok(v) = HeaderValue::from_str(&mime) {
+        h.insert(header::CONTENT_TYPE, v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&content_disposition(crate::media::inline(&mime), &name)) {
+        h.insert(header::CONTENT_DISPOSITION, v);
+    }
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; sandbox"),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=31536000, immutable"),
+    );
+    // The page may come from another server's address; the key is the protection.
+    h.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    h.insert(
+        HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("cross-origin"),
+    );
+    response
+}
+
+#[derive(serde::Deserialize)]
 struct At {
     at: u64,
 }
@@ -238,6 +385,34 @@ async fn static_file(uri: Uri) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ranges_and_names() {
+        let r = |s: &str| byte_range(Some(&HeaderValue::from_str(s).unwrap()), 100);
+        assert_eq!(r("bytes=10-19"), Some((10, 19)));
+        assert_eq!(r("bytes=90-"), Some((90, 99)));
+        assert_eq!(r("bytes=-5"), Some((95, 99)));
+        assert_eq!(r("bytes=90-500"), Some((90, 99)));
+        for bad in [
+            "bytes=1-2,5-6",
+            "bytes=100-",
+            "bytes=9-3",
+            "bytes=-0",
+            "items=1-2",
+            "bytes=x-",
+        ] {
+            assert_eq!(r(bad), None, "{bad}");
+        }
+        assert_eq!(
+            content_disposition(true, "größe.txt"),
+            "inline; filename*=UTF-8''gr%C3%B6%C3%9Fe.txt"
+        );
+        assert_eq!(content_disposition(false, "a\r\nb"), "attachment");
+        assert_eq!(
+            content_disposition(false, "a\"b;c"),
+            "attachment; filename*=UTF-8''a%22b%3Bc"
+        );
+    }
 
     #[test]
     fn forwarded_address_is_the_one_the_proxy_wrote() {

@@ -214,6 +214,24 @@ struct Hub {
     member_invites: bool,
     /// Hash of the server's picture.
     icon: Option<String>,
+    /// Download keys (`file_key`), by key.
+    keys: HashMap<String, FileKey>,
+}
+
+/// How long a member's download key outlives their last connection.
+const FILE_KEY_GRACE: Duration = Duration::from_secs(10 * 60);
+
+struct FileKey {
+    user: String,
+    /// When the last connection closed; `None` while one is open.
+    closed: Option<Instant>,
+}
+
+impl FileKey {
+    fn lapsed(&self, now: Instant) -> bool {
+        self.closed
+            .is_some_and(|at| now.duration_since(at) >= FILE_KEY_GRACE)
+    }
 }
 
 pub struct App {
@@ -269,6 +287,7 @@ impl App {
                 sessions: HashMap::new(),
                 voice: HashMap::new(),
                 gagged: HashSet::new(),
+                keys: HashMap::new(),
                 member_invites,
             }),
             next_session: AtomicU64::new(1),
@@ -413,6 +432,9 @@ impl App {
             return None;
         }
         let id = self.next_session.fetch_add(1, Ordering::Relaxed);
+        for k in hub.keys.values_mut().filter(|k| k.user == user) {
+            k.closed = None;
+        }
         hub.sessions.insert(
             id,
             Session {
@@ -433,7 +455,53 @@ impl App {
         let Some(removed) = hub.sessions.remove(&session) else {
             return false;
         };
-        !hub.sessions.values().any(|s| s.user == removed.user)
+        let offline = !hub.sessions.values().any(|s| s.user == removed.user);
+        if offline {
+            let now = Instant::now();
+            hub.keys.retain(|_, k| !k.lapsed(now));
+            for k in hub.keys.values_mut().filter(|k| k.user == removed.user) {
+                k.closed = Some(now);
+            }
+        }
+        offline
+    }
+
+    /// The member's download key; made on first use, the same afterwards.
+    // ponytail: found by scanning all keys; index by user if servers get huge.
+    pub fn file_key(&self, user: &str) -> String {
+        let mut hub = self.hub();
+        if let Some((key, k)) = hub.keys.iter_mut().find(|(_, k)| k.user == user) {
+            k.closed = None;
+            return key.clone();
+        }
+        let key = crate::auth::random_hex::<16>();
+        let closed = (!hub.sessions.values().any(|s| s.user == user)).then(Instant::now);
+        hub.keys.insert(
+            key.clone(),
+            FileKey {
+                user: user.to_owned(),
+                closed,
+            },
+        );
+        key
+    }
+
+    /// Whose key this is, if it still works and they are still a member.
+    pub fn key_owner(&self, key: &str) -> Option<Member> {
+        let user = {
+            let mut hub = self.hub();
+            let k = hub.keys.get(key)?;
+            if k.lapsed(Instant::now()) {
+                hub.keys.remove(key);
+                return None;
+            }
+            k.user.clone()
+        };
+        let member = self.db.user(&user).ok().flatten();
+        if member.is_none() {
+            self.hub().keys.remove(key);
+        }
+        member
     }
 
     /// Everyone with a connection right now.
@@ -559,7 +627,9 @@ impl App {
     /// what is already queued for them and `reason`.
     pub fn close_user(&self, user: &str, reason: Option<&ServerMsg>) {
         let reason = reason.map(frame);
-        for s in self.hub().sessions.values().filter(|s| s.user == user) {
+        let mut hub = self.hub();
+        hub.keys.retain(|_, k| k.user != user);
+        for s in hub.sessions.values().filter(|s| s.user == user) {
             if let Some(reason) = &reason {
                 s.out.push(reason.clone());
             }
@@ -916,5 +986,22 @@ impl App {
         for s in self.hub().sessions.values() {
             let _ = s.out.tx.send(Out::Close);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_key_lapses_ten_minutes_after_the_last_connection() {
+        let now = Instant::now();
+        let key = |closed| FileKey {
+            user: String::new(),
+            closed,
+        };
+        assert!(!key(None).lapsed(now));
+        assert!(!key(Some(now)).lapsed(now + FILE_KEY_GRACE - Duration::from_secs(1)));
+        assert!(key(Some(now)).lapsed(now + FILE_KEY_GRACE));
     }
 }
