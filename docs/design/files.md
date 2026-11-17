@@ -268,8 +268,8 @@ governs attaching in chat and uploading in the browser alike.
 client → files_list {channel}
 server → files      {channel, entries: [{id, folder, name, hash, thumb?, size, mime,
                                          uploader, ts, msg}]}
-client → act  {"t":"file_move","file":id,"folder":…,"name":…}     rename, move, or both
-client → act  {"t":"file_delete","file":id}
+client → act  {"k":"file_move","file":id,"from":"/a.zip","folder":…,"name":…}   rename, move, or both
+client → act  {"k":"file_delete","file":id,"name":"/maps/a.zip"}
 server → file_changed {channel, msg, files: [{id, h, n}]}    to everyone who views the channel
 ```
 
@@ -279,8 +279,9 @@ server → file_changed {channel, msg, files: [{id, h, n}]}    to everyone who v
 - `file_move` and `file_delete` are signed actions like every other step of moderation (new
   variants of `Action`, signed in `actions.ts`, committed with an `Audit`). They need
   `manage_messages` in the file's channel and follow the rule of deleting a message: not against
-  a file whose uploader has the same or a higher role, except one's own. The log entry carries
-  the file's name and folder before and after. Both cause `file_changed`. A file cannot be moved
+  a file whose uploader has the same or a higher role, except one's own. The act states where
+  the file was (`from`, `name`) and is refused when that is not where it is, so the log entry
+  reads before and after without the file. Both cause `file_changed`. A file cannot be moved
   to another channel: its message is in this one.
 - The author of a message removes their own attachment by editing the message: the new
   `meta.files` is a subset of the signed original, and an edit never adds a file. A file a
