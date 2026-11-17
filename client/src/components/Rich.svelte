@@ -67,7 +67,7 @@
     font-family: var(--mono, ui-monospace, monospace);
     font-size: 0.92em;
     padding: 1px 4px;
-    border-radius: 4px;
+    border-radius: var(--radius-xs);
     background: var(--fill);
   }
 
@@ -95,7 +95,7 @@
     top: var(--s1);
     right: var(--s1);
     padding: 2px var(--s2);
-    border-radius: 6px;
+    border-radius: var(--radius-xs);
     font-size: var(--fs-s);
     color: var(--text-2);
     background: var(--surface);
@@ -109,9 +109,9 @@
 
   .at {
     padding: 0 3px;
-    border-radius: 4px;
+    border-radius: var(--radius-xs);
     background: var(--fill);
-    font-weight: 500;
+    font-weight: var(--w-strong);
   }
 
   .at.me {
@@ -119,7 +119,7 @@
   }
 
   .spoiler {
-    border-radius: 4px;
+    border-radius: var(--radius-xs);
     background: var(--text-3);
     cursor: pointer;
   }

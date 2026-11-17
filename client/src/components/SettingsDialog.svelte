@@ -580,10 +580,10 @@
 
   .seg button {
     height: 32px;
-    border-radius: 6px;
+    border-radius: var(--radius-xs);
     text-align: center;
     color: var(--text-2);
-    transition: background 0.14s var(--ease);
+    transition: background var(--dur) var(--ease);
   }
 
   /* The level bar lies under the slider, so the thumb marks the threshold on it. */
@@ -601,6 +601,7 @@
     inset: 0 auto 0 0;
     background: var(--text-3, var(--text-2));
     opacity: 0.45;
+    /* style-check: the bar follows the microphone, faster than anything settles */
     transition: width 0.06s linear;
   }
 
@@ -625,7 +626,7 @@
     appearance: none;
     width: 4px;
     height: 28px;
-    border-radius: 2px;
+    border-radius: var(--radius-full);
     background: var(--text);
   }
 
@@ -633,7 +634,7 @@
     width: 4px;
     height: 28px;
     border: 0;
-    border-radius: 2px;
+    border-radius: var(--radius-full);
     background: var(--text);
   }
 

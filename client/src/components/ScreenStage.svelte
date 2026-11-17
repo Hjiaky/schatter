@@ -35,7 +35,7 @@
     gap: var(--s4);
     max-height: 72dvh;
     padding: 0 var(--s5) var(--s2);
-    animation: settle 0.18s var(--ease);
+    animation: settle var(--dur) var(--ease);
   }
 
   .stage.many {
@@ -47,7 +47,7 @@
     padding: 0;
     gap: var(--s1);
     grid-auto-rows: minmax(0, 1fr);
-    background: #000;
+    background: var(--media);
   }
 
   @media (max-width: 760px) {

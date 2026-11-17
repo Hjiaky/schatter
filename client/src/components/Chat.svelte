@@ -788,7 +788,7 @@
   .topic {
     margin-left: var(--s3);
     font-size: var(--fs-s);
-    font-weight: 400;
+    font-weight: var(--w);
     color: var(--text-3);
   }
 
@@ -850,7 +850,7 @@
     left: var(--s5);
     right: var(--s5);
     bottom: 100%;
-    z-index: 5;
+    z-index: var(--z-raised);
     margin: 0;
     padding: var(--s1);
     list-style: none;
@@ -916,7 +916,7 @@
     gap: var(--s1);
     height: 26px;
     padding: 0 var(--s2);
-    border-radius: 13px;
+    border-radius: var(--radius-full);
     background: var(--fill);
     outline: 1px solid transparent;
   }
@@ -987,7 +987,7 @@
     grid-template-columns: 36px minmax(0, 1fr);
     column-gap: var(--s4);
     padding: 2px var(--s5);
-    transition: background 0.14s var(--ease);
+    transition: background var(--dur) var(--ease);
   }
 
   .msg.head {
@@ -1015,7 +1015,7 @@
   }
 
   .author {
-    font-weight: 500;
+    font-weight: var(--w-strong);
   }
 
   .meta time {
@@ -1031,6 +1031,7 @@
   .text.clamped {
     max-height: 18em;
     overflow: hidden;
+    /* style-check: a mask, not a colour */
     mask-image: linear-gradient(#000 80%, transparent);
   }
 
@@ -1072,7 +1073,7 @@
     font-size: var(--fs-s);
     color: var(--danger);
     padding: 0 var(--s3) var(--s2);
-    animation: settle 0.14s var(--ease);
+    animation: settle var(--dur) var(--ease);
   }
 
   .composer {
@@ -1083,7 +1084,7 @@
     border-radius: var(--radius);
     background: var(--fill);
     outline: 2px solid transparent;
-    transition: outline-color 0.14s var(--ease);
+    transition: outline-color var(--dur) var(--ease);
   }
 
   .composer:focus-within {

@@ -30,7 +30,7 @@
 
   --text: #e7e2d7;
   --text-2: #b4ae9f;
-  --text-3: #8f8a7d;
+  --text-3: #9a9588;
 
   --accent-l: 0.756;
   --accent-c: 0.061;
@@ -56,14 +56,14 @@
 
     --text: #2b2a26;
     --text-2: #56534b;
-    --text-3: #736f65;
+    --text-3: #676359;
 
-    --accent-l: 0.511;
+    --accent-l: 0.491;
     --accent-c: 0.08;
     --accent-h: 132.2;
     --accent-lift: -0.05;
     --on-accent: #f6f3eb;
-    --danger: #a25644;
+    --danger: #9a4e3d;
     --on-danger: #f6f3eb;
     --live: var(--accent);
     --veil: rgb(60 55 42 / 0.32);

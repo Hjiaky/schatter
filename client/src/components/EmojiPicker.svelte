@@ -69,7 +69,7 @@
     position: fixed;
     right: var(--s5);
     bottom: 96px;
-    z-index: 30;
+    z-index: var(--z-float);
     width: min(352px, calc(100vw - 2 * var(--s3)));
     height: min(400px, 60vh);
     display: flex;
@@ -97,8 +97,8 @@
 
   .grid button {
     aspect-ratio: 1;
-    border-radius: 6px;
-    font-size: 22px;
+    border-radius: var(--radius-xs);
+    font-size: var(--emoji);
     line-height: 1;
   }
 

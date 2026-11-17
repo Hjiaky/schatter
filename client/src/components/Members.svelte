@@ -291,7 +291,7 @@
     padding: 0 var(--s2);
     border-radius: var(--radius-s);
     color: var(--text-2);
-    transition: background 0.14s var(--ease);
+    transition: background var(--dur) var(--ease);
   }
 
   .member:hover,

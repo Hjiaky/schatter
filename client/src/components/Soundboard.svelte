@@ -263,7 +263,7 @@
 <style>
   .board {
     position: fixed;
-    z-index: 40;
+    z-index: var(--z-panel);
     width: min(360px, calc(100vw - 16px));
     max-height: min(70dvh, 560px);
     overflow: hidden auto;
@@ -273,7 +273,7 @@
     gap: var(--s3);
     padding: var(--s3) var(--s4) var(--s4);
     background: var(--surface);
-    animation: settle 0.14s var(--ease);
+    animation: settle var(--dur) var(--ease);
   }
 
   .top {
@@ -333,15 +333,15 @@
     padding: 0 var(--s2);
     border-radius: var(--radius-s);
     background: var(--c);
-    color: #fff;
+    color: var(--on-media);
     font-size: var(--fs-s);
-    font-weight: 500;
-    text-shadow: 0 1px 2px rgb(0 0 0 / 0.45);
+    font-weight: var(--w-strong);
+    text-shadow: 0 1px 2px var(--media-veil);
     outline: 2px solid transparent;
     outline-offset: 2px;
     transition:
-      filter 0.14s var(--ease),
-      outline-color 0.14s var(--ease);
+      filter var(--dur) var(--ease),
+      outline-color var(--dur) var(--ease);
   }
 
   .pad:hover:not(:disabled) {

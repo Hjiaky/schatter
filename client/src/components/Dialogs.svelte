@@ -524,10 +524,10 @@
 
   .seg button {
     height: 32px;
-    border-radius: 6px;
+    border-radius: var(--radius-xs);
     text-align: center;
     color: var(--text-2);
-    transition: background 0.14s var(--ease);
+    transition: background var(--dur) var(--ease);
   }
 
   .seg button[aria-checked='true'] {

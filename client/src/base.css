@@ -65,7 +65,7 @@ h2,
 h3,
 p {
   margin: 0;
-  font-weight: 500;
+  font-weight: var(--w-strong);
 }
 
 .scroll {
@@ -79,6 +79,7 @@ p {
   height: 8px;
   border-radius: 50%;
   background: var(--text-3);
+  /* style-check: waiting is the one thing that loops, slowly */
   animation: breathe 1.8s ease-in-out infinite;
 }
 

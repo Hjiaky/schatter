@@ -556,11 +556,11 @@
     width: 20px;
     height: 20px;
     border-radius: 50%;
-    color: #fff;
-    background: rgb(0 0 0 / 0.5);
+    color: var(--on-media);
+    background: var(--media-veil);
     opacity: 0;
     transform: rotate(180deg);
-    transition: opacity 0.14s var(--ease);
+    transition: opacity var(--dur) var(--ease);
   }
 
   .banner:hover .fold,
@@ -604,8 +604,8 @@
     height: 40px;
     padding: 0 var(--s2);
     border-radius: var(--radius-s);
-    font-weight: 500;
-    transition: background 0.14s var(--ease);
+    font-weight: var(--w-strong);
+    transition: background var(--dur) var(--ease);
   }
 
   .title.static {
@@ -621,7 +621,7 @@
     margin-left: auto;
     color: var(--text-3);
     opacity: 0;
-    transition: opacity 0.14s var(--ease);
+    transition: opacity var(--dur) var(--ease);
   }
 
   .title:hover .chev,
@@ -664,7 +664,7 @@
     align-items: center;
     border-radius: var(--radius-s);
     color: var(--text-2);
-    transition: background 0.14s var(--ease);
+    transition: background var(--dur) var(--ease);
   }
 
   .row:hover {
@@ -701,7 +701,7 @@
     min-width: 18px;
     height: 18px;
     padding: 0 5px;
-    border-radius: 9px;
+    border-radius: var(--radius-full);
     font-size: var(--fs-s);
     line-height: 18px;
     text-align: center;
@@ -855,7 +855,7 @@
     margin: var(--s2);
     padding: 0 var(--s2);
     border-radius: var(--radius-s);
-    transition: background 0.14s var(--ease);
+    transition: background var(--dur) var(--ease);
   }
 
   .me:hover {
@@ -866,7 +866,7 @@
     margin-left: auto;
     color: var(--text-3);
     opacity: 0;
-    transition: opacity 0.14s var(--ease);
+    transition: opacity var(--dur) var(--ease);
   }
 
   .me:hover .gear,

@@ -155,7 +155,7 @@
 
   .seg button {
     height: 32px;
-    border-radius: 6px;
+    border-radius: var(--radius-xs);
     text-align: center;
     color: var(--text-2);
   }

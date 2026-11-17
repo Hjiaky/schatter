@@ -61,14 +61,14 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    z-index: 100;
+    z-index: var(--z-dialog);
     display: grid;
     /* A definite track, so a tall dialog scrolls inside instead of overflowing. */
     grid-template: minmax(0, 1fr) / minmax(0, 1fr);
     place-items: center;
     padding: var(--s4);
     background: var(--veil);
-    animation: fade 0.16s var(--ease);
+    animation: fade var(--dur) var(--ease);
   }
 
   .panel {
@@ -76,11 +76,11 @@
     max-height: min(720px, 100%);
     display: flex;
     flex-direction: column;
-    border-radius: 14px;
+    border-radius: var(--radius-l);
     background: var(--surface);
     box-shadow: 0 0 0 1px var(--ring);
     outline: none;
-    animation: settle 0.18s var(--ease);
+    animation: settle var(--dur) var(--ease);
   }
 
   .panel.wide {

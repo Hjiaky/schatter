@@ -67,14 +67,14 @@
     flex: none;
     border-radius: 50%;
     background: hsl(var(--h) 16% 42%);
-    color: #f3efe6;
-    font-weight: 500;
+    color: var(--on-media);
+    font-weight: var(--w-strong);
     user-select: none;
     outline: 2px solid transparent;
     outline-offset: 2px;
     transition:
-      outline-color 0.14s var(--ease),
-      opacity 0.14s var(--ease);
+      outline-color var(--dur) var(--ease),
+      opacity var(--dur) var(--ease);
   }
 
   img {

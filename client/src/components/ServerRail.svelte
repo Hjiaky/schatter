@@ -54,8 +54,8 @@
     min-width: 18px;
     height: 18px;
     padding: 0 5px;
-    border-radius: 9px;
-    font-size: 11px;
+    border-radius: var(--radius-full);
+    font-size: var(--fs-s);
     line-height: 18px;
     text-align: center;
     color: var(--on-accent);
@@ -82,8 +82,8 @@
     border-radius: 50%;
     color: var(--text-2);
     transition:
-      background 0.14s var(--ease),
-      color 0.14s var(--ease);
+      background var(--dur) var(--ease),
+      color var(--dur) var(--ease);
   }
 
   .server:hover {
@@ -106,7 +106,7 @@
 
   .glyph {
     font-size: var(--fs-s);
-    font-weight: 500;
+    font-weight: var(--w-strong);
   }
 
   .dot {
