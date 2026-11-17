@@ -326,6 +326,22 @@ try {
   await olivia.getByTestId('server-menu').click();
   await olivia.getByTestId('open-files').click();
   await olivia.getByTestId('files-tree').waitFor();
+  await olivia.getByTestId('files-upload').waitFor();
+  // No upload where the server takes none, nor where `attach` is missing: changed in the page's
+  // own state for a moment, as the server would tell it.
+  for (const change of ['uploads off', 'no attach']) {
+    await olivia.evaluate((change) => {
+      const conn = window.__schatter.servers[0];
+      const [info, channels] = [conn.info, conn.channels];
+      if (change === 'uploads off') conn.info = { ...info, limits: { ...info.limits, upload: 0 } };
+      else conn.channels = channels.map((c) => ({ ...c, can: (c.can ?? ['view', 'send', 'manage_messages']).filter((p) => p !== 'attach') }));
+      window.undoChange = () => ((conn.info = info), (conn.channels = channels));
+    }, change);
+    await olivia.getByTestId('files-upload').waitFor({ state: 'detached' });
+    await olivia.evaluate(() => window.undoChange());
+    await olivia.getByTestId('files-upload').waitFor();
+  }
+  step('the file browser offers no upload where uploads are off or not allowed');
   const notesRow = olivia.getByTestId('files-row').filter({ hasText: 'notes.txt' });
   await notesRow.waitFor();
   await notesRow.getByTestId('files-menu').click();

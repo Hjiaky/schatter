@@ -47,6 +47,8 @@
   onDestroy(() => conn.forgetFiles());
 
   const entries = $derived(chan ? (conn.fileEntries[chan] ?? []) : []);
+  // As in chat: no uploads where the server takes none or `attach` is missing.
+  const canUpload = $derived(!!chan && !!conn.info?.limits?.upload && conn.can(chan, 'attach'));
   const parentOf = (f: string) => f.slice(0, f.lastIndexOf('/')) || '/';
   const join = (dir: string, name: string) => (dir === '/' ? '' : dir) + '/' + name;
   const leaf = (f: string) => f.slice(f.lastIndexOf('/') + 1);
@@ -193,6 +195,7 @@
   }
 
   function dropped(e: DragEvent) {
+    if (!canUpload) return;
     e.preventDefault();
     void upload([...(e.dataTransfer?.files ?? [])]);
   }
@@ -264,12 +267,14 @@
       </nav>
 
       <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div class="pane" data-testid="files-list" ondragover={(e) => e.preventDefault()} ondrop={dropped}>
+      <div class="pane" data-testid="files-list" ondragover={(e) => canUpload && e.preventDefault()} ondrop={dropped}>
         <div class="bar">
           <span class="path truncate">#{chanName} {folder}</span>
-          <button class="btn" data-testid="files-upload" onclick={() => input?.click()}>
-            <Icon name="upload" size={16} /> Upload
-          </button>
+          {#if canUpload}
+            <button class="btn" data-testid="files-upload" onclick={() => input?.click()}>
+              <Icon name="upload" size={16} /> Upload
+            </button>
+          {/if}
           <button class="btn" data-testid="files-new-folder" onclick={() => start({ k: 'folder' })}>New folder</button>
           <input class="hidden" type="file" multiple data-testid="files-input" bind:this={input} onchange={picked} />
         </div>
