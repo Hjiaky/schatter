@@ -1,0 +1,169 @@
+# Desktop app (Linux first)
+
+Status: proposed, not approved. Nothing is built except a throwaway spike.
+
+## 1. What it is for
+
+The browser tab does everything except three things the operator asked for:
+
+1. A tray icon that shows the voice state (not in voice, in voice, muted, deafened) and keeps the
+   app running when the window is closed.
+2. Keys that work while another window has the focus: mute, deafen, push to talk.
+3. Notifications that open the right channel, without a browser's permission prompt.
+
+Nothing else is a reason for the app. It is the same client, in its own window.
+
+## 2. Decisions
+
+| | Decision | Why |
+|---|---|---|
+| Shell | Electron | Tauri on Linux runs on WebKitGTK, which ships with WebRTC off. Electron is Chromium: the voice code runs unchanged (spike: microphone, AudioWorklet, WebRTC loopback with Opus, camera, screen capture present). |
+| Page | The app ships the built client (`client/dist`) and serves it from `app://schatter/` | The client already runs without a home server (`location.protocol` not http → no server until one is added) and talks to several servers. A fixed origin keeps identity keys and settings in one place whatever server is used. Loading the page from a server instead would bind keys to that server's origin and make the app useless offline. |
+| Where the code lives | `desktop/` in this repo: `main.js`, `preload.js`, `package.json` | One version of client and shell. |
+| Bridge | `window.schatterDesktop`, set by the preload script, absent in a browser | The client checks for it; no build flag, no second client build. |
+| Platforms | Linux (AppImage) and Windows (installer, `.exe`). macOS: not built. | Operator asked for both. |
+| Build | GitHub Actions, on a tag `v*`: one job on `ubuntu-latest`, one on `windows-latest`, each builds its own package (section 13). | No cross-building, and the same build for everyone. |
+| Updates | No silent update. The app shows "Version x is available" with the download link when a server it is connected to offers a newer one (section 12). | ponytail: a silent updater needs signed releases; add it with code signing. |
+
+## 3. The bridge
+
+Renderer to main:
+
+- `setVoiceState('off' | 'live' | 'muted' | 'deaf')` — the tray icon and its tooltip.
+- `setUnread(n)` — a dot on the tray icon when `n > 0` (mentions and direct messages only).
+- `setKeys({mute, deafen, talk})` — accelerators, or `null` for none.
+- `notify({title, body, tag, server, channel})` — a system notification.
+
+Main to renderer:
+
+- `onKey(fn)` with `'mute' | 'deafen' | 'talk-down' | 'talk-up'`.
+- `onOpen(fn)` with `{server, channel}` when a notification is clicked.
+
+The preload script exposes exactly these with `contextBridge`. `nodeIntegration` off,
+`contextIsolation` on, `sandbox` on. The page gets no file access and no Node.
+
+## 4. Tray
+
+- Four icons, drawn as PNG: grey (not in voice), green (in voice), red with a struck microphone
+  (muted), red with struck headphones (deafened).
+- Left click: show or hide the window. Menu: Show, Mute, Deafen, Leave voice, Quit.
+- Closing the window hides it; voice goes on. Quit is in the tray menu and on Ctrl+Q. The first
+  close shows one notification saying so.
+- A second start of the app shows the running window (`requestSingleInstanceLock`).
+
+## 5. Global keys
+
+- Mute and deafen: Electron's `globalShortcut`. On Wayland this goes through the desktop's
+  GlobalShortcuts portal (spike: registration succeeds under KDE Wayland). The desktop may ask the
+  user to confirm the keys once.
+- Push to talk needs the key's release, which `globalShortcut` does not report.
+  - **Stage 1:** push to talk works as today, while the app's window has the focus. Global: mute
+    and deafen only.
+  - **Stage 2:** talk to the portal over D-Bus directly (its `Activated` and `Deactivated`
+    signals), one dependency (`dbus-next`). Built only if the spike shows that the release
+    arrives on the operator's desktop. Windows and X11 need a keyboard hook instead
+    (`uiohook-napi`, a native module): not designed.
+- Keys are set in the settings dialog, in a section shown only in the app. No defaults: nothing
+  is grabbed until the user picks a key.
+
+## 6. Notifications
+
+The client's `notify` calls the bridge when it exists, the browser's `Notification` otherwise.
+Same rules as today (per-channel level, not while focused). A click shows the window and opens
+the channel. No permission prompt in the app.
+
+## 7. Permissions and safety
+
+- Microphone, camera, screen: granted to `app://schatter/` only, refused for every other origin.
+- Navigation away from `app://schatter/` is refused; links open in the system browser
+  (`shell.openExternal`, http and https only).
+- The page's Content-Security-Policy is the server's, set as a header by the `app://` handler.
+- Identity keys stay where the client keeps them now (the page's storage, inside the app's
+  profile directory). ponytail: no keyring; add `safeStorage` if the profile directory is ever
+  synced or shared.
+- Screen share picker: Electron has none of its own on Wayland beyond the portal's; the portal's
+  dialog is used (`setDisplayMediaRequestHandler` with `useSystemPicker`).
+
+## 8. Changes in the client
+
+- `app.svelte.ts`: `notify` through the bridge; `onOpen`; `setUnread`.
+- `voice.svelte.ts` or the component that owns the voice bar: `setVoiceState` in an effect;
+  `onKey` for mute and deafen.
+- `SettingsDialog.svelte`: the keys section.
+- No change to the server and none to the protocol.
+
+## 9. Checks
+
+- A script starts the app with `--auto` (as the spike does), and fails unless: the page loaded
+  from `app://`, the bridge exists, a voice state sent by the page reached the tray, a key
+  event sent by main reached the page, navigation to `https://example.org` was refused.
+- By hand, in `docs/testing.md`: tray colours on the real panel, a key pressed while another
+  window has the focus, close and reopen from the tray, notification click, screen share picker.
+
+## 10. Not known yet
+
+1. Whether KDE shows the tray icon's four states legibly (spike, by eye).
+2. Whether a global key arrives while another window has the focus (spike, by hand).
+3. Whether the portal reports the release (decides stage 2).
+4. The spike read a microphone level of zero: silent room or no sound, unknown.
+
+## 11. Not built
+
+Silent update, code signing, a macOS package, autostart at login, a keyring, an overlay in games,
+per-app audio capture.
+
+## 12. Download from the server
+
+The repository is private, so there is no public release page to link to. The server hands the
+app out itself.
+
+- The operator puts the packages into `{data_dir}/desktop/`: `Schatter-<version>.AppImage`,
+  `Schatter-<version>-setup.exe`. The server does not contain them (about 100 MB each: they do
+  not belong in the binary) and does not build them.
+- `GET /api/info` gains `desktop: {version, linux?: url, windows?: url}`, built from what is in
+  that directory at start. Absent when the directory is empty. Feature `desktop`.
+- `GET /desktop/{file}`: no login, streamed, `Content-Disposition: attachment`, only names that
+  match the two patterns above. The rate limit of the other public routes applies.
+- Browser client: a "Get the desktop app" entry in the settings dialog, shown when the server
+  offers a package for the visitor's system. Not shown inside the app.
+- App: on connect, compares its own version with `desktop.version` of each server and shows the
+  notice once per version. It never downloads or installs by itself.
+- Hosted server: the deploy copies the packages into `data/desktop/` (a new step in
+  `schatter-deploy`'s book: the operator's machine downloads the release with `gh release
+  download`, checks `SHA256SUMS`, and sends the files over SSH; the container gets no GitHub
+  credentials).
+
+**What this means for trust.** Whoever runs a server can hand its visitors any program under
+that name. In the browser a server can only touch its own page; the app holds the user's
+identity key for every server. So: the client offers the download only from the server whose
+page it was loaded from, the app's notice names the server that offers the version, and the
+Windows installer is unsigned until there is a certificate (Windows shows a warning on first
+start). Signing both packages and checking the signature in the app is the real fix and is not
+in this design.
+
+## 13. Release build on GitHub
+
+`.github/workflows/release.yml`, started by pushing a tag `v<version>`:
+
+1. `linux` (ubuntu-latest) and `windows` (windows-latest): check out, build the client, build
+   the package with `electron-builder`, upload it as an artifact. The tag must equal the
+   version in `desktop/package.json`, or the job fails.
+2. `release`: collects both packages, writes `SHA256SUMS` (`sha256sum` over both), creates the
+   GitHub release for the tag with the three files. Actions are pinned by commit hash;
+   `permissions: contents: write` on this job only.
+3. The server binary is not built here: it is built in the container it runs in.
+
+What the hashes are good for, and what not:
+
+- They prove a file is the one the release build produced, to someone who gets `SHA256SUMS`
+  from GitHub. That is the operator at deploy time today, and everyone once the repository is
+  public.
+- The server lists each package's SHA-256 in `/api/info` (`desktop.linux_sha256`, …) and the
+  download entry shows it. From the same server that hands out the file this proves nothing
+  against that server; it lets a user compare with the release page.
+- They are not a signature. Nobody can check them without a trusted copy of the list.
+  ponytail: build provenance (`actions/attest-build-provenance`) is free for public
+  repositories only; turn it on when the repository is opened.
+
+Cost: a private repository has 2000 free minutes a month and Windows minutes count double; one
+release is roughly 15 to 20 counted minutes (estimate, not measured).
