@@ -170,7 +170,7 @@ impl Server {
                 hourly.tick().await;
                 let before = db::now_ms() - 24 * 3_600_000;
                 match sweeper.db.drop_stale_uploads(before) {
-                    Ok(gone) => sweeper.files.remove(&gone),
+                    Ok(gone) => sweeper.files.remove(&sweeper.db, &gone),
                     Err(e) => tracing::error!("dropping stale uploads: {e:#}"),
                 }
             }

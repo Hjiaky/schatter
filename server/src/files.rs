@@ -19,6 +19,10 @@ const TICKETS_PER_MEMBER: usize = 4;
 #[derive(Clone)]
 pub struct Store {
     root: PathBuf,
+    /// Serialises "keep a file and record its blob" against "unlink a
+    /// blob": without it an upload of bytes that are just being unlinked
+    /// would record a blob whose file is gone. Never held across an await.
+    lock: Arc<Mutex<()>>,
 }
 
 impl Store {
@@ -32,7 +36,10 @@ impl Store {
             _ => {}
         }
         std::fs::create_dir_all(&tmp)?;
-        Ok(Store { root })
+        Ok(Store {
+            root,
+            lock: Arc::default(),
+        })
     }
 
     /// `hash` must be hex (the caller computed it); the first two digits
@@ -62,10 +69,24 @@ impl Store {
         std::fs::rename(from, to)
     }
 
-    pub fn remove(&self, hashes: &[String]) {
+    /// Unlinks files whose blob the database dropped. A hash that has a
+    /// blob row again was uploaded since, and its file stays.
+    pub fn remove(&self, db: &Db, hashes: &[String]) {
+        let _held = locked(&self.lock);
         for h in hashes {
-            if let Err(e) = std::fs::remove_file(self.path(h)) {
-                tracing::warn!("removing file {h}: {e}");
+            match db.blob(h) {
+                Ok(None) => {}
+                Ok(Some(_)) => continue,
+                Err(e) => {
+                    tracing::warn!("checking blob {h}: {e:#}");
+                    continue;
+                }
+            }
+            match std::fs::remove_file(self.path(h)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    tracing::warn!("removing file {h}: {e}");
+                }
+                _ => {}
             }
         }
     }
@@ -97,7 +118,7 @@ struct Open {
 
 type Map = Arc<Mutex<HashMap<String, Open>>>;
 
-fn locked(map: &Map) -> MutexGuard<'_, HashMap<String, Open>> {
+fn locked<T>(map: &Mutex<T>) -> MutexGuard<'_, T> {
     map.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -199,11 +220,13 @@ impl Tickets {
         // A blocking task runs to the end even when the request is dropped,
         // so the file, the hash and `written` always agree.
         let map = self.open.clone();
-        let store = store.clone();
-        let ticket = ticket.to_owned();
+        let store_for_task = store.clone();
+        let ticket_for_task = ticket.to_owned();
         let data = piece.to_vec();
         let last = written + data.len() as u64 == size;
         let work = tokio::task::spawn_blocking(move || -> Written {
+            let store = store_for_task;
+            let ticket = ticket_for_task;
             let tmp = store.tmp(&ticket);
             let drop_it = |why: &dyn std::fmt::Debug| {
                 tracing::warn!("upload piece: {why:?}");
@@ -238,11 +261,9 @@ impl Tickets {
                 return Written::Piece(Piece::Mismatch);
             }
             let mut head = Vec::new();
-            let kept = std::fs::File::open(&tmp)
-                .and_then(|f| f.take(64).read_to_end(&mut head))
-                .and_then(|_| store.keep(&ticket, &o.hash));
-            match kept {
-                Ok(()) => Written::Kept {
+            let read = std::fs::File::open(&tmp).and_then(|f| f.take(64).read_to_end(&mut head));
+            match read {
+                Ok(_) => Written::Kept {
                     mime: crate::media::kind(&head).0,
                     open: o,
                 },
@@ -255,9 +276,19 @@ impl Tickets {
             Ok(Written::Piece(piece)) => piece,
             Ok(Written::Kept { open, mime }) => {
                 let size = open.size as i64;
-                match db.finish_upload(&open.hash, size, mime, &open.user, crate::db::now_ms()) {
+                // Under the store's lock, so an unlink of the same bytes
+                // cannot fall between keeping the file and its blob row.
+                let _held = locked(&store.lock);
+                let done = store
+                    .keep(ticket, &open.hash)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|()| {
+                        db.finish_upload(&open.hash, size, mime, &open.user, crate::db::now_ms())
+                    });
+                match done {
                     Ok(()) => Piece::Done,
                     Err(e) => {
+                        let _ = std::fs::remove_file(store.tmp(ticket));
                         tracing::warn!("recording an upload: {e:#}");
                         Piece::Unknown
                     }
@@ -325,6 +356,7 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("schatter-files-{}", crate::auth::random_hex::<8>()));
         let store = Store::open(&dir).unwrap();
+        let db = crate::db::Db::in_memory().unwrap();
         let hash = "abcdef0123";
         for t in ["t1", "t2"] {
             std::fs::write(store.tmp(t), b"same").unwrap();
@@ -333,8 +365,33 @@ mod tests {
         assert_eq!(std::fs::read(store.path(hash)).unwrap(), b"same");
         assert!(store.path(hash).ends_with("ab/abcdef0123"));
         assert_eq!(std::fs::read_dir(dir.join("files/tmp")).unwrap().count(), 0);
-        store.remove(&[hash.to_owned()]);
+        store.remove(&db, &[hash.to_owned()]);
         assert!(!store.path(hash).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_unlink_does_not_take_a_file_uploaded_since_its_delete() {
+        let dir =
+            std::env::temp_dir().join(format!("schatter-files-{}", crate::auth::random_hex::<8>()));
+        let store = Store::open(&dir).unwrap();
+        let db = crate::db::Db::in_memory().unwrap();
+        let hash = "abcdef0123";
+        // The file is stored, then a delete commits: the blob row is gone.
+        std::fs::write(store.tmp("t1"), b"same").unwrap();
+        store.keep("t1", hash).unwrap();
+        // The same bytes finish uploading before the delete's unlink runs.
+        std::fs::write(store.tmp("t2"), b"same").unwrap();
+        store.keep("t2", hash).unwrap();
+        db.finish_upload(hash, 4, "x/y", "u", 1).unwrap();
+        store.remove(&db, &[hash.to_owned()]);
+        assert!(store.path(hash).exists());
+        assert!(db.blob(hash).unwrap().is_some());
+        // With no blob row the unlink goes through, and a missing file is quiet.
+        db.drop_stale_uploads(i64::MAX).unwrap();
+        store.remove(&db, &[hash.to_owned()]);
+        assert!(!store.path(hash).exists());
+        store.remove(&db, &[hash.to_owned()]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

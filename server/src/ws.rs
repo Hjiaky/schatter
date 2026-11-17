@@ -1108,7 +1108,7 @@ impl Conn {
     ) -> Reply<Option<T>> {
         let done = self.app.db.audited(audit, change)?;
         let done = done.map(|(out, gone)| {
-            self.app.files.remove(&gone);
+            self.app.files.remove(&self.app.db, &gone);
             out
         });
         if done.is_none() && self.app.db.audit_actor(audit.id)?.as_deref() != Some(audit.actor) {
@@ -1624,8 +1624,8 @@ impl Conn {
             return Err(Reject::new("bad_signature", "Signature check failed."));
         }
         let keep: Vec<&str> = info.files.iter().map(|f| f.h.as_str()).collect();
-        app.files
-            .remove(&app.db.edit_message(id, content, meta, ts, sig, &keep)?);
+        let gone = app.db.edit_message(id, content, meta, ts, sig, &keep)?;
+        app.files.remove(&app.db, &gone);
         app.broadcast_channel(
             channel,
             &ServerMsg::Edited {
@@ -1730,8 +1730,8 @@ impl Conn {
             return Err(Reject::new("bad_signature", "Signature check failed."));
         }
         if author == me.id {
-            app.files
-                .remove(&app.db.delete_message(id, &me.id, ts, sig)?);
+            let gone = app.db.delete_message(id, &me.id, ts, sig)?;
+            app.files.remove(&app.db, &gone);
         } else {
             // Whoever may manage messages here, over anyone they do not
             // rank below; a moderator only over those strictly below.
