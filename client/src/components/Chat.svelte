@@ -156,6 +156,9 @@
   const label = $derived(dm ? conn.channelLabel(channel) : `#${channel.name}`);
   /** Messages of blocked people the reader chose to look at anyway. */
   let unfolded = $state<Record<string, boolean>>({});
+  let expanded = $state<Record<string, boolean>>({});
+  // ponytail: judged from the text, not measured; a narrow window can show a shorter message taller than the limit.
+  const isLong = (text: string) => text.length > 1200 || text.split('\n').length > 16;
 
   const active = $derived(conn.connected && !conn.timedOutUntil);
   const canWrite = $derived(active && conn.can(channel.id, 'send'));
@@ -540,6 +543,7 @@
           {/if}
           <div
             class="text"
+            class:clamped={isLong(m.content) && !expanded[m.id]}
             title={head ? undefined : formatFull(m.at)}
             hidden={conn.blocked.includes(m.author) && !unfolded[m.id]}
           >
@@ -548,6 +552,11 @@
               <span class="edited hint" title="Edited {formatFull(m.edit.ts)}">(edited)</span>
             {/if}
           </div>
+          {#if isLong(m.content) && !(conn.blocked.includes(m.author) && !unfolded[m.id])}
+            <button class="more" data-testid="show-more" onclick={() => (expanded[m.id] = !expanded[m.id])}>
+              {expanded[m.id] ? 'Show less' : 'Show more'}
+            </button>
+          {/if}
           <Attachments {conn} message={m} />
           {#if m.reactions?.length}
             <div class="reactions">
@@ -1017,6 +1026,21 @@
 
   .text {
     overflow-wrap: anywhere;
+  }
+
+  .text.clamped {
+    max-height: 18em;
+    overflow: hidden;
+    mask-image: linear-gradient(#000 80%, transparent);
+  }
+
+  .more {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font-size: var(--fs-s);
+    cursor: pointer;
   }
 
   .flag {

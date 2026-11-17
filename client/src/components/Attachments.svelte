@@ -24,6 +24,8 @@
     return () => void p?.then(URL.revokeObjectURL, () => {});
   });
   const key = (f: ShownFile) => `${message.id}:${f.h}`;
+  // `w` and `ht` are the original's size: the box in the chat is at most 400 by 300.
+  const boxWidth = (f: ShownFile) => (f.w && f.ht ? Math.round(f.w * Math.min(1, 400 / f.w, 300 / f.ht)) : undefined);
 </script>
 
 {#if files.length}
@@ -41,7 +43,7 @@
               class="picture"
               data-testid="file-image"
               style:aspect-ratio={f.w ? `${f.w} / ${f.ht}` : undefined}
-              style:width={f.w ? `${f.w}px` : undefined}
+              style:width={boxWidth(f) ? `${boxWidth(f)}px` : undefined}
               aria-label="Open {f.name}"
               onclick={() => (viewing = f)}
             >
@@ -126,6 +128,7 @@
     max-width: 100%;
     padding: 0;
     border: 0;
+    max-height: 300px;
     background: var(--bg-3);
     cursor: zoom-in;
   }
