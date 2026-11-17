@@ -317,6 +317,14 @@ Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm ins
   To see it from outside: `busctl --user monitor | grep -E 'GlobalShortcuts +Member=BindShortcuts|An app id'`
   while setting a key in the settings must print `BindShortcuts` and no error. The desktop may
   ask once to confirm the keys.
+- [ ] **Screen share with sound (Linux, PipeWire).** Play music in another program, share a
+  screen: a viewer hears the music and does not hear themselves. While sharing, `pactl list short
+  sources` lists `schatter_share`; after stopping, and after quitting during a share, it does not.
+  Your microphone in other programs stays what it was. A program that starts playing during the
+  share is heard within about two seconds. `SCHATTER_TONE=1 node_modules/.bin/electron . --auto`
+  in `desktop/` plays a quiet tone as another program and prints the level the app hears.
+- [ ] **Louder than 100 %.** In a call, set someone's volume to 200 %: clearly louder, not
+  distorted at normal speech; back to 100 % and to 0 %; deafen while at 200 % is silent.
 - [ ] **Quit.** Tray menu Quit and `Ctrl+Q` end the app: `pgrep -f 'desktop/node_modules/electron|Schatter-.*AppImage|schatter-desktop'` prints
   nothing (that matches both `npm start` and the AppImage).
 

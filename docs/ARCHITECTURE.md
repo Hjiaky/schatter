@@ -177,6 +177,10 @@ cut short, and only `app://schatter` gets the microphone, screen capture,
 notification, full screen and clipboard-write permissions. Other links open
 in the system browser. Details: `docs/design/desktop.md`.
 
+On Linux a screen share gets its sound from a virtual microphone the app makes with `pactl`
+(`schatter_share`); the app links every other program's output into it with `pw-link` and leaves
+its own out, so viewers do not hear themselves. The page only asks for on or off (`shareAudio`).
+
 ### Voice
 
 Voice channels are rooms you are either in or not; there is no call to start.

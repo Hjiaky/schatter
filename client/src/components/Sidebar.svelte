@@ -3,6 +3,7 @@
   import { dismissable } from '../lib/actions';
   import type { Channel } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
+  import { MAX_VOLUME } from '../lib/settings.svelte';
   import { copyText } from '../lib/util';
   import Soundboard from './Soundboard.svelte';
   import Avatar from './Avatar.svelte';
@@ -400,12 +401,14 @@
                 {#if volumeFor === key}
                   <div class="popover volume" use:dismissable={() => (volumeFor = null)}>
                     <label class="field">
-                      <span class="label">Volume of {conn.memberName(o.user)}</span>
+                      <span class="label">
+                        Volume of {conn.memberName(o.user)}: {Math.round(app.settings.volumeOf(o.user) * 100)} %
+                      </span>
                       <input
                         type="range"
                         min="0"
-                        max="100"
-                        step="1"
+                        max={MAX_VOLUME * 100}
+                        step="5"
                         value={Math.round(app.settings.volumeOf(o.user) * 100)}
                         oninput={(e) => voice.setUserVolume(o.user, Number(e.currentTarget.value) / 100)}
                       />

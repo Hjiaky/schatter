@@ -7,6 +7,8 @@ export type VoiceMode = 'vad' | 'open' | 'ptt';
 /** Range of the gate threshold in dBFS; the level meter uses the same scale. */
 export const GATE_MIN_DB = -70;
 export const GATE_MAX_DB = -10;
+/** A voice can be turned up to twice its level. */
+export const MAX_VOLUME = 2;
 export type ScreenRes = '720' | '1080' | '1440' | 'source';
 export type ScreenFps = 15 | 30 | 60;
 /** `detail` keeps text sharp, `motion` keeps movement smooth. */
@@ -118,7 +120,7 @@ export class Settings {
 
   volumeOf(user: string): number {
     const v = this.data.volumes[user];
-    return typeof v === 'number' ? Math.min(1, Math.max(0, v)) : 1;
+    return typeof v === 'number' ? Math.min(MAX_VOLUME, Math.max(0, v)) : 1;
   }
 
   screenVolumeOf(user: string): number {

@@ -493,6 +493,11 @@ export interface DesktopBridge {
   /** Resolves to the names of the keys that could not be registered. */
   setKeys(keys: Record<DesktopKey, string | null>): Promise<DesktopKey[]>;
   notify(n: { title: string; body: string; tag: string; server: string; channel: string }): void;
+  /**
+   * Linux: starts or stops a virtual microphone that carries the sound of the other programs,
+   * for a screen share. Resolves to its label, or null where there is none.
+   */
+  shareAudio(on: boolean): Promise<string | null>;
   onKey(fn: (k: DesktopKey | 'leave') => void): void;
   onOpen(fn: (o: { server: string; channel: string }) => void): void;
 }

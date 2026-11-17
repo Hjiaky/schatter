@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, Menu, net, Notification, protocol, session, shell, Tray } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -36,6 +37,74 @@ if (process.platform === 'linux' && !probe && !process.env.CI) {
     } catch (e) {
       console.error(`could not write ${file}: keys outside the window will not work (${e.message})`);
     }
+  }
+}
+
+// Linux, PipeWire: sound for a screen share. Electron cannot capture system sound here, so the
+// app makes a virtual microphone ("Schatter-share") and links the sound of every other program
+// into it; the page then opens that microphone. Our own output is left out, or the people
+// watching would hear themselves. Nothing here takes input from the page except on/off.
+const exec = promisify(execFile);
+const SHARE = 'schatter_share';
+const SHARE_LABEL = 'Schatter-share';
+let shareTimer = null;
+const shareModules = (list) =>
+  list
+    .split('\n')
+    .filter((l) => l.includes(`sink_name=${SHARE}`))
+    .map((l) => l.split('\t')[0]);
+/** Pairs of port ids to link: each other program's output to the same channel of ours, mono to both. */
+function shareLinks(dump, ourPids) {
+  const props = (o) => o.info?.props ?? {};
+  const nodes = dump.filter((o) => o.type === 'PipeWire:Interface:Node');
+  const ports = dump.filter((o) => o.type === 'PipeWire:Interface:Port');
+  const of = (node, dir) => ports.filter((p) => props(p)['node.id'] === node.id && p.info?.direction === dir);
+  const me = nodes.find((n) => props(n)['node.name'] === SHARE);
+  if (!me) return [];
+  const links = [];
+  for (const n of nodes) {
+    if (props(n)['media.class'] !== 'Stream/Output/Audio' || ourPids.has(props(n)['application.process.id'])) continue;
+    // ponytail: surround channels (centre, rear, LFE) are not mixed down, only left, right and mono.
+    for (const out of of(n, 'output'))
+      for (const inp of of(me, 'input')) {
+        const c = props(out)['audio.channel'];
+        if (c === 'MONO' || c === props(inp)['audio.channel']) links.push([out.id, inp.id]);
+      }
+  }
+  return links;
+}
+async function shareAudio(on) {
+  if (process.platform !== 'linux') return null;
+  clearInterval(shareTimer);
+  shareTimer = null;
+  try {
+    // Also removes what a crashed run left behind.
+    for (const id of shareModules((await exec('pactl', ['list', 'short', 'modules'])).stdout)) await exec('pactl', ['unload-module', id]);
+    if (!on) return null;
+    await exec('pactl', [
+      'load-module',
+      'module-null-sink',
+      'media.class=Audio/Source/Virtual',
+      `sink_name=${SHARE}`,
+      'channel_map=front-left,front-right',
+      `sink_properties=device.description=${SHARE_LABEL}`,
+    ]);
+    const done = new Set();
+    const link = async () => {
+      const dump = JSON.parse((await exec('pw-dump', [], { maxBuffer: 64 << 20 })).stdout);
+      const ours = new Set(app.getAppMetrics().map((m) => m.pid));
+      for (const [out, inp] of shareLinks(dump, ours)) {
+        if (done.has(`${out}>${inp}`)) continue;
+        done.add(`${out}>${inp}`);
+        await exec('pw-link', [String(out), String(inp)]).catch(() => {}); // linked already, or gone again
+      }
+    };
+    await link();
+    // Programs that start to play later are picked up here.
+    shareTimer = setInterval(() => link().catch(() => {}), 2000);
+    return SHARE_LABEL;
+  } catch {
+    return null; // no PipeWire, no pactl: the share goes on without sound
   }
 }
 
@@ -234,6 +303,14 @@ function start() {
       return refused;
     });
     app.on('will-quit', () => globalShortcut.unregisterAll());
+    ipcMain.handle('share-audio', (_e, on) => shareAudio(on === true));
+    app.on('will-quit', () => {
+      if (process.platform !== 'linux') return;
+      try {
+        for (const id of shareModules(execFileSync('pactl', ['list', 'short', 'modules'], { encoding: 'utf8' })))
+          execFileSync('pactl', ['unload-module', id]);
+      } catch {} // no pactl
+    });
 
     // What the page sends is untrusted: strings only, cut short; a later notification with the same tag replaces the earlier one.
     const shown = new Map();
@@ -340,6 +417,65 @@ async function runChecks(win) {
   await check('sources', () => {
     const ids = orderSources([{ id: 'window:1' }, { id: 'screen:0' }, { id: 'window:2' }, { id: 'screen:1' }]).map((s) => s.id);
     return ids.join() === 'screen:0,screen:1,window:1,window:2' ? '' : `order ${ids}`;
+  });
+  await check('share-audio', async () => {
+    // Which ports get linked: ours left out, mono to both sides, left to left.
+    const node = (id, cls, pid, name) => ({ id, type: 'PipeWire:Interface:Node', info: { props: { 'media.class': cls, 'application.process.id': pid, 'node.name': name } } });
+    const port = (id, of, direction, ch) => ({ id, type: 'PipeWire:Interface:Port', info: { direction, props: { 'node.id': of, 'audio.channel': ch } } });
+    const dump = [
+      node(1, 'Audio/Source/Virtual', 0, SHARE), port(10, 1, 'input', 'FL'), port(11, 1, 'input', 'FR'), port(12, 1, 'output', 'FL'),
+      node(2, 'Stream/Output/Audio', 500, 'game'), port(20, 2, 'output', 'FL'), port(21, 2, 'output', 'FR'),
+      node(3, 'Stream/Output/Audio', 600, 'mono'), port(30, 3, 'output', 'MONO'),
+      node(4, 'Stream/Output/Audio', 700, 'us'), port(40, 4, 'output', 'FL'),
+      node(5, 'Stream/Input/Audio', 800, 'recorder'), port(50, 5, 'output', 'FL'),
+    ];
+    const links = shareLinks(dump, new Set([700])).map((l) => l.join('>')).join();
+    if (links !== '20>10,21>11,30>10,30>11') return `links ${links}`;
+    // The real thing, where there is PipeWire: the microphone appears, the page can open it, and it goes away again.
+    const sources = async () => (await exec('pactl', ['list', 'short', 'sources'])).stdout;
+    const before = await exec('pactl', ['get-default-source']).then((r) => r.stdout, () => null);
+    if (before === null) return ''; // no PipeWire here (CI)
+    const label = await run(`schatterDesktop.shareAudio(true)`);
+    if (label !== SHARE_LABEL || !(await sources()).includes(SHARE)) return `no source, label ${label}`;
+    const opened = await run(`(async () => {
+      for (let i = 0; i < 10; i++) {
+        const d = (await navigator.mediaDevices.enumerateDevices()).find((x) => x.kind === 'audioinput' && x.label.includes(${JSON.stringify(SHARE_LABEL)}));
+        if (d) { const s = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: d.deviceId } } }); const n = s.getAudioTracks().length; s.getTracks().forEach((t) => t.stop()); return n; }
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      return 'not listed';
+    })()`);
+    const during = (await exec('pactl', ['get-default-source'])).stdout;
+    // SCHATTER_TONE=1: play five quiet seconds of a tone as another program and listen for it in the page.
+    let heard = '';
+    if (process.env.SCHATTER_TONE) {
+      const wav = path.join(app.getPath('temp'), 'schatter-tone.wav');
+      const n = 48000 * 5;
+      const head = Buffer.alloc(44);
+      head.write('RIFF', 0), head.writeUInt32LE(36 + n * 2, 4), head.write('WAVEfmt ', 8), head.writeUInt32LE(16, 16);
+      head.writeUInt16LE(1, 20), head.writeUInt16LE(1, 22), head.writeUInt32LE(48000, 24), head.writeUInt32LE(96000, 28);
+      head.writeUInt16LE(2, 32), head.writeUInt16LE(16, 34), head.write('data', 36), head.writeUInt32LE(n * 2, 40);
+      const pcm = Buffer.alloc(n * 2);
+      for (let i = 0; i < n; i++) pcm.writeInt16LE(Math.round(Math.sin((i * 2 * Math.PI * 440) / 48000) * 16000), i * 2);
+      fs.writeFileSync(wav, Buffer.concat([head, pcm]));
+      const player = spawn('pw-play', ['--volume', '0.05', wav]);
+      const peak = await run(`(async () => {
+        const d = (await navigator.mediaDevices.enumerateDevices()).find((x) => x.kind === 'audioinput' && x.label.includes(${JSON.stringify(SHARE_LABEL)}));
+        const s = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: d.deviceId }, echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+        const ctx = new AudioContext(); const a = ctx.createAnalyser(); ctx.createMediaStreamSource(s).connect(a);
+        const buf = new Float32Array(a.fftSize); let peak = 0;
+        for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 100)); a.getFloatTimeDomainData(buf); for (const v of buf) peak = Math.max(peak, Math.abs(v)); }
+        s.getTracks().forEach((t) => t.stop()); await ctx.close(); return peak;
+      })()`);
+      player.kill();
+      fs.rmSync(wav, { force: true });
+      console.log(`TONE peak ${peak.toFixed(4)}`);
+      if (!(peak > 0.005)) heard = `tone not heard, peak ${peak}`;
+    }
+    await run(`schatterDesktop.shareAudio(false)`);
+    if (heard) return heard;
+    const left = (await sources()).includes(SHARE);
+    return opened === 1 && during === before && !left ? '' : `opened ${opened}, default microphone changed ${during !== before}, left behind ${left}`;
   });
   await check('navigation', async () => {
     const seen = (ms) =>

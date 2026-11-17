@@ -1,6 +1,6 @@
 import type { ScreenSlots, VoiceState } from './protocol';
 import type { ServerConn } from './server.svelte';
-import type { Settings } from './settings.svelte';
+import { MAX_VOLUME, type Settings } from './settings.svelte';
 // The voice detector for the gate (RNNoise as WebAssembly), built into the server like every other file of the client.
 import rnnoiseUrl from '@jitsi/rnnoise-wasm/dist/rnnoise.wasm?url';
 
@@ -16,6 +16,8 @@ interface Remote {
   stream: MediaStream;
   el: HTMLAudioElement;
   meter: Meter | null;
+  /** Set while this voice is turned up past 100 %: the element is silent and this plays instead. */
+  boost: GainNode | null;
 }
 
 /**
@@ -254,17 +256,44 @@ export class Voice {
       this.muted = this.mutedBeforeDeafen;
     }
     this.deafened = deafened;
-    for (const r of this.remotes.values()) r.el.muted = deafened;
+    for (const [user, r] of this.remotes) this.applyVolume(user, r);
     this.applyGate();
     this.sendState();
   }
 
   setUserVolume(user: string, volume: number): void {
-    const v = Math.min(1, Math.max(0, volume));
-    this.settings.data.volumes[user] = v;
+    this.settings.data.volumes[user] = Math.min(MAX_VOLUME, Math.max(0, volume));
     this.settings.save();
     const r = this.remotes.get(user);
-    if (r) r.el.volume = v;
+    if (r) this.applyVolume(user, r);
+  }
+
+  /**
+   * An audio element cannot play louder than its source, so past 100 % the voice goes through a
+   * gain node instead. The element stays attached and muted: without it the browser does not
+   * decode the stream.
+   */
+  private applyVolume(user: string, r: Remote): void {
+    const v = this.settings.volumeOf(user);
+    const ctx = this.ctx;
+    if (v > 1 && r.meter && ctx) {
+      if (!r.boost) {
+        r.boost = ctx.createGain();
+        r.meter.source.connect(r.boost);
+        r.boost.connect(ctx.destination);
+      }
+      // ponytail: no limiter, a loud voice at 200 % clips; add a DynamicsCompressorNode if that is heard.
+      r.boost.gain.value = this.deafened ? 0 : v;
+      r.el.muted = true;
+      return;
+    }
+    if (r.boost) {
+      r.boost.disconnect();
+      r.meter?.source.disconnect(r.boost);
+      r.boost = null;
+    }
+    r.el.volume = Math.min(1, v);
+    r.el.muted = this.deafened;
   }
 
   // ------------------------------------------------------------ screen sharing
@@ -316,6 +345,7 @@ export class Voice {
     this.sharing = false;
     this.shareConfirmed = false;
     stream?.getTracks().forEach((t) => t.stop());
+    void window.schatterDesktop?.shareAudio(false);
     for (const tr of [this.screenVideo, this.screenAudio]) {
       if (!tr) continue;
       void tr.sender.replaceTrack(null).catch(() => {});
@@ -830,12 +860,11 @@ export class Voice {
     const el = new Audio();
     el.autoplay = true;
     el.srcObject = stream;
-    el.volume = this.settings.volumeOf(user);
-    el.muted = this.deafened;
     void el.play().catch(() => {
       /* autoplay is allowed after the join click; ignore otherwise */
     });
-    const remote: Remote = { stream, el, meter: this.makeMeter(stream) };
+    const remote: Remote = { stream, el, meter: this.makeMeter(stream), boost: null };
+    this.applyVolume(user, remote);
     this.remotes.set(user, remote);
     e.track.addEventListener('ended', () => {
       if (this.remotes.get(user) === remote) this.removeRemote(user);
@@ -846,6 +875,7 @@ export class Voice {
     const r = this.remotes.get(user);
     if (!r) return;
     this.remotes.delete(user);
+    r.boost?.disconnect();
     this.detachMeter(r.meter);
     r.el.pause();
     r.el.srcObject = null;
@@ -889,13 +919,39 @@ export class Voice {
       restrictOwnAudio: true,
     } as MediaTrackConstraints;
     const hints = { selfBrowserSurface: 'exclude', systemAudio: 'include' } as DisplayMediaStreamOptions;
+    let stream: MediaStream;
     try {
-      return await navigator.mediaDevices.getDisplayMedia({ ...hints, video, audio });
+      stream = await navigator.mediaDevices.getDisplayMedia({ ...hints, video, audio });
     } catch (err) {
       if (isCancel(err)) throw err;
       // Some browsers refuse audio capture outright: share the picture alone.
-      return navigator.mediaDevices.getDisplayMedia({ video });
+      stream = await navigator.mediaDevices.getDisplayMedia({ video });
     }
+    if (!stream.getAudioTracks().length) await this.addDesktopAudio(stream, audio);
+    return stream;
+  }
+
+  /** The desktop app on Linux: the other programs' sound arrives as a microphone the app sets up. */
+  private async addDesktopAudio(stream: MediaStream, audio: MediaTrackConstraints): Promise<void> {
+    const desktop = window.schatterDesktop;
+    const label = await desktop?.shareAudio(true).catch(() => null);
+    if (!desktop || !label) return;
+    try {
+      // The new device takes a moment to show up.
+      for (let i = 0; i < 10; i++) {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const d = devices.find((x) => x.kind === 'audioinput' && x.label.includes(label));
+        if (d) {
+          const mic = await navigator.mediaDevices.getUserMedia({ audio: { ...audio, deviceId: { exact: d.deviceId } } });
+          stream.addTrack(mic.getAudioTracks()[0]);
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    } catch {
+      /* fall through: no sound */
+    }
+    void desktop.shareAudio(false);
   }
 
   /** H.264 only when a hardware encoder does the work, otherwise VP8. */
