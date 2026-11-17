@@ -1,6 +1,6 @@
 # Design: files and the file browser
 
-Status: proposed 2026-11-17. Replaces §6 of [everyday-completeness.md](everyday-completeness.md)
+Status: approved by the operator 2026-11-17. Replaces §6 of [everyday-completeness.md](everyday-completeness.md)
 where the two differ; the differences are listed in [§11](#11-what-changes-against-the-older-design).
 
 ## 1. Intent
@@ -29,8 +29,7 @@ browser is announced in chat.
 
 - The browser for plain members.
 - Empty folders, drag and drop between folders, selecting several files, search, download as zip.
-- Previews of text, PDF or archives. Video poster frames. A spoiler toggle. Zoom in the picture
-  viewer.
+- Previews of text, PDF or archives. Video poster frames. Zoom in the picture viewer.
 - Resuming an upload after the page was reloaded or the server restarted.
 
 **Anti-goals** (would make it a failure even if it works)
@@ -174,7 +173,7 @@ ws    client → send {…, meta: {"files":[…], "dir":"/maps"}}
 
 ```json
 {"files":[{"h":"<sha256>","n":"holiday.jpg","s":482113,"m":"image/jpeg",
-           "w":2048,"ht":1536,"t":"<sha256 of the thumbnail>"}],
+           "w":2048,"ht":1536,"t":"<sha256 of the thumbnail>","sp":true}],
  "dir":"/maps"}
 ```
 
@@ -182,7 +181,7 @@ Both keys are part of `meta` and therefore signed. `files` leaves `META_RESERVED
 
 `check_meta` accepts: 1 to 10 files; `h` and `t` 64 hex digits; `n` a file name
 ([§8.3](#83-names-and-folders)); `s` a positive integer; `m` at most 100 bytes, shown by clients
-and never trusted by the server; `w` and `ht` 1 to 65535, both or neither; `dir` a folder, `/`
+and never trusted by the server; `w` and `ht` 1 to 65535, both or neither; `sp` (spoiler) `true` or missing; `dir` a folder, `/`
 when missing. `content` may be empty when there is a file.
 
 On `send` the server then requires, for every file: an `uploads` row of this member for `h` (and
@@ -336,6 +335,10 @@ channel). A wide dialog:
   click opens the picture large, with "Open original".
 - Audio and video: the browser's player, `preload="none"`.
 - Everything else: a tile with name, size and a download button.
+- Spoiler: each chip in the composer has a toggle. A file marked so (`sp`) is blurred in chat,
+  thumbnail or tile alike, until the reader clicks it; the click reveals it for that reader until
+  the page is reloaded. It is signed with the message and cannot be changed afterwards. The
+  browser shows no thumbnails and so blurs nothing.
 - The name shown is the current one from `Message.files`.
 
 ## 9. Limits
@@ -386,7 +389,7 @@ a slow line, video seeking, phone.
 | `Cross-Origin-Resource-Policy: same-origin` | `cross-origin`, CORS open | One page, several servers. |
 | `message_files(hash, msg_id)` | `files` with folder, name, id | The browser. |
 | Files in direct messages | None | Operator's decision. |
-| Spoiler toggle, poster frames, zoom | Not built | Not asked for. |
+| Poster frames, zoom | Not built | Not asked for. |
 | Ticket valid 10 minutes | 30 minutes | 25 MB in pieces over a slow line. |
 
 ## 12. Left to the builder
