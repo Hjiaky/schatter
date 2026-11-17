@@ -40,6 +40,8 @@ export interface SettingsData {
   screenHint: ScreenHint;
   /** Playback volume 0..1 of each user's screen audio. */
   screenVolumes: Record<string, number>;
+  /** Photos lose the places they remember (GPS, camera) before they are uploaded. */
+  stripLocation: boolean;
 }
 
 const defaults: SettingsData = {
@@ -61,6 +63,7 @@ const defaults: SettingsData = {
   screenFps: 30,
   screenHint: 'detail',
   screenVolumes: {},
+  stripLocation: true,
 };
 
 const RES: Record<ScreenRes, { width: number; height: number } | null> = {

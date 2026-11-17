@@ -28,12 +28,14 @@ import {
   type Group,
   type Member,
   type Message,
+  type MetaFile,
   type Role,
   type ScreenSlots,
   type ServerInfo,
   type ServerMsg,
   type VoiceState,
 } from './protocol';
+import { sha256Hex, stripMetadata, thumbnail } from './files';
 import { loadJson, randomHex, saveJson, ulid } from './util';
 
 export interface UiMessage extends Message {
@@ -47,6 +49,15 @@ export interface UiMessage extends Message {
   re?: string;
 }
 
+/** A file of a message as it is shown: what the author signed, joined with what the server holds. */
+export interface ShownFile extends MetaFile {
+  /** The server's id for it; absent while the message is still being sent. */
+  id?: string;
+  name: string;
+  /** The server no longer has it (deleted or moved away from this message). */
+  gone: boolean;
+}
+
 /** `meta` as compact JSON, or undefined if it would say nothing. */
 function encodeMeta(fields: MetaFields): string | undefined {
   const out: MetaFields = {};
@@ -54,6 +65,8 @@ function encodeMeta(fields: MetaFields): string | undefined {
   if (fields.at?.length) out.at = [...new Set(fields.at)].slice(0, 20);
   if (fields.all) out.all = true;
   if (fields.here) out.here = true;
+  if (fields.files?.length) out.files = fields.files;
+  if (fields.dir && fields.dir !== '/') out.dir = fields.dir;
   return Object.keys(out).length > 0 ? JSON.stringify(out) : undefined;
 }
 
@@ -66,10 +79,19 @@ function decodeMeta(meta: string | undefined): MetaFields {
       at: Array.isArray(m.at) ? m.at.filter((x): x is string => typeof x === 'string') : undefined,
       all: m.all === true,
       here: m.here === true,
+      files: Array.isArray(m.files) ? (m.files as MetaFile[]) : undefined,
+      dir: typeof m.dir === 'string' ? m.dir : undefined,
     };
   } catch {
     return {};
   }
+}
+
+/** A name the server accepts: no slashes or control characters, at most 255 bytes. */
+function fileNameOf(raw: string): string {
+  let n = raw.trim().replace(/[/\\\p{Cc}]/gu, '_');
+  while (new TextEncoder().encode(n).length > 255) n = n.slice(0, -1);
+  return n.trim() && n !== '.' && n !== '..' ? n : 'file';
 }
 
 /** What is shown of a message someone replied to; null if it is gone. */
@@ -106,6 +128,8 @@ export interface ConnHooks {
   onVoiceOffer(conn: ServerConn, sdp: string, screen: ScreenSlots | undefined): void;
   onVoiceClosed(conn: ServerConn, reason: string): void;
   onVoiceState(conn: ServerConn, state: VoiceState, prev: VoiceState | undefined): void;
+  /** Whether photos lose their location data before an upload. */
+  stripLocation(): boolean;
 }
 
 const PINS_KEY = 'schatter.pins';
@@ -210,6 +234,12 @@ export class ServerConn {
   private readTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Cursor of the audit log page being loaded; null for the first page. */
   private auditBefore: number | null = null;
+  /** Uploads waiting for the server's ticket, by the id of their `file_begin`. */
+  private tickets = new Map<string, { ok(url: string): void; fail(e: Error): void }>();
+  /** Pictures already fetched and checked, by hash. */
+  private checked = new Map<string, Promise<string>>();
+  /** Secret the server wants on every file address. */
+  private fileKey = '';
 
   constructor(base: string, hooks: ConnHooks, cachedName = '') {
     this.base = base;
@@ -548,6 +578,14 @@ export class ServerConn {
       case 'message':
         this.onMessage(msg.m);
         break;
+      case 'file_ticket':
+        this.tickets.get(msg.id)?.ok(msg.url);
+        break;
+      case 'file_changed': {
+        const item = this.logs[msg.channel]?.items.find((x) => x.id === msg.msg);
+        if (item) item.files = msg.files;
+        break;
+      }
       case 'history':
         this.onHistory(msg.channel, msg.messages, msg.more, msg.more_after ?? false);
         break;
@@ -698,6 +736,10 @@ export class ServerConn {
         this.hooks.onVoiceClosed(this, msg.reason);
         break;
       case 'error':
+        if (msg.ref && this.tickets.has(msg.ref)) {
+          this.tickets.get(msg.ref)!.fail(new Error(msg.message || msg.code));
+          break;
+        }
         if (msg.ref && msg.ref === this.leaveId) this.leaveId = null;
         // Removed by a moderator: the server ends the connection next, and
         // coming back by itself would only be refused.
@@ -765,6 +807,7 @@ export class ServerConn {
       saveJson(PINS_KEY, pins);
     }
 
+    this.fileKey = msg.file_key ?? '';
     this.info = msg.server;
     this.cachedName = msg.server.name;
     this.me = msg.me;
@@ -1072,7 +1115,7 @@ export class ServerConn {
 
   sendMessage(channelId: string, content: string, fields: MetaFields = {}): void {
     const text = content.trim();
-    if (!text || !this.info || !this.me) return;
+    if ((!text && !fields.files?.length) || !this.info || !this.me) return;
     const identity = this.hooks.identity();
     const id = ulid();
     const ts = Date.now();
@@ -1116,6 +1159,128 @@ export class ServerConn {
         this.markFailed(id, 'The server did not respond.');
       }, SEND_TIMEOUT_MS),
     );
+  }
+
+  // ------------------------------------------------------------------- files
+
+  /** Address of a file; `name` is only for the browser's "save as". */
+  fileUrl(hash: string, name: string): string {
+    return `${this.base}/f/${hash}/${encodeURIComponent(name)}?k=${this.fileKey}`;
+  }
+
+  /**
+   * A `blob:` address of the file, after its bytes were hashed and found to be what the sender
+   * signed: the server could otherwise show us anything under that name.
+   */
+  checkedUrl(hash: string, name: string): Promise<string> {
+    let p = this.checked.get(hash);
+    if (!p) {
+      p = (async () => {
+        const res = await fetch(this.fileUrl(hash, name));
+        if (!res.ok) throw new Error('The file could not be loaded.');
+        const blob = await res.blob();
+        if ((await sha256Hex(await blob.arrayBuffer())) !== hash) {
+          throw new Error('This file is not what its sender signed.');
+        }
+        return URL.createObjectURL(blob);
+      })();
+      p.catch(() => this.checked.delete(hash));
+      this.checked.set(hash, p);
+    }
+    return p;
+  }
+
+  /** The files a message shows: what its signed `meta` lists, joined by hash with what the server still holds. */
+  filesOf(m: UiMessage): ShownFile[] {
+    const listed = decodeMeta(m.meta).files ?? [];
+    return listed.map((f) => {
+      const ref = m.files?.find((r) => r.h === f.h);
+      if (ref) return { ...f, id: ref.id, name: ref.n, gone: false };
+      // Our own message waits for the server's answer, which carries the refs.
+      return { ...f, name: f.n, gone: !m.pending };
+    });
+  }
+
+  /** Asks for permission to upload; resolves with the address to PUT to. */
+  private ticket(channel: string, size: number, sha256: string): Promise<string> {
+    const id = ulid();
+    return new Promise<string>((ok, fail) => {
+      const timer = setTimeout(() => done(() => fail(new Error('The server did not respond.'))), SEND_TIMEOUT_MS);
+      const done = (f: () => void) => {
+        clearTimeout(timer);
+        this.tickets.delete(id);
+        f();
+      };
+      this.tickets.set(id, {
+        ok: (url) => done(() => ok(url.startsWith('http') ? url : this.base + url)),
+        fail: (e) => done(() => fail(e)),
+      });
+      if (!this.send({ t: 'file_begin', id, channel, size, sha256 })) {
+        done(() => fail(new Error('Not connected to the server.')));
+      }
+    });
+  }
+
+  /** Sends one blob in pieces, resuming where the server says it is. */
+  private async transfer(channel: string, data: Blob, sha256: string, signal: AbortSignal, progress: (n: number) => void) {
+    if (data.size === 0) throw new Error('This file is empty.');
+    const url = await this.ticket(channel, data.size, sha256);
+    const chunk = this.info?.limits?.upload_chunk ?? 512 * 1024;
+    let at = 0;
+    let tries = 0;
+    for (;;) {
+      signal.throwIfAborted();
+      if (at >= data.size) throw new Error('The server did not accept the file.');
+      let res: Response;
+      try {
+        res = await fetch(`${url}?at=${at}`, { method: 'PUT', body: data.slice(at, at + chunk), signal });
+      } catch (e) {
+        if (signal.aborted) throw e;
+        if (++tries >= 5) throw new Error('The connection to the server broke off.');
+        await new Promise((r) => setTimeout(r, 500 * tries));
+        continue;
+      }
+      if (res.status === 201) return progress(data.size);
+      if (res.status === 204) {
+        at = Math.min(data.size, at + chunk);
+        tries = 0;
+        progress(at);
+      } else if (res.status === 409) {
+        if (++tries >= 5) throw new Error('The server and this client disagree about the upload.');
+        at = Number(((await res.json().catch(() => ({}))) as { at?: number }).at ?? at);
+      } else if (res.status === 404) {
+        throw new Error('The upload ran out of time. Try again.');
+      } else if (res.status === 422) {
+        throw new Error('The file was damaged on the way, or is not what was announced. Try again.');
+      } else if (++tries >= 5) {
+        throw new Error(`The server refused the upload (${res.status}).`);
+      }
+    }
+  }
+
+  /** Uploads a file (and its thumbnail) to a channel; the result goes into the message's `files`. */
+  async upload(
+    channelId: string,
+    file: File,
+    opts: { spoiler: boolean; onProgress(sent: number, of: number): void; signal: AbortSignal },
+  ): Promise<MetaFile> {
+    const max = this.info?.limits?.upload ?? 0;
+    if (!max) throw new Error('This server takes no uploads.');
+    if (file.size > max) throw new Error(`This file is larger than the ${Math.round(max / 1e6)} MB this server takes.`);
+    // ponytail: the whole file is held in memory to strip and hash it; streaming needs an incremental hash.
+    let bytes: Uint8Array = new Uint8Array(await file.arrayBuffer());
+    if (this.hooks.stripLocation()) bytes = stripMetadata(bytes);
+    const h = await sha256Hex(bytes as BufferSource);
+    const thumb = file.type.startsWith('image/') ? await thumbnail(file) : null;
+    const thumbHash = thumb ? await sha256Hex(await thumb.blob.arrayBuffer()) : undefined;
+    const total = bytes.length + (thumb?.blob.size ?? 0);
+    const lead = thumb?.blob.size ?? 0;
+    if (thumb) await this.transfer(channelId, thumb.blob, thumbHash!, opts.signal, (n) => opts.onProgress(n, total));
+    await this.transfer(channelId, new Blob([bytes as BlobPart]), h, opts.signal, (n) => opts.onProgress(lead + n, total));
+    const out: MetaFile = { h, n: fileNameOf(file.name), s: bytes.length, m: (file.type || 'application/octet-stream').slice(0, 100) };
+    if (thumb) Object.assign(out, { w: thumb.w, ht: thumb.h, t: thumbHash });
+    if (opts.spoiler) out.sp = true;
+    return out;
   }
 
   retryMessage(channelId: string, id: string): void {

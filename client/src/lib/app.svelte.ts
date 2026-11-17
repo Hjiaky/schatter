@@ -50,6 +50,7 @@ export class App {
 
   private hooks: ConnHooks = {
     identity: () => this.identity,
+    stripLocation: () => this.settings.data.stripLocation,
     isViewing: (conn, channelId) =>
       this.focused && this.active === conn && conn.activeChannel === channelId && this.dialog === null,
     onReady: (conn) => {

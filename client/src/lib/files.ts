@@ -1,0 +1,106 @@
+// File helpers that need no connection. Only `thumbnail` touches the DOM, and only when called,
+// so Node can import this file.
+
+const JPEG_DROP = new Set([0xe1, 0xed]); // APP1 (Exif, XMP), APP13 (Photoshop)
+const PNG_DROP = new Set(['tEXt', 'iTXt', 'zTXt', 'eXIf']);
+
+function join(parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
+function stripJpeg(b: Uint8Array): Uint8Array | null {
+  const parts = [b.subarray(0, 2)];
+  let i = 2;
+  while (i < b.length) {
+    if (b[i] !== 0xff || i + 4 > b.length) return null;
+    const marker = b[i + 1];
+    if (marker === 0xda) {
+      parts.push(b.subarray(i)); // the picture itself: copied as is
+      return join(parts);
+    }
+    const end = i + 2 + ((b[i + 2] << 8) | b[i + 3]);
+    if (end > b.length || end < i + 4) return null;
+    if (!JPEG_DROP.has(marker)) parts.push(b.subarray(i, end));
+    i = end;
+  }
+  return null; // no scan data: not a picture we understand
+}
+
+function stripPng(b: Uint8Array): Uint8Array | null {
+  const parts = [b.subarray(0, 8)];
+  let i = 8;
+  while (i < b.length) {
+    if (i + 12 > b.length) return null;
+    const len = ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0;
+    const end = i + 12 + len;
+    if (end > b.length) return null;
+    const type = String.fromCharCode(b[i + 4], b[i + 5], b[i + 6], b[i + 7]);
+    if (!PNG_DROP.has(type)) parts.push(b.subarray(i, end));
+    i = end;
+  }
+  return join(parts);
+}
+
+/** The picture without the places it remembers: JPEG loses APP1 and APP13, PNG its text and Exif chunks. */
+export function stripMetadata(bytes: Uint8Array): Uint8Array {
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) return stripJpeg(bytes) ?? bytes;
+  if (bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return stripPng(bytes) ?? bytes;
+  }
+  return bytes;
+}
+
+export async function sha256Hex(bytes: BufferSource): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(d, (x) => x.toString(16).padStart(2, '0')).join('');
+}
+
+const bytesOf = (s: string) => new TextEncoder().encode(s).length;
+const plain = (s: string, max: number) =>
+  bytesOf(s) >= 1 && bytesOf(s) <= max && s !== '.' && s !== '..' && !/[/\\\p{Cc}]/u.test(s);
+
+/** The server's rule for a file name: 1 to 255 bytes, no `/`, `\` or control characters. */
+export const validFileName = (s: string): boolean => plain(s, 255);
+
+/** `/`, or one to eight names of at most 64 bytes after a leading `/`. */
+export function validFolder(s: string): boolean {
+  if (!s.startsWith('/')) return false;
+  if (s === '/') return true;
+  const names = s.slice(1).split('/');
+  return names.length <= 8 && names.every((n) => plain(n, 64));
+}
+
+const THUMB_EDGE = 480;
+const THUMB_BYTES = 64 * 1024;
+
+/** A small picture of `file`, or null when the browser cannot decode it. `w` and `h` are the original's. */
+export async function thumbnail(file: Blob): Promise<{ blob: Blob; w: number; h: number } | null> {
+  const bmp = await createImageBitmap(file).catch(() => null);
+  if (!bmp) return null;
+  try {
+    const { width: w, height: h } = bmp;
+    if (!w || !h || w > 65535 || h > 65535) return null;
+    const scale = Math.min(1, THUMB_EDGE / Math.max(w, h));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    canvas.getContext('2d')?.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    const toBlob = (type: string, q: number) => new Promise<Blob | null>((ok) => canvas.toBlob(ok, type, q));
+    for (const type of ['image/webp', 'image/jpeg']) {
+      for (const q of [0.85, 0.7, 0.5, 0.3]) {
+        const blob = await toBlob(type, q);
+        // A browser that cannot encode webp hands back png: try the next type.
+        if (blob && blob.type === type && blob.size <= THUMB_BYTES) return { blob, w, h };
+      }
+    }
+    return null;
+  } finally {
+    bmp.close();
+  }
+}

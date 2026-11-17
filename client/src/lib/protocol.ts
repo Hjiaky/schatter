@@ -13,7 +13,7 @@ export interface ServerInfo {
   version: string;
   /** What the server can do beyond protocol v1. Absent on older servers. */
   features?: string[];
-  limits?: { content: number; meta: number; name: number; channel_name: number; avatar?: number; avatar_side?: number };
+  limits?: { content: number; meta: number; name: number; channel_name: number; avatar?: number; avatar_side?: number; upload?: number; upload_chunk?: number; files_per_msg?: number };
   /** Whether every member may create invites, not only moderators. */
   member_invites?: boolean;
   /** The server's picture: `/api/avatar/{icon}`. */
@@ -174,7 +174,7 @@ export interface Dm {
   read_seq: number | null;
 }
 
-export type Perm = 'view' | 'send' | 'react' | 'mention_everyone' | 'manage_messages' | 'speak' | 'share';
+export type Perm = 'view' | 'send' | 'react' | 'mention_everyone' | 'manage_messages' | 'speak' | 'share' | 'attach';
 
 /** A named set of members, to put on access lists. */
 export interface Group {
@@ -193,6 +193,29 @@ export interface MetaFields {
   at?: string[];
   all?: boolean;
   here?: boolean;
+  /** Files of this message; signed with the rest. */
+  files?: MetaFile[];
+  /** Folder the files start in; `/` when missing. */
+  dir?: string;
+}
+
+/** A file as the author signed it. */
+export interface MetaFile {
+  h: string;
+  n: string;
+  s: number;
+  m: string;
+  w?: number;
+  ht?: number;
+  t?: string;
+  sp?: true;
+}
+
+/** A file as the server holds it. */
+export interface FileRef {
+  id: string;
+  h: string;
+  n: string;
 }
 
 export interface Message {
@@ -212,6 +235,7 @@ export interface Message {
   reactions?: ReactionCount[];
   /** In history: whether the message pings us. */
   ping?: boolean;
+  files?: FileRef[];
 }
 
 export interface ReactionCount {
@@ -260,6 +284,7 @@ export type ClientMsg =
   | { t: 'edit'; channel: string; id: string; ts: number; content: string; meta?: string; sig: string }
   | { t: 'react'; channel: string; id: string; emoji: string; on: boolean; ts: number; sig: string }
   | { t: 'reactions_get'; id: string }
+  | { t: 'file_begin'; id: string; channel: string; size: number; sha256: string }
   | { t: 'read'; channel: string; seq: number }
   | { t: 'acl_get'; channel: string }
   | { t: 'dm_open'; user: string }
@@ -298,6 +323,7 @@ export type ServerMsg =
       members: Member[];
       voice: VoiceState[];
       prefs?: Record<string, NotifyLevel>;
+      file_key?: string;
       groups?: Group[];
       dms?: Dm[];
       blocked?: string[];
@@ -306,6 +332,8 @@ export type ServerMsg =
     }
   | { t: 'error'; code: string; message: string; ref?: string }
   | { t: 'message'; m: Message }
+  | { t: 'file_ticket'; id: string; url: string }
+  | { t: 'file_changed'; channel: string; msg: string; files: FileRef[] }
   | { t: 'history'; channel: string; messages: Message[]; more: boolean; more_after?: boolean }
   | { t: 'messages'; channel: string; messages: Message[]; gone: string[] }
   | { t: 'edited'; channel: string; id: string; content: string; meta?: string; edit: { ts: number; sig: string } }
