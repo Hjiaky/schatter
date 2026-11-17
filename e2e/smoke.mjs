@@ -292,12 +292,13 @@ try {
   await gus.getByTestId('file-tile').filter({ hasText: 'dust.txt' }).waitFor();
   step('a file uploaded in the browser is announced in the channel');
 
+  const goneBefore = await gus.getByTestId('file-gone').count();
   const goneRow = olivia.getByTestId('files-row').filter({ hasText: 'todo.txt' });
   await goneRow.getByTestId('files-menu').click();
   await olivia.getByTestId('files-delete').click();
   await olivia.getByTestId('files-confirm').click();
   await goneRow.waitFor({ state: 'detached' });
-  await gus.getByTestId('file-gone').first().waitFor();
+  await waitFor('the removed file to show in chat', async () => (await gus.getByTestId('file-gone').count()) === goneBefore + 1);
   await olivia.keyboard.press('Escape');
   await olivia.getByTestId('files-tree').waitFor({ state: 'detached' });
   step('a file deleted in the browser is marked as removed in chat');

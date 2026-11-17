@@ -878,6 +878,11 @@ export class ServerConn {
       this.leaveId = null;
     }
 
+    // The browser may be open: what it holds could be stale after the gap.
+    for (const id of Object.keys(this.fileEntries)) {
+      if (this.channel(id)) this.loadFiles(id);
+    }
+
     this.prefs = msg.prefs ?? {};
     // What this browser remembers: all there is on older servers, and on
     // newer ones the start for channels the server has no position for.

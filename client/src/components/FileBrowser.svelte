@@ -1,7 +1,7 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
   import { autofocus, dismissable } from '../lib/actions';
-  import { validFileName, validFolder } from '../lib/files';
+  import { folderTree, validFileName, validFolder } from '../lib/files';
   import type { FileEntry, MetaFile } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
   import { formatBytes, formatDay } from '../lib/util';
@@ -50,14 +50,7 @@
   const leaf = (f: string) => f.slice(f.lastIndexOf('/') + 1);
   const depth = (f: string) => (f === '/' ? 0 : f.split('/').length - 1);
 
-  // A folder implies all the ones above it.
-  const folders = $derived.by(() => {
-    const all = new Set(['/']);
-    for (const f of [...entries.map((e) => e.folder), ...(made[chan ?? ''] ?? [])]) {
-      for (let at = f; at !== '/'; at = parentOf(at)) all.add(at);
-    }
-    return [...all].sort((a, b) => a.localeCompare(b));
-  });
+  const folders = $derived(folderTree([...entries.map((e) => e.folder), ...(made[chan ?? ''] ?? [])]));
 
   const here = $derived(entries.filter((e) => e.folder === folder));
   const subs = $derived(folders.filter((f) => f !== '/' && parentOf(f) === folder));

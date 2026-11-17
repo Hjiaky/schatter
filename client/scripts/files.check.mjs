@@ -1,6 +1,6 @@
 // Self-check for src/lib/files.ts: `node scripts/files.check.mjs`.
 import assert from 'node:assert/strict';
-import { safeFileName, sha256Hex, stripMetadata, validFileName, validFolder } from '../src/lib/files.ts';
+import { safeFileName, sha256Hex, stripMetadata, validFileName, validFolder, folderTree } from '../src/lib/files.ts';
 
 const u8 = (...a) => Uint8Array.from(a.flatMap((x) => (typeof x === 'number' ? [x] : [...x])));
 const seg = (marker, body) => u8(0xff, marker, (body.length + 2) >> 8, (body.length + 2) & 255, body);
@@ -97,5 +97,10 @@ assert.ok(!validFolder('/a/b/c/d/e/f/g/h/i'));
 assert.ok(!validFolder('/' + 'a'.repeat(65)));
 assert.ok(validFolder('/' + 'a'.repeat(64)));
 for (const bad of ['', 'maps', '/maps/', '//a', '/a//b', '/..', '/a/.', '/a\\b']) assert.ok(!validFolder(bad), bad);
+
+// The folder tree lists every folder after its parent, and a folder implies those above it.
+const tree = folderTree(['/a/b', '/a-b', '/a b', '/maps', '/map', '/']);
+assert.deepEqual(tree, ['/', '/a', '/a/b', '/a b', '/a-b', '/map', '/maps']);
+assert.deepEqual(folderTree([]), ['/']);
 
 console.log('files.check ok');

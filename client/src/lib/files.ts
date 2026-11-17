@@ -154,3 +154,19 @@ export async function thumbnail(file: Blob): Promise<{ blob: Blob; w: number; h:
     bmp.close();
   }
 }
+
+/** Every folder of a channel, each straight after its parent: a folder implies the ones above it. */
+export function folderTree(folders: string[]): string[] {
+  const all = new Set(['/']);
+  for (const f of folders) {
+    for (let at = f; at !== '/'; at = at.slice(0, at.lastIndexOf('/')) || '/') all.add(at);
+  }
+  // Compared name by name: sorting the whole string would put `/a-b` between `/a` and `/a/b`.
+  const parts = (f: string) => (f === '/' ? [] : f.slice(1).split('/'));
+  return [...all].sort((a, b) => {
+    const x = parts(a);
+    const y = parts(b);
+    for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+    return x.length - y.length;
+  });
+}
