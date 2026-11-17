@@ -515,6 +515,7 @@
         data-id={m.id}
         class:marked={marked === m.id}
         class:ping={m.ping}
+        class:reacted={!!m.reactions?.length && m.verified !== false && !m.failed}
         data-author={m.author}
         data-verified={m.verified === null ? 'pending' : String(m.verified)}
       >
@@ -562,7 +563,7 @@
             <div class="reactions">
               {#each m.reactions as r (r.e)}
                 <button
-                  class="chip"
+                  class="chip rides"
                   aria-pressed={r.me}
                   aria-label="{r.e}, {r.n} {r.n === 1 ? 'reaction' : 'reactions'}"
                   data-testid="reaction"
@@ -573,6 +574,11 @@
                   <span class="n">{r.n}</span>
                 </button>
               {/each}
+              {#if canReact && conn.has('react')}
+                <button class="chip rides add" aria-label="Add reaction" data-testid="reaction-add" onclick={() => (pickerFor = m)}>
+                  <Icon name="smile" size={14} />
+                </button>
+              {/if}
             </div>
           {/if}
           {#if m.verified === false}
@@ -581,7 +587,7 @@
             </p>
           {/if}
           {#if !m.pending && !m.failed}
-            <div class="tools toolbar" class:open={pickerFor?.id === m.id}>
+            <div class="tools toolbar rides" class:open={pickerFor?.id === m.id}>
               {#if canReact && conn.has('react')}
                 <button class="icon-btn" aria-label="Add reaction" data-testid="message-react" onclick={() => (pickerFor = m)}>
                   <Icon name="smile" size={16} />
@@ -636,8 +642,13 @@
 
 <footer>
   {#if log?.moreAfter}
-    <button class="present" data-testid="jump-present" onclick={() => conn.present(channel.id)}>
-      You are looking at older messages. Jump to present
+    <button
+      class="present chip"
+      data-testid="jump-present"
+      title="You are looking at older messages"
+      onclick={() => conn.present(channel.id)}
+    >
+      <Icon name="chevron" size={14} /> Jump to present
     </button>
   {/if}
   {#if editing}
@@ -801,9 +812,7 @@
     margin-left: calc(var(--s2) * -1);
   }
 
-  .msg .body {
-    position: relative;
-  }
+  /* The toolbar rides the top edge of its message, at the end of the line. */
 
   .composer[hidden] {
     display: none;
@@ -811,10 +820,13 @@
 
   .tools {
     position: absolute;
-    top: -14px;
-    right: 0;
+    top: 0;
+    right: var(--s5);
+    z-index: 1;
+    transform: translateY(-50%);
     opacity: 0;
     pointer-events: none;
+    transition: opacity var(--dur) var(--ease);
   }
 
   .msg:hover .tools,
@@ -829,6 +841,7 @@
       position: static;
       opacity: 0.7;
       pointer-events: auto;
+      transform: none;
       background: none;
       box-shadow: none;
     }
@@ -905,8 +918,29 @@
     padding: 2px 0;
   }
 
-  .mode,
-  .present {
+  /* Reactions ride the bottom edge of their message, where the writing starts:
+     the row ends at the middle of the chips and keeps the other half free below. */
+  .msg.reacted {
+    margin-bottom: calc(var(--h-chip) / 2);
+    padding-bottom: 0;
+  }
+
+  .msg.reacted .reactions {
+    position: relative;
+    margin-top: var(--s1);
+    margin-bottom: calc(var(--h-chip) / -2);
+    padding: 0;
+  }
+
+  .chip.add {
+    color: var(--text-3);
+  }
+
+  .chip.add:hover {
+    color: var(--text);
+  }
+
+  .mode {
     display: flex;
     align-items: center;
     gap: var(--s2);
@@ -920,10 +954,18 @@
     flex: 1;
   }
 
+  /* Rides the top edge of the footer, over the messages it leads away from. */
   .present {
-    justify-content: center;
-    text-decoration: underline;
-    text-underline-offset: 3px;
+    position: absolute;
+    top: 0;
+    left: 50%;
+    z-index: 1;
+    transform: translate(-50%, -50%);
+    font-size: var(--fs-s);
+    color: var(--text-2);
+    box-shadow:
+      0 0 0 1px var(--ring),
+      var(--shadow);
   }
 
   .messages {
@@ -958,6 +1000,7 @@
   }
 
   .msg {
+    position: relative;
     display: grid;
     grid-template-columns: 36px minmax(0, 1fr);
     column-gap: var(--s4);

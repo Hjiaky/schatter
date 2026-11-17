@@ -37,9 +37,9 @@
   <header>
     <h1>Specimen</h1>
     <p class="hint">Every shared part and every token. docs/design/identity.md.</p>
-    <div class="row" role="radiogroup" aria-label="Theme">
+    <div class="row">
       {#each THEMES as t (t.id)}
-        <button class="chip" role="radio" aria-checked={theme === t.id} aria-pressed={theme === t.id} onclick={() => (theme = t.id)}>
+        <button class="chip" aria-pressed={theme === t.id} onclick={() => (theme = t.id)}>
           {t.name}
         </button>
       {/each}
@@ -171,6 +171,33 @@
   </section>
 
   <section>
+    <h2>Edge controls</h2>
+    <p class="hint">A small control rides the edge of what it belongs to. The middle message is shown as it looks under the pointer.</p>
+    <div class="thread">
+      <div class="line"><Avatar id="a1" name="Olivia" /><p>Shall we move the meeting to the garden?</p></div>
+      <div class="line under">
+        <Avatar id="b2" name="Gus" />
+        <p>Yes. I will bring the long table.</p>
+        <div class="toolbar rides top">
+          <button class="icon-btn" aria-label="Add reaction"><Icon name="smile" size={16} /></button>
+          <button class="icon-btn" aria-label="Reply"><Icon name="reply" size={16} /></button>
+          <button class="icon-btn" aria-label="Delete message"><Icon name="trash" size={16} /></button>
+        </div>
+        <div class="bottom">
+          <button class="chip rides" aria-pressed="true">❤️ <span class="n">2</span></button>
+          <button class="chip rides" aria-pressed="false">🌿 <span class="n">1</span></button>
+          <button class="chip rides" aria-label="Add reaction"><Icon name="smile" size={14} /></button>
+        </div>
+      </div>
+      <div class="line"><Avatar id="c3" name="Mei" /><p>Arrived. Nothing to add.</p></div>
+    </div>
+    <div class="row">
+      <span class="server"><span class="count rides">3</span></span>
+      <span class="server"><span class="count rides">128</span></span>
+    </div>
+  </section>
+
+  <section>
     <h2>Floats</h2>
     <div class="row top">
       <div class="popover still">
@@ -266,6 +293,62 @@
     gap: var(--s2);
     width: 240px;
     padding: var(--s3);
+  }
+
+  /* Three messages, as Chat.svelte lays them out; the middle one hovered. */
+  .thread {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s4);
+    padding: var(--s4) 0;
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+
+  .line {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: var(--s4);
+    padding: var(--s2) var(--s5);
+  }
+
+  .line.under {
+    background: var(--surface-side);
+    padding-bottom: calc(var(--s2) + var(--h-chip) / 2);
+  }
+
+  .line .top {
+    position: absolute;
+    top: 0;
+    right: var(--s5);
+    transform: translateY(-50%);
+  }
+
+  .line .bottom {
+    position: absolute;
+    bottom: 0;
+    left: calc(var(--s5) + 36px + var(--s4));
+    display: flex;
+    gap: var(--s1);
+    transform: translateY(50%);
+  }
+
+  .server {
+    --ground: var(--surface-rail);
+    position: relative;
+    width: var(--h-control);
+    height: var(--h-control);
+    border-radius: 50%;
+    background: var(--fill-hover);
+    box-shadow: 0 0 0 var(--s3) var(--surface-rail);
+    margin: var(--s3);
+  }
+
+  .server .count {
+    position: absolute;
+    right: -3px;
+    bottom: -3px;
   }
 
   .row.end {

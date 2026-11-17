@@ -22,7 +22,7 @@
         <span class="glyph">{initials(s.name)}</span>
       {/if}
       {#if s.mentionTotal > 0}
-        <span class="count" aria-label="{s.mentionTotal} mentions">{s.mentionTotal}</span>
+        <span class="count rides" aria-label="{s.mentionTotal} mentions">{s.mentionTotal}</span>
       {:else if s.hasUnread && s.base !== app.activeBase}
         <span class="dot" aria-label="Unread messages"></span>
       {/if}
@@ -47,10 +47,12 @@
     object-fit: cover;
   }
 
+  /* Centred on the rim of the round picture, cut out of the rail. */
   .count {
+    --ground: var(--surface-rail);
     position: absolute;
-    right: -2px;
-    bottom: -2px;
+    right: -3px;
+    bottom: -3px;
   }
 
   .rail {

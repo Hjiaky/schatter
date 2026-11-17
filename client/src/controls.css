@@ -286,3 +286,13 @@
   background: var(--surface);
   color: var(--text);
 }
+
+/* ---- edge controls ------------------------------------------------------- */
+
+/* A small control that belongs to something rides its edge: centred on the
+   edge, and cut out of what lies behind it by a ring in that colour. Where it
+   sits is the component's business; --ground names what is behind it where
+   that is not the main surface. docs/design/identity.md, section 9. */
+.rides {
+  box-shadow: 0 0 0 2px var(--ground, var(--surface));
+}

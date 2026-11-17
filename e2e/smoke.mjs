@@ -221,6 +221,8 @@ try {
   await chip.filter({ hasText: '1' }).waitFor();
   await chip.click();
   await formatted.getByTestId('reaction').filter({ hasText: '2' }).waitFor();
+  await formatted.hover();
+  await shot(gus, 'reactions');
   step('reactions are counted for everyone');
 
   const mine = messageRow(olivia, 'no markup');
@@ -486,6 +488,7 @@ try {
     return r.top >= 0 && r.bottom <= window.innerHeight;
   }));
   await gus.getByTestId('jump-present').waitFor();
+  await shot(gus, 'jump-present');
   if ((await messageRow(gus, 'Back to the anchor.').count()) !== 0) throw new Error('the view should be at the anchor');
   await gus.getByTestId('jump-present').click();
   await messageRow(gus, 'Back to the anchor.').waitFor();
