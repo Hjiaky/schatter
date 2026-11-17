@@ -30,6 +30,9 @@ const isOurs = (url) => {
   }
 };
 
+const allowed = new Set(['media', 'display-capture', 'notifications', 'fullscreen', 'clipboard-sanitized-write']);
+const permit = (permission, url) => allowed.has(permission) && isOurs(url);
+
 // A second instance only asks for the lock; it never opens a window.
 if (probe) {
   app.whenReady().then(() => {
@@ -49,6 +52,18 @@ const trayLines = [];
 app.on('before-quit', () => (quitting = true));
 
 // The tray shows the voice state; a dot on it means unread messages that ping us.
+// Screens first, then windows.
+const orderSources = (sources) => [...sources.filter((s) => s.id.startsWith('screen:')), ...sources.filter((s) => !s.id.startsWith('screen:'))];
+
+// A native menu of the sources; undefined when it closes without a choice.
+function choose(win, sources) {
+  return new Promise((resolve) => {
+    const items = sources.map((video) => ({ label: (video.name || video.id).slice(0, 80), click: () => resolve(video) }));
+    // The click may arrive after the menu's own close callback.
+    Menu.buildFromTemplate(items).popup({ window: win, callback: () => setTimeout(resolve, 200) });
+  });
+}
+
 function setupTray(win) {
   const tray = new Tray(path.join(import.meta.dirname, 'icons/off.png'));
   let state = 'off';
@@ -83,7 +98,7 @@ function setupTray(win) {
   render();
 
   ipcMain.on('voice-state', (_e, s) => {
-    if (s in TOOLTIPS) state = s;
+    if (Object.hasOwn(TOOLTIPS, s)) state = s;
     render();
   });
   ipcMain.on('unread', (_e, n) => {
@@ -119,6 +134,8 @@ function start() {
   });
 
   app.whenReady().then(() => {
+    // The default menu has DevTools, Reload and Help links; keep it only in development.
+    if (app.isPackaged) Menu.setApplicationMenu(null);
     const ses = session.defaultSession;
 
     protocol.handle('app', async (req) => {
@@ -135,31 +152,31 @@ function start() {
       }
     });
 
-    const allowed = new Set(['media', 'display-capture', 'notifications']);
-    ses.setPermissionRequestHandler((_wc, permission, cb, details) =>
-      cb(allowed.has(permission) && isOurs(details.requestingUrl)),
-    );
-    ses.setPermissionCheckHandler((_wc, permission, origin) => allowed.has(permission) && isOurs(origin));
+    ses.setPermissionRequestHandler((_wc, permission, cb, details) => cb(permit(permission, details.requestingUrl)));
+    ses.setPermissionCheckHandler((_wc, permission, origin) => permit(permission, origin));
+    const wayland = process.platform === 'linux' && process.env.XDG_SESSION_TYPE === 'wayland';
     ses.setDisplayMediaRequestHandler(async (req, cb) => {
       if (!isOurs(req.frame?.url)) return cb({});
-      // On Wayland this call shows the portal's picker.
-      // ponytail: on Windows and X11 this shares the first screen without a picker; add a picker window later.
       try {
-        const [video] = await desktopCapturer.getSources({ types: ['screen', 'window'] });
+        // On Wayland this call shows the portal's picker, so the first source is the one picked.
+        const found = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } });
+        const sources = wayland ? found.slice(0, 1) : orderSources(found);
+        const video = wayland ? sources[0] : await choose(win, sources);
         cb(video ? { video } : {});
       } catch {
         cb({});
       }
     });
-
     // Later tasks fill these in; until then the page's messages are dropped.
     ipcMain.on('version', (e) => (e.returnValue = app.getVersion()));
     // Global keys: the new accelerator is tried first, the old one is dropped only if that worked.
     const held = { mute: null, deafen: null };
-    // Same rule as the settings: Control, Alt or Super in the combination, or F1 to F24 alone. Shift or a bare letter would block typing.
+    // Same rule as the settings: a letter, digit or F1 to F24 with Control, Alt or Super, or F1 to F24 alone. Shift or a bare letter would block typing.
     const keyOk = (a) =>
       a.length <= 40 &&
-      (/^F([1-9]|1\d|2[0-4])$/.test(a) || a.split('+').slice(0, -1).some((m) => ['Control', 'Alt', 'Super'].includes(m)));
+      (/^F([1-9]|1\d|2[0-4])$/.test(a) ||
+        (/^([A-Z0-9]|F([1-9]|1\d|2[0-4]))$/.test(a.split('+').at(-1)) &&
+          a.split('+').slice(0, -1).some((m) => ['Control', 'Alt', 'Super'].includes(m))));
     ipcMain.handle('keys', (_e, keys) => {
       const refused = [];
       for (const name of Object.keys(held)) {
@@ -247,6 +264,20 @@ async function runChecks(win) {
     }
   };
 
+  // Stand-in for globalShortcut.register / unregister while `fn` runs. Not `isRegistered`: once any key is held it answers true for every accelerator (Electron 44, Linux).
+  const register = globalShortcut.register;
+  const unregister = globalShortcut.unregister;
+  const withKeys = async (reg, fn, unreg = []) => {
+    globalShortcut.register = reg;
+    globalShortcut.unregister = (a) => (unreg.push(a), unregister.call(globalShortcut, a));
+    try {
+      return await fn();
+    } finally {
+      globalShortcut.register = register;
+      globalShortcut.unregister = unregister;
+    }
+  };
+
   await check('origin', async () => {
     const o = await run('location.origin');
     return o === ORIGIN ? '' : `origin is ${o}`;
@@ -260,6 +291,19 @@ async function runChecks(win) {
   await check('permission', async () => {
     const s = await run(`navigator.permissions.query({ name: 'microphone' }).then((p) => p.state)`);
     return s === 'granted' ? '' : `microphone is ${s}`;
+  });
+  await check('booted', async () => {
+    const n = await run(`document.querySelector('#app')?.children.length`);
+    return n > 0 ? '' : 'the client did not render';
+  });
+  await check('fullscreen', () => {
+    const ok = permit('fullscreen', ORIGIN + '/') && permit('clipboard-sanitized-write', ORIGIN + '/');
+    const foreign = permit('fullscreen', 'https://example.org/');
+    return ok && !foreign ? '' : `ours ${ok}, foreign ${foreign}`;
+  });
+  await check('sources', () => {
+    const ids = orderSources([{ id: 'window:1' }, { id: 'screen:0' }, { id: 'window:2' }, { id: 'screen:1' }]).map((s) => s.id);
+    return ids.join() === 'screen:0,screen:1,window:1,window:2' ? '' : `order ${ids}`;
   });
   await check('navigation', async () => {
     const seen = (ms) =>
@@ -285,7 +329,7 @@ async function runChecks(win) {
     return got === want ? '' : `header ${got}`;
   });
   await check('single', () => {
-    const child = spawn(process.execPath, [import.meta.dirname, '--probe-lock', ...process.argv.filter((a) => a.startsWith('--ozone'))]);
+    const child = spawn(process.execPath, [import.meta.dirname, '--probe-lock', ...process.argv.filter((a) => /^--(ozone|no-sandbox)/.test(a))]);
     return new Promise((resolve) => {
       let out = '';
       child.stdout.on('data', (d) => (out += d));
@@ -298,15 +342,27 @@ async function runChecks(win) {
     await new Promise((r) => setTimeout(r, 300));
     await run(`schatterDesktop.setUnread(2)`);
     await new Promise((r) => setTimeout(r, 300));
-    return trayLines.includes('muted nodot') && trayLines.includes('muted dot') ? '' : `saw ${trayLines}`;
+    if (!trayLines.includes('muted nodot') || !trayLines.includes('muted dot')) return `saw ${trayLines}`;
+    // A name that is only inherited ('toString') is not a state.
+    const before = trayLines.length;
+    await run(`schatterDesktop.setVoiceState('toString')`);
+    await new Promise((r) => setTimeout(r, 300));
+    if (trayLines.length !== before) return `'toString' changed the tray: ${trayLines.slice(before)}`;
+    await run(`schatterDesktop.setVoiceState('deaf')`);
+    await new Promise((r) => setTimeout(r, 300));
+    return trayLines.at(-1) === 'deaf dot' ? '' : `tray stopped answering: ${trayLines.slice(before)}`;
   });
   await check('keys', async () => {
-    const r = await run(`schatterDesktop.setKeys({ mute: 'Control+Alt+F11', deafen: null })`);
-    return r.length === 0 && globalShortcut.isRegistered('Control+Alt+F11') ? '' : `refused ${r}`;
+    const log = [];
+    const spy = (a, f) => (log.push([a, register.call(globalShortcut, a, f)]), log.at(-1)[1]);
+    await withKeys(spy, () => run(`schatterDesktop.setKeys({ mute: 'Control+Alt+F11', deafen: null })`));
+    return log.length === 1 && log[0][0] === 'Control+Alt+F11' && log[0][1] === true ? '' : `register calls ${JSON.stringify(log)}`;
   });
   await check('keys-refused', async () => {
-    const r = await run(`schatterDesktop.setKeys({ mute: 'not a key', deafen: null })`);
-    return r.join() === 'mute' && globalShortcut.isRegistered('Control+Alt+F11') ? '' : `got ${r}`;
+    const unreg = [];
+    let r;
+    await withKeys(() => false, async () => (r = await run(`schatterDesktop.setKeys({ mute: 'Control+Alt+F10', deafen: null })`)), unreg);
+    return r.join() === 'mute' && !unreg.includes('Control+Alt+F11') ? '' : `refused ${r}, unregistered ${unreg}`;
   });
   await check('key-event', async () => {
     await run(`window.gotKeys = []; schatterDesktop.onKey((k) => gotKeys.push(k))`);
@@ -316,18 +372,14 @@ async function runChecks(win) {
     return got.join() === 'mute' ? '' : `page got ${got}`;
   });
   await check('keys-rule', async () => {
-    // Not `isRegistered`: once any key is held it answers true for every accelerator (Electron 44, Linux).
     const tried = [];
-    const register = globalShortcut.register;
-    globalShortcut.register = (a, f) => (tried.push(a), register.call(globalShortcut, a, f));
-    let a, b;
-    try {
-      a = await run(`schatterDesktop.setKeys({ mute: 'A', deafen: null })`);
-      b = await run(`schatterDesktop.setKeys({ mute: 'Shift+A', deafen: null })`);
-    } finally {
-      globalShortcut.register = register;
-    }
-    return a.join() === 'mute' && b.join() === 'mute' && !tried.length ? '' : `got ${a} / ${b}, tried to register ${tried}`;
+    let got;
+    await withKeys((a) => (tried.push(a), false), async () => {
+      got = [];
+      for (const k of ['A', 'Shift+A', 'Control+Tab', 'Control+Space', 'Alt+Tab'])
+        got.push((await run(`schatterDesktop.setKeys({ mute: '${k}', deafen: null })`)).join());
+    });
+    return got.every((g) => g === 'mute') && !tried.length ? '' : `got ${got}, tried to register ${tried}`;
   });
   await check('notify', async () => {
     await run(`window.gotOpen = []; schatterDesktop.onOpen((o) => gotOpen.push(o))`);
