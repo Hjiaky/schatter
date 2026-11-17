@@ -202,7 +202,7 @@ export class ServerConn {
   previews = $state<Record<string, Preview>>({});
   /** Message the view should scroll to and mark, after a jump. */
   highlight = $state<string | null>(null);
-  /** The browser's view of each channel's files, as last asked. */
+  /** The browser's view of each channel's files, as last asked; empty while the browser is closed. */
   fileEntries = $state.raw<Record<string, FileEntry[]>>({});
   /** Bytes kept and allowed; admins only. */
   storage = $state<Storage | null>(null);
@@ -232,6 +232,8 @@ export class ServerConn {
   private nameQueue: string[] = [];
   /** Channel of each file act we sent, by act id. */
   private fileActs = new Map<string, string>();
+  /** Whether the file browser is open; an answer that arrives after it closed is dropped. */
+  private filesOpen = false;
   private leaveId: string | null = null;
   /** Whom we asked to open a conversation with, to show it once it exists. */
   private pendingDm: string | null = null;
@@ -610,6 +612,7 @@ export class ServerConn {
         break;
       }
       case 'files':
+        if (!this.filesOpen) break;
         this.fileEntries = { ...this.fileEntries, [msg.channel]: msg.entries };
         for (const e of msg.entries) this.wantName(e.uploader);
         break;
@@ -678,7 +681,7 @@ export class ServerConn {
         if (msg.id === this.leaveId) this.hooks.onLeft(this);
         const fileChannel = this.fileActs.get(msg.id);
         // A moderator who looks at another channel gets no file_changed for this one.
-        if (fileChannel) this.loadFiles(fileChannel);
+        if (fileChannel) this.refreshFiles(fileChannel);
         this.fileActs.delete(msg.id);
         break;
       }
@@ -686,12 +689,15 @@ export class ServerConn {
         const log = this.logs[msg.channel];
         if (log) log.items = log.items.filter((x) => x.id !== msg.id);
         if (msg.id in this.previews) this.previews[msg.id] = null;
+        // Its files went with it.
+        this.refreshFiles(msg.channel);
         break;
       }
       case 'purged':
         for (const log of Object.values(this.logs)) {
           log.items = log.items.filter((x) => x.author !== msg.user || x.seq <= msg.since_seq);
         }
+        for (const id of Object.keys(this.fileEntries)) this.loadFiles(id);
         break;
       case 'invites':
         this.invites = msg.invites;
@@ -732,6 +738,10 @@ export class ServerConn {
       case 'channel_deleted': {
         this.channels = this.channels.filter((c) => c.id !== msg.id);
         delete this.logs[msg.id];
+        if (msg.id in this.fileEntries) {
+          const { [msg.id]: _, ...rest } = this.fileEntries;
+          this.fileEntries = rest;
+        }
         for (const [user, v] of Object.entries(this.voice)) {
           if (v.channel === msg.id) delete this.voice[user];
         }
@@ -1256,9 +1266,16 @@ export class ServerConn {
     });
   }
 
-  /** Asks for the files of a channel; they arrive in `fileEntries`. */
+  /** Asks for the files of a channel for the open browser; they arrive in `fileEntries`. */
   loadFiles(channelId: string): void {
+    this.filesOpen = true;
     this.send({ t: 'files_list', channel: channelId });
+  }
+
+  /** The browser closed: its lists are let go of and no longer kept current. */
+  forgetFiles(): void {
+    this.filesOpen = false;
+    this.fileEntries = {};
   }
 
   /** Keeps a list we already hold current. */

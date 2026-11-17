@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { app } from '../lib/app.svelte';
   import { autofocus, dismissable } from '../lib/actions';
   import { folderTree, validFileName, validFolder } from '../lib/files';
@@ -43,6 +44,7 @@
   $effect(() => {
     if (chan) conn.loadFiles(chan);
   });
+  onDestroy(() => conn.forgetFiles());
 
   const entries = $derived(chan ? (conn.fileEntries[chan] ?? []) : []);
   const parentOf = (f: string) => f.slice(0, f.lastIndexOf('/')) || '/';

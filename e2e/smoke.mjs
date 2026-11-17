@@ -71,6 +71,9 @@ async function person(name, url, viewport = { width: 1280, height: 800 }) {
   // with sound for it.
   await context.addInitScript(fakeScreenCapture);
   const page = await context.newPage();
+  // What the page sends the server, to tell what it asks for and when.
+  page.sent = [];
+  page.on('websocket', (ws) => ws.on('framesent', (f) => page.sent.push(String(f.payload))));
   page.on('pageerror', (e) => {
     throw new Error(`[${name}] page error: ${e.message}`);
   });
@@ -354,9 +357,31 @@ try {
   await olivia.getByTestId('files-confirm').click();
   await goneRow.waitFor({ state: 'detached' });
   await waitFor('the removed file to show in chat', async () => (await gus.getByTestId('file-gone').count()) === goneBefore + 1);
+  step('a file deleted in the browser is marked as removed in chat');
+
+  // While it is open the browser follows a message deleted in chat.
+  await olivia.getByTestId('files-tree').getByText('general').click();
+  await gus.getByTestId('attach-file').setInputFiles({ name: 'oops.txt', mimeType: 'text/plain', buffer: Buffer.from('oops\n') });
+  await gus.locator('[data-testid="chip"][data-state="done"]').waitFor();
+  await say(gus, 'Wrong file.');
+  const oopsRow = olivia.getByTestId('files-row').filter({ hasText: 'oops.txt' });
+  await oopsRow.waitFor();
+  const wrong = messageRow(gus, 'Wrong file.');
+  await wrong.hover();
+  await wrong.getByTestId('message-delete').click();
+  await gus.getByTestId('confirm-action').click();
+  await oopsRow.waitFor({ state: 'detached' });
   await olivia.keyboard.press('Escape');
   await olivia.getByTestId('files-tree').waitFor({ state: 'detached' });
-  step('a file deleted in the browser is marked as removed in chat');
+  // Closed, it asks for nothing more.
+  const lists = () => olivia.sent.filter((f) => f.includes('"files_list"')).length;
+  const listsBefore = lists();
+  await gus.getByTestId('attach-file').setInputFiles({ name: 'later.txt', mimeType: 'text/plain', buffer: Buffer.from('later\n') });
+  await gus.locator('[data-testid="chip"][data-state="done"]').waitFor();
+  await say(gus, 'One more file.');
+  await messageRow(olivia, 'One more file.').getByTestId('file-tile').waitFor();
+  if (lists() !== listsBefore) throw new Error('the closed file browser still asks for files');
+  step('the file browser follows deletions while open and asks for nothing once closed');
 
   // Gus looks elsewhere; Olivia mentions him.
   await gus.getByTestId('server-menu').click();
