@@ -2278,7 +2278,7 @@ impl Client {
 }
 
 fn file_meta(hash: &str, size: usize) -> Value {
-    json!({"files": [{"h": hash, "n": "a.bin", "s": size}]})
+    json!({"files": [{"h": hash, "n": "a.bin", "s": size, "m": "application/octet-stream"}]})
 }
 
 #[tokio::test]
@@ -2329,17 +2329,22 @@ async fn a_message_carries_files() {
         .send_meta(&text, "wrongsizewrongsi01", "x", &file_meta(&mine, 3001))
         .await;
     assert_eq!(err["t"], "error", "{err}");
+    // Every client shows the type, so it must be there.
+    let mut meta = file_meta(&mine, 3000);
+    meta["files"][0].as_object_mut().unwrap().remove("m");
+    let err = mia.send_meta(&text, "nomimenomimenomi01", "x", &meta).await;
+    assert_eq!(err["code"], "bad_request", "{err}");
     // A thumbnail of 100 KB is too big, and one that is no picture is none.
     let big = png(400, 400);
     assert!(big.len() < 64 * 1024);
     let mut pic = big.clone();
     pic.resize(100 * 1024, 0);
     let pic_hash = mia.upload(&server, &text, &pic).await;
-    let meta = json!({"files": [{"h": mine, "n": "a", "s": 3000, "t": pic_hash}]});
+    let meta = json!({"files": [{"h": mine, "n": "a", "s": 3000, "m": "x/y", "t": pic_hash}]});
     let err = mia.send_meta(&text, "bigthumbbigthumb01", "x", &meta).await;
     assert_eq!(err["t"], "error", "{err}");
     let not_pic = mia.upload(&server, &text, &blob(500)).await;
-    let meta = json!({"files": [{"h": mine, "n": "a", "s": 3000, "t": not_pic}]});
+    let meta = json!({"files": [{"h": mine, "n": "a", "s": 3000, "m": "x/y", "t": not_pic}]});
     let err = mia.send_meta(&text, "notpicnotpicnotp01", "x", &meta).await;
     assert_eq!(
         err["message"], "A thumbnail is a picture of at most 64 KB.",
@@ -2395,7 +2400,7 @@ async fn attaching_needs_the_permission_and_folders_need_manage_messages() {
     let twice = mia.upload(&server, &text, &blob(4100)).await;
     // One upload cannot back two attachments of the same message.
     let meta = json!({"files": [
-        {"h": twice, "n": "a", "s": 4100}, {"h": twice, "n": "b", "s": 4100}]});
+        {"h": twice, "n": "a", "s": 4100, "m": "x/y"}, {"h": twice, "n": "b", "s": 4100, "m": "x/y"}]});
     let err = mia.send_meta(&text, "twice0twice0twice1", "x", &meta).await;
     assert_eq!(err["t"], "error", "{err}");
     // `attach` limited to moderators: the member may not even begin.
@@ -2431,8 +2436,7 @@ async fn attaching_needs_the_permission_and_folders_need_manage_messages() {
         .await;
 
     // Folders other than the root need `manage_messages`.
-    let tree =
-        |h: &str, dir: &str| json!({"dir": dir, "files": [{"h": h, "n": "m.png", "s": 4100}]});
+    let tree = |h: &str, dir: &str| json!({"dir": dir, "files": [{"h": h, "n": "m.png", "s": 4100, "m": "image/png"}]});
     let err = mia
         .send_meta(&text, "plaindirplaindir01", "x", &tree(&twice, "/maps"))
         .await;
@@ -2448,7 +2452,7 @@ async fn attaching_needs_the_permission_and_folders_need_manage_messages() {
             "moddirmoddirmoddir1",
             "x",
             &json!({"dir": "/maps",
-            "files": [{"h": hash, "n": "m.png", "s": 5000}]}),
+            "files": [{"h": hash, "n": "m.png", "s": 5000, "m": "image/png"}]}),
         )
         .await;
     assert_eq!(ok["t"], "message", "{ok}");
@@ -2534,7 +2538,8 @@ async fn files_are_served_to_those_who_may_see_them() {
     let thumb_bytes = png(8, 8);
     let h = mia.upload(&server, &secret, &picture).await;
     let t = mia.upload(&server, &secret, &thumb_bytes).await;
-    let meta = json!({"files": [{"h": h, "n": "p.png", "s": picture.len(), "t": t}]});
+    let meta =
+        json!({"files": [{"h": h, "n": "p.png", "s": picture.len(), "m": "image/png", "t": t}]});
     let sent = mia.send_meta(&secret, "picturepicture01", "", &meta).await;
     assert_eq!(sent["t"], "message", "{sent}");
     let mut page = b"<html><script>alert(1)</script>".to_vec();
@@ -2786,7 +2791,7 @@ async fn files_go_when_their_message_goes() {
         mia.upload(&server, &text, &y).await,
         mia.upload(&server, &text, &z).await,
     );
-    let entry = |h: &str, n: usize| json!({"h": h, "n": "a.bin", "s": n});
+    let entry = |h: &str, n: usize| json!({"h": h, "n": "a.bin", "s": n, "m": "x/y"});
     let both = json!({"files": [entry(&hx, 1200), entry(&hy, 1300)]});
     let sent = mia.send_meta(&text, "editdropsfile0001", "x", &both).await;
     assert_eq!(sent["t"], "message", "{sent}");

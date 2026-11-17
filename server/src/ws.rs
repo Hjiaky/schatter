@@ -2292,10 +2292,8 @@ fn check_file(v: &serde_json::Value) -> Reply<MetaFile> {
         Some(Value::String(t)) if auth::is_hex(t, 64) => Some(t.clone()),
         Some(_) => return Err(bad()),
     };
-    // Shown by clients and never trusted, so only its size is checked.
-    if f.get("m")
-        .is_some_and(|m| !m.as_str().is_some_and(|m| m.len() <= 100))
-    {
+    // Shown by every client and never trusted, so only its size is checked.
+    if !text("m").is_some_and(|m| (1..=100).contains(&m.len())) {
         return Err(bad());
     }
     let side = |key: &str| match f.get(key) {
@@ -2521,24 +2519,34 @@ mod tests {
             }]
         );
         assert_eq!(check_meta("{}").ok().unwrap().dir, "/");
-        assert!(one(&format!(r#"{{"h":"{h}","n":"a","s":1}}"#)).is_ok());
+        assert!(one(&format!(r#"{{"h":"{h}","n":"a","s":1,"m":"x"}}"#)).is_ok());
 
         let bad = |file: String| assert!(one(&file).is_err(), "{file}");
-        bad(r#"{"h":"abc","n":"a","s":1}"#.to_string());
-        bad(format!(r#"{{"h":"{h}","n":"a","s":1,"t":"zz"}}"#));
+        bad(r#"{"h":"abc","n":"a","s":1,"m":"x"}"#.to_string());
+        bad(format!(r#"{{"h":"{h}","n":"a","s":1,"m":"x","t":"zz"}}"#));
         for n in ["a/b", "..", ".", "", r"a\\b", r"a\nb", &"x".repeat(256)] {
-            bad(format!(r#"{{"h":"{h}","n":"{n}","s":1}}"#));
+            bad(format!(r#"{{"h":"{h}","n":"{n}","s":1,"m":"x"}}"#));
         }
-        bad(format!(r#"{{"h":"{h}","n":"a","s":0}}"#));
-        bad(format!(r#"{{"h":"{h}","n":"a","s":1,"w":5}}"#));
-        bad(format!(r#"{{"h":"{h}","n":"a","s":1,"w":0,"ht":5}}"#));
-        bad(format!(r#"{{"h":"{h}","n":"a","s":1,"sp":1}}"#));
+        bad(format!(r#"{{"h":"{h}","n":"a","s":0,"m":"x"}}"#));
+        bad(format!(r#"{{"h":"{h}","n":"a","s":1,"m":"x","w":5}}"#));
         bad(format!(
-            r#"{{"h":"{h}","n":"a","s":1,"m":"{}"}}"#,
-            "x".repeat(101)
+            r#"{{"h":"{h}","n":"a","s":1,"m":"x","w":0,"ht":5}}"#
         ));
+        bad(format!(r#"{{"h":"{h}","n":"a","s":1,"m":"x","sp":1}}"#));
+        // The type is required: shown by every client, so never missing.
+        bad(format!(r#"{{"h":"{h}","n":"a","s":1}}"#));
+        for m in [r#""""#, "5", "null", &format!(r#""{}""#, "x".repeat(101))] {
+            bad(format!(r#"{{"h":"{h}","n":"a","s":1,"m":{m}}}"#));
+        }
+        assert!(
+            one(&format!(
+                r#"{{"h":"{h}","n":"a","s":1,"m":"{}"}}"#,
+                "x".repeat(100)
+            ))
+            .is_ok()
+        );
         assert!(check_meta(r#"{"files":[]}"#).is_err());
-        let file = format!(r#"{{"h":"{h}","n":"a","s":1}}"#);
+        let file = format!(r#"{{"h":"{h}","n":"a","s":1,"m":"x"}}"#);
         let many = |n: usize| format!(r#"{{"files":[{}]}}"#, vec![file.as_str(); n].join(","));
         assert!(check_meta(&many(10)).is_ok());
         assert!(check_meta(&many(11)).is_err());

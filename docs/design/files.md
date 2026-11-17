@@ -180,8 +180,8 @@ ws    client → send {…, meta: {"files":[…], "dir":"/maps"}}
 Both keys are part of `meta` and therefore signed. `files` leaves `META_RESERVED`.
 
 `check_meta` accepts: 1 to 10 files; `h` and `t` 64 hex digits; `n` a file name
-([§8.3](#83-names-and-folders)); `s` a positive integer; `m` at most 100 bytes, shown by clients
-and never trusted by the server; `w` and `ht` 1 to 65535, both or neither; `sp` (spoiler) `true` or missing; `dir` a folder, `/`
+([§8.3](#83-names-and-folders)); `s` a positive integer; `m` required, 1 to 100 bytes, shown by
+clients and never trusted by the server; `w` and `ht` 1 to 65535, both or neither; `sp` (spoiler) `true` or missing; `dir` a folder, `/`
 when missing. `content` may be empty when there is a file.
 
 On `send` the server then requires, for every file: an `uploads` row of this member for `h` (and
