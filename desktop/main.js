@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { app, BrowserWindow, desktopCapturer, ipcMain, net, protocol, session, shell } from 'electron';
+import { app, BrowserWindow, desktopCapturer, ipcMain, Menu, net, Notification, protocol, session, shell, Tray } from 'electron';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -43,6 +43,73 @@ if (probe) {
   start();
 }
 
+const TOOLTIPS = { off: 'not in voice', live: 'in voice', muted: 'muted', deaf: 'deafened' };
+let quitting = false;
+const trayLines = [];
+app.on('before-quit', () => (quitting = true));
+
+// The tray shows the voice state; a dot on it means unread messages that ping us.
+function setupTray(win) {
+  const tray = new Tray(path.join(import.meta.dirname, 'icons/off.png'));
+  let state = 'off';
+  let unread = 0;
+  let shown = '';
+  const show = () => {
+    win.show();
+    win.focus();
+  };
+  const render = () => {
+    const dot = unread > 0 ? 'dot' : 'nodot';
+    if (shown === `${state} ${dot}`) return;
+    shown = `${state} ${dot}`;
+    tray.setImage(path.join(import.meta.dirname, `icons/${state}${dot === 'dot' ? '-dot' : ''}.png`));
+    tray.setToolTip(`Schatter: ${TOOLTIPS[state]}`);
+    if (auto) {
+      trayLines.push(shown);
+      console.log(`TRAY ${shown}`);
+    }
+  };
+  const key = (k) => () => win.webContents.send('key', k);
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Show', click: show },
+      { label: 'Mute', click: key('mute') },
+      { label: 'Deafen', click: key('deafen') },
+      { label: 'Leave voice', click: key('leave') },
+      { type: 'separator' },
+      { label: 'Quit', click: () => app.quit() },
+    ]),
+  );
+  tray.on('click', () => (win.isVisible() ? win.hide() : show()));
+  render();
+
+  ipcMain.on('voice-state', (_e, s) => {
+    if (s in TOOLTIPS) state = s;
+    render();
+  });
+  ipcMain.on('unread', (_e, n) => {
+    unread = Number(n) || 0;
+    render();
+  });
+
+  let told = false;
+  win.on('close', (e) => {
+    if (quitting) return;
+    e.preventDefault();
+    win.hide();
+    if (told) return;
+    told = true;
+    if (Notification.isSupported() && !auto)
+      new Notification({ title: 'Schatter', body: 'Schatter keeps running in the tray. Quit from the tray menu.' }).show();
+  });
+  win.webContents.on('before-input-event', (e, input) => {
+    if (input.type === 'keyDown' && input.control && input.key.toLowerCase() === 'q') {
+      e.preventDefault();
+      app.quit();
+    }
+  });
+}
+
 function start() {
   let win;
   app.on('second-instance', () => {
@@ -78,8 +145,12 @@ function start() {
       if (!isOurs(req.frame?.url)) return cb({});
       // On Wayland this call shows the portal's picker.
       // ponytail: on Windows and X11 this shares the first screen without a picker; add a picker window later.
-      const [video] = await desktopCapturer.getSources({ types: ['screen', 'window'] });
-      cb(video ? { video } : {});
+      try {
+        const [video] = await desktopCapturer.getSources({ types: ['screen', 'window'] });
+        cb(video ? { video } : {});
+      } catch {
+        cb({});
+      }
     });
 
     // Later tasks fill these in; until then the page's messages are dropped.
@@ -109,6 +180,7 @@ function start() {
       external(url);
       return { action: 'deny' };
     });
+    setupTray(win);
     win.loadURL(ORIGIN + '/');
     if (auto) win.webContents.once('did-finish-load', () => runChecks(win));
   });
@@ -171,6 +243,22 @@ async function runChecks(win) {
       child.stdout.on('data', (d) => (out += d));
       child.on('close', () => resolve(out.includes('PROBE false') ? '' : `child said ${out.trim() || 'nothing'}`));
     });
+  });
+
+  await check('tray', async () => {
+    await run(`schatterDesktop.setVoiceState('muted')`);
+    await new Promise((r) => setTimeout(r, 300));
+    await run(`schatterDesktop.setUnread(2)`);
+    await new Promise((r) => setTimeout(r, 300));
+    return trayLines.includes('muted nodot') && trayLines.includes('muted dot') ? '' : `saw ${trayLines}`;
+  });
+  await check('close', async () => {
+    win.close();
+    if (win.isDestroyed() || win.isVisible()) return 'close did not just hide the window';
+    app.emit('before-quit'); // what the tray's Quit does through app.quit()
+    const closed = new Promise((r) => win.once('closed', () => r('')));
+    win.close();
+    return Promise.race([closed, new Promise((r) => setTimeout(() => r('window survived quitting'), 2000))]);
   });
 
   for (const [name, r] of Object.entries(results)) console.log(`CHECK ${name} ${r}`);

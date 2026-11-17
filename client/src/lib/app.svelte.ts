@@ -106,7 +106,30 @@ export class App {
       this.focused = false;
     });
 
+    this.bridgeDesktop();
+
     if (this.identity.name) this.start();
+  }
+
+  /** In the desktop app: tell the tray the voice state and unread count, and take its keys. */
+  private bridgeDesktop(): void {
+    const desktop = typeof window !== 'undefined' ? window.schatterDesktop : undefined;
+    if (!desktop) return;
+    $effect.root(() => {
+      $effect(() => {
+        const v = this.voice;
+        desktop.setVoiceState(!v.active ? 'off' : v.deafened ? 'deaf' : v.muted ? 'muted' : 'live');
+      });
+      // Direct messages already count in mentionTotal: a message to us is always a ping.
+      $effect(() => desktop.setUnread(this.mentionTotal));
+    });
+    desktop.onKey((k) => {
+      const v = this.voice;
+      if (k === 'leave') v.leave();
+      else if (!v.active) return;
+      else if (k === 'mute') v.setMuted(!v.muted);
+      else v.setDeafened(!v.deafened);
+    });
   }
 
   get active(): ServerConn | null {

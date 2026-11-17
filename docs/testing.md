@@ -291,7 +291,7 @@ need a person.
 ## Desktop app
 
 Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm install`, `npm start`.
-`npm run check` is the automated part (origin, bridge, navigation, CSP, single instance).
+`npm run check` is the automated part (origin, bridge, navigation, CSP, single instance, tray image, close hides).
 
 - [ ] **Window.** It opens with the "add a server" screen. Add a server, sign in, join voice: the
   microphone works without a permission prompt.
@@ -299,6 +299,13 @@ Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm ins
   others.
 - [ ] **Links.** A link in a message opens in the system browser, not in the app.
 - [ ] **Second start.** Starting `npm start` again shows the running window, no second one.
+- [ ] **Tray states.** The tray icon is grey outside voice, green in voice, red when muted, red with
+  a white bar when deafened; the tooltip says which. Toggle mute and deafen in the app, from the
+  tray menu (Mute, Deafen) and Leave voice: icon and app agree. A message that pings you (or a
+  direct message) while the window is hidden adds a white dot to the icon; reading it removes it.
+- [ ] **Close to tray.** Close the window during a call: the first time a notice says the app
+  keeps running; voice goes on. A click on the tray icon (or Show) brings the window back.
+- [ ] **Quit.** Tray menu Quit and `Ctrl+Q` end the app: `pgrep -f schatter-desktop` prints nothing.
 
 ## Known and not worth reporting
 
