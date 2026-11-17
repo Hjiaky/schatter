@@ -60,6 +60,9 @@ pub fn kind(head: &[u8]) -> (&'static str, bool) {
         return (mime, true);
     }
     let mime = match head {
+        // The size comes later than the head reaches in most JPEGs, and
+        // nothing here needs it.
+        [0xff, 0xd8, 0xff, ..] => "image/jpeg",
         [
             b'R',
             b'I',
@@ -201,5 +204,23 @@ mod tests {
         for head in [&b"<html>"[..], b"<svg xmlns=''/>", b"%PDF-1.7", b""] {
             assert_eq!(kind(head), ("application/octet-stream", false));
         }
+    }
+
+    #[test]
+    fn a_jpeg_is_known_before_its_frame_header() {
+        // What a canvas writes: SOI, APP0 (JFIF), two tables, then the frame
+        // header, well past the 64 bytes the upload looks at.
+        let mut jpeg = vec![0xff, 0xd8];
+        jpeg.extend([0xff, 0xe0, 0, 16]);
+        jpeg.extend(b"JFIF\0\x01\x01\0\0\x01\0\x01\0\0");
+        for table in [0, 1] {
+            jpeg.extend([0xff, 0xdb, 0, 67, table]);
+            jpeg.extend([1; 64]);
+        }
+        let sof = jpeg.len();
+        jpeg.extend([0xff, 0xc0, 0, 17, 8, 0, 30, 0, 40, 3]);
+        assert!(sof > 64);
+        assert_eq!(probe(&jpeg), Some(("image/jpeg", 40, 30)));
+        assert_eq!(kind(&jpeg[..64]), ("image/jpeg", true));
     }
 }

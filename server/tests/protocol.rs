@@ -2338,9 +2338,13 @@ async fn a_message_carries_files() {
     let meta = json!({"files": [{"h": mine, "n": "a", "s": 3000, "t": pic_hash}]});
     let err = mia.send_meta(&text, "bigthumbbigthumb01", "x", &meta).await;
     assert_eq!(err["t"], "error", "{err}");
-    let meta = json!({"files": [{"h": mine, "n": "a", "s": 3000, "t": mine}]});
-    let err = mia.send_meta(&text, "samethumbsamethu01", "x", &meta).await;
-    assert_eq!(err["t"], "error", "{err}");
+    let not_pic = mia.upload(&server, &text, &blob(500)).await;
+    let meta = json!({"files": [{"h": mine, "n": "a", "s": 3000, "t": not_pic}]});
+    let err = mia.send_meta(&text, "notpicnotpicnotp01", "x", &meta).await;
+    assert_eq!(
+        err["message"], "A thumbnail is a picture of at most 64 KB.",
+        "{err}"
+    );
     // Neither refusal used up the upload.
     let small = png(8, 8);
     let thumb = mia.upload(&server, &text, &small).await;
@@ -2683,6 +2687,43 @@ async fn files_are_served_to_those_who_may_see_them() {
     drop(tim2);
     let (_back, r) = again(&server, &tim_signing, "Tim").await;
     assert_eq!(r["file_key"], tim_key.as_str());
+}
+
+/// What a canvas writes: the frame header comes after two tables, past the
+/// first 64 bytes. `fill` makes each one different.
+fn jpeg(fill: u8) -> Vec<u8> {
+    let mut file = vec![0xff, 0xd8, 0xff, 0xe0, 0, 16];
+    file.extend(b"JFIF\0\x01\x01\0\0\x01\0\x01\0\0");
+    for table in [0, 1] {
+        file.extend([0xff, 0xdb, 0, 67, table]);
+        file.extend([fill; 64]);
+    }
+    file.extend([0xff, 0xc0, 0, 17, 8, 0, 30, 0, 40, 3]);
+    file.extend([fill; 200]);
+    file.extend([0xff, 0xd9]);
+    file
+}
+
+#[tokio::test]
+async fn a_jpeg_is_a_picture_and_a_thumbnail() {
+    let (server, _owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    let max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    let (_max2, r) = again(&server, &max.key, "Max").await;
+    let key = r["file_key"].as_str().unwrap().to_owned();
+
+    let (photo, thumb) = (jpeg(1), jpeg(2));
+    let h = mia.upload(&server, &text, &photo).await;
+    let t = mia.upload(&server, &text, &thumb).await;
+    let meta = json!({"files": [{"h": h, "n": "photo.jpg", "s": photo.len(),
+                                 "m": "image/jpeg", "w": 40, "ht": 30, "t": t}]});
+    let sent = mia.send_meta(&text, "jpegjpegjpegjpeg1", "", &meta).await;
+    assert_eq!(sent["t"], "message", "{sent}");
+    let (s, head, body) = http(&server, "GET", &get_file(&h, "photo.jpg", &key), b"").await;
+    assert_eq!((s, body), (200, photo));
+    assert!(head.contains("content-type: image/jpeg"), "{head}");
+    assert!(head.contains("content-disposition: inline;"), "{head}");
 }
 
 fn on_disk(server: &TestServer, hash: &str) -> bool {
