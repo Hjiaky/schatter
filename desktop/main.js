@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { app, BrowserWindow, ipcMain, net, protocol, session, shell } from 'electron';
+import { app, BrowserWindow, desktopCapturer, ipcMain, net, protocol, session, shell } from 'electron';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -20,9 +20,11 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
 ]);
 
+// Node's URL gives origin "null" for custom schemes, so compare scheme and host.
 const isOurs = (url) => {
   try {
-    return new URL(url).origin === ORIGIN;
+    const u = new URL(url);
+    return u.protocol === 'app:' && u.host === 'schatter';
   } catch {
     return false;
   }
@@ -35,7 +37,8 @@ if (probe) {
     app.exit(0);
   });
 } else if (!app.requestSingleInstanceLock()) {
-  app.exit(0);
+  if (auto) console.log('CHECK lock FAIL another instance is running');
+  app.exit(auto ? 1 : 0);
 } else {
   start();
 }
@@ -43,6 +46,8 @@ if (probe) {
 function start() {
   let win;
   app.on('second-instance', () => {
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
   });
@@ -51,10 +56,10 @@ function start() {
     const ses = session.defaultSession;
 
     protocol.handle('app', async (req) => {
-      const { pathname } = new URL(req.url);
-      const file = path.resolve(root, '.' + (pathname === '/' ? '/index.html' : decodeURIComponent(pathname)));
-      if (!file.startsWith(root + path.sep)) return new Response('forbidden', { status: 403 });
       try {
+        const { pathname } = new URL(req.url);
+        const file = path.resolve(root, '.' + (pathname === '/' ? '/index.html' : decodeURIComponent(pathname)));
+        if (!file.startsWith(root + path.sep)) return new Response('forbidden', { status: 403 });
         const r = await net.fetch(pathToFileURL(file).toString());
         const headers = new Headers(r.headers);
         headers.set('content-security-policy', CSP);
@@ -69,8 +74,13 @@ function start() {
       cb(allowed.has(permission) && isOurs(details.requestingUrl)),
     );
     ses.setPermissionCheckHandler((_wc, permission, origin) => allowed.has(permission) && isOurs(origin));
-    // Empty callback = refuse, if the system picker is not available.
-    ses.setDisplayMediaRequestHandler((_req, cb) => cb({}), { useSystemPicker: true });
+    ses.setDisplayMediaRequestHandler(async (req, cb) => {
+      if (!isOurs(req.frame?.url)) return cb({});
+      // On Wayland this call shows the portal's picker.
+      // ponytail: on Windows and X11 this shares the first screen without a picker; add a picker window later.
+      const [video] = await desktopCapturer.getSources({ types: ['screen', 'window'] });
+      cb(video ? { video } : {});
+    });
 
     // Later tasks fill these in; until then the page's messages are dropped.
     ipcMain.on('version', (e) => (e.returnValue = app.getVersion()));
@@ -123,13 +133,30 @@ async function runChecks(win) {
   });
   await check('bridge', async () => {
     const r = await run(`[typeof window.schatterDesktop?.setVoiceState, typeof window.require]`);
-    return r[0] === 'function' && r[1] === 'undefined' ? '' : `got ${r}`;
+    if (r[0] !== 'function' || r[1] !== 'undefined') return `got ${r}`;
+    const p = wc.getLastWebPreferences();
+    return !p.nodeIntegration && p.contextIsolation && p.sandbox ? '' : `webPreferences ${JSON.stringify(p)}`;
+  });
+  await check('permission', async () => {
+    const s = await run(`navigator.permissions.query({ name: 'microphone' }).then((p) => p.state)`);
+    return s === 'granted' ? '' : `microphone is ${s}`;
   });
   await check('navigation', async () => {
+    const seen = (ms) =>
+      new Promise((resolve) => {
+        const t = setTimeout(() => resolve('nothing'), ms);
+        wc.once('will-navigate', (e) => (clearTimeout(t), resolve(e.defaultPrevented ? 'blocked' : 'allowed')));
+      });
+    // Foreign: the handler must have prevented it, and the page stays.
+    const seenP = seen(3000);
     await run(`location.href = 'https://example.org'`);
-    await new Promise((r) => setTimeout(r, 1000));
-    const o = await run('location.origin');
-    return o === ORIGIN ? '' : `origin is ${o}`;
+    const foreign = await seenP;
+    if (foreign !== 'blocked') return `foreign navigation: ${foreign}`;
+    // Ours: must go through.
+    const done = new Promise((resolve) => wc.once('did-navigate', (_e, url) => resolve(url)));
+    run(`location.href = '/?x'`);
+    const url = await Promise.race([done, new Promise((r) => setTimeout(() => r('nothing'), 3000))]);
+    return url === ORIGIN + '/?x' ? '' : `in-origin navigation went to ${url}`;
   });
   await check('csp', async () => {
     const got = await run(`fetch('/').then((r) => r.headers.get('content-security-policy'))`);

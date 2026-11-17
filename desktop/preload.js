@@ -7,6 +7,10 @@ contextBridge.exposeInMainWorld('schatterDesktop', {
   setUnread: (n) => ipcRenderer.send('unread', n),
   setKeys: (keys) => ipcRenderer.invoke('keys', keys),
   notify: (n) => ipcRenderer.send('notify', n),
-  onKey: (fn) => ipcRenderer.on('key', (_e, k) => fn(k)),
-  onOpen: (fn) => ipcRenderer.on('open', (_e, o) => fn(o)),
+  onKey: (fn) => {
+    ipcRenderer.on('key', (_e, k) => fn(k));
+  },
+  onOpen: (fn) => {
+    ipcRenderer.on('open', (_e, o) => fn(o));
+  },
 });
