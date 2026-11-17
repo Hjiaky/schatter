@@ -215,6 +215,7 @@ struct Hub {
 pub struct App {
     pub cfg: Config,
     pub db: Db,
+    pub files: crate::files::Store,
     pub key: ServerKey,
     pub voice: VoiceHandle,
     /// Connections per client address as a trusted proxy reports it.
@@ -237,6 +238,7 @@ impl App {
     pub fn new(
         cfg: Config,
         db: Db,
+        files: crate::files::Store,
         key: ServerKey,
         name: String,
         member_invites: bool,
@@ -252,6 +254,7 @@ impl App {
             joins: Mutex::new(VecDeque::new()),
             cfg,
             db,
+            files,
             key,
             voice,
             hub: Mutex::new(Hub {

@@ -5,6 +5,7 @@ pub mod app;
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod files;
 pub mod limits;
 pub mod media;
 pub mod proto;
@@ -95,6 +96,7 @@ impl Server {
         let db = Db::open(&db_path)?;
         // The database holds the server's private key and every message.
         restrict_to_owner(&db_path)?;
+        let files = files::Store::open(&cfg.data_dir).context("opening the file store")?;
 
         // First start: create the server identity and some channels.
         let key = match db.meta("server_key")? {
@@ -151,7 +153,7 @@ impl Server {
         )
         .await?;
 
-        let app = Arc::new(App::new(cfg, db, key, name, member_invites, voice));
+        let app = Arc::new(App::new(cfg, db, files, key, name, member_invites, voice));
 
         let relay = app.clone();
         tokio::spawn(async move {

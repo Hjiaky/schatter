@@ -189,6 +189,41 @@ CREATE TABLE sounds (
     pos   INTEGER NOT NULL
 ) WITHOUT ROWID;
 "#,
+    // 10: file attachments. The bytes lie on disk named by their hash;
+    // `blobs` says which are complete, `uploads` which are not yet attached,
+    // `files` where each one is. A member's upload count is per UTC day.
+    r#"
+CREATE TABLE blobs (
+    hash TEXT PRIMARY KEY,
+    size INTEGER NOT NULL,
+    mime TEXT NOT NULL,
+    ts   INTEGER NOT NULL
+);
+CREATE TABLE uploads (
+    hash TEXT NOT NULL,
+    user TEXT NOT NULL,
+    ts   INTEGER NOT NULL,
+    PRIMARY KEY (hash, user)
+);
+CREATE TABLE files (
+    id         TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL,
+    folder     TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    hash       TEXT NOT NULL,
+    thumb      TEXT,
+    size       INTEGER NOT NULL,
+    uploader   TEXT NOT NULL,
+    ts         INTEGER NOT NULL,
+    msg_id     TEXT NOT NULL
+);
+CREATE INDEX files_channel ON files(channel_id, folder);
+CREATE INDEX files_hash    ON files(hash);
+CREATE INDEX files_thumb   ON files(thumb);
+CREATE INDEX files_msg     ON files(msg_id);
+ALTER TABLE users ADD COLUMN upload_day   INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN upload_bytes INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// A message as its author sent it, checked and ready to be stored.
@@ -293,6 +328,20 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// One attachment of a live message, as `files` stores it.
+pub struct FileRow<'a> {
+    pub id: &'a str,
+    pub channel: &'a str,
+    pub folder: &'a str,
+    pub name: &'a str,
+    pub hash: &'a str,
+    pub thumb: Option<&'a str>,
+    pub size: i64,
+    pub uploader: &'a str,
+    pub ts: i64,
+    pub msg: &'a str,
+}
+
 pub enum InsertMessage {
     Inserted(Box<Message>),
     DuplicateId,
@@ -322,6 +371,77 @@ impl Db {
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // ---- files ----
+
+    /// Bytes of all complete files, for the storage quota.
+    pub fn storage_used(&self) -> Result<i64> {
+        Ok(self
+            .conn()
+            .query_row("SELECT COALESCE(SUM(size), 0) FROM blobs", [], |r| r.get(0))?)
+    }
+
+    /// Adds `bytes` to the member's count for `day` (days since the epoch);
+    /// false, and nothing changed, if that would pass `max`.
+    pub fn count_upload(&self, user: &str, day: i64, bytes: i64, max: i64) -> Result<bool> {
+        let n = self.conn().execute(
+            "UPDATE users SET
+               upload_bytes = (CASE WHEN upload_day = ?2 THEN upload_bytes ELSE 0 END) + ?3,
+               upload_day = ?2
+             WHERE id = ?1
+               AND (CASE WHEN upload_day = ?2 THEN upload_bytes ELSE 0 END) + ?3 <= ?4",
+            params![user, day, bytes, max],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// A file is complete on disk: it can be named by its uploader until
+    /// they attach it.
+    pub fn finish_upload(
+        &self,
+        hash: &str,
+        size: i64,
+        mime: &str,
+        user: &str,
+        ts: i64,
+    ) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO blobs (hash, size, mime, ts) VALUES (?1, ?2, ?3, ?4)",
+            params![hash, size, mime, ts],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO uploads (hash, user, ts) VALUES (?1, ?2, ?3)",
+            params![hash, user, ts],
+        )?;
+        Ok(tx.commit()?)
+    }
+
+    /// Size and type of a file this member finished uploading and has not
+    /// attached yet.
+    pub fn uploaded(&self, user: &str, hash: &str) -> Result<Option<(i64, String)>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT b.size, b.mime FROM uploads u JOIN blobs b ON b.hash = u.hash
+                 WHERE u.user = ?1 AND u.hash = ?2",
+                [user, hash],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn blob(&self, hash: &str) -> Result<Option<(i64, String)>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT size, mime FROM blobs WHERE hash = ?1",
+                [hash],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
     }
 
     // ---- meta ----
@@ -1222,6 +1342,36 @@ fn drop_unused_files(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Stores the attachments of a message and drops the uploads they came from.
+pub fn add_files(tx: &Connection, rows: &[FileRow], user: &str) -> Result<()> {
+    for f in rows {
+        tx.execute(
+            "INSERT INTO files (id, channel_id, folder, name, hash, thumb, size, uploader, ts, msg_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![f.id, f.channel, f.folder, f.name, f.hash, f.thumb, f.size, f.uploader, f.ts, f.msg],
+        )?;
+        tx.execute(
+            "DELETE FROM uploads WHERE user = ?1 AND hash = ?2",
+            [user, f.hash],
+        )?;
+    }
+    Ok(())
+}
+
+/// Deletes the `blobs` rows nothing names any more and returns their
+/// hashes, for the caller to unlink after the commit.
+pub fn unused_blobs(tx: &Connection) -> Result<Vec<String>> {
+    let mut stmt = tx.prepare(
+        "DELETE FROM blobs
+         WHERE hash NOT IN (SELECT hash FROM files)
+           AND hash NOT IN (SELECT thumb FROM files WHERE thumb IS NOT NULL)
+           AND hash NOT IN (SELECT hash FROM uploads)
+         RETURNING hash",
+    )?;
+    let hashes = stmt.query_map([], |r| r.get(0))?;
+    Ok(hashes.collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO meta (key, value) VALUES (?1, ?2)
@@ -1756,6 +1906,73 @@ mod tests {
         );
         assert_eq!(db.reactions("id6").unwrap().len(), 2);
         assert_eq!(db.channel("c").unwrap().unwrap().last_seq, 7);
+    }
+
+    #[test]
+    fn migration_10_adds_file_tables() {
+        let dir =
+            std::env::temp_dir().join(format!("schatter-db-{}", crate::auth::random_hex::<8>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("schatter.db");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            migrate(&mut conn, None, &MIGRATIONS[..9]).unwrap();
+            assert_eq!(
+                conn.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))
+                    .unwrap(),
+                9
+            );
+        }
+        let db = Db::open(&path).unwrap();
+        let conn = db.conn();
+        let version: u32 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 10);
+        for t in ["blobs", "uploads", "files"] {
+            conn.prepare(&format!("SELECT * FROM {t}")).unwrap();
+        }
+        drop(conn);
+        drop(db);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn unused_blobs_keeps_what_a_file_or_upload_names() {
+        let db = Db::in_memory().unwrap();
+        for h in ["A", "B", "C", "D"] {
+            db.finish_upload(h, 1, "image/png", "u", 1).unwrap();
+        }
+        let mut conn = db.conn();
+        let tx = conn.transaction().unwrap();
+        tx.execute("DELETE FROM uploads WHERE hash != 'C'", [])
+            .unwrap();
+        tx.execute(
+            "INSERT INTO files (id, channel_id, folder, name, hash, thumb, size, uploader, ts, msg_id)
+             VALUES ('f', 'c', '/', 'n', 'A', 'B', 1, 'u', 1, 'm')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(unused_blobs(&tx).unwrap(), ["D"]);
+        let left: i64 = tx
+            .query_row("SELECT COUNT(*) FROM blobs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 3);
+    }
+
+    #[test]
+    fn count_upload_resets_on_a_new_day() {
+        let db = Db::in_memory().unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO users (id, name, role, joined_at) VALUES ('u', 'Ada', 'owner', 1)",
+                [],
+            )
+            .unwrap();
+        const MB: i64 = 1_000_000;
+        assert!(db.count_upload("u", 1, 400 * MB, 500 * MB).unwrap());
+        assert!(!db.count_upload("u", 1, 200 * MB, 500 * MB).unwrap());
+        assert!(db.count_upload("u", 2, 200 * MB, 500 * MB).unwrap());
     }
 
     #[test]

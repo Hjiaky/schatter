@@ -53,6 +53,58 @@ pub fn probe(data: &[u8]) -> Option<(&'static str, u32, u32)> {
     None
 }
 
+/// Media type of an upload from its first bytes, and whether a browser may
+/// show it from our address. Anything not on the list is an opaque download.
+pub fn kind(head: &[u8]) -> (&'static str, bool) {
+    if let Some((mime, _, _)) = probe(head) {
+        return (mime, true);
+    }
+    let mime = match head {
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => "image/webp",
+        [
+            _,
+            _,
+            _,
+            _,
+            b'f',
+            b't',
+            b'y',
+            b'p',
+            b'a',
+            b'v',
+            b'i',
+            b'f' | b's',
+            ..,
+        ] => "image/avif",
+        // EBML: WebM, which a video element plays with or without pictures.
+        [0x1a, 0x45, 0xdf, 0xa3, ..] => "video/webm",
+        [_, _, _, _, b'f', b't', b'y', b'p', ..] => match audio(head) {
+            // An iTunes sound file ("M4A ") is sound, any other brand video.
+            Some(sound) if head.get(8..11) == Some(b"M4A") => sound,
+            _ => "video/mp4",
+        },
+        _ => match audio(head) {
+            Some(sound) => sound,
+            None => return ("application/octet-stream", false),
+        },
+    };
+    (mime, true)
+}
+
 fn be32(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?))
 }
@@ -87,7 +139,7 @@ fn jpeg_size(data: &[u8]) -> Option<(u32, u32)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{audio, probe};
+    use super::{audio, kind, probe};
 
     #[test]
     fn sounds_are_known_by_their_first_bytes() {
@@ -127,5 +179,22 @@ mod tests {
         // A JPEG that never says how large it is.
         assert_eq!(probe(&[0xff, 0xd8, 0xff, 0xda, 0, 2]), None);
         assert_eq!(probe(&[0xff, 0xd8, 0xff, 0xe0, 0xff, 0xff]), None);
+    }
+
+    #[test]
+    fn kind_allows_only_the_listed_types_inline() {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend([0, 0, 1, 0, 0, 0, 0, 0x80]);
+        assert_eq!(kind(&png), ("image/png", true));
+        assert_eq!(kind(b"RIFF\0\0\0\0WEBPVP8 "), ("image/webp", true));
+        assert_eq!(kind(b"\0\0\0\x1cftypavif"), ("image/avif", true));
+        assert_eq!(kind(b"\0\0\0\x20ftypisom"), ("video/mp4", true));
+        assert_eq!(kind(b"\0\0\0\x20ftypM4A "), ("audio/mp4", true));
+        assert_eq!(kind(&[0x1a, 0x45, 0xdf, 0xa3, 1]), ("video/webm", true));
+        assert_eq!(kind(b"OggS\0rest"), ("audio/ogg", true));
+        assert_eq!(kind(b"ID3\x04rest"), ("audio/mpeg", true));
+        for head in [&b"<html>"[..], b"<svg xmlns=''/>", b"%PDF-1.7", b""] {
+            assert_eq!(kind(head), ("application/octet-stream", false));
+        }
     }
 }

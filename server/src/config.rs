@@ -93,6 +93,22 @@ pub struct Config {
     /// Highest bitrate accepted for one screen share, in Mbit/s.
     #[arg(long, env = "SCHATTER_SCREEN_MAX_MBIT", default_value_t = 20)]
     pub screen_max_mbit: u32,
+
+    /// Largest file one upload may carry, in MB.
+    #[arg(long, env = "SCHATTER_MAX_UPLOAD_MB", default_value_t = 25)]
+    pub max_upload_mb: u64,
+
+    /// Room for all uploaded files together, in GB.
+    #[arg(long, env = "SCHATTER_STORAGE_QUOTA_GB", default_value_t = 5)]
+    pub storage_quota_gb: u64,
+
+    /// Most one member may start uploading per day (UTC), in MB.
+    #[arg(long, env = "SCHATTER_UPLOAD_DAILY_MB", default_value_t = 500)]
+    pub upload_daily_mb: u64,
+
+    /// Refuse all file uploads.
+    #[arg(long, env = "SCHATTER_NO_UPLOADS")]
+    pub no_uploads: bool,
 }
 
 /// Where the server's certificate comes from.
