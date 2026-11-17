@@ -21,6 +21,7 @@
   const desktop = window.schatterDesktop;
   let capturingDesktop = $state<DesktopKey | null>(null);
   let taken = $state<DesktopKey | null>(null);
+  let notUsable = $state<DesktopKey | null>(null);
   let fileInput = $state<HTMLInputElement>();
 
   /** Where a level in dBFS sits on the meter, in percent. */
@@ -121,19 +122,29 @@
     void voice.applyScreenSettings();
   }
 
-  /** "Control+Alt+M" from a key press; null for a key the desktop would not take (a bare letter would block typing). */
+  /**
+   * "Control+Alt+M" from a key press. The letter is what the key says (e.key), so on a German
+   * keyboard the key labelled Y gives Y, not Z; unverified that the desktop then fires that same key.
+   * Null while only modifiers are down, or for a key with no accelerator name or no Ctrl/Alt/Super.
+   */
   function accelerator(e: KeyboardEvent): string | null {
-    if (/^(Control|Shift|Alt|Meta)(Left|Right)$/.test(e.code)) return null;
-    const key = /^Key.$/.test(e.code) ? e.code.slice(3) : /^Digit.$/.test(e.code) ? e.code.slice(5) : e.code;
-    const mods = [e.ctrlKey && 'Control', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Super'].filter(Boolean);
-    if (!mods.length && !/^F([1-9]|1\d|2[0-4])$/.test(key)) return null;
-    return [...mods, key].join('+');
+    const fkey = /^F([1-9]|1\d|2[0-4])$/.test(e.code) ? e.code : null;
+    const char = /^[a-z0-9]$/i.test(e.key) ? e.key.toUpperCase() : (e.code.match(/^(?:Key|Digit)(.)$/)?.[1] ?? null);
+    const key = fkey ?? char;
+    if (/^(Control|Shift|Alt|Meta)/.test(e.code)) return null;
+    if (!key) return '';
+    const mods = [e.ctrlKey && 'Control', e.altKey && 'Alt', e.metaKey && 'Super'].filter(Boolean);
+    if (!mods.length && !fkey) return '';
+    return [...mods, e.shiftKey && 'Shift', key].filter(Boolean).join('+');
   }
 
   async function setDesktopKey(name: DesktopKey, key: string | null) {
-    taken = null;
+    notUsable = taken = null;
     const next = { ...$state.snapshot(s.desktopKeys), [name]: key };
-    if ((await desktop?.setKeys(next))?.length) {
+    const refused = await app.applyDesktopKeys(next);
+    // Another key that stays refused is not this one's fault; the old key of this one is still registered.
+    app.desktopKeysRefused = refused.filter((n) => n !== name);
+    if (refused.includes(name)) {
       taken = name;
       return;
     }
@@ -148,7 +159,10 @@
       const name = capturingDesktop;
       const key = e.key === 'Escape' ? null : accelerator(e);
       if (e.key === 'Escape') capturingDesktop = null;
-      else if (key) {
+      else if (key === '') {
+        capturingDesktop = null;
+        notUsable = name;
+      } else if (key) {
         capturingDesktop = null;
         void setDesktopKey(name, key);
       }
@@ -253,9 +267,13 @@
             <button class="btn quiet" onclick={() => setDesktopKey(name, null)}>None</button>
           {/if}
         </div>
-        {#if taken === name}<p class="hint">This key is taken</p>{/if}
+        {#if taken === name || app.desktopKeysRefused.includes(name)}
+          <p class="hint">This key is taken</p>
+        {:else if notUsable === name}
+          <p class="hint">This key cannot be used</p>
+        {/if}
       {/each}
-      <p class="hint">Work while another window has the focus. A key needs Ctrl, Alt or Super, unless it is F1 to F24.</p>
+      <p class="hint">Work while another window has the focus. A key needs Ctrl, Alt or Super, unless it is F1 to F24. Only letters, digits and F-keys.</p>
     </section>
   {/if}
 

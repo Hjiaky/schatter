@@ -1,7 +1,7 @@
 import { importIdentity, loadIdentity, saveIdentity, type Identity } from './identity';
 import { filesLabel } from './files';
 import { plainText } from './markup';
-import { MAX_NAME_LEN, type ChannelKind, type Message } from './protocol';
+import { MAX_NAME_LEN, type ChannelKind, type DesktopKey, type Message } from './protocol';
 import { ServerConn, type ConnHooks } from './server.svelte';
 import { LocalSounds } from './sounds.svelte';
 import { Settings } from './settings.svelte';
@@ -111,6 +111,16 @@ export class App {
     if (this.identity.name) this.start();
   }
 
+  /** Saved global keys that the desktop could not register (another program holds them). */
+  desktopKeysRefused = $state<DesktopKey[]>([]);
+
+  /** Registers the keys; resolves to the names refused. */
+  async applyDesktopKeys(keys: Record<DesktopKey, string | null>): Promise<DesktopKey[]> {
+    const refused = (await window.schatterDesktop?.setKeys($state.snapshot(keys))) ?? [];
+    this.desktopKeysRefused = refused;
+    return refused;
+  }
+
   /** In the desktop app: tell the tray the voice state and unread count, and take its keys. */
   private bridgeDesktop(): void {
     const desktop = typeof window !== 'undefined' ? window.schatterDesktop : undefined;
@@ -123,7 +133,7 @@ export class App {
       // Direct messages already count in mentionTotal: a message to us is always a ping.
       $effect(() => desktop.setUnread(this.mentionTotal));
     });
-    void desktop.setKeys($state.snapshot(this.settings.data.desktopKeys));
+    void this.applyDesktopKeys(this.settings.data.desktopKeys);
     desktop.onKey((k) => {
       const v = this.voice;
       if (k === 'leave') v.leave();

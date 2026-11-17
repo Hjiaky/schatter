@@ -305,7 +305,8 @@ Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm ins
   direct message) while the window is hidden adds a white dot to the icon; reading it removes it.
 - [ ] **Global keys.** In Settings pick a key for Mute (for example `Ctrl+Alt+M`), join voice, give another
   window the focus and press it: the tray turns red. Deafen likewise. A key another program holds
-  shows "This key is taken" and the old key keeps working.
+  shows "This key is taken" and the old key keeps working. On a German keyboard pick Ctrl+Alt+Y (the
+  key labelled Y): that key, not the one labelled Z, must fire it (unverified).
 - [ ] **Close to tray.** Close the window during a call: the first time a notice says the app
   keeps running; voice goes on. A click on the tray icon (or Show) brings the window back.
 - [ ] **Quit.** Tray menu Quit and `Ctrl+Q` end the app: `pgrep -f schatter-desktop` prints nothing.
