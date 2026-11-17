@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 const rs = readFileSync(new URL('../server/src/web.rs', import.meta.url), 'utf8');
 const csp = rs.match(/const CSP: &str = "((?:[^"\\]|\\.|\\\n)*)"/)[1].replace(/\\\n\s*/g, '');
 
-const names = ['origin', 'bridge', 'permission', 'navigation', 'csp', 'single', 'tray', 'close'];
+const names = ['origin', 'bridge', 'permission', 'navigation', 'csp', 'single', 'tray', 'keys', 'keys-refused', 'key-event', 'close'];
 // CI has no display. Locally the window opens briefly.
 const args = ['.', '--auto', ...(process.env.CI ? ['--ozone-platform=headless'] : [])];
 const child = spawn('node_modules/.bin/electron', args, {
@@ -20,7 +20,7 @@ const kill = setTimeout(() => child.kill(), 60_000);
 child.on('close', (code) => {
   clearTimeout(kill);
   const lines = out.split('\n').filter((l) => l.startsWith('CHECK '));
-  console.log(out.split('\n').filter((l) => l.startsWith('TRAY ')).concat(lines).join('\n'));
+  console.log(lines.join('\n'));
   const bad = names.filter((n) => !lines.includes(`CHECK ${n} ok`));
   if (bad.length || code !== 0) {
     console.error(`failed: ${bad.join(', ') || 'exit ' + code}`);

@@ -24,6 +24,8 @@ export interface SettingsData {
   gateHold: number;
   /** KeyboardEvent.code of the push-to-talk key. */
   pttKey: string;
+  /** Electron accelerators ("Control+Alt+M") that work outside the window in the desktop app; null = none. */
+  desktopKeys: { mute: string | null; deafen: string | null };
   sounds: boolean;
   /** People without a picture get a small face that talks, instead of their initials. */
   faces: boolean;
@@ -53,6 +55,7 @@ const defaults: SettingsData = {
   gateThreshold: -45,
   gateHold: 300,
   pttKey: 'Backquote',
+  desktopKeys: { mute: null, deafen: null },
   sounds: true,
   faces: true,
   bannerFolded: false,
@@ -89,8 +92,16 @@ export interface ScreenProfile {
   hint: ScreenHint;
 }
 
+function load(): SettingsData {
+  const data = { ...defaults, ...loadJson<Partial<SettingsData>>(KEY, {}) };
+  const k = data.desktopKeys as Partial<SettingsData['desktopKeys']> | null;
+  const key = (v: unknown) => (typeof v === 'string' && v ? v : null);
+  data.desktopKeys = { mute: key(k?.mute), deafen: key(k?.deafen) };
+  return data;
+}
+
 export class Settings {
-  data = $state<SettingsData>({ ...defaults, ...loadJson<Partial<SettingsData>>(KEY, {}) });
+  data = $state<SettingsData>(load());
 
   save(): void {
     saveJson(KEY, $state.snapshot(this.data));

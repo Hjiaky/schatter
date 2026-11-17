@@ -123,6 +123,7 @@ export class App {
       // Direct messages already count in mentionTotal: a message to us is always a ping.
       $effect(() => desktop.setUnread(this.mentionTotal));
     });
+    void desktop.setKeys($state.snapshot(this.settings.data.desktopKeys));
     desktop.onKey((k) => {
       const v = this.voice;
       if (k === 'leave') v.leave();

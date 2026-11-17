@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { app, BrowserWindow, desktopCapturer, ipcMain, Menu, net, Notification, protocol, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, Menu, net, Notification, protocol, session, shell, Tray } from 'electron';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -66,7 +66,6 @@ function setupTray(win) {
     tray.setToolTip(`Schatter: ${TOOLTIPS[state]}`);
     if (auto) {
       trayLines.push(shown);
-      console.log(`TRAY ${shown}`);
     }
   };
   const key = (k) => () => win.webContents.send('key', k);
@@ -155,7 +154,29 @@ function start() {
 
     // Later tasks fill these in; until then the page's messages are dropped.
     ipcMain.on('version', (e) => (e.returnValue = app.getVersion()));
-    ipcMain.handle('keys', () => []);
+    // Global keys: the new accelerator is tried first, the old one is dropped only if that worked.
+    const held = { mute: null, deafen: null };
+    ipcMain.handle('keys', (_e, keys) => {
+      const refused = [];
+      for (const name of Object.keys(held)) {
+        const want = typeof keys?.[name] === 'string' && keys[name] ? keys[name] : null;
+        if (want === held[name]) continue;
+        if (want) {
+          let ok = false;
+          try {
+            ok = globalShortcut.register(want, () => win.webContents.send('key', name));
+          } catch {} // an accelerator Electron cannot parse throws
+          if (!ok) {
+            refused.push(name);
+            continue;
+          }
+        }
+        if (held[name]) globalShortcut.unregister(held[name]);
+        held[name] = want;
+      }
+      return refused;
+    });
+    app.on('will-quit', () => globalShortcut.unregisterAll());
 
     win = new BrowserWindow({
       width: 1100,
@@ -252,7 +273,23 @@ async function runChecks(win) {
     await new Promise((r) => setTimeout(r, 300));
     return trayLines.includes('muted nodot') && trayLines.includes('muted dot') ? '' : `saw ${trayLines}`;
   });
+  await check('keys', async () => {
+    const r = await run(`schatterDesktop.setKeys({ mute: 'Control+Alt+F11', deafen: null })`);
+    return r.length === 0 && globalShortcut.isRegistered('Control+Alt+F11') ? '' : `refused ${r}`;
+  });
+  await check('keys-refused', async () => {
+    const r = await run(`schatterDesktop.setKeys({ mute: 'not a key', deafen: null })`);
+    return r.join() === 'mute' && globalShortcut.isRegistered('Control+Alt+F11') ? '' : `got ${r}`;
+  });
+  await check('key-event', async () => {
+    await run(`window.gotKeys = []; schatterDesktop.onKey((k) => gotKeys.push(k))`);
+    wc.send('key', 'mute');
+    await new Promise((r) => setTimeout(r, 300));
+    const got = await run('gotKeys');
+    return got.join() === 'mute' ? '' : `page got ${got}`;
+  });
   await check('close', async () => {
+    win.show();
     win.close();
     if (win.isDestroyed() || win.isVisible()) return 'close did not just hide the window';
     app.emit('before-quit'); // what the tray's Quit does through app.quit()

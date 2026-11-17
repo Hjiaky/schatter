@@ -1,7 +1,7 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
   import { exportIdentity } from '../lib/identity';
-  import { MAX_NAME_LEN } from '../lib/protocol';
+  import { type DesktopKey, MAX_NAME_LEN } from '../lib/protocol';
   import { GATE_MAX_DB, GATE_MIN_DB, keyLabel } from '../lib/settings.svelte';
   import { copyText, shortId } from '../lib/util';
   import Avatar from './Avatar.svelte';
@@ -18,6 +18,9 @@
   let imported = $state(false);
   let devices = $state<MediaDeviceInfo[]>([]);
   let capturing = $state(false);
+  const desktop = window.schatterDesktop;
+  let capturingDesktop = $state<DesktopKey | null>(null);
+  let taken = $state<DesktopKey | null>(null);
   let fileInput = $state<HTMLInputElement>();
 
   /** Where a level in dBFS sits on the meter, in percent. */
@@ -118,7 +121,39 @@
     void voice.applyScreenSettings();
   }
 
+  /** "Control+Alt+M" from a key press; null for a key the desktop would not take (a bare letter would block typing). */
+  function accelerator(e: KeyboardEvent): string | null {
+    if (/^(Control|Shift|Alt|Meta)(Left|Right)$/.test(e.code)) return null;
+    const key = /^Key.$/.test(e.code) ? e.code.slice(3) : /^Digit.$/.test(e.code) ? e.code.slice(5) : e.code;
+    const mods = [e.ctrlKey && 'Control', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Super'].filter(Boolean);
+    if (!mods.length && !/^F([1-9]|1\d|2[0-4])$/.test(key)) return null;
+    return [...mods, key].join('+');
+  }
+
+  async function setDesktopKey(name: DesktopKey, key: string | null) {
+    taken = null;
+    const next = { ...$state.snapshot(s.desktopKeys), [name]: key };
+    if ((await desktop?.setKeys(next))?.length) {
+      taken = name;
+      return;
+    }
+    s.desktopKeys = next;
+    app.settings.save();
+  }
+
   function captureKey(e: KeyboardEvent) {
+    if (capturingDesktop) {
+      e.preventDefault();
+      e.stopPropagation();
+      const name = capturingDesktop;
+      const key = e.key === 'Escape' ? null : accelerator(e);
+      if (e.key === 'Escape') capturingDesktop = null;
+      else if (key) {
+        capturingDesktop = null;
+        void setDesktopKey(name, key);
+      }
+      return;
+    }
     if (!capturing) return;
     e.preventDefault();
     e.stopPropagation();
@@ -204,6 +239,25 @@
     {#if importError}<p class="error-text" role="alert">{importError}</p>{/if}
     {#if imported}<p class="hint" role="status">Identity imported. Reconnecting as {app.identity.name}.</p>{/if}
   </section>
+
+  {#if desktop}
+    <section>
+      <h3>Keys outside the window</h3>
+      {#each [['mute', 'Mute'], ['deafen', 'Deafen']] as const as [name, label] (name)}
+        <div class="line">
+          <span class="grow">{label}</span>
+          <button class="btn" data-testid="desktop-key-{name}" onclick={() => (capturingDesktop = name)}>
+            {capturingDesktop === name ? 'Press a key' : (s.desktopKeys[name] ?? 'None')}
+          </button>
+          {#if s.desktopKeys[name]}
+            <button class="btn quiet" onclick={() => setDesktopKey(name, null)}>None</button>
+          {/if}
+        </div>
+        {#if taken === name}<p class="hint">This key is taken</p>{/if}
+      {/each}
+      <p class="hint">Work while another window has the focus. A key needs Ctrl, Alt or Super, unless it is F1 to F24.</p>
+    </section>
+  {/if}
 
   <section>
     <h3>Voice</h3>
