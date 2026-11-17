@@ -27,6 +27,11 @@ where it is going. Sections marked **planned** are not implemented.
    for voice).
 5. **Nothing phones home.** No telemetry, no CDN, no external fonts, no STUN
    or TURN service operated by someone else.
+6. **The server trusts no client.** The code is public, so the client in this
+   repository is one of many, and some of the others will be wrong or
+   hostile. Whatever arrives is checked, bounded and paid for on the server,
+   as if nothing had checked it before. See
+   [Clients are not trusted](#clients-are-not-trusted).
 
 ## Components
 
@@ -38,7 +43,8 @@ where it is going. Sections marked **planned** are not implemented.
   ┌──────────────────────────── schatter (server/, Rust) ──────────────────┐
   │ web.rs    embedded client, /ws upgrade, /api/info                      │
   │ desktop.rs  desktop app packages from data/desktop (scanned at start)  │
-  │ ws.rs     handshake, request dispatch, permissions, rate limits        │
+  │ ws.rs     handshake, request dispatch, permissions, every check        │
+  │ budget.rs what one member may ask for in a given time                  │
   │ app.rs    sessions, presence, voice membership, broadcast              │
   │ voice.rs  SFU: forwards Opus packets between participants (str0m)      │
   │ db.rs     SQLite: members, channels, messages, invites                 │
@@ -259,18 +265,67 @@ permissions are **planned**.
   needs no origin checks: a connection is worth exactly the key that signed
   its handshake.
 
+### Clients are not trusted
+
+Schatter is free software and its protocol is written down, so other clients
+are a certainty: forks, scripts, bots, half-finished ports, and some written
+to do harm. The server cannot tell them from the client in this repository
+and does not try. It never relies on what a client would or would not do.
+This is the first thing to hold a change to the server against:
+
+1. **Every field of every frame is checked on the server** before it is used,
+   stored or passed on: its type, its length, its range, its form. A check in
+   the client is a convenience for the person using it and protects nothing.
+2. **Everything has an end.** Every text has a longest length, every list a
+   most, every number a range. Nothing a member can add to grows without
+   one: not a table, not a list in `ready`, not a single frame.
+3. **Authority is decided here, at every request,** from what the database
+   says now. Not from what the client claims, and not from what was true
+   when it connected.
+4. **Whatever costs has a budget, and the budget is the member's.** What is
+   stored, what goes out to others and what makes the server work is counted
+   per member, across all their connections and across reconnects. More
+   connections are not more of anything.
+5. **What changes nothing tells nobody.** Asking for the state that already
+   holds, or naming something that does not exist, is not broadcast and not
+   logged.
+6. **No input ends the server.** Nothing a client sends is indexed, unwrapped
+   or calculated with unchecked. A failure ends that request, at worst that
+   connection or that voice session, never the process.
+7. **What is passed on, an honest client can take.** The server is what
+   stands between one client and all the others: it does not hand on what
+   would mislead or break them (a time no browser can show or would round
+   before checking a signature over it, a name that renders as another).
+8. **Refusals say little.** An error quotes at most a few hundred bytes of
+   what was sent, and what someone may not see is refused in the same words
+   as what does not exist.
+9. **Each of these is tested by breaking it.** A new request comes with a
+   test in `server/tests/protocol.rs` in which a client does what the
+   official one never would.
+
 ### Abuse resistance
 
 The server is on the open internet; members are invited but not trusted.
+What the rules above amount to today:
 
 - **Connections.** Capped in total and per client address before any
   request is read. Request headers must arrive within 10 seconds, TLS
   handshakes within 10, and a connection the client sends nothing on is
   closed after 60. HTTP/1.1 only.
-- **Requests.** Every connection has a request budget; when it is used up
-  the server stops reading from it, so a flood backs up into the sender's own
-  buffers. Stricter budgets apply to what is stored or fans out to everyone:
-  messages, renames, voice joins. A user may hold at most 8 connections.
+- **Requests.** Every member has a request budget that every frame they
+  send counts against, a ping or a malformed one included; when it is used up
+  the server stops reading from them, so a flood backs up into the sender's
+  own buffers. Stricter budgets apply to what is stored or fans out to
+  everyone: messages, reactions, renames, voice joins, muting, actions, new
+  conversations. The budgets are the member's (`budget.rs`): their
+  connections, at most 8, share them, and a new connection starts with what
+  the last one left. Connecting has a budget too, because every arrival is
+  sent the whole server and told to everyone.
+- **Sizes and ranges.** A frame is at most 354 kB. Every time a client names
+  lies between 1970 and the last date a browser can show, so a signature the
+  server accepted is one every client can check. A member blocks at most
+  1000 people and holds at most 50 invites that still work (a moderator
+  1000); the lists of invites and of bans show the newest 1000.
 - **Memory.** Unsent data per connection is capped at 8 MB; a client that
   does not read what it is sent is disconnected.
 - **Voice.** Upstream media is capped per track (voice 640 kbit/s, screen
@@ -282,7 +337,9 @@ The server is on the open internet; members are invited but not trusted.
 - **Storage.** The data directory is created private to the server's user,
   the database file is owner-only. It contains the server's private key.
 
-Known gaps, in the order they should be closed:
+Known gaps, in the order they should be closed. The first four are about
+who gets in; the rest are what a member, or a flood from outside, can still
+cost the server:
 
 1. Members can be timed out, kicked and banned, and invites listed and
    revoked. A ban holds a key, and keys are free: what keeps someone out is
@@ -298,6 +355,18 @@ Known gaps, in the order they should be closed:
    filtering, but per-source limits would raise the bar.
 4. The server key and all messages are in the database in plain text; a
    backup is as sensitive as the server.
+5. Text has no daily allowance the way files have. A member's message budget
+   (two a second, 4000 characters each) is enough to write gigabytes a day
+   into the database. A moderator's ban with purge empties them; nothing
+   stops it before someone notices.
+6. The database is one connection behind a lock. Reading is cheap but not
+   free: enough identities asking for history at once make everyone wait.
+7. Connections are capped per address at any one time, not per address over
+   time. Opening and dropping them costs a TLS handshake each.
+8. `ready` lists every member, and what changes what someone may see sends
+   it again to everyone online. Fine for hundreds, not for tens of thousands.
+9. The audit log and the table of bans only grow: by at most one entry a
+   second for each moderator, which is slow and signed, but without an end.
 
 ## Encryption
 

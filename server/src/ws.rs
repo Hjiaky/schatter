@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::Result;
 use axum::extract::ws::{Message as WsMessage, WebSocket};
@@ -12,6 +12,7 @@ use tokio::sync::mpsc;
 
 use crate::app::{App, Out, Outbox, Perm};
 use crate::auth;
+use crate::budget::{Budgets, TokenBucket};
 use crate::db::{self, Audit, InsertMessage, NewMessage, Page};
 use crate::files::Refused;
 use crate::proto::*;
@@ -33,9 +34,19 @@ struct Reject {
 
 impl Reject {
     fn new(code: &'static str, message: impl Into<String>) -> Self {
+        // A message may quote what the client sent; never at length.
+        let mut message = message.into();
+        if message.len() > MAX_ERROR_LEN {
+            let cut = (0..=MAX_ERROR_LEN)
+                .rev()
+                .find(|at| message.is_char_boundary(*at))
+                .unwrap_or(0);
+            message.truncate(cut);
+            message.push('…');
+        }
         Self {
             code,
-            message: message.into(),
+            message,
             r#ref: None,
         }
     }
@@ -48,8 +59,12 @@ impl Reject {
     fn not_found(what: &str) -> Self {
         Self::new("not_found", format!("{what} not found."))
     }
+    /// Names the request the error is about. An id longer than any valid
+    /// one is not echoed.
     fn with_ref(mut self, r: &str) -> Self {
-        self.r#ref = Some(r.to_owned());
+        if r.len() <= MAX_REF_LEN {
+            self.r#ref = Some(r.to_owned());
+        }
         self
     }
     fn into_msg(self) -> ServerMsg {
@@ -70,6 +85,10 @@ impl From<anyhow::Error> for Reject {
 
 type Reply<T = ()> = std::result::Result<T, Reject>;
 
+/// Bytes of an error's text and of the id it refers to.
+const MAX_ERROR_LEN: usize = 300;
+const MAX_REF_LEN: usize = 64;
+
 pub async fn handle(app: Arc<App>, socket: WebSocket, ip: Option<IpAddr>) {
     let (mut sink, mut stream) = socket.split();
 
@@ -85,6 +104,19 @@ pub async fn handle(app: Arc<App>, socket: WebSocket, ip: Option<IpAddr>) {
             return;
         }
     };
+
+    // Coming and going is told to everyone and each arrival is sent the
+    // whole server, so a member can only connect so often.
+    let budgets = app.budgets(&user.id);
+    if !budgets.logins.take() {
+        let reject = Reject::new(
+            "rate_limited",
+            "This identity is connecting too often. Try again in a moment.",
+        );
+        let _ = send(&mut sink, &reject.into_msg()).await;
+        let _ = sink.close().await;
+        return;
+    }
 
     let (outbox, rx) = Outbox::new();
     let Some((session, came_online)) = app.register(&user.id, outbox.clone(), ip) else {
@@ -102,14 +134,7 @@ pub async fn handle(app: Arc<App>, socket: WebSocket, ip: Option<IpAddr>) {
         app: app.clone(),
         session,
         user: user.id.clone(),
-        requests: TokenBucket::new(60.0, 30.0),
-        messages: TokenBucket::new(8.0, 2.0),
-        voice: TokenBucket::new(4.0, 0.5),
-        profile: TokenBucket::new(3.0, 0.2),
-        actions: TokenBucket::new(30.0, 1.0),
-        reactions: TokenBucket::new(20.0, 2.0),
-        // Five new conversations, then one more every two minutes.
-        new_dms: TokenBucket::new(5.0, 1.0 / 120.0),
+        budgets,
     };
     tokio::select! {
         result = conn.run(user, came_online, &mut stream) => {
@@ -166,18 +191,40 @@ async fn send(sink: &mut Sink, msg: &ServerMsg) -> Result<()> {
     Ok(())
 }
 
-/// Next JSON frame from the client, `None` when the connection is over.
-async fn next_msg(stream: &mut Stream) -> Option<Result<ClientMsg, serde_json::Error>> {
+/// What a client sent.
+enum Incoming {
+    Msg(ClientMsg),
+    Malformed(serde_json::Error),
+    /// A ping, a pong or a binary frame: nothing to act on, but read and
+    /// therefore counted like everything else.
+    Other,
+}
+
+/// Next frame from the client, `None` when the connection is over.
+async fn next_frame(stream: &mut Stream) -> Option<Incoming> {
+    // Clients answer our pings, so silence this long means the peer is
+    // gone and the connection is only holding resources.
+    let frame = tokio::time::timeout(IDLE_TIMEOUT, stream.next())
+        .await
+        .ok()?;
+    match frame? {
+        Ok(WsMessage::Text(text)) => Some(match serde_json::from_str(text.as_str()) {
+            Ok(msg) => Incoming::Msg(msg),
+            Err(e) => Incoming::Malformed(e),
+        }),
+        Ok(WsMessage::Close(_)) | Err(_) => None,
+        Ok(_) => Some(Incoming::Other),
+    }
+}
+
+/// Next JSON frame during the handshake, which the caller puts a time limit
+/// on. `None`: the connection is over or the frame was not one.
+async fn next_msg(stream: &mut Stream) -> Option<ClientMsg> {
     loop {
-        // Clients answer our pings, so silence this long means the peer is
-        // gone and the connection is only holding resources.
-        let frame = tokio::time::timeout(IDLE_TIMEOUT, stream.next())
-            .await
-            .ok()?;
-        match frame? {
-            Ok(WsMessage::Text(text)) => return Some(serde_json::from_str(text.as_str())),
-            Ok(WsMessage::Close(_)) | Err(_) => return None,
-            Ok(_) => continue, // ping/pong/binary
+        match next_frame(stream).await? {
+            Incoming::Msg(msg) => return Some(msg),
+            Incoming::Malformed(_) => return None,
+            Incoming::Other => continue,
         }
     }
 }
@@ -190,9 +237,9 @@ async fn handshake(
     stream: &mut Stream,
     ip: Option<IpAddr>,
 ) -> Result<Option<Member>> {
-    let Some(Ok(ClientMsg::Hello {
+    let Some(ClientMsg::Hello {
         nonce: client_nonce,
-    })) = next_msg(stream).await
+    }) = next_msg(stream).await
     else {
         return Ok(None);
     };
@@ -216,14 +263,14 @@ async fn handshake(
     )
     .await?;
 
-    let Some(Ok(ClientMsg::Auth {
+    let Some(ClientMsg::Auth {
         user,
         sig,
         name,
         host,
         invite,
         claim,
-    })) = next_msg(stream).await
+    }) = next_msg(stream).await
     else {
         return Ok(None);
     };
@@ -449,16 +496,8 @@ struct Conn {
     app: Arc<App>,
     session: SessionId,
     user: String,
-    /// Everything a client sends. When exhausted, reading simply pauses, so
-    /// a flood backs up into the sender's own network buffers.
-    requests: TokenBucket,
-    /// Stricter budgets for things that are stored or fan out to everyone.
-    messages: TokenBucket,
-    voice: TokenBucket,
-    profile: TokenBucket,
-    actions: TokenBucket,
-    reactions: TokenBucket,
-    new_dms: TokenBucket,
+    /// The member's budgets, shared with their other connections.
+    budgets: Arc<Budgets>,
 }
 
 impl Conn {
@@ -473,10 +512,11 @@ impl Conn {
             app.broadcast(&ServerMsg::Member { member: me });
         }
 
-        while let Some(msg) = next_msg(stream).await {
-            self.requests.acquire().await;
-            let result = match msg {
-                Ok(msg) => {
+        while let Some(incoming) = next_frame(stream).await {
+            self.budgets.requests.acquire().await;
+            let result = match incoming {
+                Incoming::Other => continue,
+                Incoming::Msg(msg) => {
                     // Writing and joining voice show that someone is there;
                     // for everything quieter the client says so itself.
                     if matches!(
@@ -487,7 +527,7 @@ impl Conn {
                     }
                     self.dispatch(msg)
                 }
-                Err(e) => Err(Reject::bad(format!("Malformed message: {e}"))),
+                Incoming::Malformed(e) => Err(Reject::bad(format!("Malformed message: {e}"))),
             };
             if let Err(reject) = result {
                 app.send_to(self.session, &reject.into_msg());
@@ -707,7 +747,7 @@ impl Conn {
             }
 
             ClientMsg::SetAvatar { data } => {
-                self.limit(&self.profile)?;
+                self.limit(&self.budgets.profile)?;
                 let image = data.as_deref().map(check_image).transpose()?;
                 let image = image
                     .as_ref()
@@ -724,7 +764,7 @@ impl Conn {
             } => {
                 require(&me, Role::Admin)?;
                 // Filling a board is many uploads in a row.
-                self.limit(&self.actions)?;
+                self.limit(&self.budgets.actions)?;
                 let (name, role) = check_sound(&name, color.as_deref(), role)?;
                 let (file, mime, data) = check_sound_file(&data)?;
                 let sound = Sound {
@@ -789,7 +829,7 @@ impl Conn {
 
             ClientMsg::SetIcon { data } => {
                 require(&me, Role::Owner)?;
-                self.limit(&self.profile)?;
+                self.limit(&self.budgets.profile)?;
                 let image = data.as_deref().map(check_image).transpose()?;
                 let hash = image.as_ref().map(|(hash, _, _)| hash.clone());
                 let image = image
@@ -898,7 +938,7 @@ impl Conn {
                             "This person does not take direct messages.",
                         ));
                     }
-                    self.limit(&self.new_dms)?;
+                    self.limit(&self.budgets.new_dms)?;
                     app.db.open_dm(&channel, &self.user, &user)?;
                 }
                 if let Some(dm) = app.db.dm(&channel, &self.user)? {
@@ -908,16 +948,25 @@ impl Conn {
             }
 
             ClientMsg::Block { user, on } => {
-                self.limit(&self.profile)?;
+                self.limit(&self.budgets.profile)?;
                 if user == self.user || !auth::is_hex(&user, 64) {
                     return Err(Reject::bad("Invalid user id."));
+                }
+                // The list is sent whole with every `ready`.
+                if on {
+                    let blocked = app.db.blocked_by(&self.user)?;
+                    if blocked.len() >= MAX_BLOCKS && !blocked.contains(&user) {
+                        return Err(Reject::bad(format!(
+                            "You can block at most {MAX_BLOCKS} people."
+                        )));
+                    }
                 }
                 app.db.set_block(&self.user, &user, on)?;
                 self.send_dm_settings()
             }
 
             ClientMsg::DmPolicy { allow } => {
-                self.limit(&self.profile)?;
+                self.limit(&self.budgets.profile)?;
                 let open = match allow.as_str() {
                     "everyone" => true,
                     "nobody" => false,
@@ -949,7 +998,7 @@ impl Conn {
             }
 
             ClientMsg::NotifySet { scope, level } => {
-                self.limit(&self.profile)?;
+                self.limit(&self.budgets.profile)?;
                 if scope != "server" {
                     self.channel(&me, &scope, ChannelKind::Text, Perm::View)?;
                 }
@@ -981,7 +1030,7 @@ impl Conn {
             }
 
             ClientMsg::SetName { name } => {
-                self.limit(&self.profile)?;
+                self.limit(&self.budgets.profile)?;
                 let name = clean_name(&name, MAX_NAME_LEN)
                     .ok_or_else(|| Reject::bad("Names must be 1–32 characters."))?;
                 app.db.set_user_name(&self.user, &name)?;
@@ -1012,7 +1061,7 @@ impl Conn {
             ClientMsg::SetRole { user, role } => self.legacy(&me, Action::Role { user, role }),
 
             ClientMsg::VoiceJoin { channel, sdp } => {
-                self.limit(&self.voice)?;
+                self.limit(&self.budgets.voice)?;
                 active(&me)?;
                 let joined = self.channel(&me, &channel, ChannelKind::Voice, Perm::View)?;
                 if sdp.len() > 32 * 1024 {
@@ -1037,12 +1086,13 @@ impl Conn {
             }
 
             ClientMsg::VoiceState { muted, deafened } => {
+                self.limit(&self.budgets.voice_state)?;
                 app.voice_set_state(self.session, muted, deafened);
                 Ok(())
             }
 
             ClientMsg::ScreenStart { audio } => {
-                self.limit(&self.voice)?;
+                self.limit(&self.budgets.voice)?;
                 active(&me)?;
                 if let Some(channel) = app.voice_channel_of(&self.user)
                     && !app.allowed(&me, Perm::Share, &channel)
@@ -1081,7 +1131,7 @@ impl Conn {
                 "This server does not take uploads.",
             ));
         }
-        self.limit(&self.actions)?;
+        self.limit(&self.budgets.actions)?;
         if !valid_id(id) || !auth::is_hex(sha256, 64) {
             return Err(Reject::bad("Invalid file."));
         }
@@ -1148,13 +1198,14 @@ impl Conn {
 
     /// A signed action: checked, applied and acknowledged with `acted`.
     fn act(&self, me: &Member, id: &str, ts: i64, act: &str, sig: &str) -> Reply {
-        self.limit(&self.actions)?;
+        self.limit(&self.budgets.actions)?;
         if !valid_id(id) {
             return Err(Reject::bad("Invalid action id."));
         }
         if act.len() > MAX_META_LEN || act.contains('\n') {
             return Err(Reject::bad("Invalid action."));
         }
+        check_ts(ts)?;
         let payload = auth::act_payload(self.app.key.id(), id, ts, act);
         if !auth::verify(&self.user, &payload, sig) {
             return Err(Reject::new("bad_signature", "Signature check failed."));
@@ -1366,6 +1417,9 @@ impl Conn {
                 if until.is_some_and(|until| until <= now) {
                     return Err(Reject::bad("The ban would already be over."));
                 }
+                if until.is_some_and(|until| !valid_time(until)) {
+                    return Err(Reject::bad("A ban that long is one without an end."));
+                }
                 let purge = purge.filter(|seconds| *seconds > 0);
                 let done = self.commit_dropping(audit, |tx| {
                     db::insert_ban(tx, &user, &me.id, until, reason.as_deref())?;
@@ -1429,11 +1483,29 @@ impl Conn {
                 let expires_at = expires_in
                     .filter(|s| *s > 0)
                     .map(|s| now.saturating_add(s.saturating_mul(1000)));
+                if expires_at.is_some_and(|at| !valid_time(at)) {
+                    return Err(Reject::bad(
+                        "An invite that lasts that long is one that does not expire.",
+                    ));
+                }
                 let max_uses = max_uses.filter(|n| *n > 0);
+                // Invites are kept, listed and logged, so nobody makes them
+                // without end.
+                let most = if me.role >= Role::Mod {
+                    MAX_INVITES_PER_MOD
+                } else {
+                    MAX_INVITES_PER_MEMBER
+                };
+                if app.db.live_invites_by(&me.id)? >= most {
+                    return Err(Reject::bad(format!(
+                        "You have {most} invites that still work. Revoke some first."
+                    )));
+                }
                 // A retried action gets no second code: the client asks again
                 // with a new id.
                 if self
                     .commit(audit, |tx| {
+                        db::drop_dead_invites(tx, &me.id)?;
                         db::insert_invite(tx, &code, &me.id, max_uses, expires_at)
                     })?
                     .is_some()
@@ -1569,6 +1641,9 @@ impl Conn {
                     None => None,
                 };
                 check_color(color.as_deref())?;
+                if !app.db.groups()?.iter().any(|g| g.id == id) {
+                    return Err(Reject::not_found("Group"));
+                }
                 if self
                     .commit(audit, |tx| {
                         db::update_group(tx, &id, name.as_deref(), color.as_deref())
@@ -1581,6 +1656,9 @@ impl Conn {
 
             Action::GroupDelete { id } => {
                 require(me, Role::Admin)?;
+                if !app.db.groups()?.iter().any(|g| g.id == id) {
+                    return Err(Reject::not_found("Group"));
+                }
                 if app.db.group_in_use(&id)? {
                     return Err(Reject::bad(
                         "This group is on the access list of a channel. Take it off there first.",
@@ -1705,8 +1783,9 @@ impl Conn {
         sig: &str,
     ) -> Reply {
         let app = &self.app;
-        self.limit(&self.messages)?;
+        self.limit(&self.budgets.messages)?;
         active(me)?;
+        check_ts(ts)?;
         self.channel(me, channel, ChannelKind::Text, Perm::Send)?;
         let message = match app.db.message_ref(id)? {
             Some(message) if message.channel == channel => message,
@@ -1813,11 +1892,12 @@ impl Conn {
         sig: &str,
     ) -> Reply {
         let app = &self.app;
-        self.limit(&self.reactions)?;
+        self.limit(&self.budgets.reactions)?;
         active(me)?;
         if !is_emoji(emoji) {
             return Err(Reject::bad("Reactions are emoji."));
         }
+        check_ts(ts)?;
         self.channel(me, channel, ChannelKind::Text, Perm::React)?;
         match app.db.message_ref(id)? {
             Some(message) if message.channel == channel => {}
@@ -1851,7 +1931,8 @@ impl Conn {
     /// Deleting a message: its author, or a moderator who outranks them.
     fn delete_message(&self, me: &Member, channel: &str, id: &str, ts: i64, sig: &str) -> Reply {
         let app = &self.app;
-        self.limit(&self.actions)?;
+        self.limit(&self.budgets.actions)?;
+        check_ts(ts)?;
         self.channel(me, channel, ChannelKind::Text, Perm::View)?;
         let author = match app.db.message_ref(id)? {
             Some(message) if message.channel == channel => message.author,
@@ -1917,7 +1998,7 @@ impl Conn {
         sig: &str,
     ) -> Reply {
         let app = &self.app;
-        if !self.messages.take() {
+        if !self.budgets.messages.take() {
             return Err(Reject::new(
                 "rate_limited",
                 "You are sending messages too quickly.",
@@ -1927,6 +2008,7 @@ impl Conn {
         if !valid_id(id) {
             return Err(Reject::bad("Invalid message id."));
         }
+        check_ts(ts)?;
         let target = self.channel(me, channel, ChannelKind::Text, Perm::Send)?;
         let peer = self.dm_peer(channel)?;
         if let Some(peer) = &peer {
@@ -2207,6 +2289,21 @@ fn check_reason(reason: Option<&str>) -> Reply {
     }
 }
 
+/// A time a client names (unix ms): the author's clock in what they sign,
+/// or when something is to end. Whatever passes is a date every client can
+/// show and a number none of them rounds, so a signature the server
+/// accepted also verifies for them.
+fn valid_time(ts: i64) -> bool {
+    (0..=MAX_TIME_MS).contains(&ts)
+}
+
+fn check_ts(ts: i64) -> Reply {
+    if !valid_time(ts) {
+        return Err(Reject::bad("Invalid timestamp."));
+    }
+    Ok(())
+}
+
 /// Client-chosen ids of messages and actions.
 fn valid_id(id: &str) -> bool {
     (16..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -2425,51 +2522,6 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// Simple per-connection rate limiter.
-struct TokenBucket {
-    capacity: f64,
-    per_second: f64,
-    state: std::sync::Mutex<(f64, Instant)>,
-}
-
-impl TokenBucket {
-    fn new(capacity: f64, per_second: f64) -> Self {
-        Self {
-            capacity,
-            per_second,
-            state: std::sync::Mutex::new((capacity, Instant::now())),
-        }
-    }
-
-    fn take(&self) -> bool {
-        self.try_take().is_ok()
-    }
-
-    /// Takes a token, or says how long until one is available.
-    fn try_take(&self) -> Result<(), Duration> {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        let refill = now.duration_since(state.1).as_secs_f64() * self.per_second;
-        state.0 = (state.0 + refill).min(self.capacity);
-        state.1 = now;
-        if state.0 >= 1.0 {
-            state.0 -= 1.0;
-            Ok(())
-        } else if self.per_second > 0.0 {
-            Err(Duration::from_secs_f64((1.0 - state.0) / self.per_second))
-        } else {
-            Err(Duration::MAX)
-        }
-    }
-
-    /// Waits until a token is available.
-    async fn acquire(&self) {
-        while let Err(wait) = self.try_take() {
-            tokio::time::sleep(wait).await;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2615,15 +2667,6 @@ mod tests {
             seen += 1;
         }
         assert!(seen > 1500);
-    }
-
-    #[test]
-    fn bucket_allows_bursts_then_limits() {
-        let bucket = TokenBucket::new(3.0, 0.0);
-        assert!(bucket.take());
-        assert!(bucket.take());
-        assert!(bucket.take());
-        assert!(!bucket.take());
     }
 
     #[test]

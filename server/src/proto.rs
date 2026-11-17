@@ -46,6 +46,22 @@ pub const MAX_MESSAGES_GET: usize = 50;
 /// Different emoji one message can carry as reactions.
 pub const MAX_REACTION_EMOJI: usize = 20;
 
+/// The latest time a client may name (unix ms): the last one a JavaScript
+/// `Date` can hold, and well inside the integers a JSON number carries
+/// exactly. Beyond it a browser would show no date, and would round the
+/// number it then checks a signature over.
+pub const MAX_TIME_MS: i64 = 8_640_000_000_000_000;
+
+/// People one member can block.
+pub const MAX_BLOCKS: usize = 1000;
+/// Invites that still work which one person can have made: a member where
+/// members may invite, and a moderator or above.
+pub const MAX_INVITES_PER_MEMBER: usize = 50;
+pub const MAX_INVITES_PER_MOD: usize = 1000;
+/// Entries in the list of invites and in the list of bans. Both go out as
+/// one frame, which has to stay far below what a connection may have queued.
+pub const MAX_LIST: usize = 1000;
+
 /// Longest timeout a moderator can give, in milliseconds.
 pub const MAX_TIMEOUT_MS: i64 = 28 * 24 * 3600 * 1000;
 pub const MAX_REASON_LEN: usize = 200;

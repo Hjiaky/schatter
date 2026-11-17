@@ -1,0 +1,150 @@
+//! What one member may ask of the server in a given time.
+//!
+//! Anyone can write a client, so nothing here relies on a client behaving.
+//! Budgets belong to the member, not to a connection: all their connections
+//! draw on the same ones, and closing a connection and opening another
+//! brings nothing back.
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+pub struct TokenBucket {
+    capacity: f64,
+    per_second: f64,
+    state: Mutex<(f64, Instant)>,
+}
+
+impl TokenBucket {
+    pub fn new(capacity: f64, per_second: f64) -> Self {
+        Self {
+            capacity,
+            per_second,
+            state: Mutex::new((capacity, Instant::now())),
+        }
+    }
+
+    pub fn take(&self) -> bool {
+        self.try_take().is_ok()
+    }
+
+    /// Brings the bucket up to `now` and returns what is in it.
+    fn refilled(&self, state: &mut (f64, Instant), now: Instant) -> f64 {
+        let refill = now.duration_since(state.1).as_secs_f64() * self.per_second;
+        state.0 = (state.0 + refill).min(self.capacity);
+        state.1 = now;
+        state.0
+    }
+
+    /// Takes a token, or says how long until one is available.
+    pub fn try_take(&self) -> Result<(), Duration> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let tokens = self.refilled(&mut state, Instant::now());
+        if tokens >= 1.0 {
+            state.0 -= 1.0;
+            Ok(())
+        } else if self.per_second > 0.0 {
+            Err(Duration::from_secs_f64((1.0 - tokens) / self.per_second))
+        } else {
+            Err(Duration::MAX)
+        }
+    }
+
+    /// Waits until a token is available.
+    pub async fn acquire(&self) {
+        while let Err(wait) = self.try_take() {
+            tokio::time::sleep(wait).await;
+        }
+    }
+
+    /// Whether nothing of it is used up right now.
+    fn is_full(&self) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.refilled(&mut state, Instant::now()) >= self.capacity
+    }
+}
+
+/// The budgets of one member.
+pub struct Budgets {
+    /// Every frame a client sends, whatever is in it. When exhausted,
+    /// reading simply pauses, so a flood backs up into the sender's own
+    /// network buffers.
+    pub requests: TokenBucket,
+    /// Stricter budgets for things that are stored or fan out to everyone.
+    pub messages: TokenBucket,
+    pub voice: TokenBucket,
+    /// Muting and unmuting: told to the whole voice channel each time.
+    pub voice_state: TokenBucket,
+    pub profile: TokenBucket,
+    pub actions: TokenBucket,
+    pub reactions: TokenBucket,
+    pub new_dms: TokenBucket,
+    /// Connections opened. Each one costs a full `ready`, and the first and
+    /// the last tell everyone that the member came or went.
+    pub logins: TokenBucket,
+}
+
+impl Budgets {
+    pub fn new() -> Self {
+        Self {
+            requests: TokenBucket::new(60.0, 30.0),
+            messages: TokenBucket::new(8.0, 2.0),
+            voice: TokenBucket::new(4.0, 0.5),
+            voice_state: TokenBucket::new(10.0, 2.0),
+            profile: TokenBucket::new(3.0, 0.2),
+            actions: TokenBucket::new(30.0, 1.0),
+            reactions: TokenBucket::new(20.0, 2.0),
+            // Five new conversations, then one more every two minutes.
+            new_dms: TokenBucket::new(5.0, 1.0 / 120.0),
+            // A browser restoring its tabs, or a bad link: twenty at once,
+            // then one every two seconds. The client backs off by itself.
+            logins: TokenBucket::new(20.0, 0.5),
+        }
+    }
+
+    /// Whether forgetting these budgets would change nothing.
+    pub fn is_full(&self) -> bool {
+        [
+            &self.requests,
+            &self.messages,
+            &self.voice,
+            &self.voice_state,
+            &self.profile,
+            &self.actions,
+            &self.reactions,
+            &self.new_dms,
+            &self.logins,
+        ]
+        .iter()
+        .all(|b| b.is_full())
+    }
+}
+
+impl Default for Budgets {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bucket_allows_bursts_then_limits() {
+        let bucket = TokenBucket::new(3.0, 0.0);
+        assert!(bucket.is_full());
+        assert!(bucket.take());
+        assert!(!bucket.is_full());
+        assert!(bucket.take());
+        assert!(bucket.take());
+        assert!(!bucket.take());
+    }
+
+    #[test]
+    fn fresh_budgets_are_full_and_used_ones_are_not() {
+        let budgets = Budgets::new();
+        assert!(budgets.is_full());
+        assert!(budgets.new_dms.take());
+        assert!(!budgets.is_full());
+    }
+}

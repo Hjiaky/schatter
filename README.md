@@ -170,7 +170,10 @@ pnpm --dir client check
 ```
 
 `cargo test` covers the protocol with real WebSocket clients, a real TLS
-handshake, and thousands of malformed inputs to the voice engine. The end-to-end script drives Chromium through claiming a server,
+handshake, and thousands of malformed inputs to the voice engine. The server
+is written for clients that do not behave, since anyone can write one: the
+rules a change to it is held to are in
+[Clients are not trusted](docs/ARCHITECTURE.md#clients-are-not-trusted). The end-to-end script drives Chromium through claiming a server,
 inviting, chatting and a three-person voice call, and checks that audio
 actually arrives (needs Playwright, a built client and a built server).
 `pnpm --dir client check` checks the types and holds the stylesheets to the design

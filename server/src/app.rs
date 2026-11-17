@@ -11,6 +11,7 @@ use anyhow::Result;
 use tokio::sync::{Notify, mpsc};
 
 use crate::auth::ServerKey;
+use crate::budget::Budgets;
 use crate::config::Config;
 use crate::db::{self, Db};
 use crate::limits::Limits;
@@ -31,7 +32,8 @@ pub enum Out {
 /// off. A client that does not read must not be able to exhaust memory.
 pub const MAX_BACKLOG_BYTES: usize = 8 * 1024 * 1024;
 
-/// A user's phone, laptop and a few tabs; not a way to multiply rate limits.
+/// A user's phone, laptop and a few tabs. They share one set of budgets
+/// (`budget.rs`), so more connections are not more of anything.
 pub const MAX_SESSIONS_PER_USER: usize = 8;
 
 /// The sending half of a connection's outbound queue, with a memory budget.
@@ -266,6 +268,9 @@ pub struct App {
     /// When and from where new people were admitted to an open server.
     joins: Mutex<VecDeque<(Instant, Option<IpAddr>)>>,
     hub: Mutex<Hub>,
+    /// What each member may still ask for, by user id. Outlives their
+    /// connections; see [`App::forget_idle_budgets`].
+    budgets: Mutex<HashMap<String, Arc<Budgets>>>,
     next_session: AtomicU64,
 }
 
@@ -310,8 +315,24 @@ impl App {
                 keys: HashMap::new(),
                 member_invites,
             }),
+            budgets: Mutex::new(HashMap::new()),
             next_session: AtomicU64::new(1),
         }
+    }
+
+    /// The budgets of `user`: the same ones on every connection of theirs,
+    /// and still the same after they reconnect.
+    pub fn budgets(&self, user: &str) -> Arc<Budgets> {
+        let mut budgets = self.budgets.lock().unwrap_or_else(|e| e.into_inner());
+        budgets.entry(user.to_owned()).or_default().clone()
+    }
+
+    /// Drops the budgets nobody holds and nothing is used of: making them
+    /// anew gives the same. Keeps the map from growing with everyone who
+    /// was ever connected.
+    pub fn forget_idle_budgets(&self) {
+        let mut budgets = self.budgets.lock().unwrap_or_else(|e| e.into_inner());
+        budgets.retain(|_, b| Arc::strong_count(b) > 1 || !b.is_full());
     }
 
     fn hub(&self) -> MutexGuard<'_, Hub> {
@@ -893,6 +914,10 @@ impl App {
             let Some((user, p)) = hub.voice.iter_mut().find(|(_, p)| p.session == session) else {
                 return;
             };
+            // Saying again what everyone knows is not passed on.
+            if (p.muted, p.deafened) == (muted, deafened) {
+                return;
+            }
             p.muted = muted;
             p.deafened = deafened;
             p.state(user)
@@ -917,6 +942,10 @@ impl App {
             let Some((user, p)) = hub.voice.iter_mut().find(|(_, p)| p.session == session) else {
                 return false;
             };
+            // Stopping what is not running changes nothing and tells nobody.
+            if !share && !p.screen {
+                return true;
+            }
             p.screen = share;
             p.state(user)
         };

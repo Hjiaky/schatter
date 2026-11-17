@@ -791,14 +791,15 @@ impl Db {
             .optional()?)
     }
 
+    /// The bans in force, newest first; at most [`crate::proto::MAX_LIST`].
     pub fn bans(&self) -> Result<Vec<Ban>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT b.user, u.name, b.banned_by, b.at, b.until, b.reason
              FROM bans b LEFT JOIN users u ON u.id = b.user
-             WHERE b.until IS NULL OR b.until > ?1 ORDER BY b.at DESC",
+             WHERE b.until IS NULL OR b.until > ?1 ORDER BY b.at DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map([now_ms()], row_to_ban)?;
+        let rows = stmt.query_map(params![now_ms(), crate::proto::MAX_LIST as i64], row_to_ban)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -1387,13 +1388,14 @@ impl Db {
 
     // ---- invites ----
 
+    /// The invites, newest first; at most [`crate::proto::MAX_LIST`].
     pub fn invites(&self) -> Result<Vec<InviteInfo>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT code, created_by, created_at, max_uses, uses, expires_at
-             FROM invites ORDER BY created_at DESC",
+             FROM invites ORDER BY created_at DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map([crate::proto::MAX_LIST as i64], |r| {
             Ok(InviteInfo {
                 code: r.get(0)?,
                 created_by: r.get(1)?,
@@ -1404,6 +1406,19 @@ impl Db {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// How many invites `user` made that someone could still join with.
+    pub fn live_invites_by(&self, user: &str) -> Result<usize> {
+        let n: i64 = self.conn().query_row(
+            "SELECT COUNT(*) FROM invites
+             WHERE created_by = ?1
+               AND (max_uses IS NULL OR uses < max_uses)
+               AND (expires_at IS NULL OR expires_at > ?2)",
+            params![user, now_ms()],
+            |r| r.get(0),
+        )?;
+        Ok(usize::try_from(n).unwrap_or(0))
     }
 
     pub fn insert_invite(
@@ -1764,6 +1779,17 @@ pub fn purge_messages(
         params![user, since_seq, by, now],
     )?;
     Ok((since_seq, unused_blobs(conn)?))
+}
+
+/// Forgets the invites of `user` that ran out before anyone used them.
+/// One that brought someone in stays: it says how they got here.
+pub fn drop_dead_invites(conn: &Connection, user: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM invites
+         WHERE created_by = ?1 AND uses = 0 AND expires_at IS NOT NULL AND expires_at <= ?2",
+        params![user, now_ms()],
+    )?;
+    Ok(())
 }
 
 /// Returns whether the invite existed.

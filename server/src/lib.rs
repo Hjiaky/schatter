@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod auth;
+pub mod budget;
 pub mod config;
 pub mod db;
 pub mod desktop;
@@ -171,6 +172,7 @@ impl Server {
             loop {
                 hourly.tick().await;
                 sweeper.tickets.expire(&sweeper.files);
+                sweeper.forget_idle_budgets();
                 let before = db::now_ms() - 24 * 3_600_000;
                 match sweeper.db.drop_stale_uploads(before) {
                     Ok(gone) => sweeper.files.remove(&sweeper.db, &gone),
