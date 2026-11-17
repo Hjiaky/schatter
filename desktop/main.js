@@ -117,10 +117,16 @@ function setupTray(win) {
       new Notification({ title: 'Schatter', body: 'Schatter keeps running in the tray. Quit from the tray menu.' }).show();
   });
   win.webContents.on('before-input-event', (e, input) => {
-    if (input.type === 'keyDown' && input.control && input.key.toLowerCase() === 'q') {
-      e.preventDefault();
-      app.quit();
-    }
+    if (input.type !== 'keyDown' || !input.control) return;
+    const wc = win.webContents;
+    const key = input.key.toLowerCase();
+    // The packaged app has no menu, so the menu's keys for quitting and zooming are done here.
+    if (key === 'q') app.quit();
+    else if (key === '+' || key === '=') wc.setZoomLevel(Math.min(wc.getZoomLevel() + 0.5, 4));
+    else if (key === '-') wc.setZoomLevel(Math.max(wc.getZoomLevel() - 0.5, -3));
+    else if (key === '0') wc.setZoomLevel(0);
+    else return;
+    e.preventDefault();
   });
 }
 
@@ -161,6 +167,7 @@ function start() {
         // On Wayland this call shows the portal's picker, so the first source is the one picked.
         const found = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } });
         const sources = wayland ? found.slice(0, 1) : orderSources(found);
+        if (!sources.length) return cb({});
         const video = wayland ? sources[0] : await choose(win, sources);
         cb(video ? { video } : {});
       } catch {
@@ -355,8 +362,10 @@ async function runChecks(win) {
   await check('keys', async () => {
     const log = [];
     const spy = (a, f) => (log.push([a, register.call(globalShortcut, a, f)]), log.at(-1)[1]);
-    await withKeys(spy, () => run(`schatterDesktop.setKeys({ mute: 'Control+Alt+F11', deafen: null })`));
-    return log.length === 1 && log[0][0] === 'Control+Alt+F11' && log[0][1] === true ? '' : `register calls ${JSON.stringify(log)}`;
+    const r = await withKeys(spy, () => run(`schatterDesktop.setKeys({ mute: 'Control+Alt+F11', deafen: null })`));
+    return r?.length === 0 && log.length === 1 && log[0][0] === 'Control+Alt+F11' && log[0][1] === true
+      ? ''
+      : `refused ${r}, register calls ${JSON.stringify(log)}`;
   });
   await check('keys-refused', async () => {
     const unreg = [];

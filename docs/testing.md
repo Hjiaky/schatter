@@ -6,7 +6,7 @@ hosted server; write the date and what went wrong under it when it did not.
 
 Automated, and not repeated here: `cargo test -p schatter-server` (rules of the protocol,
 permissions, direct messages, moderation), `node client/scripts/gate.check.mjs` (the voice gate
-with made-up sounds), `node client/scripts/desktop.check.mjs` (the desktop offer and version rules) and `node e2e/smoke.mjs` (38 steps in two to three browsers, with fake
+with made-up sounds), `node client/scripts/desktop.check.mjs` (the desktop offer and version rules) and `node e2e/smoke.mjs` (50 steps in two to three browsers, with fake
 microphone and screen).
 
 **Setup:** two people, or two browser profiles (a private window counts as a second person). "A" is
@@ -311,7 +311,7 @@ Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm ins
   key labelled Y): that key, not the one labelled Z, must fire it (unverified).
 - [ ] **Close to tray.** Close the window during a call: the first time a notice says the app
   keeps running; voice goes on. A click on the tray icon (or Show) brings the window back.
-- [ ] **Quit.** Tray menu Quit and `Ctrl+Q` end the app: `pgrep -f 'desktop/node_modules/electron|Schatter-.*AppImage'` prints
+- [ ] **Quit.** Tray menu Quit and `Ctrl+Q` end the app: `pgrep -f 'desktop/node_modules/electron|Schatter-.*AppImage|schatter-desktop'` prints
   nothing (that matches both `npm start` and the AppImage).
 
 ## Known and not worth reporting
