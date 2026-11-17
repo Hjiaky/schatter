@@ -3,6 +3,13 @@
   // first; a theme is judged here. Not part of the release build (main.ts).
   import Avatar from '../components/Avatar.svelte';
   import Icon, { iconNames } from '../components/Icon.svelte';
+  import { THEMES } from '../lib/themes';
+
+  // /#specimen=<theme id> opens in that theme, for e2e/specimen.mjs.
+  let theme = $state(/^#specimen=([\w-]+)/.exec(location.hash)?.[1] ?? document.documentElement.dataset.theme ?? '');
+  $effect(() => {
+    if (theme) window.schatterTheme?.apply({ theme });
+  });
 
   const surfaces = ['surface-rail', 'surface-side', 'surface', 'fill', 'fill-hover'];
   const inks = ['text', 'text-2', 'text-3', 'accent', 'danger'];
@@ -30,6 +37,13 @@
   <header>
     <h1>Specimen</h1>
     <p class="hint">Every shared part and every token. docs/design/identity.md.</p>
+    <div class="row" role="radiogroup" aria-label="Theme">
+      {#each THEMES as t (t.id)}
+        <button class="chip" role="radio" aria-checked={theme === t.id} aria-pressed={theme === t.id} onclick={() => (theme = t.id)}>
+          {t.name}
+        </button>
+      {/each}
+    </div>
   </header>
 
   <section>

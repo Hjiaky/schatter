@@ -17,8 +17,14 @@
  *   --danger         destructive actions and errors; --on-danger is writing on it
  *   --live           speaking, in voice, sharing
  *   --veil           behind a dialog
+ *
+ * The attribute is set on <html> by public/theme.js before the first paint.
+ * It works on any element, which is how the settings draw a small picture of
+ * each theme. The first block is also what shows if the attribute is missing.
+ * A new theme: one block here, one line in lib/themes.ts.
  */
-:root {
+:root,
+[data-theme='moss-dark'] {
   color-scheme: dark;
   --surface-rail: #1b1a17;
   --surface-side: #201f1c;
@@ -43,29 +49,27 @@
   --veil: rgb(18 17 15 / 0.6);
 }
 
-@media (prefers-color-scheme: light) {
-  :root {
-    color-scheme: light;
-    --surface-rail: #e6e1d4;
-    --surface-side: #ece8dd;
-    --surface: #f6f3eb;
-    --fill: #e9e4d8;
-    --fill-hover: #ddd7c8;
-    --ring: rgb(50 45 30 / 0.1);
-    --shadow: 0 8px 32px rgb(60 55 42 / 0.16);
+[data-theme='moss-light'] {
+  color-scheme: light;
+  --surface-rail: #e6e1d4;
+  --surface-side: #ece8dd;
+  --surface: #f6f3eb;
+  --fill: #e9e4d8;
+  --fill-hover: #ddd7c8;
+  --ring: rgb(50 45 30 / 0.1);
+  --shadow: 0 8px 32px rgb(60 55 42 / 0.16);
 
-    --text: #2b2a26;
-    --text-2: #56534b;
-    --text-3: #676359;
+  --text: #2b2a26;
+  --text-2: #56534b;
+  --text-3: #676359;
 
-    --accent-l: 0.491;
-    --accent-c: 0.08;
-    --accent-h: 132.2;
-    --accent-lift: -0.05;
-    --on-accent: #f6f3eb;
-    --danger: #9a4e3d;
-    --on-danger: #f6f3eb;
-    --live: var(--accent);
-    --veil: rgb(60 55 42 / 0.32);
-  }
+  --accent-l: 0.461;
+  --accent-c: 0.08;
+  --accent-h: 132.2;
+  --accent-lift: -0.05;
+  --on-accent: #f6f3eb;
+  --danger: #9a4e3d;
+  --on-danger: #f6f3eb;
+  --live: var(--accent);
+  --veil: rgb(60 55 42 / 0.32);
 }

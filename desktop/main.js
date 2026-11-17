@@ -342,9 +342,32 @@ function start() {
       note.show();
     });
 
+    // The window wears the theme's ground before the page has loaded, so it does not
+    // start white. The page says which colour that is (lib/themes.ts); it is kept for next time.
+    const lookFile = path.join(app.getPath('userData'), 'look.json');
+    const colourOk = (c) => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c);
+    let background = '#262421'; // Moss, dark: what a first start shows
+    try {
+      const kept = JSON.parse(fs.readFileSync(lookFile, 'utf8')).background;
+      if (colourOk(kept)) background = kept;
+    } catch {
+      // first start, or a file somebody edited: the default
+    }
+    ipcMain.on('background', (_e, colour) => {
+      if (!colourOk(colour) || colour === background) return;
+      background = colour;
+      win.setBackgroundColor(colour);
+      try {
+        fs.writeFileSync(lookFile, JSON.stringify({ background }));
+      } catch {
+        // not kept: the next start shows the default until the page has loaded
+      }
+    });
+
     win = new BrowserWindow({
       width: 1100,
       height: 760,
+      backgroundColor: background,
       autoHideMenuBar: true,
       icon: ICON, // X11 and Windows; Wayland takes it from the desktop entry
       webPreferences: {
@@ -404,8 +427,8 @@ async function runChecks(win) {
     return o === ORIGIN ? '' : `origin is ${o}`;
   });
   await check('bridge', async () => {
-    const r = await run(`[typeof window.schatterDesktop?.setVoiceState, typeof window.require]`);
-    if (r[0] !== 'function' || r[1] !== 'undefined') return `got ${r}`;
+    const r = await run(`[typeof window.schatterDesktop?.setVoiceState, typeof window.require, typeof window.schatterDesktop?.setBackground]`);
+    if (r[0] !== 'function' || r[1] !== 'undefined' || r[2] !== 'function') return `got ${r}`;
     const p = wc.getLastWebPreferences();
     return !p.nodeIntegration && p.contextIsolation && p.sandbox ? '' : `webPreferences ${JSON.stringify(p)}`;
   });

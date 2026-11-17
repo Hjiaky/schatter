@@ -498,6 +498,8 @@ export interface DesktopBridge {
    * for a screen share. Resolves to its label, or null where there is none.
    */
   shareAudio(on: boolean): Promise<string | null>;
+  /** The colour of the window before the page has loaded: `#rrggbb`, the theme's main surface. */
+  setBackground?(colour: string): void;
   onKey(fn: (k: DesktopKey | 'leave') => void): void;
   onOpen(fn: (o: { server: string; channel: string }) => void): void;
 }

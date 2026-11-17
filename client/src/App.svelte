@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app } from './lib/app.svelte';
+  import { applyTheme, followTheme } from './lib/themes';
   import Chat from './components/Chat.svelte';
   import ConnState from './components/ConnState.svelte';
   import Dialogs from './components/Dialogs.svelte';
@@ -15,6 +16,14 @@
   $effect(() => {
     const n = app.mentionTotal;
     document.title = n > 0 ? `(${n}) Schatter` : 'Schatter';
+  });
+
+  // The page wears the chosen theme and accent. theme.js has set them once
+  // already, before the first paint; from here on they follow the settings.
+  followTheme();
+  $effect(() => {
+    const accent = app.settings.data.accent;
+    applyTheme(app.settings.data.theme, accent ? { hue: accent.hue, chroma: accent.chroma } : null);
   });
 
   // Speaking counts as being there, like typing and clicking do.

@@ -7,6 +7,7 @@
 //   node e2e/smoke.mjs                 run the test
 //   node e2e/smoke.mjs --shots DIR     also save screenshots to DIR
 //   node e2e/smoke.mjs --scheme dark   colour scheme for the screenshots
+//   node e2e/smoke.mjs --theme plum    theme for the screenshots (an id from client/src/lib/themes.ts)
 //
 // Needs Playwright with Chromium, and a built server (cargo build) with the
 // client built (pnpm --dir client build). SCHATTER_BIN picks the binary;
@@ -33,6 +34,14 @@ const shots = shotsAt > 0 ? resolve(process.argv[shotsAt + 1]) : null;
 if (shots) mkdirSync(shots, { recursive: true });
 const schemeAt = process.argv.indexOf('--scheme');
 const colorScheme = schemeAt > 0 ? process.argv[schemeAt + 1] : 'light';
+const themeAt = process.argv.indexOf('--theme');
+const theme = themeAt > 0 ? process.argv[themeAt + 1] : null;
+// A browser that has never been here starts with the theme asked for.
+const wearTheme = (context) =>
+  theme &&
+  context.addInitScript((id) => {
+    if (!localStorage.getItem('schatter.settings')) localStorage.setItem('schatter.settings', JSON.stringify({ theme: id }));
+  }, theme);
 
 const port = 20000 + Math.floor(Math.random() * 20000);
 const dataDir = mkdtempSync(join(tmpdir(), 'schatter-e2e-'));
@@ -85,6 +94,7 @@ async function person(name, url, viewport = { width: 1280, height: 800 }, from =
   // Headless browsers have no screen to capture; stand in a moving picture
   // with sound for it.
   await context.addInitScript(fakeScreenCapture);
+  await wearTheme(context);
   const page = await context.newPage();
   // What the page sends the server, to tell what it asks for and when.
   page.sent = [];
@@ -161,6 +171,7 @@ try {
   step('owner creates an invite link');
 
   const stranger = await browser.newContext({ colorScheme, deviceScaleFactor: shots ? 2 : 1 });
+  await wearTheme(stranger);
   const strangerPage = await stranger.newPage();
   await strangerPage.goto(`http://127.0.0.1:${port}/`);
   await strangerPage.getByTestId('name-input').fill('Nobody');
@@ -889,12 +900,44 @@ try {
   await kit.keyboard.press('Escape');
   step('typing louder than the threshold does not keep the voice gate open');
 
+  // A theme is worn the moment it is chosen, and after a reload it is there
+  // before the app is: theme.js sets it while the page is still being read.
+  const worn = (page) => page.evaluate(() => document.documentElement.dataset.theme);
+  const ground = (page) => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  const other = (await worn(kit)) === 'moss-dark' ? 'moss-light' : 'moss-dark';
+  const before = await ground(kit);
+  await kit.getByTestId('open-settings').click();
+  await kit.getByTestId(`theme-${other}`).click();
+  if ((await worn(kit)) !== other) throw new Error(`chose ${other}, the page wears ${await worn(kit)}`);
+  if ((await ground(kit)) === before) throw new Error('the theme changed and the page looks the same');
+  // An accent of one's own starts at the theme's and then follows the slider.
+  const hue = (page) => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent-h').trim());
+  const themeHue = await hue(kit);
+  await kit.getByTestId('accent-own').check();
+  if (Math.abs((await hue(kit)) - themeHue) > 1) throw new Error(`an own accent started at hue ${await hue(kit)}, the theme's is ${themeHue}`);
+  await kit.getByTestId('accent-hue').fill('250');
+  if ((await hue(kit)) !== '250') throw new Error(`the accent's hue is ${await hue(kit)}, the slider says 250`);
+  await kit.getByTestId('accent-hue').scrollIntoViewIfNeeded();
+  await shot(kit, 'appearance');
+  await kit.keyboard.press('Escape');
+  await kit.addInitScript(() => {
+    document.addEventListener('readystatechange', () => {
+      window.__early ??= [document.documentElement.dataset.theme, document.documentElement.style.getPropertyValue('--accent-h')];
+    });
+  });
+  await kit.reload();
+  await kit.getByTestId('composer').waitFor();
+  const early = await kit.evaluate(() => window.__early);
+  if (early?.[0] !== other || early?.[1] !== '250') throw new Error(`before the app started the page wore ${early}, not ${other} with hue 250`);
+  step('a theme and an accent of one\'s own are worn at once, and after a reload before the app starts');
+
   if (shots) {
     const phone = await browser.newContext({
       viewport: { width: 390, height: 780 },
       deviceScaleFactor: 2,
       colorScheme: 'light',
     });
+    await wearTheme(phone);
     const page = await phone.newPage();
     await page.goto(inviteLink);
     await shot(page, 'welcome-phone-light');

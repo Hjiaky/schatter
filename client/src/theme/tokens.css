@@ -54,17 +54,23 @@
   /* motion: one duration, one curve */
   --dur: 0.14s;
   --ease: cubic-bezier(0.2, 0.7, 0.3, 1);
+}
 
-  /*
-   * Worked out from what a theme sets. The accent is given as lightness,
-   * chroma and hue so that a person's own hue (settings, Appearance) changes
-   * the hue alone: the theme keeps the lightness, and with it the contrast.
-   */
+/*
+ * Worked out from what a theme sets, on every element that carries a theme.
+ * The accent is given as lightness, chroma and hue, so that a person's own
+ * accent (settings, Appearance) changes hue and strength and the theme keeps
+ * the lightness, and with it the contrast.
+ */
+:root,
+[data-theme] {
   --accent: oklch(var(--accent-l) var(--accent-c) var(--accent-h));
   --accent-strong: oklch(calc(var(--accent-l) + var(--accent-lift)) var(--accent-c) var(--accent-h));
   --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
   --danger-soft: color-mix(in srgb, var(--danger) 14%, transparent);
+}
 
+:root {
   /* A film is not themed: black behind video, white writing on it. */
   --media: #000;
   --on-media: #fff;
