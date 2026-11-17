@@ -1,6 +1,6 @@
 // Self-check for src/lib/files.ts: `node scripts/files.check.mjs`.
 import assert from 'node:assert/strict';
-import { safeFileName, sha256Hex, stripMetadata, validFileName, validFolder, folderTree, parseMetaFiles } from '../src/lib/files.ts';
+import { safeFileName, sha256Hex, stripMetadata, validFileName, validFolder, folderTree, parseMetaFiles, pictureType } from '../src/lib/files.ts';
 
 const u8 = (...a) => Uint8Array.from(a.flatMap((x) => (typeof x === 'number' ? [x] : [...x])));
 const seg = (marker, body) => u8(0xff, marker, (body.length + 2) >> 8, (body.length + 2) & 255, body);
@@ -147,5 +147,17 @@ assert.ok(!('sp' in parseMetaFiles([file({ sp: 'yes' })])[0]));
 assert.deepEqual(parseMetaFiles([file(), file({ n: 'b.png' })]), [file()]);
 const many = Array.from({ length: 12 }, (_, i) => file({ h: i.toString(16).padStart(64, '0') }));
 assert.equal(parseMetaFiles(many).length, 10);
+
+// A checked picture is shown with a type taken from its own bytes, never the server's word.
+const ascii = (t) => [...t].map((c) => c.charCodeAt(0));
+assert.equal(pictureType(u8(0x89, ascii('PNG\r\n'), 0x1a, 10)), 'image/png');
+assert.equal(pictureType(u8(0xff, 0xd8, 0xff, 0xe0)), 'image/jpeg');
+assert.equal(pictureType(u8(ascii('GIF89a'))), 'image/gif');
+assert.equal(pictureType(u8(ascii('RIFF'), 0, 0, 0, 0, ascii('WEBPVP8 '))), 'image/webp');
+assert.equal(pictureType(u8(0, 0, 0, 0x1c, ascii('ftypavif'))), 'image/avif');
+assert.equal(pictureType(u8(0, 0, 0, 0x1c, ascii('ftypavis'))), 'image/avif');
+for (const other of [u8(ascii('<html><script>')), u8(ascii('<svg xmlns')), u8(0, 0, 0, 0x1c, ascii('ftypisom')), u8(ascii('RIFF')), u8()]) {
+  assert.equal(pictureType(other), 'application/octet-stream');
+}
 
 console.log('files.check ok');

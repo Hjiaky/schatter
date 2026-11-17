@@ -230,10 +230,22 @@ try {
   const img = pictured.getByTestId('file-image').locator('img');
   await waitFor('the thumbnail to load', async () => (await img.evaluate((i) => i.naturalWidth).catch(() => 0)) > 0);
   await waitFor('the picture message to verify', async () => (await pictured.getAttribute('data-verified')) === 'true');
+  // Note which addresses the page lets go of.
+  await gus.evaluate(() => {
+    const revoke = URL.revokeObjectURL;
+    window.revoked = [];
+    URL.revokeObjectURL = (u) => (window.revoked.push(u), revoke(u));
+  });
   await pictured.getByTestId('file-image').click();
   await gus.getByTestId('viewer').waitFor();
+  const large = gus.getByTestId('viewer').locator('img');
+  await waitFor('the picture to open', async () => (await large.evaluate((i) => i.naturalWidth).catch(() => 0)) > 0);
+  const largeSrc = await large.getAttribute('src');
   await gus.keyboard.press('Escape');
   await gus.getByTestId('viewer').waitFor({ state: 'detached' });
+  // The original is let go of when the viewer closes; only thumbnails are kept.
+  const letGo = await gus.evaluate((u) => window.revoked.includes(u), largeSrc);
+  if (!letGo) throw new Error('the opened picture stays in memory after the viewer closed');
   step('a picture attached to a message shows as a thumbnail for the others');
 
   await olivia.getByTestId('attach-file').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('some notes\n') });

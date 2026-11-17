@@ -16,6 +16,13 @@
   let viewing = $state<ShownFile | null>(null);
 
   const isPicture = (f: ShownFile) => !!f.t && f.m.startsWith('image/');
+
+  // The original is fetched for each opening and let go of when the viewer closes: it may be 25 MB.
+  const original = $derived(viewing ? conn.checkedOriginal(viewing.h, viewing.name) : null);
+  $effect(() => {
+    const p = original;
+    return () => void p?.then(URL.revokeObjectURL, () => {});
+  });
   const key = (f: ShownFile) => `${message.id}:${f.h}`;
 </script>
 
@@ -83,7 +90,7 @@
   {@const f = viewing}
   <Modal title={f.name} wide onclose={() => (viewing = null)}>
     <div class="viewer" data-testid="viewer">
-      {#await conn.checkedUrl(f.h, f.name)}
+      {#await original}
         <p class="hint">Loading</p>
       {:then url}
         <img src={url} alt={f.name} />

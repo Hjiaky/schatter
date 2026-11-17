@@ -37,7 +37,7 @@ import {
   type Storage,
   type VoiceState,
 } from './protocol';
-import { parseMetaFiles, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
+import { parseMetaFiles, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
 import { loadJson, randomHex, saveJson, ulid } from './util';
 
 export interface UiMessage extends Message {
@@ -243,7 +243,7 @@ export class ServerConn {
   /** Uploads running now, and those waiting for one of them to end. */
   private uploading = 0;
   private uploadQueue: (() => void)[] = [];
-  /** Pictures already fetched and checked, by hash. */
+  /** Thumbnails already fetched and checked, by hash. */
   private checked = new Map<string, Promise<string>>();
   /** Secret the server wants on every file address. */
   private fileKey = '';
@@ -1215,25 +1215,32 @@ export class ServerConn {
   }
 
   /**
-   * A `blob:` address of the file, after its bytes were hashed and found to be what the sender
-   * signed: the server could otherwise show us anything under that name.
+   * The file's bytes, after they were hashed and found to be what the sender signed: the server
+   * could otherwise show us anything under that name. The type comes from the bytes, not from the
+   * server, so a signed file can never become a page.
    */
+  private async checkedBlob(hash: string, name: string): Promise<Blob> {
+    const res = await fetch(this.fileUrl(hash, name)).catch(() => null);
+    if (!res?.ok) throw new Error('The file could not be loaded.');
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if ((await sha256Hex(bytes)) !== hash) throw new Error('This file is not what its sender signed.');
+    return new Blob([bytes], { type: pictureType(bytes) });
+  }
+
+  /** A checked `blob:` address of a thumbnail, kept while connected: thumbnails are small and shown again and again. */
   checkedUrl(hash: string, name: string): Promise<string> {
     let p = this.checked.get(hash);
     if (!p) {
-      p = (async () => {
-        const res = await fetch(this.fileUrl(hash, name));
-        if (!res.ok) throw new Error('The file could not be loaded.');
-        const blob = await res.blob();
-        if ((await sha256Hex(await blob.arrayBuffer())) !== hash) {
-          throw new Error('This file is not what its sender signed.');
-        }
-        return URL.createObjectURL(blob);
-      })();
+      p = this.checkedBlob(hash, name).then((blob) => URL.createObjectURL(blob));
       p.catch(() => this.checked.delete(hash));
       this.checked.set(hash, p);
     }
     return p;
+  }
+
+  /** A checked `blob:` address of an original, fetched for each opening; the caller revokes it. */
+  async checkedOriginal(hash: string, name: string): Promise<string> {
+    return URL.createObjectURL(await this.checkedBlob(hash, name));
   }
 
   /** The files a message shows: what its signed `meta` lists, joined by hash with what the server still holds. */

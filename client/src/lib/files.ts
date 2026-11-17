@@ -153,6 +153,17 @@ export function parseMetaFiles(raw: unknown): MetaFile[] {
   return out;
 }
 
+/** The type a checked picture is shown as, from its own first bytes: one of five picture types, else an opaque file. */
+export function pictureType(b: Uint8Array): string {
+  const at = (i: number, text: string) => [...text].every((c, j) => b[i + j] === c.charCodeAt(0));
+  if (at(0, '\x89PNG')) return 'image/png';
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  if (at(0, 'GIF8')) return 'image/gif';
+  if (at(0, 'RIFF') && at(8, 'WEBP')) return 'image/webp';
+  if (at(4, 'ftypavif') || at(4, 'ftypavis')) return 'image/avif';
+  return 'application/octet-stream';
+}
+
 const THUMB_EDGE = 480;
 const THUMB_BYTES = 64 * 1024;
 
