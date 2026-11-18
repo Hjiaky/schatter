@@ -312,6 +312,8 @@ struct ScreenIn {
     restart: bool,
     state: InState,
     last_keyframe_request: Option<Instant>,
+    /// The viewer who asked for a keyframe last, passed on or not, and when.
+    last_ask: Option<(SessionId, Instant)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -331,6 +333,7 @@ impl ScreenIn {
             restart: false,
             state: InState::Off,
             last_keyframe_request: None,
+            last_ask: None,
         }
     }
 }
@@ -370,6 +373,8 @@ impl Asks {
     const LONGEST_WAIT: Duration = Duration::from_secs(30);
     /// After this long without a request the viewer starts afresh.
     const FORGET: Duration = Duration::from_secs(60);
+    /// Two viewers asking within this long lost the same picture.
+    const SAME_LOSS: Duration = Duration::from_secs(2);
 
     /// Whether a request made at `now` is passed on to the sharer.
     fn allow(&mut self, now: Instant) -> bool {
@@ -390,6 +395,19 @@ impl Asks {
         self.last = Some((now, wait));
         true
     }
+}
+
+/// Whether a keyframe request goes to the sharer although its viewer's
+/// ration refused it. The ration is there so that one viewer's bad
+/// connection does not cost the others. It does not apply where nobody else
+/// pays (`alone`), nor where another viewer lost the picture at the same
+/// time (`other` is when one asked last): then the loss is on the sharer's
+/// side, and every viewer would sit on a frozen picture for as long as
+/// their own wait lasts. Such requests are passed on once per
+/// [`Asks::FIRST_WAIT`] (`sent` is the last one that went out).
+fn refused_anyway(alone: bool, other: Option<Instant>, sent: Option<Instant>, now: Instant) -> bool {
+    let within = |t: Option<Instant>, d| t.is_some_and(|t| now.saturating_duration_since(t) < d);
+    (alone || within(other, Asks::SAME_LOSS)) && !within(sent, Asks::FIRST_WAIT)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -421,7 +439,13 @@ enum Propagated {
         packet: Box<RtpPacket>,
     },
     /// A viewer needs a keyframe of `origin`'s screen.
-    Keyframe { origin: SessionId },
+    /// `viewer` asks the sharer `origin` for a keyframe; `rationed` when the
+    /// viewer asked again too soon ([`Asks`]).
+    Keyframe {
+        origin: SessionId,
+        viewer: SessionId,
+        rationed: bool,
+    },
 }
 
 const MAX_BATCH: usize = 64;
@@ -570,8 +594,11 @@ impl Engine {
                 origin,
                 watch,
             } => {
+                // A screen that is not shared has no viewers: a watch that
+                // arrives after the share ended must not wait for the next.
+                let shared = self.peer(origin).is_some_and(|p| p.screen.want);
                 if let Some(peer) = self.peer(session) {
-                    if watch && origin != session {
+                    if watch && shared && origin != session {
                         peer.watching.insert(origin);
                     } else {
                         peer.watching.remove(&origin);
@@ -747,9 +774,23 @@ impl Engine {
                     self.emit(Event::ScreenCodecs { session, accepts });
                 }
             }
-            Propagated::Keyframe { origin } => {
-                if let Some(origin) = self.peer(origin) {
-                    origin.request_keyframe(Instant::now());
+            Propagated::Keyframe {
+                origin,
+                viewer,
+                rationed,
+            } => {
+                let now = Instant::now();
+                let alone = !self
+                    .peers
+                    .iter()
+                    .any(|p| p.session != viewer && p.watching.contains(&origin));
+                if let Some(peer) = self.peer(origin) {
+                    let screen = &mut peer.screen;
+                    let other = screen.last_ask.filter(|(s, _)| *s != viewer).map(|(_, t)| t);
+                    screen.last_ask = Some((viewer, now));
+                    if !rationed || refused_anyway(alone, other, screen.last_keyframe_request, now) {
+                        peer.request_keyframe(now);
+                    }
                 }
             }
         }
@@ -935,11 +976,14 @@ impl Peer {
                             .find(|o| o.kind == Kind::ScreenVideo && o.mid() == Some(request.mid));
                         // A viewer who keeps asking is a viewer whose
                         // connection cannot carry the stream; the others
-                        // should not pay for that.
-                        if let Some(out) = wanted
-                            && out.asks.allow(Instant::now())
-                        {
-                            queue.push(Propagated::Keyframe { origin: out.origin });
+                        // should not pay for that (`refused_anyway` says
+                        // when a refused request is passed on all the same).
+                        if let Some(out) = wanted {
+                            queue.push(Propagated::Keyframe {
+                                origin: out.origin,
+                                viewer: self.session,
+                                rationed: !out.asks.allow(Instant::now()),
+                            });
                         }
                     }
                     _ => {}
@@ -1481,6 +1525,21 @@ mod tests {
         assert!(asks.allow(at(180)));
         assert!(!asks.allow(at(181)));
         assert!(asks.allow(at(182)));
+    }
+
+    #[test]
+    fn a_refused_keyframe_request_passes_when_the_loss_is_not_the_viewers_own() {
+        let now = Instant::now();
+        let ago = |ms: u64| Some(now - Duration::from_millis(ms));
+        // The only viewer: nobody else pays, but not more often than every two seconds.
+        assert!(refused_anyway(true, None, None, now));
+        assert!(refused_anyway(true, None, ago(2000), now));
+        assert!(!refused_anyway(true, None, ago(1900), now));
+        // Among others: only when another viewer just asked as well.
+        assert!(!refused_anyway(false, None, None, now));
+        assert!(!refused_anyway(false, ago(2000), None, now));
+        assert!(refused_anyway(false, ago(300), ago(5000), now));
+        assert!(!refused_anyway(false, ago(300), ago(1000), now));
     }
 
     #[test]

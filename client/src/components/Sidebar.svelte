@@ -19,6 +19,11 @@
   let volumeFor = $state<string | null>(null);
   /** The question what is about to be shared is open. */
   let shareMenu = $state(false);
+  let shareButton = $state<HTMLButtonElement>();
+  // A press on the button itself is the button's to answer, or its click would open the menu again.
+  const closeShareMenu = (e: Event) => {
+    if (!shareButton?.contains(e.target as Node)) shareMenu = false;
+  };
 
   // The answer decides how the screen is sent, so it is asked every time. The capture prompt
   // has to open inside the click, which this still is.
@@ -498,6 +503,7 @@
               class="icon-btn"
               class:sharing={voice.sharing}
               class:on={shareMenu}
+              bind:this={shareButton}
               data-testid="screen-share"
               aria-label={voice.sharing ? 'Stop sharing your screen' : 'Share your screen'}
               aria-pressed={voice.sharing}
@@ -525,7 +531,7 @@
         </button>
       </div>
       {#if shareMenu && !voice.sharing && voice.status === 'connected'}
-        <div class="popover share-menu" role="menu" aria-label="What you share" use:dismissable={() => (shareMenu = false)}>
+        <div class="popover share-menu" role="menu" aria-label="What you share" use:dismissable={closeShareMenu}>
           <span class="label">What do you share?</span>
           <button class="menu-item" role="menuitem" data-testid="screen-share-detail" onclick={() => share('detail')}>
             Text and code, kept sharp

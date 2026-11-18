@@ -421,11 +421,6 @@ export class Voice {
 
   // ------------------------------------------------------------ screen sharing
 
-  async toggleShare(): Promise<void> {
-    if (this.sharing) this.stopShare();
-    else await this.startShare();
-  }
-
   /** How our screen is captured and sent, within what the server of this call passes on. */
   get screenProfile(): ScreenProfile {
     return this.settings.screenProfile(this.conn?.info?.limits?.screen_mbit);
@@ -484,6 +479,8 @@ export class Voice {
     if (this.statsTimer) clearInterval(this.statsTimer);
     this.statsTimer = null;
     this.shareStats = null;
+    // Who could not show this share may not watch the next.
+    this.screenAccepts = null;
     stream?.getTracks().forEach((t) => t.stop());
     void window.schatterDesktop?.shareAudio(false);
     for (const tr of [this.screenVideo, this.screenAudio]) {
@@ -530,9 +527,10 @@ export class Voice {
    * gave; null for every program. Kept for next time, and heard at once in a running share.
    */
   setShareSound(pick: string[] | null): void {
-    this.settings.data.shareSound = pick;
+    // The desktop app takes 64 names at most.
+    this.settings.data.shareSound = pick && pick.slice(-64);
     this.settings.save();
-    if (this.capture) void window.schatterDesktop?.sharePick?.($state.snapshot(pick)).catch(() => false);
+    if (this.capture) void window.schatterDesktop?.sharePick?.($state.snapshot(this.settings.data.shareSound)).catch(() => false);
   }
 
   /** Apply changed resolution / frame rate / sharpness to a running share. */
@@ -756,8 +754,9 @@ export class Voice {
     );
     const before = this.screenAccepts;
     const now = before ? new Set([...before].filter((key) => theirs.has(key))) : theirs;
-    // Nothing new: starting again would send the same as before.
-    if (before && now.size === before.size) return;
+    // Nothing new: starting again would send the same as before. Nothing left that this
+    // browser can send: that viewer cannot be helped, and the others keep their picture.
+    if ((before && now.size === before.size) || this.screenOrder(now).length === 0) return;
     this.screenAccepts = now;
     conn.send({ t: 'screen_start', audio: capture.getAudioTracks().length > 0 });
   }
@@ -1110,10 +1109,10 @@ export class Voice {
       stream = await navigator.mediaDevices.getDisplayMedia({ video });
     }
     // The desktop app on Windows hands over the sound of the whole system, the call included.
-    // Where the browser says it does not keep ours out of it, the people watching would hear
-    // themselves: then rather no sound.
+    // Unless the browser says it keeps ours out of it, the people watching would hear
+    // themselves: then rather no sound. Saying nothing counts as not keeping it out.
     const sound = stream.getAudioTracks()[0];
-    if (sound && window.schatterDesktop && (sound.getSettings() as { restrictOwnAudio?: boolean }).restrictOwnAudio === false) {
+    if (sound && window.schatterDesktop && (sound.getSettings() as { restrictOwnAudio?: boolean }).restrictOwnAudio !== true) {
       sound.stop();
       stream.removeTrack(sound);
       this.notice = 'Shared without sound: this system cannot keep the call out of it.';
@@ -1202,9 +1201,8 @@ export class Voice {
    * some take only the baseline. So the best one is tried, and a server that
    * knows how (`codecs`) says when a viewer cannot show it (`onScreenCodecs`).
    */
-  private screenOrder(): string[] {
+  private screenOrder(accepts = this.screenAccepts): string[] {
     const caps = RTCRtpSender.getCapabilities?.('video')?.codecs ?? [];
-    const accepts = this.screenAccepts;
     const keys: string[] = [];
     for (const name of this.screenCodec === 'H264' ? ['H264', 'VP8'] : ['VP8', 'H264']) {
       const mine = caps.filter((c) => c.mimeType.toLowerCase() === `video/${name}`.toLowerCase());

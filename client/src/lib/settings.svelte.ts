@@ -130,7 +130,13 @@ export interface ScreenProfile {
 }
 
 function load(): SettingsData {
-  const data = { ...defaults, ...loadJson<Partial<SettingsData>>(KEY, {}) };
+  const stored = loadJson<Partial<SettingsData>>(KEY, {});
+  const data = { ...defaults, ...stored };
+  // Before games had a frame rate of their own, a share that stays smooth used the one there was:
+  // whoever picked it keeps it.
+  if (stored.screenGameFps === undefined && stored.screenHint === 'motion' && stored.screenFps) {
+    data.screenGameFps = stored.screenFps;
+  }
   const k = data.desktopKeys as Partial<SettingsData['desktopKeys']> | null;
   const key = (v: unknown) => (typeof v === 'string' && v ? v : null);
   data.desktopKeys = { mute: key(k?.mute), deafen: key(k?.deafen) };

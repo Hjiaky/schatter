@@ -59,7 +59,11 @@ if (process.platform === 'linux') {
   } catch {
     // never switched on
   }
-  if (gpuEncoding) app.commandLine.appendSwitch('enable-features', 'AcceleratedVideoEncoder');
+  // Added to the features the app was started with: appendSwitch alone would replace them.
+  if (gpuEncoding) {
+    const had = app.commandLine.getSwitchValue('enable-features');
+    app.commandLine.appendSwitch('enable-features', [had, 'AcceleratedVideoEncoder'].filter(Boolean).join(','));
+  }
 }
 
 // Linux, PipeWire: sound for a screen share. Electron cannot capture system sound here, so the
@@ -76,6 +80,8 @@ let shareTimer = null;
 let sharePick = null;
 /** Brings the links in line with `sharePick` and with what is playing now; null while off. */
 let shareSweep = null;
+/** What the sound system held at the last sweep; null while off. */
+let shareDump = null;
 const pickOk = (pick) => pick === null || (Array.isArray(pick) && pick.length <= 64 && pick.every((n) => typeof n === 'string' && n.length <= 80));
 /** What a program that plays sound is called: as it told the sound system, else by its file. */
 const programOf = (props) => String(props['application.name'] || props['application.process.binary'] || props['node.name'] || '').slice(0, 80);
@@ -128,6 +134,7 @@ async function shareAudio(on, pick = null) {
   clearInterval(shareTimer);
   shareTimer = null;
   shareSweep = null;
+  shareDump = null;
   sharePick = pick;
   try {
     // Also removes what a crashed run left behind.
@@ -143,7 +150,9 @@ async function shareAudio(on, pick = null) {
     ]);
     const done = new Set();
     const link = async () => {
-      const want = new Set(shareLinks(await pwDump(), ourPids(), sharePick).map((l) => l.join('>')));
+      const dump = await pwDump();
+      shareDump = dump;
+      const want = new Set(shareLinks(dump, ourPids(), sharePick).map((l) => l.join('>')));
       for (const l of want) {
         if (done.has(l)) continue;
         done.add(l);
@@ -382,11 +391,13 @@ function start() {
       return refused;
     });
     app.on('will-quit', () => globalShortcut.unregisterAll());
-    ipcMain.handle('share-audio', (_e, on, pick = null) => shareAudio(on === true, pickOk(pick) ? pick : null));
+    // A pick that cannot be read is no reason to share every program: then no sound.
+    ipcMain.handle('share-audio', (_e, on, pick = null) => (on === true && !pickOk(pick) ? null : shareAudio(on === true, pickOk(pick) ? pick : null)));
     // Null where sound cannot be picked by program: not Linux, or no PipeWire.
     ipcMain.handle('share-sources', async () => {
       if (process.platform !== 'linux') return null;
-      return shareSources(await pwDump(), ourPids());
+      // While a share runs the sweep asks the sound system every two seconds anyway.
+      return shareSources((shareTimer && shareDump) || (await pwDump()), ourPids());
     });
     ipcMain.handle('share-pick', async (_e, pick = null) => {
       if (!pickOk(pick)) return false;
