@@ -8,7 +8,11 @@ contextBridge.exposeInMainWorld('schatterDesktop', {
   setBackground: (colour) => ipcRenderer.send('background', colour),
   setKeys: (keys) => ipcRenderer.invoke('keys', keys),
   notify: (n) => ipcRenderer.send('notify', n),
-  shareAudio: (on) => ipcRenderer.invoke('share-audio', on),
+  shareAudio: (on, pick) => ipcRenderer.invoke('share-audio', on, pick),
+  shareSources: () => ipcRenderer.invoke('share-sources').catch(() => null),
+  sharePick: (pick) => ipcRenderer.invoke('share-pick', pick),
+  gpuEncoding: () => ipcRenderer.sendSync('gpu-encoding'),
+  setGpuEncoding: (on) => ipcRenderer.invoke('gpu-encoding-set', on),
   onKey: (fn) => {
     ipcRenderer.on('key', (_e, k) => fn(k));
   },

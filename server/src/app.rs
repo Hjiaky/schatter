@@ -999,6 +999,9 @@ impl App {
                 let screen = screen.map(|(video, audio)| ScreenSlots { video, audio });
                 self.send_to(session, &ServerMsg::VoiceOffer { sdp, screen });
             }
+            voice::Event::ScreenCodecs { session, accepts } => {
+                self.send_to(session, &ServerMsg::ScreenCodecs { accepts });
+            }
             voice::Event::Closed { session, reason } => {
                 if self.voice_leave(session) {
                     self.send_to(session, &ServerMsg::VoiceClosed { reason });

@@ -1,13 +1,13 @@
-/** Calls `handler` when a pointer press or Escape happens outside of `node`. */
-export function dismissable(node: HTMLElement, handler: () => void) {
+/** Calls `handler` when a pointer press or Escape happens outside of `node`, with what was pressed. */
+export function dismissable(node: HTMLElement, handler: (e: Event) => void) {
   let current = handler;
   const onDown = (e: PointerEvent) => {
-    if (!node.contains(e.target as Node)) current();
+    if (!node.contains(e.target as Node)) current(e);
   };
   const onKey = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
       e.stopPropagation();
-      current();
+      current(e);
     }
   };
   // Defer so the click that opened the popover does not close it again.
@@ -16,7 +16,7 @@ export function dismissable(node: HTMLElement, handler: () => void) {
     document.addEventListener('keydown', onKey, true);
   }, 0);
   return {
-    update(next: () => void) {
+    update(next: (e: Event) => void) {
       current = next;
     },
     destroy() {
