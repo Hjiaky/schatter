@@ -90,7 +90,8 @@ async fn ws_upgrade(
             WARNED.call_once(|| {
                 tracing::warn!(
                     "--trust-proxy is set, but a connection came without a usable \
-                     X-Forwarded-For header; such connections are counted as {}",
+                     X-Forwarded-For header. Such connections are counted as {}, and bans \
+                     of an address and the join limit per address cannot apply to them.",
                     peer.ip()
                 );
             });
@@ -410,11 +411,16 @@ async fn upload(
     let cors = [(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")];
     // The ticket before the body: anyone can send a request here, and only
     // who holds a ticket gets half a megabyte of memory for it.
-    if !app.tickets.known(&ticket) {
-        // Where abandoned uploads are noticed when no one begins another.
-        app.tickets.expire(&app.files);
-        return (StatusCode::NOT_FOUND, cors).into_response();
-    }
+    let reading = match app.tickets.reading(&ticket) {
+        Some(Some(reading)) => reading,
+        // One piece at a time: a second one is not even read.
+        Some(None) => return (StatusCode::CONFLICT, cors).into_response(),
+        None => {
+            // Where abandoned uploads are noticed when no one begins another.
+            app.tickets.expire(&app.files);
+            return (StatusCode::NOT_FOUND, cors).into_response();
+        }
+    };
     // And not for as long as they like: a piece that trickles in holds
     // that memory and a connection.
     let read = axum::body::to_bytes(body, crate::proto::UPLOAD_CHUNK);
@@ -427,6 +433,7 @@ async fn upload(
     // away, and a piece that is half dealt with (written, but the file not
     // yet kept and recorded) would leave bytes on disk that nothing counts.
     let stored = tokio::spawn(async move {
+        let _reading = reading;
         app.tickets
             .put(&app.files, &app.db, &ticket, at, &body)
             .await

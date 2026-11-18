@@ -45,7 +45,9 @@ impl Store {
     /// `hash` must be hex (the caller computed it); the first two digits
     /// name the directory.
     pub fn path(&self, hash: &str) -> PathBuf {
-        self.root.join(&hash[..2]).join(hash)
+        // A hash from a database someone edited by hand may be anything;
+        // one too short names a file that is not there.
+        self.root.join(hash.get(..2).unwrap_or("--")).join(hash)
     }
 
     pub fn tmp(&self, ticket: &str) -> PathBuf {
@@ -119,12 +121,28 @@ struct Open {
     /// Taken while a piece is being appended: that is also how a ticket in
     /// flight is told from one that is idle.
     hasher: Option<Sha256>,
+    /// A piece is being read from the network.
+    reading: bool,
 }
 
 type Map = Arc<Mutex<HashMap<String, Open>>>;
 
 fn locked<T>(map: &Mutex<T>) -> MutexGuard<'_, T> {
     map.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A piece of an upload is on its way in; see [`Tickets::reading`].
+pub struct Reading {
+    open: Map,
+    ticket: String,
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        if let Some(o) = locked(&self.open).get_mut(&self.ticket) {
+            o.reading = false;
+        }
+    }
 }
 
 /// Uploads in progress.
@@ -187,14 +205,28 @@ impl Tickets {
                 written: 0,
                 started: Instant::now(),
                 hasher: Some(Sha256::new()),
+                reading: false,
             },
         );
         Ok(ticket)
     }
 
-    /// Whether `ticket` is one that was handed out and is still open.
-    pub fn known(&self, ticket: &str) -> bool {
-        locked(&self.open).contains_key(ticket)
+    /// Says that a piece for `ticket` is about to be read. `None`: there is
+    /// no such ticket. `Some(None)`: one is being read already, and a
+    /// second is not taken, so that one ticket is good for one piece in
+    /// memory and not for as many as there are connections. The claim ends
+    /// when what is returned is dropped.
+    pub fn reading(&self, ticket: &str) -> Option<Option<Reading>> {
+        let mut open = locked(&self.open);
+        let o = open.get_mut(ticket)?;
+        if o.reading {
+            return Some(None);
+        }
+        o.reading = true;
+        Some(Some(Reading {
+            open: self.open.clone(),
+            ticket: ticket.to_owned(),
+        }))
     }
 
     /// A ticket nobody will use after all.
@@ -350,7 +382,11 @@ impl Tickets {
                 }
             }
             Err(e) => {
+                // The piece was not dealt with to its end: the ticket is in
+                // no state to go on from, and must not hold its place.
                 tracing::warn!("upload piece task: {e}");
+                locked(&self.open).remove(ticket);
+                let _ = std::fs::remove_file(store.tmp(ticket));
                 Piece::Unknown
             }
         }

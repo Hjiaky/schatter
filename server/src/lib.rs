@@ -185,6 +185,13 @@ impl Server {
         // the next start, which prints the new one.
         let claim_token = match db.meta("claim_token")? {
             Some(token) if claim_is_fresh(&db)? => Some(token),
+            // Left over from --reset-owner and never used: it is gone, and
+            // so is the offer. A server that has an owner makes no new link
+            // by itself, or every start would print one for the taking.
+            Some(_) if db.has_owner()? => {
+                db.delete_meta("claim_token")?;
+                None
+            }
             None if db.has_owner()? => None,
             _ => Some(new_claim(&db)?),
         };
@@ -216,7 +223,16 @@ impl Server {
         let relay = app.clone();
         tokio::spawn(async move {
             while let Some(event) = voice_rx.recv().await {
-                relay.on_voice_event(event);
+                // This loop is all that carries answers and offers to the
+                // clients: whatever one event runs into, the next is dealt
+                // with.
+                let _turn = relay.turn().await;
+                let dealt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    relay.on_voice_event(event)
+                }));
+                if dealt.is_err() {
+                    tracing::error!("a voice event could not be passed on");
+                }
             }
         });
 
@@ -227,12 +243,18 @@ impl Server {
             let mut hourly = tokio::time::interval(Duration::from_secs(3600));
             loop {
                 hourly.tick().await;
-                sweeper.tickets.expire(&sweeper.files);
-                sweeper.forget_idle_budgets();
-                let before = db::now_ms() - 24 * 3_600_000;
-                match sweeper.db.drop_stale_uploads(before) {
-                    Ok(gone) => sweeper.files.remove(&sweeper.db, &gone),
-                    Err(e) => tracing::error!("dropping stale uploads: {e:#}"),
+                // An hour that goes wrong is followed by the next.
+                let swept = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    sweeper.tickets.expire(&sweeper.files);
+                    sweeper.forget_idle_budgets();
+                    let before = db::now_ms().saturating_sub(24 * 3_600_000);
+                    match sweeper.db.drop_stale_uploads(before) {
+                        Ok(gone) => sweeper.files.remove(&sweeper.db, &gone),
+                        Err(e) => tracing::error!("dropping stale uploads: {e:#}"),
+                    }
+                }));
+                if swept.is_err() {
+                    tracing::error!("the hourly clean-up did not finish");
                 }
             }
         });
@@ -262,8 +284,11 @@ impl Server {
         let handle = axum_server::Handle::new();
         let stopper = handle.clone();
         tokio::spawn(async move {
-            shutdown.await;
-            app.shutdown();
+            // Whatever the signal's own code runs into (a log line to a
+            // pipe nobody reads anymore), the server still stops.
+            use futures_util::FutureExt as _;
+            let _ = std::panic::AssertUnwindSafe(shutdown).catch_unwind().await;
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.shutdown()));
             stopper.graceful_shutdown(Some(Duration::from_secs(5)));
         });
 

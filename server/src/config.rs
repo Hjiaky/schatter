@@ -126,6 +126,59 @@ pub struct Config {
     pub no_uploads: bool,
 }
 
+/// A public URL as it is used: scheme and host in lower case, the port
+/// left out where it is the scheme's own (a browser leaves it out of the
+/// host it signs a login for, and the two have to be equal), no trailing
+/// dot or slash. `None` for what is no such URL.
+fn public_url(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "https" => 443,
+        "http" => 80,
+        _ => return None,
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(at) => rest.split_at(at),
+        None => (rest, ""),
+    };
+    let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
+        // An IPv6 address in brackets.
+        let (address, after) = inner.split_once(']')?;
+        address.parse::<std::net::Ipv6Addr>().ok()?;
+        (format!("[{address}]"), after.strip_prefix(':'))
+            .into_some_if(after.is_empty() || after.starts_with(':'))?
+    } else {
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        };
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        let fine = !host.is_empty()
+            && !host.starts_with('-')
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+        (host, port).into_some_if(fine)?
+    };
+    let port = match port {
+        Some(port) => Some(port.parse::<u16>().ok().filter(|p| *p != 0)?),
+        None => None,
+    };
+    let path = path.trim_end_matches('/');
+    Some(match port.filter(|p| *p != default_port) {
+        Some(port) => format!("{scheme}://{host}:{port}{path}"),
+        None => format!("{scheme}://{host}{path}"),
+    })
+}
+
+trait IntoSomeIf: Sized {
+    fn into_some_if(self, condition: bool) -> Option<Self> {
+        condition.then_some(self)
+    }
+}
+impl<T> IntoSomeIf for T {}
+
 /// Where the server's certificate comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TlsMode {
@@ -152,22 +205,24 @@ impl Config {
             .map(|d| d.trim().to_owned())
             .filter(|d| !d.is_empty())
             .collect();
-        if let Some(url) = &self.public_url {
-            let rest = url
-                .strip_prefix("https://")
-                .or_else(|| url.strip_prefix("http://"));
-            let host = rest.map(|rest| rest.split('/').next().unwrap_or(rest));
-            let fine = host.is_some_and(|host| {
-                !host.is_empty()
-                    && host.chars().all(|c| {
-                        c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']')
-                    })
-            });
-            anyhow::ensure!(
-                fine,
-                "--public-url must look like https://chat.example.org (optionally with a port), \
-                 not {url:?}"
-            );
+        if let Some(url) = self.public_url.take() {
+            self.public_url = Some(public_url(&url).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "--public-url must look like https://chat.example.org, optionally with a \
+                     port, and an international name in its ASCII form (xn--…); not {url:?}"
+                )
+            })?);
+        }
+        let fine = |name: &str| {
+            let dots = name.trim_end_matches('.');
+            !dots.is_empty()
+                && !dots.starts_with('-')
+                && dots
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+        };
+        if let Some(bad) = self.domain.iter().find(|d| !fine(d)) {
+            anyhow::bail!("--domain must be a name like chat.example.org, not {bad:?}");
         }
         Ok(self)
     }
@@ -412,12 +467,33 @@ mod tests {
             Some("chat.example.org")
         );
         assert!(parse(&["--public-url=http://[2001:db8::1]:4747"]).is_ok());
+        // As a browser names the host: no port that is the scheme's own,
+        // lower case, no trailing dot. Otherwise no login would match.
+        for (given, host) in [
+            ("https://chat.example.org:443", "chat.example.org"),
+            ("HTTPS://Chat.Example.org.", "chat.example.org"),
+            ("http://chat.example.org:80/", "chat.example.org"),
+            ("https://chat.example.org:8443", "chat.example.org:8443"),
+            ("http://[::1]:80", "[::1]"),
+        ] {
+            let cfg = parse(&[&format!("--public-url={given}")]).unwrap();
+            assert_eq!(cfg.public_host(), Some(host), "{given}");
+        }
+        assert!(parse(&["--domain=chat.example.org,"]).is_ok());
+        assert!(parse(&["--domain=chat example.org"]).is_err());
         for bad in [
             "chat.example.org",
             "https://user:pw@chat.example.org",
             "ftp://chat.example.org",
             "https://",
             "https://chat example.org",
+            "http://h:99999",
+            "http://h:0",
+            "https://[::1",
+            "https://[nonsense]",
+            "https://-",
+            "https://:::",
+            "https://bücher.example",
         ] {
             assert!(parse(&[&format!("--public-url={bad}")]).is_err(), "{bad}");
         }

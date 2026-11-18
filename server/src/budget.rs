@@ -78,6 +78,12 @@ pub struct Budgets {
     /// Muting and unmuting: told to the whole voice channel each time.
     pub voice_state: TokenBucket,
     pub profile: TokenBucket,
+    /// Settings that are told to nobody else: notifications, blocks, who
+    /// may start a conversation. Changing a handful in a row is ordinary.
+    pub prefs: TokenBucket,
+    /// Asking to upload a file. A picture is two (itself and its small
+    /// version); how much may be uploaded is counted elsewhere, per day.
+    pub uploads: TokenBucket,
     pub actions: TokenBucket,
     pub reactions: TokenBucket,
     pub new_dms: TokenBucket,
@@ -102,6 +108,8 @@ impl Budgets {
             voice_signal: TokenBucket::new(30.0, 5.0),
             voice_state: TokenBucket::new(10.0, 2.0),
             profile: TokenBucket::new(3.0, 0.2),
+            prefs: TokenBucket::new(30.0, 1.0),
+            uploads: TokenBucket::new(60.0, 2.0),
             actions: TokenBucket::new(30.0, 1.0),
             reactions: TokenBucket::new(20.0, 2.0),
             // Five new conversations, then one more every two minutes.
@@ -123,6 +131,8 @@ impl Budgets {
             &self.voice_signal,
             &self.voice_state,
             &self.profile,
+            &self.prefs,
+            &self.uploads,
             &self.actions,
             &self.reactions,
             &self.new_dms,

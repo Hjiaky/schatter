@@ -92,64 +92,49 @@ const MAX_REF_LEN: usize = 64;
 pub async fn handle(app: Arc<App>, socket: WebSocket, ip: Option<IpAddr>) {
     let (mut sink, mut stream) = socket.split();
 
-    let user = match tokio::time::timeout(
-        HANDSHAKE_TIMEOUT,
-        handshake(&app, &mut sink, &mut stream, ip),
-    )
-    .await
-    {
-        Ok(Ok(Some(user))) => user,
-        _ => {
+    let asked = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(&app, &mut sink, &mut stream));
+    let Ok(Ok(Some(asking))) = asked.await else {
+        let _ = sink.close().await;
+        return;
+    };
+
+    // Letting someone in is one turn like a request is, from the look at
+    // the ban list to the `ready` they are sent: nothing that happens to
+    // them (a ban, a kick) can fall between being admitted and being known
+    // as connected, where nobody would find a connection to end.
+    let (outbox, rx) = Outbox::new();
+    let entered = {
+        let _turn = app.turn().await;
+        enter(&app, asking, &outbox, ip)
+    };
+    let (session, user, budgets) = match entered {
+        Ok(entered) => entered,
+        Err(reject) => {
+            let reason = reject.into_msg();
+            let told = send(&mut sink, &reason);
+            let _ = tokio::time::timeout(Duration::from_secs(5), told).await;
             let _ = sink.close().await;
             return;
         }
     };
-
-    // Coming and going is told to everyone and each arrival is sent the
-    // whole server, so a member can only connect so often.
-    let budgets = app.budgets(&user.id);
-    if !budgets.logins.take() {
-        let reject = Reject::new(
-            "rate_limited",
-            "This identity is connecting too often. Try again in a moment.",
-        );
-        let _ = send(&mut sink, &reject.into_msg()).await;
-        let _ = sink.close().await;
-        return;
-    }
-
-    let (outbox, rx) = Outbox::new();
-    let Some((session, came_online)) = app.register(&user.id, outbox.clone(), ip) else {
-        let reject = Reject::new(
-            "rate_limited",
-            "This identity is connected from too many places at once.",
-        );
-        let _ = send(&mut sink, &reject.into_msg()).await;
-        let _ = sink.close().await;
-        return;
-    };
     let mut writer = tokio::spawn(write_loop(sink, rx, outbox.clone()));
-    // From here on the connection is known to the server, and whichever
-    // way this function is left, a panic included, it is forgotten again.
+    // From here on, whichever way this function is left, a panic included,
+    // the connection is forgotten again.
     let _leaving = Leaving {
         app: app.clone(),
         session,
-        user: user.id.clone(),
+        user: user.clone(),
         writer: writer.abort_handle(),
     };
 
     let conn = Conn {
         app: app.clone(),
         session,
-        user: user.id.clone(),
+        user,
         budgets,
     };
     tokio::select! {
-        result = conn.run(user, came_online, &mut stream) => {
-            if let Err(e) = result {
-                tracing::error!("session {session}: {e:#}");
-            }
-        }
+        () = conn.run(&mut stream) => {}
         // A client that stops reading is disconnected instead of being
         // allowed to make the server buffer without bound.
         _ = outbox.overflowed() => {
@@ -163,6 +148,60 @@ pub async fn handle(app: Arc<App>, socket: WebSocket, ip: Option<IpAddr>) {
     }
 }
 
+/// What a client said to be let in, once the server has shown who it is.
+struct Asking {
+    server_nonce: String,
+    user: String,
+    sig: String,
+    name: String,
+    host: String,
+    invite: Option<String>,
+    claim: Option<String>,
+}
+
+/// Admits, counts, registers and greets, in one turn. Returns the session,
+/// the member's id and their budgets.
+fn enter(
+    app: &Arc<App>,
+    asking: Asking,
+    outbox: &Outbox,
+    ip: Option<IpAddr>,
+) -> Reply<(SessionId, String, Arc<Budgets>)> {
+    let mut me = admit(app, &asking, ip)?;
+    // Coming and going is told to everyone and each arrival is sent the
+    // whole server, so a member can only connect so often.
+    let budgets = app.budgets(&me.id);
+    if !budgets.logins.take() {
+        return Err(Reject::new(
+            "rate_limited",
+            "This identity is connecting too often. Try again in a moment.",
+        ));
+    }
+    let Some((session, came_online)) = app.register(&me.id, outbox.clone(), ip) else {
+        return Err(Reject::new(
+            "rate_limited",
+            "This identity is connected from too many places at once.",
+        ));
+    };
+    me.online = true;
+    let greeted = (|| -> Result<()> {
+        app.send_to(session, &ready_for(app, &me)?);
+        if let Some(names) = dm_peer_names(app, &me)? {
+            app.send_to(session, &names);
+        }
+        Ok(())
+    })();
+    if let Err(e) = greeted {
+        app.unregister(session);
+        return Err(e.into());
+    }
+    let user = me.id.clone();
+    if came_online {
+        app.broadcast(&ServerMsg::Member { member: me });
+    }
+    Ok((session, user, budgets))
+}
+
 /// What ends with a connection: its place among the sessions, its writer,
 /// and, if it was the member's last, their being online.
 struct Leaving {
@@ -172,15 +211,38 @@ struct Leaving {
     writer: tokio::task::AbortHandle,
 }
 
+impl Leaving {
+    fn leave(app: &App, session: SessionId, user: &str) {
+        let went_offline = app.unregister(session);
+        if went_offline && let Ok(Some(member)) = app.db.user(user) {
+            app.broadcast(&ServerMsg::Member { member });
+        }
+    }
+}
+
 impl Drop for Leaving {
     fn drop(&mut self) {
-        // In turn with the requests, like everything that changes who is
-        // here and who is in voice.
-        let _turn = self.app.one_at_a_time();
-        let went_offline = self.app.unregister(self.session);
         self.writer.abort();
-        if went_offline && let Ok(Some(member)) = self.app.db.user(&self.user) {
-            self.app.broadcast(&ServerMsg::Member { member });
+        let (app, session, user) = (self.app.clone(), self.session, self.user.clone());
+        // In turn with the requests, like everything that changes who is
+        // here and who is in voice. Waiting for the turn cannot be done
+        // here, so a task does it. This may also run while a panic unwinds,
+        // and a second one would end the process: nothing gets out of it.
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(async move {
+                    let _turn = app.turn().await;
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        Leaving::leave(&app, session, &user)
+                    }));
+                });
+            }
+            // The runtime is gone: so is everyone who could be told.
+            Err(_) => {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    Leaving::leave(&app, session, &user)
+                }));
+            }
         }
     }
 }
@@ -255,12 +317,7 @@ async fn next_msg(stream: &mut Stream) -> Option<ClientMsg> {
 
 /// Mutual authentication. Returns the authenticated member, or `None` if the
 /// client was turned away (it has been told why).
-async fn handshake(
-    app: &App,
-    sink: &mut Sink,
-    stream: &mut Stream,
-    ip: Option<IpAddr>,
-) -> Result<Option<Member>> {
+async fn handshake(app: &App, sink: &mut Sink, stream: &mut Stream) -> Result<Option<Asking>> {
     let Some(ClientMsg::Hello {
         nonce: client_nonce,
     }) = next_msg(stream).await
@@ -298,44 +355,27 @@ async fn handshake(
     else {
         return Ok(None);
     };
-
-    // Admitting someone is checking and writing too (a ban, an invite, the
-    // member), and takes its turn with the requests of those already in.
-    let admitted = {
-        let _turn = app.one_at_a_time();
-        admit(
-            app,
-            &server_nonce,
-            &user,
-            &sig,
-            &name,
-            &host,
-            invite,
-            claim,
-            ip,
-        )
-    };
-    match admitted {
-        Ok(member) => Ok(Some(member)),
-        Err(reject) => {
-            send(sink, &reject.into_msg()).await?;
-            Ok(None)
-        }
-    }
+    Ok(Some(Asking {
+        server_nonce,
+        user,
+        sig,
+        name,
+        host,
+        invite,
+        claim,
+    }))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn admit(
-    app: &App,
-    server_nonce: &str,
-    user: &str,
-    sig: &str,
-    name: &str,
-    host: &str,
-    invite: Option<String>,
-    claim: Option<String>,
-    ip: Option<IpAddr>,
-) -> Reply<Member> {
+fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Member> {
+    let Asking {
+        server_nonce,
+        user,
+        sig,
+        name,
+        host,
+        invite,
+        claim,
+    } = asking;
     if ip.is_some_and(|ip| app.is_blocked(ip)) {
         return Err(Reject::new("banned", "You cannot join this server."));
     }
@@ -393,8 +433,7 @@ fn admit(
     let mut member = match existing {
         Some(member) => member,
         None => {
-            let name = clean_name(name, MAX_NAME_LEN)
-                .ok_or_else(|| Reject::bad("Please choose a display name (1–32 characters)."))?;
+            let name = clean_name(name, MAX_NAME_LEN).ok_or_else(|| Reject::bad(BAD_NAME))?;
             // Someone who left comes back the way a stranger gets in.
             let mut invited_by = None;
             if !claims_ownership && app.cfg.open && !app.admit_new_identity(ip) {
@@ -527,17 +566,8 @@ struct Conn {
 }
 
 impl Conn {
-    async fn run(&self, mut me: Member, came_online: bool, stream: &mut Stream) -> Result<()> {
+    async fn run(&self, stream: &mut Stream) {
         let app = &self.app;
-        me.online = true;
-        app.send_to(self.session, &ready_for(app, &me)?);
-        if let Some(names) = dm_peer_names(app, &me)? {
-            app.send_to(self.session, &names);
-        }
-        if came_online {
-            app.broadcast(&ServerMsg::Member { member: me });
-        }
-
         while let Some(incoming) = next_frame(stream).await {
             self.budgets.requests.acquire().await;
             let result = match incoming {
@@ -551,7 +581,7 @@ impl Conn {
                     ) {
                         app.touch(self.session);
                     }
-                    let _turn = app.one_at_a_time();
+                    let _turn = app.turn().await;
                     self.dispatch(msg)
                 }
                 Incoming::Malformed(e) => Err(Reject::bad(format!("Malformed message: {e}"))),
@@ -560,7 +590,6 @@ impl Conn {
                 app.send_to(self.session, &reject.into_msg());
             }
         }
-        Ok(())
     }
 
     fn limit(&self, bucket: &TokenBucket) -> Reply {
@@ -1042,7 +1071,7 @@ impl Conn {
             }
 
             ClientMsg::Block { user, on } => {
-                self.limit(&self.budgets.profile)?;
+                self.limit(&self.budgets.prefs)?;
                 if user == self.user || !auth::is_hex(&user, 64) {
                     return Err(Reject::bad("Invalid user id."));
                 }
@@ -1060,7 +1089,7 @@ impl Conn {
             }
 
             ClientMsg::DmPolicy { allow } => {
-                self.limit(&self.budgets.profile)?;
+                self.limit(&self.budgets.prefs)?;
                 let open = match allow.as_str() {
                     "everyone" => true,
                     "nobody" => false,
@@ -1092,7 +1121,7 @@ impl Conn {
             }
 
             ClientMsg::NotifySet { scope, level } => {
-                self.limit(&self.budgets.profile)?;
+                self.limit(&self.budgets.prefs)?;
                 if scope != "server" {
                     self.channel(&me, &scope, ChannelKind::Text, Perm::View)?;
                 }
@@ -1130,8 +1159,7 @@ impl Conn {
             ClientMsg::SetName { name } => {
                 self.limit(&self.budgets.profile)?;
                 active(&me)?;
-                let name = clean_name(&name, MAX_NAME_LEN)
-                    .ok_or_else(|| Reject::bad("Names must be 1–32 characters."))?;
+                let name = clean_name(&name, MAX_NAME_LEN).ok_or_else(|| Reject::bad(BAD_NAME))?;
                 app.db.set_user_name(&self.user, &name)?;
                 self.broadcast_member(&self.user)
             }
@@ -1147,23 +1175,28 @@ impl Conn {
                 "This server takes that only as a signed action. Update your client.",
             )),
 
-            ClientMsg::VoiceJoin { channel, sdp } => {
+            // A refusal names what was refused: a client waiting for a
+            // voice connection has to learn that none is coming.
+            ClientMsg::VoiceJoin { channel, sdp } => (|| {
                 self.limit(&self.budgets.voice)?;
                 active(&me)?;
                 let joined = self.channel(&me, &channel, ChannelKind::Voice, Perm::View)?;
                 if sdp.len() > 32 * 1024 {
                     return Err(Reject::bad("Offer too large."));
                 }
-                if app.voice_others(&channel, &self.user) >= MAX_VOICE_MEMBERS - 1 {
+                if app.voice_others(&channel, &self.user) >= MAX_VOICE_MEMBERS {
                     return Err(Reject::new("full", "This voice channel is full."));
                 }
                 let listen_only = !app.can(&me, Perm::Speak, &joined);
                 app.voice_join(self.session, &self.user, &channel, sdp, listen_only);
                 Ok(())
-            }
+            })()
+            .map_err(|r: Reject| r.with_ref("voice_join")),
 
             ClientMsg::VoiceSdp { sdp } => {
-                self.limit(&self.budgets.voice_signal)?;
+                // No budget of its own: an answer the server did not ask
+                // for is not read, and one it asked for and did not get
+                // would cost the client its connection.
                 // A browser's answer has about 0.7 kB for every audio line
                 // and 2.5 kB for every video line there ever was; the engine
                 // starts a connection over before that reaches this.
@@ -1185,7 +1218,7 @@ impl Conn {
                 Ok(())
             }
 
-            ClientMsg::ScreenStart { audio } => {
+            ClientMsg::ScreenStart { audio } => (|| {
                 self.limit(&self.budgets.voice)?;
                 active(&me)?;
                 if let Some(channel) = app.voice_channel_of(&self.user)
@@ -1197,7 +1230,8 @@ impl Conn {
                     return Err(Reject::bad("Join a voice channel first."));
                 }
                 Ok(())
-            }
+            })()
+            .map_err(|r: Reject| r.with_ref("screen_start")),
 
             ClientMsg::ScreenStop => {
                 app.screen_share(self.session, false, false);
@@ -1226,7 +1260,7 @@ impl Conn {
                 "This server does not take uploads.",
             ));
         }
-        self.limit(&self.budgets.actions)?;
+        self.limit(&self.budgets.uploads)?;
         if !valid_id(id) || !auth::is_hex(sha256, 64) {
             return Err(Reject::bad("Invalid file."));
         }
@@ -1324,6 +1358,12 @@ impl Conn {
             act,
             sig: Some(sig),
             scope: None,
+            // Counted against the day's text for a member, who has few
+            // actions to take and no reason to take them all day. Not for
+            // those who run the server: having talked a lot must never be
+            // why a moderator cannot remove someone. And leaving is free
+            // to everyone.
+            free: me.role >= Role::Mod || matches!(action, Action::Leave),
         };
         self.apply(me, action, &audit)
     }
@@ -1349,7 +1389,9 @@ impl Conn {
     ) -> Reply<Option<T>> {
         // What is logged is kept for good, and counted like what is written:
         // an action can carry anything next to what the server reads of it.
-        self.count_text(audit.act, None, 1)?;
+        if !audit.free {
+            self.count_text(audit.act, None, 1)?;
+        }
         let done = self.app.db.audited(audit, change)?;
         let done = done.map(|(out, gone)| {
             self.app.files.remove(&self.app.db, &gone);
@@ -1402,6 +1444,7 @@ impl Conn {
                 gone: true,
                 role: Role::Member,
                 muted_until: None,
+                avatar: None,
                 ..member.clone()
             },
         });
@@ -1434,6 +1477,7 @@ impl Conn {
                             online: false,
                             gone: true,
                             role: Role::Member,
+                            avatar: None,
                             ..me.clone()
                         },
                     });
@@ -2156,6 +2200,7 @@ impl Conn {
                 act: &act,
                 sig: None,
                 scope: Some(channel),
+                free: true,
             };
             self.commit_dropping(&audit, |tx| {
                 Ok(((), db::delete_message(tx, id, &me.id, ts, sig)?))
@@ -2250,7 +2295,9 @@ impl Conn {
         if app.db.message_ref(id)?.is_some() {
             return Err(Reject::bad("Duplicate message id."));
         }
-        self.count_text(content, meta, mentions.len() + 1)?;
+        // "here" pings everyone online; that many rows are not the
+        // author's to pay for, or one such message would be a day's text.
+        self.count_text(content, meta, mentions.len().min(MAX_MENTIONS) + 1)?;
         if !info.files.is_empty() {
             for (f, fid) in info.files.iter().zip(&ids) {
                 rows.push(db::FileRow {
@@ -2743,6 +2790,13 @@ fn is_emoji(s: &str) -> bool {
                 || (keycap && matches!(c, '0'..='9' | '#' | '*'))
         })
 }
+
+/// What someone is told whose name was not taken. It names the reason a
+/// person cannot see for themselves: an emoji made of several joined ones,
+/// or a script that writes with joiners, holds characters that are refused
+/// in names because they can make one name read as another.
+const BAD_NAME: &str = "Names are 1 to 32 characters, without invisible ones \
+                        (some emoji and some scripts contain them).";
 
 /// Trims and validates a human-chosen name. Rejects control characters.
 fn clean_name(name: &str, max: usize) -> Option<String> {

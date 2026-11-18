@@ -273,8 +273,8 @@ pub struct App {
     joins: Mutex<VecDeque<(Instant, Option<IpAddr>)>>,
     hub: Mutex<Hub>,
     /// Held while one request is checked and carried out, see
-    /// [`App::one_at_a_time`].
-    serial: Mutex<()>,
+    /// [`App::turn`].
+    serial: tokio::sync::Mutex<()>,
     /// What each member may still ask for, by user id. Outlives their
     /// connections; see [`App::forget_idle_budgets`].
     budgets: Mutex<HashMap<String, Arc<Budgets>>>,
@@ -327,7 +327,7 @@ impl App {
                 keys: HashMap::new(),
                 member_invites,
             }),
-            serial: Mutex::new(()),
+            serial: tokio::sync::Mutex::new(()),
             budgets: Mutex::new(HashMap::new()),
             next_session: AtomicU64::new(1),
             next_voice: AtomicU64::new(1),
@@ -345,8 +345,13 @@ impl App {
     /// request holds this for all of it, so what was checked still holds
     /// when it is acted on. The work is short and already takes turns at
     /// the database; this only makes the turn as long as the request.
-    pub fn one_at_a_time(&self) -> MutexGuard<'_, ()> {
-        self.serial.lock().unwrap_or_else(|e| e.into_inner())
+    ///
+    /// Waiting for a turn is waiting, not standing in the way: whoever
+    /// waits gives its thread to others meanwhile. With a lock that blocks,
+    /// one slow request and as many waiters as there are threads would
+    /// stop everything else the server does, file transfers included.
+    pub async fn turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.serial.lock().await
     }
 
     /// The budgets of `user`: the same ones on every connection of theirs,
@@ -1085,10 +1090,10 @@ impl App {
     }
 
     /// Relays what the voice engine has to say to the affected client.
+    ///
+    /// Called in turn with the requests ([`App::turn`]): between a report
+    /// and what is done about it, nobody leaves or joins.
     pub fn on_voice_event(&self, event: voice::Event) {
-        // In turn with the requests: between a report and what is done
-        // about it, nobody leaves or joins.
-        let _turn = self.one_at_a_time();
         let (session, tag) = match &event {
             voice::Event::Answer { session, tag, .. }
             | voice::Event::Offer { session, tag, .. }

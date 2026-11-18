@@ -120,10 +120,21 @@ fn acme(cfg: &Config) -> Result<AxumAcceptor> {
 
     // Drives issuance and renewal for as long as the server runs.
     tokio::spawn(async move {
-        while let Some(event) = state.next().await {
-            match event {
-                Ok(ok) => info!("certificate: {ok:?}"),
-                Err(e) => warn!("certificate: {e:?}"),
+        use futures_util::FutureExt as _;
+        loop {
+            // If this loop ends, the certificate is never renewed again and
+            // runs out weeks later with nobody having been told.
+            let next = std::panic::AssertUnwindSafe(state.next())
+                .catch_unwind()
+                .await;
+            match next {
+                Ok(Some(Ok(ok))) => info!("certificate: {ok:?}"),
+                Ok(Some(Err(e))) => warn!("certificate: {e:?}"),
+                Ok(None) => break,
+                Err(_) => {
+                    warn!("certificate: renewal hit an internal error; trying again in a minute");
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                }
             }
         }
     });

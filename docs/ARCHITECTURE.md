@@ -328,8 +328,11 @@ What the rules above amount to today:
   time, from the first check to the last write, so that what was checked
   still holds when it is acted on: no message into a channel deleted that
   instant, no member out of someone banned that instant, no server handed
-  to someone who just left. What is said about a channel that is not there
-  goes to nobody.
+  to someone who just left. Letting someone in is one such turn, from the
+  look at the ban list to the `ready` they are sent. Whoever waits for a
+  turn waits without holding a thread, so what needs no turn (file
+  transfers, the web client, voice) goes on meanwhile. What is said about a
+  channel that is not there goes to nobody.
 - **Requests.** Every member has a request budget that every frame they
   send counts against, a ping or a malformed one included; when it is used up
   the server stops reading from them, so a flood backs up into the sender's
@@ -353,9 +356,11 @@ What the rules above amount to today:
   a day. What a member writes in a day, in messages and edits, is counted
   like their uploads and ends at `--text-daily-kb` (5 MB unless set).
   Every row counts as 250 bytes besides what is in it: a message, each
-  person it pings, a reaction, an entry in the audit log. Actions are
-  counted too, since they are kept for good with whatever else was put in
-  them. At
+  person it pings (at most twenty of them), a reaction, an entry in the
+  audit log. A member's actions are counted too, since they are kept for
+  good with whatever else was put in them. Those of moderators and above
+  are not, and leaving never is: having talked a lot must not be why
+  someone cannot be removed, or cannot go. At
   most `--max-bans` bans are in force (10 000 unless set), since any key
   can be banned; one that ran out is forgotten when the next is made.
 - **Set by the operator only.** These limits are start flags or environment
@@ -393,12 +398,17 @@ What the rules above amount to today:
   is not watched anymore; the next one is asked for again. A person has
   one voice connection, and the engine is told of joins and leaves in the
   order they happened. Unauthenticated UDP packets are never answered, so
-  the voice port cannot be used to reflect traffic. The engine contains
-  its own failures: an internal error disconnects voice sessions (clients
-  rejoin) instead of leaving voice dead.
+  the voice port cannot be used to reflect traffic. The engine has a
+  thread and a clock of its own, so nothing else the server is busy with
+  is heard in a call. It contains its failures per connection: should
+  something a participant sends make the code that handles it panic (with
+  overflow checks on, a number running over does), that participant is
+  disconnected and joins again, and nobody else notices. A refusal to join
+  or to share names what it refuses, so a client stops waiting.
 - **Files.** A piece of an upload is read only for a ticket that exists,
-  and dealt with to the end even if its sender goes away, so nothing lies
-  on disk that the quota does not count. Download addresses are never
+  one piece per ticket at a time, and dealt with to the end even if its
+  sender goes away, so nothing lies on disk that the quota does not count
+  and one ticket does not hold memory on every connection. Download addresses are never
   passed on as a referrer.
 - **Storage.** The data directory is created private to the server's user,
   and whatever the server writes is owner-only, also in a directory someone
@@ -411,8 +421,14 @@ What the rules above amount to today:
   what can be counted. Where a setting switches a protection off (the
   limits per address behind a proxy, a trusted header on a port anyone
   reaches) the server says so at start. The claim link works for a day; a
-  later start makes a new one. SIGTERM ends the server as Ctrl-C does.
+  later start makes a new one, unless the server has an owner: then a
+  link nobody used is simply gone. SIGTERM ends the server as Ctrl-C does.
   Malformed TLS handshakes are not logged: anyone can send them.
+- **What keeps running.** The loops that carry voice signalling, renew the
+  certificate and clean up every hour go on to the next round whatever
+  one round ran into; a connection that ends is always forgotten; and a
+  log that cannot be written (its reader gone) stops nothing, the
+  shutdown included.
 
 Known gaps, in the order they should be closed. The first four are about
 who gets in; five to eight are what many members at once can still cost
@@ -460,20 +476,22 @@ and are smaller, or would need a change of design:
     address, and lasts as long as they are connected. Whoever is given one
     address, or reads it in a proxy's log, can fetch what that member can.
     A key per file that expires would end that.
-12. Work for the database runs on the threads that also carry voice, and
-    what changes what people may see sends everyone everything at once.
-    An admin's burst of changes, or gap 5, can therefore be heard as
-    stutter. Unsent data is capped per connection, so a member who reads
-    nothing holds eight times 8 MB. `ready` passes 8 MB, and nobody can
-    log in, at some 6000 members who are each in 50 groups.
+12. Requests take turns, so everyone waits for the slowest. A page of
+    history is 3 ms and a member may ask for eight a second: some thirty
+    accounts working together keep the server busy for everyone else.
+    What changes what people may see sends everyone everything at once,
+    about 7 ms for each person online: an admin's burst of thirty such
+    changes holds up chat, logins and voice signalling for a minute at 300
+    online (not voice itself). Unsent data is capped per connection, so a
+    member who reads nothing holds eight times 8 MB. `ready` passes 8 MB,
+    and nobody can log in, at some 6000 members who are each in 50 groups.
 13. In the voice engine: every coming and going costs each other
     connection a track that the library never gives back, so one member
     going in and out as fast as their budget allows makes a channel start
     over about every twenty minutes; a participant who can forge source
     addresses can point their channel's media at a victim (inherent to
-    ICE-lite); any panic one member can reach in the library disconnects
-    everyone's voice, not only theirs; and every datagram is held against
-    every connection in turn.
+    ICE-lite); and every datagram is held against every connection in
+    turn.
 14. `seq` counts the messages of the whole server, and members see it on
     every message: they can tell how much is written overall, private
     channels and conversations included, though not where or by whom.

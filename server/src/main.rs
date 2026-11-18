@@ -13,18 +13,22 @@ async fn main() -> Result<()> {
                 // can send as often as they can connect.
                 .unwrap_or_else(|_| "info,str0m=warn,rustls=error".into()),
         )
+        // If the log cannot be written (its reader is gone), that is no
+        // reason to write about it, to the same place, and fall over it.
+        .log_internal_errors(false)
         .init();
 
     // Whatever this process creates (the database and its journal, the
     // certificate and its key, uploads, backups) is for its own user only,
     // also inside a data directory that others can list.
     #[cfg(unix)]
-    // SAFETY: sets a process-wide number, before any thread of ours runs.
+    // SAFETY: only sets a number of the process; nothing reads it but the
+    // kernel, when a file is created.
     unsafe {
         libc::umask(0o077);
     }
 
-    let cfg = Config::parse();
+    let cfg = Config::parse().checked()?;
     if cfg.reset_owner {
         let token = schatter_server::reset_owner(&cfg)?;
         let base = cfg.base_url(cfg.listen_addr());

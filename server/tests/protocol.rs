@@ -5474,3 +5474,179 @@ async fn what_lies_next_to_the_database_is_private_too() {
     }
     assert!(dir.join("schatter.db-wal").exists(), "the journal is there");
 }
+
+// ---- What a fourth reading found ----
+
+#[tokio::test]
+async fn those_who_run_the_server_can_always_act_and_anyone_can_leave() {
+    let (_server, mut owner, ready, mut others) =
+        server_with_args(&["--text-daily-kb=1"], &["Mo", "Mia"]).await;
+    let general = channel_id(&ready, "text");
+    let mut mia = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "role", "user": mo.id, "role": "mod"}))
+        .await;
+
+    // Both have written all they may today.
+    for client in [&mut mo, &mut mia] {
+        let text = "x".repeat(700);
+        let first = client
+            .write(&general, &format!("full{}", &client.id[..16]), &text)
+            .await;
+        assert_eq!(first["t"], "message", "{first}");
+        let second = client
+            .write(&general, &format!("over{}", &client.id[..16]), &text)
+            .await;
+        assert_eq!(second["code"], "daily_limit", "{second}");
+    }
+
+    // Having talked a lot is no reason a moderator cannot remove someone ...
+    mo.acted(json!({"k": "timeout", "user": mia.id, "until": db_now() + 60_000}))
+        .await;
+    // ... and leaving is the one thing a timeout and a used-up day leave.
+    mia.acted_or_closed(json!({"k": "leave"})).await;
+}
+
+impl Client {
+    /// Sends an action after which the server may end the connection.
+    async fn acted_or_closed(&mut self, act: Value) {
+        self.act(act).await;
+        loop {
+            let next = tokio::time::timeout(Duration::from_secs(5), self.ws.next())
+                .await
+                .expect("an answer or the end");
+            match next {
+                Some(Ok(Message::Text(text))) => {
+                    let frame: Value = serde_json::from_str(text.as_str()).unwrap();
+                    assert_ne!(frame["t"], "error", "{frame}");
+                    if frame["t"] == "acted" {
+                        return;
+                    }
+                }
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
+                Some(Ok(_)) => {}
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn settings_of_one_s_own_can_be_changed_in_a_row() {
+    let (_server, mut owner, ready, _) = server_with(&[]).await;
+    let general = channel_id(&ready, "text");
+    // Going through the notification settings, the block list and back:
+    // nobody else is told any of it, and none of it is refused.
+    for n in 0..12 {
+        let level = ["all", "mentions", "none"][n % 3];
+        owner
+            .send(json!({"t": "notify_set", "scope": general, "level": level}))
+            .await;
+        let answer = owner.recv().await;
+        assert_eq!(answer["t"], "notify", "{answer}");
+    }
+    let someone = hex::encode(new_key().verifying_key().to_bytes());
+    for on in [true, false, true, false] {
+        owner
+            .send(json!({"t": "block", "user": someone, "on": on}))
+            .await;
+        assert_eq!(owner.recv().await["t"], "dm_settings");
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_in_voice_says_what_was_refused() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Mo"]).await;
+    let lounge = channel_id(&ready, "voice");
+    let mo = &mut others[0];
+    owner
+        .acted(json!({"k": "timeout", "user": mo.id, "until": db_now() + 60_000}))
+        .await;
+    let offer = include_str!("fixtures/chrome_offer.sdp");
+    // A client waits for a connection after asking for one; it has to be
+    // able to tell that this answer is the answer to that.
+    mo.send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+        .await;
+    let refused = mo.recv_t("error").await;
+    assert_eq!(refused["code"], "timed_out");
+    assert_eq!(refused["ref"], "voice_join");
+    mo.send(json!({"t": "screen_start", "audio": false})).await;
+    let refused = mo.recv_t("error").await;
+    assert_eq!(refused["ref"], "screen_start");
+}
+
+#[tokio::test]
+async fn a_ticket_is_good_for_one_piece_at_a_time() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (server, mut owner, ready, _) = server_with(&[]).await;
+    let general = channel_id(&ready, "text");
+    let ticket = owner.begin(&general, 400_000, &"ab".repeat(32)).await;
+    let path = put_url(&ticket, 0);
+
+    // A piece is announced and trickles in: memory is held for it.
+    let mut slow = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    let head = format!("PUT {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 400000\r\n\r\n");
+    slow.write_all(head.as_bytes()).await.unwrap();
+    slow.write_all(&[0u8; 1000]).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // Another piece for the same ticket meanwhile is refused before any of
+    // it is read: one ticket does not hold memory on every connection.
+    let mut second = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    second.write_all(head.as_bytes()).await.unwrap();
+    let mut answer = [0u8; 12];
+    tokio::time::timeout(Duration::from_secs(3), second.read_exact(&mut answer))
+        .await
+        .expect("an answer without the body")
+        .unwrap();
+    assert_eq!(&answer, b"HTTP/1.1 409");
+
+    // The first gave up; the ticket is free for a piece again.
+    drop(slow);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (status, _, _) = http(&server, "PUT", &path, &[1u8; 1000]).await;
+    assert_eq!(status, 204);
+}
+
+#[tokio::test]
+async fn a_claim_link_nobody_used_is_not_made_anew_while_there_is_an_owner() {
+    let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    let server = start_in(dir.clone(), &[]).await;
+    let join = Join {
+        name: "Olivia",
+        claim: Some(&server.claim),
+        ..Default::default()
+    };
+    let (_owner, verdict) = Client::connect(&server, new_key(), join).await;
+    assert_eq!(verdict["t"], "ready");
+
+    // `--reset-owner` was run and the link forgotten for more than a day.
+    let args = |dir: &std::path::Path| {
+        Config::parse_from([
+            "schatter".to_owned(),
+            "--listen=127.0.0.1:0".to_owned(),
+            "--voice-port=0".to_owned(),
+            "--voice-ip=127.0.0.1".to_owned(),
+            format!("--data-dir={}", dir.display()),
+        ])
+    };
+    schatter_server::reset_owner(&args(&dir)).unwrap();
+    database(&server)
+        .execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'claim_token_at'",
+            [(db_now() - 25 * 3_600_000).to_string()],
+        )
+        .unwrap();
+
+    // The next start offers the server to nobody.
+    let again = Server::bind(args(&dir)).await.unwrap();
+    assert_eq!(again.claim_token, None);
+    let left: i64 = database(&server)
+        .query_row(
+            "SELECT COUNT(*) FROM meta WHERE key = 'claim_token'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}

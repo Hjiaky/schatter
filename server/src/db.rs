@@ -385,6 +385,8 @@ pub struct Audit<'a> {
     /// reads the entry only if they may see that channel. Set by the
     /// server; what the actor signed does not always say it.
     pub scope: Option<&'a str>,
+    /// Not counted against what the actor may write in a day. Not stored.
+    pub free: bool,
 }
 
 impl<'a> Audit<'a> {
@@ -2522,6 +2524,7 @@ mod tests {
             act: "{}",
             sig: None,
             scope: None,
+            free: true,
         };
         // A failing action leaves no log entry behind.
         let failed = db.audited(&entry, |_| -> Result<()> { anyhow::bail!("no") });
