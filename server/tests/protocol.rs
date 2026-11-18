@@ -3877,3 +3877,533 @@ async fn an_address_connects_only_so_often() {
         assert_eq!(knock(&server).await, "HTTP/1.1 200", "connection {n}");
     }
 }
+
+// ---- A crowd of clients that send whatever comes to mind ----
+
+/// Small deterministic generator: a failing run can be run again.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+    fn chance(&mut self, percent: usize) -> bool {
+        self.below(100) < percent
+    }
+    fn pick<'a, T>(&mut self, of: &'a [T]) -> &'a T {
+        &of[self.below(of.len())]
+    }
+}
+
+/// What the crowd knows about the server it is let loose on.
+struct Known {
+    server_id: String,
+    text: String,
+    voice: String,
+    users: Vec<String>,
+    messages: Vec<String>,
+    group: String,
+    invite: String,
+}
+
+/// A value no honest client would put there.
+fn hostile(rng: &mut Rng, known: &Known) -> Value {
+    match rng.below(30) {
+        0 => Value::Null,
+        1 => json!(true),
+        2 => json!(-1),
+        3 => json!(0),
+        4 => json!(i64::MAX),
+        5 => json!(i64::MIN),
+        6 => json!(u64::MAX),
+        7 => json!(1.5),
+        8 => json!(1e300),
+        9 => json!(""),
+        10 => json!(" "),
+        11 => json!("x".repeat(1 + rng.below(70_000))),
+        12 => json!("\u{0}"),
+        13 => json!("a\nb\r\nc"),
+        14 => json!("\u{202E}\u{200B}\u{FEFF}"),
+        15 => json!("🙂".repeat(1 + rng.below(3000))),
+        16 => json!("' OR 1=1 --"),
+        17 => json!("../../../../etc/passwd"),
+        18 => json!([]),
+        19 => json!({}),
+        20 => json!(vec!["x"; 1 + rng.below(3000)]),
+        21 => json!({"k": "leave", "t": "send", "id": {"id": [null]}}),
+        // Something real, in a place it does not belong.
+        22 => json!(known.text),
+        23 => json!(known.voice),
+        24 => json!(rng.pick(&known.users)),
+        25 => json!(rng.pick(&known.messages)),
+        26 => json!(known.group),
+        27 => json!(known.server_id),
+        28 => json!("f".repeat(64)),
+        _ => json!(8_640_000_000_000_001i64),
+    }
+}
+
+/// Replaces, drops or adds something in `value`, at any depth.
+fn spoil(value: &mut Value, rng: &mut Rng, known: &Known) {
+    let Value::Object(map) = value else {
+        *value = hostile(rng, known);
+        return;
+    };
+    let keys: Vec<String> = map.keys().filter(|k| *k != "t").cloned().collect();
+    if keys.is_empty() || rng.chance(10) {
+        map.insert(
+            (*rng.pick(&["x", "id", "user", "ts", "k"])).into(),
+            hostile(rng, known),
+        );
+        return;
+    }
+    let key = rng.pick(&keys).clone();
+    match rng.below(10) {
+        0 => {
+            map.remove(&key);
+        }
+        1..=2 if map[&key].is_object() || map[&key].is_array() => {
+            let inner = map.get_mut(&key).unwrap();
+            match inner {
+                Value::Array(items) if !items.is_empty() => {
+                    let at = rng.below(items.len());
+                    spoil(&mut items[at], rng, known);
+                }
+                other => spoil(other, rng, known),
+            }
+        }
+        _ => {
+            map.insert(key, hostile(rng, known));
+        }
+    }
+}
+
+/// A statement of the kind `act` frames carry, as an honest client makes it.
+fn some_action(rng: &mut Rng, known: &Known) -> Value {
+    let user = rng.pick(&known.users).clone();
+    let far = 1_900_000_000_000i64;
+    match rng.below(40) {
+        // Those that take someone or something away come up seldom, so the
+        // crowd keeps something to work on.
+        0 => json!({"k": "leave"}),
+        1 => json!({"k": "kick", "user": user, "reason": "fuzz"}),
+        2 => json!({"k": "ban", "user": user, "until": far, "reason": "fuzz", "purge": 60,
+                    "block_addr": false}),
+        3 => json!({"k": "channel_delete", "id": known.text}),
+        4 => json!({"k": "role", "user": user, "role": "owner"}),
+        5 | 6 => json!({"k": "role", "user": user, "role": rng.pick(&["member", "mod", "admin"])}),
+        7 | 8 => json!({"k": "timeout", "user": user, "until": db_now() + 60_000, "reason": "r"}),
+        9 => json!({"k": "timeout", "user": user, "until": null}),
+        10 => json!({"k": "unban", "user": user}),
+        11 | 12 => json!({"k": "voice_mute", "user": user, "on": rng.chance(50)}),
+        13 => json!({"k": "voice_kick", "user": user}),
+        14 => json!({"k": "invite_revoke", "code": known.invite}),
+        15 | 16 => json!({"k": "invite_create", "max_uses": 3, "expires_in": 3600}),
+        17 | 18 => {
+            json!({"k": "channel_create", "name": "fuzz", "kind": rng.pick(&["text", "voice"])})
+        }
+        19 | 20 => json!({"k": "channel_update", "id": known.text, "name": "general",
+                          "topic": "about", "position": rng.below(5)}),
+        21..=23 => {
+            json!({"k": "acl_set", "channel": rng.pick(&[known.text.as_str(), known.voice.as_str(), ""]),
+                          "perm": rng.pick(&["view", "send", "react", "speak", "share", "attach",
+                                             "mention_everyone", "manage_messages"]),
+                          "subjects": [format!("u:{user}"), format!("g:{}", known.group), "r:mod"]})
+        }
+        24 => json!({"k": "acl_set", "channel": known.text, "perm": "view", "subjects": null}),
+        25 | 26 => json!({"k": "group_create", "name": "crowd", "color": "#a1b2c3"}),
+        27 | 28 => {
+            json!({"k": "group_update", "id": known.group, "name": "crowd", "color": "#000000"})
+        }
+        29 => json!({"k": "group_delete", "id": known.group}),
+        30..=32 => {
+            json!({"k": "group_member", "group": known.group, "user": user, "on": rng.chance(70)})
+        }
+        33 | 34 => {
+            json!({"k": "server_update", "name": "Crowded", "invites_by": rng.pick(&["mod", "member"])})
+        }
+        35 | 36 => {
+            json!({"k": "file_move", "file": "f".repeat(32), "from": "/a.txt", "folder": "/b", "name": "c.txt"})
+        }
+        _ => json!({"k": "file_delete", "file": "f".repeat(32), "name": "/a.txt"}),
+    }
+}
+
+fn db_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+/// One frame from `who`: honest about a third of the time, spoiled the
+/// rest. What is signed is signed after it was spoiled where it still can
+/// be, so that the checks behind the signature are reached too.
+fn some_frame(rng: &mut Rng, known: &Known, who: &Client) -> String {
+    use base64::Engine as _;
+    let b64 = |file: &[u8]| base64::engine::general_purpose::STANDARD.encode(file);
+    let user = rng.pick(&known.users).clone();
+    let message = rng.pick(&known.messages).clone();
+    let channel = if rng.chance(85) {
+        &known.text
+    } else {
+        &known.voice
+    }
+    .clone();
+    let id = auth::random_hex::<10>();
+    let ts = 1_700_000_000_000i64 + rng.below(1_000_000) as i64;
+    let honest = rng.chance(35);
+    let spoiled = |value: &mut Value, rng: &mut Rng| {
+        if !honest {
+            for _ in 0..1 + rng.below(2) {
+                spoil(value, rng, known);
+            }
+        }
+    };
+    let text = |v: &Value, key: &str| v[key].as_str().map(str::to_owned);
+    let sid = &known.server_id;
+
+    let mut frame = match rng.below(60) {
+        0..=7 => {
+            let mut f =
+                json!({"t": "send", "channel": channel, "id": id, "ts": ts, "content": "hello"});
+            if rng.chance(50) {
+                let mut meta =
+                    json!({"re": message, "at": [user], "all": false, "here": rng.chance(10)});
+                if rng.chance(30) {
+                    meta["files"] = json!([{"h": "ab".repeat(32), "n": "a.png", "s": 10, "m": "image/png",
+                                            "w": 4, "ht": 4, "t": "cd".repeat(32)}]);
+                    meta["dir"] = json!("/maps");
+                }
+                spoiled(&mut meta, rng);
+                f["meta"] = json!(meta.to_string());
+            }
+            spoiled(&mut f, rng);
+            if let (Some(c), Some(i), Some(t), Some(body)) = (
+                text(&f, "channel"),
+                text(&f, "id"),
+                f["ts"].as_i64(),
+                text(&f, "content"),
+            ) {
+                let payload = match text(&f, "meta") {
+                    Some(meta) => auth::message_payload_v2(sid, &c, &i, t, &meta, &body),
+                    None => auth::message_payload(sid, &c, &i, t, &body),
+                };
+                f["sig"] = json!(who.sign(&payload));
+            }
+            f
+        }
+        8..=11 => {
+            let mut f = json!({"t": "edit", "channel": channel, "id": message, "ts": ts, "content": "edited"});
+            if rng.chance(30) {
+                f["meta"] = json!(json!({"at": [user]}).to_string());
+            }
+            spoiled(&mut f, rng);
+            if let (Some(c), Some(i), Some(t), Some(body)) = (
+                text(&f, "channel"),
+                text(&f, "id"),
+                f["ts"].as_i64(),
+                text(&f, "content"),
+            ) {
+                let meta = text(&f, "meta").unwrap_or_default();
+                f["sig"] = json!(who.sign(&auth::edit_payload(sid, &c, &i, t, &meta, &body)));
+            }
+            f
+        }
+        12..=13 => {
+            let mut f = json!({"t": "delete", "channel": channel, "id": message, "ts": ts});
+            spoiled(&mut f, rng);
+            if let (Some(c), Some(i), Some(t)) =
+                (text(&f, "channel"), text(&f, "id"), f["ts"].as_i64())
+            {
+                f["sig"] = json!(who.sign(&auth::delete_payload(sid, &c, &i, t)));
+            }
+            f
+        }
+        14..=18 => {
+            let mut f = json!({"t": "react", "channel": channel, "id": message,
+                               "emoji": rng.pick(&["👍", "🎉", "❤️", "1️⃣"]), "on": rng.chance(70), "ts": ts});
+            spoiled(&mut f, rng);
+            if let (Some(c), Some(i), Some(e), Some(on), Some(t)) = (
+                text(&f, "channel"),
+                text(&f, "id"),
+                text(&f, "emoji"),
+                f["on"].as_bool(),
+                f["ts"].as_i64(),
+            ) {
+                f["sig"] = json!(who.sign(&auth::react_payload(sid, &c, &i, t, on, &e)));
+            }
+            f
+        }
+        19..=30 => {
+            let mut act = some_action(rng, known);
+            spoiled(&mut act, rng);
+            let mut f = json!({"t": "act", "id": id, "ts": ts, "act": act.to_string()});
+            if rng.chance(15) {
+                spoiled(&mut f, rng);
+            }
+            if let (Some(i), Some(t), Some(a)) = (text(&f, "id"), f["ts"].as_i64(), text(&f, "act"))
+            {
+                f["sig"] = json!(who.sign(&auth::act_payload(sid, &i, t, &a)));
+            }
+            f
+        }
+        other => {
+            let mut f = match other {
+                31 => json!({"t": "invite_list"}),
+                32 => json!({"t": "bans_get"}),
+                33 => json!({"t": "audit_get", "before": 100, "limit": 50}),
+                34 => json!({"t": "member_info", "user": user}),
+                35 => json!({"t": "presence_get", "user": user}),
+                36 => json!({"t": "active"}),
+                37 => json!({"t": "set_avatar", "data": b64(&png(64, 64))}),
+                38 => {
+                    json!({"t": "sound_add", "name": "horn", "color": "#ff0000", "role": "member",
+                             "data": b64(b"RIFF\0\0\0\0WAVEfmt and so on")})
+                }
+                39 => {
+                    json!({"t": "sound_update", "id": "0".repeat(16), "name": "horn", "role": "mod"})
+                }
+                40 => json!({"t": "sound_slots", "member": 4, "mod": 8, "admin": 16}),
+                41 => json!({"t": "set_icon", "data": b64(&png(32, 32))}),
+                42 => json!({"t": "members_get", "ids": [user, "f".repeat(64)]}),
+                43 => json!({"t": "history", "channel": channel, "before": 50, "limit": 20}),
+                44 => json!({"t": "history", "channel": channel, "around": message, "after": 1}),
+                45 => json!({"t": "messages_get", "channel": channel, "ids": [message, id]}),
+                46 => json!({"t": "dm_open", "user": user}),
+                47 => json!({"t": "block", "user": user, "on": rng.chance(50)}),
+                48 => json!({"t": "dm_policy", "allow": rng.pick(&["everyone", "nobody"])}),
+                49 => json!({"t": "acl_get", "channel": channel}),
+                50 => json!({"t": "read", "channel": channel, "seq": rng.below(50)}),
+                51 => json!({"t": "notify_set", "scope": rng.pick(&["server", channel.as_str()]),
+                             "level": rng.pick(&["all", "mentions", "none"])}),
+                52 => json!({"t": "file_begin", "id": id, "channel": channel, "size": 1000,
+                             "sha256": "ab".repeat(32)}),
+                53 => json!({"t": "files_list", "channel": channel}),
+                54 => json!({"t": "reactions_get", "id": message}),
+                55 => json!({"t": "set_name", "name": "Crowd"}),
+                56 => json!({"t": "voice_join", "channel": known.voice,
+                             "sdp": include_str!("fixtures/chrome_offer.sdp")}),
+                57 => rng
+                    .pick(&[
+                        json!({"t": "voice_state", "muted": true, "deafened": false}),
+                        json!({"t": "voice_leave"}),
+                        json!({"t": "screen_start", "audio": true}),
+                        json!({"t": "screen_stop"}),
+                        json!({"t": "screen_watch", "user": user, "watch": true}),
+                        json!({"t": "voice_sdp", "sdp": "v=0\r\n"}),
+                    ])
+                    .clone(),
+                58 => rng
+                    .pick(&[
+                        json!({"t": "channel_create", "name": "old", "kind": "text"}),
+                        json!({"t": "server_rename", "name": "Old"}),
+                        json!({"t": "invite_create", "max_uses": 1, "expires_in": 60}),
+                        json!({"t": "set_role", "user": user, "role": "mod"}),
+                        json!({"t": "sound_delete", "id": "0".repeat(16)}),
+                        json!({"t": "file_cancel", "id": id}),
+                    ])
+                    .clone(),
+                _ => rng
+                    .pick(&[
+                        json!({"t": "hello", "nonce": "0".repeat(64)}),
+                        json!({"t": "auth", "user": user, "sig": "0".repeat(128), "name": "x",
+                               "host": "localhost"}),
+                    ])
+                    .clone(),
+            };
+            spoiled(&mut f, rng);
+            f
+        }
+    };
+    if !honest && rng.chance(8) {
+        frame["t"] = hostile(rng, known);
+    }
+    let mut out = frame.to_string();
+    // And now and then what is not even a frame.
+    if !honest && rng.chance(4) {
+        out = match rng.below(6) {
+            0 => out.chars().take(out.chars().count() / 2).collect(),
+            1 => "[".repeat(1 + rng.below(20_000)),
+            2 => format!("{{\"t\":{}", "{\"a\":".repeat(500)),
+            3 => String::new(),
+            4 => "null".into(),
+            _ => out.replace(':', ","),
+        };
+    }
+    out
+}
+
+/// Fifty identities of every rank send three thousand frames, most of them
+/// wrong somewhere. Not one may get the server to say "internal error",
+/// let alone to panic, and afterwards it serves as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_crowd_of_broken_clients_breaks_nothing() {
+    // The server runs inside this process: a panic in it is one we see.
+    static PANICS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let at = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()));
+        let at = at.unwrap_or_default();
+        if !at.contains("tests/") {
+            PANICS.lock().unwrap().push(format!("{at}: {info}"));
+        }
+        before(info);
+    }));
+
+    let seed = std::env::var("SCHATTER_FUZZ_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0x5eed_cafe_f00d_u64);
+    let names: Vec<String> = (0..48).map(|n| format!("Crowd {n}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (server, mut owner, ready, mut crowd) =
+        server_with_args(&["--max-connects-per-minute=0"], &names).await;
+
+    // Something to work on: messages, a group, an invite, people of rank.
+    let text = channel_id(&ready, "text");
+    let mut messages = Vec::new();
+    for n in 0..6 {
+        let id = format!("crowdmessage{n:04}");
+        owner.say(&text, &id, "something to reply to").await;
+        owner.recv_t("message").await;
+        messages.push(id);
+    }
+    owner
+        .acted(json!({"k": "group_create", "name": "crowd"}))
+        .await;
+    owner.act(json!({"k": "invite_create"})).await;
+    let invite = owner.recv_t("invite").await["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (n, member) in crowd.iter().enumerate().take(16) {
+        let role = if n < 8 { "admin" } else { "mod" };
+        owner
+            .acted(json!({"k": "role", "user": member.id, "role": role}))
+            .await;
+    }
+    owner.send(json!({"t": "invite_list"})).await;
+    owner.recv_t("invites").await;
+    let group = {
+        let db = database(&server);
+        db.query_row("SELECT id FROM groups", [], |r| r.get::<_, String>(0))
+            .unwrap()
+    };
+    let mut users: Vec<String> = crowd.iter().map(|c| c.id.clone()).collect();
+    users.push(owner.id.clone());
+    let known = std::sync::Arc::new(Known {
+        server_id: owner.server_id.clone(),
+        text,
+        voice: channel_id(&ready, "voice"),
+        users,
+        messages,
+        group,
+        invite,
+    });
+
+    crowd.push(owner);
+    let internal = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    // What came back, by kind: shown with `--nocapture`, to see how far in
+    // the crowd gets.
+    let tally = std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::<
+        String,
+        usize,
+    >::new()));
+    let mut tasks = Vec::new();
+    for (n, mut client) in crowd.into_iter().enumerate() {
+        let known = known.clone();
+        let internal = internal.clone();
+        let tally = tally.clone();
+        tasks.push(tokio::spawn(async move {
+            let mut rng = Rng(seed ^ (n as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let mut sent = Vec::new();
+            let mut answers = Vec::new();
+            for _ in 0..60 {
+                let frame = some_frame(&mut rng, &known, &client);
+                let message = if rng.chance(3) {
+                    Message::Binary(frame.clone().into_bytes().into())
+                } else {
+                    Message::Text(frame.clone().into())
+                };
+                sent.push(frame);
+                // Kicked, banned, gone: the server may have closed this one.
+                if client.ws.send(message).await.is_err() {
+                    break;
+                }
+                // Read what has come so far, so that nothing piles up.
+                while let Ok(Some(Ok(answer))) =
+                    tokio::time::timeout(Duration::from_millis(2), client.ws.next()).await
+                {
+                    answers.push(answer);
+                }
+            }
+            // Whatever is still to come.
+            while let Ok(Some(Ok(answer))) =
+                tokio::time::timeout(Duration::from_millis(1500), client.ws.next()).await
+            {
+                answers.push(answer);
+            }
+            for answer in answers {
+                let Message::Text(answer) = answer else {
+                    continue;
+                };
+                let Ok(answer) = serde_json::from_str::<Value>(answer.as_str()) else {
+                    continue;
+                };
+                let kind = match answer["code"].as_str() {
+                    Some(code) => format!("error {code}"),
+                    None => answer["t"].as_str().unwrap_or("?").to_owned(),
+                };
+                if kind == "error internal" {
+                    let last: Vec<&String> = sent.iter().rev().take(4).collect();
+                    internal
+                        .lock()
+                        .unwrap()
+                        .push(format!("{answer}\nafter {last:#?}"));
+                }
+                *tally.lock().unwrap().entry(kind).or_insert(0) += 1;
+            }
+        }));
+    }
+    for task in tasks {
+        task.await.unwrap();
+    }
+
+    println!("seed {seed}: {:#?}", tally.lock().unwrap());
+    let internal = internal.lock().unwrap();
+    assert!(
+        internal.is_empty(),
+        "seed {seed}: the server answered with an internal error:\n{}",
+        internal.join("\n\n")
+    );
+    let panics = PANICS.lock().unwrap();
+    assert!(
+        panics.is_empty(),
+        "seed {seed}: the server panicked:\n{panics:#?}"
+    );
+
+    // It still answers, and still lets someone begin a handshake.
+    let (head, _) = http_get(&server, "/api/info").await;
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{}/ws", server.addr))
+        .await
+        .unwrap();
+    let hello = json!({"t": "hello", "nonce": auth::random_hex::<32>()});
+    ws.send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    let answer = ws.next().await.unwrap().unwrap();
+    assert!(
+        answer.to_text().unwrap().contains("\"challenge\""),
+        "{answer}"
+    );
+}
