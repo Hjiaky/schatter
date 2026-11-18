@@ -180,8 +180,13 @@ notification, full screen and clipboard-write permissions. Other links open
 in the system browser. Details: `docs/design/desktop.md`.
 
 On Linux a screen share gets its sound from a virtual microphone the app makes with `pactl`
-(`schatter_share`); the app links every other program's output into it with `pw-link` and leaves
-its own out, so viewers do not hear themselves. The page only asks for on or off (`shareAudio`).
+(`schatter_share`); the app links other programs' output into it with `pw-link` and leaves its
+own out, so viewers do not hear themselves. The page asks for on or off (`shareAudio`) and may
+name the programs to be heard, from the list the app gave it (`shareSources`, `sharePick`);
+programs are told apart by the name they gave the sound system, so one that starts its sound
+again is found again. On Windows the app hands over the sound of the whole system and Chromium
+leaves the app's own out (`restrictOwnAudio`); sound by program there waits for Electron to
+offer it (electron/electron#54628).
 
 ### Voice
 

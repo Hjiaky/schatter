@@ -345,7 +345,7 @@ theme, `node e2e/smoke.mjs --shots DIR --theme ID` pictures of the app in one.
 ## Desktop app
 
 Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm install`, `npm start`.
-`npm run check` is the automated part (origin, bridge, client rendered, permissions, the graphics-card switch being kept, screen-source order, navigation, CSP, single instance, tray image, global keys, close hides). The menu of screen sources is a hand check below.
+`npm run check` is the automated part (origin, bridge, client rendered, permissions, the graphics-card switch being kept, screen-source order, which programs' sound a share links, navigation, CSP, single instance, tray image, global keys, close hides). The menu of screen sources is a hand check below.
 
 - [ ] **Graphics card on Linux.** Built 2026-11-18 and never started: the program that wrote it
   could not download Electron, so not even `npm run check` has run with it. Settings → Screen
@@ -385,7 +385,26 @@ Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm ins
   sources` lists `schatter_share`; after stopping, and after quitting during a share, it does not.
   Your microphone in other programs stays what it was. A program that starts playing during the
   share is heard within about two seconds. `SCHATTER_TONE=1 node_modules/.bin/electron . --auto`
-  in `desktop/` plays a quiet tone as another program and prints the level the app hears.
+  in `desktop/` plays a quiet tone as another program and prints the level the app hears, with
+  every program picked, none, another one and this one.
+- [ ] **Sound by program (Linux, PipeWire).** Built 2026-11-18. Play music in one program and a
+  video in another. Share button: under the two kinds, "With sound from" lists both. Untick
+  "Every program", tick the music, share: a viewer hears the music and not the video. In the
+  settings, while sharing, tick the video and untick the music: the viewer hears the change
+  within a second. Nothing ticked: silence. Stop the music program and start it again: it is
+  heard again without touching anything. A program run by a program measured all of this with
+  two tones (the one not picked was 80 dB or more below the other); nobody has tried it with a
+  game, a browser with several tabs (they come as one program), or a game under Proton (its
+  name in the list may be odd: note what it says).
+- [ ] **Sound from the Windows app.** Built 2026-11-18 and never run: there was no Windows to
+  run it on. Share a screen from the Windows app while music plays and others talk: a viewer
+  hears the music and does **not** hear the call's voices back. If they do, that is the echo
+  this depends on Chromium to prevent: note the Windows version (10 or 11). If the app says
+  "Shared without sound", the system said it cannot keep the call out; note the version too.
+- [ ] **Sound of one window in Chrome (Windows).** In Chrome, not the app: share a single window
+  of a program that plays sound. Chrome's dialog offers that window's sound, and a viewer hears
+  that program only. Asked for since 2026-11-18 (`windowAudio`); what Chrome does with it on
+  each system has not been looked at.
 - [ ] **Louder than 100 %.** In a call, set someone's volume to 200 %: clearly louder, not
   distorted at normal speech; back to 100 % and to 0 %; deafen while at 200 % is silent.
 - [ ] **Quit.** Tray menu Quit and `Ctrl+Q` end the app: `pgrep -f 'desktop/node_modules/electron|Schatter-.*AppImage|schatter-desktop'` prints
