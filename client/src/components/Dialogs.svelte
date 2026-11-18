@@ -3,7 +3,7 @@
   import { app } from '../lib/app.svelte';
   import { autofocus } from '../lib/actions';
   import { MAX_CHANNEL_NAME_LEN, MAX_NAME_LEN, type ChannelKind, type NotifyLevel } from '../lib/protocol';
-  import { cleanName, copyText, preparePicture } from '../lib/util';
+  import { cleanName, copyText, preparePicture, settle } from '../lib/util';
   import Modal from './Modal.svelte';
   import ChannelSettings from './ChannelSettings.svelte';
   import FileBrowser from './FileBrowser.svelte';
@@ -157,7 +157,7 @@
             data-testid="invite-link"
             readonly
             value={link}
-            placeholder="Creating a link"
+            placeholder={dialog.conn.inviteError ? 'No link' : 'Creating a link'}
             aria-label="Invite link"
             onfocus={(e) => e.currentTarget.select()}
           />
@@ -165,6 +165,9 @@
             {copied ? 'Copied' : 'Copy'}
           </button>
         </div>
+        {#if dialog.conn.inviteError}
+          <p class="error-text" role="alert" data-testid="invite-error">{dialog.conn.inviteError}</p>
+        {/if}
       </div>
       <div class="pair">
         <label class="field">
@@ -331,7 +334,10 @@
           class="select"
           data-testid="notify-server"
           value={c.prefs.server ?? 'mentions'}
-          onchange={(e) => c.setNotify('server', e.currentTarget.value as NotifyLevel)}
+          onchange={(e) => {
+            c.setNotify('server', e.currentTarget.value as NotifyLevel);
+            settle(e.currentTarget, () => c.prefs.server ?? 'mentions');
+          }}
         >
           <option value="all">Every message</option>
           <option value="mentions">Only when I am mentioned</option>
@@ -344,7 +350,10 @@
             type="checkbox"
             data-testid="dm-open"
             checked={c.dmOpen}
-            onchange={(e) => c.setDmOpen(e.currentTarget.checked)}
+            onchange={(e) => {
+              c.setDmOpen(e.currentTarget.checked);
+              settle(e.currentTarget, () => c.dmOpen);
+            }}
           />
           <span>Members may start a direct message with me</span>
         </label>
@@ -355,7 +364,10 @@
           <select
             class="select"
             value={c.prefs[ch.id] ?? ''}
-            onchange={(e) => c.setNotify(ch.id, (e.currentTarget.value || null) as NotifyLevel | null)}
+            onchange={(e) => {
+              c.setNotify(ch.id, (e.currentTarget.value || null) as NotifyLevel | null);
+              settle(e.currentTarget, () => c.prefs[ch.id] ?? '');
+            }}
           >
             <option value="">Same as the server</option>
             <option value="all">Every message</option>

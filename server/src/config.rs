@@ -73,6 +73,12 @@ pub struct Config {
     #[arg(long, env = "SCHATTER_MAX_CONNECTIONS_PER_IP")]
     pub max_connections_per_ip: Option<u32>,
 
+    /// Most new connections one address may open per minute; 0 for no
+    /// limit. An IPv6 address counts as its /64 network. Behind a reverse
+    /// proxy it only applies with --trust-proxy, and then to logins.
+    #[arg(long, env = "SCHATTER_MAX_CONNECTS_PER_MINUTE", default_value_t = 120)]
+    pub max_connects_per_minute: u32,
+
     /// Take client addresses from the X-Forwarded-For header. Only behind a
     /// reverse proxy that sets it: without one, the header is whatever the
     /// client claims.
@@ -106,10 +112,72 @@ pub struct Config {
     #[arg(long, env = "SCHATTER_UPLOAD_DAILY_MB", default_value_t = 500)]
     pub upload_daily_mb: u64,
 
+    /// Most text one member may write per day (UTC), in kB: their messages
+    /// and edits, with what is attached to them as data. 0 for no limit.
+    #[arg(long, env = "SCHATTER_TEXT_DAILY_KB", default_value_t = 5000)]
+    pub text_daily_kb: u64,
+
+    /// Most bans in force at one time; 0 for no limit.
+    #[arg(long, env = "SCHATTER_MAX_BANS", default_value_t = 10_000)]
+    pub max_bans: usize,
+
     /// Refuse all file uploads.
     #[arg(long, env = "SCHATTER_NO_UPLOADS")]
     pub no_uploads: bool,
 }
+
+/// A public URL as it is used: scheme and host in lower case, the port
+/// left out where it is the scheme's own (a browser leaves it out of the
+/// host it signs a login for, and the two have to be equal), no trailing
+/// dot or slash. `None` for what is no such URL.
+fn public_url(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "https" => 443,
+        "http" => 80,
+        _ => return None,
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(at) => rest.split_at(at),
+        None => (rest, ""),
+    };
+    let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
+        // An IPv6 address in brackets.
+        let (address, after) = inner.split_once(']')?;
+        address.parse::<std::net::Ipv6Addr>().ok()?;
+        (format!("[{address}]"), after.strip_prefix(':'))
+            .into_some_if(after.is_empty() || after.starts_with(':'))?
+    } else {
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        };
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        let fine = !host.is_empty()
+            && !host.starts_with('-')
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+        (host, port).into_some_if(fine)?
+    };
+    let port = match port {
+        Some(port) => Some(port.parse::<u16>().ok().filter(|p| *p != 0)?),
+        None => None,
+    };
+    let path = path.trim_end_matches('/');
+    Some(match port.filter(|p| *p != default_port) {
+        Some(port) => format!("{scheme}://{host}:{port}{path}"),
+        None => format!("{scheme}://{host}{path}"),
+    })
+}
+
+trait IntoSomeIf: Sized {
+    fn into_some_if(self, condition: bool) -> Option<Self> {
+        condition.then_some(self)
+    }
+}
+impl<T> IntoSomeIf for T {}
 
 /// Where the server's certificate comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,6 +189,77 @@ pub enum TlsMode {
 }
 
 impl Config {
+    /// The configuration as it is used: what was given empty counts as not
+    /// given (an environment variable set to nothing is a common accident,
+    /// and an empty public URL would read as "behind a proxy" and switch
+    /// the limits per address off), and what cannot be right is refused
+    /// now and not at the first login.
+    pub fn checked(mut self) -> anyhow::Result<Self> {
+        self.public_url = self
+            .public_url
+            .map(|url| url.trim().trim_end_matches('/').to_owned())
+            .filter(|url| !url.is_empty());
+        self.domain = self
+            .domain
+            .iter()
+            .map(|d| d.trim().to_owned())
+            .filter(|d| !d.is_empty())
+            .collect();
+        if let Some(url) = self.public_url.take() {
+            self.public_url = Some(public_url(&url).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "--public-url must look like https://chat.example.org, optionally with a \
+                     port, and an international name in its ASCII form (xn--…); not {url:?}"
+                )
+            })?);
+        }
+        let fine = |name: &str| {
+            let dots = name.trim_end_matches('.');
+            !dots.is_empty()
+                && !dots.starts_with('-')
+                && dots
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+        };
+        if let Some(bad) = self.domain.iter().find(|d| !fine(d)) {
+            anyhow::bail!("--domain must be a name like chat.example.org, not {bad:?}");
+        }
+        Ok(self)
+    }
+
+    /// What whoever starts the server should know about the settings
+    /// chosen: protections that are off because of them.
+    pub fn warnings(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.behind_proxy() && !self.trust_proxy {
+            out.push(
+                "plain HTTP with a public URL is taken to mean a reverse proxy in front: every \
+                 connection then comes from the proxy, so the limits per address, bans of an \
+                 address and the join limit per address are off. If the proxy sets \
+                 X-Forwarded-For, start with --trust-proxy; if there is no proxy, leave \
+                 --public-url out or use --domain."
+                    .to_owned(),
+            );
+        }
+        if self.trust_proxy && self.tls_mode() != TlsMode::Off {
+            out.push(
+                "--trust-proxy with built-in HTTPS: clients that reach this port directly can \
+                 name any address in X-Forwarded-For. Use it only where the proxy is the one \
+                 way in."
+                    .to_owned(),
+            );
+        }
+        if self.open && self.max_joins_per_hour == 0 {
+            out.push("--open with --max-joins-per-hour 0: nobody new can join.".to_owned());
+        }
+        out
+    }
+
+    /// Most connections at once, within what the machinery can count.
+    pub fn connection_cap(&self) -> usize {
+        self.max_connections.clamp(16, 1_000_000)
+    }
+
     pub fn tls_mode(&self) -> TlsMode {
         match (&self.tls_cert, &self.tls_key) {
             (Some(cert), Some(key)) => TlsMode::Files {
@@ -146,6 +285,21 @@ impl Config {
                 (!proxied).then_some(64)
             }
         }
+    }
+
+    /// New connections allowed per minute from one address where they are
+    /// accepted, `None` for unlimited. Behind a proxy every connection comes
+    /// from the proxy's address, so there is nothing to count there.
+    pub fn per_ip_rate(&self) -> Option<u32> {
+        (!self.behind_proxy() && self.max_connects_per_minute > 0)
+            .then_some(self.max_connects_per_minute)
+    }
+
+    /// With --trust-proxy: logins allowed per minute from one forwarded
+    /// client address.
+    pub fn per_forwarded_ip_rate(&self) -> Option<u32> {
+        (self.trust_proxy && self.max_connects_per_minute > 0)
+            .then_some(self.max_connects_per_minute)
     }
 
     /// Whether a reverse proxy sits in front (plain HTTP with a public URL),
@@ -279,6 +433,93 @@ mod tests {
         ]);
         assert_eq!(trusting.per_ip_limit(), None);
         assert_eq!(trusting.per_forwarded_ip_limit(), Some(64));
+
+        // The same for how often one address may connect.
+        assert_eq!(plain.per_ip_rate(), Some(120));
+        assert_eq!(plain.per_forwarded_ip_rate(), None);
+        assert_eq!(proxied.per_ip_rate(), None);
+        assert_eq!(proxied.per_forwarded_ip_rate(), None);
+        assert_eq!(trusting.per_ip_rate(), None);
+        assert_eq!(trusting.per_forwarded_ip_rate(), Some(120));
+        let unlimited = Config::parse_from(["schatter", "--max-connects-per-minute=0"]);
+        assert_eq!(unlimited.per_ip_rate(), None);
+    }
+
+    #[test]
+    fn settings_are_checked_and_their_price_is_said() {
+        let parse = |args: &[&str]| {
+            let mut all = vec!["schatter"];
+            all.extend(args);
+            Config::parse_from(all).checked()
+        };
+        // Given empty is not given: this must not read as "behind a proxy".
+        let empty = parse(&["--public-url=", "--domain="]).unwrap();
+        assert_eq!(empty.public_url, None);
+        assert!(empty.domain.is_empty());
+        assert_eq!(empty.tls_mode(), TlsMode::Off);
+        assert_eq!(empty.per_ip_limit(), Some(64));
+        assert!(empty.warnings().is_empty());
+
+        assert_eq!(
+            parse(&["--public-url=https://chat.example.org/"])
+                .unwrap()
+                .public_host(),
+            Some("chat.example.org")
+        );
+        assert!(parse(&["--public-url=http://[2001:db8::1]:4747"]).is_ok());
+        // As a browser names the host: no port that is the scheme's own,
+        // lower case, no trailing dot. Otherwise no login would match.
+        for (given, host) in [
+            ("https://chat.example.org:443", "chat.example.org"),
+            ("HTTPS://Chat.Example.org.", "chat.example.org"),
+            ("http://chat.example.org:80/", "chat.example.org"),
+            ("https://chat.example.org:8443", "chat.example.org:8443"),
+            ("http://[::1]:80", "[::1]"),
+        ] {
+            let cfg = parse(&[&format!("--public-url={given}")]).unwrap();
+            assert_eq!(cfg.public_host(), Some(host), "{given}");
+        }
+        assert!(parse(&["--domain=chat.example.org,"]).is_ok());
+        assert!(parse(&["--domain=chat example.org"]).is_err());
+        for bad in [
+            "chat.example.org",
+            "https://user:pw@chat.example.org",
+            "ftp://chat.example.org",
+            "https://",
+            "https://chat example.org",
+            "http://h:99999",
+            "http://h:0",
+            "https://[::1",
+            "https://[nonsense]",
+            "https://-",
+            "https://:::",
+            "https://bücher.example",
+        ] {
+            assert!(parse(&[&format!("--public-url={bad}")]).is_err(), "{bad}");
+        }
+
+        // Limits per address off, said out loud.
+        let proxied = parse(&["--public-url=http://10.0.0.2:4747"]).unwrap();
+        assert_eq!(proxied.per_ip_limit(), None);
+        assert_eq!(proxied.warnings().len(), 1);
+        let trusting = parse(&["--public-url=https://chat.example.org", "--trust-proxy"]).unwrap();
+        assert!(trusting.warnings().is_empty());
+        let direct = parse(&["--tls-self-signed", "--trust-proxy"]).unwrap();
+        assert_eq!(direct.warnings().len(), 1);
+        let shut = parse(&["--open", "--max-joins-per-hour=0"]).unwrap();
+        assert_eq!(shut.warnings().len(), 1);
+
+        // Numbers no machine has room for neither panic nor shut everyone out.
+        assert_eq!(
+            parse(&["--max-connections=18446744073709551615"])
+                .unwrap()
+                .connection_cap(),
+            1_000_000
+        );
+        assert_eq!(
+            parse(&["--max-connections=0"]).unwrap().connection_cap(),
+            16
+        );
 
         let own = Config::parse_from(["schatter", "--tls-self-signed"]);
         assert_eq!(own.tls_mode(), TlsMode::SelfSigned);

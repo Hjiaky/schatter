@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod auth;
+pub mod budget;
 pub mod config;
 pub mod db;
 pub mod desktop;
@@ -84,19 +85,77 @@ pub fn reset_owner(cfg: &Config) -> Result<String> {
         db_path.display()
     );
     let db = Db::open(&db_path)?;
+    new_claim(&db)
+}
+
+/// How long a claim link works. Whoever holds it becomes the owner, and it
+/// stands in the log of every start: it should not outlive the day it was
+/// made for.
+pub const CLAIM_LIFETIME_MS: i64 = 24 * 3_600_000;
+
+fn new_claim(db: &Db) -> Result<String> {
     let token = auth::random_code();
     db.set_meta("claim_token", &token)?;
+    db.set_meta("claim_token_at", &db::now_ms().to_string())?;
     Ok(token)
 }
 
+/// Whether the claim token, if there is one, is young enough to be used.
+/// One from before tokens had a date starts its day now.
+pub fn claim_is_fresh(db: &Db) -> Result<bool> {
+    match db.meta("claim_token_at")? {
+        Some(at) => {
+            let at: i64 = at.parse().unwrap_or(0);
+            Ok(db::now_ms().saturating_sub(at) < CLAIM_LIFETIME_MS)
+        }
+        None => {
+            db.set_meta("claim_token_at", &db::now_ms().to_string())?;
+            Ok(true)
+        }
+    }
+}
+
+/// Says so if other users of the machine can look into the data directory.
+/// What the server creates in it is private either way, but a directory
+/// someone made beforehand keeps the mode they gave it.
+fn warn_if_shared(dir: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(dir) {
+            let mode = meta.permissions().mode() & 0o777;
+            if mode & 0o077 != 0 {
+                tracing::warn!(
+                    "the data directory {} is open to other users of this machine (mode {mode:o}). \
+                     It holds the server's key and every message: chmod 700 it.",
+                    dir.display()
+                );
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
 impl Server {
-    pub async fn bind(mut cfg: Config) -> Result<Self> {
+    pub async fn bind(cfg: Config) -> Result<Self> {
+        let mut cfg = cfg.checked()?;
         create_private_dir(&cfg.data_dir)
             .with_context(|| format!("creating data directory {}", cfg.data_dir.display()))?;
+        warn_if_shared(&cfg.data_dir);
         let db_path = cfg.data_dir.join("schatter.db");
         let db = Db::open(&db_path)?;
-        // The database holds the server's private key and every message.
+        // The database holds the server's private key and every message,
+        // and so does the journal SQLite keeps next to it.
         restrict_to_owner(&db_path)?;
+        for beside in ["-wal", "-shm"] {
+            let mut name = db_path.clone().into_os_string();
+            name.push(beside);
+            let path = std::path::PathBuf::from(name);
+            if path.exists() {
+                restrict_to_owner(&path)?;
+            }
+        }
         let files = files::Store::open(&cfg.data_dir).context("opening the file store")?;
 
         // First start: create the server identity and some channels.
@@ -122,14 +181,19 @@ impl Server {
         };
         // A claim token exists while the server has no owner, and after
         // --reset-owner until someone uses it.
+        // It is good for a day. One that was left lying is replaced at
+        // the next start, which prints the new one.
         let claim_token = match db.meta("claim_token")? {
-            Some(token) => Some(token),
-            None if db.has_owner()? => None,
-            None => {
-                let token = auth::random_code();
-                db.set_meta("claim_token", &token)?;
-                Some(token)
+            Some(token) if claim_is_fresh(&db)? => Some(token),
+            // Left over from --reset-owner and never used: it is gone, and
+            // so is the offer. A server that has an owner makes no new link
+            // by itself, or every start would print one for the taking.
+            Some(_) if db.has_owner()? => {
+                db.delete_meta("claim_token")?;
+                None
             }
+            None if db.has_owner()? => None,
+            _ => Some(new_claim(&db)?),
         };
         let member_invites = db.meta("invites_by")?.as_deref() == Some("member");
 
@@ -159,7 +223,16 @@ impl Server {
         let relay = app.clone();
         tokio::spawn(async move {
             while let Some(event) = voice_rx.recv().await {
-                relay.on_voice_event(event);
+                // This loop is all that carries answers and offers to the
+                // clients: whatever one event runs into, the next is dealt
+                // with.
+                let _turn = relay.turn().await;
+                let dealt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    relay.on_voice_event(event)
+                }));
+                if dealt.is_err() {
+                    tracing::error!("a voice event could not be passed on");
+                }
             }
         });
 
@@ -170,11 +243,18 @@ impl Server {
             let mut hourly = tokio::time::interval(Duration::from_secs(3600));
             loop {
                 hourly.tick().await;
-                sweeper.tickets.expire(&sweeper.files);
-                let before = db::now_ms() - 24 * 3_600_000;
-                match sweeper.db.drop_stale_uploads(before) {
-                    Ok(gone) => sweeper.files.remove(&sweeper.db, &gone),
-                    Err(e) => tracing::error!("dropping stale uploads: {e:#}"),
+                // An hour that goes wrong is followed by the next.
+                let swept = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    sweeper.tickets.expire(&sweeper.files);
+                    sweeper.forget_idle_budgets();
+                    let before = db::now_ms().saturating_sub(24 * 3_600_000);
+                    match sweeper.db.drop_stale_uploads(before) {
+                        Ok(gone) => sweeper.files.remove(&sweeper.db, &gone),
+                        Err(e) => tracing::error!("dropping stale uploads: {e:#}"),
+                    }
+                }));
+                if swept.is_err() {
+                    tracing::error!("the hourly clean-up did not finish");
                 }
             }
         });
@@ -196,16 +276,19 @@ impl Server {
         // Leave some descriptors for the database, voice socket and logs.
         let descriptors = rlimit::increase_nofile_limit(u64::MAX).unwrap_or(1024) as usize;
         let total = cfg
-            .max_connections
+            .connection_cap()
             .min(descriptors.saturating_sub(64))
             .max(16);
-        let limits = limits::Limits::new(total, cfg.per_ip_limit());
+        let limits = limits::Limits::new(total, cfg.per_ip_limit(), cfg.per_ip_rate());
 
         let handle = axum_server::Handle::new();
         let stopper = handle.clone();
         tokio::spawn(async move {
-            shutdown.await;
-            app.shutdown();
+            // Whatever the signal's own code runs into (a log line to a
+            // pipe nobody reads anymore), the server still stops.
+            use futures_util::FutureExt as _;
+            let _ = std::panic::AssertUnwindSafe(shutdown).catch_unwind().await;
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.shutdown()));
             stopper.graceful_shutdown(Some(Duration::from_secs(5)));
         });
 

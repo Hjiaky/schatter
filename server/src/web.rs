@@ -5,8 +5,8 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::Bytes;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State, WebSocketUpgrade};
+use axum::body::{Body, Bytes};
+use axum::extract::{ConnectInfo, Path, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, put};
@@ -46,9 +46,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/desktop/{*file}", get(desktop))
         .route(
             "/api/upload/{ticket}",
-            put(upload)
-                .options(upload_options)
-                .layer(DefaultBodyLimit::max(crate::proto::UPLOAD_CHUNK)),
+            // The size of a piece is held to where it is read (`upload`).
+            put(upload).options(upload_options),
         )
         .fallback(static_file)
         .with_state(app)
@@ -60,7 +59,12 @@ pub fn router(app: Arc<App>) -> Router {
 fn forwarded_ip(headers: &HeaderMap) -> Option<IpAddr> {
     let last = headers.get_all("x-forwarded-for").iter().next_back()?;
     let entry = last.to_str().ok()?.rsplit(',').next()?.trim();
-    Some(entry.parse::<IpAddr>().ok()?.to_canonical())
+    // Some proxies add the port: `203.0.113.7:4711`, `[2001:db8::1]:4711`.
+    let ip = entry
+        .parse::<IpAddr>()
+        .or_else(|_| entry.parse::<SocketAddr>().map(|addr| addr.ip()))
+        .ok()?;
+    Some(ip.to_canonical())
 }
 
 async fn ws_upgrade(
@@ -69,17 +73,43 @@ async fn ws_upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    // Behind a proxy the connection limit per address cannot be applied
-    // when the connection is accepted, so it is applied here. A request
-    // without the header did not come through the proxy and is not counted.
-    let forwarded = forwarded_ip(&headers).filter(|_| app.cfg.trust_proxy);
-    // Who is connecting, as well as we know: behind a proxy that is not
-    // trusted to say, nobody in particular.
+    // Behind a trusted proxy: who the proxy says is connecting.
+    let said = app
+        .cfg
+        .trust_proxy
+        .then(|| forwarded_ip(&headers))
+        .flatten();
+    // The connection limit per address cannot be applied when the
+    // connection is accepted then, so it is applied here. A request that
+    // does not say whom it is for (it did not come through the proxy, or
+    // the proxy does not set the header) is counted as whoever sent it:
+    // leaving the header out must not be a way to go uncounted.
+    let counted = app.cfg.trust_proxy.then(|| {
+        said.unwrap_or_else(|| {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                tracing::warn!(
+                    "--trust-proxy is set, but a connection came without a usable \
+                     X-Forwarded-For header. Such connections are counted as {}, and bans \
+                     of an address and the join limit per address cannot apply to them.",
+                    peer.ip()
+                );
+            });
+            peer.ip().to_canonical()
+        })
+    });
+    // Who is connecting, as well as we know, for bans of an address and the
+    // limit on joins: behind a proxy, only what the proxy said. Its own
+    // address is nobody's, and banning it would ban everyone. An IPv6
+    // address stands for its network, as where connections are counted: a
+    // ban one could step around by taking the next of 2^64 addresses would
+    // be none.
     let ip = match app.cfg.behind_proxy() {
-        true => forwarded,
+        true => said,
         false => Some(peer.ip().to_canonical()),
-    };
-    let admission = match (&app.ws_limits, forwarded) {
+    }
+    .map(crate::limits::group);
+    let admission = match (&app.ws_limits, counted) {
         (Some(limits), Some(ip)) => match limits.admit(ip) {
             Some(admission) => Some(admission),
             None => return StatusCode::TOO_MANY_REQUESTS.into_response(),
@@ -90,6 +120,11 @@ async fn ws_upgrade(
     // A connection is only as powerful as the key that signs the handshake.
     ws.max_message_size(crate::proto::MAX_FRAME_LEN)
         .max_frame_size(crate::proto::MAX_FRAME_LEN)
+        // Room for a frame is made when one that size arrives, not for
+        // every connection beforehand: by default each would hold 128 kB
+        // from the moment it is opened, said `hello` or not.
+        .read_buffer_size(8 * 1024)
+        .write_buffer_size(8 * 1024)
         .on_upgrade(move |socket| async move {
             crate::ws::handle(app, socket, ip).await;
             drop(admission);
@@ -287,6 +322,12 @@ async fn download(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=31536000, immutable"),
     );
+    // The address holds the member's key: nothing shown from here (a link
+    // in a PDF, say) may pass it on.
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
     // The page may come from another server's address; the key is the protection.
     h.insert(
         header::ACCESS_CONTROL_ALLOW_ORIGIN,
@@ -354,6 +395,10 @@ async fn desktop(State(app): State<Arc<App>>, path: Option<Path<String>>) -> Res
     response
 }
 
+/// How long one piece of an upload may take to arrive. Half a megabyte in
+/// two minutes is 35 kbit/s.
+const PIECE_WITHIN: std::time::Duration = std::time::Duration::from_secs(120);
+
 #[derive(serde::Deserialize)]
 struct At {
     at: u64,
@@ -365,15 +410,40 @@ async fn upload(
     State(app): State<Arc<App>>,
     Path(ticket): Path<String>,
     Query(At { at }): Query<At>,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     use crate::files::Piece;
     let cors = [(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")];
-    match app
-        .tickets
-        .put(&app.files, &app.db, &ticket, at, &body)
-        .await
-    {
+    // The ticket before the body: anyone can send a request here, and only
+    // who holds a ticket gets half a megabyte of memory for it.
+    let reading = match app.tickets.reading(&ticket) {
+        Some(Some(reading)) => reading,
+        // One piece at a time: a second one is not even read.
+        Some(None) => return (StatusCode::CONFLICT, cors).into_response(),
+        None => {
+            // Where abandoned uploads are noticed when no one begins another.
+            app.tickets.expire(&app.files);
+            return (StatusCode::NOT_FOUND, cors).into_response();
+        }
+    };
+    // And not for as long as they like: a piece that trickles in holds
+    // that memory and a connection.
+    let read = axum::body::to_bytes(body, crate::proto::UPLOAD_CHUNK);
+    let body = match tokio::time::timeout(PIECE_WITHIN, read).await {
+        Ok(Ok(body)) => body,
+        Ok(Err(_)) => return (StatusCode::PAYLOAD_TOO_LARGE, cors).into_response(),
+        Err(_) => return (StatusCode::REQUEST_TIMEOUT, cors).into_response(),
+    };
+    // In a task of its own: a request is dropped when its client goes
+    // away, and a piece that is half dealt with (written, but the file not
+    // yet kept and recorded) would leave bytes on disk that nothing counts.
+    let stored = tokio::spawn(async move {
+        let _reading = reading;
+        app.tickets
+            .put(&app.files, &app.db, &ticket, at, &body)
+            .await
+    });
+    match stored.await.unwrap_or(Piece::Unknown) {
         Piece::Stored => (StatusCode::NO_CONTENT, cors).into_response(),
         Piece::Done => (StatusCode::CREATED, cors).into_response(),
         Piece::WrongOffset(at) => (
@@ -490,5 +560,10 @@ mod tests {
         assert_eq!(forwarded_ip(&headers), "2001:db8::1".parse().ok());
         headers.append("x-forwarded-for", "not an address".parse().unwrap());
         assert_eq!(forwarded_ip(&headers), None);
+        // With the port some proxies add.
+        headers.append("x-forwarded-for", "203.0.113.7:4711".parse().unwrap());
+        assert_eq!(forwarded_ip(&headers), "203.0.113.7".parse().ok());
+        headers.append("x-forwarded-for", "[2001:db8::1]:4711".parse().unwrap());
+        assert_eq!(forwarded_ip(&headers), "2001:db8::1".parse().ok());
     }
 }

@@ -19,7 +19,8 @@ COPY --from=client /src/client/dist client/dist
 RUN cargo build --release --locked
 
 FROM debian:stable-slim
-RUN useradd --system --home /data --create-home schatter
+# The data directory holds the server's key: for its user alone.
+RUN useradd --system --home /data --create-home schatter && chmod 700 /data
 COPY --from=server /src/target/release/schatter /usr/local/bin/schatter
 USER schatter
 ENV SCHATTER_DATA=/data

@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::Result;
 use axum::extract::ws::{Message as WsMessage, WebSocket};
@@ -12,6 +12,7 @@ use tokio::sync::mpsc;
 
 use crate::app::{App, Out, Outbox, Perm};
 use crate::auth;
+use crate::budget::{Budgets, TokenBucket};
 use crate::db::{self, Audit, InsertMessage, NewMessage, Page};
 use crate::files::Refused;
 use crate::proto::*;
@@ -33,9 +34,19 @@ struct Reject {
 
 impl Reject {
     fn new(code: &'static str, message: impl Into<String>) -> Self {
+        // A message may quote what the client sent; never at length.
+        let mut message = message.into();
+        if message.len() > MAX_ERROR_LEN {
+            let cut = (0..=MAX_ERROR_LEN)
+                .rev()
+                .find(|at| message.is_char_boundary(*at))
+                .unwrap_or(0);
+            message.truncate(cut);
+            message.push('…');
+        }
         Self {
             code,
-            message: message.into(),
+            message,
             r#ref: None,
         }
     }
@@ -48,8 +59,12 @@ impl Reject {
     fn not_found(what: &str) -> Self {
         Self::new("not_found", format!("{what} not found."))
     }
+    /// Names the request the error is about. An id longer than any valid
+    /// one is not echoed.
     fn with_ref(mut self, r: &str) -> Self {
-        self.r#ref = Some(r.to_owned());
+        if r.len() <= MAX_REF_LEN {
+            self.r#ref = Some(r.to_owned());
+        }
         self
     }
     fn into_msg(self) -> ServerMsg {
@@ -70,57 +85,65 @@ impl From<anyhow::Error> for Reject {
 
 type Reply<T = ()> = std::result::Result<T, Reject>;
 
+/// With more than this queued for a connection, it is given nothing more
+/// that it has to ask for.
+const MAX_UNREAD_TO_ASK: usize = 1024 * 1024;
+
+/// Bytes of an error's text and of the id it refers to.
+const MAX_ERROR_LEN: usize = 300;
+const MAX_REF_LEN: usize = 64;
+
 pub async fn handle(app: Arc<App>, socket: WebSocket, ip: Option<IpAddr>) {
     let (mut sink, mut stream) = socket.split();
 
-    let user = match tokio::time::timeout(
-        HANDSHAKE_TIMEOUT,
-        handshake(&app, &mut sink, &mut stream, ip),
-    )
-    .await
-    {
-        Ok(Ok(Some(user))) => user,
-        _ => {
+    let asked = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(&app, &mut sink, &mut stream));
+    let Ok(Ok(Some(asking))) = asked.await else {
+        let _ = sink.close().await;
+        return;
+    };
+
+    // Letting someone in is one turn like a request is, from the look at
+    // the ban list to the `ready` they are sent: nothing that happens to
+    // them (a ban, a kick) can fall between being admitted and being known
+    // as connected, where nobody would find a connection to end.
+    let (outbox, rx) = Outbox::new();
+    let entered = {
+        let _turn = app.turn().await;
+        enter(&app, asking, &outbox, ip)
+    };
+    let (session, user, budgets) = match entered {
+        Ok(entered) => entered,
+        Err(reject) => {
+            let reason = reject.into_msg();
+            let told = send(&mut sink, &reason);
+            let _ = tokio::time::timeout(Duration::from_secs(5), told).await;
             let _ = sink.close().await;
             return;
         }
     };
-
-    let (outbox, rx) = Outbox::new();
-    let Some((session, came_online)) = app.register(&user.id, outbox.clone(), ip) else {
-        let reject = Reject::new(
-            "rate_limited",
-            "This identity is connected from too many places at once.",
-        );
-        let _ = send(&mut sink, &reject.into_msg()).await;
-        let _ = sink.close().await;
-        return;
-    };
     let mut writer = tokio::spawn(write_loop(sink, rx, outbox.clone()));
+    // From here on, whichever way this function is left, a panic included,
+    // the connection is forgotten again.
+    let _leaving = Leaving {
+        app: app.clone(),
+        session,
+        user: user.clone(),
+        writer: writer.abort_handle(),
+    };
 
     let conn = Conn {
         app: app.clone(),
         session,
-        user: user.id.clone(),
-        requests: TokenBucket::new(60.0, 30.0),
-        messages: TokenBucket::new(8.0, 2.0),
-        voice: TokenBucket::new(4.0, 0.5),
-        profile: TokenBucket::new(3.0, 0.2),
-        actions: TokenBucket::new(30.0, 1.0),
-        reactions: TokenBucket::new(20.0, 2.0),
-        // Five new conversations, then one more every two minutes.
-        new_dms: TokenBucket::new(5.0, 1.0 / 120.0),
+        user,
+        budgets,
     };
     tokio::select! {
-        result = conn.run(user, came_online, &mut stream) => {
-            if let Err(e) = result {
-                tracing::error!("session {session}: {e:#}");
-            }
-        }
+        () = conn.run(&mut stream) => {}
         // A client that stops reading is disconnected instead of being
         // allowed to make the server buffer without bound.
         _ = outbox.overflowed() => {
-            tracing::warn!("session {session} dropped: it is not reading what it is sent");
+            // A member's doing, as often as they connect: not for the log.
+            tracing::debug!("session {session} dropped: it is not reading what it is sent");
         }
         // The user is no longer a member. Let the writer finish what is
         // queued (the reason), then stop listening to them.
@@ -128,11 +151,104 @@ pub async fn handle(app: Arc<App>, socket: WebSocket, ip: Option<IpAddr>) {
             let _ = tokio::time::timeout(Duration::from_secs(5), &mut writer).await;
         }
     }
+}
 
-    let went_offline = app.unregister(session);
-    writer.abort();
-    if went_offline && let Ok(Some(member)) = app.db.user(&conn.user) {
-        app.broadcast(&ServerMsg::Member { member });
+/// What a client said to be let in, once the server has shown who it is.
+struct Asking {
+    server_nonce: String,
+    user: String,
+    sig: String,
+    name: String,
+    host: String,
+    invite: Option<String>,
+    claim: Option<String>,
+}
+
+/// Admits, counts, registers and greets, in one turn. Returns the session,
+/// the member's id and their budgets.
+fn enter(
+    app: &Arc<App>,
+    asking: Asking,
+    outbox: &Outbox,
+    ip: Option<IpAddr>,
+) -> Reply<(SessionId, String, Arc<Budgets>)> {
+    let mut me = admit(app, &asking, ip)?;
+    // Coming and going is told to everyone and each arrival is sent the
+    // whole server, so a member can only connect so often.
+    let budgets = app.budgets(&me.id);
+    if !budgets.logins.take() {
+        return Err(Reject::new(
+            "rate_limited",
+            "This identity is connecting too often. Try again in a moment.",
+        ));
+    }
+    let Some((session, came_online)) = app.register(&me.id, outbox.clone(), ip) else {
+        return Err(Reject::new(
+            "rate_limited",
+            "This identity is connected from too many places at once.",
+        ));
+    };
+    me.online = true;
+    let greeted = (|| -> Result<()> {
+        app.send_to(session, &ready_for(app, &me)?);
+        if let Some(names) = dm_peer_names(app, &me)? {
+            app.send_to(session, &names);
+        }
+        Ok(())
+    })();
+    if let Err(e) = greeted {
+        app.unregister(session);
+        return Err(e.into());
+    }
+    let user = me.id.clone();
+    if came_online {
+        app.broadcast(&ServerMsg::Member { member: me });
+    }
+    Ok((session, user, budgets))
+}
+
+/// What ends with a connection: its place among the sessions, its writer,
+/// and, if it was the member's last, their being online.
+struct Leaving {
+    app: Arc<App>,
+    session: SessionId,
+    user: String,
+    writer: tokio::task::AbortHandle,
+}
+
+impl Leaving {
+    fn leave(app: &App, session: SessionId, user: &str) {
+        let went_offline = app.unregister(session);
+        if went_offline && let Ok(Some(member)) = app.db.user(user) {
+            app.broadcast(&ServerMsg::Member { member });
+        }
+    }
+}
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        self.writer.abort();
+        let (app, session, user) = (self.app.clone(), self.session, self.user.clone());
+        // In turn with the requests, like everything that changes who is
+        // here and who is in voice. Waiting for the turn cannot be done
+        // here, so a task does it. This may also run while a panic unwinds,
+        // and a second one would end the process: nothing gets out of it.
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(async move {
+                    let _turn = app.turn().await;
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        Leaving::leave(&app, session, &user)
+                    }));
+                });
+            }
+            // The runtime is gone: so is everyone who could be told.
+            Err(_) => {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    Leaving::leave(&app, session, &user)
+                }));
+            }
+        }
     }
 }
 
@@ -166,33 +282,50 @@ async fn send(sink: &mut Sink, msg: &ServerMsg) -> Result<()> {
     Ok(())
 }
 
-/// Next JSON frame from the client, `None` when the connection is over.
-async fn next_msg(stream: &mut Stream) -> Option<Result<ClientMsg, serde_json::Error>> {
+/// What a client sent.
+enum Incoming {
+    Msg(ClientMsg),
+    Malformed(serde_json::Error),
+    /// A ping, a pong or a binary frame: nothing to act on, but read and
+    /// therefore counted like everything else.
+    Other,
+}
+
+/// Next frame from the client, `None` when the connection is over.
+async fn next_frame(stream: &mut Stream) -> Option<Incoming> {
+    // Clients answer our pings, so silence this long means the peer is
+    // gone and the connection is only holding resources.
+    let frame = tokio::time::timeout(IDLE_TIMEOUT, stream.next())
+        .await
+        .ok()?;
+    match frame? {
+        Ok(WsMessage::Text(text)) => Some(match serde_json::from_str(text.as_str()) {
+            Ok(msg) => Incoming::Msg(msg),
+            Err(e) => Incoming::Malformed(e),
+        }),
+        Ok(WsMessage::Close(_)) | Err(_) => None,
+        Ok(_) => Some(Incoming::Other),
+    }
+}
+
+/// Next JSON frame during the handshake, which the caller puts a time limit
+/// on. `None`: the connection is over or the frame was not one.
+async fn next_msg(stream: &mut Stream) -> Option<ClientMsg> {
     loop {
-        // Clients answer our pings, so silence this long means the peer is
-        // gone and the connection is only holding resources.
-        let frame = tokio::time::timeout(IDLE_TIMEOUT, stream.next())
-            .await
-            .ok()?;
-        match frame? {
-            Ok(WsMessage::Text(text)) => return Some(serde_json::from_str(text.as_str())),
-            Ok(WsMessage::Close(_)) | Err(_) => return None,
-            Ok(_) => continue, // ping/pong/binary
+        match next_frame(stream).await? {
+            Incoming::Msg(msg) => return Some(msg),
+            Incoming::Malformed(_) => return None,
+            Incoming::Other => continue,
         }
     }
 }
 
 /// Mutual authentication. Returns the authenticated member, or `None` if the
 /// client was turned away (it has been told why).
-async fn handshake(
-    app: &App,
-    sink: &mut Sink,
-    stream: &mut Stream,
-    ip: Option<IpAddr>,
-) -> Result<Option<Member>> {
-    let Some(Ok(ClientMsg::Hello {
+async fn handshake(app: &App, sink: &mut Sink, stream: &mut Stream) -> Result<Option<Asking>> {
+    let Some(ClientMsg::Hello {
         nonce: client_nonce,
-    })) = next_msg(stream).await
+    }) = next_msg(stream).await
     else {
         return Ok(None);
     };
@@ -216,49 +349,38 @@ async fn handshake(
     )
     .await?;
 
-    let Some(Ok(ClientMsg::Auth {
+    let Some(ClientMsg::Auth {
         user,
         sig,
         name,
         host,
         invite,
         claim,
-    })) = next_msg(stream).await
+    }) = next_msg(stream).await
     else {
         return Ok(None);
     };
-
-    match admit(
-        app,
-        &server_nonce,
-        &user,
-        &sig,
-        &name,
-        &host,
+    Ok(Some(Asking {
+        server_nonce,
+        user,
+        sig,
+        name,
+        host,
         invite,
         claim,
-        ip,
-    ) {
-        Ok(member) => Ok(Some(member)),
-        Err(reject) => {
-            send(sink, &reject.into_msg()).await?;
-            Ok(None)
-        }
-    }
+    }))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn admit(
-    app: &App,
-    server_nonce: &str,
-    user: &str,
-    sig: &str,
-    name: &str,
-    host: &str,
-    invite: Option<String>,
-    claim: Option<String>,
-    ip: Option<IpAddr>,
-) -> Reply<Member> {
+fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Member> {
+    let Asking {
+        server_nonce,
+        user,
+        sig,
+        name,
+        host,
+        invite,
+        claim,
+    } = asking;
     if ip.is_some_and(|ip| app.is_blocked(ip)) {
         return Err(Reject::new("banned", "You cannot join this server."));
     }
@@ -298,10 +420,10 @@ fn admit(
     // The claim token turns whoever presents it first into the owner.
     let claims_ownership = match claim.as_deref() {
         Some(token) if !token.is_empty() => {
-            let valid = app
-                .db
-                .meta("claim_token")?
-                .is_some_and(|expected| constant_time_eq(expected.as_bytes(), token.as_bytes()));
+            let valid =
+                app.db.meta("claim_token")?.is_some_and(|expected| {
+                    constant_time_eq(expected.as_bytes(), token.as_bytes())
+                }) && crate::claim_is_fresh(&app.db)?;
             if !valid {
                 return Err(Reject::new(
                     "forbidden",
@@ -316,8 +438,7 @@ fn admit(
     let mut member = match existing {
         Some(member) => member,
         None => {
-            let name = clean_name(name, MAX_NAME_LEN)
-                .ok_or_else(|| Reject::bad("Please choose a display name (1–32 characters)."))?;
+            let name = clean_name(name, MAX_NAME_LEN).ok_or_else(|| Reject::bad(BAD_NAME))?;
             // Someone who left comes back the way a stranger gets in.
             let mut invited_by = None;
             if !claims_ownership && app.cfg.open && !app.admit_new_identity(ip) {
@@ -339,16 +460,11 @@ fn admit(
                 }
             }
             app.db.admit_user(user, &name, invited_by)?;
-            Member {
-                id: user.to_owned(),
-                name,
-                role: Role::Member,
-                online: false,
-                gone: false,
-                muted_until: None,
-                groups: Vec::new(),
-                avatar: None,
-            }
+            // As the database has them now: someone who comes back may
+            // bring a timeout along.
+            app.db
+                .user(user)?
+                .ok_or_else(|| anyhow::anyhow!("a member just admitted is not there"))?
         }
     };
 
@@ -386,7 +502,8 @@ fn ready_for(app: &App, me: &Member) -> Result<ServerMsg> {
             Some(Storage {
                 used: app.db.storage_used()?,
                 // Decimal, as the upload check counts it.
-                quota: app.cfg.storage_quota_gb.saturating_mul(1_000 * MB) as i64,
+                quota: i64::try_from(app.cfg.storage_quota_gb.saturating_mul(1_000 * MB))
+                    .unwrap_or(i64::MAX),
             })
         } else {
             None
@@ -449,34 +566,18 @@ struct Conn {
     app: Arc<App>,
     session: SessionId,
     user: String,
-    /// Everything a client sends. When exhausted, reading simply pauses, so
-    /// a flood backs up into the sender's own network buffers.
-    requests: TokenBucket,
-    /// Stricter budgets for things that are stored or fan out to everyone.
-    messages: TokenBucket,
-    voice: TokenBucket,
-    profile: TokenBucket,
-    actions: TokenBucket,
-    reactions: TokenBucket,
-    new_dms: TokenBucket,
+    /// The member's budgets, shared with their other connections.
+    budgets: Arc<Budgets>,
 }
 
 impl Conn {
-    async fn run(&self, mut me: Member, came_online: bool, stream: &mut Stream) -> Result<()> {
+    async fn run(&self, stream: &mut Stream) {
         let app = &self.app;
-        me.online = true;
-        app.send_to(self.session, &ready_for(app, &me)?);
-        if let Some(names) = dm_peer_names(app, &me)? {
-            app.send_to(self.session, &names);
-        }
-        if came_online {
-            app.broadcast(&ServerMsg::Member { member: me });
-        }
-
-        while let Some(msg) = next_msg(stream).await {
-            self.requests.acquire().await;
-            let result = match msg {
-                Ok(msg) => {
+        while let Some(incoming) = next_frame(stream).await {
+            self.budgets.requests.acquire().await;
+            let result = match incoming {
+                Incoming::Other => continue,
+                Incoming::Msg(msg) => {
                     // Writing and joining voice show that someone is there;
                     // for everything quieter the client says so itself.
                     if matches!(
@@ -485,13 +586,30 @@ impl Conn {
                     ) {
                         app.touch(self.session);
                     }
+                    let _mine = self.budgets.line.lock().await;
+                    let _turn = app.turn().await;
                     self.dispatch(msg)
                 }
-                Err(e) => Err(Reject::bad(format!("Malformed message: {e}"))),
+                Incoming::Malformed(e) => Err(Reject::bad(format!("Malformed message: {e}"))),
             };
             if let Err(reject) = result {
                 app.send_to(self.session, &reject.into_msg());
             }
+        }
+    }
+
+    /// Before anything large is put together for this connection: within
+    /// the budget for it, and not while much of what was sent before still
+    /// lies unread. A client that asks and never reads would otherwise have
+    /// megabytes kept for it with every request, on each of its
+    /// connections.
+    fn read(&self) -> Reply {
+        self.limit(&self.budgets.reads)?;
+        if self.app.backlog_of(self.session) > MAX_UNREAD_TO_ASK {
+            return Err(Reject::new(
+                "rate_limited",
+                "Read what you were sent before asking for more.",
+            ));
         }
         Ok(())
     }
@@ -502,13 +620,6 @@ impl Conn {
         } else {
             Err(Reject::new("rate_limited", "Slow down a little."))
         }
-    }
-
-    fn me(&self) -> Reply<Member> {
-        self.app
-            .db
-            .user(&self.user)?
-            .ok_or_else(|| Reject::new("forbidden", "You are no longer a member."))
     }
 
     /// A channel of this kind in which `me` may do `perm`. One that exists
@@ -596,6 +707,27 @@ impl Conn {
         }
     }
 
+    /// The other side of a conversation, if `channel` is one, and only if
+    /// they still take what is sent to them there: a message, and just as
+    /// much an edit of an old one or a reaction, which reach them the same.
+    fn dm_reachable(&self, channel: &str) -> Reply<Option<String>> {
+        let app = &self.app;
+        let peer = self.dm_peer(channel)?;
+        if let Some(peer) = &peer {
+            if app.db.user(peer)?.is_none() {
+                return Err(Reject::new(
+                    "blocked",
+                    "This person is no longer a member of this server.",
+                ));
+            }
+            // Not told why: a block is the blocker's own business.
+            if app.db.blocked_by(peer)?.contains(&self.user) {
+                return Err(Reject::new("blocked", "This message cannot be delivered."));
+            }
+        }
+        Ok(peer)
+    }
+
     /// Whoever of the two in a conversation is not `me`.
     fn dm_peer(&self, channel: &str) -> Reply<Option<String>> {
         let two = self.app.db.dm_members(channel)?;
@@ -617,8 +749,14 @@ impl Conn {
     fn dispatch(&self, msg: ClientMsg) -> Reply {
         let app = &self.app;
         // Checked for every request: someone who left or was removed can do
-        // nothing more on a connection that is still open.
-        let me = self.me()?;
+        // nothing more on a connection that is still open. It should not be
+        // open at all (it can be, if they were removed in the instant they
+        // connected), so it is ended, and hears nothing more either.
+        let Some(me) = app.db.user(&self.user)? else {
+            let gone = Reject::new("forbidden", "You are no longer a member.").into_msg();
+            app.close_user(&self.user, Some(&gone));
+            return Ok(());
+        };
         match msg {
             ClientMsg::Hello { .. } | ClientMsg::Auth { .. } => {
                 Err(Reject::bad("Already authenticated."))
@@ -664,6 +802,7 @@ impl Conn {
 
             ClientMsg::InviteList => {
                 require(&me, Role::Mod)?;
+                self.read()?;
                 let invites = app.db.invites()?;
                 app.send_to(self.session, &ServerMsg::Invites { invites });
                 Ok(())
@@ -671,6 +810,7 @@ impl Conn {
 
             ClientMsg::BansGet => {
                 require(&me, Role::Mod)?;
+                self.read()?;
                 let bans = app.db.bans()?;
                 app.send_to(self.session, &ServerMsg::Bans { bans });
                 Ok(())
@@ -678,8 +818,23 @@ impl Conn {
 
             ClientMsg::AuditGet { before, limit } => {
                 require(&me, Role::Mod)?;
+                self.read()?;
                 let limit = limit.unwrap_or(HISTORY_PAGE).clamp(1, 100);
-                let (entries, more) = app.db.audit_log(before, limit)?;
+                // Admins see every channel and so every entry. A moderator
+                // is shown what was done to people, and deletions in the
+                // channels they can see: the log must not tell them of
+                // channels, lists and files their access keeps from them.
+                let all = me.role >= Role::Admin;
+                let mut seen = std::collections::HashSet::new();
+                if !all {
+                    for c in app.db.channels(&me.id)? {
+                        if app.can(&me, Perm::View, &c) {
+                            seen.insert(c.id);
+                        }
+                    }
+                }
+                let shown = |entry: &AuditEntry| all || audit_shown(entry, &seen);
+                let (entries, more) = app.db.audit_log(before, limit, shown)?;
                 app.send_to(self.session, &ServerMsg::Audit { entries, more });
                 Ok(())
             }
@@ -701,13 +856,22 @@ impl Conn {
                     .db
                     .joined_at(&user)?
                     .ok_or_else(|| Reject::not_found("Member"))?;
-                let presence = app.presence(&user, joined_at);
+                let mut presence = app.presence(&user, joined_at);
+                // Where someone sits in voice is told only to who may see
+                // that channel, and so is how their connection to it fares.
+                let hidden = app
+                    .voice_channel_of(&user)
+                    .is_some_and(|channel| !app.allowed(&me, Perm::View, &channel));
+                if hidden {
+                    presence.voice = None;
+                }
                 app.send_to(self.session, &ServerMsg::Presence { presence });
                 Ok(())
             }
 
             ClientMsg::SetAvatar { data } => {
-                self.limit(&self.profile)?;
+                self.limit(&self.budgets.profile)?;
+                active(&me)?;
                 let image = data.as_deref().map(check_image).transpose()?;
                 let image = image
                     .as_ref()
@@ -723,8 +887,9 @@ impl Conn {
                 data,
             } => {
                 require(&me, Role::Admin)?;
+                active(&me)?;
                 // Filling a board is many uploads in a row.
-                self.limit(&self.actions)?;
+                self.limit(&self.budgets.actions)?;
                 let (name, role) = check_sound(&name, color.as_deref(), role)?;
                 let (file, mime, data) = check_sound_file(&data)?;
                 let sound = Sound {
@@ -750,6 +915,9 @@ impl Conn {
                 role,
             } => {
                 require(&me, Role::Admin)?;
+                active(&me)?;
+                // Each change tells everyone everything again.
+                self.limit(&self.budgets.actions)?;
                 let (name, role) = check_sound(&name, color.as_deref(), role)?;
                 if !app.db.update_sound(&id, &name, color.as_deref(), role)? {
                     return Err(Reject::not_found("Sound"));
@@ -760,6 +928,8 @@ impl Conn {
 
             ClientMsg::SoundDelete { id } => {
                 require(&me, Role::Admin)?;
+                active(&me)?;
+                self.limit(&self.budgets.actions)?;
                 if !app.db.delete_sound(&id)? {
                     return Err(Reject::not_found("Sound"));
                 }
@@ -773,6 +943,7 @@ impl Conn {
                 admin,
             } => {
                 require(&me, Role::Owner)?;
+                active(&me)?;
                 if [member, moderator, admin]
                     .iter()
                     .any(|n| *n > MAX_SOUND_SLOTS)
@@ -780,6 +951,15 @@ impl Conn {
                     return Err(Reject::bad(format!(
                         "At most {MAX_SOUND_SLOTS} sounds a role."
                     )));
+                }
+                self.limit(&self.budgets.actions)?;
+                let slots = SoundSlots {
+                    member,
+                    moderator,
+                    admin,
+                };
+                if slots == sound_slots(app)? {
+                    return Ok(());
                 }
                 app.db
                     .set_meta("sound_slots", &format!("{member},{moderator},{admin}"))?;
@@ -789,7 +969,8 @@ impl Conn {
 
             ClientMsg::SetIcon { data } => {
                 require(&me, Role::Owner)?;
-                self.limit(&self.profile)?;
+                active(&me)?;
+                self.limit(&self.budgets.profile)?;
                 let image = data.as_deref().map(check_image).transpose()?;
                 let hash = image.as_ref().map(|(hash, _, _)| hash.clone());
                 let image = image
@@ -817,8 +998,9 @@ impl Conn {
                 around,
                 limit,
             } => {
+                self.read()?;
                 self.channel(&me, &channel, ChannelKind::Text, Perm::View)?;
-                let limit = limit.unwrap_or(HISTORY_PAGE).clamp(1, 100);
+                let limit = limit.unwrap_or(HISTORY_PAGE).clamp(1, HISTORY_PAGE);
                 let page = match (around, after, before) {
                     (Some(id), _, _) => match app.db.message_ref(&id)? {
                         Some(target) if target.channel == channel => Page::Around(target.seq),
@@ -843,10 +1025,13 @@ impl Conn {
             }
 
             ClientMsg::MessagesGet { channel, ids } => {
+                self.read()?;
                 self.channel(&me, &channel, ChannelKind::Text, Perm::View)?;
                 if ids.len() > MAX_MESSAGES_GET {
                     return Err(Reject::bad("Too many ids."));
                 }
+                // What is no id names nothing, and is not sent back as `gone`.
+                let ids: Vec<String> = ids.into_iter().filter(|id| valid_id(id)).collect();
                 let (messages, gone) = app.db.messages_by_ids(&channel, &ids, &self.user)?;
                 app.send_to(
                     self.session,
@@ -898,7 +1083,7 @@ impl Conn {
                             "This person does not take direct messages.",
                         ));
                     }
-                    self.limit(&self.new_dms)?;
+                    self.limit(&self.budgets.new_dms)?;
                     app.db.open_dm(&channel, &self.user, &user)?;
                 }
                 if let Some(dm) = app.db.dm(&channel, &self.user)? {
@@ -908,16 +1093,25 @@ impl Conn {
             }
 
             ClientMsg::Block { user, on } => {
-                self.limit(&self.profile)?;
+                self.limit(&self.budgets.prefs)?;
                 if user == self.user || !auth::is_hex(&user, 64) {
                     return Err(Reject::bad("Invalid user id."));
+                }
+                // The list is sent whole with every `ready`.
+                if on {
+                    let blocked = app.db.blocked_by(&self.user)?;
+                    if blocked.len() >= MAX_BLOCKS && !blocked.contains(&user) {
+                        return Err(Reject::bad(format!(
+                            "You can block at most {MAX_BLOCKS} people."
+                        )));
+                    }
                 }
                 app.db.set_block(&self.user, &user, on)?;
                 self.send_dm_settings()
             }
 
             ClientMsg::DmPolicy { allow } => {
-                self.limit(&self.profile)?;
+                self.limit(&self.budgets.prefs)?;
                 let open = match allow.as_str() {
                     "everyone" => true,
                     "nobody" => false,
@@ -949,7 +1143,7 @@ impl Conn {
             }
 
             ClientMsg::NotifySet { scope, level } => {
-                self.limit(&self.profile)?;
+                self.limit(&self.budgets.prefs)?;
                 if scope != "server" {
                     self.channel(&me, &scope, ChannelKind::Text, Perm::View)?;
                 }
@@ -964,67 +1158,71 @@ impl Conn {
 
             ClientMsg::FilesList { channel } => {
                 self.files_channel(&me, &channel)?;
-                let entries = app.db.files_of(&channel, 5000)?;
+                self.read()?;
+                let entries = app.db.files_of(&channel, MAX_FILES_LIST)?;
                 app.send_to(self.session, &ServerMsg::Files { channel, entries });
                 Ok(())
             }
 
             ClientMsg::ReactionsGet { id } => {
+                self.read()?;
                 let message = app
                     .db
                     .message_ref(&id)?
                     .ok_or_else(|| Reject::not_found("Message"))?;
-                self.channel(&me, &message.channel, ChannelKind::Text, Perm::View)?;
+                // A message one may not see is refused like one that is not there.
+                self.channel(&me, &message.channel, ChannelKind::Text, Perm::View)
+                    .map_err(|_| Reject::not_found("Message"))?;
                 let items = app.db.reactions(&id)?;
                 app.send_to(self.session, &ServerMsg::Reactions { id, items });
                 Ok(())
             }
 
             ClientMsg::SetName { name } => {
-                self.limit(&self.profile)?;
-                let name = clean_name(&name, MAX_NAME_LEN)
-                    .ok_or_else(|| Reject::bad("Names must be 1–32 characters."))?;
+                self.limit(&self.budgets.profile)?;
+                active(&me)?;
+                let name = clean_name(&name, MAX_NAME_LEN).ok_or_else(|| Reject::bad(BAD_NAME))?;
                 app.db.set_user_name(&self.user, &name)?;
                 self.broadcast_member(&self.user)
             }
 
             // The frames of clients from before `act`: the same actions,
-            // unsigned.
-            ClientMsg::ChannelCreate { name, kind } => {
-                self.legacy(&me, Action::ChannelCreate { name, kind })
-            }
-            ClientMsg::ChannelDelete { id } => self.legacy(&me, Action::ChannelDelete { id }),
-            ClientMsg::ServerRename { name } => {
-                let name = Some(name);
-                let invites_by = None;
-                self.legacy(&me, Action::ServerUpdate { name, invites_by })
-            }
-            ClientMsg::InviteCreate {
-                max_uses,
-                expires_in,
-            } => self.legacy(
-                &me,
-                Action::InviteCreate {
-                    max_uses,
-                    expires_in,
-                },
-            ),
-            ClientMsg::SetRole { user, role } => self.legacy(&me, Action::Role { user, role }),
+            // unsigned, and for that reason not taken anymore.
+            ClientMsg::ChannelCreate {}
+            | ClientMsg::ChannelDelete {}
+            | ClientMsg::ServerRename {}
+            | ClientMsg::InviteCreate {}
+            | ClientMsg::SetRole {} => Err(Reject::new(
+                "unsupported",
+                "This server takes that only as a signed action. Update your client.",
+            )),
 
-            ClientMsg::VoiceJoin { channel, sdp } => {
-                self.limit(&self.voice)?;
+            // A refusal names what was refused: a client waiting for a
+            // voice connection has to learn that none is coming.
+            ClientMsg::VoiceJoin { channel, sdp } => (|| {
+                self.limit(&self.budgets.voice)?;
                 active(&me)?;
                 let joined = self.channel(&me, &channel, ChannelKind::Voice, Perm::View)?;
                 if sdp.len() > 32 * 1024 {
                     return Err(Reject::bad("Offer too large."));
                 }
+                if app.voice_others(&channel, &self.user) >= MAX_VOICE_MEMBERS {
+                    return Err(Reject::new("full", "This voice channel is full."));
+                }
                 let listen_only = !app.can(&me, Perm::Speak, &joined);
                 app.voice_join(self.session, &self.user, &channel, sdp, listen_only);
                 Ok(())
-            }
+            })()
+            .map_err(|r: Reject| r.with_ref("voice_join")),
 
             ClientMsg::VoiceSdp { sdp } => {
-                if sdp.len() > 64 * 1024 {
+                // No budget of its own: an answer the server did not ask
+                // for is not read, and one it asked for and did not get
+                // would cost the client its connection.
+                // A browser's answer has about 0.7 kB for every audio line
+                // and 2.5 kB for every video line there ever was; the engine
+                // starts a connection over before that reaches this.
+                if sdp.len() > 128 * 1024 {
                     return Err(Reject::bad("Answer too large."));
                 }
                 app.voice_answer(self.session, sdp);
@@ -1037,12 +1235,13 @@ impl Conn {
             }
 
             ClientMsg::VoiceState { muted, deafened } => {
+                self.limit(&self.budgets.voice_state)?;
                 app.voice_set_state(self.session, muted, deafened);
                 Ok(())
             }
 
-            ClientMsg::ScreenStart { audio } => {
-                self.limit(&self.voice)?;
+            ClientMsg::ScreenStart { audio } => (|| {
+                self.limit(&self.budgets.voice)?;
                 active(&me)?;
                 if let Some(channel) = app.voice_channel_of(&self.user)
                     && !app.allowed(&me, Perm::Share, &channel)
@@ -1053,7 +1252,8 @@ impl Conn {
                     return Err(Reject::bad("Join a voice channel first."));
                 }
                 Ok(())
-            }
+            })()
+            .map_err(|r: Reject| r.with_ref("screen_start")),
 
             ClientMsg::ScreenStop => {
                 app.screen_share(self.session, false, false);
@@ -1061,6 +1261,7 @@ impl Conn {
             }
 
             ClientMsg::ScreenWatch { user, watch } => {
+                self.limit(&self.budgets.voice_signal)?;
                 // Unwatching someone who already left is not an error.
                 if !app.screen_watch(self.session, &user, watch) && watch {
                     return Err(Reject::not_found("Screen"));
@@ -1081,7 +1282,7 @@ impl Conn {
                 "This server does not take uploads.",
             ));
         }
-        self.limit(&self.actions)?;
+        self.limit(&self.budgets.uploads)?;
         if !valid_id(id) || !auth::is_hex(sha256, 64) {
             return Err(Reject::bad("Invalid file."));
         }
@@ -1123,7 +1324,8 @@ impl Conn {
         };
         let day = db::now_ms() / 86_400_000;
         let daily = i64::try_from(cfg.upload_daily_mb.saturating_mul(MB)).unwrap_or(i64::MAX);
-        if !app.db.count_upload(&self.user, day, size as i64, daily)? {
+        let counted = i64::try_from(size).unwrap_or(i64::MAX);
+        if !app.db.count_upload(&self.user, day, counted, daily)? {
             app.tickets.close(&ticket);
             return Err(Reject::new(
                 "daily_limit",
@@ -1148,39 +1350,42 @@ impl Conn {
 
     /// A signed action: checked, applied and acknowledged with `acted`.
     fn act(&self, me: &Member, id: &str, ts: i64, act: &str, sig: &str) -> Reply {
-        self.limit(&self.actions)?;
+        self.limit(&self.budgets.actions)?;
         if !valid_id(id) {
             return Err(Reject::bad("Invalid action id."));
         }
         if act.len() > MAX_META_LEN || act.contains('\n') {
             return Err(Reject::bad("Invalid action."));
         }
+        check_ts(ts)?;
         let payload = auth::act_payload(self.app.key.id(), id, ts, act);
         if !auth::verify(&self.user, &payload, sig) {
             return Err(Reject::new("bad_signature", "Signature check failed."));
         }
         let action: Action = serde_json::from_str(act)
             .map_err(|_| Reject::new("unsupported", "This server does not know that action."))?;
+        // Said before in these very words (the answer got lost): confirmed
+        // again, before anything looks at whether it could still be done.
+        // It could not: the role is given, the member gone.
+        let said = self.app.db.audit_entry(id)?;
+        if said.is_some_and(|(actor, stored)| actor == self.user && stored == act) {
+            let id = id.to_owned();
+            self.app.send_to(self.session, &ServerMsg::Acted { id });
+            return Ok(());
+        }
         let audit = Audit {
             id,
             actor: &self.user,
             ts,
             act,
             sig: Some(sig),
-        };
-        self.apply(me, action, &audit)
-    }
-
-    /// An action from a frame that carries no signature. Logged as such.
-    fn legacy(&self, me: &Member, action: Action) -> Reply {
-        let act = serde_json::to_string(&action).map_err(anyhow::Error::from)?;
-        let id = auth::random_hex::<16>();
-        let audit = Audit {
-            id: &id,
-            actor: &self.user,
-            ts: db::now_ms(),
-            act: &act,
-            sig: None,
+            scope: None,
+            // Counted against the day's text for a member, who has few
+            // actions to take and no reason to take them all day. Not for
+            // those who run the server: having talked a lot must never be
+            // why a moderator cannot remove someone. And leaving is free
+            // to everyone.
+            free: me.role >= Role::Mod || matches!(action, Action::Leave),
         };
         self.apply(me, action, &audit)
     }
@@ -1204,13 +1409,27 @@ impl Conn {
         audit: &Audit<'_>,
         change: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(T, Vec<String>)>,
     ) -> Reply<Option<T>> {
+        // What is logged is kept for good, and counted like what is written:
+        // an action can carry anything next to what the server reads of it.
+        if !audit.free {
+            self.count_text(audit.act, None, 1)?;
+        }
         let done = self.app.db.audited(audit, change)?;
         let done = done.map(|(out, gone)| {
             self.app.files.remove(&self.app.db, &gone);
             out
         });
-        if done.is_none() && self.app.db.audit_actor(audit.id)?.as_deref() != Some(audit.actor) {
-            return Err(Reject::bad("Duplicate action id."));
+        // A retry is the same statement by the same person. An id used
+        // again for anything else was not applied and is not confirmed.
+        if done.is_none() {
+            let same = self
+                .app
+                .db
+                .audit_entry(audit.id)?
+                .is_some_and(|(actor, act)| actor == audit.actor && act == audit.act);
+            if !same {
+                return Err(Reject::bad("Duplicate action id."));
+            }
         }
         if audit.sig.is_some() {
             let id = audit.id.to_owned();
@@ -1236,6 +1455,28 @@ impl Conn {
             .ok_or_else(|| Reject::not_found("Member"))
     }
 
+    /// Whether an access list is one: not too long, and naming only who
+    /// and what exists.
+    fn check_subjects(&self, subjects: &[String]) -> Reply {
+        let app = &self.app;
+        if subjects.len() > MAX_ACL_SUBJECTS {
+            return Err(Reject::bad("That list is too long."));
+        }
+        let groups = app.db.groups()?;
+        for subject in subjects {
+            let known = match subject.split_once(':') {
+                Some(("u", id)) => app.db.user(id)?.is_some(),
+                Some(("g", id)) => groups.iter().any(|g| g.id == id),
+                Some(("r", role)) => Role::parse(role).is_some(),
+                _ => false,
+            };
+            if !known {
+                return Err(Reject::bad("That list names someone or something unknown."));
+            }
+        }
+        Ok(())
+    }
+
     /// Tells everyone that `member` is no longer one, and ends their
     /// connections with the reason.
     fn remove(&self, member: &Member, code: &'static str, message: String) {
@@ -1247,6 +1488,7 @@ impl Conn {
                 gone: true,
                 role: Role::Member,
                 muted_until: None,
+                avatar: None,
                 ..member.clone()
             },
         });
@@ -1258,6 +1500,11 @@ impl Conn {
     fn apply(&self, me: &Member, action: Action, audit: &Audit<'_>) -> Reply {
         let app = &self.app;
         let now = db::now_ms();
+        // A timeout takes away taking part, and all the more deciding for
+        // others. Leaving is the one thing left.
+        if !matches!(action, Action::Leave) {
+            active(me)?;
+        }
         match action {
             Action::Leave => {
                 if me.role == Role::Owner {
@@ -1274,6 +1521,7 @@ impl Conn {
                             online: false,
                             gone: true,
                             role: Role::Member,
+                            avatar: None,
                             ..me.clone()
                         },
                     });
@@ -1306,6 +1554,9 @@ impl Conn {
                     if role >= me.role {
                         return Err(Reject::forbidden());
                     }
+                    if role == target.role {
+                        return Err(Reject::bad("They have that role already."));
+                    }
                     if self
                         .commit(audit, |tx| db::set_user_role(tx, &user, role))?
                         .is_some()
@@ -1322,8 +1573,11 @@ impl Conn {
                 until,
                 reason,
             } => {
-                self.member_below(me, &user)?;
+                let target = self.member_below(me, &user)?;
                 check_reason(reason.as_deref())?;
+                if until.is_none() && target.muted_until.is_none() {
+                    return Err(Reject::bad("They are not timed out."));
+                }
                 if until.is_some_and(|until| until <= now || until - now > MAX_TIMEOUT_MS) {
                     return Err(Reject::bad("A timeout lasts at most 28 days."));
                 }
@@ -1366,8 +1620,23 @@ impl Conn {
                 if until.is_some_and(|until| until <= now) {
                     return Err(Reject::bad("The ban would already be over."));
                 }
+                if until.is_some_and(|until| !valid_time(until)) {
+                    return Err(Reject::bad("A ban that long is one without an end."));
+                }
                 let purge = purge.filter(|seconds| *seconds > 0);
+                // Any key can be banned, so the list needs an end. Changing
+                // a ban that exists adds nothing to it.
+                let most = app.cfg.max_bans;
+                if most > 0
+                    && app.db.bans_in_force()? >= most
+                    && app.db.active_ban(&user)?.is_none()
+                {
+                    return Err(Reject::bad(format!(
+                        "This server holds {most} bans, which is the most it keeps. Lift some first."
+                    )));
+                }
                 let done = self.commit_dropping(audit, |tx| {
+                    db::drop_expired_bans(tx)?;
                     db::insert_ban(tx, &user, &me.id, until, reason.as_deref())?;
                     match purge {
                         Some(seconds) => {
@@ -1405,6 +1674,9 @@ impl Conn {
 
             Action::VoiceMute { user, on } => {
                 self.member_below(me, &user)?;
+                if app.voice_gagged(&user) == on {
+                    return Err(Reject::bad("Nothing to change."));
+                }
                 if self.commit(audit, |_| Ok(()))?.is_some() {
                     app.voice_gag(&user, on);
                 }
@@ -1412,6 +1684,14 @@ impl Conn {
 
             Action::VoiceKick { user } => {
                 self.member_below(me, &user)?;
+                // In no voice channel, or in one this moderator cannot see:
+                // the same answer, or it would tell which.
+                let seen = app
+                    .voice_channel_of(&user)
+                    .is_some_and(|channel| app.allowed(me, Perm::View, &channel));
+                if !seen {
+                    return Err(Reject::not_found("Voice connection"));
+                }
                 if self.commit(audit, |_| Ok(()))?.is_some() {
                     app.voice_kick(&user, "kicked");
                 }
@@ -1429,11 +1709,29 @@ impl Conn {
                 let expires_at = expires_in
                     .filter(|s| *s > 0)
                     .map(|s| now.saturating_add(s.saturating_mul(1000)));
+                if expires_at.is_some_and(|at| !valid_time(at)) {
+                    return Err(Reject::bad(
+                        "An invite that lasts that long is one that does not expire.",
+                    ));
+                }
                 let max_uses = max_uses.filter(|n| *n > 0);
+                // Invites are kept, listed and logged, so nobody makes them
+                // without end.
+                let most = if me.role >= Role::Mod {
+                    MAX_INVITES_PER_MOD
+                } else {
+                    MAX_INVITES_PER_MEMBER
+                };
+                if app.db.live_invites_by(&me.id)? >= most {
+                    return Err(Reject::bad(format!(
+                        "You have {most} invites that still work. Revoke some first."
+                    )));
+                }
                 // A retried action gets no second code: the client asks again
                 // with a new id.
                 if self
                     .commit(audit, |tx| {
+                        db::drop_dead_invites(tx, &me.id)?;
                         db::insert_invite(tx, &code, &me.id, max_uses, expires_at)
                     })?
                     .is_some()
@@ -1444,26 +1742,47 @@ impl Conn {
 
             Action::InviteRevoke { code } => {
                 require(me, Role::Mod)?;
-                if !app.db.invites()?.iter().any(|invite| invite.code == code) {
+                if !app.db.invite_exists(&code)? {
                     return Err(Reject::not_found("Invite"));
                 }
                 self.commit(audit, |tx| db::delete_invite(tx, &code))?;
             }
 
-            Action::ChannelCreate { name, kind } => {
+            Action::ChannelCreate { name, kind, view } => {
                 require(me, Role::Admin)?;
+                // An empty list would be no list, and the channel open.
+                let view = view.filter(|subjects| !subjects.is_empty());
+                if let Some(subjects) = &view {
+                    self.check_subjects(subjects)?;
+                }
                 if kind == ChannelKind::Dm {
                     return Err(Reject::bad("Conversations are not created this way."));
                 }
                 let name = clean_name(&name, MAX_CHANNEL_NAME_LEN)
                     .ok_or_else(|| Reject::bad("Channel names must be 1–48 characters."))?;
+                if app.db.channel_count()? >= MAX_CHANNELS {
+                    return Err(Reject::bad(format!(
+                        "A server has at most {MAX_CHANNELS} channels."
+                    )));
+                }
                 let id = auth::random_hex::<12>();
-                if let Some(channel) =
-                    self.commit(audit, |tx| db::insert_channel(tx, &id, &name, kind))?
-                {
+                let audit = &audit.about(&id);
+                let made = self.commit(audit, |tx| {
+                    let channel = db::insert_channel(tx, &id, &name, kind)?;
+                    // In the same breath: there is no moment in which the
+                    // channel exists and is not yet closed to the others.
+                    if let Some(subjects) = &view {
+                        db::set_acl(tx, &id, Perm::View.as_str(), Some(subjects))?;
+                    }
+                    Ok(channel)
+                })?;
+                if let Some(channel) = made {
                     // For clients from before access lists; the others take
-                    // it, with what they may do in it, from the resync.
-                    app.broadcast(&ServerMsg::Channel { channel });
+                    // it, with what they may do in it, from the resync. Only
+                    // to who may see it: the server's default list can keep
+                    // a new channel from most.
+                    let id = channel.id.clone();
+                    app.broadcast_channel(&id, &ServerMsg::Channel { channel });
                     resync(app, None)?;
                 }
             }
@@ -1475,7 +1794,7 @@ impl Conn {
                 position,
             } => {
                 require(me, Role::Admin)?;
-                self.managed(&id)?;
+                let current = self.managed(&id)?;
                 let name = match name {
                     Some(name) => Some(
                         clean_name(&name, MAX_CHANNEL_NAME_LEN)
@@ -1485,7 +1804,8 @@ impl Conn {
                 };
                 let topic = topic.map(|t| t.trim().to_owned());
                 if topic.as_deref().is_some_and(|t| {
-                    t.chars().count() > MAX_TOPIC_LEN || t.chars().any(char::is_control)
+                    t.chars().count() > MAX_TOPIC_LEN
+                        || t.chars().any(|c| c.is_control() || is_deceptive(c))
                 }) {
                     return Err(Reject::bad(
                         "Topics are one line of at most 200 characters.",
@@ -1494,6 +1814,13 @@ impl Conn {
                 if position.is_some_and(|p| !(0..=100_000).contains(&p)) {
                     return Err(Reject::bad("Invalid position."));
                 }
+                if name.as_deref().is_none_or(|n| n == current.name)
+                    && topic.as_deref().is_none_or(|t| t == current.topic)
+                    && position.is_none()
+                {
+                    return Err(Reject::bad("Nothing to change."));
+                }
+                let audit = &audit.about(&id);
                 if self
                     .commit(audit, |tx| {
                         db::update_channel(tx, &id, name.as_deref(), topic.as_deref(), position)
@@ -1515,24 +1842,10 @@ impl Conn {
                 }
                 let perm = Perm::parse(&perm).ok_or_else(|| Reject::bad("Unknown permission."))?;
                 if let Some(subjects) = &subjects {
-                    if subjects.len() > MAX_ACL_SUBJECTS {
-                        return Err(Reject::bad("That list is too long."));
-                    }
-                    let groups = app.db.groups()?;
-                    for subject in subjects {
-                        let known = match subject.split_once(':') {
-                            Some(("u", id)) => app.db.user(id)?.is_some(),
-                            Some(("g", id)) => groups.iter().any(|g| g.id == id),
-                            Some(("r", role)) => Role::parse(role).is_some(),
-                            _ => false,
-                        };
-                        if !known {
-                            return Err(Reject::bad(
-                                "That list names someone or something unknown.",
-                            ));
-                        }
-                    }
+                    self.check_subjects(subjects)?;
                 }
+                let scoped = audit.about(&channel);
+                let audit = if channel.is_empty() { audit } else { &scoped };
                 if self
                     .commit(audit, |tx| {
                         db::set_acl(tx, &channel, perm.as_str(), subjects.as_deref())
@@ -1548,6 +1861,11 @@ impl Conn {
                 let name = clean_name(&name, MAX_NAME_LEN)
                     .ok_or_else(|| Reject::bad("Group names must be 1–32 characters."))?;
                 check_color(color.as_deref())?;
+                if app.db.groups()?.len() >= MAX_GROUPS {
+                    return Err(Reject::bad(format!(
+                        "A server has at most {MAX_GROUPS} groups."
+                    )));
+                }
                 let id = auth::random_hex::<8>();
                 if self
                     .commit(audit, |tx| {
@@ -1569,6 +1887,9 @@ impl Conn {
                     None => None,
                 };
                 check_color(color.as_deref())?;
+                if !app.db.groups()?.iter().any(|g| g.id == id) {
+                    return Err(Reject::not_found("Group"));
+                }
                 if self
                     .commit(audit, |tx| {
                         db::update_group(tx, &id, name.as_deref(), color.as_deref())
@@ -1581,6 +1902,9 @@ impl Conn {
 
             Action::GroupDelete { id } => {
                 require(me, Role::Admin)?;
+                if !app.db.groups()?.iter().any(|g| g.id == id) {
+                    return Err(Reject::not_found("Group"));
+                }
                 if app.db.group_in_use(&id)? {
                     return Err(Reject::bad(
                         "This group is on the access list of a channel. Take it off there first.",
@@ -1599,8 +1923,16 @@ impl Conn {
                 if !app.db.groups()?.iter().any(|g| g.id == group) {
                     return Err(Reject::not_found("Group"));
                 }
-                if app.db.user(&user)?.is_none() {
+                let Some(target) = app.db.user(&user)? else {
                     return Err(Reject::not_found("Member"));
+                };
+                if target.groups.contains(&group) == on {
+                    return Err(Reject::bad("Nothing to change."));
+                }
+                if on && target.groups.len() >= MAX_GROUPS_PER_MEMBER {
+                    return Err(Reject::bad(format!(
+                        "A member is in at most {MAX_GROUPS_PER_MEMBER} groups."
+                    )));
                 }
                 if self
                     .commit(audit, |tx| db::set_group_member(tx, &group, &user, on))?
@@ -1614,11 +1946,15 @@ impl Conn {
                 require(me, Role::Admin)?;
                 self.managed(&id)?;
                 app.voice_close_channel(&id);
+                // Who could see it is told that it is gone; to the others it
+                // was never there.
+                let audience = app.audience(&id);
+                let audit = &audit.about(&id);
                 if self
                     .commit_dropping(audit, |tx| db::delete_channel(tx, &id))?
                     .is_some()
                 {
-                    app.broadcast(&ServerMsg::ChannelDeleted { id });
+                    app.broadcast_to(&audience, &ServerMsg::ChannelDeleted { id });
                 }
             }
 
@@ -1638,6 +1974,7 @@ impl Conn {
                 {
                     return Err(Reject::bad("The file is already there."));
                 }
+                let audit = &audit.about(&entry.channel);
                 if self
                     .commit(audit, |tx| db::move_file(tx, &file, &folder, &name))?
                     .is_some()
@@ -1648,6 +1985,7 @@ impl Conn {
 
             Action::FileDelete { file, name } => {
                 let entry = self.managed_file(me, &file, &name)?;
+                let audit = &audit.about(&entry.channel);
                 if self
                     .commit_dropping(audit, |tx| Ok(((), db::delete_file(tx, &file)?)))?
                     .is_some()
@@ -1671,7 +2009,10 @@ impl Conn {
                     Some(_) => return Err(Reject::bad("Invites are made by mod or member.")),
                     None => None,
                 };
-                if name.is_none() && member_invites.is_none() {
+                let now_is = app.server_info();
+                if name.as_deref().is_none_or(|n| n == now_is.name)
+                    && member_invites.is_none_or(|m| m == now_is.member_invites)
+                {
                     return Err(Reject::bad("Nothing to change."));
                 }
                 let done = self.commit(audit, |tx| {
@@ -1705,9 +2046,11 @@ impl Conn {
         sig: &str,
     ) -> Reply {
         let app = &self.app;
-        self.limit(&self.messages)?;
+        self.limit(&self.budgets.messages)?;
         active(me)?;
+        check_ts(ts)?;
         self.channel(me, channel, ChannelKind::Text, Perm::Send)?;
+        self.dm_reachable(channel)?;
         let message = match app.db.message_ref(id)? {
             Some(message) if message.channel == channel => message,
             _ => return Err(Reject::not_found("Message")),
@@ -1755,6 +2098,7 @@ impl Conn {
         if !auth::verify(&self.user, &payload, sig) {
             return Err(Reject::new("bad_signature", "Signature check failed."));
         }
+        self.count_text(content, meta, 0)?;
         let keep: Vec<&str> = info.files.iter().map(|f| f.h.as_str()).collect();
         let gone = app.db.edit_message(id, content, meta, ts, sig, &keep)?;
         app.files.remove(&app.db, &gone);
@@ -1813,12 +2157,14 @@ impl Conn {
         sig: &str,
     ) -> Reply {
         let app = &self.app;
-        self.limit(&self.reactions)?;
+        self.limit(&self.budgets.reactions)?;
         active(me)?;
         if !is_emoji(emoji) {
             return Err(Reject::bad("Reactions are emoji."));
         }
+        check_ts(ts)?;
         self.channel(me, channel, ChannelKind::Text, Perm::React)?;
+        self.dm_reachable(channel)?;
         match app.db.message_ref(id)? {
             Some(message) if message.channel == channel => {}
             _ => return Err(Reject::not_found("Message")),
@@ -1826,6 +2172,10 @@ impl Conn {
         let payload = auth::react_payload(app.key.id(), channel, id, ts, on, emoji);
         if !auth::verify(&self.user, &payload, sig) {
             return Err(Reject::new("bad_signature", "Signature check failed."));
+        }
+        // A reaction is a signed row like a short message is.
+        if on {
+            self.count_text("", None, 1)?;
         }
         let changed = app
             .db
@@ -1851,7 +2201,8 @@ impl Conn {
     /// Deleting a message: its author, or a moderator who outranks them.
     fn delete_message(&self, me: &Member, channel: &str, id: &str, ts: i64, sig: &str) -> Reply {
         let app = &self.app;
-        self.limit(&self.actions)?;
+        self.limit(&self.budgets.actions)?;
+        check_ts(ts)?;
         self.channel(me, channel, ChannelKind::Text, Perm::View)?;
         let author = match app.db.message_ref(id)? {
             Some(message) if message.channel == channel => message.author,
@@ -1867,6 +2218,7 @@ impl Conn {
         } else {
             // Whoever may manage messages here, over anyone they do not
             // rank below; a moderator only over those strictly below.
+            active(me)?;
             let author_role = app.db.user(&author)?.map_or(Role::Member, |a| a.role);
             let outranked =
                 author_role > me.role || (me.role >= Role::Mod && author_role == me.role);
@@ -1887,6 +2239,8 @@ impl Conn {
                 ts,
                 act: &act,
                 sig: None,
+                scope: Some(channel),
+                free: true,
             };
             self.commit_dropping(&audit, |tx| {
                 Ok(((), db::delete_message(tx, id, &me.id, ts, sig)?))
@@ -1917,7 +2271,7 @@ impl Conn {
         sig: &str,
     ) -> Reply {
         let app = &self.app;
-        if !self.messages.take() {
+        if !self.budgets.messages.take() {
             return Err(Reject::new(
                 "rate_limited",
                 "You are sending messages too quickly.",
@@ -1927,20 +2281,9 @@ impl Conn {
         if !valid_id(id) {
             return Err(Reject::bad("Invalid message id."));
         }
+        check_ts(ts)?;
         let target = self.channel(me, channel, ChannelKind::Text, Perm::Send)?;
-        let peer = self.dm_peer(channel)?;
-        if let Some(peer) = &peer {
-            if app.db.user(peer)?.is_none() {
-                return Err(Reject::new(
-                    "blocked",
-                    "This person is no longer a member of this server.",
-                ));
-            }
-            // Not told why: a block is the blocker's own business.
-            if app.db.blocked_by(peer)?.contains(&self.user) {
-                return Err(Reject::new("blocked", "This message cannot be delivered."));
-            }
-        }
+        let peer = self.dm_reachable(channel)?;
 
         // The author signs what they said, so neither this server nor anyone
         // relaying the message later can alter or forge it.
@@ -1986,6 +2329,16 @@ impl Conn {
         let mut rows = Vec::new();
         if !info.files.is_empty() {
             self.check_files(me, &target, &info)?;
+        }
+        // Last, so that only what would be stored uses up the day: not a
+        // message sent again because its answer got lost.
+        if app.db.message_ref(id)?.is_some() {
+            return Err(Reject::bad("Duplicate message id."));
+        }
+        // "here" pings everyone online; that many rows are not the
+        // author's to pay for, or one such message would be a day's text.
+        self.count_text(content, meta, mentions.len().min(MAX_MENTIONS) + 1)?;
+        if !info.files.is_empty() {
             for (f, fid) in info.files.iter().zip(&ids) {
                 rows.push(db::FileRow {
                     id: fid,
@@ -1994,7 +2347,7 @@ impl Conn {
                     name: &f.n,
                     hash: &f.h,
                     thumb: f.t.as_deref(),
-                    size: f.s as i64,
+                    size: i64::try_from(f.s).unwrap_or(i64::MAX),
                     uploader: &self.user,
                     ts: now,
                     msg: id,
@@ -2033,6 +2386,35 @@ impl Conn {
         }
     }
 
+    /// Counts what a message or an edit is about to store against what the
+    /// member may write in a day. Messages have a budget per second, which
+    /// is no limit on what a patient client writes into the database; this
+    /// is. Set by whoever runs the server (`--text-daily-kb`), not in the app.
+    ///
+    /// `rows`: what is stored for it, one row each: the message, the people
+    /// it pings ("here" pings everyone online), a reaction, an entry in the
+    /// audit log. A row takes room however little is written in it.
+    fn count_text(&self, content: &str, meta: Option<&str>, rows: usize) -> Reply {
+        let most = self.app.cfg.text_daily_kb;
+        if most == 0 {
+            return Ok(());
+        }
+        let most = i64::try_from(most.saturating_mul(1000)).unwrap_or(i64::MAX);
+        let bytes = content
+            .len()
+            .saturating_add(meta.map_or(0, str::len))
+            .saturating_add(rows.saturating_mul(ROW_COST));
+        let bytes = i64::try_from(bytes).unwrap_or(i64::MAX);
+        let day = db::now_ms() / 86_400_000;
+        if !self.app.db.count_text(&self.user, day, bytes, most)? {
+            return Err(Reject::new(
+                "daily_limit",
+                "You have written as much as you may today. Try again tomorrow.",
+            ));
+        }
+        Ok(())
+    }
+
     /// Whether `me` may put these files into a message of `channel`: each
     /// is an upload of theirs that has not been used, of the size stated.
     fn check_files(&self, me: &Member, channel: &Channel, info: &MetaInfo) -> Reply {
@@ -2056,7 +2438,7 @@ impl Conn {
             let Some((size, _)) = app.db.uploaded(&me.id, &f.h)? else {
                 return Err(missing());
             };
-            if size != f.s as i64 {
+            if i64::try_from(f.s).ok() != Some(size) {
                 return Err(Reject::bad("The size of a file is not what was uploaded."));
             }
             if let Some(t) = &f.t {
@@ -2168,6 +2550,29 @@ fn check_image(base64: &str) -> Reply<(String, &'static str, Vec<u8>)> {
     }
 }
 
+/// Whether a moderator is shown an entry of the audit log: what was done
+/// to people always, what was done in or to a channel if they can see it
+/// (`seen`), and nothing else: not the server's default lists, not groups,
+/// and not what was logged before entries said which channel they are
+/// about.
+fn audit_shown(entry: &AuditEntry, seen: &std::collections::HashSet<String>) -> bool {
+    // What is about a channel is for who may see the channel.
+    if let Some(channel) = &entry.scope {
+        return seen.contains(channel);
+    }
+    let Ok(act) = serde_json::from_str::<serde_json::Value>(&entry.act) else {
+        return false;
+    };
+    match act["k"].as_str() {
+        Some(
+            "leave" | "role" | "timeout" | "kick" | "ban" | "unban" | "voice_mute" | "voice_kick"
+            | "invite_create" | "invite_revoke",
+        ) => true,
+        Some("message_delete") => act["channel"].as_str().is_some_and(|c| seen.contains(c)),
+        _ => false,
+    }
+}
+
 fn require(me: &Member, role: Role) -> Reply {
     if me.role < role {
         return Err(Reject::forbidden());
@@ -2200,11 +2605,29 @@ fn check_color(color: Option<&str>) -> Reply {
 /// Reasons are shown to the person concerned and kept in the audit log.
 fn check_reason(reason: Option<&str>) -> Reply {
     match reason {
-        Some(r) if r.chars().count() > MAX_REASON_LEN || r.chars().any(char::is_control) => {
+        Some(r)
+            if r.chars().count() > MAX_REASON_LEN
+                || r.chars().any(|c| c.is_control() || is_deceptive(c)) =>
+        {
             Err(Reject::bad("Reasons are at most 200 characters."))
         }
         _ => Ok(()),
     }
+}
+
+/// A time a client names (unix ms): the author's clock in what they sign,
+/// or when something is to end. Whatever passes is a date every client can
+/// show and a number none of them rounds, so a signature the server
+/// accepted also verifies for them.
+fn valid_time(ts: i64) -> bool {
+    (0..=MAX_TIME_MS).contains(&ts)
+}
+
+fn check_ts(ts: i64) -> Reply {
+    if !valid_time(ts) {
+        return Err(Reject::bad("Invalid timestamp."));
+    }
+    Ok(())
 }
 
 /// Client-chosen ids of messages and actions.
@@ -2222,6 +2645,10 @@ fn check_content(content: &str, has_files: bool) -> Reply {
     }
     Ok(())
 }
+
+/// Files of a channel listed at once: one frame, which has to stay far
+/// below what a connection may have queued.
+const MAX_FILES_LIST: usize = 2000;
 
 /// Bytes a thumbnail may have.
 const MAX_THUMB: i64 = 64 * 1024;
@@ -2264,12 +2691,15 @@ impl Default for MetaInfo {
 }
 
 /// A file or folder name: 1 to `max` bytes, no `/`, `\` or control
-/// characters, not `.` or `..`.
+/// characters, nothing that turns the text around (a name that reads
+/// `photo.jpg` must not end in `.exe` written backwards), not `.` or `..`.
 fn valid_name(s: &str, max: usize) -> bool {
     (1..=max).contains(&s.len())
         && s != "."
         && s != ".."
-        && !s.chars().any(|c| c == '/' || c == '\\' || c.is_control())
+        && !s
+            .chars()
+            .any(|c| c == '/' || c == '\\' || c.is_control() || is_deceptive(c))
 }
 
 pub fn valid_file_name(s: &str) -> bool {
@@ -2401,6 +2831,13 @@ fn is_emoji(s: &str) -> bool {
         })
 }
 
+/// What someone is told whose name was not taken. It names the reason a
+/// person cannot see for themselves: an emoji made of several joined ones,
+/// or a script that writes with joiners, holds characters that are refused
+/// in names because they can make one name read as another.
+const BAD_NAME: &str = "Names are 1 to 32 characters, without invisible ones \
+                        (some emoji and some scripts contain them).";
+
 /// Trims and validates a human-chosen name. Rejects control characters.
 fn clean_name(name: &str, max: usize) -> Option<String> {
     let name = name.trim();
@@ -2412,62 +2849,39 @@ fn clean_name(name: &str, max: usize) -> Option<String> {
 }
 
 /// Characters that change how text is displayed without being visible:
-/// direction overrides and zero-width characters. They let one name be
-/// rendered as another, so they are not allowed in names.
+/// direction overrides, zero-width characters and blank fillers. They let
+/// one name be rendered as another, or as nothing, so they are not allowed
+/// in the names of people, channels, groups and sounds.
 fn is_invisible(c: char) -> bool {
     matches!(c,
         '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
-        | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+        | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
+        // Line and paragraph separators, which are no control characters.
+        | '\u{2028}' | '\u{2029}'
+        // Fillers that are letters to Unicode and blank to the eye: a name
+        // made of them is no name.
+        | '\u{115F}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{FFA0}'
+        // Tags, variation selectors beyond the emoji one, and what is
+        // nobody's to assign.
+        | '\u{E0000}'..='\u{E0FFF}' | '\u{FFF9}'..='\u{FFFB}')
+}
+
+/// Characters that make text read as something else: overrides and
+/// isolates of the writing direction, and separators that break a line
+/// without being a control character. Kept out of everything shown on one
+/// line that someone else has to trust: topics, reasons, file names.
+///
+/// Much less than [`is_invisible`], on purpose. Joiners and non-joiners
+/// are part of writing Persian and of many emoji, a soft hyphen comes with
+/// pasted text, and a file is called what its owner called it.
+fn is_deceptive(c: char) -> bool {
+    matches!(c,
+        '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
 }
 
 /// Compares secrets without revealing through timing where they differ.
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
-/// Simple per-connection rate limiter.
-struct TokenBucket {
-    capacity: f64,
-    per_second: f64,
-    state: std::sync::Mutex<(f64, Instant)>,
-}
-
-impl TokenBucket {
-    fn new(capacity: f64, per_second: f64) -> Self {
-        Self {
-            capacity,
-            per_second,
-            state: std::sync::Mutex::new((capacity, Instant::now())),
-        }
-    }
-
-    fn take(&self) -> bool {
-        self.try_take().is_ok()
-    }
-
-    /// Takes a token, or says how long until one is available.
-    fn try_take(&self) -> Result<(), Duration> {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        let refill = now.duration_since(state.1).as_secs_f64() * self.per_second;
-        state.0 = (state.0 + refill).min(self.capacity);
-        state.1 = now;
-        if state.0 >= 1.0 {
-            state.0 -= 1.0;
-            Ok(())
-        } else if self.per_second > 0.0 {
-            Err(Duration::from_secs_f64((1.0 - state.0) / self.per_second))
-        } else {
-            Err(Duration::MAX)
-        }
-    }
-
-    /// Waits until a token is available.
-    async fn acquire(&self) {
-        while let Err(wait) = self.try_take() {
-            tokio::time::sleep(wait).await;
-        }
-    }
 }
 
 #[cfg(test)]
@@ -2484,6 +2898,74 @@ mod tests {
         assert_eq!(clean_name("Oli\u{200B}via", 32), None);
         assert_eq!(clean_name(&"x".repeat(33), 32), None);
         assert!(clean_name(&"ü".repeat(32), 32).is_some());
+    }
+
+    #[test]
+    fn what_cannot_be_seen_is_in_no_name() {
+        // Fillers that are letters to Unicode and nothing to the eye.
+        for blank in ["\u{3164}", "\u{2800}\u{2800}", "\u{115F}", "a\u{2028}b"] {
+            assert_eq!(clean_name(blank, 32), None, "{blank:?}");
+        }
+        // A file that reads `photo.jpg` and is `photo<override>gpj.exe`.
+        assert!(valid_file_name("photo.jpg"));
+        assert!(!valid_file_name("photo\u{202E}gpj.exe"));
+        assert!(!valid_folder("/maps\u{2066}"));
+        // What belongs to writing stays: a non-joiner in Persian, the
+        // joiner inside an emoji, a soft hyphen.
+        for fine in [
+            "می\u{200C}خواهم.txt",
+            "👨\u{200D}👩\u{200D}👧.png",
+            "co\u{00AD}op.pdf",
+        ] {
+            assert!(valid_file_name(fine), "{fine}");
+        }
+        // The reason is shown to whoever was removed.
+        assert!(check_reason(Some("spam")).is_ok());
+        assert!(check_reason(Some("spam\u{202E}")).is_err());
+    }
+
+    #[test]
+    fn a_moderator_reads_of_people_and_of_channels_they_see() {
+        let seen: std::collections::HashSet<String> = ["open".to_owned()].into();
+        let entry = |act: &str, scope: Option<&str>| AuditEntry {
+            seq: 1,
+            id: "id".into(),
+            actor: "a".into(),
+            ts: 1,
+            at: 1,
+            act: act.into(),
+            sig: None,
+            scope: scope.map(str::to_owned),
+        };
+        assert!(audit_shown(
+            &entry(r#"{"k":"kick","user":"u"}"#, None),
+            &seen
+        ));
+        assert!(audit_shown(
+            &entry(r#"{"k":"file_delete"}"#, Some("open")),
+            &seen
+        ));
+        assert!(!audit_shown(
+            &entry(r#"{"k":"file_delete"}"#, Some("closed")),
+            &seen
+        ));
+        assert!(!audit_shown(
+            &entry(r#"{"k":"channel_update"}"#, Some("closed")),
+            &seen
+        ));
+        // The server's default lists and groups are the admins' business.
+        assert!(!audit_shown(
+            &entry(r#"{"k":"acl_set","channel":""}"#, None),
+            &seen
+        ));
+        assert!(!audit_shown(&entry(r#"{"k":"group_create"}"#, None), &seen));
+        // Entries from before they said which channel they are about.
+        assert!(!audit_shown(&entry(r#"{"k":"file_move"}"#, None), &seen));
+        assert!(audit_shown(
+            &entry(r#"{"k":"message_delete","channel":"open"}"#, None),
+            &seen
+        ));
+        assert!(!audit_shown(&entry("not json", None), &seen));
     }
 
     #[test]
@@ -2615,15 +3097,6 @@ mod tests {
             seen += 1;
         }
         assert!(seen > 1500);
-    }
-
-    #[test]
-    fn bucket_allows_bursts_then_limits() {
-        let bucket = TokenBucket::new(3.0, 0.0);
-        assert!(bucket.take());
-        assert!(bucket.take());
-        assert!(bucket.take());
-        assert!(!bucket.take());
     }
 
     #[test]

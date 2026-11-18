@@ -1,0 +1,41 @@
+# Schatter
+
+Self-hosted voice and text chat: a Rust server (`server/`), a Svelte client
+(`client/`) and an Electron shell around it (`desktop/`). How it works and
+why is in `docs/ARCHITECTURE.md`; read it before changing the protocol.
+
+## The server trusts no client
+
+Schatter is free software, so clients other than the one in this repository
+are certain: forks, bots, broken ports, hostile ones. Every change under
+`server/` is held to the rules in
+`docs/ARCHITECTURE.md` → "Clients are not trusted". They come first, before
+convenience and before brevity. In short:
+
+- Check every field on the server (type, length, range, form) before it is
+  used, stored or passed on. A check in the client protects nothing.
+- Give everything an end: every text, list and number, and anything a member
+  can add to (a table, a list in `ready`, a frame).
+- Decide authority at every request from the database, never from what the
+  client says or what held when it connected.
+- Put whatever is stored, fans out or costs work on a budget in
+  `server/src/budget.rs`. Budgets are the member's, shared by their
+  connections and kept across reconnects.
+- A request that changes nothing is not broadcast and not logged.
+- Never index, `unwrap` or do unchecked arithmetic on client input. A
+  failure ends the request, never the process.
+- Do not pass on what would mislead or break an honest client.
+- Keep errors short; refuse what someone may not see like what is not there.
+- Each new request or rule gets a test in `server/tests/protocol.rs` where a
+  client misbehaves. Say so plainly when a gap is left open, and list it
+  under "Known gaps" in the architecture document.
+
+## Checks
+
+```bash
+cargo fmt --all
+cargo clippy -p schatter-server --all-targets
+cargo test -p schatter-server
+pnpm --dir client check
+node e2e/smoke.mjs   # needs `pnpm --dir client build` and `cargo build`
+```

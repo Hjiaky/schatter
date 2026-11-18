@@ -46,6 +46,38 @@ pub const MAX_MESSAGES_GET: usize = 50;
 /// Different emoji one message can carry as reactions.
 pub const MAX_REACTION_EMOJI: usize = 20;
 
+/// The latest time a client may name (unix ms): the last one a JavaScript
+/// `Date` can hold, and well inside the integers a JSON number carries
+/// exactly. Beyond it a browser would show no date, and would round the
+/// number it then checks a signature over.
+pub const MAX_TIME_MS: i64 = 8_640_000_000_000_000;
+
+/// People one member can block.
+pub const MAX_BLOCKS: usize = 1000;
+/// Invites that still work which one person can have made: a member where
+/// members may invite, and a moderator or above.
+pub const MAX_INVITES_PER_MEMBER: usize = 50;
+pub const MAX_INVITES_PER_MOD: usize = 1000;
+/// People in one voice channel. Everyone hears everyone through the
+/// server, and each coming and going costs all the others a track.
+pub const MAX_VOICE_MEMBERS: usize = 50;
+
+/// Channels and groups a server can have. Both are listed whole in every
+/// `ready`.
+pub const MAX_CHANNELS: usize = 500;
+pub const MAX_GROUPS: usize = 250;
+/// Groups one member can be in. `ready` lists every member with theirs.
+pub const MAX_GROUPS_PER_MEMBER: usize = 50;
+/// Bytes of a member's daily text allowance that a stored row counts as,
+/// whatever is in it: a message, each person it pings, a reaction, an
+/// entry in the audit log. A message of one letter takes about this much
+/// room with its signature and its place in the indexes.
+pub const ROW_COST: usize = 250;
+
+/// Entries in the list of invites and in the list of bans. Both go out as
+/// one frame, which has to stay far below what a connection may have queued.
+pub const MAX_LIST: usize = 1000;
+
 /// Longest timeout a moderator can give, in milliseconds.
 pub const MAX_TIMEOUT_MS: i64 = 28 * 24 * 3600 * 1000;
 pub const MAX_REASON_LEN: usize = 200;
@@ -339,6 +371,10 @@ pub struct AuditEntry {
     pub at: i64,
     pub act: String,
     pub sig: Option<String>,
+    /// The channel the entry is about; decides who reads it, and is not
+    /// itself sent.
+    #[serde(skip)]
+    pub scope: Option<String>,
 }
 
 /// The name behind an id, for authors who are not in the member list.
@@ -683,27 +719,15 @@ pub enum ClientMsg {
     SetName {
         name: String,
     },
-    ChannelCreate {
-        name: String,
-        kind: ChannelKind,
-    },
-    ChannelDelete {
-        id: String,
-    },
-    ServerRename {
-        name: String,
-    },
-    InviteCreate {
-        #[serde(default)]
-        max_uses: Option<u32>,
-        /// Seconds until expiry.
-        #[serde(default)]
-        expires_in: Option<i64>,
-    },
-    SetRole {
-        user: String,
-        role: Role,
-    },
+    /// What clients from before `act` sent to administrate, unsigned. No
+    /// longer acted on: whatever changes the server is a statement its
+    /// maker signed, so that holding someone's connection is not holding
+    /// their authority. Still recognised, to be refused in so many words.
+    ChannelCreate {},
+    ChannelDelete {},
+    ServerRename {},
+    InviteCreate {},
+    SetRole {},
     /// Join a voice channel. `sdp` is the client's WebRTC offer carrying its
     /// microphone track.
     VoiceJoin {
@@ -793,9 +817,14 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expires_in: Option<i64>,
     },
+    /// `view`: who may see it, as in [`Action::AclSet`]; given here, the
+    /// channel is never there for anyone else, not even for the moment
+    /// between making it and closing it.
     ChannelCreate {
         name: String,
         kind: ChannelKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<Vec<String>>,
     },
     ChannelDelete {
         id: String,

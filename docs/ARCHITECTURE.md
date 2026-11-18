@@ -27,6 +27,11 @@ where it is going. Sections marked **planned** are not implemented.
    for voice).
 5. **Nothing phones home.** No telemetry, no CDN, no external fonts, no STUN
    or TURN service operated by someone else.
+6. **The server trusts no client.** The code is public, so the client in this
+   repository is one of many, and some of the others will be wrong or
+   hostile. Whatever arrives is checked, bounded and paid for on the server,
+   as if nothing had checked it before. See
+   [Clients are not trusted](#clients-are-not-trusted).
 
 ## Components
 
@@ -38,7 +43,8 @@ where it is going. Sections marked **planned** are not implemented.
   ┌──────────────────────────── schatter (server/, Rust) ──────────────────┐
   │ web.rs    embedded client, /ws upgrade, /api/info                      │
   │ desktop.rs  desktop app packages from data/desktop (scanned at start)  │
-  │ ws.rs     handshake, request dispatch, permissions, rate limits        │
+  │ ws.rs     handshake, request dispatch, permissions, every check        │
+  │ budget.rs what one member may ask for in a given time                  │
   │ app.rs    sessions, presence, voice membership, broadcast              │
   │ voice.rs  SFU: forwards Opus packets between participants (str0m)      │
   │ db.rs     SQLite: members, channels, messages, invites                 │
@@ -119,12 +125,20 @@ audit log in the same transaction as its effect. The log can therefore be
 verified by every admin and cannot attribute an action to someone who did not
 take it.
 
+There is no other way to change the server. Clients from before `act` sent
+unsigned frames for the same things (`channel_create`, `channel_delete`,
+`server_rename`, `invite_create`, `set_role`); the server knows them and
+refuses them. A connection alone, however it was come by, therefore carries
+no authority over the server: that takes the key.
+
 ### Who may see what
 
 Authority is a fixed ladder (owner, admin, moderator, member) and one rule: act
 only on someone below you. Audience is per channel: for each thing one can do
 there (view, send, react, speak, …) either the default applies or a list names
-exactly who may, by person, by group or by role. Lists only allow; there is no
+exactly who may, by person, by group or by role. A channel can be made with
+its list of who may view it (`channel_create` with `view`), so that it is
+never there for anyone else, not even between making and closing it. Lists only allow; there is no
 deny. Owner and admins always may, because they could add themselves anyway —
 a channel is private from other members, never from the people running the
 server. One function decides every request, and frames that belong to a
@@ -273,7 +287,8 @@ permissions are **planned**.
 
 ## Security notes
 
-- The server speaks HTTPS itself (TLS 1.3, certificate via ACME, your own, or
+- The server speaks HTTPS itself (TLS 1.3, or 1.2 with a client that has
+  nothing newer; certificate via ACME, your own, or
   self-signed) or sits behind a proxy that does. See [Encryption](#encryption).
 - Voice is encrypted hop by hop (DTLS-SRTP). The server can technically hear
   it, like every SFU without end-to-end encryption. Messages are stored in
@@ -289,30 +304,174 @@ permissions are **planned**.
   needs no origin checks: a connection is worth exactly the key that signed
   its handshake.
 
+### Clients are not trusted
+
+Schatter is free software and its protocol is written down, so other clients
+are a certainty: forks, scripts, bots, half-finished ports, and some written
+to do harm. The server cannot tell them from the client in this repository
+and does not try. It never relies on what a client would or would not do.
+This is the first thing to hold a change to the server against:
+
+1. **Every field of every frame is checked on the server** before it is used,
+   stored or passed on: its type, its length, its range, its form. A check in
+   the client is a convenience for the person using it and protects nothing.
+2. **Everything has an end.** Every text has a longest length, every list a
+   most, every number a range. Nothing a member can add to grows without
+   one: not a table, not a list in `ready`, not a single frame.
+3. **Authority is decided here, at every request,** from what the database
+   says now. Not from what the client claims, and not from what was true
+   when it connected.
+4. **Whatever costs has a budget, and the budget is the member's.** What is
+   stored, what goes out to others and what makes the server work is counted
+   per member, across all their connections and across reconnects. More
+   connections are not more of anything.
+5. **What changes nothing tells nobody.** Asking for the state that already
+   holds, or naming something that does not exist, is not broadcast and not
+   logged.
+6. **No input ends the server.** Nothing a client sends is indexed, unwrapped
+   or calculated with unchecked. A failure ends that request, at worst that
+   connection or that voice session, never the process.
+7. **What is passed on, an honest client can take.** The server is what
+   stands between one client and all the others: it does not hand on what
+   would mislead or break them (a time no browser can show or would round
+   before checking a signature over it, a name that renders as another).
+8. **Refusals say little.** An error quotes at most a few hundred bytes of
+   what was sent, and what someone may not see is refused in the same words
+   as what does not exist.
+9. **Each of these is tested by breaking it.** A new request comes with a
+   test in `server/tests/protocol.rs` in which a client does what the
+   official one never would.
+
 ### Abuse resistance
 
 The server is on the open internet; members are invited but not trusted.
+What the rules above amount to today:
 
 - **Connections.** Capped in total and per client address before any
-  request is read. Request headers must arrive within 10 seconds, TLS
-  handshakes within 10, and a connection the client sends nothing on is
-  closed after 60. HTTP/1.1 only.
-- **Requests.** Every connection has a request budget; when it is used up
-  the server stops reading from it, so a flood backs up into the sender's own
-  buffers. Stricter budgets apply to what is stored or fans out to everyone:
-  messages, renames, voice joins. A user may hold at most 8 connections.
+  request is read, both how many are open and how many are opened in a
+  minute (`--max-connects-per-minute`); an IPv6 address counts as its /64
+  network, which is what one subscriber has. Bans of an address and the
+  limit on joins count the same way. Request headers must arrive within 10
+  seconds, TLS handshakes within 10, a piece of an upload within two
+  minutes, and a connection is closed after 60 seconds in which the client
+  neither sent anything nor took anything it was sent. HTTP/1.1 only.
+- **One at a time.** A request is checked against the database and then
+  changes it, and so is a login. The server deals with one of them at a
+  time, from the first check to the last write, so that what was checked
+  still holds when it is acted on: no message into a channel deleted that
+  instant, no member out of someone banned that instant, no server handed
+  to someone who just left. Letting someone in is one such turn, from the
+  look at the ban list to the `ready` they are sent. Whoever waits for a
+  turn waits without holding a thread, so what needs no turn (file
+  transfers, the web client, voice) goes on meanwhile. A member stands in
+  that line once, however many connections they send from, so everyone
+  else waits behind as many requests as there are people ahead. What is
+  said about a channel that is not there goes to nobody.
+- **Requests.** Every member has a request budget that every frame they
+  send counts against, a ping or a malformed one included; when it is used up
+  the server stops reading from them, so a flood backs up into the sender's
+  own buffers. Stricter budgets apply to what is stored or fans out to
+  everyone: messages, reactions, renames, voice joins, muting, actions, new
+  conversations; and to what is large to put together: pages of history,
+  lists, the audit log. The budgets are the member's (`budget.rs`): their
+  connections, at most 8, share them, and a new connection starts with what
+  the last one left. Connecting has a budget too, because every arrival is
+  sent the whole server and told to everyone.
+- **Sizes and ranges.** A frame is at most 354 kB. Every time a client names
+  lies between 1970 and the last date a browser can show, so a signature the
+  server accepted is one every client can check. A member blocks at most
+  1000 people and holds at most 50 invites that still work (a moderator
+  1000); the lists of invites and of bans show the newest 1000. A server has
+  at most 500 channels and 250 groups, a member is in at most 50 groups, a
+  voice channel holds 50 people. Names of people, channels and groups hold
+  nothing invisible; topics, reasons and file names nothing that turns the
+  text around (they keep what belongs to writing: joiners, soft hyphens).
+- **Text.** The budget for messages is per second, which says nothing about
+  a day. What a member writes in a day, in messages and edits, is counted
+  like their uploads and ends at `--text-daily-kb` (5 MB unless set).
+  Every row counts as 250 bytes besides what is in it: a message, each
+  person it pings (at most twenty of them), a reaction, an entry in the
+  audit log. A member's actions are counted too, since they are kept for
+  good with whatever else was put in them. Those of moderators and above
+  are not, and leaving never is: having talked a lot must not be why
+  someone cannot be removed, or cannot go. At
+  most `--max-bans` bans are in force (10 000 unless set), since any key
+  can be banned; one that ran out is forgotten when the next is made.
+- **Set by the operator only.** These limits are start flags or environment
+  variables. Nothing in the protocol reads or changes them, so no client and
+  no role can loosen them.
 - **Memory.** Unsent data per connection is capped at 8 MB; a client that
-  does not read what it is sent is disconnected.
+  does not read what it is sent is disconnected. One with more than 1 MB
+  unread is given nothing more that it has to ask for (history, lists), so
+  asking and never reading keeps little. A connection has no buffers
+  before a frame arrives that needs them, and ten seconds to send its
+  first byte.
+- **Who is in charge.** A timeout takes away deciding for others along
+  with taking part, and leaving does not end it. Someone removed is taken
+  off every access list (a list that named only them is left to the
+  admins, never empty), and the invites they made stop working. A
+  moderator reads in the audit log what was done to people and what was
+  done in channels they can see; each entry records which channel it is
+  about. A block holds for edits and reactions as for messages. An action
+  id stands for one action: used again for another, it is refused, and
+  said again in the same words it is confirmed again. A timeout also
+  covers the soundboard and the server's picture; a moderator cannot
+  disconnect someone from a voice channel they cannot see, and is told the
+  same as if that person were in none.
 - **Voice.** Upstream media is capped per track (voice 640 kbit/s, screen
   video `--screen-max-mbit`), because everything a participant sends is
-  multiplied by the number of listeners. Unauthenticated UDP packets are
-  never answered, so the voice port cannot be used to reflect traffic. The
-  engine contains its own failures: an internal error disconnects voice
-  sessions (clients rejoin) instead of leaving voice dead.
+  multiplied by the number of listeners; every packet counts as its
+  payload and 64 bytes, so empty ones are not free. Media is passed on
+  only within the sender's channel, whatever tracks a receiver still
+  holds, and only to connections that are up. A client has 20 seconds to
+  connect and 15 to answer an offer, or it is disconnected; so is one whose
+  connection has collected too many tracks (128, a video track counting as
+  four: the size its answers then have), which then starts over. Joining
+  costs everyone else in the channel a track, so it has a budget that is
+  generous at once and small over time. A connection is told apart from an
+  earlier one of the same session, so nothing meant for the one that left
+  reaches the one that came back: no track, no numbering, no report from
+  the engine. A peer starts 32 streams at once and one more every ten
+  seconds, because the library keeps something for each. A stopped share
+  is not watched anymore; the next one is asked for again. A person has
+  one voice connection, and the engine is told of joins and leaves in the
+  order they happened. Unauthenticated UDP packets are never answered, so
+  the voice port cannot be used to reflect traffic. The engine has a
+  thread and a clock of its own, so nothing else the server is busy with
+  is heard in a call. It contains its failures per connection: should
+  something a participant sends make the code that handles it panic (with
+  overflow checks on, a number running over does), that participant is
+  disconnected and joins again, and nobody else notices. A refusal to join
+  or to share names what it refuses, so a client stops waiting.
+- **Files.** A piece of an upload is read only for a ticket that exists,
+  one piece per ticket at a time, and dealt with to the end even if its
+  sender goes away, so nothing lies on disk that the quota does not count
+  and one ticket does not hold memory on every connection. Download addresses are never
+  passed on as a referrer.
 - **Storage.** The data directory is created private to the server's user,
-  the database file is owner-only. It contains the server's private key.
+  and whatever the server writes is owner-only, also in a directory someone
+  made beforehand with other rights (it says so at start): the database
+  and its journal, certificates, uploads, backups. It contains the server's
+  private key. The copy made before a migration gets its name only when
+  it is complete.
+- **Start.** Settings are checked before anything listens: an empty value
+  counts as not given, a public URL has to be one, numbers are held to
+  what can be counted. Where a setting switches a protection off (the
+  limits per address behind a proxy, a trusted header on a port anyone
+  reaches) the server says so at start. The claim link works for a day; a
+  later start makes a new one, unless the server has an owner: then a
+  link nobody used is simply gone. SIGTERM ends the server as Ctrl-C does.
+  Malformed TLS handshakes are not logged: anyone can send them.
+- **What keeps running.** The loops that carry voice signalling, renew the
+  certificate and clean up every hour go on to the next round whatever
+  one round ran into; a connection that ends is always forgotten; and a
+  log that cannot be written (its reader gone) stops nothing, the
+  shutdown included.
 
-Known gaps, in the order they should be closed:
+Known gaps, in the order they should be closed. The first four are about
+who gets in; five to eight are what many members at once can still cost
+the server; the rest were found reading the server against the rules above
+and are smaller, or would need a change of design:
 
 1. Members can be timed out, kicked and banned, and invites listed and
    revoked. A ban holds a key, and keys are free: what keeps someone out is
@@ -328,6 +487,73 @@ Known gaps, in the order they should be closed:
    filtering, but per-source limits would raise the bar.
 4. The server key and all messages are in the database in plain text; a
    backup is as sensitive as the server.
+5. The database is one connection behind a lock. Reading is cheap but not
+   free: enough identities asking for history at once make everyone wait.
+6. `ready` lists every member, and what changes what someone may see sends
+   it again to everyone online. Fine for hundreds, not for tens of thousands.
+7. The audit log only grows: by at most one entry a second for each
+   moderator, which is slow and signed, but without an end. It is kept
+   whole on purpose, because a log with holes proves less.
+8. The limit on new connections counts addresses. Behind a reverse proxy
+   without `--trust-proxy` there is one address, the proxy's, and the limit
+   is off; the proxy has to do it. With `--trust-proxy` the server believes
+   the header from whoever reaches its port, so the port must be reachable
+   through the proxy only.
+9. Whoever has many addresses (a /56 or /48 of IPv6 is 256 or 65 536
+   networks) can hold every connection there is, each one kept alive by a
+   byte a minute. Only a limit on larger networks, or a firewall, helps.
+10. Without `--domain` or `--public-url` the server does not know its own
+    address and accepts a login signed for any. Another server can then
+    pass a visitor's login on to this one and hold their session here. It
+    reads what they may read, joins voice as them, and sends the frames
+    that need no signature: a name, a picture, blocks, read marks, and for
+    an admin the soundboard. It cannot write, react, delete or change the
+    server in their name, which all take the key. The server warns at
+    start.
+11. A member's download key is one for all files, sits in every file
+    address, and lasts as long as they are connected. Whoever is given one
+    address, or reads it in a proxy's log, can fetch what that member can.
+    A key per file that expires would end that.
+12. Requests take turns, so everyone waits for those ahead. Measured on
+    four cores with 32 accounts asking for the largest pages of history
+    and writing as fast as their budgets allow: an honest member's request
+    took 2 ms at the median and 27 ms at the 99th percentile (1 ms idle),
+    a login 5 ms. A few hundred such accounts would be felt.
+    What changes what people may see sends everyone everything at once,
+    about 7 ms for each person online: an admin's burst of thirty such
+    changes holds up chat, logins and voice signalling for a minute at 300
+    online (not voice itself). Unsent data is capped per connection, so a
+    member who reads nothing can have eight times 8 MB kept for them once
+    others have written that much; by asking alone it is about 1 MB a
+    connection. `ready` passes 8 MB,
+    and nobody can log in, at some 6000 members who are each in 50 groups.
+13. In the voice engine: every coming and going costs each other
+    connection a track that the library never gives back, so one member
+    going in and out as fast as their budget allows makes a channel start
+    over about every twenty minutes; a participant who can forge source
+    addresses can point their channel's media at a victim (inherent to
+    ICE-lite); and every datagram is held against every connection in
+    turn.
+14. `seq` counts the messages of the whole server, and members see it on
+    every message: they can tell how much is written overall, private
+    channels and conversations included, though not where or by whom. And
+    whoever knows the id of a message they cannot see (having seen it
+    before losing access, say) can tell that it still exists: sending one
+    with the same id is refused as a duplicate.
+15. A moderator's ban can delete everything the banned person ever wrote,
+    in channels the moderator cannot see as well. The quota for files can
+    be passed by one upload when two finish at once, and does not count
+    pictures of members (256 kB each). A moderator who is shown little of
+    a long audit log cannot page past 5000 entries hidden from them in a
+    row.
+16. Names may still be made of stacked combining marks, the emoji check
+    lets through a few sequences that look alike or like nothing, and
+    `meta` carries whatever else a client puts in it, up to its 4 kB.
+17. Outside the server itself: the container and the release build take
+    whatever the base images and the package manager are that day (no
+    digests, no pinned pnpm), and releases are not signed; `SHA256SUMS`
+    lies next to what it sums, so it shows a broken download and not a
+    replaced one. A certificate given with `--tls-cert` is read once.
 
 ## Encryption
 

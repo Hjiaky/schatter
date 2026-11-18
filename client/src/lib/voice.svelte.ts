@@ -305,6 +305,8 @@ export class Voice {
   private sharePending = false;
   /** The server has announced our share (so a later `screen: false` means it ended). */
   private shareConfirmed = false;
+  /** A capture kept through an automatic rejoin, to be shared again once back in. */
+  private parked: MediaStream | null = null;
   /** Screens to ask for again after an automatic rejoin. */
   private rewatch: string[] = [];
   /** Every screen stream the connection has delivered, watched or not. */
@@ -497,6 +499,50 @@ export class Voice {
     this.screenAudio = null;
     this.settling = null;
     if (notify && this.pc) this.conn?.send({ t: 'screen_stop' });
+  }
+
+  /**
+   * Takes the capture out of a connection that is being replaced, without ending it: the person
+   * chose what to share once and should not be asked again because the connection had to be
+   * made anew.
+   */
+  private parkShare(): void {
+    // Set aside already, by the step before this one.
+    if (this.parked && !this.capture) return;
+    const stream = this.capture;
+    this.dropParked();
+    if (!stream || !this.sharing || !this.shareConfirmed) {
+      this.stopShare(false);
+      return;
+    }
+    this.capture = null;
+    this.sharing = false;
+    this.shareConfirmed = false;
+    this.screenVideo = null;
+    this.screenAudio = null;
+    this.parked = stream;
+  }
+
+  private dropParked(): void {
+    this.parked?.getTracks().forEach((t) => t.stop());
+    if (this.parked) void window.schatterDesktop?.shareAudio(false);
+    this.parked = null;
+  }
+
+  /** Back in voice after an automatic rejoin: the share that was running goes on. */
+  private resumeShare(conn: ServerConn): void {
+    const stream = this.parked;
+    this.parked = null;
+    if (!stream) return;
+    // Ended meanwhile, by the browser's own "stop sharing".
+    if (stream.getVideoTracks()[0]?.readyState !== 'live') {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    this.capture = stream;
+    this.shareConfirmed = false;
+    this.sharing = true;
+    if (!conn.send({ t: 'screen_start', audio: stream.getAudioTracks().length > 0 })) this.stopShare(false);
   }
 
   /** Start or stop watching someone's screen. Nothing is received unasked. */
@@ -713,6 +759,7 @@ export class Voice {
       this.answered = true;
       this.staleCloses = 0;
       if (this.muted || this.deafened) this.sendState();
+      this.resumeShare(conn);
       // After an automatic rejoin, pick up the screens we were watching.
       const again = this.rewatch;
       this.rewatch = [];
@@ -780,6 +827,28 @@ export class Voice {
     void this.recover(false, `Voice connection closed (${reason}).`);
   }
 
+  /**
+   * The server said no: to joining (timed out, the channel is full, joined
+   * too often) or to sharing (not allowed here, too often). Said at once
+   * and in the server's words.
+   */
+  onRefused(conn: ServerConn, what: 'join' | 'share', message: string): void {
+    if (conn !== this.conn) return;
+    if (what === 'share') {
+      // A share the server never announced reaches nobody: end the capture.
+      if (this.sharing && !this.shareConfirmed) this.stopShare(false);
+      this.notice = message;
+      return;
+    }
+    if (this.status === 'idle' || this.status === 'connected') return;
+    this.rewatch = [];
+    this.release(false);
+    this.conn = null;
+    this.channelId = null;
+    this.status = 'idle';
+    this.error = message;
+  }
+
   onState(conn: ServerConn, state: VoiceState, prev: VoiceState | undefined): void {
     if (conn !== this.conn || !this.channelId) return;
     const me = conn.me?.id;
@@ -837,7 +906,7 @@ export class Voice {
         : 'Voice needs a secure connection. Open this server over HTTPS (or via localhost) to use the microphone.';
       return;
     }
-    this.release(true);
+    this.release(true, this.parked !== null);
     this.staleCloses = staleCloses;
     const gen = this.gen;
     this.conn = conn;
@@ -937,21 +1006,26 @@ export class Voice {
     }
     this.rejoinUsed = true;
     const stale = sendLeave && this.pc ? 1 : 0;
-    this.release(sendLeave);
+    this.release(sendLeave, true);
     this.status = 'reconnecting';
     await this.start(conn, channel, stale);
   }
 
   /** Free all media resources. Keeps `conn` / `channelId` for the caller to decide. */
-  private release(sendLeave: boolean): void {
+  private release(sendLeave: boolean, keepShare = false): void {
     this.gen++;
     this.queue = Promise.resolve();
     this.staleCloses = 0;
     if (this.watchdog) clearTimeout(this.watchdog);
     this.watchdog = null;
     if (sendLeave && this.pc && this.conn) this.conn.send({ t: 'voice_leave' });
-    // Leaving voice ends our share and every watch; neither resumes silently.
-    this.stopShare(false);
+    // Leaving voice ends our share and every watch. A connection that is only being made
+    // anew keeps the share for when it is back.
+    if (keepShare) this.parkShare();
+    else {
+      this.stopShare(false);
+      this.dropParked();
+    }
     this.sharePending = false;
     this.watching = {};
     this.screens = {};

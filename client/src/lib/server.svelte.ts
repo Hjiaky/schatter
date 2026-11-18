@@ -126,6 +126,8 @@ export interface ConnHooks {
   onVoiceOffer(conn: ServerConn, sdp: string, screen: ScreenSlots | undefined): void;
   onScreenCodecs(conn: ServerConn, accepts: string[]): void;
   onVoiceClosed(conn: ServerConn, reason: string): void;
+  /** The server would not let us into voice (`join`) or share a screen. */
+  onVoiceRefused(conn: ServerConn, what: 'join' | 'share', message: string): void;
   onVoiceState(conn: ServerConn, state: VoiceState, prev: VoiceState | undefined): void;
   /** Whether photos lose their location data before an upload. */
   stripLocation(): boolean;
@@ -189,6 +191,17 @@ export class ServerConn {
   activeChannel = $state<string | null>(null);
   /** Most recently created invite code (response to `invite_create`). */
   lastInvite = $state<string | null>(null);
+  /** Why the server would not make the invite that was asked for last. */
+  inviteError = $state<string | null>(null);
+  private inviteAct: string | null = null;
+  /** Links made in this session, by their options, to hand out again instead of making more. */
+  private invitesMade = new Map<string, { code: string; until: number }>();
+  private inviteAsked: { key: string; until: number } | null = null;
+  /** The options of the invite being made right now, so that it is asked for once. */
+  private invitePending: string | null = null;
+  /** An edit the server refused: the message and the text, for the composer to take back. */
+  editRefused = $state<{ channel: string; id: string; content: string } | null>(null);
+  private edits = new Map<string, string>();
   // What moderators can look up; filled on request.
   invites = $state<InviteInfo[]>([]);
   bans = $state<Ban[]>([]);
@@ -501,6 +514,9 @@ export class ServerConn {
   }
 
   private onClosed(): void {
+    // Whatever was asked for on this connection and not answered will not be.
+    this.invitePending = null;
+    this.inviteAsked = null;
     const wasReady = this.phase === 'ready';
     this.phase = 'hello';
     for (const m of this.members ? Object.values(this.members) : []) m.online = false;
@@ -568,6 +584,12 @@ export class ServerConn {
         } else if (msg.code === 'rate_limited') {
           // Not final: stay quiet and let the usual reconnect try again.
           this.error = msg.message;
+        } else if (this.claim) {
+          // A claim link works once and for a day. Trying again with it
+          // would be refused again; without it, whoever already is a
+          // member (the owner who kept the link) simply gets in.
+          this.claim = undefined;
+          this.fatal(msg.code, msg.message || 'The server rejected the login.');
         } else {
           this.fatal(msg.code, msg.message || 'The server rejected the login.');
         }
@@ -643,6 +665,7 @@ export class ServerConn {
           this.queueVerify(msg.channel, msg.id);
         }
         if (this.previews[msg.id]) this.previews[msg.id] = { ...this.previews[msg.id]!, content: msg.content, meta: msg.meta };
+        this.edits.delete(msg.id);
         break;
       }
       case 'reaction': {
@@ -695,7 +718,10 @@ export class ServerConn {
         break;
       }
       case 'purged':
-        for (const log of Object.values(this.logs)) {
+        // What they wrote in channels; a conversation is not a moderator's
+        // to reach into, and the server leaves it alone.
+        for (const [id, log] of Object.entries(this.logs)) {
+          if (this.channel(id)?.kind === 'dm') continue;
           log.items = log.items.filter((x) => x.author !== msg.user || x.seq <= msg.since_seq);
         }
         for (const id of Object.keys(this.fileEntries)) this.loadFiles(id);
@@ -760,6 +786,9 @@ export class ServerConn {
         break;
       case 'invite':
         this.lastInvite = msg.code;
+        if (this.inviteAsked) this.invitesMade.set(this.inviteAsked.key, { code: msg.code, until: this.inviteAsked.until });
+        this.inviteAsked = null;
+        this.invitePending = null;
         break;
       case 'voice_state': {
         const prev = this.voice[msg.state.user];
@@ -801,6 +830,31 @@ export class ServerConn {
           if (this.activeChannel) this.present(this.activeChannel);
         }
         if (msg.ref && this.markFailed(msg.ref, msg.message)) break;
+        if (msg.ref && this.edits.has(msg.ref)) {
+          // The edit was not made: the text goes back to where it was typed.
+          const content = this.edits.get(msg.ref)!;
+          this.edits.delete(msg.ref);
+          const channel = Object.keys(this.logs).find((c) => this.logs[c].items.some((x) => x.id === msg.ref));
+          if (channel) this.editRefused = { channel, id: msg.ref, content };
+        }
+        if (msg.ref && msg.ref === this.inviteAct) {
+          this.inviteAct = null;
+          this.inviteAsked = null;
+          this.invitePending = null;
+          this.inviteError = msg.message || msg.code;
+          break;
+        }
+        // A page that was asked for and refused is not on its way.
+        if (msg.code === 'rate_limited' && !msg.ref) {
+          for (const log of Object.values(this.logs)) log.loading = false;
+        }
+        // Voice has to know at once, not after waiting for a connection
+        // that was never going to come.
+        if (msg.ref === 'voice_join' || msg.ref === 'screen_start') {
+          const what = msg.ref === 'voice_join' ? 'join' : 'share';
+          this.hooks.onVoiceRefused(this, what, msg.message || msg.code);
+          break;
+        }
         this.notice = msg.message || msg.code;
         break;
       default:
@@ -1456,7 +1510,7 @@ export class ServerConn {
     const sig = sign(this.hooks.identity(), editPayload(this.info.id, m.channel, m.id, ts, m.meta ?? '', text));
     const frame: ClientMsg = { t: 'edit', channel: m.channel, id: m.id, ts, content: text, sig };
     if (m.meta !== undefined) frame.meta = m.meta;
-    this.send(frame);
+    if (this.send(frame)) this.edits.set(m.id, text);
   }
 
   /** Add or take back our reaction. */
@@ -1654,13 +1708,33 @@ export class ServerConn {
     this.act({ k: 'server_update', name }, { t: 'server_rename', name });
   }
 
+  /**
+   * A link to invite with. One that was made before with the same options and still has most
+   * of its time is handed out again: every link made is a door that stays open, and a member
+   * may only have so many. One that works a set number of times is always made anew, since
+   * nothing here knows how often the last one was used.
+   */
   createInvite(opts: { maxUses?: number; expiresIn?: number } = {}): void {
+    // Asked for already and on its way (a dialog opening sets its options, which asks again).
+    const pending = `${opts.expiresIn ?? 0}|${opts.maxUses ?? 0}`;
+    if (this.invitePending === pending && this.connected) return;
+    this.inviteError = null;
+    const key = `${opts.expiresIn ?? 0}`;
+    const made = opts.maxUses ? undefined : this.invitesMade.get(key);
+    const life = (opts.expiresIn ?? 0) * 1000;
+    if (made && (life === 0 || made.until - Date.now() > life / 2)) {
+      this.lastInvite = made.code;
+      return;
+    }
     this.lastInvite = null;
+    this.invitePending = pending;
+    this.inviteAsked = opts.maxUses ? null : { key, until: life ? Date.now() + life : Infinity };
     const action: Action = { k: 'invite_create' };
     const legacy: ClientMsg = { t: 'invite_create' };
     if (opts.maxUses) action.max_uses = legacy.max_uses = opts.maxUses;
     if (opts.expiresIn) action.expires_in = legacy.expires_in = opts.expiresIn;
-    this.act(action, legacy);
+    this.inviteAct = this.act(action, legacy);
+    if (!this.inviteAct && this.has('act')) this.invitePending = null;
   }
 
   setRole(user: string, role: Role): void {

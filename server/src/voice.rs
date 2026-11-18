@@ -28,7 +28,7 @@ use str0m::rtp::{ExtensionValues, RtpPacket, RtpWrite, SeqNo};
 use str0m::{Candidate, Event as RtcEvent, IceConnectionState, Input, Output, Rtc};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 
 pub type SessionId = u64;
 
@@ -36,6 +36,8 @@ pub type SessionId = u64;
 pub enum Cmd {
     Join {
         session: SessionId,
+        /// Comes back in every [`Event`] about this connection.
+        tag: u64,
         user: String,
         channel: String,
         offer: String,
@@ -77,12 +79,19 @@ pub enum Cmd {
 
 #[derive(Debug)]
 pub enum Event {
-    /// Answer to the offer in [`Cmd::Join`].
-    Answer { session: SessionId, sdp: String },
+    /// Answer to the offer in [`Cmd::Join`]. Every event carries the `tag`
+    /// of the join it belongs to: a session can leave and join again, and
+    /// what was said about its earlier connection is not about the new one.
+    Answer {
+        session: SessionId,
+        tag: u64,
+        sdp: String,
+    },
     /// Server-initiated renegotiation. `screen` names the m-lines (video,
     /// audio) that wait for this participant's screen capture.
     Offer {
         session: SessionId,
+        tag: u64,
         sdp: String,
         screen: Option<(String, Option<String>)>,
     },
@@ -90,10 +99,15 @@ pub enum Event {
     /// in. `accepts` names what that viewer could take instead.
     ScreenCodecs {
         session: SessionId,
+        tag: u64,
         accepts: Vec<String>,
     },
     /// The connection ended without a [`Cmd::Leave`].
-    Closed { session: SessionId, reason: String },
+    Closed {
+        session: SessionId,
+        tag: u64,
+        reason: String,
+    },
 }
 
 #[derive(Clone)]
@@ -128,7 +142,11 @@ impl VoiceHandle {
 
     /// The newest measurement of the voice connection of `session`.
     pub fn link(&self, session: SessionId) -> Option<Link> {
-        self.stats.lock().ok()?.get(&session).copied()
+        self.stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&session)
+            .copied()
     }
 }
 
@@ -167,9 +185,9 @@ pub async fn start(
         .context("generating the DTLS certificate")?;
     provider.install_process_default();
 
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port))
-        .await
+    let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port))
         .with_context(|| format!("binding voice UDP port {port}"))?;
+    socket.set_nonblocking(true)?;
     let port = socket.local_addr()?.port();
     let candidates: Vec<SocketAddr> = ips
         .into_iter()
@@ -187,18 +205,44 @@ pub async fn start(
 
     let (tx, rx) = mpsc::unbounded_channel();
     let stats = Arc::new(Mutex::new(HashMap::new()));
-    let engine = Engine {
-        stats: stats.clone(),
-        socket: Arc::new(socket),
-        candidates,
-        peers: Vec::new(),
-        events,
-        dirty: false,
-        queue: Vec::new(),
-        dtls_cert,
-        video_rate: f64::from(screen_max_mbit.max(1)) * 125_000.0,
-    };
-    tokio::spawn(engine.run(rx));
+    let for_engine = stats.clone();
+    let video_rate = f64::from(screen_max_mbit.max(1)) * 125_000.0;
+
+    // A thread and a clock of its own. Voice is the one thing here that
+    // cannot wait: on the threads everything else shares, a slow request to
+    // the database or a burst of them would be heard as stutter by everyone
+    // in a call.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("starting the voice engine")?;
+    std::thread::Builder::new()
+        .name("voice".into())
+        .spawn(move || {
+            runtime.block_on(async move {
+                let socket = match UdpSocket::from_std(socket) {
+                    Ok(socket) => socket,
+                    Err(e) => {
+                        tracing::error!("voice socket: {e}");
+                        return;
+                    }
+                };
+                let engine = Engine {
+                    stats: for_engine,
+                    socket: Arc::new(socket),
+                    candidates,
+                    peers: Vec::new(),
+                    events,
+                    dirty: false,
+                    queue: Vec::new(),
+                    dtls_cert,
+                    video_rate,
+                    joins: 0,
+                };
+                engine.run(rx).await;
+            });
+        })
+        .context("starting the voice engine")?;
     Ok(VoiceHandle { tx, stats })
 }
 
@@ -218,16 +262,39 @@ struct Engine {
     dtls_cert: DtlsCert,
     /// Upstream budget for one screen share, in bytes per second.
     video_rate: f64,
+    /// Connections made so far; the next one's `epoch`.
+    joins: u64,
 }
 
 struct Peer {
     stats: Arc<Mutex<HashMap<SessionId, Link>>>,
     session: SessionId,
+    /// Which connection of that session this is. The session is the
+    /// WebSocket's and comes back when it joins voice again; whatever
+    /// others hold for the earlier connection (a track, a place in its
+    /// stream of sequence numbers) is told apart by this.
+    epoch: u64,
+    /// What the join was called by whoever asked for it; see [`Event`].
+    tag: u64,
     user: String,
     channel: String,
     rtc: Rtc,
-    /// A server offer the client has not answered yet.
-    pending: Option<SdpPendingOffer>,
+    /// A server offer the client has not answered yet, and since when.
+    pending: Option<(SdpPendingOffer, Instant)>,
+    joined: Instant,
+    /// Whether media ever flowed to this peer.
+    connected: bool,
+    /// Something this connection was given made the code that handles it
+    /// panic. It is not touched again and goes at the next `reap`.
+    broken: bool,
+    /// M-lines the server added to this connection so far, by weight (see
+    /// [`MAX_LINES`]). They are never taken out again, only stopped.
+    lines: usize,
+    /// Streams (RTP SSRCs) this peer has sent from, and how many new ones
+    /// it may still start; see [`Peer::takes_stream`].
+    streams: HashSet<u32>,
+    new_streams: f64,
+    streams_at: Instant,
     /// The m-line carrying this peer's microphone, once negotiated.
     mid_in: Option<Mid>,
     screen: ScreenIn,
@@ -252,6 +319,73 @@ struct Budget {
 
 /// Opus tops out at 510 kbit/s; this is that, with headroom.
 const AUDIO_RATE: f64 = 80_000.0;
+
+/// What every packet counts as besides its payload: about what its headers
+/// take on the wire. Without it a flood of empty packets would cost the
+/// sender's budget nothing and every listener a packet each.
+const PACKET_OVERHEAD: usize = 64;
+
+/// A client answers an offer at once. One that does not has stopped
+/// following who should hear and see what, and is disconnected: its tracks
+/// would stay as they were while everyone around it changes.
+const ANSWER_WITHIN: Duration = Duration::from_secs(15);
+
+/// A connection that carries nothing this long after joining never will.
+/// Until it does, nothing is sent to it, and so nothing is kept for it.
+const CONNECT_WITHIN: Duration = Duration::from_secs(20);
+
+/// M-lines the server adds to one connection before it asks the client to
+/// start over, counted by weight: an audio line is 1, a video line 4, which
+/// is how their sizes compare in a browser's answer (about 0.7 kB and
+/// 2.5 kB). Every line stays in every offer and answer from then on, so
+/// without an end the answers would outgrow what the server accepts
+/// (`ws.rs`, 128 kB: this many audio lines are about 90 kB).
+const MAX_LINES: usize = 128;
+
+/// New streams a peer may start at once, per second after that, and in
+/// all. A microphone is one, a screen share three, and a share may be
+/// started every ten seconds.
+const NEW_STREAMS_AT_ONCE: f64 = 32.0;
+const NEW_STREAMS_PER_SECOND: f64 = 0.5;
+const MAX_STREAMS: usize = 2048;
+
+/// Runs a step on one connection. Whatever a participant sends is parsed
+/// by a great deal of code, here and in the libraries, and with overflow
+/// checks on, a number that runs over is a panic. Should one be reached,
+/// it costs the connection it was reached on and no other: before, it
+/// cost everyone their voice, which made any such bug a switch for one
+/// member to turn voice off with.
+fn contain<T>(peer: &mut Peer, step: impl FnOnce(&mut Peer) -> T) -> Option<T> {
+    if peer.broken {
+        return None;
+    }
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(peer))) {
+        Ok(value) => Some(value),
+        Err(_) => {
+            peer.broken = true;
+            tracing::error!(
+                "voice session {} hit an internal error and is disconnected",
+                peer.session
+            );
+            None
+        }
+    }
+}
+
+fn weight(kind: MediaKind) -> usize {
+    match kind {
+        MediaKind::Video => 4,
+        MediaKind::Audio => 1,
+    }
+}
+
+/// The stream id (SSRC) of a datagram if it is RTP: version 2, and not one
+/// of the payload types RTCP uses on the same port. STUN and DTLS start
+/// with other bytes.
+fn rtp_ssrc(data: &[u8]) -> Option<u32> {
+    let rtp = data.len() >= 12 && data[0] & 0xC0 == 0x80 && !(64..96).contains(&(data[1] & 0x7F));
+    rtp.then(|| u32::from_be_bytes([data[8], data[9], data[10], data[11]]))
+}
 
 impl Budget {
     fn new(rate: f64, now: Instant) -> Self {
@@ -341,6 +475,8 @@ impl ScreenIn {
 /// A downstream track: media of `origin` forwarded to the owning peer.
 struct TrackOut {
     origin: SessionId,
+    /// The connection of `origin` this track was made for.
+    epoch: u64,
     kind: Kind,
     /// Tells the receiving client what the track is: `{user}` for a voice,
     /// [`screen_stream_id`] for both tracks of a screen.
@@ -405,7 +541,12 @@ impl Asks {
 /// side, and every viewer would sit on a frozen picture for as long as
 /// their own wait lasts. Such requests are passed on once per
 /// [`Asks::FIRST_WAIT`] (`sent` is the last one that went out).
-fn refused_anyway(alone: bool, other: Option<Instant>, sent: Option<Instant>, now: Instant) -> bool {
+fn refused_anyway(
+    alone: bool,
+    other: Option<Instant>,
+    sent: Option<Instant>,
+    now: Instant,
+) -> bool {
     let within = |t: Option<Instant>, d| t.is_some_and(|t| now.saturating_duration_since(t) < d);
     (alone || within(other, Asks::SAME_LOSS)) && !within(sent, Asks::FIRST_WAIT)
 }
@@ -422,6 +563,7 @@ enum OutState {
 /// What other peers need to know about a peer to decide their subscriptions.
 struct Published {
     session: SessionId,
+    epoch: u64,
     user: String,
     channel: String,
     voice: bool,
@@ -486,7 +628,7 @@ impl Engine {
             self.guarded(|engine| {
                 let now = Instant::now();
                 for peer in &mut engine.peers {
-                    peer.input(Input::Timeout(now));
+                    contain(peer, |peer| peer.input(Input::Timeout(now)));
                 }
             });
         }
@@ -504,9 +646,14 @@ impl Engine {
                 tracing::error!("voice engine hit an internal error; resetting all voice sessions");
                 self.queue.clear();
                 self.dirty = false;
+                {
+                    let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
+                    stats.clear();
+                }
                 for peer in std::mem::take(&mut self.peers) {
                     self.emit(Event::Closed {
                         session: peer.session,
+                        tag: peer.tag,
                         reason: "server_error".into(),
                     });
                 }
@@ -523,21 +670,47 @@ impl Engine {
         match cmd {
             Cmd::Join {
                 session,
+                tag,
                 user,
                 channel,
                 offer,
             } => {
-                // A session has at most one voice connection.
+                // A session has at most one voice connection, and so has a
+                // person: whatever else is theirs ends here, whether or not
+                // anyone told the engine.
                 self.remove(session);
-                match self.join(session, user, channel, &offer) {
-                    Ok(answer) => self.emit(Event::Answer {
-                        session,
-                        sdp: answer,
-                    }),
+                let theirs: Vec<SessionId> = self
+                    .peers
+                    .iter()
+                    .filter(|p| p.user == user)
+                    .map(|p| p.session)
+                    .collect();
+                for other in theirs {
+                    self.remove(other);
+                }
+                // An offer is the largest thing a client hands the engine; if
+                // reading one goes wrong, nobody else is in this yet.
+                let joined = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.join(session, user, channel, &offer)
+                }))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("internal error")));
+                match joined {
+                    Ok(answer) => {
+                        if let Some(peer) = self.peer(session) {
+                            peer.tag = tag;
+                        }
+                        self.emit(Event::Answer {
+                            session,
+                            tag,
+                            sdp: answer,
+                        });
+                    }
                     Err(e) => {
-                        warn!("voice join failed for session {session}: {e:#}");
+                        // A member's doing, as often as they like: not for the log.
+                        debug!("voice join failed for session {session}: {e:#}");
                         self.emit(Event::Closed {
                             session,
+                            tag,
                             reason: "negotiation_failed".into(),
                         });
                     }
@@ -547,12 +720,17 @@ impl Engine {
                 let Some(peer) = self.peer(session) else {
                     return;
                 };
-                let need_keyframes = peer.accept_answer(&sdp);
+                // An answer to nothing is not read and changes nothing.
+                if peer.pending.is_none() {
+                    return;
+                }
+                let need_keyframes =
+                    contain(peer, |peer| peer.accept_answer(&sdp)).unwrap_or_default();
                 self.dirty = true;
                 let now = Instant::now();
                 for origin in need_keyframes {
                     if let Some(origin) = self.peer(origin) {
-                        origin.request_keyframe(now);
+                        contain(origin, |origin| origin.request_keyframe(now));
                     }
                 }
             }
@@ -578,16 +756,17 @@ impl Engine {
                 }
             }
             Cmd::ScreenStop { session } => {
-                if let Some(peer) = self.peer(session) {
-                    peer.screen.want = false;
-                    peer.screen.restart = false;
-                    self.dirty = true;
+                let Some(peer) = self.peer(session) else {
+                    return;
+                };
+                peer.screen.want = false;
+                peer.screen.restart = false;
+                // Whoever watched this share watched this share: the next
+                // one is asked for again, not sent along unasked.
+                for other in &mut self.peers {
+                    other.watching.remove(&session);
                 }
-                // Whoever watched this screen asked for this one, not for
-                // the next: a later share starts with no viewers.
-                for peer in &mut self.peers {
-                    peer.watching.remove(&session);
-                }
+                self.dirty = true;
             }
             Cmd::Watch {
                 session,
@@ -598,12 +777,14 @@ impl Engine {
                 // arrives after the share ended must not wait for the next.
                 let shared = self.peer(origin).is_some_and(|p| p.screen.want);
                 if let Some(peer) = self.peer(session) {
-                    if watch && shared && origin != session {
-                        peer.watching.insert(origin);
+                    let changed = if watch && shared && origin != session {
+                        peer.watching.insert(origin)
                     } else {
-                        peer.watching.remove(&origin);
-                    }
-                    self.dirty = true;
+                        peer.watching.remove(&origin)
+                    };
+                    // Asking again for what already holds is no reason to
+                    // go through everyone's tracks.
+                    self.dirty |= changed;
                 }
             }
         }
@@ -637,13 +818,23 @@ impl Engine {
             .accept_offer(offer)
             .context("accepting offer")?;
 
+        self.joins += 1;
         self.peers.push(Peer {
             stats: self.stats.clone(),
             session,
+            epoch: self.joins,
+            tag: 0,
             user,
             channel,
             rtc,
             pending: None,
+            joined: Instant::now(),
+            connected: false,
+            broken: false,
+            lines: 0,
+            streams: HashSet::new(),
+            new_streams: NEW_STREAMS_AT_ONCE,
+            streams_at: Instant::now(),
             mid_in: None,
             screen: ScreenIn::new(),
             watching: HashSet::new(),
@@ -667,7 +858,7 @@ impl Engine {
     fn remove(&mut self, session: SessionId) {
         if let Some(idx) = self.peers.iter().position(|p| p.session == session) {
             let mut peer = self.peers.swap_remove(idx);
-            peer.rtc.disconnect();
+            contain(&mut peer, |peer| peer.rtc.disconnect());
             self.forget(session);
         }
     }
@@ -677,8 +868,16 @@ impl Engine {
     fn forget(&mut self, session: SessionId) {
         for peer in &mut self.peers {
             peer.watching.remove(&session);
+            // The id is that of their connection to the server and will be
+            // used again if they join another channel: a track that still
+            // waits for them here must not start carrying them from there.
+            // Tracks that are open are stopped by the next negotiation, and
+            // carry nothing until then (see `propagate`).
+            peer.outs
+                .retain(|o| o.origin != session || o.state != OutState::ToOpen);
         }
-        if let Ok(mut stats) = self.stats.lock() {
+        {
+            let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
             stats.remove(&session);
         }
         self.dirty = true;
@@ -697,13 +896,29 @@ impl Engine {
                 contents,
             },
         );
-        if let Some(peer) = self.peers.iter_mut().find(|p| p.rtc.accepts(&input)) {
+        let mut whose = None;
+        for (at, peer) in self.peers.iter_mut().enumerate() {
+            if contain(peer, |peer| peer.rtc.accepts(&input)) == Some(true) {
+                whose = Some(at);
+                break;
+            }
+        }
+        let Some(at) = whose else {
+            return;
+        };
+        let peer = &mut self.peers[at];
+        if !peer.takes_stream(data, Instant::now()) {
+            return;
+        }
+        let (socket, queue) = (&self.socket, &mut self.queue);
+        let polled = contain(peer, |peer| {
             peer.input(input);
             // A connection must be drained after every input: it only holds
             // on to the result of the latest one.
-            let (_, changed) = peer.poll(&self.socket, &mut self.queue);
-            self.dirty |= changed;
-        }
+            peer.poll(socket, queue)
+        });
+        // One that broke goes at the next pass, which this asks for.
+        self.dirty |= polled.is_none_or(|(_, changed)| changed);
     }
 
     /// Runs every connection until it has nothing more to do and returns when
@@ -718,9 +933,11 @@ impl Engine {
             let mut deadline = Instant::now() + Duration::from_millis(250);
             let mut queue = std::mem::take(&mut self.queue);
             for peer in &mut self.peers {
-                let (t, changed) = peer.poll(&self.socket, &mut queue);
-                deadline = deadline.min(t);
-                self.dirty |= changed;
+                let socket = &self.socket;
+                if let Some((t, changed)) = contain(peer, |peer| peer.poll(socket, &mut queue)) {
+                    deadline = deadline.min(t);
+                    self.dirty |= changed;
+                }
             }
 
             self.reap();
@@ -742,17 +959,30 @@ impl Engine {
                 params,
                 packet,
             } => {
-                if self.peers.iter().any(|p| p.session == session && p.gagged) {
+                let Some(sender) = self.peers.iter().find(|p| p.session == session) else {
+                    return;
+                };
+                if sender.gagged {
                     return;
                 }
+                let channel = sender.channel.clone();
+                let epoch = sender.epoch;
                 let now = Instant::now();
                 // Viewers that turn out unable to show this codec.
                 let mut stuck = Vec::new();
                 for (idx, peer) in self.peers.iter_mut().enumerate() {
+                    // What is said in a channel stays in it. Which tracks a
+                    // peer has follows from that, but only once it answers
+                    // an offer; this holds whether it does or not.
+                    if peer.channel != channel {
+                        continue;
+                    }
                     // Deafened means no sound; pictures still arrive.
                     if peer.session != session
                         && !(peer.deafened && kind != Kind::ScreenVideo)
-                        && let Some(mid) = peer.forward(session, kind, params, &packet, now)
+                        && let Some(Some(mid)) = contain(peer, |peer| {
+                            peer.forward((session, epoch), kind, params, &packet, now)
+                        })
                     {
                         stuck.push((idx, mid));
                     }
@@ -765,13 +995,18 @@ impl Engine {
                     return;
                 };
                 let codecs = origin.rtc.codec_config().params().to_vec();
+                let tag = origin.tag;
                 for (idx, mid) in stuck {
                     let accepts = self.peers[idx].takes(mid, &codecs);
                     debug!(
                         "voice session {} cannot show the screen of {session}; takes {accepts:?}",
                         self.peers[idx].session
                     );
-                    self.emit(Event::ScreenCodecs { session, accepts });
+                    self.emit(Event::ScreenCodecs {
+                        session,
+                        tag,
+                        accepts,
+                    });
                 }
             }
             Propagated::Keyframe {
@@ -786,10 +1021,14 @@ impl Engine {
                     .any(|p| p.session != viewer && p.watching.contains(&origin));
                 if let Some(peer) = self.peer(origin) {
                     let screen = &mut peer.screen;
-                    let other = screen.last_ask.filter(|(s, _)| *s != viewer).map(|(_, t)| t);
+                    let other = screen
+                        .last_ask
+                        .filter(|(s, _)| *s != viewer)
+                        .map(|(_, t)| t);
                     screen.last_ask = Some((viewer, now));
-                    if !rationed || refused_anyway(alone, other, screen.last_keyframe_request, now) {
-                        peer.request_keyframe(now);
+                    if !rationed || refused_anyway(alone, other, screen.last_keyframe_request, now)
+                    {
+                        contain(peer, |peer| peer.request_keyframe(now));
                     }
                 }
             }
@@ -804,6 +1043,7 @@ impl Engine {
             .iter()
             .map(|p| Published {
                 session: p.session,
+                epoch: p.epoch,
                 user: p.user.clone(),
                 channel: p.channel.clone(),
                 voice: p.mid_in.is_some(),
@@ -816,9 +1056,10 @@ impl Engine {
 
         let mut offers = Vec::new();
         for peer in &mut self.peers {
-            if let Some(sdp) = peer.negotiate(&published) {
+            if let Some(Some(sdp)) = contain(peer, |peer| peer.negotiate(&published)) {
                 offers.push(Event::Offer {
                     session: peer.session,
+                    tag: peer.tag,
                     sdp,
                     screen: peer.screen_slots(),
                 });
@@ -830,20 +1071,43 @@ impl Engine {
     }
 
     fn reap(&mut self) {
+        let now = Instant::now();
+        for peer in &mut self.peers {
+            contain(peer, |peer| {
+                peer.connected |= peer.rtc.is_connected();
+                let silent = !peer.connected && now.duration_since(peer.joined) >= CONNECT_WITHIN;
+                let unanswered = peer
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(_, since)| now.duration_since(*since) >= ANSWER_WITHIN);
+                if silent {
+                    peer.kill("connection_lost");
+                } else if unanswered {
+                    peer.kill("negotiation_failed");
+                }
+            });
+        }
         let mut i = 0;
         while i < self.peers.len() {
-            if self.peers[i].rtc.is_alive() {
+            let alive = contain(&mut self.peers[i], |peer| peer.rtc.is_alive());
+            if alive == Some(true) {
                 i += 1;
                 continue;
             }
             let peer = self.peers.swap_remove(i);
             debug!("voice session {} closed", peer.session);
             self.forget(peer.session);
+            let reason = match peer.close_reason.clone() {
+                // The client joins again; whatever broke its connection is
+                // gone with the connection.
+                _ if peer.broken => "server_error".into(),
+                Some(reason) => reason,
+                None => "connection_lost".into(),
+            };
             self.emit(Event::Closed {
                 session: peer.session,
-                reason: peer
-                    .close_reason
-                    .unwrap_or_else(|| "connection_lost".into()),
+                tag: peer.tag,
+                reason,
             });
         }
     }
@@ -857,6 +1121,7 @@ impl TrackOut {
     fn new(origin: &Published, kind: Kind) -> Self {
         Self {
             origin: origin.session,
+            epoch: origin.epoch,
             kind,
             stream_id: match kind {
                 Kind::Voice => origin.user.clone(),
@@ -881,7 +1146,45 @@ impl TrackOut {
     }
 }
 
+#[cfg(test)]
 impl Peer {
+    /// An m-line of this connection to hang a track on.
+    fn screen_mid_for_test(&mut self) -> Mid {
+        let mut change = self.rtc.sdp_api();
+        let mid = change.add_media(MediaKind::Audio, Direction::SendOnly, None, None, None);
+        let (_, pending) = change.apply().unwrap();
+        // Left unanswered on purpose by the tests that use it; they call
+        // `negotiate` directly afterwards.
+        drop(pending);
+        mid
+    }
+}
+
+impl Peer {
+    /// Whether a datagram from this peer is taken. One that would start
+    /// yet another stream is not: the library keeps a little for every
+    /// stream id it has seen and never lets go of it, so a peer sending
+    /// each packet under a new id would fill memory at the speed of its
+    /// uplink.
+    fn takes_stream(&mut self, data: &[u8], now: Instant) -> bool {
+        let Some(ssrc) = rtp_ssrc(data) else {
+            return true;
+        };
+        if ssrc == 0 || self.streams.contains(&ssrc) {
+            return true;
+        }
+        let since = now.duration_since(self.streams_at).as_secs_f64();
+        self.new_streams =
+            (self.new_streams + since * NEW_STREAMS_PER_SECOND).min(NEW_STREAMS_AT_ONCE);
+        self.streams_at = now;
+        if self.new_streams < 1.0 || self.streams.len() >= MAX_STREAMS {
+            return false;
+        }
+        self.new_streams -= 1.0;
+        self.streams.insert(ssrc);
+        true
+    }
+
     fn kill(&mut self, reason: &str) {
         if self.close_reason.is_none() {
             self.close_reason = Some(reason.to_owned());
@@ -928,7 +1231,8 @@ impl Peer {
                         }
                     }
                     RtcEvent::PeerStats(s) => {
-                        if let Ok(mut all) = self.stats.lock() {
+                        {
+                            let mut all = self.stats.lock().unwrap_or_else(|e| e.into_inner());
                             let before = all.get(&self.session).copied().unwrap_or_default();
                             let secs = before
                                 .at
@@ -958,8 +1262,10 @@ impl Peer {
                     }
                     RtcEvent::RtpPacket(packet) => {
                         if let Some((kind, params)) = self.classify(&packet)
-                            && self.budgets[kind.index()]
-                                .allow(packet.payload.len(), packet.timestamp)
+                            && self.budgets[kind.index()].allow(
+                                packet.payload.len().saturating_add(PACKET_OVERHEAD),
+                                packet.timestamp,
+                            )
                         {
                             queue.push(Propagated::Rtp {
                                 session: self.session,
@@ -1016,6 +1322,12 @@ impl Peer {
         let InState::Open(video, audio) = self.screen.state else {
             return None;
         };
+        // A share that was stopped, by its owner or because they may no
+        // longer share, is over at once, not when they get round to
+        // answering the offer that takes its slots away.
+        if !self.screen.want {
+            return None;
+        }
         if mid == video {
             let pt = packet.header.payload_type;
             let params = self
@@ -1090,9 +1402,9 @@ impl Peer {
             }
         }
         let is_wanted = |out: &TrackOut| {
-            wanted
-                .iter()
-                .any(|(origin, kind)| origin.session == out.origin && *kind == out.kind)
+            wanted.iter().any(|(origin, kind)| {
+                origin.session == out.origin && origin.epoch == out.epoch && *kind == out.kind
+            })
         };
         // Never offered and no longer wanted: forget. Open and no longer
         // wanted: stop.
@@ -1108,6 +1420,7 @@ impl Peer {
         for (origin, kind) in &wanted {
             let exists = self.outs.iter().any(|o| {
                 o.origin == origin.session
+                    && o.epoch == origin.epoch
                     && o.kind == *kind
                     && !matches!(o.state, OutState::ToStop(_) | OutState::NegotiatingStop(_))
             });
@@ -1127,6 +1440,28 @@ impl Peer {
         if !open_screen && !close_screen && !outs_change {
             return None;
         }
+        let adding = self
+            .outs
+            .iter()
+            .filter(|o| o.state == OutState::ToOpen)
+            .map(|o| weight(o.kind.media()))
+            .sum::<usize>()
+            + if !open_screen {
+                0
+            } else if self.screen.audio {
+                weight(MediaKind::Video) + weight(MediaKind::Audio)
+            } else {
+                weight(MediaKind::Video)
+            };
+        // Not the same number for everyone: connections that began together
+        // would otherwise all start over at the same moment.
+        let most = MAX_LINES - (self.session % 24) as usize;
+        if self.lines.saturating_add(adding) > most {
+            // The client joins again and starts with none.
+            self.kill("renegotiate");
+            return None;
+        }
+        self.lines += adding;
 
         let mut change = self.rtc.sdp_api();
         for out in &mut self.outs {
@@ -1172,14 +1507,14 @@ impl Peer {
             self.kill("negotiation_failed");
             return None;
         };
-        self.pending = Some(pending);
+        self.pending = Some((pending, Instant::now()));
         Some(offer.to_sdp_string())
     }
 
     /// Applies the client's answer. Returns the sessions whose screen this
     /// peer just started receiving and therefore needs a keyframe from.
     fn accept_answer(&mut self, sdp: &str) -> Vec<SessionId> {
-        let Some(pending) = self.pending.take() else {
+        let Some((pending, _)) = self.pending.take() else {
             return Vec::new();
         };
         let result = SdpAnswer::from_sdp_string(sdp)
@@ -1220,7 +1555,7 @@ impl Peer {
     /// this receiver cannot take the codec the packet is in.
     fn forward(
         &mut self,
-        origin: SessionId,
+        (origin, epoch): (SessionId, u64),
         kind: Kind,
         params: Option<PayloadParams>,
         packet: &RtpPacket,
@@ -1229,10 +1564,15 @@ impl Peer {
         let out = self
             .outs
             .iter_mut()
-            .find(|o| o.origin == origin && o.kind == kind)?;
+            .find(|o| o.origin == origin && o.epoch == epoch && o.kind == kind)?;
         let OutState::Open(mid) = out.state else {
             return None;
         };
+        // Whatever is written to a connection that is not up yet waits in it
+        // for as long as it takes, which a client can make forever.
+        if !self.rtc.is_connected() {
+            return None;
+        }
 
         // Payload type numbers are per connection; translate.
         let pt_in = packet.header.payload_type;
@@ -1260,7 +1600,9 @@ impl Peer {
         let Some(offset) = seq_in.checked_sub(base) else {
             return None; // older than the first packet we forwarded
         };
-        let seq_no: SeqNo = (offset + 1).into();
+        // The number is the sender's to choose, all 64 bits of it.
+        let next = offset.checked_add(1)?;
+        let seq_no: SeqNo = next.into();
 
         // Only the audio level survives the hop; transport extensions are
         // specific to each connection.
@@ -1380,6 +1722,7 @@ mod tests {
             queue: Vec::new(),
             dtls_cert,
             video_rate: 2_500_000.0,
+            joins: 0,
         }
     }
 
@@ -1490,6 +1833,237 @@ mod tests {
                 with_pending_offer(&mut engine);
             }
         }
+    }
+
+    /// An engine that tells what it emits.
+    async fn engine_with_events() -> (Engine, mpsc::UnboundedReceiver<Event>) {
+        let mut engine = engine().await;
+        let (events, seen) = mpsc::unbounded_channel();
+        engine.events = events;
+        (engine, seen)
+    }
+
+    fn closed(seen: &mut mpsc::UnboundedReceiver<Event>) -> Vec<(SessionId, String)> {
+        let mut out = Vec::new();
+        while let Ok(event) = seen.try_recv() {
+            if let Event::Closed {
+                session, reason, ..
+            } = event
+            {
+                out.push((session, reason));
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_never_carries_anything_is_ended() {
+        let (mut engine, mut seen) = engine_with_events().await;
+        engine.join(1, "a".into(), "c".into(), OFFER).unwrap();
+        engine.drive();
+        assert_eq!(engine.peers.len(), 1, "given time to connect");
+        // The offer was answered over the WebSocket and no packet ever
+        // came: after the time allowed it is not kept.
+        engine.peers[0].joined = Instant::now() - CONNECT_WITHIN;
+        engine.drive();
+        assert!(engine.peers.is_empty());
+        assert_eq!(closed(&mut seen), [(1, "connection_lost".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn an_offer_left_unanswered_ends_the_connection() {
+        let (mut engine, mut seen) = engine_with_events().await;
+        engine.join(1, "a".into(), "c".into(), OFFER).unwrap();
+        engine.handle_cmd(Cmd::ScreenStart {
+            session: 1,
+            audio: false,
+        });
+        engine.drive();
+        let (_, since) = engine.peers[0].pending.as_mut().expect("an offer is out");
+        *since = Instant::now() - ANSWER_WITHIN;
+        engine.drive();
+        assert!(engine.peers.is_empty());
+        assert_eq!(closed(&mut seen), [(1, "negotiation_failed".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn the_tracks_of_one_connection_have_an_end() {
+        let (mut engine, mut seen) = engine_with_events().await;
+        engine.join(1, "a".into(), "c".into(), OFFER).unwrap();
+        engine.drive();
+        // As many as allowed were added over time; the next ones do not fit.
+        // (A screen with sound weighs five.)
+        engine.peers[0].lines = MAX_LINES - 5;
+        engine.handle_cmd(Cmd::ScreenStart {
+            session: 1,
+            audio: true,
+        });
+        engine.drive();
+        assert!(engine.peers.is_empty());
+        assert_eq!(closed(&mut seen), [(1, "renegotiate".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn a_person_has_one_connection_whatever_the_order_of_commands() {
+        let (mut engine, _seen) = engine_with_events().await;
+        let join = |session, user: &str| Cmd::Join {
+            session,
+            tag: 0,
+            user: user.into(),
+            channel: "c".into(),
+            offer: OFFER.into(),
+        };
+        engine.handle_cmd(join(1, "a"));
+        engine.handle_cmd(join(2, "b"));
+        // The same person from another connection, with no leave in between.
+        engine.handle_cmd(join(3, "a"));
+        let sessions: Vec<SessionId> = engine.peers.iter().map(|p| p.session).collect();
+        assert_eq!(sessions.len(), 2);
+        assert!(
+            sessions.contains(&2) && sessions.contains(&3),
+            "{sessions:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn what_waits_for_someone_who_left_is_dropped() {
+        let (mut engine, _seen) = engine_with_events().await;
+        engine.join(1, "a".into(), "c".into(), OFFER).unwrap();
+        engine.join(2, "b".into(), "c".into(), OFFER).unwrap();
+        let origin = Published {
+            session: 2,
+            epoch: engine.peers[1].epoch,
+            user: "b".into(),
+            channel: "c".into(),
+            voice: true,
+            screen: None,
+        };
+        engine.peers[0]
+            .outs
+            .push(TrackOut::new(&origin, Kind::Voice));
+        // Session 2 leaves; its id comes back when the same connection
+        // joins another channel, and must find nothing waiting for it here.
+        engine.remove(2);
+        assert!(engine.peers[0].outs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_comes_back_is_not_the_one_that_left() {
+        let (mut engine, _seen) = engine_with_events().await;
+        engine.join(1, "a".into(), "c".into(), OFFER).unwrap();
+        engine.join(2, "b".into(), "c".into(), OFFER).unwrap();
+        let published = |engine: &Engine| Published {
+            session: 2,
+            epoch: engine.peers.iter().find(|p| p.session == 2).unwrap().epoch,
+            user: "b".into(),
+            channel: "c".into(),
+            voice: true,
+            screen: None,
+        };
+        // Peer 1 has an open track for session 2 ...
+        let mut out = TrackOut::new(&published(&engine), Kind::Voice);
+        let mid = engine.peers[0].screen_mid_for_test();
+        out.state = OutState::Open(mid);
+        out.seq_base = Some(40_000);
+        engine.peers[0].outs.push(out);
+        // ... which leaves and joins again on the same session.
+        engine.remove(2);
+        engine.join(2, "b".into(), "c".into(), OFFER).unwrap();
+        let again = published(&engine);
+        engine.peers[0].negotiate(std::slice::from_ref(&again));
+        // The old track is being stopped, and a new one is made for the new
+        // connection: nothing of the old numbering is carried over.
+        let outs = &engine.peers[0].outs;
+        assert_eq!(outs.len(), 2, "one to stop, one to open");
+        assert!(
+            outs.iter()
+                .any(|o| o.epoch != again.epoch && matches!(o.state, OutState::NegotiatingStop(_)))
+        );
+        assert!(outs.iter().any(|o| o.epoch == again.epoch
+            && o.seq_base.is_none()
+            && matches!(o.state, OutState::Negotiating(_))));
+    }
+
+    #[tokio::test]
+    async fn a_peer_starts_only_so_many_streams() {
+        let (mut engine, _seen) = engine_with_events().await;
+        engine.join(1, "a".into(), "c".into(), OFFER).unwrap();
+        let peer = &mut engine.peers[0];
+        let now = Instant::now();
+        let rtp = |ssrc: u32| {
+            let mut packet = vec![0x80, 111, 0, 1, 0, 0, 0, 0];
+            packet.extend(ssrc.to_be_bytes());
+            packet
+        };
+        // Thirty-two at once, then no more new ones ...
+        for ssrc in 1..=32 {
+            assert!(peer.takes_stream(&rtp(ssrc), now), "{ssrc}");
+        }
+        assert!(!peer.takes_stream(&rtp(33), now));
+        // ... while those it has go on, and so does what is not RTP.
+        assert!(peer.takes_stream(&rtp(7), now));
+        assert!(peer.takes_stream(&[0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42, 9, 9, 9, 9], now));
+        let mut rtcp = rtp(99);
+        rtcp[1] = 200;
+        assert!(peer.takes_stream(&rtcp, now));
+        // Two seconds later one more may start.
+        assert!(peer.takes_stream(&rtp(33), now + Duration::from_secs(2)));
+        assert!(!peer.takes_stream(&rtp(34), now + Duration::from_secs(2)));
+    }
+
+    #[tokio::test]
+    async fn what_breaks_one_connection_costs_that_connection() {
+        let (mut engine, mut seen) = engine_with_events().await;
+        engine.join(1, "a".into(), "c".into(), OFFER).unwrap();
+        engine.join(2, "b".into(), "c".into(), OFFER).unwrap();
+        // Something a participant sent makes the code handling it panic
+        // (a number running over, say, now that this is checked).
+        let out: Option<()> = contain(&mut engine.peers[0], |_| panic!("made up for the test"));
+        assert_eq!(out, None);
+        engine.drive();
+        // That participant is disconnected and told to come again; the
+        // other one noticed nothing.
+        let left: Vec<SessionId> = engine.peers.iter().map(|p| p.session).collect();
+        assert_eq!(left, [2]);
+        assert_eq!(closed(&mut seen), [(1, "server_error".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn a_share_that_stopped_is_watched_by_nobody() {
+        let (mut engine, _seen) = engine_with_events().await;
+        engine.join(1, "a".into(), "c".into(), OFFER).unwrap();
+        engine.join(2, "b".into(), "c".into(), OFFER).unwrap();
+        let watch = || Cmd::Watch {
+            session: 1,
+            origin: 2,
+            watch: true,
+        };
+        // A screen nobody shares cannot be watched ahead of time.
+        engine.handle_cmd(watch());
+        assert!(engine.peers[0].watching.is_empty());
+        engine.handle_cmd(Cmd::ScreenStart {
+            session: 2,
+            audio: false,
+        });
+        engine.handle_cmd(watch());
+        assert!(engine.peers[0].watching.contains(&2));
+        engine.handle_cmd(Cmd::ScreenStop { session: 2 });
+        // The next share of 2 is not sent to 1 unasked.
+        assert!(engine.peers[0].watching.is_empty());
+    }
+
+    #[test]
+    fn an_empty_packet_is_not_free() {
+        let now = Instant::now();
+        let mut budget = Budget::new(AUDIO_RATE, now);
+        let mut passed = 0;
+        for _ in 0..100_000 {
+            if budget.allow(PACKET_OVERHEAD, now) {
+                passed += 1;
+            }
+        }
+        // 640 kbit/s buys some 1250 packets with nothing in them, not any number.
+        assert_eq!(passed, (AUDIO_RATE as usize) / PACKET_OVERHEAD);
     }
 
     #[test]

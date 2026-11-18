@@ -51,7 +51,8 @@ cargo run --release
 ```
 
 The server prints a claim link. Open it in a browser to become the owner,
-then create an invite from the server menu and send it to your friends.
+then create an invite from the server menu and send it to your friends. The
+link works for a day; started again later, the server prints a new one.
 
 Open TCP and UDP port 4747 on your firewall. That is enough to try it on
 `localhost`; for anything else, turn on HTTPS.
@@ -103,10 +104,20 @@ See [what is and is not quantum-resistant](docs/ARCHITECTURE.md#encryption).
 | `--open` | `SCHATTER_OPEN` | off | Let anyone join without an invite |
 | `--max-connections` | `SCHATTER_MAX_CONNECTIONS` | `4096` | Most simultaneous connections |
 | `--max-connections-per-ip` | `SCHATTER_MAX_CONNECTIONS_PER_IP` | `64`; unlimited behind a proxy | Most simultaneous connections from one address (`0` = no limit) |
+| `--max-connects-per-minute` | `SCHATTER_MAX_CONNECTS_PER_MINUTE` | `120` | Most new connections one address may open per minute (`0` = no limit). An IPv6 address counts as its /64 network. Behind a proxy only with `--trust-proxy`, and then for logins |
 | `--max-joins-per-hour` | `SCHATTER_MAX_JOINS_PER_HOUR` | `30` | On an `--open` server: most new people admitted per hour (and three per address) |
 | `--reset-owner` | | | Print a new claim link and exit, for a server whose owner lost their key. The previous owner becomes an admin |
 | `--trust-proxy` | `SCHATTER_TRUST_PROXY` | off | Behind a reverse proxy that sets `X-Forwarded-For`: take client addresses from it, which brings the per-address limit back. Never without such a proxy: the header is then whatever the client sends |
 | `--screen-max-mbit` | `SCHATTER_SCREEN_MAX_MBIT` | `20` | Highest bitrate accepted for one screen share |
+| `--max-upload-mb` | `SCHATTER_MAX_UPLOAD_MB` | `25` | Largest file one upload may carry |
+| `--upload-daily-mb` | `SCHATTER_UPLOAD_DAILY_MB` | `500` | Most one member may start uploading per day (UTC) |
+| `--storage-quota-gb` | `SCHATTER_STORAGE_QUOTA_GB` | `5` | Room for all uploaded files together |
+| `--no-uploads` | `SCHATTER_NO_UPLOADS` | off | Refuse all file uploads |
+| `--text-daily-kb` | `SCHATTER_TEXT_DAILY_KB` | `5000` | Most text one member may write per day (UTC), in kB: messages and edits (`0` = no limit) |
+| `--max-bans` | `SCHATTER_MAX_BANS` | `10000` | Most bans in force at one time (`0` = no limit) |
+
+These limits are set where the server is started and nowhere else: nothing
+in the app shows or changes them, and no role can.
 
 ### Docker
 
@@ -171,7 +182,10 @@ pnpm --dir client check
 ```
 
 `cargo test` covers the protocol with real WebSocket clients, a real TLS
-handshake, and thousands of malformed inputs to the voice engine. The end-to-end script drives Chromium through claiming a server,
+handshake, and thousands of malformed inputs to the voice engine. The server
+is written for clients that do not behave, since anyone can write one: the
+rules a change to it is held to are in
+[Clients are not trusted](docs/ARCHITECTURE.md#clients-are-not-trusted). The end-to-end script drives Chromium through claiming a server,
 inviting, chatting and a three-person voice call, and checks that audio
 actually arrives (needs Playwright, a built client and a built server).
 `pnpm --dir client check` checks the types and holds the stylesheets to the design

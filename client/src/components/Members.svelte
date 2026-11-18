@@ -3,7 +3,7 @@
   import { app } from '../lib/app.svelte';
   import { rankOf, type Member, type Role } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
-  import { copyText, formatBytes, formatDay, formatSpan, shortId } from '../lib/util';
+  import { copyText, formatBytes, formatDay, formatSpan, settle, shortId } from '../lib/util';
   import Avatar from './Avatar.svelte';
 
   let { conn }: { conn: ServerConn } = $props();
@@ -196,7 +196,10 @@
                         type="checkbox"
                         data-testid="member-group-{g.name}"
                         checked={m.groups?.includes(g.id)}
-                        onchange={(e) => conn.setGroupMember(g.id, m.id, e.currentTarget.checked)}
+                        onchange={(e) => {
+                          conn.setGroupMember(g.id, m.id, e.currentTarget.checked);
+                          settle(e.currentTarget, () => conn.members[m.id]?.groups?.includes(g.id) ?? false);
+                        }}
                       />
                       <span class="truncate">{g.name}</span>
                     </label>

@@ -11,6 +11,7 @@ use anyhow::Result;
 use tokio::sync::{Notify, mpsc};
 
 use crate::auth::ServerKey;
+use crate::budget::Budgets;
 use crate::config::Config;
 use crate::db::{self, Db};
 use crate::limits::Limits;
@@ -31,7 +32,8 @@ pub enum Out {
 /// off. A client that does not read must not be able to exhaust memory.
 pub const MAX_BACKLOG_BYTES: usize = 8 * 1024 * 1024;
 
-/// A user's phone, laptop and a few tabs; not a way to multiply rate limits.
+/// A user's phone, laptop and a few tabs. They share one set of budgets
+/// (`budget.rs`), so more connections are not more of anything.
 pub const MAX_SESSIONS_PER_USER: usize = 8;
 
 /// The sending half of a connection's outbound queue, with a memory budget.
@@ -63,6 +65,11 @@ impl Outbox {
             return;
         }
         let _ = self.tx.send(Out::Frame(frame));
+    }
+
+    /// Bytes queued and not yet written.
+    pub fn backlog(&self) -> usize {
+        self.backlog.load(Ordering::Relaxed)
     }
 
     /// The writer reports what it has put on the wire.
@@ -176,6 +183,10 @@ struct VoicePresence {
     /// In the channel since (unix ms).
     since: i64,
     session: SessionId,
+    /// Names this stay to the voice engine, which says it back with all it
+    /// reports: a report about an earlier stay of the same session is not
+    /// about this one.
+    tag: u64,
     channel: String,
     muted: bool,
     deafened: bool,
@@ -266,7 +277,14 @@ pub struct App {
     /// When and from where new people were admitted to an open server.
     joins: Mutex<VecDeque<(Instant, Option<IpAddr>)>>,
     hub: Mutex<Hub>,
+    /// Held while one request is checked and carried out, see
+    /// [`App::turn`].
+    serial: tokio::sync::Mutex<()>,
+    /// What each member may still ask for, by user id. Outlives their
+    /// connections; see [`App::forget_idle_budgets`].
+    budgets: Mutex<HashMap<String, Arc<Budgets>>>,
     next_session: AtomicU64,
+    next_voice: AtomicU64,
 }
 
 fn frame(msg: &ServerMsg) -> Arc<str> {
@@ -285,9 +303,13 @@ impl App {
         member_invites: bool,
         voice: VoiceHandle,
     ) -> Self {
-        let ws_limits = cfg
-            .per_forwarded_ip_limit()
-            .map(|per_ip| Limits::new(cfg.max_connections, Some(per_ip)));
+        let ws_limits = cfg.trust_proxy.then(|| {
+            Limits::new(
+                cfg.connection_cap(),
+                cfg.per_forwarded_ip_limit(),
+                cfg.per_forwarded_ip_rate(),
+            )
+        });
         let icon = db.meta("icon").ok().flatten();
         let desktop = crate::desktop::scan(&cfg.data_dir.join("desktop"));
         Self {
@@ -310,8 +332,46 @@ impl App {
                 keys: HashMap::new(),
                 member_invites,
             }),
+            serial: tokio::sync::Mutex::new(()),
+            budgets: Mutex::new(HashMap::new()),
             next_session: AtomicU64::new(1),
+            next_voice: AtomicU64::new(1),
         }
+    }
+
+    /// One request at a time, from the first check to the last write.
+    ///
+    /// A request is checked against the database (is this a member, what is
+    /// their rank, does the channel exist, may they) and then changes it.
+    /// With two requests at once, the second can change between those two
+    /// steps what the first just checked: a message goes into a channel
+    /// that was deleted meanwhile, someone banned this instant is admitted,
+    /// the server is handed to someone who just left. Whoever handles a
+    /// request holds this for all of it, so what was checked still holds
+    /// when it is acted on. The work is short and already takes turns at
+    /// the database; this only makes the turn as long as the request.
+    ///
+    /// Waiting for a turn is waiting, not standing in the way: whoever
+    /// waits gives its thread to others meanwhile. With a lock that blocks,
+    /// one slow request and as many waiters as there are threads would
+    /// stop everything else the server does, file transfers included.
+    pub async fn turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.serial.lock().await
+    }
+
+    /// The budgets of `user`: the same ones on every connection of theirs,
+    /// and still the same after they reconnect.
+    pub fn budgets(&self, user: &str) -> Arc<Budgets> {
+        let mut budgets = self.budgets.lock().unwrap_or_else(|e| e.into_inner());
+        budgets.entry(user.to_owned()).or_default().clone()
+    }
+
+    /// Drops the budgets nobody holds and nothing is used of: making them
+    /// anew gives the same. Keeps the map from growing with everyone who
+    /// was ever connected.
+    pub fn forget_idle_budgets(&self) {
+        let mut budgets = self.budgets.lock().unwrap_or_else(|e| e.into_inner());
+        budgets.retain(|_, b| Arc::strong_count(b) > 1 || !b.is_full());
     }
 
     fn hub(&self) -> MutexGuard<'_, Hub> {
@@ -473,7 +533,11 @@ impl App {
 
     /// Removes a connection. Returns whether the user went offline.
     pub fn unregister(&self, session: SessionId) -> bool {
-        self.voice_leave(session);
+        // Said to the engine whatever is known here: a connection that is
+        // gone has no voice, and the engine ignores what it does not know.
+        if !self.voice_leave(session) {
+            self.voice.send(voice::Cmd::Leave { session });
+        }
         let mut hub = self.hub();
         let Some(removed) = hub.sessions.remove(&session) else {
             return false;
@@ -559,7 +623,17 @@ impl App {
     /// For everything that belongs to one channel: goes to the sessions
     /// whose user may view it.
     pub fn broadcast_channel(&self, channel: &str, msg: &ServerMsg) {
-        let viewers = self.viewers(channel);
+        self.broadcast_to(&self.viewers(channel), msg);
+    }
+
+    /// Who would be sent what belongs to `channel` now; for what has to be
+    /// said about it once it is gone.
+    pub fn audience(&self, channel: &str) -> Option<HashSet<String>> {
+        self.viewers(channel)
+    }
+
+    /// To the sessions of these people; `None`: to everyone.
+    pub fn broadcast_to(&self, viewers: &Option<HashSet<String>>, msg: &ServerMsg) {
         let frame = frame(msg);
         for s in self.hub().sessions.values() {
             if viewers.as_ref().is_none_or(|v| v.contains(&s.user)) {
@@ -580,6 +654,11 @@ impl App {
                 tracing::error!("reading the members of {channel}: {e:#}");
                 return Some(HashSet::new());
             }
+        }
+        // A channel that is not there has no access list, which must not
+        // read as "everyone may": what is said about it goes to nobody.
+        if !self.db.channel_exists(channel).unwrap_or(false) {
+            return Some(HashSet::new());
         }
         match self.db.acl_subjects(channel, Perm::View.as_str()) {
             Ok(list) if list.is_empty() => None,
@@ -670,6 +749,14 @@ impl App {
         }
     }
 
+    /// How much is queued for a connection that it has not taken yet.
+    pub fn backlog_of(&self, session: SessionId) -> usize {
+        self.hub()
+            .sessions
+            .get(&session)
+            .map_or(0, |s| s.out.backlog())
+    }
+
     pub fn send_to(&self, session: SessionId, msg: &ServerMsg) {
         if let Some(s) = self.hub().sessions.get(&session) {
             s.out.push(frame(msg));
@@ -694,6 +781,20 @@ impl App {
                     .is_some_and(|c| self.allowed(reader, Perm::View, c))
             })
             .collect()
+    }
+
+    /// Whether a moderator has muted `user` in voice.
+    pub fn voice_gagged(&self, user: &str) -> bool {
+        self.hub().gagged.contains(user)
+    }
+
+    /// How many people other than `user` are in a voice channel.
+    pub fn voice_others(&self, channel: &str, user: &str) -> usize {
+        self.hub()
+            .voice
+            .iter()
+            .filter(|(who, p)| p.channel == channel && who.as_str() != user)
+            .count()
     }
 
     /// The voice channel `user` is in.
@@ -759,11 +860,13 @@ impl App {
             let mut hub = self.hub();
             let by_moderator = hub.gagged.contains(user);
             let gagged = by_moderator || listen_only;
+            let tag = self.next_voice.fetch_add(1, Ordering::Relaxed);
             let previous = hub.voice.insert(
                 user.to_owned(),
                 VoicePresence {
                     since: db::now_ms(),
                     session,
+                    tag,
                     channel: channel.to_owned(),
                     muted: false,
                     deafened: false,
@@ -772,33 +875,39 @@ impl App {
                     listen_only,
                 },
             );
+            // Told to the engine while the lock is held, so that it hears
+            // of joins and leaves in the order they happened here. Out of
+            // order it could keep a connection nobody here knows of.
+            if let Some(prev) = &previous {
+                self.voice.send(voice::Cmd::Leave {
+                    session: prev.session,
+                });
+            }
+            self.voice.send(voice::Cmd::Join {
+                session,
+                tag,
+                user: user.to_owned(),
+                channel: channel.to_owned(),
+                offer,
+            });
+            if gagged {
+                self.voice.send(voice::Cmd::SetGagged {
+                    session,
+                    gagged: true,
+                });
+            }
             (previous, gagged)
         };
-        if let Some(prev) = previous {
-            self.voice.send(voice::Cmd::Leave {
-                session: prev.session,
-            });
-            if prev.session != session {
-                // Voice follows the user to the device they joined from last.
-                self.send_to(
-                    prev.session,
-                    &ServerMsg::VoiceClosed {
-                        reason: "moved".into(),
-                    },
-                );
-            }
-        }
-        self.voice.send(voice::Cmd::Join {
-            session,
-            user: user.to_owned(),
-            channel: channel.to_owned(),
-            offer,
-        });
-        if gagged {
-            self.voice.send(voice::Cmd::SetGagged {
-                session,
-                gagged: true,
-            });
+        if let Some(prev) = previous
+            && prev.session != session
+        {
+            // Voice follows the user to the device they joined from last.
+            self.send_to(
+                prev.session,
+                &ServerMsg::VoiceClosed {
+                    reason: "moved".into(),
+                },
+            );
         }
         self.broadcast_channel(
             channel,
@@ -868,9 +977,9 @@ impl App {
             let Some(presence) = hub.voice.remove(&user) else {
                 return false;
             };
+            self.voice.send(voice::Cmd::Leave { session });
             (user, presence.channel)
         };
-        self.voice.send(voice::Cmd::Leave { session });
         self.broadcast_channel(
             &channel,
             &ServerMsg::VoiceState {
@@ -893,6 +1002,10 @@ impl App {
             let Some((user, p)) = hub.voice.iter_mut().find(|(_, p)| p.session == session) else {
                 return;
             };
+            // Saying again what everyone knows is not passed on.
+            if (p.muted, p.deafened) == (muted, deafened) {
+                return;
+            }
             p.muted = muted;
             p.deafened = deafened;
             p.state(user)
@@ -917,6 +1030,10 @@ impl App {
             let Some((user, p)) = hub.voice.iter_mut().find(|(_, p)| p.session == session) else {
                 return false;
             };
+            // Stopping what is not running changes nothing and tells nobody.
+            if !share && !p.screen {
+                return true;
+            }
             p.screen = share;
             p.state(user)
         };
@@ -986,23 +1103,48 @@ impl App {
     }
 
     /// Relays what the voice engine has to say to the affected client.
+    ///
+    /// Called in turn with the requests ([`App::turn`]): between a report
+    /// and what is done about it, nobody leaves or joins.
     pub fn on_voice_event(&self, event: voice::Event) {
+        let (session, tag) = match &event {
+            voice::Event::Answer { session, tag, .. }
+            | voice::Event::Offer { session, tag, .. }
+            | voice::Event::ScreenCodecs { session, tag, .. }
+            | voice::Event::Closed { session, tag, .. } => (*session, *tag),
+        };
+        // About a stay in voice that is over: the session has left, or has
+        // left and joined again, and this must not reach the new stay (as
+        // someone else's offer, or as its end).
+        let current = self
+            .hub()
+            .voice
+            .values()
+            .any(|p| p.session == session && p.tag == tag);
+        if !current {
+            return;
+        }
         match event {
-            voice::Event::Answer { session, sdp } => {
+            voice::Event::Answer { session, sdp, .. } => {
                 self.send_to(session, &ServerMsg::VoiceAnswer { sdp });
             }
             voice::Event::Offer {
                 session,
                 sdp,
                 screen,
+                ..
             } => {
                 let screen = screen.map(|(video, audio)| ScreenSlots { video, audio });
                 self.send_to(session, &ServerMsg::VoiceOffer { sdp, screen });
             }
-            voice::Event::ScreenCodecs { session, accepts } => {
+            voice::Event::ScreenCodecs {
+                session, accepts, ..
+            } => {
                 self.send_to(session, &ServerMsg::ScreenCodecs { accepts });
             }
-            voice::Event::Closed { session, reason } => {
+            voice::Event::Closed {
+                session, reason, ..
+            } => {
                 if self.voice_leave(session) {
                     self.send_to(session, &ServerMsg::VoiceClosed { reason });
                 }
