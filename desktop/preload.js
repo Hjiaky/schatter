@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld('schatterDesktop', {
   setKeys: (keys) => ipcRenderer.invoke('keys', keys),
   notify: (n) => ipcRenderer.send('notify', n),
   shareAudio: (on) => ipcRenderer.invoke('share-audio', on),
+  gpuEncoding: () => ipcRenderer.sendSync('gpu-encoding'),
+  setGpuEncoding: (on) => ipcRenderer.invoke('gpu-encoding-set', on),
   onKey: (fn) => {
     ipcRenderer.on('key', (_e, k) => fn(k));
   },

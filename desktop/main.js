@@ -47,6 +47,21 @@ if (process.platform === 'linux' && !probe && !process.env.CI) {
   }
 }
 
+// Linux: Chromium encodes video on the graphics card only when asked to (VA-API, which it calls
+// unsupported: chromium.googlesource.com/chromium/src/+/HEAD/docs/gpu/vaapi.md). With it a screen
+// share stops competing with a game for the processor. Off unless the settings switched it on; kept
+// in a file because Chromium takes the switch only before it starts.
+const ENCODING_FILE = path.join(app.getPath('userData'), 'encoding.json');
+let gpuEncoding = false;
+if (process.platform === 'linux') {
+  try {
+    gpuEncoding = JSON.parse(fs.readFileSync(ENCODING_FILE, 'utf8')).gpu === true;
+  } catch {
+    // never switched on
+  }
+  if (gpuEncoding) app.commandLine.appendSwitch('enable-features', 'AcceleratedVideoEncoder');
+}
+
 // Linux, PipeWire: sound for a screen share. Electron cannot capture system sound here, so the
 // app makes a virtual microphone ("Schatter-share") and links the sound of every other program
 // into it; the page then opens that microphone. Our own output is left out, or the people
@@ -281,6 +296,20 @@ function start() {
     });
     // Later tasks fill these in; until then the page's messages are dropped.
     ipcMain.on('version', (e) => (e.returnValue = app.getVersion()));
+    // Whether video is encoded on the graphics card: as asked for (from the next start on) and as
+    // this run does it. Null where there is nothing to ask: elsewhere Chromium does it by itself.
+    let gpuWanted = gpuEncoding;
+    ipcMain.on('gpu-encoding', (e) => (e.returnValue = process.platform === 'linux' ? { on: gpuWanted, running: gpuEncoding } : null));
+    ipcMain.handle('gpu-encoding-set', (_e, on) => {
+      if (process.platform !== 'linux') return false;
+      try {
+        fs.writeFileSync(ENCODING_FILE, JSON.stringify({ gpu: on === true }));
+        gpuWanted = on === true;
+        return true;
+      } catch {
+        return false;
+      }
+    });
     // Global keys: the new accelerator is tried first, the old one is dropped only if that worked.
     const held = { mute: null, deafen: null };
     // Same rule as the settings: a letter, digit or F1 to F24 with Control, Alt or Super, or F1 to F24 alone. Shift or a bare letter would block typing.
@@ -439,6 +468,17 @@ async function runChecks(win) {
   await check('booted', async () => {
     const n = await run(`document.querySelector('#app')?.children.length`);
     return n > 0 ? '' : 'the client did not render';
+  });
+  await check('gpu-encoding', async () => {
+    if (process.platform !== 'linux') return (await run(`schatterDesktop.gpuEncoding()`)) === null ? '' : 'offered where there is nothing to switch';
+    // Asked for now, in effect from the next start; and back, so that the check leaves nothing behind.
+    const before = await run(`schatterDesktop.gpuEncoding()`);
+    const kept = (await run(`schatterDesktop.setGpuEncoding(true)`)) && JSON.parse(fs.readFileSync(ENCODING_FILE, 'utf8')).gpu === true;
+    const during = await run(`schatterDesktop.gpuEncoding()`);
+    await run(`schatterDesktop.setGpuEncoding(${before?.on === true})`);
+    const after = await run(`schatterDesktop.gpuEncoding()`);
+    const ok = kept && during.on === true && during.running === before.running && after.on === before.on;
+    return ok ? '' : `before ${JSON.stringify(before)}, kept ${kept}, during ${JSON.stringify(during)}, after ${JSON.stringify(after)}`;
   });
   await check('fullscreen', () => {
     const ok = permit('fullscreen', ORIGIN + '/') && permit('clipboard-sanitized-write', ORIGIN + '/');
