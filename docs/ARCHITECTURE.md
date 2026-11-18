@@ -231,7 +231,10 @@ these differences:
   sharpness, so each viewer's requests are rationed: one that follows soon
   after the last doubles the wait, from 2 up to 30 seconds. A viewer whose
   connection cannot carry the stream is in effect ignored rather than served
-  at everyone's expense.
+  at everyone's expense. A refused request is passed on all the same where
+  nobody else watches, or where another viewer asked within two seconds:
+  then the loss is on the sharer's side and all would wait. That happens at
+  most once in two seconds.
 - **Retransmission.** Lost video packets are resent on request; lost audio
   is not, because late audio is worthless.
 - **Codec.** The server never transcodes, so a viewer must be able to decode
