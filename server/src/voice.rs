@@ -86,6 +86,12 @@ pub enum Event {
         sdp: String,
         screen: Option<(String, Option<String>)>,
     },
+    /// A viewer of `session`'s screen cannot take the video codec it is sent
+    /// in. `accepts` names what that viewer could take instead.
+    ScreenCodecs {
+        session: SessionId,
+        accepts: Vec<String>,
+    },
     /// The connection ended without a [`Cmd::Leave`].
     Closed { session: SessionId, reason: String },
 }
@@ -342,6 +348,48 @@ struct TrackOut {
     /// Sequence number of the first forwarded packet, to rebase onto a stream
     /// that starts near zero for this receiver.
     seq_base: Option<u64>,
+    /// How this viewer's own keyframe requests are rationed (video).
+    asks: Asks,
+    /// The sharer was told that this viewer cannot take its codec.
+    told: bool,
+}
+
+/// Rations the keyframe requests of one viewer. A keyframe costs every
+/// viewer of that screen some sharpness, so a viewer whose connection keeps
+/// losing the picture must not be able to order one after the other: each
+/// request that follows soon after the last one doubles the wait.
+#[derive(Default)]
+struct Asks {
+    /// The last request that was passed on, and how long the viewer had to
+    /// wait after it.
+    last: Option<(Instant, Duration)>,
+}
+
+impl Asks {
+    const FIRST_WAIT: Duration = Duration::from_secs(2);
+    const LONGEST_WAIT: Duration = Duration::from_secs(30);
+    /// After this long without a request the viewer starts afresh.
+    const FORGET: Duration = Duration::from_secs(60);
+
+    /// Whether a request made at `now` is passed on to the sharer.
+    fn allow(&mut self, now: Instant) -> bool {
+        let wait = match self.last {
+            None => Self::FIRST_WAIT,
+            Some((at, wait)) => {
+                let since = now.saturating_duration_since(at);
+                if since < wait {
+                    return false;
+                }
+                if since >= Self::FORGET {
+                    Self::FIRST_WAIT
+                } else {
+                    (wait * 2).min(Self::LONGEST_WAIT)
+                }
+            }
+        };
+        self.last = Some((now, wait));
+        true
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -511,6 +559,11 @@ impl Engine {
                     peer.screen.restart = false;
                     self.dirty = true;
                 }
+                // Whoever watched this screen asked for this one, not for
+                // the next: a later share starts with no viewers.
+                for peer in &mut self.peers {
+                    peer.watching.remove(&session);
+                }
             }
             Cmd::Watch {
                 session,
@@ -666,11 +719,32 @@ impl Engine {
                     return;
                 }
                 let now = Instant::now();
-                for peer in &mut self.peers {
+                // Viewers that turn out unable to show this codec.
+                let mut stuck = Vec::new();
+                for (idx, peer) in self.peers.iter_mut().enumerate() {
                     // Deafened means no sound; pictures still arrive.
-                    if peer.session != session && !(peer.deafened && kind != Kind::ScreenVideo) {
-                        peer.forward(session, kind, params, &packet, now);
+                    if peer.session != session
+                        && !(peer.deafened && kind != Kind::ScreenVideo)
+                        && let Some(mid) = peer.forward(session, kind, params, &packet, now)
+                    {
+                        stuck.push((idx, mid));
                     }
+                }
+                if stuck.is_empty() {
+                    return;
+                }
+                // Tell the sharer what those viewers could show instead.
+                let Some(origin) = self.peers.iter().find(|p| p.session == session) else {
+                    return;
+                };
+                let codecs = origin.rtc.codec_config().params().to_vec();
+                for (idx, mid) in stuck {
+                    let accepts = self.peers[idx].takes(mid, &codecs);
+                    debug!(
+                        "voice session {} cannot show the screen of {session}; takes {accepts:?}",
+                        self.peers[idx].session
+                    );
+                    self.emit(Event::ScreenCodecs { session, accepts });
                 }
             }
             Propagated::Keyframe { origin } => {
@@ -750,6 +824,8 @@ impl TrackOut {
             state: OutState::ToOpen,
             pt: None,
             seq_base: None,
+            asks: Asks::default(),
+            told: false,
         }
     }
 
@@ -855,9 +931,14 @@ impl Peer {
                     RtcEvent::KeyframeRequest(request) => {
                         let wanted = self
                             .outs
-                            .iter()
+                            .iter_mut()
                             .find(|o| o.kind == Kind::ScreenVideo && o.mid() == Some(request.mid));
-                        if let Some(out) = wanted {
+                        // A viewer who keeps asking is a viewer whose
+                        // connection cannot carry the stream; the others
+                        // should not pay for that.
+                        if let Some(out) = wanted
+                            && out.asks.allow(Instant::now())
+                        {
                             queue.push(Propagated::Keyframe { origin: out.origin });
                         }
                     }
@@ -1091,6 +1172,8 @@ impl Peer {
     }
 
     /// Forwards one RTP packet from `origin` on the matching downstream track.
+    /// Returns the m-line of that track the first time it turns out that
+    /// this receiver cannot take the codec the packet is in.
     fn forward(
         &mut self,
         origin: SessionId,
@@ -1098,16 +1181,13 @@ impl Peer {
         params: Option<PayloadParams>,
         packet: &RtpPacket,
         now: Instant,
-    ) {
-        let Some(out) = self
+    ) -> Option<Mid> {
+        let out = self
             .outs
             .iter_mut()
-            .find(|o| o.origin == origin && o.kind == kind)
-        else {
-            return;
-        };
+            .find(|o| o.origin == origin && o.kind == kind)?;
         let OutState::Open(mid) = out.state else {
-            return;
+            return None;
         };
 
         // Payload type numbers are per connection; translate.
@@ -1120,7 +1200,10 @@ impl Peer {
                     None => opus_pt(&self.rtc, mid),
                 };
                 let Some(to) = translated else {
-                    return; // this receiver cannot take the codec
+                    // This receiver cannot take the codec.
+                    let news = kind == Kind::ScreenVideo && !out.told;
+                    out.told = true;
+                    return news.then_some(mid);
                 };
                 out.pt = Some((pt_in, to));
                 to
@@ -1131,7 +1214,7 @@ impl Peer {
         let seq_in: u64 = *packet.seq_no;
         let base = *out.seq_base.get_or_insert(seq_in);
         let Some(offset) = seq_in.checked_sub(base) else {
-            return; // older than the first packet we forwarded
+            return None; // older than the first packet we forwarded
         };
         let seq_no: SeqNo = (offset + 1).into();
 
@@ -1144,9 +1227,7 @@ impl Peer {
         };
 
         let mut api = self.rtc.direct_api();
-        let Some(stream) = api.stream_tx_by_mid(mid, None) else {
-            return;
-        };
+        let stream = api.stream_tx_by_mid(mid, None)?;
         stream.write_rtp(
             RtpWrite::new(
                 pt,
@@ -1160,6 +1241,33 @@ impl Peer {
             .nackable(kind == Kind::ScreenVideo)
             .ext_vals(ext),
         );
+        None
+    }
+
+    /// Which of `codecs` (video codecs of a sharer's connection) this
+    /// connection could take on the m-line `mid`, named for the client.
+    fn takes(&self, mid: Mid, codecs: &[PayloadParams]) -> Vec<String> {
+        let mut names: Vec<String> = codecs
+            .iter()
+            .filter(|params| video_pt(&self.rtc, mid, **params).is_some())
+            .filter_map(codec_name)
+            .collect();
+        names.dedup();
+        names
+    }
+}
+
+/// How a video codec is named in [`Event::ScreenCodecs`].
+fn codec_name(params: &PayloadParams) -> Option<String> {
+    let spec = params.spec();
+    match spec.codec {
+        Codec::Vp8 => Some("VP8".into()),
+        Codec::H264 => Some(format!(
+            "H264 {:06x} {}",
+            spec.format.profile_level_id.unwrap_or(0x42_00_1f),
+            spec.format.packetization_mode.unwrap_or(0)
+        )),
+        _ => None,
     }
 }
 
@@ -1354,6 +1462,25 @@ mod tests {
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         );
         assert_eq!(id, format!("screen-{}", base64url(&[0xab; 32])));
+    }
+
+    #[test]
+    fn a_viewer_who_keeps_asking_for_keyframes_waits_longer_each_time() {
+        let start = Instant::now();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        let mut asks = Asks::default();
+        // Asking twice a second for two minutes, as a viewer on a link
+        // that cannot carry the stream does.
+        let passed: Vec<u64> = (0..240)
+            .filter(|half| asks.allow(start + Duration::from_millis(half * 500)))
+            .map(|half| half / 2)
+            .collect();
+        assert_eq!(passed, [0, 2, 6, 14, 30, 60, 90]);
+        // After a quiet minute the next request goes through at once, and
+        // so does one two seconds later: a single lost picture costs nothing.
+        assert!(asks.allow(at(180)));
+        assert!(!asks.allow(at(181)));
+        assert!(asks.allow(at(182)));
     }
 
     #[test]

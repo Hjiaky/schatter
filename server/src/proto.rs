@@ -32,7 +32,7 @@ pub const MAX_FRAME_LEN: usize = MAX_AVATAR_LEN / 3 * 4 + 4096;
 /// any age. One tag per capability that ships by itself.
 pub const FEATURES: &[&str] = &[
     "msg2", "act", "mod", "edit", "reply", "react", "read", "mention", "acl", "dm", "presence",
-    "avatar", "sound", "files",
+    "avatar", "sound", "files", "codecs",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -146,6 +146,9 @@ pub struct Limits {
     pub upload_chunk: usize,
     /// Files one message can carry.
     pub files_per_msg: usize,
+    /// Mbit/s the server passes on of one screen share; what is sent beyond
+    /// that is dropped.
+    pub screen_mbit: u32,
 }
 
 /// Small enough to pass a proxy that limits bodies to 1 MB.
@@ -167,6 +170,7 @@ pub fn limits(cfg: &Config) -> Limits {
         },
         upload_chunk: UPLOAD_CHUNK,
         files_per_msg: FILES_PER_MSG,
+        screen_mbit: cfg.screen_max_mbit.max(1),
     }
 }
 
@@ -1043,6 +1047,13 @@ pub enum ServerMsg {
         sdp: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         screen: Option<ScreenSlots>,
+    },
+    /// Someone watching this session's screen cannot show the video codec
+    /// it is sent in (feature `codecs`). `accepts` lists what that viewer
+    /// could show instead: `VP8`, or `H264 {profile-level-id} {packetization
+    /// mode}`. The client picks from it and starts the share again.
+    ScreenCodecs {
+        accepts: Vec<String>,
     },
     /// The voice connection of this session ended.
     VoiceClosed {
