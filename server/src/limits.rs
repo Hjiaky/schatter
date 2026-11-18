@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -34,18 +34,88 @@ pub struct Limits {
     /// connection comes from the proxy's address).
     per_ip: Option<u32>,
     by_ip: Mutex<HashMap<IpAddr, u32>>,
+    /// How often one address may connect, if that is limited.
+    arrivals: Option<Mutex<Arrivals>>,
+}
+
+/// Whose connections are counted together: an IPv4 address, or the /64
+/// network of an IPv6 address. A /64 is what one subscriber is given, and
+/// whoever has one has more addresses in it than could ever be counted.
+fn group(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            IpAddr::V6(Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+        }
+        v4 => v4,
+    }
+}
+
+/// New connections per address over time: opening and dropping them in a
+/// loop costs the server a handshake each, however few are open at once.
+struct Arrivals {
+    per_minute: f64,
+    /// What each address has left and when that was counted. An address
+    /// that has everything left is not kept.
+    left: HashMap<IpAddr, (f64, std::time::Instant)>,
+    swept: std::time::Instant,
+}
+
+impl Arrivals {
+    fn new(per_minute: u32, now: std::time::Instant) -> Self {
+        Self {
+            per_minute: f64::from(per_minute),
+            left: HashMap::new(),
+            swept: now,
+        }
+    }
+
+    fn refilled(&self, (left, at): (f64, std::time::Instant), now: std::time::Instant) -> f64 {
+        let since = now.saturating_duration_since(at).as_secs_f64();
+        (left + since * self.per_minute / 60.0).min(self.per_minute)
+    }
+
+    /// Whether `from` may connect once more now; counts it if so.
+    fn allow(&mut self, from: IpAddr, now: std::time::Instant) -> bool {
+        // Forget whoever has everything left again, so that the map holds
+        // the addresses of the last minute and not of all time.
+        if now.saturating_duration_since(self.swept) >= Duration::from_secs(10) {
+            self.swept = now;
+            let entries = std::mem::take(&mut self.left);
+            self.left = entries
+                .into_iter()
+                .filter(|(_, entry)| self.refilled(*entry, now) < self.per_minute)
+                .collect();
+        }
+        let entry = self.left.get(&from).copied();
+        let left = entry.map_or(self.per_minute, |entry| self.refilled(entry, now));
+        if left < 1.0 {
+            return false;
+        }
+        self.left.insert(from, (left - 1.0, now));
+        true
+    }
 }
 
 impl Limits {
-    pub fn new(total: usize, per_ip: Option<u32>) -> Arc<Self> {
+    /// `per_minute`: new connections one address may open in a minute.
+    pub fn new(total: usize, per_ip: Option<u32>, per_minute: Option<u32>) -> Arc<Self> {
         Arc::new(Self {
             total: Arc::new(Semaphore::new(total)),
             per_ip,
             by_ip: Mutex::new(HashMap::new()),
+            arrivals: per_minute.map(|n| Mutex::new(Arrivals::new(n, std::time::Instant::now()))),
         })
     }
 
     pub fn admit(self: &Arc<Self>, ip: IpAddr) -> Option<Admission> {
+        let ip = group(ip);
+        if let Some(arrivals) = &self.arrivals {
+            let mut arrivals = arrivals.lock().unwrap_or_else(|e| e.into_inner());
+            if !arrivals.allow(ip, std::time::Instant::now()) {
+                return None;
+            }
+        }
         let permit = self.total.clone().try_acquire_owned().ok()?;
         let mut by_ip = self.by_ip.lock().unwrap_or_else(|e| e.into_inner());
         let count = by_ip.entry(ip).or_insert(0);
@@ -212,7 +282,7 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
     async fn guarded(stream: tokio::io::DuplexStream) -> Guarded<tokio::io::DuplexStream> {
-        let limits = Limits::new(1, None);
+        let limits = Limits::new(1, None, None);
         Guarded {
             inner: stream,
             idle: Box::pin(tokio::time::sleep(IDLE_TIMEOUT)),
@@ -258,7 +328,7 @@ mod tests {
 
     #[test]
     fn slots_are_limited_and_returned() {
-        let limits = Limits::new(3, Some(2));
+        let limits = Limits::new(3, Some(2), None);
         let a: IpAddr = "10.0.0.1".parse().unwrap();
         let b: IpAddr = "10.0.0.2".parse().unwrap();
 
@@ -273,8 +343,52 @@ mod tests {
     }
 
     #[test]
+    fn an_address_connects_only_so_often() {
+        let start = std::time::Instant::now();
+        let mut arrivals = Arrivals::new(60, start);
+        let a: IpAddr = "10.0.0.1".parse().unwrap();
+        let b: IpAddr = "10.0.0.2".parse().unwrap();
+        // Sixty at once, then one a second; another address has its own.
+        for _ in 0..60 {
+            assert!(arrivals.allow(a, start));
+        }
+        assert!(!arrivals.allow(a, start));
+        assert!(arrivals.allow(b, start));
+        assert!(!arrivals.allow(a, start + Duration::from_millis(900)));
+        assert!(arrivals.allow(a, start + Duration::from_millis(1100)));
+        assert!(!arrivals.allow(a, start + Duration::from_millis(1200)));
+        // Who has everything left again is forgotten.
+        assert!(arrivals.allow(b, start + Duration::from_secs(120)));
+        assert_eq!(arrivals.left.len(), 1);
+        for _ in 0..59 {
+            assert!(arrivals.allow(a, start + Duration::from_secs(120)));
+        }
+        assert!(arrivals.allow(a, start + Duration::from_secs(120)));
+        assert!(!arrivals.allow(a, start + Duration::from_secs(120)));
+    }
+
+    #[test]
+    fn an_ipv6_network_counts_as_one_address() {
+        let limits = Limits::new(100, Some(2), Some(3));
+        let v6 = |s: &str| s.parse::<IpAddr>().unwrap();
+        let first = limits.admit(v6("2001:db8:1:2::1")).unwrap();
+        let _second = limits
+            .admit(v6("2001:db8:1:2:ffff:ffff:ffff:ffff"))
+            .unwrap();
+        assert!(limits.admit(v6("2001:db8:1:2::3")).is_none(), "two at once");
+        let _other = limits.admit(v6("2001:db8:1:3::1")).unwrap();
+        // The third arrival was counted; a fourth within the minute is not
+        // let in although a slot is free again.
+        drop(first);
+        assert!(
+            limits.admit(v6("2001:db8:1:2::4")).is_none(),
+            "three a minute"
+        );
+    }
+
+    #[test]
     fn per_address_limit_can_be_off() {
-        let limits = Limits::new(100, None);
+        let limits = Limits::new(100, None, None);
         let a: IpAddr = "10.0.0.1".parse().unwrap();
         let held: Vec<_> = (0..50).map(|_| limits.admit(a).unwrap()).collect();
         assert_eq!(held.len(), 50);

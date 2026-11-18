@@ -201,7 +201,7 @@ impl Server {
             .max_connections
             .min(descriptors.saturating_sub(64))
             .max(16);
-        let limits = limits::Limits::new(total, cfg.per_ip_limit());
+        let limits = limits::Limits::new(total, cfg.per_ip_limit(), cfg.per_ip_rate());
 
         let handle = axum_server::Handle::new();
         let stopper = handle.clone();

@@ -73,6 +73,12 @@ pub struct Config {
     #[arg(long, env = "SCHATTER_MAX_CONNECTIONS_PER_IP")]
     pub max_connections_per_ip: Option<u32>,
 
+    /// Most new connections one address may open per minute; 0 for no
+    /// limit. An IPv6 address counts as its /64 network. Behind a reverse
+    /// proxy it only applies with --trust-proxy, and then to logins.
+    #[arg(long, env = "SCHATTER_MAX_CONNECTS_PER_MINUTE", default_value_t = 120)]
+    pub max_connects_per_minute: u32,
+
     /// Take client addresses from the X-Forwarded-For header. Only behind a
     /// reverse proxy that sets it: without one, the header is whatever the
     /// client claims.
@@ -105,6 +111,15 @@ pub struct Config {
     /// Most one member may start uploading per day (UTC), in MB.
     #[arg(long, env = "SCHATTER_UPLOAD_DAILY_MB", default_value_t = 500)]
     pub upload_daily_mb: u64,
+
+    /// Most text one member may write per day (UTC), in kB: their messages
+    /// and edits, with what is attached to them as data. 0 for no limit.
+    #[arg(long, env = "SCHATTER_TEXT_DAILY_KB", default_value_t = 5000)]
+    pub text_daily_kb: u64,
+
+    /// Most bans in force at one time; 0 for no limit.
+    #[arg(long, env = "SCHATTER_MAX_BANS", default_value_t = 10_000)]
+    pub max_bans: usize,
 
     /// Refuse all file uploads.
     #[arg(long, env = "SCHATTER_NO_UPLOADS")]
@@ -146,6 +161,21 @@ impl Config {
                 (!proxied).then_some(64)
             }
         }
+    }
+
+    /// New connections allowed per minute from one address where they are
+    /// accepted, `None` for unlimited. Behind a proxy every connection comes
+    /// from the proxy's address, so there is nothing to count there.
+    pub fn per_ip_rate(&self) -> Option<u32> {
+        (!self.behind_proxy() && self.max_connects_per_minute > 0)
+            .then_some(self.max_connects_per_minute)
+    }
+
+    /// With --trust-proxy: logins allowed per minute from one forwarded
+    /// client address.
+    pub fn per_forwarded_ip_rate(&self) -> Option<u32> {
+        (self.trust_proxy && self.max_connects_per_minute > 0)
+            .then_some(self.max_connects_per_minute)
     }
 
     /// Whether a reverse proxy sits in front (plain HTTP with a public URL),
@@ -279,6 +309,16 @@ mod tests {
         ]);
         assert_eq!(trusting.per_ip_limit(), None);
         assert_eq!(trusting.per_forwarded_ip_limit(), Some(64));
+
+        // The same for how often one address may connect.
+        assert_eq!(plain.per_ip_rate(), Some(120));
+        assert_eq!(plain.per_forwarded_ip_rate(), None);
+        assert_eq!(proxied.per_ip_rate(), None);
+        assert_eq!(proxied.per_forwarded_ip_rate(), None);
+        assert_eq!(trusting.per_ip_rate(), None);
+        assert_eq!(trusting.per_forwarded_ip_rate(), Some(120));
+        let unlimited = Config::parse_from(["schatter", "--max-connects-per-minute=0"]);
+        assert_eq!(unlimited.per_ip_rate(), None);
 
         let own = Config::parse_from(["schatter", "--tls-self-signed"]);
         assert_eq!(own.tls_mode(), TlsMode::SelfSigned);

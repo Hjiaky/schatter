@@ -1421,7 +1421,19 @@ impl Conn {
                     return Err(Reject::bad("A ban that long is one without an end."));
                 }
                 let purge = purge.filter(|seconds| *seconds > 0);
+                // Any key can be banned, so the list needs an end. Changing
+                // a ban that exists adds nothing to it.
+                let most = app.cfg.max_bans;
+                if most > 0
+                    && app.db.bans_in_force()? >= most
+                    && app.db.active_ban(&user)?.is_none()
+                {
+                    return Err(Reject::bad(format!(
+                        "This server holds {most} bans, which is the most it keeps. Lift some first."
+                    )));
+                }
                 let done = self.commit_dropping(audit, |tx| {
+                    db::drop_expired_bans(tx)?;
                     db::insert_ban(tx, &user, &me.id, until, reason.as_deref())?;
                     match purge {
                         Some(seconds) => {
@@ -1834,6 +1846,7 @@ impl Conn {
         if !auth::verify(&self.user, &payload, sig) {
             return Err(Reject::new("bad_signature", "Signature check failed."));
         }
+        self.count_text(content, meta)?;
         let keep: Vec<&str> = info.files.iter().map(|f| f.h.as_str()).collect();
         let gone = app.db.edit_message(id, content, meta, ts, sig, &keep)?;
         app.files.remove(&app.db, &gone);
@@ -2068,6 +2081,14 @@ impl Conn {
         let mut rows = Vec::new();
         if !info.files.is_empty() {
             self.check_files(me, &target, &info)?;
+        }
+        // Last, so that only what would be stored uses up the day: not a
+        // message sent again because its answer got lost.
+        if app.db.message_ref(id)?.is_some() {
+            return Err(Reject::bad("Duplicate message id."));
+        }
+        self.count_text(content, meta)?;
+        if !info.files.is_empty() {
             for (f, fid) in info.files.iter().zip(&ids) {
                 rows.push(db::FileRow {
                     id: fid,
@@ -2113,6 +2134,28 @@ impl Conn {
                 "A file of this message was already attached to another message.",
             )),
         }
+    }
+
+    /// Counts what a message or an edit is about to store against what the
+    /// member may write in a day. Messages have a budget per second, which
+    /// is no limit on what a patient client writes into the database; this
+    /// is. Set by whoever runs the server (`--text-daily-kb`), not in the app.
+    fn count_text(&self, content: &str, meta: Option<&str>) -> Reply {
+        let most = self.app.cfg.text_daily_kb;
+        if most == 0 {
+            return Ok(());
+        }
+        let most = i64::try_from(most.saturating_mul(1000)).unwrap_or(i64::MAX);
+        let bytes = content.len().saturating_add(meta.map_or(0, str::len));
+        let bytes = i64::try_from(bytes).unwrap_or(i64::MAX);
+        let day = db::now_ms() / 86_400_000;
+        if !self.app.db.count_text(&self.user, day, bytes, most)? {
+            return Err(Reject::new(
+                "daily_limit",
+                "You have written as much as you may today. Try again tomorrow.",
+            ));
+        }
+        Ok(())
     }
 
     /// Whether `me` may put these files into a message of `channel`: each

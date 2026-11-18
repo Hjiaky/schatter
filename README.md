@@ -102,10 +102,16 @@ See [what is and is not quantum-resistant](docs/ARCHITECTURE.md#encryption).
 | `--open` | `SCHATTER_OPEN` | off | Let anyone join without an invite |
 | `--max-connections` | `SCHATTER_MAX_CONNECTIONS` | `4096` | Most simultaneous connections |
 | `--max-connections-per-ip` | `SCHATTER_MAX_CONNECTIONS_PER_IP` | `64`; unlimited behind a proxy | Most simultaneous connections from one address (`0` = no limit) |
+| `--max-connects-per-minute` | `SCHATTER_MAX_CONNECTS_PER_MINUTE` | `120` | Most new connections one address may open per minute (`0` = no limit). An IPv6 address counts as its /64 network. Behind a proxy only with `--trust-proxy`, and then for logins |
 | `--max-joins-per-hour` | `SCHATTER_MAX_JOINS_PER_HOUR` | `30` | On an `--open` server: most new people admitted per hour (and three per address) |
 | `--reset-owner` | | | Print a new claim link and exit, for a server whose owner lost their key. The previous owner becomes an admin |
 | `--trust-proxy` | `SCHATTER_TRUST_PROXY` | off | Behind a reverse proxy that sets `X-Forwarded-For`: take client addresses from it, which brings the per-address limit back. Never without such a proxy: the header is then whatever the client sends |
 | `--screen-max-mbit` | `SCHATTER_SCREEN_MAX_MBIT` | `20` | Highest bitrate accepted for one screen share |
+| `--text-daily-kb` | `SCHATTER_TEXT_DAILY_KB` | `5000` | Most text one member may write per day (UTC), in kB: messages and edits (`0` = no limit) |
+| `--max-bans` | `SCHATTER_MAX_BANS` | `10000` | Most bans in force at one time (`0` = no limit) |
+
+These limits are set where the server is started and nowhere else: nothing
+in the app shows or changes them, and no role can.
 
 ### Docker
 

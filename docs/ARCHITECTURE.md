@@ -309,7 +309,9 @@ The server is on the open internet; members are invited but not trusted.
 What the rules above amount to today:
 
 - **Connections.** Capped in total and per client address before any
-  request is read. Request headers must arrive within 10 seconds, TLS
+  request is read, both how many are open and how many are opened in a
+  minute (`--max-connects-per-minute`); an IPv6 address counts as its /64
+  network, which is what one subscriber has. Request headers must arrive within 10 seconds, TLS
   handshakes within 10, and a connection the client sends nothing on is
   closed after 60. HTTP/1.1 only.
 - **Requests.** Every member has a request budget that every frame they
@@ -326,6 +328,14 @@ What the rules above amount to today:
   server accepted is one every client can check. A member blocks at most
   1000 people and holds at most 50 invites that still work (a moderator
   1000); the lists of invites and of bans show the newest 1000.
+- **Text.** The budget for messages is per second, which says nothing about
+  a day. What a member writes in a day, in messages and edits, is counted
+  like their uploads and ends at `--text-daily-kb` (5 MB unless set). At
+  most `--max-bans` bans are in force (10 000 unless set), since any key
+  can be banned; one that ran out is forgotten when the next is made.
+- **Set by the operator only.** These limits are start flags or environment
+  variables. Nothing in the protocol reads or changes them, so no client and
+  no role can loosen them.
 - **Memory.** Unsent data per connection is capped at 8 MB; a client that
   does not read what it is sent is disconnected.
 - **Voice.** Upstream media is capped per track (voice 640 kbit/s, screen
@@ -338,8 +348,8 @@ What the rules above amount to today:
   the database file is owner-only. It contains the server's private key.
 
 Known gaps, in the order they should be closed. The first four are about
-who gets in; the rest are what a member, or a flood from outside, can still
-cost the server:
+who gets in; the rest are what many members at once can still cost the
+server:
 
 1. Members can be timed out, kicked and banned, and invites listed and
    revoked. A ban holds a key, and keys are free: what keeps someone out is
@@ -355,18 +365,16 @@ cost the server:
    filtering, but per-source limits would raise the bar.
 4. The server key and all messages are in the database in plain text; a
    backup is as sensitive as the server.
-5. Text has no daily allowance the way files have. A member's message budget
-   (two a second, 4000 characters each) is enough to write gigabytes a day
-   into the database. A moderator's ban with purge empties them; nothing
-   stops it before someone notices.
-6. The database is one connection behind a lock. Reading is cheap but not
+5. The database is one connection behind a lock. Reading is cheap but not
    free: enough identities asking for history at once make everyone wait.
-7. Connections are capped per address at any one time, not per address over
-   time. Opening and dropping them costs a TLS handshake each.
-8. `ready` lists every member, and what changes what someone may see sends
+6. `ready` lists every member, and what changes what someone may see sends
    it again to everyone online. Fine for hundreds, not for tens of thousands.
-9. The audit log and the table of bans only grow: by at most one entry a
-   second for each moderator, which is slow and signed, but without an end.
+7. The audit log only grows: by at most one entry a second for each
+   moderator, which is slow and signed, but without an end. It is kept
+   whole on purpose, because a log with holes proves less.
+8. The limit on new connections counts addresses. Behind a reverse proxy
+   without `--trust-proxy` there is one address, the proxy's, and the limit
+   is off; the proxy has to do it.
 
 ## Encryption
 

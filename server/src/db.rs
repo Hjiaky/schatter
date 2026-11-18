@@ -225,6 +225,11 @@ CREATE INDEX files_msg     ON files(msg_id);
 ALTER TABLE users ADD COLUMN upload_day   INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN upload_bytes INTEGER NOT NULL DEFAULT 0;
 "#,
+    // 11: how much text a member wrote on a UTC day.
+    r#"
+ALTER TABLE users ADD COLUMN text_day   INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN text_bytes INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// A message as its author sent it, checked and ready to be stored.
@@ -422,6 +427,20 @@ impl Db {
                upload_day = ?2
              WHERE id = ?1
                AND (CASE WHEN upload_day = ?2 THEN upload_bytes ELSE 0 END) + ?3 <= ?4",
+            params![user, day, bytes, max],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// The same for the text the member writes: adds `bytes` to their count
+    /// for `day`; false, and nothing changed, if that would pass `max`.
+    pub fn count_text(&self, user: &str, day: i64, bytes: i64, max: i64) -> Result<bool> {
+        let n = self.conn().execute(
+            "UPDATE users SET
+               text_bytes = (CASE WHEN text_day = ?2 THEN text_bytes ELSE 0 END) + ?3,
+               text_day = ?2
+             WHERE id = ?1
+               AND (CASE WHEN text_day = ?2 THEN text_bytes ELSE 0 END) + ?3 <= ?4",
             params![user, day, bytes, max],
         )?;
         Ok(n > 0)
@@ -789,6 +808,16 @@ impl Db {
                 row_to_ban,
             )
             .optional()?)
+    }
+
+    /// How many bans are in force.
+    pub fn bans_in_force(&self) -> Result<usize> {
+        let n: i64 = self.conn().query_row(
+            "SELECT COUNT(*) FROM bans WHERE until IS NULL OR until > ?1",
+            [now_ms()],
+            |r| r.get(0),
+        )?;
+        Ok(usize::try_from(n).unwrap_or(0))
     }
 
     /// The bans in force, newest first; at most [`crate::proto::MAX_LIST`].
@@ -1705,6 +1734,15 @@ pub fn insert_ban(
     set_user_gone(conn, user, "banned")
 }
 
+/// Forgets the bans that have run out, so the table holds those in force.
+pub fn drop_expired_bans(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "DELETE FROM bans WHERE until IS NOT NULL AND until <= ?1",
+        [now_ms()],
+    )?;
+    Ok(())
+}
+
 /// Lifts a ban. Returns whether there was one. The person is not a member
 /// again: they come back the way a stranger gets in.
 pub fn delete_ban(conn: &Connection, user: &str) -> Result<bool> {
@@ -2120,7 +2158,7 @@ mod tests {
     }
 
     #[test]
-    fn migration_10_adds_file_tables() {
+    fn migrations_10_and_11_add_files_and_the_text_count() {
         let dir =
             std::env::temp_dir().join(format!("schatter-db-{}", crate::auth::random_hex::<8>()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -2139,10 +2177,12 @@ mod tests {
         let version: u32 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version as usize, MIGRATIONS.len());
         for t in ["blobs", "uploads", "files"] {
             conn.prepare(&format!("SELECT * FROM {t}")).unwrap();
         }
+        conn.prepare("SELECT text_day, text_bytes FROM users")
+            .unwrap();
         drop(conn);
         drop(db);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2226,6 +2266,11 @@ mod tests {
         assert!(db.count_upload("u", 1, 400 * MB, 500 * MB).unwrap());
         assert!(!db.count_upload("u", 1, 200 * MB, 500 * MB).unwrap());
         assert!(db.count_upload("u", 2, 200 * MB, 500 * MB).unwrap());
+        // Text is counted the same way, by itself.
+        assert!(db.count_text("u", 2, 900, 1000).unwrap());
+        assert!(!db.count_text("u", 2, 101, 1000).unwrap());
+        assert!(db.count_text("u", 2, 100, 1000).unwrap());
+        assert!(db.count_text("u", 3, 1000, 1000).unwrap());
     }
 
     #[test]

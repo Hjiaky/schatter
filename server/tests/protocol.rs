@@ -3713,3 +3713,167 @@ async fn frames_that_say_nothing_still_count() {
     let waited = started.elapsed();
     assert!(waited >= Duration::from_millis(1500), "{waited:?}");
 }
+
+// ---- What whoever runs the server sets, and no client can change ----
+
+impl Client {
+    /// Sends `content` as message `id` and returns the server's answer.
+    async fn write(&mut self, channel: &str, id: &str, content: &str) -> Value {
+        self.say(channel, id, content).await;
+        loop {
+            let frame = self.recv().await;
+            if frame["t"] == "error" || (frame["t"] == "message" && frame["m"]["id"] == id) {
+                return frame;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_member_writes_only_so_much_text_a_day() {
+    let (server, mut owner, ready, mut others) =
+        server_with_args(&["--text-daily-kb=1"], &["Mo"]).await;
+    let general = channel_id(&ready, "text");
+    let mo = &mut others[0];
+    let long = "x".repeat(400);
+
+    // A thousand bytes a day: two messages of 400 fit, a third does not.
+    for id in ["firstfirstfirst01", "secondsecondsec02"] {
+        assert_eq!(mo.write(&general, id, &long).await["t"], "message");
+    }
+    let third = mo.write(&general, "thirdthirdthird03", &long).await;
+    assert_eq!(third["code"], "daily_limit", "{third}");
+    assert_eq!(third["ref"], "thirdthirdthird03");
+
+    // A message sent again, because its answer got lost, uses up nothing ...
+    let resent = mo.write(&general, "firstfirstfirst01", &long).await;
+    assert_eq!(resent["code"], "bad_request", "{resent}");
+    // ... and neither does one that is refused for another reason.
+    let unsigned = json!({
+        "t": "send", "channel": general, "id": "unsignedunsigned1", "ts": 1,
+        "content": "y".repeat(150), "sig": "",
+    });
+    mo.send(unsigned).await;
+    assert_eq!(mo.recv_t("error").await["code"], "bad_signature");
+    // 800 of 1000 are used: 150 more still fit.
+    let small = mo
+        .write(&general, "smallsmallsmall04", &"y".repeat(150))
+        .await;
+    assert_eq!(small["t"], "message", "{small}");
+
+    // An edit is text written too: it cannot be the way around.
+    let edit = |c: &Client, content: &str| {
+        let id = "smallsmallsmall04";
+        let sig = c.sign(&auth::edit_payload(
+            &c.server_id,
+            &general,
+            id,
+            1_700_000_000_001,
+            "",
+            content,
+        ));
+        json!({"t": "edit", "channel": general, "id": id, "ts": 1_700_000_000_001i64,
+               "content": content, "sig": sig})
+    };
+    let frame = edit(mo, &"z".repeat(100));
+    mo.send(frame).await;
+    assert_eq!(mo.recv_t("error").await["code"], "daily_limit");
+    let frame = edit(mo, &"z".repeat(50));
+    mo.send(frame).await;
+    assert_eq!(mo.recv_t("edited").await["content"], "z".repeat(50));
+
+    // Everyone has their own day, the owner like anyone else ...
+    assert_eq!(
+        owner.write(&general, "ownerownerowner01", &long).await["t"],
+        "message"
+    );
+    // ... and the count is the member's, not the connection's. (A pause:
+    // by now Mo has also used up how many messages may be sent at once.)
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let key = mo.key.clone();
+    let (mut back, _) = again(&server, &key, "Mo").await;
+    let refused = back.write(&general, "backbackbackback1", "hello").await;
+    assert_eq!(refused["code"], "daily_limit", "{refused}");
+
+    // A new day starts from nothing.
+    database(&server)
+        .execute("UPDATE users SET text_day = text_day - 1", [])
+        .unwrap();
+    let fresh = back.write(&general, "freshfreshfresh01", &long).await;
+    assert_eq!(fresh["t"], "message", "{fresh}");
+}
+
+#[tokio::test]
+async fn text_can_be_left_unlimited() {
+    let (_server, mut owner, ready, _) = server_with_args(&["--text-daily-kb=0"], &[]).await;
+    let general = channel_id(&ready, "text");
+    let answer = owner
+        .write(&general, "nolimitnolimit001", &"x".repeat(4000))
+        .await;
+    assert_eq!(answer["t"], "message", "{answer}");
+}
+
+#[tokio::test]
+async fn the_ban_list_has_an_end() {
+    let (server, mut owner, _ready, _) = server_with_args(&["--max-bans=2"], &[]).await;
+    let someone = || hex::encode(new_key().verifying_key().to_bytes());
+    let (first, second, third) = (someone(), someone(), someone());
+
+    owner.acted(json!({"k": "ban", "user": first})).await;
+    owner.acted(json!({"k": "ban", "user": second})).await;
+    assert_eq!(
+        owner.refused(json!({"k": "ban", "user": third})).await,
+        "bad_request"
+    );
+    // Changing a ban that exists adds none.
+    owner
+        .acted(json!({"k": "ban", "user": first, "reason": "spam"}))
+        .await;
+    // Lifting one makes room for one.
+    owner.acted(json!({"k": "unban", "user": second})).await;
+    owner.acted(json!({"k": "ban", "user": third})).await;
+
+    // One that has run out does not count, and goes when the next is made.
+    let db = database(&server);
+    db.execute("UPDATE bans SET until = 1 WHERE user = ?1", [&first])
+        .unwrap();
+    owner.acted(json!({"k": "ban", "user": second})).await;
+    let left: i64 = db
+        .query_row("SELECT COUNT(*) FROM bans", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 2);
+    assert_eq!(
+        owner.refused(json!({"k": "ban", "user": someone()})).await,
+        "bad_request"
+    );
+}
+
+/// The start of the answer to a plain request on a new connection; empty
+/// if the server closed it without one.
+async fn knock(server: &TestServer) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut tcp = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    let request = "GET /api/info HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    // Refused connections are closed at once: writing may already fail.
+    let _ = tcp.write_all(request.as_bytes()).await;
+    let mut response = Vec::new();
+    let _ = tcp.read_to_end(&mut response).await;
+    String::from_utf8_lossy(&response[..response.len().min(12)]).into_owned()
+}
+
+#[tokio::test]
+async fn an_address_connects_only_so_often() {
+    let server = start(&["--max-connects-per-minute=5"]).await;
+    for n in 0..5 {
+        assert_eq!(knock(&server).await, "HTTP/1.1 200", "connection {n}");
+    }
+    // None of the five is open anymore; the sixth is refused all the same.
+    assert_eq!(knock(&server).await, "");
+    assert_eq!(knock(&server).await, "");
+
+    // With no limit set, there is none.
+    let server = start(&["--max-connects-per-minute=0"]).await;
+    for n in 0..200 {
+        assert_eq!(knock(&server).await, "HTTP/1.1 200", "connection {n}");
+    }
+}

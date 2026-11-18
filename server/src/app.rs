@@ -290,9 +290,13 @@ impl App {
         member_invites: bool,
         voice: VoiceHandle,
     ) -> Self {
-        let ws_limits = cfg
-            .per_forwarded_ip_limit()
-            .map(|per_ip| Limits::new(cfg.max_connections, Some(per_ip)));
+        let ws_limits = cfg.trust_proxy.then(|| {
+            Limits::new(
+                cfg.max_connections,
+                cfg.per_forwarded_ip_limit(),
+                cfg.per_forwarded_ip_rate(),
+            )
+        });
         let icon = db.meta("icon").ok().flatten();
         let desktop = crate::desktop::scan(&cfg.data_dir.join("desktop"));
         Self {
