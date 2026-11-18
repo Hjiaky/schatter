@@ -525,6 +525,16 @@ export class Voice {
     this.settings.save();
   }
 
+  /**
+   * Desktop app on Linux: which programs a share carries the sound of, by the names the app
+   * gave; null for every program. Kept for next time, and heard at once in a running share.
+   */
+  setShareSound(pick: string[] | null): void {
+    this.settings.data.shareSound = pick;
+    this.settings.save();
+    if (this.capture) void window.schatterDesktop?.sharePick?.($state.snapshot(pick)).catch(() => false);
+  }
+
   /** Apply changed resolution / frame rate / sharpness to a running share. */
   async applyScreenSettings(): Promise<void> {
     const video = this.capture?.getVideoTracks()[0];
@@ -1088,7 +1098,9 @@ export class Voice {
       autoGainControl: false,
       restrictOwnAudio: true,
     } as MediaTrackConstraints;
-    const hints = { selfBrowserSurface: 'exclude', systemAudio: 'include' } as DisplayMediaStreamOptions;
+    // A shared window brings its own program's sound where the browser can tell that apart
+    // (`windowAudio`, Chrome on Windows); a shared screen brings the system's.
+    const hints = { selfBrowserSurface: 'exclude', systemAudio: 'include', windowAudio: 'window' } as DisplayMediaStreamOptions;
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getDisplayMedia({ ...hints, video, audio });
@@ -1097,6 +1109,15 @@ export class Voice {
       // Some browsers refuse audio capture outright: share the picture alone.
       stream = await navigator.mediaDevices.getDisplayMedia({ video });
     }
+    // The desktop app on Windows hands over the sound of the whole system, the call included.
+    // Where the browser says it does not keep ours out of it, the people watching would hear
+    // themselves: then rather no sound.
+    const sound = stream.getAudioTracks()[0];
+    if (sound && window.schatterDesktop && (sound.getSettings() as { restrictOwnAudio?: boolean }).restrictOwnAudio === false) {
+      sound.stop();
+      stream.removeTrack(sound);
+      this.notice = 'Shared without sound: this system cannot keep the call out of it.';
+    }
     if (!stream.getAudioTracks().length) await this.addDesktopAudio(stream, audio);
     return stream;
   }
@@ -1104,7 +1125,7 @@ export class Voice {
   /** The desktop app on Linux: the other programs' sound arrives as a microphone the app sets up. */
   private async addDesktopAudio(stream: MediaStream, audio: MediaTrackConstraints): Promise<void> {
     const desktop = window.schatterDesktop;
-    const label = await desktop?.shareAudio(true).catch(() => null);
+    const label = await desktop?.shareAudio(true, $state.snapshot(this.settings.data.shareSound)).catch(() => null);
     if (!desktop || !label) return;
     try {
       // The new device takes a moment to show up.

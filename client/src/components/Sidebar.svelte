@@ -6,6 +6,7 @@
   import { MAX_VOLUME, type ScreenHint } from '../lib/settings.svelte';
   import { shareDetail, shareLine } from '../lib/voice.svelte';
   import { copyText } from '../lib/util';
+  import ShareSound from './ShareSound.svelte';
   import Soundboard from './Soundboard.svelte';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
@@ -532,6 +533,7 @@
           <button class="menu-item" role="menuitem" data-testid="screen-share-motion" onclick={() => share('motion')}>
             A game or video, kept smooth
           </button>
+          <div class="share-sound"><ShareSound /></div>
         </div>
       {/if}
     </div>
@@ -874,6 +876,12 @@
 
   .share-menu .menu-item {
     padding: 0 var(--s2);
+  }
+
+  .share-sound:not(:empty) {
+    margin-top: var(--s1);
+    padding: var(--s2);
+    border-top: 1px solid var(--ring);
   }
 
   .me {

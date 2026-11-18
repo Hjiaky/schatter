@@ -56,6 +56,11 @@ export interface SettingsData {
   screenHint: ScreenHint;
   /** Upper bitrate of a share in Mbit/s; 0 = from resolution and frame rate. */
   screenMbit: number;
+  /**
+   * Desktop app on Linux: the programs whose sound a share carries, by name; null for every
+   * program, none for a silent share.
+   */
+  shareSound: string[] | null;
   /** Playback volume 0..1 of each user's screen audio. */
   screenVolumes: Record<string, number>;
   /** Photos lose the places they remember (GPS, camera) before they are uploaded. */
@@ -89,6 +94,7 @@ const defaults: SettingsData = {
   screenGameFps: 60,
   screenHint: 'detail',
   screenMbit: 0,
+  shareSound: null,
   screenVolumes: {},
   stripLocation: true,
   desktopNoticed: {},
@@ -134,6 +140,8 @@ function load(): SettingsData {
       ([, v]) => typeof v === 'string' && /^\d+\.\d+\.\d+$/.test(v),
     ),
   ) as Record<string, string>;
+  const sound = data.shareSound as unknown;
+  data.shareSound = Array.isArray(sound) ? sound.filter((n): n is string => typeof n === 'string').slice(0, 64) : null;
   // A theme this version does not have (a newer one was here before): the system decides.
   if (!THEMES.some((t) => t.id === data.theme)) data.theme = 'system';
   const a = data.accent as Partial<Accent> | null;

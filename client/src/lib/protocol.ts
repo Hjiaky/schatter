@@ -498,7 +498,15 @@ export interface DesktopBridge {
    * Linux: starts or stops a virtual microphone that carries the sound of the other programs,
    * for a screen share. Resolves to its label, or null where there is none.
    */
-  shareAudio(on: boolean): Promise<string | null>;
+  shareAudio(on: boolean, pick?: string[] | null): Promise<string | null>;
+  /**
+   * Linux: the programs playing sound right now, by the name the sound system knows them
+   * under, each with what it says it plays. Null where sound cannot be picked by program;
+   * absent in an app older than the choice.
+   */
+  shareSources?(): Promise<{ name: string; title: string }[] | null>;
+  /** Which of them a running share carries; null for all. Takes effect at once. */
+  sharePick?(pick: string[] | null): Promise<boolean>;
   /**
    * Linux: whether video is encoded on the graphics card, as asked for (`on`, in effect from the
    * next start) and as the app runs now. Null where the system does that without being asked;

@@ -8,6 +8,7 @@
   import { copyText, formatBytes, shortId } from '../lib/util';
   import Avatar from './Avatar.svelte';
   import Modal from './Modal.svelte';
+  import ShareSound from './ShareSound.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -634,6 +635,7 @@
       {#if voice.shareStats}
         <p class="hint" data-testid="screen-stats">Sending now: {shareDetail(voice.shareStats)}</p>
       {/if}
+      <ShareSound />
       {#if gpu}
         <label class="check">
           <input type="checkbox" data-testid="gpu-encoding" checked={gpu.on} onchange={(e) => void setGpu(e.currentTarget.checked)} />
