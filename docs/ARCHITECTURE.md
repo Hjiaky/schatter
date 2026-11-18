@@ -249,7 +249,8 @@ permissions are **planned**.
 
 ## Security notes
 
-- The server speaks HTTPS itself (TLS 1.3, certificate via ACME, your own, or
+- The server speaks HTTPS itself (TLS 1.3, or 1.2 with a client that has
+  nothing newer; certificate via ACME, your own, or
   self-signed) or sits behind a proxy that does. See [Encryption](#encryption).
 - Voice is encrypted hop by hop (DTLS-SRTP). The server can technically hear
   it, like every SFU without end-to-end encryption. Messages are stored in
@@ -311,15 +312,19 @@ What the rules above amount to today:
 - **Connections.** Capped in total and per client address before any
   request is read, both how many are open and how many are opened in a
   minute (`--max-connects-per-minute`); an IPv6 address counts as its /64
-  network, which is what one subscriber has. Request headers must arrive within 10 seconds, TLS
-  handshakes within 10, and a connection the client sends nothing on is
-  closed after 60. HTTP/1.1 only.
+  network, which is what one subscriber has. Bans of an address and the
+  limit on joins count the same way. Request headers must arrive within 10
+  seconds, TLS handshakes within 10, a piece of an upload within two
+  minutes, and a connection is closed after 60 seconds in which the client
+  neither sent anything nor took anything it was sent. HTTP/1.1 only.
 - **Requests.** Every member has a request budget that every frame they
   send counts against, a ping or a malformed one included; when it is used up
   the server stops reading from them, so a flood backs up into the sender's
   own buffers. Stricter budgets apply to what is stored or fans out to
   everyone: messages, reactions, renames, voice joins, muting, actions, new
-  conversations. The budgets are the member's (`budget.rs`): their
+  conversations; and to what is large to put together: pages of history,
+  lists, the audit log. The frames of clients from before `act` draw on the
+  same budget as `act`. The budgets are the member's (`budget.rs`): their
   connections, at most 8, share them, and a new connection starts with what
   the last one left. Connecting has a budget too, because every arrival is
   sent the whole server and told to everyone.
@@ -327,10 +332,13 @@ What the rules above amount to today:
   lies between 1970 and the last date a browser can show, so a signature the
   server accepted is one every client can check. A member blocks at most
   1000 people and holds at most 50 invites that still work (a moderator
-  1000); the lists of invites and of bans show the newest 1000.
+  1000); the lists of invites and of bans show the newest 1000. A server has
+  at most 500 channels and 250 groups. Names, topics, reasons and file names
+  hold nothing invisible: no direction overrides, no blank fillers.
 - **Text.** The budget for messages is per second, which says nothing about
   a day. What a member writes in a day, in messages and edits, is counted
-  like their uploads and ends at `--text-daily-kb` (5 MB unless set). At
+  like their uploads and ends at `--text-daily-kb` (5 MB unless set); a
+  reaction, and each person a message pings, counts as a hundred bytes. At
   most `--max-bans` bans are in force (10 000 unless set), since any key
   can be banned; one that ran out is forgotten when the next is made.
 - **Set by the operator only.** These limits are start flags or environment
@@ -338,18 +346,38 @@ What the rules above amount to today:
   no role can loosen them.
 - **Memory.** Unsent data per connection is capped at 8 MB; a client that
   does not read what it is sent is disconnected.
+- **Who is in charge.** A timeout takes away deciding for others along
+  with taking part, and leaving does not end it. Someone removed is taken
+  off every access list (a list that named only them is left to the
+  admins, never empty), and the invites they made stop working. A
+  moderator reads in the audit log what was done to people and what was
+  done in channels they can see; each entry records which channel it is
+  about. A block holds for edits and reactions as for messages. An action
+  id stands for one action: used again for another, it is refused.
 - **Voice.** Upstream media is capped per track (voice 640 kbit/s, screen
   video `--screen-max-mbit`), because everything a participant sends is
-  multiplied by the number of listeners. Unauthenticated UDP packets are
-  never answered, so the voice port cannot be used to reflect traffic. The
-  engine contains its own failures: an internal error disconnects voice
-  sessions (clients rejoin) instead of leaving voice dead.
+  multiplied by the number of listeners; every packet counts as its
+  payload and 64 bytes, so empty ones are not free. Media is passed on
+  only within the sender's channel, whatever tracks a receiver still
+  holds, and only to connections that are up. A client has 20 seconds to
+  connect and 15 to answer an offer, or it is disconnected; so is one whose
+  connection has collected 96 tracks, which then starts over. A person has
+  one voice connection, and the engine is told of joins and leaves in the
+  order they happened. Unauthenticated UDP packets are never answered, so
+  the voice port cannot be used to reflect traffic. The engine contains
+  its own failures: an internal error disconnects voice sessions (clients
+  rejoin) instead of leaving voice dead.
+- **Files.** A piece of an upload is read only for a ticket that exists,
+  and dealt with to the end even if its sender goes away, so nothing lies
+  on disk that the quota does not count. Download addresses are never
+  passed on as a referrer.
 - **Storage.** The data directory is created private to the server's user,
   the database file is owner-only. It contains the server's private key.
 
 Known gaps, in the order they should be closed. The first four are about
-who gets in; the rest are what many members at once can still cost the
-server:
+who gets in; five to eight are what many members at once can still cost
+the server; the rest were found reading the server against the rules above
+and are smaller, or would need a change of design:
 
 1. Members can be timed out, kicked and banned, and invites listed and
    revoked. A ban holds a key, and keys are free: what keeps someone out is
@@ -374,7 +402,34 @@ server:
    whole on purpose, because a log with holes proves less.
 8. The limit on new connections counts addresses. Behind a reverse proxy
    without `--trust-proxy` there is one address, the proxy's, and the limit
-   is off; the proxy has to do it.
+   is off; the proxy has to do it. With `--trust-proxy` the server believes
+   the header from whoever reaches its port, so the port must be reachable
+   through the proxy only.
+9. Whoever has many addresses (a /56 or /48 of IPv6 is 256 or 65 536
+   networks) can hold every connection there is, each one kept alive by a
+   byte a minute. Only a limit on larger networks, or a firewall, helps.
+10. A member's download key is one for all files, sits in every file
+    address, and lasts as long as they are connected. Whoever is given one
+    address, or reads it in a proxy's log, can fetch what that member can.
+    A key per file that expires would end that.
+11. Work for the database runs on the threads that also carry voice, and
+    what changes what people may see sends everyone everything at once.
+    An admin's burst of changes, or gap 5, can therefore be heard as
+    stutter. Unsent data is capped per connection, so a member who reads
+    nothing holds eight times 8 MB.
+12. In the voice engine: the library keeps a little state for every stream
+    id a participant has ever sent from, with no end; a participant who can
+    forge source addresses can point their channel's media at a victim
+    (inherent to ICE-lite); and any panic one member can reach in the
+    library disconnects everyone's voice, not only theirs.
+13. A moderator's ban can delete everything the banned person ever wrote,
+    in channels the moderator cannot see as well. The quota for files can
+    be passed by one upload when two finish at once. Being banned in the
+    instant of connecting can leave a connection that hears broadcasts
+    until its first request.
+14. Names may still be made of stacked combining marks, the emoji check
+    lets through a few sequences that look alike or like nothing, and
+    `meta` carries whatever else a client puts in it, up to its 4 kB.
 
 ## Encryption
 

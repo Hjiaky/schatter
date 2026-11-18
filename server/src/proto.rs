@@ -58,6 +58,14 @@ pub const MAX_BLOCKS: usize = 1000;
 /// members may invite, and a moderator or above.
 pub const MAX_INVITES_PER_MEMBER: usize = 50;
 pub const MAX_INVITES_PER_MOD: usize = 1000;
+/// Channels and groups a server can have. Both are listed whole in every
+/// `ready`.
+pub const MAX_CHANNELS: usize = 500;
+pub const MAX_GROUPS: usize = 250;
+/// Bytes of a member's daily text allowance that a reaction, and each
+/// person a message pings, count as: both are rows of their own.
+pub const ROW_COST: usize = 100;
+
 /// Entries in the list of invites and in the list of bans. Both go out as
 /// one frame, which has to stay far below what a connection may have queued.
 pub const MAX_LIST: usize = 1000;
@@ -351,6 +359,10 @@ pub struct AuditEntry {
     pub at: i64,
     pub act: String,
     pub sig: Option<String>,
+    /// The channel the entry is about; decides who reads it, and is not
+    /// itself sent.
+    #[serde(skip)]
+    pub scope: Option<String>,
 }
 
 /// The name behind an id, for authors who are not in the member list.

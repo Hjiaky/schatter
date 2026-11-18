@@ -220,8 +220,14 @@ struct Peer {
     user: String,
     channel: String,
     rtc: Rtc,
-    /// A server offer the client has not answered yet.
-    pending: Option<SdpPendingOffer>,
+    /// A server offer the client has not answered yet, and since when.
+    pending: Option<(SdpPendingOffer, Instant)>,
+    joined: Instant,
+    /// Whether media ever flowed to this peer.
+    connected: bool,
+    /// M-lines the server added to this connection so far. They are never
+    /// taken out again, only stopped.
+    lines: usize,
     /// The m-line carrying this peer's microphone, once negotiated.
     mid_in: Option<Mid>,
     screen: ScreenIn,
@@ -246,6 +252,25 @@ struct Budget {
 
 /// Opus tops out at 510 kbit/s; this is that, with headroom.
 const AUDIO_RATE: f64 = 80_000.0;
+
+/// What every packet counts as besides its payload: about what its headers
+/// take on the wire. Without it a flood of empty packets would cost the
+/// sender's budget nothing and every listener a packet each.
+const PACKET_OVERHEAD: usize = 64;
+
+/// A client answers an offer at once. One that does not has stopped
+/// following who should hear and see what, and is disconnected: its tracks
+/// would stay as they were while everyone around it changes.
+const ANSWER_WITHIN: Duration = Duration::from_secs(15);
+
+/// A connection that carries nothing this long after joining never will.
+/// Until it does, nothing is sent to it, and so nothing is kept for it.
+const CONNECT_WITHIN: Duration = Duration::from_secs(20);
+
+/// M-lines the server adds to one connection before it asks the client to
+/// start over. Every one stays in every offer and answer from then on, so
+/// without an end the answers would outgrow what the server accepts.
+const MAX_LINES: usize = 96;
 
 impl Budget {
     fn new(rate: f64, now: Instant) -> Self {
@@ -432,6 +457,9 @@ impl Engine {
                 tracing::error!("voice engine hit an internal error; resetting all voice sessions");
                 self.queue.clear();
                 self.dirty = false;
+                if let Ok(mut stats) = self.stats.lock() {
+                    stats.clear();
+                }
                 for peer in std::mem::take(&mut self.peers) {
                     self.emit(Event::Closed {
                         session: peer.session,
@@ -455,8 +483,19 @@ impl Engine {
                 channel,
                 offer,
             } => {
-                // A session has at most one voice connection.
+                // A session has at most one voice connection, and so has a
+                // person: whatever else is theirs ends here, whether or not
+                // anyone told the engine.
                 self.remove(session);
+                let theirs: Vec<SessionId> = self
+                    .peers
+                    .iter()
+                    .filter(|p| p.user == user)
+                    .map(|p| p.session)
+                    .collect();
+                for other in theirs {
+                    self.remove(other);
+                }
                 match self.join(session, user, channel, &offer) {
                     Ok(answer) => self.emit(Event::Answer {
                         session,
@@ -564,6 +603,9 @@ impl Engine {
             channel,
             rtc,
             pending: None,
+            joined: Instant::now(),
+            connected: false,
+            lines: 0,
             mid_in: None,
             screen: ScreenIn::new(),
             watching: HashSet::new(),
@@ -597,6 +639,13 @@ impl Engine {
     fn forget(&mut self, session: SessionId) {
         for peer in &mut self.peers {
             peer.watching.remove(&session);
+            // The id is that of their connection to the server and will be
+            // used again if they join another channel: a track that still
+            // waits for them here must not start carrying them from there.
+            // Tracks that are open are stopped by the next negotiation, and
+            // carry nothing until then (see `propagate`).
+            peer.outs
+                .retain(|o| o.origin != session || o.state != OutState::ToOpen);
         }
         if let Ok(mut stats) = self.stats.lock() {
             stats.remove(&session);
@@ -662,11 +711,21 @@ impl Engine {
                 params,
                 packet,
             } => {
-                if self.peers.iter().any(|p| p.session == session && p.gagged) {
+                let Some(sender) = self.peers.iter().find(|p| p.session == session) else {
+                    return;
+                };
+                if sender.gagged {
                     return;
                 }
+                let channel = sender.channel.clone();
                 let now = Instant::now();
                 for peer in &mut self.peers {
+                    // What is said in a channel stays in it. Which tracks a
+                    // peer has follows from that, but only once it answers
+                    // an offer; this holds whether it does or not.
+                    if peer.channel != channel {
+                        continue;
+                    }
                     // Deafened means no sound; pictures still arrive.
                     if peer.session != session && !(peer.deafened && kind != Kind::ScreenVideo) {
                         peer.forward(session, kind, params, &packet, now);
@@ -715,6 +774,20 @@ impl Engine {
     }
 
     fn reap(&mut self) {
+        let now = Instant::now();
+        for peer in &mut self.peers {
+            peer.connected |= peer.rtc.is_connected();
+            let silent = !peer.connected && now.duration_since(peer.joined) >= CONNECT_WITHIN;
+            let unanswered = peer
+                .pending
+                .as_ref()
+                .is_some_and(|(_, since)| now.duration_since(*since) >= ANSWER_WITHIN);
+            if silent {
+                peer.kill("connection_lost");
+            } else if unanswered {
+                peer.kill("negotiation_failed");
+            }
+        }
         let mut i = 0;
         while i < self.peers.len() {
             if self.peers[i].rtc.is_alive() {
@@ -841,8 +914,10 @@ impl Peer {
                     }
                     RtcEvent::RtpPacket(packet) => {
                         if let Some((kind, params)) = self.classify(&packet)
-                            && self.budgets[kind.index()]
-                                .allow(packet.payload.len(), packet.timestamp)
+                            && self.budgets[kind.index()].allow(
+                                packet.payload.len().saturating_add(PACKET_OVERHEAD),
+                                packet.timestamp,
+                            )
                         {
                             queue.push(Propagated::Rtp {
                                 session: self.session,
@@ -891,6 +966,12 @@ impl Peer {
         let InState::Open(video, audio) = self.screen.state else {
             return None;
         };
+        // A share that was stopped, by its owner or because they may no
+        // longer share, is over at once, not when they get round to
+        // answering the offer that takes its slots away.
+        if !self.screen.want {
+            return None;
+        }
         if mid == video {
             let pt = packet.header.payload_type;
             let params = self
@@ -1002,6 +1083,18 @@ impl Peer {
         if !open_screen && !close_screen && !outs_change {
             return None;
         }
+        let adding = self
+            .outs
+            .iter()
+            .filter(|o| o.state == OutState::ToOpen)
+            .count()
+            + if open_screen { 2 } else { 0 };
+        if self.lines.saturating_add(adding) > MAX_LINES {
+            // The client joins again and starts with none.
+            self.kill("renegotiate");
+            return None;
+        }
+        self.lines += adding;
 
         let mut change = self.rtc.sdp_api();
         for out in &mut self.outs {
@@ -1047,14 +1140,14 @@ impl Peer {
             self.kill("negotiation_failed");
             return None;
         };
-        self.pending = Some(pending);
+        self.pending = Some((pending, Instant::now()));
         Some(offer.to_sdp_string())
     }
 
     /// Applies the client's answer. Returns the sessions whose screen this
     /// peer just started receiving and therefore needs a keyframe from.
     fn accept_answer(&mut self, sdp: &str) -> Vec<SessionId> {
-        let Some(pending) = self.pending.take() else {
+        let Some((pending, _)) = self.pending.take() else {
             return Vec::new();
         };
         let result = SdpAnswer::from_sdp_string(sdp)
@@ -1109,6 +1202,11 @@ impl Peer {
         let OutState::Open(mid) = out.state else {
             return;
         };
+        // Whatever is written to a connection that is not up yet waits in it
+        // for as long as it takes, which a client can make forever.
+        if !self.rtc.is_connected() {
+            return;
+        }
 
         // Payload type numbers are per connection; translate.
         let pt_in = packet.header.payload_type;
@@ -1338,6 +1436,126 @@ mod tests {
                 with_pending_offer(&mut engine);
             }
         }
+    }
+
+    /// An engine that tells what it emits.
+    async fn engine_with_events() -> (Engine, mpsc::UnboundedReceiver<Event>) {
+        let mut engine = engine().await;
+        let (events, seen) = mpsc::unbounded_channel();
+        engine.events = events;
+        (engine, seen)
+    }
+
+    fn closed(seen: &mut mpsc::UnboundedReceiver<Event>) -> Vec<(SessionId, String)> {
+        let mut out = Vec::new();
+        while let Ok(event) = seen.try_recv() {
+            if let Event::Closed { session, reason } = event {
+                out.push((session, reason));
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_never_carries_anything_is_ended() {
+        let (mut engine, mut seen) = engine_with_events().await;
+        engine.join(1, "a".into(), "c".into(), OFFER).unwrap();
+        engine.drive();
+        assert_eq!(engine.peers.len(), 1, "given time to connect");
+        // The offer was answered over the WebSocket and no packet ever
+        // came: after the time allowed it is not kept.
+        engine.peers[0].joined = Instant::now() - CONNECT_WITHIN;
+        engine.drive();
+        assert!(engine.peers.is_empty());
+        assert_eq!(closed(&mut seen), [(1, "connection_lost".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn an_offer_left_unanswered_ends_the_connection() {
+        let (mut engine, mut seen) = engine_with_events().await;
+        engine.join(1, "a".into(), "c".into(), OFFER).unwrap();
+        engine.handle_cmd(Cmd::ScreenStart {
+            session: 1,
+            audio: false,
+        });
+        engine.drive();
+        let (_, since) = engine.peers[0].pending.as_mut().expect("an offer is out");
+        *since = Instant::now() - ANSWER_WITHIN;
+        engine.drive();
+        assert!(engine.peers.is_empty());
+        assert_eq!(closed(&mut seen), [(1, "negotiation_failed".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn the_tracks_of_one_connection_have_an_end() {
+        let (mut engine, mut seen) = engine_with_events().await;
+        engine.join(1, "a".into(), "c".into(), OFFER).unwrap();
+        engine.drive();
+        // As many as allowed were added over time; the next ones do not fit.
+        engine.peers[0].lines = MAX_LINES - 1;
+        engine.handle_cmd(Cmd::ScreenStart {
+            session: 1,
+            audio: true,
+        });
+        engine.drive();
+        assert!(engine.peers.is_empty());
+        assert_eq!(closed(&mut seen), [(1, "renegotiate".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn a_person_has_one_connection_whatever_the_order_of_commands() {
+        let (mut engine, _seen) = engine_with_events().await;
+        let join = |session, user: &str| Cmd::Join {
+            session,
+            user: user.into(),
+            channel: "c".into(),
+            offer: OFFER.into(),
+        };
+        engine.handle_cmd(join(1, "a"));
+        engine.handle_cmd(join(2, "b"));
+        // The same person from another connection, with no leave in between.
+        engine.handle_cmd(join(3, "a"));
+        let sessions: Vec<SessionId> = engine.peers.iter().map(|p| p.session).collect();
+        assert_eq!(sessions.len(), 2);
+        assert!(
+            sessions.contains(&2) && sessions.contains(&3),
+            "{sessions:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn what_waits_for_someone_who_left_is_dropped() {
+        let (mut engine, _seen) = engine_with_events().await;
+        engine.join(1, "a".into(), "c".into(), OFFER).unwrap();
+        engine.join(2, "b".into(), "c".into(), OFFER).unwrap();
+        let origin = Published {
+            session: 2,
+            user: "b".into(),
+            channel: "c".into(),
+            voice: true,
+            screen: None,
+        };
+        engine.peers[0]
+            .outs
+            .push(TrackOut::new(&origin, Kind::Voice));
+        // Session 2 leaves; its id comes back when the same connection
+        // joins another channel, and must find nothing waiting for it here.
+        engine.remove(2);
+        assert!(engine.peers[0].outs.is_empty());
+    }
+
+    #[test]
+    fn an_empty_packet_is_not_free() {
+        let now = Instant::now();
+        let mut budget = Budget::new(AUDIO_RATE, now);
+        let mut passed = 0;
+        for _ in 0..100_000 {
+            if budget.allow(PACKET_OVERHEAD, now) {
+                passed += 1;
+            }
+        }
+        // 640 kbit/s buys some 1250 packets with nothing in them, not any number.
+        assert_eq!(passed, (AUDIO_RATE as usize) / PACKET_OVERHEAD);
     }
 
     #[test]

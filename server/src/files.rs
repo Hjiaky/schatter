@@ -192,6 +192,11 @@ impl Tickets {
         Ok(ticket)
     }
 
+    /// Whether `ticket` is one that was handed out and is still open.
+    pub fn known(&self, ticket: &str) -> bool {
+        locked(&self.open).contains_key(ticket)
+    }
+
     /// A ticket nobody will use after all.
     pub fn close(&self, ticket: &str) {
         locked(&self.open).remove(ticket);
@@ -223,7 +228,10 @@ impl Tickets {
     /// being written is left to finish it.
     pub fn expire(&self, store: &Store) {
         locked(&self.open).retain(|ticket, o| {
-            let alive = o.hasher.is_none() || o.started.elapsed() < TICKET_LIFETIME;
+            // One whose piece is being written is left alone, but not for
+            // good: a piece is at most half a megabyte.
+            let age = o.started.elapsed();
+            let alive = age < TICKET_LIFETIME || (o.hasher.is_none() && age < 2 * TICKET_LIFETIME);
             if !alive {
                 let _ = std::fs::remove_file(store.tmp(ticket));
             }

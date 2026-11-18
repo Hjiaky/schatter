@@ -498,7 +498,11 @@ impl App {
 
     /// Removes a connection. Returns whether the user went offline.
     pub fn unregister(&self, session: SessionId) -> bool {
-        self.voice_leave(session);
+        // Said to the engine whatever is known here: a connection that is
+        // gone has no voice, and the engine ignores what it does not know.
+        if !self.voice_leave(session) {
+            self.voice.send(voice::Cmd::Leave { session });
+        }
         let mut hub = self.hub();
         let Some(removed) = hub.sessions.remove(&session) else {
             return false;
@@ -797,33 +801,38 @@ impl App {
                     listen_only,
                 },
             );
+            // Told to the engine while the lock is held, so that it hears
+            // of joins and leaves in the order they happened here. Out of
+            // order it could keep a connection nobody here knows of.
+            if let Some(prev) = &previous {
+                self.voice.send(voice::Cmd::Leave {
+                    session: prev.session,
+                });
+            }
+            self.voice.send(voice::Cmd::Join {
+                session,
+                user: user.to_owned(),
+                channel: channel.to_owned(),
+                offer,
+            });
+            if gagged {
+                self.voice.send(voice::Cmd::SetGagged {
+                    session,
+                    gagged: true,
+                });
+            }
             (previous, gagged)
         };
-        if let Some(prev) = previous {
-            self.voice.send(voice::Cmd::Leave {
-                session: prev.session,
-            });
-            if prev.session != session {
-                // Voice follows the user to the device they joined from last.
-                self.send_to(
-                    prev.session,
-                    &ServerMsg::VoiceClosed {
-                        reason: "moved".into(),
-                    },
-                );
-            }
-        }
-        self.voice.send(voice::Cmd::Join {
-            session,
-            user: user.to_owned(),
-            channel: channel.to_owned(),
-            offer,
-        });
-        if gagged {
-            self.voice.send(voice::Cmd::SetGagged {
-                session,
-                gagged: true,
-            });
+        if let Some(prev) = previous
+            && prev.session != session
+        {
+            // Voice follows the user to the device they joined from last.
+            self.send_to(
+                prev.session,
+                &ServerMsg::VoiceClosed {
+                    reason: "moved".into(),
+                },
+            );
         }
         self.broadcast_channel(
             channel,
@@ -893,9 +902,9 @@ impl App {
             let Some(presence) = hub.voice.remove(&user) else {
                 return false;
             };
+            self.voice.send(voice::Cmd::Leave { session });
             (user, presence.channel)
         };
-        self.voice.send(voice::Cmd::Leave { session });
         self.broadcast_channel(
             &channel,
             &ServerMsg::VoiceState {

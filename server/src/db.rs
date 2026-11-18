@@ -230,7 +230,21 @@ ALTER TABLE users ADD COLUMN upload_bytes INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN text_day   INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN text_bytes INTEGER NOT NULL DEFAULT 0;
 "#,
+    // 12: what a member's request must not have to walk a whole table
+    // for: the messages that ping everyone, the pings of one message, and
+    // the groups of one member. And the channel an audit log entry is
+    // about, which decides who may read it.
+    r#"
+CREATE INDEX messages_mention_all ON messages (channel_id, seq)
+    WHERE mention_all = 1 AND del_ts IS NULL;
+CREATE INDEX mentions_by_message ON mentions (channel, seq);
+CREATE INDEX group_members_by_user ON group_members (user, grp);
+ALTER TABLE audit_log ADD COLUMN scope TEXT;
+"#,
 ];
+
+/// Entries of the audit log read at most to fill one page of it.
+const AUDIT_SCAN: i64 = 20_000;
 
 /// A message as its author sent it, checked and ready to be stored.
 pub struct NewMessage<'a> {
@@ -347,12 +361,26 @@ fn attach_reader_view(conn: &Connection, messages: &mut [Message], me: &str) -> 
 /// One entry of the audit log: who stated what. `sig` is the actor's
 /// signature over [`crate::auth::act_payload`], `None` for the unsigned
 /// frames of clients older than the `act` frame.
+#[derive(Clone, Copy)]
 pub struct Audit<'a> {
     pub id: &'a str,
     pub actor: &'a str,
     pub ts: i64,
     pub act: &'a str,
     pub sig: Option<&'a str>,
+    /// The channel the action is about, if it is about one: a moderator
+    /// reads the entry only if they may see that channel. Set by the
+    /// server; what the actor signed does not always say it.
+    pub scope: Option<&'a str>,
+}
+
+impl<'a> Audit<'a> {
+    pub fn about(self, channel: &'a str) -> Self {
+        Audit {
+            scope: Some(channel),
+            ..self
+        }
+    }
 }
 
 pub fn now_ms() -> i64 {
@@ -611,13 +639,16 @@ impl Db {
     /// Admits someone as a member: a new row, or a former member coming
     /// back (who keeps the id their old messages are signed with).
     /// `invite` records which invite let them in.
+    /// Makes `id` a member, for the first time or again. Someone who comes
+    /// back is a plain member; a timeout that still runs comes back with
+    /// them, or leaving would be the way out of one.
     pub fn admit_user(&self, id: &str, name: &str, invite: Option<&str>) -> Result<()> {
         self.conn().execute(
             "INSERT INTO users (id, name, role, joined_at, invite)
              VALUES (?1, ?2, 'member', ?3, ?4)
              ON CONFLICT (id) DO UPDATE SET
                  name = excluded.name, role = 'member', status = 'member',
-                 muted_until = NULL,
+                 muted_until = CASE WHEN muted_until > ?3 THEN muted_until END,
                  joined_at = excluded.joined_at, invite = excluded.invite",
             params![id, name, now_ms(), invite],
         )?;
@@ -836,14 +867,26 @@ impl Db {
 
     /// Up to `limit` entries older than `before`, newest first, and whether
     /// older ones exist.
-    pub fn audit_log(&self, before: Option<i64>, limit: u32) -> Result<(Vec<AuditEntry>, bool)> {
+    ///
+    /// Only entries `shown` lets through are returned: not every reader may
+    /// know of everything that was done. To find them at most
+    /// [`AUDIT_SCAN`] entries are read, so that a reader who is shown
+    /// little cannot make the server walk the whole log.
+    pub fn audit_log(
+        &self,
+        before: Option<i64>,
+        limit: u32,
+        shown: impl Fn(&AuditEntry) -> bool,
+    ) -> Result<(Vec<AuditEntry>, bool)> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT seq, id, actor, ts, at, act, sig FROM audit_log
+            "SELECT seq, id, actor, ts, at, act, sig, scope FROM audit_log
              WHERE seq < ?1 ORDER BY seq DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![before.unwrap_or(i64::MAX), limit as i64 + 1], |r| {
-            Ok(AuditEntry {
+        let mut rows = stmt.query(params![before.unwrap_or(i64::MAX), AUDIT_SCAN])?;
+        let mut entries = Vec::new();
+        while let Some(r) = rows.next()? {
+            let entry = AuditEntry {
                 seq: r.get(0)?,
                 id: r.get(1)?,
                 actor: r.get(2)?,
@@ -851,12 +894,17 @@ impl Db {
                 at: r.get(4)?,
                 act: r.get(5)?,
                 sig: r.get(6)?,
-            })
-        })?;
-        let mut entries: Vec<AuditEntry> = rows.collect::<rusqlite::Result<_>>()?;
-        let more = entries.len() > limit as usize;
-        entries.truncate(limit as usize);
-        Ok((entries, more))
+                scope: r.get(7)?,
+            };
+            if !shown(&entry) {
+                continue;
+            }
+            if entries.len() == limit as usize {
+                return Ok((entries, true));
+            }
+            entries.push(entry);
+        }
+        Ok((entries, false))
     }
 
     /// Appends `entry` to the audit log and runs `apply` in the same
@@ -870,15 +918,16 @@ impl Db {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let inserted = tx.execute(
-            "INSERT OR IGNORE INTO audit_log (id, actor, ts, at, act, sig)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT OR IGNORE INTO audit_log (id, actor, ts, at, act, sig, scope)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 entry.id,
                 entry.actor,
                 entry.ts,
                 now_ms(),
                 entry.act,
-                entry.sig
+                entry.sig,
+                entry.scope
             ],
         )?;
         if inserted == 0 {
@@ -889,13 +938,15 @@ impl Db {
         Ok(Some(out))
     }
 
-    /// Who made the audit log entry `id`.
-    pub fn audit_actor(&self, id: &str) -> Result<Option<String>> {
+    /// Who made the audit log entry `id`, and what it states.
+    pub fn audit_entry(&self, id: &str) -> Result<Option<(String, String)>> {
         Ok(self
             .conn()
-            .query_row("SELECT actor FROM audit_log WHERE id = ?1", [id], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT actor, act FROM audit_log WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()?)
     }
 
@@ -914,19 +965,19 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// A channel as such, without anyone's read state.
+    /// A channel as such, without anyone's read state or pings. Nearly
+    /// every request asks for one, so it counts nothing.
     pub fn channel(&self, id: &str) -> Result<Option<Channel>> {
         Ok(self
             .conn()
-            .query_row(
-                &format!(
-                    "SELECT {CHANNEL_COLUMNS} FROM channels c
-                     LEFT JOIN read_state rs ON rs.user = ?1 AND rs.channel = c.id
-                     WHERE c.id = ?2"
-                ),
-                ["", id],
-                row_to_channel,
-            )
+            .prepare_cached(
+                "SELECT c.id, c.name, c.kind, c.position,
+                    COALESCE((SELECT MAX(seq) FROM messages m
+                              WHERE m.channel_id = c.id AND m.del_ts IS NULL), 0),
+                    NULL, 0, c.topic
+                 FROM channels c WHERE c.id = ?1",
+            )?
+            .query_row([id], row_to_channel)
             .optional()?)
     }
 
@@ -1082,6 +1133,16 @@ impl Db {
         )?)
     }
 
+    /// How many channels there are, conversations aside.
+    pub fn channel_count(&self) -> Result<usize> {
+        let n: i64 = self.conn().query_row(
+            "SELECT COUNT(*) FROM channels WHERE kind != 'dm'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(usize::try_from(n).unwrap_or(0))
+    }
+
     pub fn groups(&self) -> Result<Vec<Group>> {
         let conn = self.conn();
         let mut stmt = conn.prepare("SELECT id, name, color FROM groups ORDER BY name")?;
@@ -1098,12 +1159,14 @@ impl Db {
     // ---- read state and notification settings ----
 
     /// Remembers how far `user` has read `channel`. It only moves forward,
-    /// and not past what exists. Returns where it stands.
+    /// and not past what exists in that channel: the newest message of the
+    /// whole server is nothing a member is told. Returns where it stands.
     pub fn set_read(&self, user: &str, channel: &str, seq: i64) -> Result<i64> {
         let conn = self.conn();
         conn.execute(
             "INSERT INTO read_state (user, channel, seq)
-             VALUES (?1, ?2, MIN(?3, (SELECT COALESCE(MAX(seq), 0) FROM messages)))
+             VALUES (?1, ?2, MIN(?3, (SELECT COALESCE(MAX(seq), 0) FROM messages
+                                      WHERE channel_id = ?2)))
              ON CONFLICT (user, channel) DO UPDATE SET seq = MAX(seq, excluded.seq)",
             params![user, channel, seq.max(0)],
         )?;
@@ -1417,14 +1480,29 @@ impl Db {
 
     // ---- invites ----
 
-    /// The invites, newest first; at most [`crate::proto::MAX_LIST`].
+    /// The invites: those that still work first, then newest first; at most
+    /// [`crate::proto::MAX_LIST`].
+    pub fn invite_exists(&self, code: &str) -> Result<bool> {
+        Ok(self
+            .conn()
+            .query_row("SELECT 1 FROM invites WHERE code = ?1", [code], |_| Ok(()))
+            .optional()?
+            .is_some())
+    }
+
+    /// The invites: those that still work first, then newest first; at most
+    /// [`crate::proto::MAX_LIST`].
     pub fn invites(&self) -> Result<Vec<InviteInfo>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT code, created_by, created_at, max_uses, uses, expires_at
-             FROM invites ORDER BY created_at DESC LIMIT ?1",
+             FROM invites
+             ORDER BY ((max_uses IS NULL OR uses < max_uses)
+                       AND (expires_at IS NULL OR expires_at > ?2)) DESC,
+                      created_at DESC
+             LIMIT ?1",
         )?;
-        let rows = stmt.query_map([crate::proto::MAX_LIST as i64], |r| {
+        let rows = stmt.query_map(params![crate::proto::MAX_LIST as i64, now_ms()], |r| {
             Ok(InviteInfo {
                 code: r.get(0)?,
                 created_by: r.get(1)?,
@@ -1519,6 +1597,10 @@ pub fn drop_files_of_message(tx: &Connection, msg: &str, keep: &[&str]) -> Resul
     let rows: Vec<(String, String)> = stmt
         .query_map([msg], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
+    // Most messages carry no file, and then no blob lost its last use.
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
     for (id, hash) in rows {
         if !keep.contains(&hash.as_str()) {
             tx.execute("DELETE FROM files WHERE id = ?1", [id])?;
@@ -1606,8 +1688,30 @@ pub fn set_user_gone(conn: &Connection, id: &str, status: &str) -> Result<()> {
         [id, status],
     )?;
     conn.execute("DELETE FROM group_members WHERE user = ?1", [id])?;
-    // Their entries in access lists stay: a list that lost its last entry
-    // would be no list, and the channel would be open to everyone.
+    // They are taken off every access list, or coming back would put them
+    // into the private channels again. A list that names nobody else is
+    // left to the admins: with no entry it would be no list, and the
+    // channel open to everyone.
+    let subject = format!("u:{id}");
+    conn.execute(
+        "INSERT OR IGNORE INTO channel_acl (channel, perm, subject)
+         SELECT a.channel, a.perm, 'r:admin' FROM channel_acl a
+         WHERE a.subject = ?1 AND NOT EXISTS
+             (SELECT 1 FROM channel_acl b
+              WHERE b.channel = a.channel AND b.perm = a.perm AND b.subject != ?1)",
+        [&subject],
+    )?;
+    conn.execute("DELETE FROM channel_acl WHERE subject = ?1", [&subject])?;
+    // The invites they made let nobody in anymore: someone who was removed
+    // must not have left the door open for their next key. They are kept,
+    // because they say how others got here.
+    if status != "left" {
+        conn.execute(
+            "UPDATE invites SET expires_at = ?2
+             WHERE created_by = ?1 AND (expires_at IS NULL OR expires_at > ?2)",
+            params![id, now_ms()],
+        )?;
+    }
     Ok(())
 }
 
@@ -2344,11 +2448,12 @@ mod tests {
             ts: 1,
             act: "{}",
             sig: None,
+            scope: None,
         };
         // A failing action leaves no log entry behind.
         let failed = db.audited(&entry, |_| -> Result<()> { anyhow::bail!("no") });
         assert!(failed.is_err());
-        assert_eq!(db.audit_actor("a1").unwrap(), None);
+        assert_eq!(db.audit_entry("a1").unwrap(), None);
 
         let done = db.audited(&entry, |tx| set_meta(tx, "k", "v")).unwrap();
         assert!(done.is_some());
@@ -2357,7 +2462,13 @@ mod tests {
         let again = db.audited(&entry, |tx| set_meta(tx, "k", "other")).unwrap();
         assert!(again.is_none());
         assert_eq!(db.meta("k").unwrap().as_deref(), Some("v"));
-        assert_eq!(db.audit_actor("a1").unwrap().as_deref(), Some("u"));
+        assert_eq!(
+            db.audit_entry("a1")
+                .unwrap()
+                .map(|(actor, _)| actor)
+                .as_deref(),
+            Some("u")
+        );
     }
 
     #[test]

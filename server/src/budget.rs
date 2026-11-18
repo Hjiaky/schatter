@@ -78,6 +78,9 @@ pub struct Budgets {
     pub actions: TokenBucket,
     pub reactions: TokenBucket,
     pub new_dms: TokenBucket,
+    /// Asking for what is large to put together and to send: a page of
+    /// history, the files of a channel, the audit log, who reacted.
+    pub reads: TokenBucket,
     /// Connections opened. Each one costs a full `ready`, and the first and
     /// the last tell everyone that the member came or went.
     pub logins: TokenBucket,
@@ -95,6 +98,8 @@ impl Budgets {
             reactions: TokenBucket::new(20.0, 2.0),
             // Five new conversations, then one more every two minutes.
             new_dms: TokenBucket::new(5.0, 1.0 / 120.0),
+            // Opening a few channels in a row and scrolling back in one.
+            reads: TokenBucket::new(40.0, 8.0),
             // A browser restoring its tabs, or a bad link: twenty at once,
             // then one every two seconds. The client backs off by itself.
             logins: TokenBucket::new(20.0, 0.5),
@@ -112,6 +117,7 @@ impl Budgets {
             &self.actions,
             &self.reactions,
             &self.new_dms,
+            &self.reads,
             &self.logins,
         ]
         .iter()

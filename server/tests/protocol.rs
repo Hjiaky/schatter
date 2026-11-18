@@ -4379,13 +4379,12 @@ async fn a_crowd_of_broken_clients_breaks_nothing() {
     }
 
     println!("seed {seed}: {:#?}", tally.lock().unwrap());
-    let internal = internal.lock().unwrap();
+    let internal = internal.lock().unwrap().join("\n\n");
     assert!(
         internal.is_empty(),
-        "seed {seed}: the server answered with an internal error:\n{}",
-        internal.join("\n\n")
+        "seed {seed}: the server answered with an internal error:\n{internal}"
     );
-    let panics = PANICS.lock().unwrap();
+    let panics = PANICS.lock().unwrap().clone();
     assert!(
         panics.is_empty(),
         "seed {seed}: the server panicked:\n{panics:#?}"
@@ -4406,4 +4405,426 @@ async fn a_crowd_of_broken_clients_breaks_nothing() {
         answer.to_text().unwrap().contains("\"challenge\""),
         "{answer}"
     );
+}
+
+// ---- What a second reading of the server found ----
+
+impl Client {
+    async fn react_to(&mut self, channel: &str, id: &str, emoji: &str, on: bool, ts: i64) {
+        let sig = self.sign(&auth::react_payload(
+            &self.server_id,
+            channel,
+            id,
+            ts,
+            on,
+            emoji,
+        ));
+        self.send(json!({
+            "t": "react", "channel": channel, "id": id, "emoji": emoji, "on": on,
+            "ts": ts, "sig": sig,
+        }))
+        .await;
+    }
+
+    async fn edit_to(&mut self, channel: &str, id: &str, content: &str, ts: i64) {
+        let sig = self.sign(&auth::edit_payload(
+            &self.server_id,
+            channel,
+            id,
+            ts,
+            "",
+            content,
+        ));
+        self.send(json!({
+            "t": "edit", "channel": channel, "id": id, "ts": ts, "content": content, "sig": sig,
+        }))
+        .await;
+    }
+
+    /// Creates an invite and returns its code.
+    async fn invite(&mut self) -> String {
+        self.act(json!({"k": "invite_create"})).await;
+        self.recv_t("invite").await["code"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+}
+
+#[tokio::test]
+async fn a_timeout_takes_authority_away_and_leaving_does_not_end_it() {
+    let (server, mut owner, ready, mut others) = server_with(&["Ada", "Mo"]).await;
+    let general = channel_id(&ready, "text");
+    let mut mo = others.pop().unwrap();
+    let mut ada = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "role", "user": ada.id, "role": "admin"}))
+        .await;
+    mo.say(&general, "momomomomomomomo1", "hi").await;
+    mo.recv_t("message").await;
+
+    let until = db_now() + 3_600_000;
+    owner
+        .acted(json!({"k": "timeout", "user": ada.id, "until": until}))
+        .await;
+
+    // An admin in a timeout decides nothing for others: not by a signed
+    // action, not by deleting, not by the frames of old clients.
+    assert_eq!(
+        ada.refused(json!({"k": "kick", "user": mo.id})).await,
+        "timed_out"
+    );
+    assert_eq!(
+        ada.refused(json!({"k": "channel_delete", "id": general}))
+            .await,
+        "timed_out"
+    );
+    ada.delete(&general, "momomomomomomomo1").await;
+    assert_eq!(ada.recv_t("error").await["code"], "timed_out");
+    ada.send(json!({"t": "channel_create", "name": "mine", "kind": "text"}))
+        .await;
+    assert_eq!(ada.recv_t("error").await["code"], "timed_out");
+    // Nor do they show everyone a new name.
+    ada.send(json!({"t": "set_name", "name": "Queen"})).await;
+    assert_eq!(ada.recv_t("error").await["code"], "timed_out");
+
+    // Leaving is theirs to do. Coming back does not end the timeout.
+    let code = owner.invite().await;
+    ada.act(json!({"k": "leave"})).await;
+    ada.closed_with().await;
+    let join = Join {
+        name: "Ada",
+        invite: Some(&code),
+        ..Default::default()
+    };
+    let (mut ada, verdict) = Client::connect(&server, ada.key.clone(), join).await;
+    assert_eq!(verdict["t"], "ready", "{verdict}");
+    assert_eq!(verdict["me"]["muted_until"], until);
+    let answer = ada.write(&general, "adaadaadaadaadaa1", "back").await;
+    assert_eq!(answer["code"], "timed_out", "{answer}");
+}
+
+#[tokio::test]
+async fn who_is_removed_is_off_the_lists_and_their_invites_end() {
+    let (server, mut owner, _ready, mut others) = server_with(&["Mo", "Mia"]).await;
+    let mia = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "server_update", "invites_by": "member"}))
+        .await;
+    let mos_invite = mo.invite().await;
+    let owners_invite = owner.invite().await;
+
+    // A channel for Mo alone (and the admins).
+    owner
+        .acted(json!({"k": "channel_create", "name": "private", "kind": "text"}))
+        .await;
+    let ready = owner
+        .resynced(|r| channel_named(r, "private").is_some())
+        .await;
+    let private = channel_named(&ready, "private").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    owner
+        .acted(json!({"k": "acl_set", "channel": private, "perm": "view",
+                      "subjects": [format!("u:{}", mo.id)]}))
+        .await;
+
+    owner.acted(json!({"k": "kick", "user": mo.id})).await;
+    mo.closed_with().await;
+
+    // Mo gets in again, as anyone with an invite does, and is not back in
+    // the private channel.
+    let join = Join {
+        name: "Mo",
+        invite: Some(&owners_invite),
+        ..Default::default()
+    };
+    let (_mo, ready) = Client::connect(&server, mo.key.clone(), join).await;
+    assert_eq!(ready["t"], "ready", "{ready}");
+    assert!(channel_named(&ready, "private").is_none(), "{ready}");
+    // Nor did the channel open to everyone when its list lost its one name.
+    let (_mia, ready) = again(&server, &mia.key, "Mia").await;
+    assert!(channel_named(&ready, "private").is_none(), "{ready}");
+    owner
+        .send(json!({"t": "acl_get", "channel": private}))
+        .await;
+    assert_eq!(
+        owner.recv_t("acl").await["lists"]["view"],
+        json!(["r:admin"])
+    );
+
+    // The invite Mo made before being removed lets nobody in.
+    let join = Join {
+        name: "Mo again",
+        invite: Some(&mos_invite),
+        ..Default::default()
+    };
+    let (_, verdict) = Client::connect(&server, new_key(), join).await;
+    assert_eq!(verdict["code"], "invite_required", "{verdict}");
+}
+
+#[tokio::test]
+async fn old_frames_have_the_budget_of_the_new() {
+    let (_server, mut owner, _ready, _) = server_with(&[]).await;
+    for _ in 0..45 {
+        owner
+            .send(json!({"t": "invite_create", "expires_in": 1}))
+            .await;
+    }
+    owner.send(json!({"t": "members_get", "ids": []})).await;
+    let (mut made, mut refused) = (0, 0);
+    loop {
+        let frame = owner.recv().await;
+        match frame["t"].as_str() {
+            Some("invite") => made += 1,
+            Some("error") => {
+                assert_eq!(frame["code"], "rate_limited", "{frame}");
+                refused += 1;
+            }
+            Some("members") => break,
+            _ => {}
+        }
+    }
+    // Thirty at once is the budget; one was used setting up.
+    assert!((28..=31).contains(&made), "{made} made, {refused} refused");
+    assert_eq!(made + refused, 45);
+}
+
+#[tokio::test]
+async fn the_log_and_presence_keep_what_access_lists_keep() {
+    let (_server, mut owner, _ready, mut others) = server_with(&["Mo", "Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "role", "user": mo.id, "role": "mod"}))
+        .await;
+
+    // A text and a voice channel only admins see.
+    let mut hidden = Vec::new();
+    for (name, kind) in [("secret", "text"), ("backroom", "voice")] {
+        owner
+            .acted(json!({"k": "channel_create", "name": name, "kind": kind}))
+            .await;
+        let ready = owner.resynced(|r| channel_named(r, name).is_some()).await;
+        let id = channel_named(&ready, name).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        owner
+            .acted(json!({"k": "acl_set", "channel": id, "perm": "view", "subjects": ["r:admin"]}))
+            .await;
+        hidden.push(id);
+    }
+    owner
+        .acted(json!({"k": "channel_update", "id": hidden[0], "topic": "the plan"}))
+        .await;
+    owner
+        .acted(json!({"k": "timeout", "user": mia.id, "until": db_now() + 60_000}))
+        .await;
+
+    // The moderator reads of the timeout, and nothing of the channel made
+    // before it was closed to them or of what was done to it since.
+    mo.send(json!({"t": "audit_get"})).await;
+    let log = mo.recv_t("audit").await["entries"].to_string();
+    assert!(log.contains("timeout"), "{log}");
+    for kept in ["the plan", "secret", "backroom", "acl_set"] {
+        assert!(!log.contains(kept), "{kept} in {log}");
+    }
+    owner.send(json!({"t": "audit_get"})).await;
+    let log = owner.recv_t("audit").await["entries"].to_string();
+    assert!(log.contains("the plan") && log.contains("acl_set"), "{log}");
+
+    // The owner sits in the hidden voice channel. Who cannot see it is not
+    // told so by asking how the owner is connected.
+    let offer = include_str!("fixtures/chrome_offer.sdp");
+    owner
+        .send(json!({"t": "voice_join", "channel": hidden[1], "sdp": offer}))
+        .await;
+    owner.recv_t("voice_answer").await;
+    mia.send(json!({"t": "presence_get", "user": owner.id}))
+        .await;
+    let presence = mia.recv_t("presence").await["presence"].clone();
+    assert_eq!(presence["voice"], Value::Null, "{presence}");
+    assert_eq!(presence["devices"], 1);
+    owner
+        .send(json!({"t": "presence_get", "user": owner.id}))
+        .await;
+    let presence = owner.recv_t("presence").await["presence"].clone();
+    assert!(presence["voice"]["since"].is_number(), "{presence}");
+}
+
+#[tokio::test]
+async fn a_block_holds_for_edits_and_reactions_too() {
+    let (_server, _owner, _, mut others) = server_with(&["Mia", "Max"]).await;
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    mia.send(json!({"t": "dm_open", "user": max.id})).await;
+    let dm = mia.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    mia.say(&dm, "privateprivate01", "hello").await;
+    mia.recv_t("message").await;
+    max.recv_t("message").await;
+
+    max.send(json!({"t": "block", "user": mia.id, "on": true}))
+        .await;
+    max.recv_t("dm_settings").await;
+
+    // A new message was refused before; an old one rewritten, or a
+    // reaction, reaches Max just the same and is refused just the same.
+    mia.edit_to(
+        &dm,
+        "privateprivate01",
+        "you will read this",
+        1_700_000_000_005,
+    )
+    .await;
+    assert_eq!(mia.recv_t("error").await["code"], "blocked");
+    mia.react_to(&dm, "privateprivate01", "👍", true, 1_700_000_000_006)
+        .await;
+    assert_eq!(mia.recv_t("error").await["code"], "blocked");
+    max.expect_no("edited").await;
+}
+
+#[tokio::test]
+async fn an_action_id_stands_for_one_action() {
+    let (server, mut owner, _ready, _) = server_with(&[]).await;
+    let id = auth::random_hex::<10>();
+    let ts = 1_700_000_000_000i64;
+    let state = async |owner: &mut Client, act: Value| {
+        let act = act.to_string();
+        let sig = owner.sign(&auth::act_payload(&owner.server_id, &id, ts, &act));
+        owner
+            .send(json!({"t": "act", "id": id, "ts": ts, "act": act, "sig": sig}))
+            .await;
+        loop {
+            let frame = owner.recv().await;
+            if frame["t"] == "acted" || frame["t"] == "error" {
+                return frame;
+            }
+        }
+    };
+    let first = json!({"k": "group_create", "name": "one"});
+    assert_eq!(state(&mut owner, first.clone()).await["t"], "acted");
+    // Sent again, because the answer got lost: confirmed, done once.
+    assert_eq!(state(&mut owner, first).await["t"], "acted");
+    // The same id for something else was not done, and is not confirmed.
+    let other = state(&mut owner, json!({"k": "group_create", "name": "two"})).await;
+    assert_eq!(other["code"], "bad_request", "{other}");
+    let groups: i64 = database(&server)
+        .query_row("SELECT COUNT(*) FROM groups", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(groups, 1);
+}
+
+#[tokio::test]
+async fn more_things_have_an_end() {
+    let (server, mut owner, ready, mut others) =
+        server_with_args(&["--text-daily-kb=1"], &["Mo"]).await;
+    let general = channel_id(&ready, "text");
+    let mo = &mut others[0];
+    let db = database(&server);
+    let now = 1_700_000_000_000i64;
+
+    // An invite can be revoked however many were made after it.
+    let old = owner.invite().await;
+    for n in 0..1100 {
+        db.execute(
+            "INSERT INTO invites (code, created_by, created_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params![format!("newer{n}"), owner.id, db_now() + 1000 + n],
+        )
+        .unwrap();
+    }
+    owner
+        .acted(json!({"k": "invite_revoke", "code": old}))
+        .await;
+
+    // How far one has read is counted in the channel, not in the server.
+    owner
+        .acted(json!({"k": "channel_create", "name": "quiet", "kind": "text"}))
+        .await;
+    let ready = owner
+        .resynced(|r| channel_named(r, "quiet").is_some())
+        .await;
+    let quiet = channel_named(&ready, "quiet").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    owner.say(&general, "elsewhere0000001", "hi").await;
+    owner.recv_t("message").await;
+    mo.send(json!({"t": "read", "channel": quiet, "seq": i64::MAX}))
+        .await;
+    assert_eq!(mo.recv_t("read").await["seq"], 0);
+
+    // A reaction is stored like a short message, and counted like one:
+    // with a thousand bytes a day, ten of them.
+    let emoji = [
+        "👍", "🎉", "🔥", "😀", "😎", "🙈", "🚀", "🌈", "🍕", "🎈", "🎁",
+    ];
+    for (n, e) in emoji.iter().enumerate() {
+        mo.react_to(&general, "elsewhere0000001", e, true, now + n as i64)
+            .await;
+    }
+    mo.send(json!({"t": "members_get", "ids": []})).await;
+    let mut refused = 0;
+    loop {
+        let frame = mo.recv().await;
+        if frame["t"] == "error" {
+            assert_eq!(frame["code"], "daily_limit", "{frame}");
+            refused += 1;
+        } else if frame["t"] == "members" {
+            break;
+        }
+    }
+    assert_eq!(refused, 1, "eleven were added, ten fit");
+
+    // Channels and groups.
+    for n in 0..500 {
+        db.execute(
+            "INSERT INTO channels (id, name, kind, position, created_at)
+             VALUES (?1, 'many', 'text', 0, 0)",
+            [format!("many{n:020}")],
+        )
+        .unwrap();
+        if n < 250 {
+            db.execute(
+                "INSERT INTO groups (id, name) VALUES (?1, 'many')",
+                [format!("many{n:012}")],
+            )
+            .unwrap();
+        }
+    }
+    assert_eq!(
+        owner
+            .refused(json!({"k": "channel_create", "name": "one more", "kind": "text"}))
+            .await,
+        "bad_request"
+    );
+    assert_eq!(
+        owner
+            .refused(json!({"k": "group_create", "name": "one more"}))
+            .await,
+        "bad_request"
+    );
+}
+
+#[tokio::test]
+async fn a_piece_for_no_ticket_is_refused_before_it_is_read() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let server = start(&[]).await;
+    let mut tcp = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    // Half a megabyte is announced and never sent. The answer does not wait
+    // for it, and so no memory is held for it.
+    let request = "PUT /api/upload/nosuchticket?at=0 HTTP/1.1\r\nHost: localhost\r\n\
+                   Content-Length: 524288\r\n\r\n";
+    tcp.write_all(request.as_bytes()).await.unwrap();
+    let mut head = [0u8; 12];
+    tokio::time::timeout(Duration::from_secs(3), tcp.read_exact(&mut head))
+        .await
+        .expect("an answer without the body")
+        .unwrap();
+    assert_eq!(&head, b"HTTP/1.1 404");
 }

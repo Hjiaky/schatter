@@ -5,7 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Json, Response};
@@ -71,14 +71,33 @@ async fn ws_upgrade(
 ) -> Response {
     // Behind a proxy the connection limit per address cannot be applied
     // when the connection is accepted, so it is applied here. A request
-    // without the header did not come through the proxy and is not counted.
-    let forwarded = forwarded_ip(&headers).filter(|_| app.cfg.trust_proxy);
+    // that does not say whom it is for (it did not come through the proxy,
+    // or the proxy does not set the header) counts as whoever sent it:
+    // leaving the header out must not be a way to go uncounted and
+    // unbannable.
+    let forwarded = app.cfg.trust_proxy.then(|| {
+        forwarded_ip(&headers).unwrap_or_else(|| {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                tracing::warn!(
+                    "--trust-proxy is set, but a connection came without a usable \
+                     X-Forwarded-For header; it is counted as {}",
+                    peer.ip()
+                );
+            });
+            peer.ip().to_canonical()
+        })
+    });
     // Who is connecting, as well as we know: behind a proxy that is not
-    // trusted to say, nobody in particular.
+    // trusted to say, nobody in particular. An IPv6 address stands for its
+    // network, here as where connections are counted: a ban of an address
+    // or a limit on joins that one could step around by taking the next of
+    // 2^64 addresses would be none.
     let ip = match app.cfg.behind_proxy() {
         true => forwarded,
         false => Some(peer.ip().to_canonical()),
-    };
+    }
+    .map(crate::limits::group);
     let admission = match (&app.ws_limits, forwarded) {
         (Some(limits), Some(ip)) => match limits.admit(ip) {
             Some(admission) => Some(admission),
@@ -287,6 +306,12 @@ async fn download(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=31536000, immutable"),
     );
+    // The address holds the member's key: nothing shown from here (a link
+    // in a PDF, say) may pass it on.
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
     // The page may come from another server's address; the key is the protection.
     h.insert(
         header::ACCESS_CONTROL_ALLOW_ORIGIN,
@@ -354,6 +379,10 @@ async fn desktop(State(app): State<Arc<App>>, path: Option<Path<String>>) -> Res
     response
 }
 
+/// How long one piece of an upload may take to arrive. Half a megabyte in
+/// two minutes is 35 kbit/s.
+const PIECE_WITHIN: std::time::Duration = std::time::Duration::from_secs(120);
+
 #[derive(serde::Deserialize)]
 struct At {
     at: u64,
@@ -365,15 +394,34 @@ async fn upload(
     State(app): State<Arc<App>>,
     Path(ticket): Path<String>,
     Query(At { at }): Query<At>,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     use crate::files::Piece;
     let cors = [(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")];
-    match app
-        .tickets
-        .put(&app.files, &app.db, &ticket, at, &body)
-        .await
-    {
+    // The ticket before the body: anyone can send a request here, and only
+    // who holds a ticket gets half a megabyte of memory for it.
+    if !app.tickets.known(&ticket) {
+        // Where abandoned uploads are noticed when no one begins another.
+        app.tickets.expire(&app.files);
+        return (StatusCode::NOT_FOUND, cors).into_response();
+    }
+    // And not for as long as they like: a piece that trickles in holds
+    // that memory and a connection.
+    let read = axum::body::to_bytes(body, crate::proto::UPLOAD_CHUNK);
+    let body = match tokio::time::timeout(PIECE_WITHIN, read).await {
+        Ok(Ok(body)) => body,
+        Ok(Err(_)) => return (StatusCode::PAYLOAD_TOO_LARGE, cors).into_response(),
+        Err(_) => return (StatusCode::REQUEST_TIMEOUT, cors).into_response(),
+    };
+    // In a task of its own: a request is dropped when its client goes
+    // away, and a piece that is half dealt with (written, but the file not
+    // yet kept and recorded) would leave bytes on disk that nothing counts.
+    let stored = tokio::spawn(async move {
+        app.tickets
+            .put(&app.files, &app.db, &ticket, at, &body)
+            .await
+    });
+    match stored.await.unwrap_or(Piece::Unknown) {
         Piece::Stored => (StatusCode::NO_CONTENT, cors).into_response(),
         Piece::Done => (StatusCode::CREATED, cors).into_response(),
         Piece::WrongOffset(at) => (

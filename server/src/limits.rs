@@ -41,7 +41,7 @@ pub struct Limits {
 /// Whose connections are counted together: an IPv4 address, or the /64
 /// network of an IPv6 address. A /64 is what one subscriber is given, and
 /// whoever has one has more addresses in it than could ever be counted.
-fn group(ip: IpAddr) -> IpAddr {
+pub fn group(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v6) => {
             let s = v6.segments();
@@ -234,6 +234,33 @@ impl<T: AsyncRead + Unpin> AsyncRead for Guarded<T> {
     }
 }
 
+impl<T> Guarded<T> {
+    /// After a write: progress is not idleness. No progress is watched by
+    /// the same clock as reading, because a connection in the middle of a
+    /// response may not be read from at all: a client that asks for a file
+    /// and then takes none of it would otherwise hold its place for good.
+    fn wrote(
+        &mut self,
+        wrote: Poll<io::Result<usize>>,
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<usize>> {
+        match wrote {
+            Poll::Ready(Ok(n)) if n > 0 => {
+                self.idle.as_mut().reset(Instant::now() + IDLE_TIMEOUT);
+                Poll::Ready(Ok(n))
+            }
+            Poll::Pending => match self.idle.as_mut().poll(cx) {
+                Poll::Ready(()) => Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "connection takes nothing",
+                ))),
+                Poll::Pending => Poll::Pending,
+            },
+            other => other,
+        }
+    }
+}
+
 impl<T: AsyncWrite + Unpin> AsyncWrite for Guarded<T> {
     fn poll_write(
         mut self: Pin<&mut Self>,
@@ -244,10 +271,7 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Guarded<T> {
         // is not cut; one that takes nothing still is.
         let this = &mut *self;
         let wrote = Pin::new(&mut this.inner).poll_write(cx, buf);
-        if matches!(wrote, Poll::Ready(Ok(n)) if n > 0) {
-            this.idle.as_mut().reset(Instant::now() + IDLE_TIMEOUT);
-        }
-        wrote
+        this.wrote(wrote, cx)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -265,10 +289,7 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Guarded<T> {
     ) -> Poll<io::Result<usize>> {
         let this = &mut *self;
         let wrote = Pin::new(&mut this.inner).poll_write_vectored(cx, bufs);
-        if matches!(wrote, Poll::Ready(Ok(n)) if n > 0) {
-            this.idle.as_mut().reset(Instant::now() + IDLE_TIMEOUT);
-        }
-        wrote
+        this.wrote(wrote, cx)
     }
 
     fn is_write_vectored(&self) -> bool {
@@ -315,6 +336,17 @@ mod tests {
     async fn assert_still_open(conn: &mut Guarded<tokio::io::DuplexStream>) {
         let read = tokio::time::timeout(Duration::from_secs(1), conn.read(&mut [0])).await;
         assert!(read.is_err(), "closed: {read:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_that_takes_nothing_is_closed() {
+        // The peer never reads: the pipe of 64 bytes fills, and the write
+        // that then waits is given up after the timeout, read from or not.
+        let (ours, _theirs) = duplex(64);
+        let mut conn = guarded(ours).await;
+        conn.write_all(&[0; 64]).await.unwrap();
+        let err = conn.write_all(&[0; 64]).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     }
 
     #[tokio::test(start_paused = true)]
