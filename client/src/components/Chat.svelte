@@ -852,6 +852,19 @@
       background: none;
       box-shadow: none;
     }
+
+    /* The reactions hang half below their row; the toolbar comes after them. */
+    .msg.reacted .tools {
+      margin-top: calc(var(--h-chip) / 2 + var(--s1));
+    }
+  }
+
+  /* The reactions of the row above hang where the toolbar would ride, when the
+     row follows without a gap: it stays inside its own row there. */
+  @media (hover: hover) {
+    :global(.msg.reacted) + .msg:not(.head) .tools {
+      transform: none;
+    }
   }
 
   .msg.ping {

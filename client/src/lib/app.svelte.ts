@@ -31,6 +31,8 @@ export type Dialog =
   | { kind: 'files'; conn: ServerConn; channel?: string }
   | { kind: 'confirm'; title: string; body: string; action: string; danger?: boolean; run: () => void };
 
+const UPDATE_CHECK_MS = 5 * 60 * 1000;
+
 function originBase(): string | null {
   if (location.protocol !== 'http:' && location.protocol !== 'https:') return null;
   return location.origin;
@@ -56,6 +58,7 @@ export class App {
     isViewing: (conn, channelId) =>
       this.focused && this.active === conn && conn.activeChannel === channelId && this.dialog === null,
     onReady: (conn) => {
+      void this.checkUpdate();
       this.voice.onConnReady(conn);
       // The picture goes with the identity: a server that has none of us yet gets it.
       if (this.avatar && !conn.me?.avatar) conn.setAvatar(this.avatar);
@@ -113,8 +116,32 @@ export class App {
     });
 
     this.bridgeDesktop();
+    void this.checkUpdate();
+    setInterval(() => void this.checkUpdate(), UPDATE_CHECK_MS);
 
     if (this.identity.name) this.start();
+  }
+
+  /** The browser only: the server this page came from now serves another build of it. */
+  updateReady = $state(false);
+  /** Told once and put off: this page does not ask again. */
+  private updateLater = false;
+
+  putOffUpdate(): void {
+    this.updateLater = true;
+    this.updateReady = false;
+  }
+
+  /** Asked at the start, whenever a server connection comes up, and every few minutes. */
+  async checkUpdate(): Promise<void> {
+    // The dev server proxies to a server with a build of its own.
+    if (this.updateReady || this.updateLater || import.meta.env.DEV || !originBase()) return;
+    try {
+      const info = (await (await fetch('/api/info', { cache: 'no-store' })).json()) as { build?: unknown };
+      this.updateReady = typeof info.build === 'string' && info.build !== __APP_BUILD__;
+    } catch {
+      /* out of reach: the next check asks again */
+    }
   }
 
   /** Saved global keys that the desktop could not register (another program holds them). */

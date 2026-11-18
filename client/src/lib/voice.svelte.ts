@@ -288,8 +288,8 @@ export class Voice {
    */
   private staleCloses = 0;
   private watchdog: ReturnType<typeof setTimeout> | null = null;
-  /** Our display capture while sharing. */
-  private capture: MediaStream | null = null;
+  /** Our display capture while sharing. Our own preview reads it; that sends nothing more. */
+  capture = $state.raw<MediaStream | null>(null);
   private screenVideo: RTCRtpTransceiver | null = null;
   private screenAudio: RTCRtpTransceiver | null = null;
   private screenCodec: 'VP8' | 'H264' = 'VP8';
@@ -358,7 +358,7 @@ export class Voice {
     this.channelId = null;
     this.status = 'idle';
     this.error = null;
-    if (wasConnected) this.blip('leave');
+    if (wasConnected) this.cue('leave');
   }
 
   setMuted(muted: boolean): void {
@@ -821,7 +821,7 @@ export class Voice {
       this.channelId = null;
       this.status = 'idle';
       this.error = CLOSED_ON_PURPOSE[reason] ?? null;
-      this.blip('leave');
+      this.cue('leave');
       return;
     }
     void this.recover(false, `Voice connection closed (${reason}).`);
@@ -860,11 +860,12 @@ export class Voice {
       return;
     }
     const wasHere = prev?.channel === this.channelId;
-    if (here && !wasHere) this.blip('join');
+    if (here && !wasHere) this.cue('join');
     if (!here && wasHere) {
-      this.blip('leave');
+      this.cue('leave');
       this.removeRemote(state.user);
     }
+    if (here && wasHere && state.screen && !prev?.screen) this.cue('stream');
     // A watched screen that ended, or whose owner left, closes by itself.
     if (this.watching[state.user] && (!here || !state.screen)) this.unwatchLocal(state.user);
   }
@@ -1084,7 +1085,7 @@ export class Voice {
         this.rejoinUsed = false;
         if (!this.announced) {
           this.announced = true;
-          this.blip('join');
+          this.cue('join');
         }
         break;
       case 'disconnected':
@@ -1585,8 +1586,8 @@ export class Voice {
     }, 50);
   }
 
-  /** Short, soft notification tone for joins and leaves. */
-  private blip(kind: 'join' | 'leave'): void {
+  /** Short tone for someone joining, leaving, or starting to share their screen. */
+  cue(kind: 'join' | 'leave' | 'stream'): void {
     if (!this.settings.data.sounds) return;
     const ctx = this.ensureContext();
     if (!ctx || ctx.state !== 'running') return;
@@ -1594,21 +1595,26 @@ export class Voice {
       const t0 = ctx.currentTime;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      const [from, to] = kind === 'join' ? [520, 780] : [600, 400];
+      const [from, to, length] = { join: [520, 780, 0.16], leave: [600, 400, 0.16], stream: [440, 880, 0.26] }[kind];
+      // Not part of any voice or screen level: the tones have their own.
+      const peak = Math.max(0.0002, CUE_PEAK * Math.min(1, Math.max(0, this.settings.data.cueVolume)));
       osc.type = 'sine';
       osc.frequency.setValueAtTime(from, t0);
-      osc.frequency.exponentialRampToValueAtTime(to, t0 + 0.11);
+      osc.frequency.exponentialRampToValueAtTime(to, t0 + length - 0.05);
       gain.gain.setValueAtTime(0.0001, t0);
-      gain.gain.exponentialRampToValueAtTime(0.07, t0 + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.16);
+      gain.gain.exponentialRampToValueAtTime(peak, t0 + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + length);
       osc.connect(gain).connect(ctx.destination);
       osc.start(t0);
-      osc.stop(t0 + 0.18);
+      osc.stop(t0 + length + 0.02);
     } catch {
       /* sounds are best effort */
     }
   }
 }
+
+/** Gain of a tone at full volume. The default volume gives 0.3; it was 0.07 and too quiet to notice. */
+const CUE_PEAK = 0.5;
 
 /**
  * Whose screen a stream is, or null if it is a voice. Screen streams are

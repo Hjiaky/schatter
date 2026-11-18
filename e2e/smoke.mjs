@@ -239,6 +239,23 @@ try {
   await chip.filter({ hasText: '1' }).waitFor();
   await chip.click();
   await formatted.getByTestId('reaction').filter({ hasText: '2' }).waitFor();
+  // The toolbar of the row below must not cover the reactions that hang above it.
+  // Only a row that continues its author's last one lies close enough to do so.
+  const noted = messageRow(gus, 'Noted.');
+  await noted.hover();
+  await noted.getByTestId('message-react').click();
+  await gus.getByTestId('emoji-search').fill('thumbs up');
+  await gus.getByTestId('emoji-picker').getByRole('button', { name: 'thumbs up' }).click();
+  await noted.getByTestId('reaction').waitFor();
+  await say(gus, 'And one more thing.');
+  const below = gus.locator('.msg.reacted + .msg:not(.head)').first();
+  await below.hover();
+  const clash = await below.evaluate((row) => {
+    const chips = row.previousElementSibling.querySelector('.reactions').getBoundingClientRect();
+    const tools = row.querySelector('.tools').getBoundingClientRect();
+    return tools.top < chips.bottom - 0.5 ? `${tools.top} < ${chips.bottom}` : '';
+  });
+  if (clash) throw new Error(`the toolbar covers the reactions of the row above: ${clash}`);
   await formatted.hover();
   await shot(gus, 'reactions');
   step('reactions are counted for everyone');
@@ -639,9 +656,26 @@ try {
   await olivia.waitForFunction(() => window.__schatter.voice.micVoice);
   await olivia.getByTestId('mic-meter').scrollIntoViewIfNeeded();
   await shot(olivia, 'mic-test');
+  const version = await olivia.getByTestId('version').innerText();
+  if (!/^Schatter \d+\.\d+\.\d+, build \w+$/.test(version.trim())) throw new Error(`no version in the settings: ${version}`);
   await olivia.keyboard.press('Escape');
   await olivia.waitForFunction(() => window.__schatter.voice.micLevel === null);
   step('the microphone test shows the level and ends with the settings');
+
+  // The server says which client it serves; a page that is another build offers a reload.
+  if (await olivia.getByTestId('update-notice').count()) throw new Error('an update is offered for the build that is running');
+  await olivia.route('**/api/info', async (route) => {
+    const info = await (await route.fetch()).json();
+    if (typeof info.build !== 'string') throw new Error('the server does not say which client it serves');
+    await route.fulfill({ json: { ...info, build: 'another' } });
+  });
+  await olivia.evaluate(() => window.__schatter.checkUpdate());
+  await olivia.getByTestId('update-notice').waitFor();
+  await shot(olivia, 'update-notice');
+  await olivia.getByTestId('update-notice').getByText('Later').click();
+  await olivia.getByTestId('update-notice').waitFor({ state: 'detached' });
+  await olivia.unroute('**/api/info');
+  step('the settings name the version; a newer client on the server is announced');
 
   await olivia.getByTestId('channel-Lounge').click();
   await connected(olivia);
@@ -829,6 +863,27 @@ try {
   await mei.getByTestId(`screen-watch-${oliviaId}`).click();
   await playing(mei, oliviaId);
   step('a second viewer joining later gets the picture too');
+
+  // Everyone who sees the screen sees who watches it; so does the person sharing, on their preview.
+  for (const page of [gus, mei, olivia]) {
+    const badge = page.getByTestId(`viewers-${oliviaId}`);
+    await page.waitForFunction((el) => el?.textContent.trim().startsWith('2'), await badge.elementHandle());
+    const label = await badge.getAttribute('aria-label');
+    if (!/^Watching: .+, .+$/.test(label)) throw new Error(`the viewers are not named: ${label}`);
+  }
+  await olivia.waitForFunction(() => {
+    const c = document.querySelector('[data-testid="share-preview"] canvas');
+    return c && c.width > 16 && c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 !== 3 && v > 0);
+  });
+  await shot(olivia, 'share-preview');
+  await olivia.getByTestId('share-preview').click();
+  await olivia.waitForFunction(() => document.querySelector('[data-testid="share-preview-live"]')?.videoWidth > 0);
+  await olivia.keyboard.press('Escape');
+  await mei.getByTestId(`screen-close-${oliviaId}`).click({ force: true });
+  await olivia.waitForFunction((id) => document.querySelector(`[data-testid="viewers-${id}"]`)?.textContent.trim().startsWith('1'), oliviaId);
+  await mei.getByTestId(`screen-watch-${oliviaId}`).click();
+  await playing(mei, oliviaId);
+  step('the viewers of a screen are counted and named; the sharer sees a preview and can open it');
   await gus.waitForTimeout(600);
   await shot(gus, 'screen-share');
 
@@ -918,6 +973,7 @@ try {
   await tile(gus, oliviaId).waitFor({ state: 'detached' });
   await tile(mei, oliviaId).waitFor({ state: 'detached' });
   await hears(gus, oliviaId);
+  await olivia.getByTestId('share-preview').waitFor({ state: 'detached' });
   step('stopping the share removes it for everyone; voice continues');
 
   await gus.getByTestId('voice-mute').click();
@@ -1051,11 +1107,13 @@ try {
   if (early?.[0] !== other || early?.[1] !== '250') throw new Error(`before the app started the page wore ${early}, not ${other} with hue 250`);
   step('a theme and an accent of one\'s own are worn at once, and after a reload before the app starts');
 
-  if (shots) {
+  {
     const phone = await browser.newContext({
       viewport: { width: 390, height: 780 },
       deviceScaleFactor: 2,
       colorScheme: 'light',
+      hasTouch: true,
+      isMobile: true,
     });
     await wearTheme(phone);
     const page = await phone.newPage();
@@ -1066,6 +1124,20 @@ try {
     await page.getByTestId('composer').waitFor();
     await messageRow(page, 'Nothing to add').waitFor();
     await shot(page, 'main-phone-light');
+    const last = messageRow(page, 'Nothing to add');
+    await last.getByTestId('message-react').click();
+    await page.getByTestId('emoji-search').fill('thumbs up');
+    await page.getByTestId('emoji-picker').getByRole('button', { name: 'thumbs up' }).click();
+    const reacted = page.locator('.msg.reacted').first();
+    await reacted.waitFor();
+    const clash = await reacted.evaluate((row) => {
+      if (!matchMedia('(hover: none)').matches) return 'this is not a touch page';
+      const chips = row.querySelector('.reactions').getBoundingClientRect();
+      const tools = row.querySelector('.tools').getBoundingClientRect();
+      return tools.top < chips.bottom - 0.5 ? 'the toolbar overlaps the reactions' : '';
+    });
+    if (clash) throw new Error(`on a phone: ${clash}`);
+    step('on a phone the toolbar sits under the reactions');
     await phone.close();
   }
 

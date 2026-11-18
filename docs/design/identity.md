@@ -311,7 +311,7 @@ edge, moved by half of itself", never a number of pixels.
 
 | Control | Rides | How |
 |---|---|---|
-| Message toolbar | Top edge of the row, at the end of the line | `top: 0; transform: translateY(-50%)`. Appears on hover and focus (L5) |
+| Message toolbar | Top edge of the row, at the end of the line | `top: 0; transform: translateY(-50%)`. Appears on hover and focus (L5). It lies over two rows of different tone, so it keeps its own hairline (`--ring`) in place of the ground-coloured ring. Under a row with reactions that it follows without a gap, it stays inside its own row: the reactions hang there |
 | Reactions | Bottom edge of the row, where the writing starts | The row ends at the middle of the chips (`margin-bottom` of half a chip on the row, the same negative on the reactions) and keeps the other half free below, so nothing is ever covered. The row grows by half a chip instead of a whole one |
 | Add a reaction | Last in the row of reactions | Shown once a message has a reaction |
 | Unread count on a server | The rim of the round picture | `--ground: var(--surface-rail)` |
@@ -326,7 +326,7 @@ is a line of writing above the composer with the way back underlined (D7). One e
 send, keeps its reactions inside the row: the warning comes last and must not be overlapped.
 
 **Touch.** Without hover the toolbar is in the flow and always visible, as before. Reactions are
-always visible anyway.
+always visible anyway; the toolbar starts below them, not below the row's edge.
 
 **Later candidates**, if they are ever built: a presence dot on an avatar, a "new messages"
 marker. The day label is not one: there is no line between days to ride (L1).
@@ -433,8 +433,9 @@ Decided by the builder, open to objection:
    icons in the tray and the launcher) was written without Electron at hand; `npm run check` in
    `desktop/` and the hand checks in `docs/testing.md` have to be run on a real desktop.
 2. **Firefox and Safari.** The checks and pictures use Chromium. The accent needs `oklch()` and
-   `color-mix()`: Chrome 111, Firefox 113, Safari 16.2 (all 2023). An older browser shows the app
-   without accent colour.
+   `color-mix()`: Chrome 111, Firefox 113, Safari 16.2 (all 2023). An older browser gets the text colour as
+   accent and the fill as the soft tones (`@supports not` in `tokens.css`), so buttons stay
+   readable. Written from the rules of CSS; not seen in such a browser.
 3. **Reactions on the edge with many reactions.** Several lines of chips wrap inside the row and
    only the last line rides the edge. Seen with one line; not yet with three.
 4. **The three colourful themes for hours.** They pass every contrast rule. Whether a tinted

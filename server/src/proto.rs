@@ -147,6 +147,9 @@ pub struct ServerInfo {
     /// Whether anyone may join without an invite.
     pub open: bool,
     pub version: &'static str,
+    /// Which build of the web client this binary serves; absent without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
     pub features: Vec<&'static str>,
     pub limits: Limits,
     /// Whether every member may create invites, not only moderators.
@@ -514,6 +517,9 @@ pub struct VoiceState {
     /// Muted by a moderator: nothing they send is passed on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub gagged: bool,
+    /// Who chose to watch this user's screen, by user id.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub viewers: Vec<String>,
 }
 
 /// Which m-lines of a `voice_offer` are waiting for the client's screen

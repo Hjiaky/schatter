@@ -37,6 +37,8 @@ export interface SettingsData {
   /** Electron accelerators ("Control+Alt+M") that work outside the window in the desktop app; null = none. */
   desktopKeys: { mute: string | null; deafen: string | null };
   sounds: boolean;
+  /** Loudness 0..1 of the tones for joining, leaving and a screen being shared. */
+  cueVolume: number;
   /** People without a picture get a small face that talks, instead of their initials. */
   faces: boolean;
   /** The server's picture above the channel list is folded away. */
@@ -84,6 +86,7 @@ const defaults: SettingsData = {
   pttKey: 'Backquote',
   desktopKeys: { mute: null, deafen: null },
   sounds: true,
+  cueVolume: 0.6,
   faces: true,
   bannerFolded: false,
   soundVolume: 0.6,
