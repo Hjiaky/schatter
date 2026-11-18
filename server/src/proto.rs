@@ -813,9 +813,14 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expires_in: Option<i64>,
     },
+    /// `view`: who may see it, as in [`Action::AclSet`]; given here, the
+    /// channel is never there for anyone else, not even for the moment
+    /// between making it and closing it.
     ChannelCreate {
         name: String,
         kind: ChannelKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<Vec<String>>,
     },
     ChannelDelete {
         id: String,

@@ -23,6 +23,10 @@ use tokio::time::{Instant, Sleep};
 /// Time allowed for whatever the inner acceptor does (the TLS handshake).
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// A connection that was just accepted has this long to send something.
+/// Until then it is nobody's and holds one of its address's places.
+const FIRST_BYTE: Duration = Duration::from_secs(10);
+
 /// A connection the client sends nothing on for this long is closed. Live
 /// WebSockets answer a ping every 25 seconds, so only dead or parked
 /// connections ever reach it.
@@ -179,6 +183,10 @@ where
             .peer_addr()
             .ok()
             .and_then(|addr| self.limits.admit(addr.ip().to_canonical()));
+        // Small frames go out when they are written. Left to gather, an
+        // answer waits tens of milliseconds for the client to acknowledge
+        // the one before, which is the whole delay of joining a call.
+        let _ = stream.set_nodelay(true);
         // Not admitted: the stream is dropped right here, closing the socket.
         let accepting = admission.map(|admission| (admission, self.inner.accept(stream, service)));
         Box::pin(async move {
@@ -191,7 +199,7 @@ where
             Ok((
                 Guarded {
                     inner: stream,
-                    idle: Box::pin(tokio::time::sleep(IDLE_TIMEOUT)),
+                    idle: Box::pin(tokio::time::sleep(FIRST_BYTE)),
                     _admission: admission,
                 },
                 service,

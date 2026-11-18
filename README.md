@@ -108,6 +108,10 @@ See [what is and is not quantum-resistant](docs/ARCHITECTURE.md#encryption).
 | `--reset-owner` | | | Print a new claim link and exit, for a server whose owner lost their key. The previous owner becomes an admin |
 | `--trust-proxy` | `SCHATTER_TRUST_PROXY` | off | Behind a reverse proxy that sets `X-Forwarded-For`: take client addresses from it, which brings the per-address limit back. Never without such a proxy: the header is then whatever the client sends |
 | `--screen-max-mbit` | `SCHATTER_SCREEN_MAX_MBIT` | `20` | Highest bitrate accepted for one screen share |
+| `--max-upload-mb` | `SCHATTER_MAX_UPLOAD_MB` | `25` | Largest file one upload may carry |
+| `--upload-daily-mb` | `SCHATTER_UPLOAD_DAILY_MB` | `500` | Most one member may start uploading per day (UTC) |
+| `--storage-quota-gb` | `SCHATTER_STORAGE_QUOTA_GB` | `5` | Room for all uploaded files together |
+| `--no-uploads` | `SCHATTER_NO_UPLOADS` | off | Refuse all file uploads |
 | `--text-daily-kb` | `SCHATTER_TEXT_DAILY_KB` | `5000` | Most text one member may write per day (UTC), in kB: messages and edits (`0` = no limit) |
 | `--max-bans` | `SCHATTER_MAX_BANS` | `10000` | Most bans in force at one time (`0` = no limit) |
 

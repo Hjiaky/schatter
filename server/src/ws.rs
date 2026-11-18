@@ -85,6 +85,10 @@ impl From<anyhow::Error> for Reject {
 
 type Reply<T = ()> = std::result::Result<T, Reject>;
 
+/// With more than this queued for a connection, it is given nothing more
+/// that it has to ask for.
+const MAX_UNREAD_TO_ASK: usize = 1024 * 1024;
+
 /// Bytes of an error's text and of the id it refers to.
 const MAX_ERROR_LEN: usize = 300;
 const MAX_REF_LEN: usize = 64;
@@ -138,7 +142,8 @@ pub async fn handle(app: Arc<App>, socket: WebSocket, ip: Option<IpAddr>) {
         // A client that stops reading is disconnected instead of being
         // allowed to make the server buffer without bound.
         _ = outbox.overflowed() => {
-            tracing::warn!("session {session} dropped: it is not reading what it is sent");
+            // A member's doing, as often as they connect: not for the log.
+            tracing::debug!("session {session} dropped: it is not reading what it is sent");
         }
         // The user is no longer a member. Let the writer finish what is
         // queued (the reason), then stop listening to them.
@@ -581,6 +586,7 @@ impl Conn {
                     ) {
                         app.touch(self.session);
                     }
+                    let _mine = self.budgets.line.lock().await;
                     let _turn = app.turn().await;
                     self.dispatch(msg)
                 }
@@ -590,6 +596,22 @@ impl Conn {
                 app.send_to(self.session, &reject.into_msg());
             }
         }
+    }
+
+    /// Before anything large is put together for this connection: within
+    /// the budget for it, and not while much of what was sent before still
+    /// lies unread. A client that asks and never reads would otherwise have
+    /// megabytes kept for it with every request, on each of its
+    /// connections.
+    fn read(&self) -> Reply {
+        self.limit(&self.budgets.reads)?;
+        if self.app.backlog_of(self.session) > MAX_UNREAD_TO_ASK {
+            return Err(Reject::new(
+                "rate_limited",
+                "Read what you were sent before asking for more.",
+            ));
+        }
+        Ok(())
     }
 
     fn limit(&self, bucket: &TokenBucket) -> Reply {
@@ -780,7 +802,7 @@ impl Conn {
 
             ClientMsg::InviteList => {
                 require(&me, Role::Mod)?;
-                self.limit(&self.budgets.reads)?;
+                self.read()?;
                 let invites = app.db.invites()?;
                 app.send_to(self.session, &ServerMsg::Invites { invites });
                 Ok(())
@@ -788,7 +810,7 @@ impl Conn {
 
             ClientMsg::BansGet => {
                 require(&me, Role::Mod)?;
-                self.limit(&self.budgets.reads)?;
+                self.read()?;
                 let bans = app.db.bans()?;
                 app.send_to(self.session, &ServerMsg::Bans { bans });
                 Ok(())
@@ -796,7 +818,7 @@ impl Conn {
 
             ClientMsg::AuditGet { before, limit } => {
                 require(&me, Role::Mod)?;
-                self.limit(&self.budgets.reads)?;
+                self.read()?;
                 let limit = limit.unwrap_or(HISTORY_PAGE).clamp(1, 100);
                 // Admins see every channel and so every entry. A moderator
                 // is shown what was done to people, and deletions in the
@@ -976,9 +998,9 @@ impl Conn {
                 around,
                 limit,
             } => {
-                self.limit(&self.budgets.reads)?;
+                self.read()?;
                 self.channel(&me, &channel, ChannelKind::Text, Perm::View)?;
-                let limit = limit.unwrap_or(HISTORY_PAGE).clamp(1, 100);
+                let limit = limit.unwrap_or(HISTORY_PAGE).clamp(1, HISTORY_PAGE);
                 let page = match (around, after, before) {
                     (Some(id), _, _) => match app.db.message_ref(&id)? {
                         Some(target) if target.channel == channel => Page::Around(target.seq),
@@ -1003,7 +1025,7 @@ impl Conn {
             }
 
             ClientMsg::MessagesGet { channel, ids } => {
-                self.limit(&self.budgets.reads)?;
+                self.read()?;
                 self.channel(&me, &channel, ChannelKind::Text, Perm::View)?;
                 if ids.len() > MAX_MESSAGES_GET {
                     return Err(Reject::bad("Too many ids."));
@@ -1136,14 +1158,14 @@ impl Conn {
 
             ClientMsg::FilesList { channel } => {
                 self.files_channel(&me, &channel)?;
-                self.limit(&self.budgets.reads)?;
+                self.read()?;
                 let entries = app.db.files_of(&channel, MAX_FILES_LIST)?;
                 app.send_to(self.session, &ServerMsg::Files { channel, entries });
                 Ok(())
             }
 
             ClientMsg::ReactionsGet { id } => {
-                self.limit(&self.budgets.reads)?;
+                self.read()?;
                 let message = app
                     .db
                     .message_ref(&id)?
@@ -1433,6 +1455,28 @@ impl Conn {
             .ok_or_else(|| Reject::not_found("Member"))
     }
 
+    /// Whether an access list is one: not too long, and naming only who
+    /// and what exists.
+    fn check_subjects(&self, subjects: &[String]) -> Reply {
+        let app = &self.app;
+        if subjects.len() > MAX_ACL_SUBJECTS {
+            return Err(Reject::bad("That list is too long."));
+        }
+        let groups = app.db.groups()?;
+        for subject in subjects {
+            let known = match subject.split_once(':') {
+                Some(("u", id)) => app.db.user(id)?.is_some(),
+                Some(("g", id)) => groups.iter().any(|g| g.id == id),
+                Some(("r", role)) => Role::parse(role).is_some(),
+                _ => false,
+            };
+            if !known {
+                return Err(Reject::bad("That list names someone or something unknown."));
+            }
+        }
+        Ok(())
+    }
+
     /// Tells everyone that `member` is no longer one, and ends their
     /// connections with the reason.
     fn remove(&self, member: &Member, code: &'static str, message: String) {
@@ -1704,8 +1748,13 @@ impl Conn {
                 self.commit(audit, |tx| db::delete_invite(tx, &code))?;
             }
 
-            Action::ChannelCreate { name, kind } => {
+            Action::ChannelCreate { name, kind, view } => {
                 require(me, Role::Admin)?;
+                // An empty list would be no list, and the channel open.
+                let view = view.filter(|subjects| !subjects.is_empty());
+                if let Some(subjects) = &view {
+                    self.check_subjects(subjects)?;
+                }
                 if kind == ChannelKind::Dm {
                     return Err(Reject::bad("Conversations are not created this way."));
                 }
@@ -1718,9 +1767,16 @@ impl Conn {
                 }
                 let id = auth::random_hex::<12>();
                 let audit = &audit.about(&id);
-                if let Some(channel) =
-                    self.commit(audit, |tx| db::insert_channel(tx, &id, &name, kind))?
-                {
+                let made = self.commit(audit, |tx| {
+                    let channel = db::insert_channel(tx, &id, &name, kind)?;
+                    // In the same breath: there is no moment in which the
+                    // channel exists and is not yet closed to the others.
+                    if let Some(subjects) = &view {
+                        db::set_acl(tx, &id, Perm::View.as_str(), Some(subjects))?;
+                    }
+                    Ok(channel)
+                })?;
+                if let Some(channel) = made {
                     // For clients from before access lists; the others take
                     // it, with what they may do in it, from the resync. Only
                     // to who may see it: the server's default list can keep
@@ -1786,23 +1842,7 @@ impl Conn {
                 }
                 let perm = Perm::parse(&perm).ok_or_else(|| Reject::bad("Unknown permission."))?;
                 if let Some(subjects) = &subjects {
-                    if subjects.len() > MAX_ACL_SUBJECTS {
-                        return Err(Reject::bad("That list is too long."));
-                    }
-                    let groups = app.db.groups()?;
-                    for subject in subjects {
-                        let known = match subject.split_once(':') {
-                            Some(("u", id)) => app.db.user(id)?.is_some(),
-                            Some(("g", id)) => groups.iter().any(|g| g.id == id),
-                            Some(("r", role)) => Role::parse(role).is_some(),
-                            _ => false,
-                        };
-                        if !known {
-                            return Err(Reject::bad(
-                                "That list names someone or something unknown.",
-                            ));
-                        }
-                    }
+                    self.check_subjects(subjects)?;
                 }
                 let scoped = audit.about(&channel);
                 let audit = if channel.is_empty() { audit } else { &scoped };

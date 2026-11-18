@@ -93,6 +93,11 @@ pub struct Budgets {
     /// Connections opened. Each one costs a full `ready`, and the first and
     /// the last tell everyone that the member came or went.
     pub logins: TokenBucket,
+    /// Held by whichever of the member's connections is waiting for its
+    /// turn or having it: a member stands in the line once, however many
+    /// connections they send from. Everyone else then waits behind as many
+    /// requests as there are people ahead, not as there are connections.
+    pub line: tokio::sync::Mutex<()>,
 }
 
 impl Budgets {
@@ -115,10 +120,11 @@ impl Budgets {
             // Five new conversations, then one more every two minutes.
             new_dms: TokenBucket::new(5.0, 1.0 / 120.0),
             // Opening a few channels in a row and scrolling back in one.
-            reads: TokenBucket::new(40.0, 8.0),
+            reads: TokenBucket::new(20.0, 8.0),
             // A browser restoring its tabs, or a bad link: twenty at once,
             // then one every two seconds. The client backs off by itself.
             logins: TokenBucket::new(20.0, 0.5),
+            line: tokio::sync::Mutex::new(()),
         }
     }
 

@@ -136,7 +136,9 @@ no authority over the server: that takes the key.
 Authority is a fixed ladder (owner, admin, moderator, member) and one rule: act
 only on someone below you. Audience is per channel: for each thing one can do
 there (view, send, react, speak, …) either the default applies or a list names
-exactly who may, by person, by group or by role. Lists only allow; there is no
+exactly who may, by person, by group or by role. A channel can be made with
+its list of who may view it (`channel_create` with `view`), so that it is
+never there for anyone else, not even between making and closing it. Lists only allow; there is no
 deny. Owner and admins always may, because they could add themselves anyway —
 a channel is private from other members, never from the people running the
 server. One function decides every request, and frames that belong to a
@@ -331,8 +333,10 @@ What the rules above amount to today:
   to someone who just left. Letting someone in is one such turn, from the
   look at the ban list to the `ready` they are sent. Whoever waits for a
   turn waits without holding a thread, so what needs no turn (file
-  transfers, the web client, voice) goes on meanwhile. What is said about a
-  channel that is not there goes to nobody.
+  transfers, the web client, voice) goes on meanwhile. A member stands in
+  that line once, however many connections they send from, so everyone
+  else waits behind as many requests as there are people ahead. What is
+  said about a channel that is not there goes to nobody.
 - **Requests.** Every member has a request budget that every frame they
   send counts against, a ping or a malformed one included; when it is used up
   the server stops reading from them, so a flood backs up into the sender's
@@ -367,7 +371,11 @@ What the rules above amount to today:
   variables. Nothing in the protocol reads or changes them, so no client and
   no role can loosen them.
 - **Memory.** Unsent data per connection is capped at 8 MB; a client that
-  does not read what it is sent is disconnected.
+  does not read what it is sent is disconnected. One with more than 1 MB
+  unread is given nothing more that it has to ask for (history, lists), so
+  asking and never reading keeps little. A connection has no buffers
+  before a frame arrives that needs them, and ten seconds to send its
+  first byte.
 - **Who is in charge.** A timeout takes away deciding for others along
   with taking part, and leaving does not end it. Someone removed is taken
   off every access list (a list that named only them is left to the
@@ -476,14 +484,18 @@ and are smaller, or would need a change of design:
     address, and lasts as long as they are connected. Whoever is given one
     address, or reads it in a proxy's log, can fetch what that member can.
     A key per file that expires would end that.
-12. Requests take turns, so everyone waits for the slowest. A page of
-    history is 3 ms and a member may ask for eight a second: some thirty
-    accounts working together keep the server busy for everyone else.
+12. Requests take turns, so everyone waits for those ahead. Measured on
+    four cores with 32 accounts asking for the largest pages of history
+    and writing as fast as their budgets allow: an honest member's request
+    took 2 ms at the median and 27 ms at the 99th percentile (1 ms idle),
+    a login 5 ms. A few hundred such accounts would be felt.
     What changes what people may see sends everyone everything at once,
     about 7 ms for each person online: an admin's burst of thirty such
     changes holds up chat, logins and voice signalling for a minute at 300
     online (not voice itself). Unsent data is capped per connection, so a
-    member who reads nothing holds eight times 8 MB. `ready` passes 8 MB,
+    member who reads nothing can have eight times 8 MB kept for them once
+    others have written that much; by asking alone it is about 1 MB a
+    connection. `ready` passes 8 MB,
     and nobody can log in, at some 6000 members who are each in 50 groups.
 13. In the voice engine: every coming and going costs each other
     connection a track that the library never gives back, so one member
@@ -494,7 +506,10 @@ and are smaller, or would need a change of design:
     turn.
 14. `seq` counts the messages of the whole server, and members see it on
     every message: they can tell how much is written overall, private
-    channels and conversations included, though not where or by whom.
+    channels and conversations included, though not where or by whom. And
+    whoever knows the id of a message they cannot see (having seen it
+    before losing access, say) can tell that it still exists: sending one
+    with the same id is refused as a duplicate.
 15. A moderator's ban can delete everything the banned person ever wrote,
     in channels the moderator cannot see as well. The quota for files can
     be passed by one upload when two finish at once, and does not count

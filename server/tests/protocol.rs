@@ -5650,3 +5650,62 @@ async fn a_claim_link_nobody_used_is_not_made_anew_while_there_is_an_owner() {
         .unwrap();
     assert_eq!(left, 0);
 }
+
+#[tokio::test]
+async fn a_channel_can_be_made_closed() {
+    let (_server, mut owner, _ready, mut others) = server_with(&["Mo", "Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    // Made for Mo (and the admins) from the start: there is no moment in
+    // which Mia is told of it, as there is when it is made and then closed.
+    owner
+        .acted(
+            json!({"k": "channel_create", "name": "from the start", "kind": "text",
+                      "view": [format!("u:{}", mo.id)]}),
+        )
+        .await;
+    let ready = mo
+        .resynced(|r| channel_named(r, "from the start").is_some())
+        .await;
+    assert_eq!(
+        channel_named(&ready, "from the start").unwrap()["restricted"],
+        true
+    );
+    // Everything Mia was sent because of it: nothing that names it.
+    mia.send(json!({"t": "members_get", "ids": []})).await;
+    loop {
+        let frame = mia.recv().await;
+        assert!(!frame.to_string().contains("from the start"), "{frame}");
+        if frame["t"] == "members" {
+            break;
+        }
+    }
+    // A list that names nobody who exists is refused, and nothing is made.
+    assert_eq!(
+        owner
+            .refused(
+                json!({"k": "channel_create", "name": "nobody's", "kind": "text",
+                            "view": ["u:nobody"]})
+            )
+            .await,
+        "bad_request"
+    );
+}
+
+#[tokio::test]
+async fn a_connection_that_says_nothing_is_closed_soon() {
+    use tokio::io::AsyncReadExt;
+    let server = start(&[]).await;
+    let mut tcp = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    let started = std::time::Instant::now();
+    let mut byte = [0u8; 1];
+    // Not a byte was sent. The server ends it after ten seconds, not after
+    // the minute a connection may otherwise be quiet for.
+    let ended = tokio::time::timeout(Duration::from_secs(20), tcp.read(&mut byte)).await;
+    assert!(matches!(ended, Ok(Ok(0)) | Ok(Err(_))), "{ended:?}");
+    let after = started.elapsed();
+    assert!(
+        (Duration::from_secs(8)..Duration::from_secs(15)).contains(&after),
+        "{after:?}"
+    );
+}

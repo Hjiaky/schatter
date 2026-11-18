@@ -67,6 +67,11 @@ impl Outbox {
         let _ = self.tx.send(Out::Frame(frame));
     }
 
+    /// Bytes queued and not yet written.
+    pub fn backlog(&self) -> usize {
+        self.backlog.load(Ordering::Relaxed)
+    }
+
     /// The writer reports what it has put on the wire.
     pub fn written(&self, bytes: usize) {
         self.backlog.fetch_sub(bytes, Ordering::Relaxed);
@@ -742,6 +747,14 @@ impl App {
         for s in self.hub().sessions.values().filter(|s| s.user == user) {
             s.out.push(frame.clone());
         }
+    }
+
+    /// How much is queued for a connection that it has not taken yet.
+    pub fn backlog_of(&self, session: SessionId) -> usize {
+        self.hub()
+            .sessions
+            .get(&session)
+            .map_or(0, |s| s.out.backlog())
     }
 
     pub fn send_to(&self, session: SessionId, msg: &ServerMsg) {

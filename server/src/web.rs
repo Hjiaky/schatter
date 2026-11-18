@@ -120,6 +120,11 @@ async fn ws_upgrade(
     // A connection is only as powerful as the key that signs the handshake.
     ws.max_message_size(crate::proto::MAX_FRAME_LEN)
         .max_frame_size(crate::proto::MAX_FRAME_LEN)
+        // Room for a frame is made when one that size arrives, not for
+        // every connection beforehand: by default each would hold 128 kB
+        // from the moment it is opened, said `hello` or not.
+        .read_buffer_size(8 * 1024)
+        .write_buffer_size(8 * 1024)
         .on_upgrade(move |socket| async move {
             crate::ws::handle(app, socket, ip).await;
             drop(admission);
