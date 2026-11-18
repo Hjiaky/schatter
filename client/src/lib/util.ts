@@ -101,6 +101,20 @@ export function initials(name: string): string {
 
 export const shortId = (id: string) => `${id.slice(0, 4)}·${id.slice(4, 8)}`;
 
+/**
+ * A checkbox or a select shows what was just clicked, which is not yet what is so: the server
+ * may refuse (a budget, a limit, a rule). Once it had time to answer, the control is set to what
+ * is known, so a change that was not made does not go on looking made.
+ */
+export function settle(control: HTMLInputElement | HTMLSelectElement, known: () => boolean | string): void {
+  setTimeout(() => {
+    if (!control.isConnected) return;
+    const now = known();
+    if (control instanceof HTMLInputElement && typeof now === 'boolean') control.checked = now;
+    else if (typeof now === 'string') control.value = now;
+  }, 1500);
+}
+
 export function cleanName(raw: string, max: number): string {
   // eslint-disable-next-line no-control-regex
   return raw.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);

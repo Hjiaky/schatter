@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { app } from '../lib/app.svelte';
   import { MAX_CONTENT_LEN, type Channel, type MetaFile } from '../lib/protocol';
   import type { ServerConn, UiMessage } from '../lib/server.svelte';
@@ -184,6 +184,19 @@
     editing = null;
     draft = beforeEdit;
   }
+
+  // An edit the server refused comes back into the composer, with what was typed.
+  $effect(() => {
+    const refused = conn.editRefused;
+    if (!refused || refused.channel !== channel.id) return;
+    untrack(() => {
+      conn.editRefused = null;
+      const m = log?.items.find((x) => x.id === refused.id);
+      if (!m) return;
+      startEdit(m);
+      draft = showMentions(refused.content);
+    });
+  });
 
   function preview(id: string): string {
     const p = conn.preview(channel.id, id);

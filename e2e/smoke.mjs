@@ -172,6 +172,18 @@ try {
   await olivia.keyboard.press('Escape');
   step('owner creates an invite link');
 
+  // Every link made is a door that stays open: asking again hands out the
+  // one that is there, and only other options make another.
+  await olivia.getByTestId('server-menu').click();
+  await olivia.getByTestId('menu-invite').click();
+  const again = await waitFor('the invite link again', async () => {
+    const value = await olivia.getByTestId('invite-link').inputValue();
+    return value.includes('#invite=') ? value : null;
+  });
+  if (again !== inviteLink) throw new Error(`a second link was made: ${again} after ${inviteLink}`);
+  await olivia.keyboard.press('Escape');
+  step('opening the invite dialog again offers the same link');
+
   const stranger = await browser.newContext({ colorScheme, deviceScaleFactor: shots ? 2 : 1, reducedMotion: shots ? 'reduce' : 'no-preference' });
   await wearTheme(stranger);
   const strangerPage = await stranger.newPage();
