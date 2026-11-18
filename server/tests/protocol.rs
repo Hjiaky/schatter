@@ -560,6 +560,9 @@ async fn signed_actions_leaving_and_message_metadata() {
     let features = ready["server"]["features"].as_array().unwrap();
     assert!(features.contains(&json!("act")) && features.contains(&json!("msg2")));
     assert_eq!(ready["server"]["limits"]["content"], 4000);
+    // What a client must stay below with a screen share (`--screen-max-mbit`).
+    assert_eq!(ready["server"]["limits"]["screen_mbit"], 20);
+    assert!(features.contains(&json!("codecs")));
     let text = channel_id(&ready, "text");
 
     // A signed action is applied and acknowledged; repeating it is not

@@ -124,6 +124,7 @@ export interface ConnHooks {
   onLeft(conn: ServerConn): void;
   onVoiceAnswer(conn: ServerConn, sdp: string): void;
   onVoiceOffer(conn: ServerConn, sdp: string, screen: ScreenSlots | undefined): void;
+  onScreenCodecs(conn: ServerConn, accepts: string[]): void;
   onVoiceClosed(conn: ServerConn, reason: string): void;
   /** The server would not let us into voice (`join`) or share a screen. */
   onVoiceRefused(conn: ServerConn, what: 'join' | 'share', message: string): void;
@@ -802,6 +803,9 @@ export class ServerConn {
         break;
       case 'voice_offer':
         this.hooks.onVoiceOffer(this, msg.sdp, msg.screen);
+        break;
+      case 'screen_codecs':
+        if (Array.isArray(msg.accepts)) this.hooks.onScreenCodecs(this, msg.accepts.map(String));
         break;
       case 'voice_closed':
         this.hooks.onVoiceClosed(this, msg.reason);

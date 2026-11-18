@@ -114,7 +114,7 @@ the channel. No permission prompt in the app.
 ## 11. Not built
 
 Silent update, code signing, a macOS package, autostart at login, a keyring, an overlay in games,
-per-app audio capture.
+per-app audio capture on Windows (on Linux the sound of a share is picked by program).
 
 ## 12. Download from the server
 

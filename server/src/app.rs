@@ -1110,6 +1110,7 @@ impl App {
         let (session, tag) = match &event {
             voice::Event::Answer { session, tag, .. }
             | voice::Event::Offer { session, tag, .. }
+            | voice::Event::ScreenCodecs { session, tag, .. }
             | voice::Event::Closed { session, tag, .. } => (*session, *tag),
         };
         // About a stay in voice that is over: the session has left, or has
@@ -1135,6 +1136,11 @@ impl App {
             } => {
                 let screen = screen.map(|(video, audio)| ScreenSlots { video, audio });
                 self.send_to(session, &ServerMsg::VoiceOffer { sdp, screen });
+            }
+            voice::Event::ScreenCodecs {
+                session, accepts, ..
+            } => {
+                self.send_to(session, &ServerMsg::ScreenCodecs { accepts });
             }
             voice::Event::Closed {
                 session, reason, ..

@@ -194,8 +194,13 @@ notification, full screen and clipboard-write permissions. Other links open
 in the system browser. Details: `docs/design/desktop.md`.
 
 On Linux a screen share gets its sound from a virtual microphone the app makes with `pactl`
-(`schatter_share`); the app links every other program's output into it with `pw-link` and leaves
-its own out, so viewers do not hear themselves. The page only asks for on or off (`shareAudio`).
+(`schatter_share`); the app links other programs' output into it with `pw-link` and leaves its
+own out, so viewers do not hear themselves. The page asks for on or off (`shareAudio`) and may
+name the programs to be heard, from the list the app gave it (`shareSources`, `sharePick`);
+programs are told apart by the name they gave the sound system, so one that starts its sound
+again is found again. On Windows the app hands over the sound of the whole system and Chromium
+leaves the app's own out (`restrictOwnAudio`); sound by program there waits for Electron to
+offer it (electron/electron#54628).
 
 ### Voice
 
@@ -227,21 +232,46 @@ happen in the clients (Opus in-band FEC and DTX are enabled).
 
 A screen share is two more tracks on the sharer's existing voice connection:
 video (VP8 or H.264, the sharer's choice) and, where the browser can capture
-it, the screen's audio. The server forwards them like voice, with three
-differences:
+it, the screen's audio in stereo. The server forwards them like voice, with
+these differences:
 
 - **Opt-in.** Video is only sent to participants who asked to watch
   (`screen_watch`). Server bandwidth is bitrate × viewers, not × channel size.
+  A watch ends with the share: the next share of the same person starts with
+  no viewers.
 - **Keyframes.** When someone starts watching, the server asks the sharer's
   encoder for a keyframe so the picture appears at once; viewers' own
-  keyframe requests are passed on too (throttled).
+  keyframe requests are passed on too. A keyframe costs every viewer some
+  sharpness, so each viewer's requests are rationed: one that follows soon
+  after the last doubles the wait, from 2 up to 30 seconds. A viewer whose
+  connection cannot carry the stream is in effect ignored rather than served
+  at everyone's expense. A refused request is passed on all the same where
+  nobody else watches, or where another viewer asked within two seconds:
+  then the loss is on the sharer's side and all would wait. That happens at
+  most once in two seconds.
 - **Retransmission.** Lost video packets are resent on request; lost audio
   is not, because late audio is worthless.
+- **Codec.** The server never transcodes, so a viewer must be able to decode
+  what the sharer sends. When a viewer's connection has no place for it, the
+  server tells the sharer what that viewer could show (`screen_codecs`,
+  feature `codecs`), and the client starts the share again in the best codec
+  all such viewers share. That lets a sharer try H.264 in its High or Main
+  profile first, which not every browser decodes, and still end up with
+  everyone seeing a picture.
 
 Negotiation stays server-driven: `screen_start` makes the server offer empty
-slots, which the client fills with its capture. The sharer's browser adapts
-its bitrate to its own uplink. A viewer on a weak downlink currently gets the
-same stream as everyone else; simulcast layers are **planned**.
+slots, which the client fills with its capture. Which codec is sent follows
+the order of the codecs in that offer, so the client puts its choice first
+before it applies the offer; what its answer lists does not decide it.
+
+The person sharing says what it is. *Text and code* stays sharp and gives up
+frames when the connection is tight; *games and video* stay smooth (60 fps
+unless changed) and give up sharpness, with half as much bitrate again. The
+bitrate ceiling follows from resolution and frame rate, or is one of a few
+coarse steps; either way it stays below what the server passes on
+(`limits.screen_mbit`). The sharer's browser adapts its bitrate to its own
+uplink. A viewer on a weak downlink gets the same stream as everyone else:
+the remedy today is a lower step for all; simulcast layers are **planned**.
 
 Why through the server rather than peer-to-peer: the sharer uploads once
 regardless of audience, nobody's IP address is exposed to other members, and

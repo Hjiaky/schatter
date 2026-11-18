@@ -8,7 +8,7 @@ Automated, and not repeated here: `cargo test -p schatter-server` (rules of the 
 permissions, direct messages, moderation), `node client/scripts/gate.check.mjs` (the voice gate
 with made-up sounds), `node client/scripts/desktop.check.mjs` (the desktop offer and version rules), `pnpm --dir client check`
 (types; no style outside the design tokens; every theme readable with any accent) and
-`node e2e/smoke.mjs` (52 steps in two to three browsers, with fake microphone and screen).
+`node e2e/smoke.mjs` (55 steps in two to three browsers, with fake microphone and screen).
 
 **Setup:** two people, or two browser profiles (a private window counts as a second person). "A" is
 the owner, "B" a plain member, "C" a third member where one is needed. Reload the page once after
@@ -45,6 +45,32 @@ Nothing here can be checked by a program on the real server.
 - [ ] **Red dot on the tab.** In a call and not muted, or sharing a screen: the tab's icon has a
   red dot. Muted and not sharing, or out of the call: it is gone.
 - [ ] **Screen share with sound.** A shares a browser tab with audio. B hears it.
+- [ ] **Voices after the stereo change.** Built 2026-11-18, not deployed. So that the sound of a
+  share can be stereo, every voice is now encoded by a stereo-capable Opus at the same 32 kbit/s
+  (measured: same bitrate, silence still sends nothing). Nobody has listened to it: A and B talk
+  for a minute and say whether voices sound as before, including quiet speech and laughter.
+- [ ] **Sharing a game.** Built 2026-11-18, not deployed. A shares a running game with "A game or
+  video". B sees it at full size from the first second and moving smoothly; under A's voice
+  panel a line says what is sent (about `1080p · 60 fps`), and the settings say with which
+  codec and whether the graphics card encodes. Programs measured this with a moving test
+  picture, not with a game.
+- [ ] **Game sound in stereo.** A shares something with sound on one side only (a video with a
+  left-right test). B hears it on that side.
+- [ ] **Graphics card.** On a computer whose graphics card encodes H.264 (most do), the settings
+  say "H.264 High" or "H.264 Main" and "encoded by the graphics card" while sharing. Until
+  2026-11-18 such a share went out as VP8 from the processor without anyone noticing: the
+  browser ignored the codec the app asked for. The path was tested with a browser that only
+  claims to have such a card; a real one has not been tried. If the picture is wrong (green,
+  blocky, frozen), note the graphics card and system.
+- [ ] **A viewer who cannot show it.** While A shares in H.264 as above, C watches with Firefox,
+  or with a Chromium without H.264. Everyone's picture blinks once and C sees the share; A's
+  settings then name another codec.
+- [ ] **Bitrate.** Settings → Screen sharing → Bitrate → 2 Mbit/s while sharing: the line under
+  the voice panel drops to about 2 Mbit/s within a few seconds, and a viewer on a slow
+  connection stops stuttering.
+- [ ] **A viewer on a bad connection.** C watches over a link that loses packets (a phone with
+  poor reception). C's picture freezes now and then; A's and B's does not get coarser every
+  few seconds because of it.
 - [ ] **Mute by a moderator.** A: member menu of B → "Mute in voice". Nobody hears B, B cannot
   undo it. A: "Allow to speak again" → B is heard again.
 - [ ] **Voice survives a server restart.** While in a call, the server is deployed. Both are back in
@@ -319,7 +345,15 @@ theme, `node e2e/smoke.mjs --shots DIR --theme ID` pictures of the app in one.
 ## Desktop app
 
 Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm install`, `npm start`.
-`npm run check` is the automated part (origin, bridge, client rendered, permissions, screen-source order, navigation, CSP, single instance, tray image, global keys, close hides). The menu of screen sources is a hand check below.
+`npm run check` is the automated part (origin, bridge, client rendered, permissions, the graphics-card switch being kept, screen-source order, which programs' sound a share links, navigation, CSP, single instance, tray image, global keys, close hides). The menu of screen sources is a hand check below.
+
+- [ ] **Graphics card on Linux.** Built 2026-11-18 and never started: the program that wrote it
+  could not download Electron, so not even `npm run check` has run with it. Settings → Screen
+  sharing → "Encode shares on the graphics card", restart the app, share a screen: the settings
+  say "encoded by the graphics card" (AMD or Intel graphics with VA-API; `vainfo` lists an H.264
+  encoder). With NVIDIA's own driver expect "encoded by the processor" as before. Switch it off
+  and restart: back to the processor. If the app does not start or a share is black with the
+  switch on, delete `encoding.json` in the app's data directory (next to `look.json`).
 
 - [ ] **Window.** It opens with the "add a server" screen. Add a server, sign in, join voice: the
   microphone works without a permission prompt.
@@ -351,7 +385,26 @@ Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm ins
   sources` lists `schatter_share`; after stopping, and after quitting during a share, it does not.
   Your microphone in other programs stays what it was. A program that starts playing during the
   share is heard within about two seconds. `SCHATTER_TONE=1 node_modules/.bin/electron . --auto`
-  in `desktop/` plays a quiet tone as another program and prints the level the app hears.
+  in `desktop/` plays a quiet tone as another program and prints the level the app hears, with
+  every program picked, none, another one and this one.
+- [ ] **Sound by program (Linux, PipeWire).** Built 2026-11-18. Play music in one program and a
+  video in another. Share button: under the two kinds, "With sound from" lists both. Untick
+  "Every program", tick the music, share: a viewer hears the music and not the video. In the
+  settings, while sharing, tick the video and untick the music: the viewer hears the change
+  within a second. Nothing ticked: silence. Stop the music program and start it again: it is
+  heard again without touching anything. A program run by a program measured all of this with
+  two tones (the one not picked was 80 dB or more below the other); nobody has tried it with a
+  game, a browser with several tabs (they come as one program), or a game under Proton (its
+  name in the list may be odd: note what it says).
+- [ ] **Sound from the Windows app.** Built 2026-11-18 and never run: there was no Windows to
+  run it on. Share a screen from the Windows app while music plays and others talk: a viewer
+  hears the music and does **not** hear the call's voices back. If they do, that is the echo
+  this depends on Chromium to prevent: note the Windows version (10 or 11). If the app says
+  "Shared without sound", the system said it cannot keep the call out; note the version too.
+- [ ] **Sound of one window in Chrome (Windows).** In Chrome, not the app: share a single window
+  of a program that plays sound. Chrome's dialog offers that window's sound, and a viewer hears
+  that program only. Asked for since 2026-11-18 (`windowAudio`); what Chrome does with it on
+  each system has not been looked at.
 - [ ] **Louder than 100 %.** In a call, set someone's volume to 200 %: clearly louder, not
   distorted at normal speech; back to 100 % and to 0 %; deafen while at 200 % is silent.
 - [ ] **Quit.** Tray menu Quit and `Ctrl+Q` end the app: `pgrep -f 'desktop/node_modules/electron|Schatter-.*AppImage|schatter-desktop'` prints

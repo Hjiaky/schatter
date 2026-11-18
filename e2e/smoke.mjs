@@ -130,10 +130,14 @@ function fakeScreenCapture() {
       g.fillText('a shared screen', 500, 600);
     }, 33);
     const stream = canvas.captureStream(30);
+    // The sound is on the left only, to tell whether both channels arrive.
     const audio = new AudioContext();
     const tone = audio.createOscillator();
+    const left = audio.createChannelMerger(2);
     const out = audio.createMediaStreamDestination();
-    tone.connect(out);
+    out.channelCount = 2;
+    tone.connect(left, 0, 0);
+    left.connect(out);
     tone.start();
     stream.addTrack(out.stream.getAudioTracks()[0]);
     return stream;
@@ -757,13 +761,70 @@ try {
       }, `screen-tile-${id}`),
     );
 
-  await olivia.getByTestId('screen-share').click();
-  await olivia.locator('[data-testid="screen-share"][aria-pressed="true"]').waitFor();
+  // What the share and the microphone are sent with, as the browser was told.
+  const sending = (page) =>
+    waitFor('the share to be sent', () =>
+      page.evaluate(() => {
+        const voice = window.__schatter.voice;
+        const video = voice.screenVideo?.sender;
+        const { maxBitrate, maxFramerate } = video?.getParameters().encodings[0] ?? {};
+        if (!video?.track || !maxBitrate) return null;
+        return {
+          hint: video.track.contentHint,
+          fps: maxFramerate,
+          mbit: maxBitrate / 1e6,
+          voice: voice.sender.getParameters().encodings[0].maxBitrate,
+        };
+      }),
+    );
+  const shareAs = async (page, kind) => {
+    await page.getByTestId('screen-share').click();
+    await page.getByTestId(`screen-share-${kind}`).click();
+    await page.locator('[data-testid="screen-share"][aria-pressed="true"]').waitFor();
+  };
+
+  await shareAs(olivia, 'motion');
   await gus.getByTestId(`screen-watch-${oliviaId}`).click();
   const size = await playing(gus, oliviaId);
   const meiGetsVideo = await mei.evaluate(() => Object.keys(window.__schatter.voice.screens).length);
   if (meiGetsVideo !== 0) throw new Error('someone who did not ask received the screen');
   step(`a shared screen plays for the person who clicked watch (${size}), and only for them`);
+
+  const game = await sending(olivia);
+  if (game.hint !== 'motion' || game.fps !== 60 || game.mbit !== 12 || game.voice !== 32000)
+    throw new Error(`a game is not sent as one: ${JSON.stringify(game)}`);
+  const line = await waitFor('what the share sends', () =>
+    olivia.evaluate(() => document.querySelector('[data-testid="share-stats"]')?.textContent.trim()),
+  );
+  if (!/^\d+p · \d+ fps · [\d.,]+ Mbit\/s$/.test(line)) throw new Error(`the share says it sends "${line}"`);
+  step(`shared as a game it is sent at 60 fps with room to move, and says what it sends (${line})`);
+
+  // The made-up screen has its sound on the left only.
+  const sides = await waitFor('the sound of the screen', () =>
+    gus.evaluate(async (id) => {
+      const stream = window.__schatter.voice.screens[id];
+      if (!stream?.getAudioTracks().length) return null;
+      const ctx = (window.__sides ??= new AudioContext());
+      if (!window.__ears) {
+        const split = ctx.createChannelSplitter(2);
+        ctx.createMediaStreamSource(new MediaStream(stream.getAudioTracks())).connect(split);
+        window.__ears = [0, 1].map((side) => {
+          const ear = ctx.createAnalyser();
+          split.connect(ear, side);
+          return ear;
+        });
+      }
+      const [left, right] = window.__ears.map((ear) => {
+        const data = new Float32Array(ear.fftSize);
+        ear.getFloatTimeDomainData(data);
+        return Math.sqrt(data.reduce((sum, v) => sum + v * v, 0) / data.length);
+      });
+      return left > 0.05 ? { left, right } : null;
+    }, oliviaId),
+  );
+  if (sides.right > sides.left / 10)
+    throw new Error(`the sound of a screen arrives in one channel: left ${sides.left}, right ${sides.right}`);
+  step('the sound of a shared screen keeps its left and right');
 
   await mei.getByTestId(`screen-watch-${oliviaId}`).click();
   await playing(mei, oliviaId);
@@ -791,7 +852,10 @@ try {
   step('full screen shows the whole picture');
 
   // Two shared screens, and both on the full screen together.
-  await gus.getByTestId('screen-share').click();
+  await shareAs(gus, 'detail');
+  const text = await sending(gus);
+  if (text.hint !== 'detail' || text.fps !== 30 || text.mbit !== 4)
+    throw new Error(`text is not sent as text: ${JSON.stringify(text)}`);
   await mei.getByTestId(`screen-watch-${gusId}`).click();
   await playing(mei, gusId);
   await tile(mei, gusId).hover();
@@ -810,6 +874,45 @@ try {
   await gus.getByTestId('screen-share').click();
   await tile(mei, gusId).waitFor({ state: 'detached' });
   step('two screens fill the full screen side by side');
+
+  // A viewer who cannot show the codec of a share. Gus's browser claims a graphics card that
+  // encodes H.264, so that is what he sends; Mei's takes VP8 and nothing else.
+  const codecOf = (page) => page.evaluate(() => window.__schatter.voice.shareStats?.codec ?? null);
+  await gus.evaluate(() => {
+    navigator.mediaCapabilities.encodingInfo = async () => ({ supported: true, smooth: true, powerEfficient: true });
+  });
+  await mei.evaluate(() => {
+    const answer = RTCPeerConnection.prototype.createAnswer;
+    RTCPeerConnection.prototype.createAnswer = function (...args) {
+      const vp8 = RTCRtpReceiver.getCapabilities('video').codecs.filter((c) => /\/(VP8|rtx)$/i.test(c.mimeType));
+      for (const tr of this.getTransceivers()) {
+        if (tr.receiver.track.kind === 'video' && tr.currentDirection === null && !tr.sender.track) tr.setCodecPreferences(vp8);
+      }
+      return answer.apply(this, args);
+    };
+  });
+  await shareAs(gus, 'detail');
+  await olivia.getByTestId(`screen-watch-${gusId}`).click();
+  await playing(olivia, gusId);
+  const first = await waitFor('the codec of the share', () => codecOf(gus));
+  if (first !== 'H.264 Main') throw new Error(`a browser that encodes H.264 well sends ${first}`);
+  await mei.getByTestId(`screen-watch-${gusId}`).click();
+  await playing(mei, gusId);
+  const second = await waitFor('the share to change its codec', async () => ((await codecOf(gus)) === 'VP8' ? 'VP8' : null));
+  // Whoever was watching already keeps watching through the change.
+  await olivia.waitForTimeout(1500);
+  await playing(olivia, gusId);
+  const moving = await olivia.evaluate(async (testId) => {
+    const video = document.querySelector(`[data-testid="${testId}"] video`);
+    const before = video.currentTime;
+    await new Promise((r) => setTimeout(r, 1000));
+    return video.currentTime - before;
+  }, `screen-tile-${gusId}`);
+  if (moving < 0.5) throw new Error('the earlier viewer lost the picture when the codec changed');
+  await gus.getByTestId('screen-share').click();
+  await tile(mei, gusId).waitFor({ state: 'detached' });
+  await tile(olivia, gusId).waitFor({ state: 'detached' });
+  step(`a share sent as ${first} changes to ${second} when a viewer cannot show it, for everyone`);
 
   await olivia.getByTestId('screen-share').click();
   await tile(gus, oliviaId).waitFor({ state: 'detached' });

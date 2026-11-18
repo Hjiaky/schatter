@@ -95,6 +95,13 @@ pub enum Event {
         sdp: String,
         screen: Option<(String, Option<String>)>,
     },
+    /// A viewer of `session`'s screen cannot take the video codec it is sent
+    /// in. `accepts` names what that viewer could take instead.
+    ScreenCodecs {
+        session: SessionId,
+        tag: u64,
+        accepts: Vec<String>,
+    },
     /// The connection ended without a [`Cmd::Leave`].
     Closed {
         session: SessionId,
@@ -439,6 +446,8 @@ struct ScreenIn {
     restart: bool,
     state: InState,
     last_keyframe_request: Option<Instant>,
+    /// The viewer who asked for a keyframe last, passed on or not, and when.
+    last_ask: Option<(SessionId, Instant)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -458,6 +467,7 @@ impl ScreenIn {
             restart: false,
             state: InState::Off,
             last_keyframe_request: None,
+            last_ask: None,
         }
     }
 }
@@ -477,6 +487,68 @@ struct TrackOut {
     /// Sequence number of the first forwarded packet, to rebase onto a stream
     /// that starts near zero for this receiver.
     seq_base: Option<u64>,
+    /// How this viewer's own keyframe requests are rationed (video).
+    asks: Asks,
+    /// The sharer was told that this viewer cannot take its codec.
+    told: bool,
+}
+
+/// Rations the keyframe requests of one viewer. A keyframe costs every
+/// viewer of that screen some sharpness, so a viewer whose connection keeps
+/// losing the picture must not be able to order one after the other: each
+/// request that follows soon after the last one doubles the wait.
+#[derive(Default)]
+struct Asks {
+    /// The last request that was passed on, and how long the viewer had to
+    /// wait after it.
+    last: Option<(Instant, Duration)>,
+}
+
+impl Asks {
+    const FIRST_WAIT: Duration = Duration::from_secs(2);
+    const LONGEST_WAIT: Duration = Duration::from_secs(30);
+    /// After this long without a request the viewer starts afresh.
+    const FORGET: Duration = Duration::from_secs(60);
+    /// Two viewers asking within this long lost the same picture.
+    const SAME_LOSS: Duration = Duration::from_secs(2);
+
+    /// Whether a request made at `now` is passed on to the sharer.
+    fn allow(&mut self, now: Instant) -> bool {
+        let wait = match self.last {
+            None => Self::FIRST_WAIT,
+            Some((at, wait)) => {
+                let since = now.saturating_duration_since(at);
+                if since < wait {
+                    return false;
+                }
+                if since >= Self::FORGET {
+                    Self::FIRST_WAIT
+                } else {
+                    (wait * 2).min(Self::LONGEST_WAIT)
+                }
+            }
+        };
+        self.last = Some((now, wait));
+        true
+    }
+}
+
+/// Whether a keyframe request goes to the sharer although its viewer's
+/// ration refused it. The ration is there so that one viewer's bad
+/// connection does not cost the others. It does not apply where nobody else
+/// pays (`alone`), nor where another viewer lost the picture at the same
+/// time (`other` is when one asked last): then the loss is on the sharer's
+/// side, and every viewer would sit on a frozen picture for as long as
+/// their own wait lasts. Such requests are passed on once per
+/// [`Asks::FIRST_WAIT`] (`sent` is the last one that went out).
+fn refused_anyway(
+    alone: bool,
+    other: Option<Instant>,
+    sent: Option<Instant>,
+    now: Instant,
+) -> bool {
+    let within = |t: Option<Instant>, d| t.is_some_and(|t| now.saturating_duration_since(t) < d);
+    (alone || within(other, Asks::SAME_LOSS)) && !within(sent, Asks::FIRST_WAIT)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -509,7 +581,13 @@ enum Propagated {
         packet: Box<RtpPacket>,
     },
     /// A viewer needs a keyframe of `origin`'s screen.
-    Keyframe { origin: SessionId },
+    /// `viewer` asks the sharer `origin` for a keyframe; `rationed` when the
+    /// viewer asked again too soon ([`Asks`]).
+    Keyframe {
+        origin: SessionId,
+        viewer: SessionId,
+        rationed: bool,
+    },
 }
 
 const MAX_BATCH: usize = 64;
@@ -695,8 +773,11 @@ impl Engine {
                 origin,
                 watch,
             } => {
+                // A screen that is not shared has no viewers: a watch that
+                // arrives after the share ended must not wait for the next.
+                let shared = self.peer(origin).is_some_and(|p| p.screen.want);
                 if let Some(peer) = self.peer(session) {
-                    let changed = if watch && origin != session {
+                    let changed = if watch && shared && origin != session {
                         peer.watching.insert(origin)
                     } else {
                         peer.watching.remove(&origin)
@@ -887,7 +968,9 @@ impl Engine {
                 let channel = sender.channel.clone();
                 let epoch = sender.epoch;
                 let now = Instant::now();
-                for peer in &mut self.peers {
+                // Viewers that turn out unable to show this codec.
+                let mut stuck = Vec::new();
+                for (idx, peer) in self.peers.iter_mut().enumerate() {
                     // What is said in a channel stays in it. Which tracks a
                     // peer has follows from that, but only once it answers
                     // an offer; this holds whether it does or not.
@@ -895,16 +978,58 @@ impl Engine {
                         continue;
                     }
                     // Deafened means no sound; pictures still arrive.
-                    if peer.session != session && !(peer.deafened && kind != Kind::ScreenVideo) {
-                        contain(peer, |peer| {
+                    if peer.session != session
+                        && !(peer.deafened && kind != Kind::ScreenVideo)
+                        && let Some(Some(mid)) = contain(peer, |peer| {
                             peer.forward((session, epoch), kind, params, &packet, now)
-                        });
+                        })
+                    {
+                        stuck.push((idx, mid));
                     }
                 }
+                if stuck.is_empty() {
+                    return;
+                }
+                // Tell the sharer what those viewers could show instead.
+                let Some(origin) = self.peers.iter().find(|p| p.session == session) else {
+                    return;
+                };
+                let codecs = origin.rtc.codec_config().params().to_vec();
+                let tag = origin.tag;
+                for (idx, mid) in stuck {
+                    let accepts = self.peers[idx].takes(mid, &codecs);
+                    debug!(
+                        "voice session {} cannot show the screen of {session}; takes {accepts:?}",
+                        self.peers[idx].session
+                    );
+                    self.emit(Event::ScreenCodecs {
+                        session,
+                        tag,
+                        accepts,
+                    });
+                }
             }
-            Propagated::Keyframe { origin } => {
-                if let Some(origin) = self.peer(origin) {
-                    contain(origin, |origin| origin.request_keyframe(Instant::now()));
+            Propagated::Keyframe {
+                origin,
+                viewer,
+                rationed,
+            } => {
+                let now = Instant::now();
+                let alone = !self
+                    .peers
+                    .iter()
+                    .any(|p| p.session != viewer && p.watching.contains(&origin));
+                if let Some(peer) = self.peer(origin) {
+                    let screen = &mut peer.screen;
+                    let other = screen
+                        .last_ask
+                        .filter(|(s, _)| *s != viewer)
+                        .map(|(_, t)| t);
+                    screen.last_ask = Some((viewer, now));
+                    if !rationed || refused_anyway(alone, other, screen.last_keyframe_request, now)
+                    {
+                        contain(peer, |peer| peer.request_keyframe(now));
+                    }
                 }
             }
         }
@@ -1005,6 +1130,8 @@ impl TrackOut {
             state: OutState::ToOpen,
             pt: None,
             seq_base: None,
+            asks: Asks::default(),
+            told: false,
         }
     }
 
@@ -1151,10 +1278,18 @@ impl Peer {
                     RtcEvent::KeyframeRequest(request) => {
                         let wanted = self
                             .outs
-                            .iter()
+                            .iter_mut()
                             .find(|o| o.kind == Kind::ScreenVideo && o.mid() == Some(request.mid));
+                        // A viewer who keeps asking is a viewer whose
+                        // connection cannot carry the stream; the others
+                        // should not pay for that (`refused_anyway` says
+                        // when a refused request is passed on all the same).
                         if let Some(out) = wanted {
-                            queue.push(Propagated::Keyframe { origin: out.origin });
+                            queue.push(Propagated::Keyframe {
+                                origin: out.origin,
+                                viewer: self.session,
+                                rationed: !out.asks.allow(Instant::now()),
+                            });
                         }
                     }
                     _ => {}
@@ -1416,6 +1551,8 @@ impl Peer {
     }
 
     /// Forwards one RTP packet from `origin` on the matching downstream track.
+    /// Returns the m-line of that track the first time it turns out that
+    /// this receiver cannot take the codec the packet is in.
     fn forward(
         &mut self,
         (origin, epoch): (SessionId, u64),
@@ -1423,21 +1560,18 @@ impl Peer {
         params: Option<PayloadParams>,
         packet: &RtpPacket,
         now: Instant,
-    ) {
-        let Some(out) = self
+    ) -> Option<Mid> {
+        let out = self
             .outs
             .iter_mut()
-            .find(|o| o.origin == origin && o.epoch == epoch && o.kind == kind)
-        else {
-            return;
-        };
+            .find(|o| o.origin == origin && o.epoch == epoch && o.kind == kind)?;
         let OutState::Open(mid) = out.state else {
-            return;
+            return None;
         };
         // Whatever is written to a connection that is not up yet waits in it
         // for as long as it takes, which a client can make forever.
         if !self.rtc.is_connected() {
-            return;
+            return None;
         }
 
         // Payload type numbers are per connection; translate.
@@ -1450,7 +1584,10 @@ impl Peer {
                     None => opus_pt(&self.rtc, mid),
                 };
                 let Some(to) = translated else {
-                    return; // this receiver cannot take the codec
+                    // This receiver cannot take the codec.
+                    let news = kind == Kind::ScreenVideo && !out.told;
+                    out.told = true;
+                    return news.then_some(mid);
                 };
                 out.pt = Some((pt_in, to));
                 to
@@ -1461,12 +1598,10 @@ impl Peer {
         let seq_in: u64 = *packet.seq_no;
         let base = *out.seq_base.get_or_insert(seq_in);
         let Some(offset) = seq_in.checked_sub(base) else {
-            return; // older than the first packet we forwarded
+            return None; // older than the first packet we forwarded
         };
         // The number is the sender's to choose, all 64 bits of it.
-        let Some(next) = offset.checked_add(1) else {
-            return;
-        };
+        let next = offset.checked_add(1)?;
         let seq_no: SeqNo = next.into();
 
         // Only the audio level survives the hop; transport extensions are
@@ -1478,9 +1613,7 @@ impl Peer {
         };
 
         let mut api = self.rtc.direct_api();
-        let Some(stream) = api.stream_tx_by_mid(mid, None) else {
-            return;
-        };
+        let stream = api.stream_tx_by_mid(mid, None)?;
         stream.write_rtp(
             RtpWrite::new(
                 pt,
@@ -1494,6 +1627,33 @@ impl Peer {
             .nackable(kind == Kind::ScreenVideo)
             .ext_vals(ext),
         );
+        None
+    }
+
+    /// Which of `codecs` (video codecs of a sharer's connection) this
+    /// connection could take on the m-line `mid`, named for the client.
+    fn takes(&self, mid: Mid, codecs: &[PayloadParams]) -> Vec<String> {
+        let mut names: Vec<String> = codecs
+            .iter()
+            .filter(|params| video_pt(&self.rtc, mid, **params).is_some())
+            .filter_map(codec_name)
+            .collect();
+        names.dedup();
+        names
+    }
+}
+
+/// How a video codec is named in [`Event::ScreenCodecs`].
+fn codec_name(params: &PayloadParams) -> Option<String> {
+    let spec = params.spec();
+    match spec.codec {
+        Codec::Vp8 => Some("VP8".into()),
+        Codec::H264 => Some(format!(
+            "H264 {:06x} {}",
+            spec.format.profile_level_id.unwrap_or(0x42_00_1f),
+            spec.format.packetization_mode.unwrap_or(0)
+        )),
+        _ => None,
     }
 }
 
@@ -1873,11 +2033,19 @@ mod tests {
         let (mut engine, _seen) = engine_with_events().await;
         engine.join(1, "a".into(), "c".into(), OFFER).unwrap();
         engine.join(2, "b".into(), "c".into(), OFFER).unwrap();
-        engine.handle_cmd(Cmd::Watch {
+        let watch = || Cmd::Watch {
             session: 1,
             origin: 2,
             watch: true,
+        };
+        // A screen nobody shares cannot be watched ahead of time.
+        engine.handle_cmd(watch());
+        assert!(engine.peers[0].watching.is_empty());
+        engine.handle_cmd(Cmd::ScreenStart {
+            session: 2,
+            audio: false,
         });
+        engine.handle_cmd(watch());
         assert!(engine.peers[0].watching.contains(&2));
         engine.handle_cmd(Cmd::ScreenStop { session: 2 });
         // The next share of 2 is not sent to 1 unasked.
@@ -1912,6 +2080,40 @@ mod tests {
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         );
         assert_eq!(id, format!("screen-{}", base64url(&[0xab; 32])));
+    }
+
+    #[test]
+    fn a_viewer_who_keeps_asking_for_keyframes_waits_longer_each_time() {
+        let start = Instant::now();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        let mut asks = Asks::default();
+        // Asking twice a second for two minutes, as a viewer on a link
+        // that cannot carry the stream does.
+        let passed: Vec<u64> = (0..240)
+            .filter(|half| asks.allow(start + Duration::from_millis(half * 500)))
+            .map(|half| half / 2)
+            .collect();
+        assert_eq!(passed, [0, 2, 6, 14, 30, 60, 90]);
+        // After a quiet minute the next request goes through at once, and
+        // so does one two seconds later: a single lost picture costs nothing.
+        assert!(asks.allow(at(180)));
+        assert!(!asks.allow(at(181)));
+        assert!(asks.allow(at(182)));
+    }
+
+    #[test]
+    fn a_refused_keyframe_request_passes_when_the_loss_is_not_the_viewers_own() {
+        let now = Instant::now();
+        let ago = |ms: u64| Some(now - Duration::from_millis(ms));
+        // The only viewer: nobody else pays, but not more often than every two seconds.
+        assert!(refused_anyway(true, None, None, now));
+        assert!(refused_anyway(true, None, ago(2000), now));
+        assert!(!refused_anyway(true, None, ago(1900), now));
+        // Among others: only when another viewer just asked as well.
+        assert!(!refused_anyway(false, None, None, now));
+        assert!(!refused_anyway(false, ago(2000), None, now));
+        assert!(refused_anyway(false, ago(300), ago(5000), now));
+        assert!(!refused_anyway(false, ago(300), ago(1000), now));
     }
 
     #[test]

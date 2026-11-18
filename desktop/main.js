@@ -47,21 +47,67 @@ if (process.platform === 'linux' && !probe && !process.env.CI) {
   }
 }
 
+// Linux: Chromium encodes video on the graphics card only when asked to (VA-API, which it calls
+// unsupported: chromium.googlesource.com/chromium/src/+/HEAD/docs/gpu/vaapi.md). With it a screen
+// share stops competing with a game for the processor. Off unless the settings switched it on; kept
+// in a file because Chromium takes the switch only before it starts.
+const ENCODING_FILE = path.join(app.getPath('userData'), 'encoding.json');
+let gpuEncoding = false;
+if (process.platform === 'linux') {
+  try {
+    gpuEncoding = JSON.parse(fs.readFileSync(ENCODING_FILE, 'utf8')).gpu === true;
+  } catch {
+    // never switched on
+  }
+  // Added to the features the app was started with: appendSwitch alone would replace them.
+  if (gpuEncoding) {
+    const had = app.commandLine.getSwitchValue('enable-features');
+    app.commandLine.appendSwitch('enable-features', [had, 'AcceleratedVideoEncoder'].filter(Boolean).join(','));
+  }
+}
+
 // Linux, PipeWire: sound for a screen share. Electron cannot capture system sound here, so the
 // app makes a virtual microphone ("Schatter-share") and links the sound of every other program
 // into it; the page then opens that microphone. Our own output is left out, or the people
-// watching would hear themselves. Nothing here takes input from the page except on/off.
+// watching would hear themselves. The page says on or off and, if not every program is to be
+// heard, which: names it was given by `shareSources`, which are compared with the names of what
+// is playing and never reach a command.
 const exec = promisify(execFile);
 const SHARE = 'schatter_share';
 const SHARE_LABEL = 'Schatter-share';
 let shareTimer = null;
+/** The programs that are heard, by name; null for every program. */
+let sharePick = null;
+/** Brings the links in line with `sharePick` and with what is playing now; null while off. */
+let shareSweep = null;
+/** What the sound system held at the last sweep; null while off. */
+let shareDump = null;
+const pickOk = (pick) => pick === null || (Array.isArray(pick) && pick.length <= 64 && pick.every((n) => typeof n === 'string' && n.length <= 80));
+/** What a program that plays sound is called: as it told the sound system, else by its file. */
+const programOf = (props) => String(props['application.name'] || props['application.process.binary'] || props['node.name'] || '').slice(0, 80);
+/** The programs playing sound now, each once, with what one of its streams says it plays. */
+function shareSources(dump, ourPids) {
+  const found = new Map();
+  for (const o of dump) {
+    const props = o.info?.props ?? {};
+    if (o.type !== 'PipeWire:Interface:Node' || props['media.class'] !== 'Stream/Output/Audio' || ourPids.has(props['application.process.id'])) continue;
+    const name = programOf(props);
+    // A player names the file it plays, with the way to it; the name is enough.
+    const title = String(props['media.name'] ?? '').split('/').pop().slice(0, 80);
+    if (name && !found.get(name)) found.set(name, title === name ? '' : title);
+  }
+  return [...found].map(([name, title]) => ({ name, title })).sort((a, b) => a.name.localeCompare(b.name));
+}
 const shareModules = (list) =>
   list
     .split('\n')
     .filter((l) => l.includes(`sink_name=${SHARE}`))
     .map((l) => l.split('\t')[0]);
-/** Pairs of port ids to link: each other program's output to the same channel of ours, mono to both. */
-function shareLinks(dump, ourPids) {
+/**
+ * Pairs of port ids to link: each other program's output to the same channel of ours, mono to
+ * both. With `pick`, only the programs of those names.
+ */
+function shareLinks(dump, ourPids, pick = null) {
   const props = (o) => o.info?.props ?? {};
   const nodes = dump.filter((o) => o.type === 'PipeWire:Interface:Node');
   const ports = dump.filter((o) => o.type === 'PipeWire:Interface:Port');
@@ -71,6 +117,7 @@ function shareLinks(dump, ourPids) {
   const links = [];
   for (const n of nodes) {
     if (props(n)['media.class'] !== 'Stream/Output/Audio' || ourPids.has(props(n)['application.process.id'])) continue;
+    if (pick && !pick.includes(programOf(props(n)))) continue;
     // ponytail: surround channels (centre, rear, LFE) are not mixed down, only left, right and mono.
     for (const out of of(n, 'output'))
       for (const inp of of(me, 'input')) {
@@ -80,10 +127,15 @@ function shareLinks(dump, ourPids) {
   }
   return links;
 }
-async function shareAudio(on) {
+const pwDump = async () => JSON.parse((await exec('pw-dump', [], { maxBuffer: 64 << 20 })).stdout);
+const ourPids = () => new Set(app.getAppMetrics().map((m) => m.pid));
+async function shareAudio(on, pick = null) {
   if (process.platform !== 'linux') return null;
   clearInterval(shareTimer);
   shareTimer = null;
+  shareSweep = null;
+  shareDump = null;
+  sharePick = pick;
   try {
     // Also removes what a crashed run left behind.
     for (const id of shareModules((await exec('pactl', ['list', 'short', 'modules'])).stdout)) await exec('pactl', ['unload-module', id]);
@@ -98,17 +150,28 @@ async function shareAudio(on) {
     ]);
     const done = new Set();
     const link = async () => {
-      const dump = JSON.parse((await exec('pw-dump', [], { maxBuffer: 64 << 20 })).stdout);
-      const ours = new Set(app.getAppMetrics().map((m) => m.pid));
-      for (const [out, inp] of shareLinks(dump, ours)) {
-        if (done.has(`${out}>${inp}`)) continue;
-        done.add(`${out}>${inp}`);
-        await exec('pw-link', [String(out), String(inp)]).catch(() => {}); // linked already, or gone again
+      const dump = await pwDump();
+      shareDump = dump;
+      const want = new Set(shareLinks(dump, ourPids(), sharePick).map((l) => l.join('>')));
+      for (const l of want) {
+        if (done.has(l)) continue;
+        done.add(l);
+        await exec('pw-link', l.split('>')).catch(() => {}); // linked already, or gone again
+      }
+      // No longer picked, or no longer there.
+      for (const l of [...done]) {
+        if (want.has(l)) continue;
+        done.delete(l);
+        await exec('pw-link', ['-d', ...l.split('>')]).catch(() => {});
       }
     };
+    // One at a time: the timer and a new pick must not link and cut the same ports at once.
+    let last = Promise.resolve();
+    const sweep = () => (last = last.then(link).catch(() => {}));
     await link();
+    shareSweep = sweep;
     // Programs that start to play later are picked up here.
-    shareTimer = setInterval(() => link().catch(() => {}), 2000);
+    shareTimer = setInterval(sweep, 2000);
     return SHARE_LABEL;
   } catch {
     return null; // no PipeWire, no pactl: the share goes on without sound
@@ -274,13 +337,31 @@ function start() {
         const sources = wayland ? found.slice(0, 1) : orderSources(found);
         if (!sources.length) return cb({});
         const video = wayland ? sources[0] : await choose(win, sources);
-        cb(video ? { video } : {});
+        // Windows: the sound of the whole system. The page asks Chromium to leave the app's own
+        // sound out of it (`restrictOwnAudio`), or the people watching would hear themselves;
+        // Electron passes that on since 44. Linux has `shareAudio` above instead.
+        const audio = process.platform === 'win32' && req.audioRequested ? { audio: 'loopback' } : {};
+        cb(video ? { video, ...audio } : {});
       } catch {
         cb({});
       }
     });
     // Later tasks fill these in; until then the page's messages are dropped.
     ipcMain.on('version', (e) => (e.returnValue = app.getVersion()));
+    // Whether video is encoded on the graphics card: as asked for (from the next start on) and as
+    // this run does it. Null where there is nothing to ask: elsewhere Chromium does it by itself.
+    let gpuWanted = gpuEncoding;
+    ipcMain.on('gpu-encoding', (e) => (e.returnValue = process.platform === 'linux' ? { on: gpuWanted, running: gpuEncoding } : null));
+    ipcMain.handle('gpu-encoding-set', (_e, on) => {
+      if (process.platform !== 'linux') return false;
+      try {
+        fs.writeFileSync(ENCODING_FILE, JSON.stringify({ gpu: on === true }));
+        gpuWanted = on === true;
+        return true;
+      } catch {
+        return false;
+      }
+    });
     // Global keys: the new accelerator is tried first, the old one is dropped only if that worked.
     const held = { mute: null, deafen: null };
     // Same rule as the settings: a letter, digit or F1 to F24 with Control, Alt or Super, or F1 to F24 alone. Shift or a bare letter would block typing.
@@ -310,7 +391,20 @@ function start() {
       return refused;
     });
     app.on('will-quit', () => globalShortcut.unregisterAll());
-    ipcMain.handle('share-audio', (_e, on) => shareAudio(on === true));
+    // A pick that cannot be read is no reason to share every program: then no sound.
+    ipcMain.handle('share-audio', (_e, on, pick = null) => (on === true && !pickOk(pick) ? null : shareAudio(on === true, pickOk(pick) ? pick : null)));
+    // Null where sound cannot be picked by program: not Linux, or no PipeWire.
+    ipcMain.handle('share-sources', async () => {
+      if (process.platform !== 'linux') return null;
+      // While a share runs the sweep asks the sound system every two seconds anyway.
+      return shareSources((shareTimer && shareDump) || (await pwDump()), ourPids());
+    });
+    ipcMain.handle('share-pick', async (_e, pick = null) => {
+      if (!pickOk(pick)) return false;
+      sharePick = pick;
+      await shareSweep?.();
+      return true;
+    });
     app.on('will-quit', () => {
       if (process.platform !== 'linux') return;
       try {
@@ -440,6 +534,17 @@ async function runChecks(win) {
     const n = await run(`document.querySelector('#app')?.children.length`);
     return n > 0 ? '' : 'the client did not render';
   });
+  await check('gpu-encoding', async () => {
+    if (process.platform !== 'linux') return (await run(`schatterDesktop.gpuEncoding()`)) === null ? '' : 'offered where there is nothing to switch';
+    // Asked for now, in effect from the next start; and back, so that the check leaves nothing behind.
+    const before = await run(`schatterDesktop.gpuEncoding()`);
+    const kept = (await run(`schatterDesktop.setGpuEncoding(true)`)) && JSON.parse(fs.readFileSync(ENCODING_FILE, 'utf8')).gpu === true;
+    const during = await run(`schatterDesktop.gpuEncoding()`);
+    await run(`schatterDesktop.setGpuEncoding(${before?.on === true})`);
+    const after = await run(`schatterDesktop.gpuEncoding()`);
+    const ok = kept && during.on === true && during.running === before.running && after.on === before.on;
+    return ok ? '' : `before ${JSON.stringify(before)}, kept ${kept}, during ${JSON.stringify(during)}, after ${JSON.stringify(after)}`;
+  });
   await check('fullscreen', () => {
     const ok = permit('fullscreen', ORIGIN + '/') && permit('clipboard-sanitized-write', ORIGIN + '/');
     const foreign = permit('fullscreen', 'https://example.org/');
@@ -460,8 +565,19 @@ async function runChecks(win) {
       node(4, 'Stream/Output/Audio', 700, 'us'), port(40, 4, 'output', 'FL'),
       node(5, 'Stream/Input/Audio', 800, 'recorder'), port(50, 5, 'output', 'FL'),
     ];
-    const links = shareLinks(dump, new Set([700])).map((l) => l.join('>')).join();
-    if (links !== '20>10,21>11,30>10,30>11') return `links ${links}`;
+    const linked = (pick) => shareLinks(dump, new Set([700]), pick).map((l) => l.join('>')).join();
+    if (linked(null) !== '20>10,21>11,30>10,30>11') return `links ${linked(null)}`;
+    // Picked by name: only that program, and nobody when nobody is picked.
+    if (linked(['mono', 'us']) !== '30>10,30>11' || linked([]) !== '') return `picked links ${linked(['mono', 'us'])}; none: ${linked([])}`;
+    // What can be picked: every other program once, under the name it gave rather than its file.
+    const named = [
+      ...dump,
+      { id: 6, type: 'PipeWire:Interface:Node', info: { props: { 'media.class': 'Stream/Output/Audio', 'application.process.id': 900, 'application.name': 'Player', 'application.process.binary': 'player-bin', 'node.name': 'x', 'media.name': '/home/me/A song' } } },
+      { id: 7, type: 'PipeWire:Interface:Node', info: { props: { 'media.class': 'Stream/Output/Audio', 'application.process.id': 900, 'application.name': 'Player', 'media.name': 'Another' } } },
+    ];
+    const offered = shareSources(named, new Set([700])).map((x) => `${x.name}:${x.title}`).join();
+    if (offered !== 'game:,mono:,Player:A song') return `sources ${offered}`;
+    if (pickOk(null) !== true || pickOk(['a']) !== true || pickOk('a') || pickOk([1]) || pickOk(['x'.repeat(81)])) return 'a pick that is no list of names was taken';
     // The real thing, where there is PipeWire: the microphone appears, the page can open it, and it goes away again.
     const sources = async () => (await exec('pactl', ['list', 'short', 'sources'])).stdout;
     const before = await exec('pactl', ['get-default-source']).then((r) => r.stdout, () => null);
@@ -477,11 +593,12 @@ async function runChecks(win) {
       return 'not listed';
     })()`);
     const during = (await exec('pactl', ['get-default-source'])).stdout;
-    // SCHATTER_TONE=1: play five quiet seconds of a tone as another program and listen for it in the page.
+    // SCHATTER_TONE=1: play some quiet seconds of a tone as another program and listen for it in
+    // the page: with every program heard, with none, with another one picked, and with this one.
     let heard = '';
     if (process.env.SCHATTER_TONE) {
       const wav = path.join(app.getPath('temp'), 'schatter-tone.wav');
-      const n = 48000 * 5;
+      const n = 48000 * 40;
       const head = Buffer.alloc(44);
       head.write('RIFF', 0), head.writeUInt32LE(36 + n * 2, 4), head.write('WAVEfmt ', 8), head.writeUInt32LE(16, 16);
       head.writeUInt16LE(1, 20), head.writeUInt16LE(1, 22), head.writeUInt32LE(48000, 24), head.writeUInt32LE(96000, 28);
@@ -490,18 +607,36 @@ async function runChecks(win) {
       for (let i = 0; i < n; i++) pcm.writeInt16LE(Math.round(Math.sin((i * 2 * Math.PI * 440) / 48000) * 16000), i * 2);
       fs.writeFileSync(wav, Buffer.concat([head, pcm]));
       const player = spawn('pw-play', ['--volume', '0.05', wav]);
-      const peak = await run(`(async () => {
+      // The page opens the microphone once, as a share does, and says how loud the loudest moment
+      // within `tenths` of a second was, after whatever was still on its way.
+      await run(`(async () => {
         const d = (await navigator.mediaDevices.enumerateDevices()).find((x) => x.kind === 'audioinput' && x.label.includes(${JSON.stringify(SHARE_LABEL)}));
         const s = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: d.deviceId }, echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
         const ctx = new AudioContext(); const a = ctx.createAnalyser(); ctx.createMediaStreamSource(s).connect(a);
-        const buf = new Float32Array(a.fftSize); let peak = 0;
-        for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 100)); a.getFloatTimeDomainData(buf); for (const v of buf) peak = Math.max(peak, Math.abs(v)); }
-        s.getTracks().forEach((t) => t.stop()); await ctx.close(); return peak;
+        window.__ear = { s, ctx, a };
       })()`);
-      player.kill();
-      fs.rmSync(wav, { force: true });
+      const listen = (tenths) =>
+        run(`(async () => {
+        const { a } = window.__ear; const buf = new Float32Array(a.fftSize); let peak = 0;
+        await new Promise((r) => setTimeout(r, 500));
+        for (let i = 0; i < ${tenths}; i++) { await new Promise((r) => setTimeout(r, 100)); a.getFloatTimeDomainData(buf); for (const v of buf) peak = Math.max(peak, Math.abs(v)); }
+        return peak;
+      })()`);
+      const peak = await listen(40);
       console.log(`TONE peak ${peak.toFixed(4)}`);
       if (!(peak > 0.005)) heard = `tone not heard, peak ${peak}`;
+      const offered = (await run(`schatterDesktop.shareSources()`))?.map((x) => x.name) ?? [];
+      const peaks = [];
+      for (const pick of [[], ['some other program'], ['pw-play'], null]) {
+        await run(`schatterDesktop.sharePick(${JSON.stringify(pick)})`);
+        peaks.push(await listen(10));
+      }
+      console.log(`TONE picked: none ${peaks[0].toFixed(4)}, another ${peaks[1].toFixed(4)}, this one ${peaks[2].toFixed(4)}, all ${peaks[3].toFixed(4)}; offered ${offered}`);
+      if (!heard && !offered.includes('pw-play')) heard = `the player is not offered: ${offered}`;
+      if (!heard && !(peaks[0] < 0.001 && peaks[1] < 0.001 && peaks[2] > 0.005 && peaks[3] > 0.005)) heard = `picking programs: ${peaks}`;
+      await run(`window.__ear.s.getTracks().forEach((t) => t.stop()), window.__ear.ctx.close()`);
+      player.kill();
+      fs.rmSync(wav, { force: true });
     }
     await run(`schatterDesktop.shareAudio(false)`);
     if (heard) return heard;
