@@ -160,6 +160,14 @@ capabilities in `features` (in `/api/info` and the handshake) and a client
 offers only what is listed, because one client talks to servers of many
 versions.
 
+The web client knows which build it is: the commit, which `git archive` writes
+into `client/build-id` (a checkout asks git; a build with neither is told apart
+by its time). The build writes the same value into `build.txt` next to the
+client, and the server passes it on as `build` in `/api/info`. A page asks the
+server it came from at the start, whenever a connection comes up and every five
+minutes; a different value means the server now serves another client, and the
+page offers a reload. The settings show version and build.
+
 ### Desktop app download
 
 The operator puts `Schatter-<n.n.n>.AppImage` and `Schatter-<n.n.n>-setup.exe`
@@ -239,6 +247,8 @@ these differences:
   (`screen_watch`). Server bandwidth is bitrate × viewers, not × channel size.
   A watch ends with the share: the next share of the same person starts with
   no viewers.
+  Who watches is no secret: the sharer's `voice_state` lists them in `viewers`
+  for everyone who sees the channel.
 - **Keyframes.** When someone starts watching, the server asks the sharer's
   encoder for a keyframe so the picture appears at once; viewers' own
   keyframe requests are passed on too. A keyframe costs every viewer some

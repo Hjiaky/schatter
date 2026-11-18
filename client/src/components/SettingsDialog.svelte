@@ -539,8 +539,25 @@
     </label>
     <label class="check">
       <input type="checkbox" bind:checked={s.sounds} onchange={() => changed(false)} />
-      <span>Soft tone when someone joins or leaves</span>
+      <span>Tone when someone joins, leaves or shares their screen</span>
     </label>
+    {#if s.sounds}
+      <label class="field">
+        <span class="label">Volume of these tones</span>
+        <input
+          type="range"
+          data-testid="cue-volume"
+          min="0.05"
+          max="1"
+          step="0.05"
+          bind:value={s.cueVolume}
+          onchange={() => {
+            app.settings.save();
+            voice.cue('join');
+          }}
+        />
+      </label>
+    {/if}
     <label class="check">
       <input
         type="checkbox"
@@ -649,6 +666,13 @@
       {/if}
     </section>
   {/if}
+
+  <section>
+    <h3>About</h3>
+    <p class="hint" data-testid="version">
+      Schatter <span class="mono">{__APP_VERSION__}</span>, build <span class="mono">{__APP_BUILD__}</span>{#if desktop?.version}, desktop app <span class="mono">{desktop.version}</span>{/if}
+    </p>
+  </section>
 </Modal>
 
 <style>

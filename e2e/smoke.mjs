@@ -656,9 +656,26 @@ try {
   await olivia.waitForFunction(() => window.__schatter.voice.micVoice);
   await olivia.getByTestId('mic-meter').scrollIntoViewIfNeeded();
   await shot(olivia, 'mic-test');
+  const version = await olivia.getByTestId('version').innerText();
+  if (!/^Schatter \d+\.\d+\.\d+, build \w+$/.test(version.trim())) throw new Error(`no version in the settings: ${version}`);
   await olivia.keyboard.press('Escape');
   await olivia.waitForFunction(() => window.__schatter.voice.micLevel === null);
   step('the microphone test shows the level and ends with the settings');
+
+  // The server says which client it serves; a page that is another build offers a reload.
+  if (await olivia.getByTestId('update-notice').count()) throw new Error('an update is offered for the build that is running');
+  await olivia.route('**/api/info', async (route) => {
+    const info = await (await route.fetch()).json();
+    if (typeof info.build !== 'string') throw new Error('the server does not say which client it serves');
+    await route.fulfill({ json: { ...info, build: 'another' } });
+  });
+  await olivia.evaluate(() => window.__schatter.checkUpdate());
+  await olivia.getByTestId('update-notice').waitFor();
+  await shot(olivia, 'update-notice');
+  await olivia.getByTestId('update-notice').getByText('Later').click();
+  await olivia.getByTestId('update-notice').waitFor({ state: 'detached' });
+  await olivia.unroute('**/api/info');
+  step('the settings name the version; a newer client on the server is announced');
 
   await olivia.getByTestId('channel-Lounge').click();
   await connected(olivia);
@@ -846,6 +863,27 @@ try {
   await mei.getByTestId(`screen-watch-${oliviaId}`).click();
   await playing(mei, oliviaId);
   step('a second viewer joining later gets the picture too');
+
+  // Everyone who sees the screen sees who watches it; so does the person sharing, on their preview.
+  for (const page of [gus, mei, olivia]) {
+    const badge = page.getByTestId(`viewers-${oliviaId}`);
+    await page.waitForFunction((el) => el?.textContent.trim().startsWith('2'), await badge.elementHandle());
+    const label = await badge.getAttribute('aria-label');
+    if (!/^Watching: .+, .+$/.test(label)) throw new Error(`the viewers are not named: ${label}`);
+  }
+  await olivia.waitForFunction(() => {
+    const c = document.querySelector('[data-testid="share-preview"] canvas');
+    return c && c.width > 16 && c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 !== 3 && v > 0);
+  });
+  await shot(olivia, 'share-preview');
+  await olivia.getByTestId('share-preview').click();
+  await olivia.waitForFunction(() => document.querySelector('[data-testid="share-preview-live"]')?.videoWidth > 0);
+  await olivia.keyboard.press('Escape');
+  await mei.getByTestId(`screen-close-${oliviaId}`).click({ force: true });
+  await olivia.waitForFunction((id) => document.querySelector(`[data-testid="viewers-${id}"]`)?.textContent.trim().startsWith('1'), oliviaId);
+  await mei.getByTestId(`screen-watch-${oliviaId}`).click();
+  await playing(mei, oliviaId);
+  step('the viewers of a screen are counted and named; the sharer sees a preview and can open it');
   await gus.waitForTimeout(600);
   await shot(gus, 'screen-share');
 
@@ -935,6 +973,7 @@ try {
   await tile(gus, oliviaId).waitFor({ state: 'detached' });
   await tile(mei, oliviaId).waitFor({ state: 'detached' });
   await hears(gus, oliviaId);
+  await olivia.getByTestId('share-preview').waitFor({ state: 'detached' });
   step('stopping the share removes it for everyone; voice continues');
 
   await gus.getByTestId('voice-mute').click();

@@ -1,7 +1,7 @@
 //! Shared server state: configuration, database, connected sessions and who
 //! is in which voice channel.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -195,6 +195,8 @@ struct VoicePresence {
     gagged: bool,
     /// The channel lets them listen, not speak.
     listen_only: bool,
+    /// Who chose to watch this screen, by user id.
+    viewers: BTreeSet<String>,
 }
 
 impl VoicePresence {
@@ -211,7 +213,44 @@ impl VoicePresence {
             deafened: self.deafened,
             screen: self.screen,
             gagged: self.silenced(),
+            viewers: self.viewers.iter().cloned().collect(),
         }
+    }
+}
+
+impl Hub {
+    /// `user` watches no screen any more. Returns the shares that lost a viewer.
+    /// `session` starts or stops watching `user`'s screen. `None` unless both
+    /// are in the same voice channel; otherwise the session of `user`, and
+    /// their state if who watches changed.
+    fn watch(
+        &mut self,
+        session: SessionId,
+        user: &str,
+        watch: bool,
+    ) -> Option<(SessionId, Option<VoiceState>)> {
+        let (me, channel) = self
+            .voice
+            .iter()
+            .find(|(_, p)| p.session == session)
+            .map(|(u, p)| (u.clone(), p.channel.clone()))?;
+        let them = self
+            .voice
+            .get_mut(user)
+            .filter(|t| t.channel == channel && t.session != session)?;
+        let changed = if watch {
+            them.screen && them.viewers.insert(me)
+        } else {
+            them.viewers.remove(&me)
+        };
+        Some((them.session, changed.then(|| them.state(user))))
+    }
+
+    fn unwatch_all(&mut self, user: &str) -> Vec<VoiceState> {
+        self.voice
+            .iter_mut()
+            .filter_map(|(u, p)| p.viewers.remove(user).then(|| p.state(u)))
+            .collect()
     }
 }
 
@@ -386,6 +425,7 @@ impl App {
             member_invites: hub.member_invites,
             open: self.cfg.open,
             version: env!("CARGO_PKG_VERSION"),
+            build: crate::web::client_build(),
             features: proto::FEATURES
                 .iter()
                 .copied()
@@ -856,7 +896,7 @@ impl App {
         offer: String,
         listen_only: bool,
     ) {
-        let (previous, gagged) = {
+        let (previous, gagged, lost) = {
             let mut hub = self.hub();
             let by_moderator = hub.gagged.contains(user);
             let gagged = by_moderator || listen_only;
@@ -873,6 +913,7 @@ impl App {
                     screen: false,
                     gagged: by_moderator,
                     listen_only,
+                    viewers: BTreeSet::new(),
                 },
             );
             // Told to the engine while the lock is held, so that it hears
@@ -896,8 +937,9 @@ impl App {
                     gagged: true,
                 });
             }
-            (previous, gagged)
+            (previous, gagged, hub.unwatch_all(user))
         };
+        self.broadcast_states(lost);
         if let Some(prev) = previous
             && prev.session != session
         {
@@ -919,6 +961,7 @@ impl App {
                     deafened: false,
                     screen: false,
                     gagged,
+                    viewers: Vec::new(),
                 },
             },
         );
@@ -964,7 +1007,7 @@ impl App {
     /// Ends the voice connection held by `session`, if any. Returns whether
     /// there was one.
     pub fn voice_leave(&self, session: SessionId) -> bool {
-        let (user, channel) = {
+        let (user, channel, lost) = {
             let mut hub = self.hub();
             let Some(user) = hub
                 .voice
@@ -978,7 +1021,8 @@ impl App {
                 return false;
             };
             self.voice.send(voice::Cmd::Leave { session });
-            (user, presence.channel)
+            let lost = hub.unwatch_all(&user);
+            (user, presence.channel, lost)
         };
         self.broadcast_channel(
             &channel,
@@ -990,10 +1034,20 @@ impl App {
                     deafened: false,
                     screen: false,
                     gagged: false,
+                    viewers: Vec::new(),
                 },
             },
         );
+        self.broadcast_states(lost);
         true
+    }
+
+    fn broadcast_states(&self, states: Vec<VoiceState>) {
+        for state in states {
+            if let Some(channel) = state.channel.clone() {
+                self.broadcast_channel(&channel, &ServerMsg::VoiceState { state });
+            }
+        }
     }
 
     pub fn voice_set_state(&self, session: SessionId, muted: bool, deafened: bool) {
@@ -1035,6 +1089,10 @@ impl App {
                 return true;
             }
             p.screen = share;
+            // Not on a start: a share that starts again (another codec) keeps who watches.
+            if !share {
+                p.viewers.clear();
+            }
             p.state(user)
         };
         self.voice.send(if share {
@@ -1056,21 +1114,15 @@ impl App {
     /// Subscribes this session to `user`'s screen (or unsubscribes it).
     /// Returns whether both are in the same voice channel.
     pub fn screen_watch(&self, session: SessionId, user: &str, watch: bool) -> bool {
-        let origin = {
-            let hub = self.hub();
-            let Some(me) = hub.voice.values().find(|p| p.session == session) else {
-                return false;
-            };
-            match hub.voice.get(user) {
-                Some(them) if them.channel == me.channel && them.session != session => them.session,
-                _ => return false,
-            }
+        let Some((origin, state)) = self.hub().watch(session, user, watch) else {
+            return false;
         };
         self.voice.send(voice::Cmd::Watch {
             session,
             origin,
             watch,
         });
+        self.broadcast_states(state.into_iter().collect());
         true
     }
 
@@ -1162,6 +1214,50 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewers_of_a_screen_are_those_who_asked_and_are_still_there() {
+        let presence = |session, channel: &str, screen| VoicePresence {
+            since: 0,
+            tag: 0,
+            session,
+            channel: channel.into(),
+            muted: false,
+            deafened: false,
+            screen,
+            gagged: false,
+            listen_only: false,
+            viewers: BTreeSet::new(),
+        };
+        let mut hub = Hub {
+            name: String::new(),
+            sessions: HashMap::new(),
+            voice: HashMap::from([
+                ("a".to_owned(), presence(1, "x", true)),
+                ("b".to_owned(), presence(2, "x", false)),
+                ("c".to_owned(), presence(3, "y", false)),
+            ]),
+            gagged: HashSet::new(),
+            member_invites: false,
+            icon: None,
+            keys: HashMap::new(),
+        };
+        let (origin, state) = hub.watch(2, "a", true).unwrap();
+        assert_eq!(origin, 1);
+        assert_eq!(state.unwrap().viewers, ["b"]);
+        // Asking twice changes nothing; a screen nobody shares has no viewers.
+        assert!(hub.watch(2, "a", true).unwrap().1.is_none());
+        assert!(hub.watch(1, "b", true).unwrap().1.is_none());
+        // Another channel, oneself, or someone outside voice: no.
+        assert!(hub.watch(3, "a", true).is_none());
+        assert!(hub.watch(1, "a", true).is_none());
+        assert!(hub.watch(9, "a", true).is_none());
+        // Leaving takes the viewer away.
+        let lost = hub.unwatch_all("b");
+        assert_eq!(lost.len(), 1);
+        assert!(lost[0].viewers.is_empty());
+        assert!(hub.unwatch_all("b").is_empty());
+    }
 
     #[test]
     fn a_file_key_lapses_ten_minutes_after_the_last_connection() {

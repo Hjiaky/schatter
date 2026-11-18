@@ -88,12 +88,21 @@
   </p>
 {/if}
 
+{#if app.updateReady}
+  <p class="update" role="status" data-testid="update-notice">
+    <span>A new version of Schatter is ready on this server.</span>
+    <button class="btn primary" onclick={() => location.reload()}>Reload</button>
+    <button class="btn" onclick={() => app.putOffUpdate()}>Later</button>
+  </p>
+{/if}
+
 <Dialogs />
 
 <style>
   .update {
     position: fixed;
-    bottom: var(--s4);
+    /* At the top: at the bottom it would lie on the message field. */
+    top: var(--s4);
     left: 50%;
     transform: translateX(-50%);
     z-index: var(--z-drawer);
@@ -102,7 +111,10 @@
     gap: var(--s3);
     padding: var(--s2) var(--s4);
     border-radius: var(--radius);
-    background: var(--fill);
+    background: var(--surface);
+    box-shadow:
+      0 0 0 1px var(--ring),
+      var(--shadow);
     font-size: var(--fs-s);
   }
 

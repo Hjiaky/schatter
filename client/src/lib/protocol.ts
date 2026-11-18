@@ -11,6 +11,8 @@ export interface ServerInfo {
   name: string;
   open: boolean;
   version: string;
+  /** Which build of the web client the server serves. Absent on older servers. */
+  build?: string;
   /** What the server can do beyond protocol v1. Absent on older servers. */
   features?: string[];
   limits?: { content: number; meta: number; name: number; channel_name: number; avatar?: number; avatar_side?: number; upload?: number; upload_chunk?: number; files_per_msg?: number; screen_mbit?: number };
@@ -322,6 +324,8 @@ export interface VoiceState {
   screen: boolean;
   /** Muted by a moderator: nothing they send is passed on. */
   gagged?: boolean;
+  /** Who chose to watch this user's screen, by user id. Absent when nobody does. */
+  viewers?: string[];
 }
 
 /** Mids of the m-lines in a `voice_offer` that wait for our screen capture. */

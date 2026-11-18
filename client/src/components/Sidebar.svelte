@@ -7,6 +7,7 @@
   import { shareDetail, shareLine } from '../lib/voice.svelte';
   import { copyText } from '../lib/util';
   import ShareSound from './ShareSound.svelte';
+  import SharePreview from './SharePreview.svelte';
   import Soundboard from './Soundboard.svelte';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
@@ -541,6 +542,9 @@
           </button>
           <div class="share-sound"><ShareSound /></div>
         </div>
+      {/if}
+      {#if voice.capture && voice.conn}
+        <SharePreview stream={voice.capture} conn={voice.conn} />
       {/if}
     </div>
   {:else if voice.error}

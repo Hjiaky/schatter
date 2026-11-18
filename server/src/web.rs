@@ -19,6 +19,13 @@ use crate::app::App;
 #[allow_missing = true]
 struct Assets;
 
+/// The build of the embedded web client, as the client itself knows it
+/// (`client/vite.config.ts` writes both from one value).
+pub fn client_build() -> Option<String> {
+    let file = Assets::get("build.txt")?;
+    Some(std::str::from_utf8(&file.data).ok()?.trim().to_owned())
+}
+
 /// The client talks to other Schatter servers too, hence `connect-src *`.
 /// Scripts may only come from this binary, which protects the identity key
 /// kept in the browser. `wasm-unsafe-eval` lets the page compile WebAssembly

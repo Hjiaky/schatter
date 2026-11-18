@@ -2,6 +2,7 @@
   import { app } from '../lib/app.svelte';
   import type { ServerConn } from '../lib/server.svelte';
   import Icon from './Icon.svelte';
+  import Viewers from './Viewers.svelte';
 
   let {
     user,
@@ -80,6 +81,7 @@
   {#if !stream}
     <span class="breath wait" aria-label="Waiting for the screen"></span>
   {/if}
+  <Viewers {user} {conn} />
   <figcaption>
     <span class="truncate">{name}</span>
     <span class="controls">
