@@ -606,6 +606,28 @@ export class Voice {
     void this.recover(false, `Voice connection closed (${reason}).`);
   }
 
+  /**
+   * The server said no: to joining (timed out, the channel is full, joined
+   * too often) or to sharing (not allowed here, too often). Said at once
+   * and in the server's words.
+   */
+  onRefused(conn: ServerConn, what: 'join' | 'share', message: string): void {
+    if (conn !== this.conn) return;
+    if (what === 'share') {
+      // A share the server never announced reaches nobody: end the capture.
+      if (this.sharing && !this.shareConfirmed) this.stopShare(false);
+      this.notice = message;
+      return;
+    }
+    if (this.status === 'idle' || this.status === 'connected') return;
+    this.rewatch = [];
+    this.release(false);
+    this.conn = null;
+    this.channelId = null;
+    this.status = 'idle';
+    this.error = message;
+  }
+
   onState(conn: ServerConn, state: VoiceState, prev: VoiceState | undefined): void {
     if (conn !== this.conn || !this.channelId) return;
     const me = conn.me?.id;

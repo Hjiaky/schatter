@@ -89,9 +89,13 @@ function stripPng(b: Uint8Array): Uint8Array | null {
   return join(parts);
 }
 
-/** A name the server accepts: no slashes or control characters, at most 255 bytes, cut between characters. */
+/**
+ * A name the server accepts: no slashes or control characters, nothing that turns the text
+ * around (direction overrides and isolates, line separators), at most 255 bytes, cut between
+ * characters.
+ */
 export function safeFileName(raw: string): string {
-  let n = raw.trim().replace(/[/\\\p{Cc}]/gu, '_');
+  let n = raw.trim().replace(/[/\\\p{Cc}\u202A-\u202E\u2066-\u2069\u2028\u2029]/gu, '_');
   const enc = new TextEncoder();
   const chars = [...n];
   while (enc.encode(chars.join('')).length > 255) chars.pop();

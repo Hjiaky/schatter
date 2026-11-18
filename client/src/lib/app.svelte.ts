@@ -67,6 +67,7 @@ export class App {
     onVoiceAnswer: (conn, sdp) => this.voice.onAnswer(conn, sdp),
     onVoiceOffer: (conn, sdp, screen) => this.voice.onOffer(conn, sdp, screen),
     onVoiceClosed: (conn, reason) => this.voice.onClosed(conn, reason),
+    onVoiceRefused: (conn, what, message) => this.voice.onRefused(conn, what, message),
     onVoiceState: (conn, state, prev) => this.voice.onState(conn, state, prev),
   };
 

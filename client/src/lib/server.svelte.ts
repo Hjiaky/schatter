@@ -125,6 +125,8 @@ export interface ConnHooks {
   onVoiceAnswer(conn: ServerConn, sdp: string): void;
   onVoiceOffer(conn: ServerConn, sdp: string, screen: ScreenSlots | undefined): void;
   onVoiceClosed(conn: ServerConn, reason: string): void;
+  /** The server would not let us into voice (`join`) or share a screen. */
+  onVoiceRefused(conn: ServerConn, what: 'join' | 'share', message: string): void;
   onVoiceState(conn: ServerConn, state: VoiceState, prev: VoiceState | undefined): void;
   /** Whether photos lose their location data before an upload. */
   stripLocation(): boolean;
@@ -567,6 +569,12 @@ export class ServerConn {
         } else if (msg.code === 'rate_limited') {
           // Not final: stay quiet and let the usual reconnect try again.
           this.error = msg.message;
+        } else if (this.claim) {
+          // A claim link works once and for a day. Trying again with it
+          // would be refused again; without it, whoever already is a
+          // member (the owner who kept the link) simply gets in.
+          this.claim = undefined;
+          this.fatal(msg.code, msg.message || 'The server rejected the login.');
         } else {
           this.fatal(msg.code, msg.message || 'The server rejected the login.');
         }
@@ -800,6 +808,13 @@ export class ServerConn {
           if (this.activeChannel) this.present(this.activeChannel);
         }
         if (msg.ref && this.markFailed(msg.ref, msg.message)) break;
+        // Voice has to know at once, not after waiting for a connection
+        // that was never going to come.
+        if (msg.ref === 'voice_join' || msg.ref === 'screen_start') {
+          const what = msg.ref === 'voice_join' ? 'join' : 'share';
+          this.hooks.onVoiceRefused(this, what, msg.message || msg.code);
+          break;
+        }
         this.notice = msg.message || msg.code;
         break;
       default:
