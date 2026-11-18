@@ -4240,29 +4240,42 @@ fn some_frame(rng: &mut Rng, known: &Known, who: &Client) -> String {
     out
 }
 
+/// The server runs inside the test process, so a panic in it is one the
+/// tests can see: this collects every panic that did not happen in a test.
+fn server_panics() -> &'static std::sync::Mutex<Vec<String>> {
+    static PANICS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    static WATCHING: std::sync::Once = std::sync::Once::new();
+    WATCHING.call_once(|| {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let at = info
+                .location()
+                .map(|l| format!("{}:{}", l.file(), l.line()));
+            let at = at.unwrap_or_default();
+            if !at.contains("tests/") {
+                PANICS.lock().unwrap().push(format!("{at}: {info}"));
+            }
+            before(info);
+        }));
+    });
+    &PANICS
+}
+
+fn fuzz_seed() -> u64 {
+    std::env::var("SCHATTER_FUZZ_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0x5eed_cafe_f00d_u64)
+}
+
 /// Fifty identities of every rank send three thousand frames, most of them
 /// wrong somewhere. Not one may get the server to say "internal error",
 /// let alone to panic, and afterwards it serves as before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_crowd_of_broken_clients_breaks_nothing() {
-    // The server runs inside this process: a panic in it is one we see.
-    static PANICS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-    let before = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let at = info
-            .location()
-            .map(|l| format!("{}:{}", l.file(), l.line()));
-        let at = at.unwrap_or_default();
-        if !at.contains("tests/") {
-            PANICS.lock().unwrap().push(format!("{at}: {info}"));
-        }
-        before(info);
-    }));
+    let panics = server_panics();
 
-    let seed = std::env::var("SCHATTER_FUZZ_SEED")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0x5eed_cafe_f00d_u64);
+    let seed = fuzz_seed();
     let names: Vec<String> = (0..48).map(|n| format!("Crowd {n}")).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let (server, mut owner, ready, mut crowd) =
@@ -4384,7 +4397,7 @@ async fn a_crowd_of_broken_clients_breaks_nothing() {
         internal.is_empty(),
         "seed {seed}: the server answered with an internal error:\n{internal}"
     );
-    let panics = PANICS.lock().unwrap().clone();
+    let panics = panics.lock().unwrap().clone();
     assert!(
         panics.is_empty(),
         "seed {seed}: the server panicked:\n{panics:#?}"
@@ -4827,4 +4840,323 @@ async fn a_piece_for_no_ticket_is_refused_before_it_is_read() {
         .expect("an answer without the body")
         .unwrap();
     assert_eq!(&head, b"HTTP/1.1 404");
+}
+
+/// Sends `request` as it is on a new connection and returns what came back
+/// within a short while; nothing, if the server just closed or waits for
+/// more.
+async fn raw(server: &TestServer, request: &[u8]) -> Vec<u8> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Ok(mut tcp) = tokio::net::TcpStream::connect(server.addr).await else {
+        return Vec::new();
+    };
+    let _ = tcp.write_all(request).await;
+    let mut response = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_millis(400), tcp.read_to_end(&mut response)).await;
+    response
+}
+
+/// Two thousand requests no browser would send, at every address the
+/// server has. None may get it to panic or to answer with a server error,
+/// and none may bring out a file its sender may not see.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn requests_no_browser_would_send() {
+    let panics = server_panics();
+    let seed = fuzz_seed();
+    let (server, mut owner, _ready, mut others) =
+        server_with_args(&["--max-connects-per-minute=0"], &["Mo"]).await;
+
+    // A file in a channel Mo may not see, and a ticket of Mo's own.
+    owner
+        .acted(json!({"k": "channel_create", "name": "vault", "kind": "text"}))
+        .await;
+    let ready = owner
+        .resynced(|r| channel_named(r, "vault").is_some())
+        .await;
+    let vault = channel_named(&ready, "vault").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    owner
+        .acted(json!({"k": "acl_set", "channel": vault, "perm": "view", "subjects": ["r:admin"]}))
+        .await;
+    let secret = b"the-secret-of-the-vault-0123456789".repeat(40);
+    let hash = owner.upload(&server, &vault, &secret).await;
+    let sent = owner
+        .send_meta(
+            &vault,
+            "vaultvaultvault01",
+            "",
+            &file_meta(&hash, secret.len()),
+        )
+        .await;
+    assert_eq!(sent["t"], "message", "{sent}");
+    let (mut mo, ready) = again(&server, &others.remove(0).key, "Mo").await;
+    let mo_key = ready["file_key"].as_str().unwrap().to_owned();
+    let general = channel_id(&ready, "text");
+    let ticket = mo.begin(&general, 2000, &"ab".repeat(32)).await;
+    let ticket = ticket["url"].as_str().unwrap().to_owned();
+
+    let server = std::sync::Arc::new(server);
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::<
+        String,
+        usize,
+    >::new()));
+    let bad = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let mut tasks = Vec::new();
+    for worker in 0..8u64 {
+        let (server, seen, bad) = (server.clone(), seen.clone(), bad.clone());
+        let (hash, mo_key, ticket, secret) =
+            (hash.clone(), mo_key.clone(), ticket.clone(), secret.clone());
+        tasks.push(tokio::spawn(async move {
+            let mut rng = Rng(seed ^ (worker + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            for _ in 0..250 {
+                let odd = [
+                    "..", "%2e%2e", "%00", "%", "%zz", "//", "\\", "?", "#", "%0d%0a", ";", "*",
+                    "\u{202E}", "🙂", " ", "\t",
+                ];
+                let part = |rng: &mut Rng, honest: &str| -> String {
+                    match rng.below(9) {
+                        0 => (*rng.pick(&odd)).to_owned(),
+                        1 => "a".repeat(1 + rng.below(9000)),
+                        2 => format!("{honest}{}", rng.pick(&odd)),
+                        3 => honest.to_uppercase(),
+                        4 => honest[..honest.len() / 2].to_owned(),
+                        5 => String::new(),
+                        _ => honest.to_owned(),
+                    }
+                };
+                let key = match rng.below(4) {
+                    0 => "0".repeat(32),
+                    1 => part(&mut rng, &mo_key),
+                    _ => mo_key.clone(),
+                };
+                let path = match rng.below(14) {
+                    0 | 1 => format!("/f/{}/{}?k={key}", part(&mut rng, &hash), part(&mut rng, "a.bin")),
+                    2 => format!("/f/{hash}/a.bin?k={key}&k={key}&x=1"),
+                    3 => format!("/f/{hash}/a.bin"),
+                    4 => format!("/api/avatar/{}", part(&mut rng, &hash)),
+                    5 => format!("/api/file/{}", part(&mut rng, &hash)),
+                    6 | 7 => format!(
+                        "{}?at={}",
+                        part(&mut rng, &ticket),
+                        rng.pick(&["0", "-1", "1", "18446744073709551616", "x", "", "0&at=5"])
+                    ),
+                    8 => format!("/desktop/{}", part(&mut rng, "Schatter-0.1.0.AppImage")),
+                    9 => format!("/ws{}", part(&mut rng, "")),
+                    10 => format!("/api/info{}", part(&mut rng, "")),
+                    11 => format!("/{}/{}/etc/passwd", part(&mut rng, ".."), part(&mut rng, "..")),
+                    12 => format!("/assets/{}", part(&mut rng, "index.js")),
+                    _ => part(&mut rng, "/index.html"),
+                };
+                let method = *rng.pick(&[
+                    "GET", "GET", "GET", "PUT", "PUT", "POST", "HEAD", "OPTIONS", "DELETE",
+                    "PATCH", "TRACE", "CONNECT", "get", "G\u{e9}T", "",
+                ]);
+                let range = [
+                    "bytes=0-0", "bytes=-1", "bytes=5-", "bytes=9-3", "bytes=-0", "bytes=0-0,2-3",
+                    "bytes=18446744073709551615-", "bytes=-18446744073709551616", "bytes=a-b",
+                    "items=0-1", "bytes=", "bytes=--1",
+                ];
+                let mut head = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\n");
+                if rng.chance(40) {
+                    head += &format!("Range: {}\r\n", rng.pick(&range));
+                }
+                if rng.chance(15) {
+                    head += "X-Forwarded-For: 1.2.3.4, not-an-address, ::1\r\n";
+                }
+                if rng.chance(10) {
+                    head += "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+                             Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n";
+                }
+                if rng.chance(8) {
+                    head += &format!("X-Long: {}\r\n", "h".repeat(1 + rng.below(70_000)));
+                }
+                let body = vec![b'x'; rng.below(3000)];
+                match rng.below(10) {
+                    // A body other than the one announced, or none announced.
+                    0 => head += &format!("Content-Length: {}\r\n", body.len() + 1 + rng.below(9)),
+                    1 => head += "Content-Length: -1\r\n",
+                    2 => head += "Content-Length: 99999999999999999999\r\n",
+                    3 => head += "Transfer-Encoding: chunked\r\n",
+                    4 => {}
+                    _ => head += &format!("Content-Length: {}\r\n", body.len()),
+                }
+                head += "Connection: close\r\n\r\n";
+                let mut request = head.into_bytes();
+                request.extend(&body);
+                if rng.chance(5) {
+                    request.truncate(rng.below(request.len().max(1)));
+                }
+                let response = raw(&server, &request).await;
+                let status = String::from_utf8_lossy(&response[..response.len().min(12)])
+                    .trim_start_matches("HTTP/1.1 ")
+                    .to_owned();
+                *seen.lock().unwrap().entry(status.clone()).or_insert(0) += 1;
+                let leaked = response
+                    .windows(20)
+                    .any(|w| w == &secret[..20]);
+                if status.starts_with('5') || leaked {
+                    let shown = String::from_utf8_lossy(&request[..request.len().min(300)]).into_owned();
+                    bad.lock().unwrap().push(format!("{status} leaked={leaked}: {shown}"));
+                }
+            }
+        }));
+    }
+    for task in tasks {
+        task.await.unwrap();
+    }
+
+    println!("seed {seed}: {:#?}", seen.lock().unwrap());
+    let bad = bad.lock().unwrap().join("\n\n");
+    assert!(bad.is_empty(), "seed {seed}:\n{bad}");
+    let panics = panics.lock().unwrap().clone();
+    assert!(
+        panics.is_empty(),
+        "seed {seed}: the server panicked:\n{panics:#?}"
+    );
+
+    // Afterwards it serves as before: the file to who may have it, and not
+    // to Mo.
+    let owner_key = owner.resynced_now().await;
+    let (status, _, body) = http(&server, "GET", &get_file(&hash, "a.bin", &owner_key), b"").await;
+    assert_eq!(status, 200);
+    assert_eq!(body, secret);
+    let (status, _, _) = http(&server, "GET", &get_file(&hash, "a.bin", &mo_key), b"").await;
+    assert_eq!(status, 404);
+}
+
+impl Client {
+    /// The download key of this member, from a new connection's `ready`.
+    async fn resynced_now(&mut self) -> String {
+        // An action that tells its maker everything again.
+        self.acted(json!({"k": "group_create", "name": "again"}))
+            .await;
+        // `acted` read past the `ready`; make another and take it.
+        self.act(json!({"k": "group_create", "name": "once more"}))
+            .await;
+        self.recv_t("ready").await["file_key"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+}
+
+/// Twenty thousand datagrams at the voice port from someone who is in no
+/// call: noise, and what looks like STUN, DTLS and RTP. None is answered
+/// (the port must not reflect traffic), none breaks the engine, and voice
+/// works afterwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_voice_port_answers_no_stranger() {
+    let panics = server_panics();
+    let seed = fuzz_seed();
+    // A port that is free now; the server is told to take it.
+    let port = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    let server = {
+        let args = [
+            "schatter".to_owned(),
+            "--listen=127.0.0.1:0".to_owned(),
+            format!("--voice-port={port}"),
+            "--voice-ip=127.0.0.1".to_owned(),
+            format!("--data-dir={}", dir.display()),
+        ];
+        let server = Server::bind(Config::parse_from(args)).await.unwrap();
+        let addr = server.addr;
+        let claim = server.claim_token.clone().unwrap();
+        tokio::spawn(server.serve(std::future::pending()));
+        TestServer { addr, claim, dir }
+    };
+    let join = Join {
+        name: "Olivia",
+        claim: Some(&server.claim),
+        ..Default::default()
+    };
+    let (mut owner, ready) = Client::connect(&server, new_key(), join).await;
+    let lounge = channel_id(&ready, "voice");
+    let offer = include_str!("fixtures/chrome_offer.sdp");
+    // Someone is in a call, so the engine has a connection to confuse.
+    owner
+        .send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+        .await;
+    let answer = owner.recv_t("voice_answer").await["sdp"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // What the server calls itself in ICE, for STUN that almost fits.
+    let ufrag = answer
+        .lines()
+        .find_map(|l| l.strip_prefix("a=ice-ufrag:"))
+        .unwrap_or("none")
+        .trim()
+        .to_owned();
+
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let target = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut rng = Rng(seed);
+    for n in 0..20_000u32 {
+        let len = match rng.below(6) {
+            0 => rng.below(4),
+            1 => 1200 + rng.below(800),
+            _ => 12 + rng.below(200),
+        };
+        let mut packet: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
+        match rng.below(6) {
+            // STUN binding request: type, length, magic cookie, and a
+            // USERNAME that names the server's side.
+            0 if packet.len() >= 20 => {
+                packet[0] = 0x00;
+                packet[1] = 0x01;
+                let body = (packet.len() - 20) as u16;
+                packet[2..4].copy_from_slice(&body.to_be_bytes());
+                packet[4..8].copy_from_slice(&[0x21, 0x12, 0xa4, 0x42]);
+                let name = format!("{ufrag}:other");
+                if packet.len() >= 24 + name.len() && rng.chance(70) {
+                    packet[20..22].copy_from_slice(&[0x00, 0x06]);
+                    packet[22..24].copy_from_slice(&(name.len() as u16).to_be_bytes());
+                    packet[24..24 + name.len()].copy_from_slice(name.as_bytes());
+                }
+            }
+            // DTLS: handshake record, version 1.2.
+            1 if packet.len() >= 13 => {
+                packet[0] = *rng.pick(&[20u8, 21, 22, 23]);
+                packet[1] = 0xfe;
+                packet[2] = 0xfd;
+            }
+            // RTP and RTCP: version 2, a payload type of either.
+            2 if packet.len() >= 12 => {
+                packet[0] = 0x80 | (rng.next() as u8 & 0x3f);
+                packet[1] = *rng.pick(&[111u8, 96, 200, 201, 205, 206, 0x80 | 111]);
+            }
+            _ => {}
+        }
+        let _ = socket.send_to(&packet, target).await;
+        if n % 500 == 0 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    // Nothing came back for any of it.
+    let mut buf = [0u8; 2000];
+    let reply = tokio::time::timeout(Duration::from_millis(500), socket.recv_from(&mut buf)).await;
+    assert!(
+        reply.is_err(),
+        "the voice port answered a stranger: {reply:?}"
+    );
+    let panics = panics.lock().unwrap().clone();
+    assert!(
+        panics.is_empty(),
+        "seed {seed}: the server panicked:\n{panics:#?}"
+    );
+
+    // The engine is still there: leaving and joining works as before.
+    owner.send(json!({"t": "voice_leave"})).await;
+    owner
+        .send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+        .await;
+    owner.recv_t("voice_answer").await;
 }
