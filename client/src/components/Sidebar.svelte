@@ -3,7 +3,8 @@
   import { dismissable } from '../lib/actions';
   import type { Channel } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
-  import { MAX_VOLUME } from '../lib/settings.svelte';
+  import { MAX_VOLUME, type ScreenHint } from '../lib/settings.svelte';
+  import { shareDetail, shareLine } from '../lib/voice.svelte';
   import { copyText } from '../lib/util';
   import Soundboard from './Soundboard.svelte';
   import Avatar from './Avatar.svelte';
@@ -15,6 +16,15 @@
   let menuOpen = $state(false);
   /** `${channelId}:${userId}` of the occupant whose volume popover is open. */
   let volumeFor = $state<string | null>(null);
+  /** The question what is about to be shared is open. */
+  let shareMenu = $state(false);
+
+  // The answer decides how the screen is sent, so it is asked every time. The capture prompt
+  // has to open inside the click, which this still is.
+  function share(kind: ScreenHint) {
+    shareMenu = false;
+    void voice.startShare(kind);
+  }
 
   const ready = $derived(conn?.status === 'ready');
   const voiceChannelName = $derived(voice.conn?.channel(voice.channelId)?.name ?? '');
@@ -434,6 +444,10 @@
           <span class="hint">{voice.error}</span>
         {:else if voice.notice}
           <span class="hint">{voice.notice}</span>
+        {:else if voice.shareStats}
+          <span class="hint truncate" data-testid="share-stats" title={shareDetail(voice.shareStats)}>
+            {shareLine(voice.shareStats)}
+          </span>
         {:else}
           <span class="hint truncate">
             {voiceChannelName}{voice.conn && voice.conn !== conn ? ` · ${voice.conn.name}` : ''}
@@ -482,12 +496,18 @@
             <button
               class="icon-btn"
               class:sharing={voice.sharing}
+              class:on={shareMenu}
               data-testid="screen-share"
               aria-label={voice.sharing ? 'Stop sharing your screen' : 'Share your screen'}
               aria-pressed={voice.sharing}
+              aria-haspopup={voice.sharing ? undefined : 'menu'}
+              aria-expanded={voice.sharing ? undefined : shareMenu}
               title={voice.sharing ? 'Stop sharing' : 'Share your screen'}
               disabled={voice.status !== 'connected'}
-              onclick={() => void voice.toggleShare()}
+              onclick={() => {
+                if (voice.sharing) voice.stopShare();
+                else shareMenu = !shareMenu;
+              }}
             >
               <Icon name="screen" />
             </button>
@@ -503,6 +523,17 @@
           <Icon name={voice.status === 'failed' ? 'x' : 'hangup'} />
         </button>
       </div>
+      {#if shareMenu && !voice.sharing && voice.status === 'connected'}
+        <div class="popover share-menu" role="menu" aria-label="What you share" use:dismissable={() => (shareMenu = false)}>
+          <span class="label">What do you share?</span>
+          <button class="menu-item" role="menuitem" data-testid="screen-share-detail" onclick={() => share('detail')}>
+            Text and code, kept sharp
+          </button>
+          <button class="menu-item" role="menuitem" data-testid="screen-share-motion" onclick={() => share('motion')}>
+            A game or video, kept smooth
+          </button>
+        </div>
+      {/if}
     </div>
   {:else if voice.error}
     <button class="voice note" onclick={() => (voice.error = null)} title="Dismiss">
@@ -794,6 +825,7 @@
   }
 
   .voice {
+    position: relative;
     flex: none;
     display: grid;
     gap: var(--s1);
@@ -826,6 +858,22 @@
   .voice-actions {
     display: flex;
     justify-content: space-between;
+  }
+
+  .share-menu {
+    bottom: calc(100% + var(--s2));
+    left: 0;
+    right: 0;
+    padding: var(--s1);
+  }
+
+  .share-menu .label {
+    display: block;
+    padding: var(--s2) var(--s2) var(--s1);
+  }
+
+  .share-menu .menu-item {
+    padding: 0 var(--s2);
   }
 
   .me {

@@ -1,6 +1,6 @@
 import type { ScreenSlots, VoiceState } from './protocol';
 import type { ServerConn } from './server.svelte';
-import { MAX_VOLUME, type Settings } from './settings.svelte';
+import { MAX_VOLUME, type ScreenHint, type ScreenProfile, type Settings } from './settings.svelte';
 // The voice detector for the gate (RNNoise as WebAssembly), built into the server like every other file of the client.
 import rnnoiseUrl from '@jitsi/rnnoise-wasm/dist/rnnoise.wasm?url';
 
@@ -49,13 +49,23 @@ const CLOSED_ON_PURPOSE: Record<string, string | null> = {
 };
 const NO_REJOIN = new Set(Object.keys(CLOSED_ON_PURPOSE));
 const SCREEN_AUDIO_BITRATE = 128_000;
-
 /**
- * Ask Opus for in-band FEC and DTX. The fmtp of the *remote* description is
- * what steers our encoder, so this is applied to every SDP the server sends
- * and (harmlessly) to the copies of our own SDP that we send to the server.
+ * What a voice is sent at: the browser's own choice for one channel. It has to be said, because
+ * with stereo allowed (below) the browser would take twice as much for the same voice.
  */
-export function tuneOpus(sdp: string): string {
+const VOICE_BITRATE = 32_000;
+/**
+ * How long a share for games holds its resolution before it may give it up for smoothness.
+ * A share starts at whatever the connection carried before, which is a voice's worth; told
+ * to stay smooth, the browser answers that with a picture a quarter the size and takes some
+ * twenty seconds to grow it back, long after the bitrate is there. (Measured: 1280 × 720
+ * asked for, 480 × 270 sent for 16 s at up to 10 Mbit/s.) Held to its size it stutters for a
+ * moment instead, and by the end of this the connection has been measured.
+ */
+const SHARE_SETTLE_MS = 5000;
+
+/** Add `key=1` to every Opus payload type of `sdp` that does not say otherwise. */
+function opusParams(sdp: string, keys: string[]): string {
   const pts = new Set([...sdp.matchAll(/^a=rtpmap:(\d+) opus\/48000/gim)].map((m) => m[1]));
   let out = sdp;
   for (const pt of pts) {
@@ -63,18 +73,120 @@ export function tuneOpus(sdp: string): string {
     if (fmtp.test(out)) {
       out = out.replace(new RegExp(`^a=fmtp:${pt} ([^\\r\\n]*)`, 'gm'), (_all, params: string) => {
         let p = params;
-        if (!/useinbandfec=/.test(p)) p += ';useinbandfec=1';
-        if (!/usedtx=/.test(p)) p += ';usedtx=1';
+        for (const key of keys) if (!new RegExp(`(^|;)\\s*${key}=`).test(p)) p += `;${key}=1`;
         return `a=fmtp:${pt} ${p}`;
       });
     } else {
       out = out.replace(
         new RegExp(`^(a=rtpmap:${pt} opus\\/48000[^\\r\\n]*)`, 'gim'),
-        `$1\r\na=fmtp:${pt} useinbandfec=1;usedtx=1`,
+        `$1\r\na=fmtp:${pt} ${keys.map((key) => `${key}=1`).join(';')}`,
       );
     }
   }
   return out;
+}
+
+/**
+ * Ask Opus for in-band FEC, DTX and stereo. The fmtp of the *remote* description is
+ * what steers our encoder, so this is applied to every SDP the server sends
+ * and (harmlessly) to the copies of our own SDP that we send to the server.
+ *
+ * Stereo is for the sound of a shared screen, which without it arrives as one
+ * channel. It cannot be asked for on that line alone: bundled m-lines that
+ * share a payload type must share its parameters. A microphone stays one
+ * channel either way, and `VOICE_BITRATE` keeps it from costing more.
+ */
+export function tuneOpus(sdp: string): string {
+  return opusParams(sdp, ['useinbandfec', 'usedtx', 'stereo']);
+}
+
+/**
+ * Our own description, saying that we play Opus in stereo: a browser decodes
+ * both channels only if its own side of the agreement says so.
+ */
+async function setLocal(pc: RTCPeerConnection, desc: RTCSessionDescriptionInit): Promise<void> {
+  const sdp = opusParams(desc.sdp ?? '', ['stereo']);
+  if (sdp !== desc.sdp) {
+    try {
+      await pc.setLocalDescription({ type: desc.type, sdp });
+      return;
+    } catch {
+      /* a browser that takes its own description only as it wrote it */
+    }
+  }
+  await pc.setLocalDescription(desc);
+}
+
+/** What a share actually sends right now, as the browser measures it. */
+export interface ShareStats {
+  width: number;
+  height: number;
+  fps: number;
+  mbit: number;
+  /** `VP8`, `H.264 High` and the like. */
+  codec: string;
+  /** Encoded by the graphics card; null where the browser does not say. */
+  hardware: boolean | null;
+  /** What keeps the picture below what was asked for, if anything does. */
+  limit: 'cpu' | 'bandwidth' | null;
+}
+
+const NUMBER = (n: number, digits = 1) => n.toLocaleString(undefined, { maximumFractionDigits: digits });
+
+/** `1080p · 60 fps · 7.8 Mbit/s` */
+export function shareLine(s: ShareStats): string {
+  return `${s.height}p · ${NUMBER(s.fps, 0)} fps · ${NUMBER(s.mbit)} Mbit/s`;
+}
+
+/** A sentence or two with everything `ShareStats` knows. */
+export function shareDetail(s: ShareStats): string {
+  const by = s.hardware === null ? '' : s.hardware ? ', encoded by the graphics card' : ', encoded by the processor';
+  const limit =
+    s.limit === 'cpu'
+      ? ' The processor cannot keep up with more.'
+      : s.limit === 'bandwidth'
+        ? ' The connection does not carry more.'
+        : '';
+  return `${s.width} × ${s.height} at ${NUMBER(s.fps, 0)} fps, ${NUMBER(s.mbit)} Mbit/s, ${s.codec}${by}.${limit}`;
+}
+
+/** How a video codec is told apart when asking who can show it: `VP8`, or `H264 4d00 1` (profile, packetization mode). */
+function codecKey(name: string, fmtp = ''): string {
+  if (name.toUpperCase() !== 'H264') return name.toUpperCase();
+  const profile = /profile-level-id=([0-9a-f]{4})/i.exec(fmtp)?.[1].toLowerCase() ?? '4200';
+  const mode = /packetization-mode=(\d)/i.exec(fmtp)?.[1] ?? '0';
+  return `H264 ${profile} ${mode}`;
+}
+
+/**
+ * Put the payload types of the codecs `keys` (best first) at the front of the m-line `mid`.
+ * A browser sends the first codec of the other side's list that it can encode; what it says
+ * in its own answer does not change that. (Chromium 157: an answer listing H.264 alone was
+ * followed by VP8, the first in the offer.)
+ */
+function preferPayloads(sdp: string, mid: string, keys: string[]): string {
+  const parts = splitSdp(sdp);
+  const at = parts.findIndex((part, i) => i > 0 && midOf(part) === mid);
+  const line = at < 0 ? null : /^m=video \S+ \S+ ([^\r\n]+)/.exec(parts[at]);
+  if (!line || !keys.length) return sdp;
+  const section = parts[at];
+  const all = line[1].trim().split(/\s+/);
+  const place = (pt: string) => {
+    const name = new RegExp(`^a=rtpmap:${pt} ([^/\\s]+)/`, 'm').exec(section)?.[1] ?? '';
+    const fmtp = new RegExp(`^a=fmtp:${pt} ([^\\r\\n]*)`, 'm').exec(section)?.[1] ?? '';
+    const i = keys.indexOf(codecKey(name, fmtp));
+    return i < 0 ? keys.length : i;
+  };
+  // The sort keeps the order of everything that is not asked for.
+  const sorted = [...all].sort((a, b) => place(a) - place(b));
+  parts[at] = section.replace(line[0], line[0].slice(0, line[0].length - line[1].length) + sorted.join(' '));
+  return parts.join('\r\n');
+}
+
+/** H.264 profiles by how much picture they get out of a bitrate: High, Main, the baselines, anything else last. */
+function h264Rank(fmtp = ''): number {
+  const profile = /profile-level-id=([0-9a-f]{2})/i.exec(fmtp)?.[1].toLowerCase() ?? '42';
+  return profile === '64' ? 3 : profile === '4d' ? 2 : profile === '42' ? 1 : 0;
 }
 
 /** Split an SDP into its session part and m-sections (joined again with CRLF). */
@@ -144,6 +256,8 @@ export class Voice {
   screenHasAudio = $state<Record<string, boolean>>({});
   /** Short, passing remark shown in the voice panel (e.g. sharing failed). */
   notice = $state<string | null>(null);
+  /** What our share sends, measured every two seconds; null when not sharing or not yet known. */
+  shareStats = $state<ShareStats | null>(null);
 
   private settings: Settings;
   private pc: RTCPeerConnection | null = null;
@@ -179,6 +293,15 @@ export class Voice {
   private screenVideo: RTCRtpTransceiver | null = null;
   private screenAudio: RTCRtpTransceiver | null = null;
   private screenCodec: 'VP8' | 'H264' = 'VP8';
+  /**
+   * Video codecs (`codecKey`) that every viewer who could not show our share so far can show;
+   * null while nobody has had that trouble. Kept for the length of the call.
+   */
+  private screenAccepts: Set<string> | null = null;
+  /** The share's sender while it is new, and when it stops being that (`SHARE_SETTLE_MS`). */
+  private settling: { sender: RTCRtpSender; until: number } | null = null;
+  private statsTimer: ReturnType<typeof setInterval> | null = null;
+  private statsBefore: { bytes: number; at: number } | null = null;
   private sharePending = false;
   /** The server has announced our share (so a later `screen: false` means it ended). */
   private shareConfirmed = false;
@@ -303,11 +426,23 @@ export class Voice {
     else await this.startShare();
   }
 
-  /** Pick a screen or window and offer it to the channel. Must run in a click. */
-  async startShare(): Promise<void> {
+  /** How our screen is captured and sent, within what the server of this call passes on. */
+  get screenProfile(): ScreenProfile {
+    return this.settings.screenProfile(this.conn?.info?.limits?.screen_mbit);
+  }
+
+  /**
+   * Pick a screen or window and offer it to the channel. Must run in a click.
+   * `kind` says what is shared (text, or a game) and is remembered for next time.
+   */
+  async startShare(kind?: ScreenHint): Promise<void> {
     const conn = this.conn;
     if (!conn || !this.pc || this.status !== 'connected') return;
     if (this.sharing || this.sharePending || !this.canShare) return;
+    if (kind && kind !== this.settings.data.screenHint) {
+      this.settings.data.screenHint = kind;
+      this.settings.save();
+    }
     const gen = this.gen;
     this.sharePending = true;
     this.notice = null;
@@ -319,7 +454,7 @@ export class Voice {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
-      video.contentHint = this.settings.screenProfile.hint;
+      video.contentHint = this.screenProfile.hint;
       const audio = stream.getAudioTracks()[0];
       if (audio) audio.contentHint = 'music';
       // The browser's own "stop sharing" control ends the track.
@@ -330,6 +465,8 @@ export class Voice {
       this.screenCodec = codec;
       this.shareConfirmed = false;
       this.sharing = true;
+      this.statsBefore = null;
+      this.statsTimer = setInterval(() => void this.measureShare(), 2000);
       if (!conn.send({ t: 'screen_start', audio: !!audio })) this.stopShare(false);
     } catch (err) {
       if (!isCancel(err)) this.notice = 'The screen could not be shared.';
@@ -344,6 +481,9 @@ export class Voice {
     this.capture = null;
     this.sharing = false;
     this.shareConfirmed = false;
+    if (this.statsTimer) clearInterval(this.statsTimer);
+    this.statsTimer = null;
+    this.shareStats = null;
     stream?.getTracks().forEach((t) => t.stop());
     void window.schatterDesktop?.shareAudio(false);
     for (const tr of [this.screenVideo, this.screenAudio]) {
@@ -358,6 +498,7 @@ export class Voice {
     }
     this.screenVideo = null;
     this.screenAudio = null;
+    this.settling = null;
     if (notify && this.pc) this.conn?.send({ t: 'screen_stop' });
   }
 
@@ -577,14 +718,38 @@ export class Voice {
     this.enqueue(async () => {
       // The slots only matter while we hold a capture to put into them.
       const slots = screen && this.capture ? screen : null;
-      await pc.setRemoteDescription({ type: 'offer', sdp: tuneOpus(sdp) });
+      let remote = tuneOpus(sdp);
+      // On every offer while we share, or the next one would change the codec back.
+      if (slots && conn.has('codecs')) remote = preferPayloads(remote, slots.video, this.screenOrder());
+      await pc.setRemoteDescription({ type: 'offer', sdp: remote });
       if (slots) await this.attachCapture(pc, slots, sdp);
       const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
+      await setLocal(pc, answer);
       const local = pc.localDescription?.sdp ?? answer.sdp ?? '';
       conn.send({ t: 'voice_sdp', sdp: tuneOpus(local) });
       if (slots) await this.applyScreenEncoding();
     });
+  }
+
+  /**
+   * Someone watching cannot show the codec our share is sent in; `accepts` is what they can
+   * show. Keep to what all such viewers can show and start the share again in that.
+   */
+  onScreenCodecs(conn: ServerConn, accepts: string[]): void {
+    const capture = this.capture;
+    if (conn !== this.conn || !this.pc || !this.sharing || !capture) return;
+    const theirs = new Set(
+      accepts.map((a) => {
+        const [name, id = '', mode = '0'] = a.split(' ');
+        return codecKey(name, `profile-level-id=${id};packetization-mode=${mode}`);
+      }),
+    );
+    const before = this.screenAccepts;
+    const now = before ? new Set([...before].filter((key) => theirs.has(key))) : theirs;
+    // Nothing new: starting again would send the same as before.
+    if (before && now.size === before.size) return;
+    this.screenAccepts = now;
+    conn.send({ t: 'screen_start', audio: capture.getAudioTracks().length > 0 });
   }
 
   onClosed(conn: ServerConn, reason: string): void {
@@ -690,7 +855,11 @@ export class Voice {
       this.mic = mic;
       const pc = new RTCPeerConnection({ bundlePolicy: 'max-bundle' });
       this.pc = pc;
-      const transceiver = pc.addTransceiver(mic.out, { direction: 'sendonly', streams: [mic.outStream] });
+      const transceiver = pc.addTransceiver(mic.out, {
+        direction: 'sendonly',
+        streams: [mic.outStream],
+        sendEncodings: [{ maxBitrate: VOICE_BITRATE }],
+      });
       this.sender = transceiver.sender;
       pc.ontrack = (e) => this.onTrack(e);
       pc.onconnectionstatechange = () => this.onPcState(pc);
@@ -698,7 +867,7 @@ export class Voice {
       this.applyGate();
 
       const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
+      await setLocal(pc, offer);
       if (gen !== this.gen) return;
       const sdp = tuneOpus(pc.localDescription?.sdp ?? offer.sdp ?? '');
       if (!conn.send({ t: 'voice_join', channel: channelId, sdp })) {
@@ -779,6 +948,7 @@ export class Voice {
     this.screens = {};
     this.screenHasAudio = {};
     this.knownScreens.clear();
+    this.screenAccepts = null;
     this.notice = null;
     if (this.pc) {
       this.pc.ontrack = null;
@@ -899,7 +1069,7 @@ export class Voice {
   }
 
   private displayVideoConstraints(): MediaTrackConstraints {
-    const p = this.settings.screenProfile;
+    const p = this.screenProfile;
     const video: MediaTrackConstraints = { frameRate: { ideal: p.fps, max: p.fps } };
     if (p.size) {
       video.width = { ideal: p.size.width, max: p.size.width };
@@ -942,7 +1112,9 @@ export class Voice {
         const devices = await navigator.mediaDevices.enumerateDevices();
         const d = devices.find((x) => x.kind === 'audioinput' && x.label.includes(label));
         if (d) {
-          const mic = await navigator.mediaDevices.getUserMedia({ audio: { ...audio, deviceId: { exact: d.deviceId } } });
+          const mic = await navigator.mediaDevices.getUserMedia({
+            audio: { ...audio, channelCount: 2, deviceId: { exact: d.deviceId } },
+          });
           stream.addTrack(mic.getAudioTracks()[0]);
           return;
         }
@@ -957,7 +1129,7 @@ export class Voice {
   /** H.264 only when a hardware encoder does the work, otherwise VP8. */
   private async pickScreenCodec(): Promise<'VP8' | 'H264'> {
     try {
-      const p = this.settings.screenProfile;
+      const p = this.screenProfile;
       const mc = navigator.mediaCapabilities;
       if (!mc?.encodingInfo) return 'VP8';
       const info = await mc.encodingInfo({
@@ -999,20 +1171,59 @@ export class Voice {
   }
 
   /**
-   * Answer with exactly one video codec so there is no doubt which one is
-   * sent. Falls back to the browser's default order if anything is unusual.
+   * The video codecs our share may be sent in, best first, as `codecKey`s:
+   * the one picked for this share in every form this browser encodes and
+   * every viewer so far can show, then the other one.
+   *
+   * H.264 comes in profiles. The better ones (High, then Main) get more
+   * picture out of the same bitrate, but not every viewer can show them:
+   * a browser that decodes without the graphics card takes Main at most,
+   * some take only the baseline. So the best one is tried, and a server that
+   * knows how (`codecs`) says when a viewer cannot show it (`onScreenCodecs`).
+   */
+  private screenOrder(): string[] {
+    const caps = RTCRtpSender.getCapabilities?.('video')?.codecs ?? [];
+    const accepts = this.screenAccepts;
+    const keys: string[] = [];
+    for (const name of this.screenCodec === 'H264' ? ['H264', 'VP8'] : ['VP8', 'H264']) {
+      const mine = caps.filter((c) => c.mimeType.toLowerCase() === `video/${name}`.toLowerCase());
+      // The sort keeps the browser's order among equals.
+      if (name === 'H264') mine.sort((a, b) => h264Rank(b.sdpFmtpLine) - h264Rank(a.sdpFmtpLine));
+      for (const c of mine) {
+        const key = codecKey(name, c.sdpFmtpLine);
+        if ((!accepts || accepts.has(key)) && !keys.includes(key)) keys.push(key);
+      }
+    }
+    return keys;
+  }
+
+  /**
+   * Answer with exactly one video codec, the one picked for this share, or
+   * the other if the server or a viewer cannot take it. Which one is sent is
+   * decided by the order of the server's list (`preferPayloads`); this keeps
+   * the answer in line with it. Falls back to the browser's default order if
+   * anything is unusual.
    */
   private preferCodec(tr: RTCRtpTransceiver, offerSdp: string, mid: string): void {
     if (typeof tr.setCodecPreferences !== 'function') return;
-    let codec: string = this.screenCodec;
-    if (!offersCodec(offerSdp, mid, codec)) codec = codec === 'H264' ? 'VP8' : 'H264';
-    if (!offersCodec(offerSdp, mid, codec)) return;
-    const want = `video/${codec}`.toLowerCase();
+    const accepts = this.screenAccepts;
+    const ranked = this.conn?.has('codecs') ?? false;
     const helpers = new Set(['video/rtx', 'video/red', 'video/ulpfec', 'video/flexfec-03']);
     const order = (caps: RTCRtpCapabilities | null) => {
       const all = caps?.codecs ?? [];
-      const main = all.filter((c) => c.mimeType.toLowerCase() === want);
-      return main.length ? [...main, ...all.filter((c) => helpers.has(c.mimeType.toLowerCase()))] : null;
+      for (const name of this.screenCodec === 'H264' ? ['H264', 'VP8'] : ['VP8', 'H264']) {
+        if (!offersCodec(offerSdp, mid, name)) continue;
+        const main = all.filter(
+          (c) =>
+            c.mimeType.toLowerCase() === `video/${name}`.toLowerCase() &&
+            (!accepts || accepts.has(codecKey(name, c.sdpFmtpLine))),
+        );
+        if (!main.length) continue;
+        // The sort keeps the browser's order among equals.
+        if (name === 'H264' && ranked) main.sort((a, b) => h264Rank(b.sdpFmtpLine) - h264Rank(a.sdpFmtpLine));
+        return [...main, ...all.filter((c) => helpers.has(c.mimeType.toLowerCase()))];
+      }
+      return null;
     };
     for (const caps of [RTCRtpReceiver.getCapabilities?.('video'), RTCRtpSender.getCapabilities?.('video')]) {
       const list = order(caps ?? null);
@@ -1026,19 +1237,74 @@ export class Voice {
     }
   }
 
+  /** Read from the browser what the share sends right now. */
+  private async measureShare(): Promise<void> {
+    const sender = this.screenVideo?.sender;
+    if (!sender?.track || typeof sender.getStats !== 'function') return;
+    const gen = this.gen;
+    try {
+      const report = await sender.getStats();
+      if (gen !== this.gen || sender !== this.screenVideo?.sender) return;
+      // The fields beyond the standard ones are Chromium's; they are simply absent elsewhere.
+      type Out = RTCOutboundRtpStreamStats & {
+        frameWidth?: number;
+        frameHeight?: number;
+        framesPerSecond?: number;
+        qualityLimitationReason?: string;
+        powerEfficientEncoder?: boolean;
+      };
+      let out: Out | null = null;
+      const codecs = new Map<string, { mimeType?: string; sdpFmtpLine?: string }>();
+      report.forEach((s) => {
+        if (s.type === 'outbound-rtp' && s.kind === 'video') out = s as Out;
+        else if (s.type === 'codec') codecs.set(s.id, s);
+      });
+      const o = out as Out | null;
+      if (!o || typeof o.bytesSent !== 'number') return;
+      const before = this.statsBefore;
+      this.statsBefore = { bytes: o.bytesSent, at: o.timestamp };
+      // A rate needs two readings; a share that was started again counts from zero.
+      if (!before || o.timestamp <= before.at || o.bytesSent < before.bytes || !o.frameHeight) return;
+      const codec = codecs.get(o.codecId ?? '');
+      const name = codec?.mimeType?.split('/')[1] ?? '';
+      const profile = { 3: ' High', 2: ' Main' }[h264Rank(codec?.sdpFmtpLine)] ?? '';
+      this.shareStats = {
+        width: o.frameWidth ?? 0,
+        height: o.frameHeight,
+        fps: o.framesPerSecond ?? 0,
+        mbit: ((o.bytesSent - before.bytes) * 8) / (o.timestamp - before.at) / 1000,
+        codec: name.toUpperCase() === 'H264' ? `H.264${profile}` : name,
+        hardware: typeof o.powerEfficientEncoder === 'boolean' ? o.powerEfficientEncoder : null,
+        limit: o.qualityLimitationReason === 'cpu' || o.qualityLimitationReason === 'bandwidth' ? o.qualityLimitationReason : null,
+      };
+    } catch {
+      /* nothing to show this time */
+    }
+  }
+
   /** Bitrate, frame rate and what to give up first under pressure. */
   private async applyScreenEncoding(): Promise<void> {
-    const p = this.settings.screenProfile;
+    const p = this.screenProfile;
     const video = this.capture?.getVideoTracks()[0];
     const sender = this.screenVideo?.sender;
     if (!video || !sender || sender.track !== video) return;
     video.contentHint = p.hint;
+    if (this.settling?.sender !== sender) {
+      this.settling = { sender, until: Date.now() + SHARE_SETTLE_MS };
+      const gen = this.gen;
+      setTimeout(() => {
+        if (gen !== this.gen || this.settling?.sender !== sender) return;
+        this.settling.until = 0;
+        void this.applyScreenEncoding();
+      }, SHARE_SETTLE_MS);
+    }
+    const settled = Date.now() >= this.settling.until;
     try {
       const params = sender.getParameters();
       if (!params.encodings?.length) return;
       params.encodings[0].maxBitrate = p.maxBitrate;
       params.encodings[0].maxFramerate = p.fps;
-      params.degradationPreference = p.hint === 'detail' ? 'maintain-resolution' : 'maintain-framerate';
+      params.degradationPreference = p.hint === 'detail' || !settled ? 'maintain-resolution' : 'maintain-framerate';
       await sender.setParameters(params);
     } catch (err) {
       console.warn('[schatter] could not set screen encoding', err);

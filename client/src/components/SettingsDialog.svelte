@@ -2,7 +2,8 @@
   import { app } from '../lib/app.svelte';
   import { exportIdentity } from '../lib/identity';
   import { type DesktopKey, MAX_NAME_LEN } from '../lib/protocol';
-  import { GATE_MAX_DB, GATE_MIN_DB, keyLabel } from '../lib/settings.svelte';
+  import { GATE_MAX_DB, GATE_MIN_DB, SCREEN_MBIT, type ScreenFps, keyLabel } from '../lib/settings.svelte';
+  import { shareDetail } from '../lib/voice.svelte';
   import { THEMES, accentNow } from '../lib/themes';
   import { copyText, formatBytes, shortId } from '../lib/util';
   import Avatar from './Avatar.svelte';
@@ -129,9 +130,24 @@
     else voice.applyGate();
   }
 
-  const mbit = $derived(
-    (app.settings.screenProfile.maxBitrate / 1_000_000).toLocaleString(undefined, { maximumFractionDigits: 1 }),
-  );
+  const mbit = $derived((voice.screenProfile.maxBitrate / 1_000_000).toLocaleString(undefined, { maximumFractionDigits: 1 }));
+  /** The frame rate of the kind of share that is picked. */
+  const screenFps = $derived(voice.screenProfile.fps);
+
+  function fpsChanged(e: Event) {
+    const fps = Number((e.currentTarget as HTMLSelectElement).value) as ScreenFps;
+    if (app.settings.data.screenHint === 'motion') app.settings.data.screenGameFps = fps;
+    else app.settings.data.screenFps = fps;
+    screenChanged();
+  }
+
+  /** Linux desktop app: video encoding on the graphics card, which has to be asked for there. */
+  let gpu = $state(desktop?.gpuEncoding?.() ?? null);
+
+  async function setGpu(on: boolean) {
+    if (!desktop?.setGpuEncoding || !gpu) return;
+    if (await desktop.setGpuEncoding(on)) gpu = { ...gpu, on };
+  }
 
   function screenChanged() {
     app.settings.save();
@@ -553,6 +569,35 @@
   {#if voice.canShare}
     <section>
       <h3>Screen sharing</h3>
+      <div class="field">
+        <span class="label">What you share</span>
+        <div class="seg" role="radiogroup" aria-label="What you share">
+          <button
+            type="button"
+            role="radio"
+            data-testid="screen-hint-detail"
+            aria-checked={s.screenHint === 'detail'}
+            onclick={() => {
+              s.screenHint = 'detail';
+              screenChanged();
+            }}
+          >
+            Text and code
+          </button>
+          <button
+            type="button"
+            role="radio"
+            data-testid="screen-hint-motion"
+            aria-checked={s.screenHint === 'motion'}
+            onclick={() => {
+              s.screenHint = 'motion';
+              screenChanged();
+            }}
+          >
+            Games and video
+          </button>
+        </div>
+      </div>
       <div class="pair">
         <label class="field">
           <span class="label">Resolution</span>
@@ -565,43 +610,41 @@
         </label>
         <label class="field">
           <span class="label">Frame rate</span>
-          <select class="select" data-testid="screen-fps" bind:value={s.screenFps} onchange={screenChanged}>
+          <select class="select" data-testid="screen-fps" value={screenFps} onchange={fpsChanged}>
             <option value={15}>15</option>
             <option value={30}>30</option>
             <option value={60}>60</option>
           </select>
         </label>
       </div>
-      <div class="field">
-        <span class="label">When the connection is tight, keep</span>
-        <div class="seg" role="radiogroup" aria-label="Sharpness or smoothness">
-          <button
-            type="button"
-            role="radio"
-            data-testid="screen-hint-detail"
-            aria-checked={s.screenHint === 'detail'}
-            onclick={() => {
-              s.screenHint = 'detail';
-              screenChanged();
-            }}
-          >
-            Sharpness
-          </button>
-          <button
-            type="button"
-            role="radio"
-            data-testid="screen-hint-motion"
-            aria-checked={s.screenHint === 'motion'}
-            onclick={() => {
-              s.screenHint = 'motion';
-              screenChanged();
-            }}
-          >
-            Smoothness
-          </button>
-        </div>
-      </div>
-      <p class="hint">Up to {mbit} Mbit/s. Sharpness suits text and code, smoothness suits games and video.</p>
+      <label class="field">
+        <span class="label">Bitrate</span>
+        <select class="select" data-testid="screen-mbit" bind:value={s.screenMbit} onchange={screenChanged}>
+          <option value={0}>Automatic</option>
+          {#each SCREEN_MBIT as m (m)}
+            <option value={m}>{m} Mbit/s</option>
+          {/each}
+        </select>
+      </label>
+      <p class="hint">
+        Up to {mbit} Mbit/s. When the connection is tight, text and code stays sharp and may stutter; games and video
+        stay smooth and get coarser. Each kind keeps its own frame rate. Everyone watching gets the same picture, so a
+        lower bitrate helps a viewer on a slow connection.
+      </p>
+      {#if voice.shareStats}
+        <p class="hint" data-testid="screen-stats">Sending now: {shareDetail(voice.shareStats)}</p>
+      {/if}
+      {#if gpu}
+        <label class="check">
+          <input type="checkbox" data-testid="gpu-encoding" checked={gpu.on} onchange={(e) => void setGpu(e.currentTarget.checked)} />
+          <span>Encode shares on the graphics card</span>
+        </label>
+        <p class="hint">
+          Leaves the processor to the game. On Linux this is experimental and works with AMD and Intel graphics; if a
+          share stays black, switch it off again.
+          {#if gpu.on !== gpu.running}Applies the next time the app starts.{/if}
+        </p>
+      {/if}
     </section>
   {/if}
 </Modal>

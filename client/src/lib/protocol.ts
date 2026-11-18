@@ -13,7 +13,7 @@ export interface ServerInfo {
   version: string;
   /** What the server can do beyond protocol v1. Absent on older servers. */
   features?: string[];
-  limits?: { content: number; meta: number; name: number; channel_name: number; avatar?: number; avatar_side?: number; upload?: number; upload_chunk?: number; files_per_msg?: number };
+  limits?: { content: number; meta: number; name: number; channel_name: number; avatar?: number; avatar_side?: number; upload?: number; upload_chunk?: number; files_per_msg?: number; screen_mbit?: number };
   /** Whether every member may create invites, not only moderators. */
   member_invites?: boolean;
   /** The server's picture: `/api/avatar/{icon}`. */
@@ -427,6 +427,7 @@ export type ServerMsg =
   | { t: 'voice_state'; state: VoiceState }
   | { t: 'voice_answer'; sdp: string }
   | { t: 'voice_offer'; sdp: string; screen?: ScreenSlots }
+  | { t: 'screen_codecs'; accepts: string[] }
   | { t: 'voice_closed'; reason: string };
 
 export const PROTOCOL_VERSION = 1;
@@ -498,6 +499,14 @@ export interface DesktopBridge {
    * for a screen share. Resolves to its label, or null where there is none.
    */
   shareAudio(on: boolean): Promise<string | null>;
+  /**
+   * Linux: whether video is encoded on the graphics card, as asked for (`on`, in effect from the
+   * next start) and as the app runs now. Null where the system does that without being asked;
+   * absent in an app older than the switch.
+   */
+  gpuEncoding?(): { on: boolean; running: boolean } | null;
+  /** Resolves to whether the choice was kept. */
+  setGpuEncoding?(on: boolean): Promise<boolean>;
   /** The colour of the window before the page has loaded: `#rrggbb`, the theme's main surface. */
   setBackground?(colour: string): void;
   onKey(fn: (k: DesktopKey | 'leave') => void): void;

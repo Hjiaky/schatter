@@ -12,8 +12,15 @@ export const GATE_MAX_DB = -10;
 export const MAX_VOLUME = 2;
 export type ScreenRes = '720' | '1080' | '1440' | 'source';
 export type ScreenFps = 15 | 30 | 60;
-/** `detail` keeps text sharp, `motion` keeps movement smooth. */
+/**
+ * What is shared. `detail` is text and code: the picture stays sharp and movement may stutter.
+ * `motion` is games and video: movement stays smooth and the picture may get coarser.
+ */
 export type ScreenHint = 'detail' | 'motion';
+/** Upper bitrates one can pick for a share, in Mbit/s. Coarse on purpose. */
+export const SCREEN_MBIT = [2, 4, 6, 8, 12, 16] as const;
+/** What a server passes on of one share where it does not say (`limits.screen_mbit`), in Mbit/s. */
+export const SCREEN_MBIT_SERVER = 20;
 
 export interface SettingsData {
   inputDevice: string;
@@ -41,8 +48,14 @@ export interface SettingsData {
   /** Per-user playback volume 0..1, keyed by user id. */
   volumes: Record<string, number>;
   screenRes: ScreenRes;
+  /** Frame rate for text and code. */
   screenFps: ScreenFps;
+  /** Frame rate for games and video. */
+  screenGameFps: ScreenFps;
+  /** What was shared last, and is shared next. */
   screenHint: ScreenHint;
+  /** Upper bitrate of a share in Mbit/s; 0 = from resolution and frame rate. */
+  screenMbit: number;
   /** Playback volume 0..1 of each user's screen audio. */
   screenVolumes: Record<string, number>;
   /** Photos lose the places they remember (GPS, camera) before they are uploaded. */
@@ -73,7 +86,9 @@ const defaults: SettingsData = {
   volumes: {},
   screenRes: '1080',
   screenFps: 30,
+  screenGameFps: 60,
   screenHint: 'detail',
+  screenMbit: 0,
   screenVolumes: {},
   stripLocation: true,
   desktopNoticed: {},
@@ -88,13 +103,17 @@ const RES: Record<ScreenRes, { width: number; height: number } | null> = {
   source: null,
 };
 
-/** Upper bitrate in Mbit/s by resolution and frame rate. */
+/** Upper bitrate in Mbit/s by resolution and frame rate, for text and code. */
 const MBIT: Record<ScreenRes, Record<ScreenFps, number>> = {
   '720': { 15: 1.5, 30: 2.5, 60: 4 },
   '1080': { 15: 2.5, 30: 4, 60: 8 },
   '1440': { 15: 4, 30: 7, 60: 12 },
   source: { 15: 5, 30: 10, 60: 16 },
 };
+/** A game changes the whole picture with every frame; it gets half as much again. */
+const MOTION_FACTOR = 1.5;
+/** Kept free below what the server passes on: an encoder overshoots, and lost packets are sent twice. */
+const SERVER_HEADROOM = 0.9;
 
 export interface ScreenProfile {
   /** Target size, or null to send the source resolution. */
@@ -142,15 +161,20 @@ export class Settings {
     return typeof v === 'number' ? Math.min(1, Math.max(0, v)) : 1;
   }
 
-  get screenProfile(): ScreenProfile {
-    const res = this.data.screenRes in RES ? this.data.screenRes : '1080';
-    const fps: ScreenFps = this.data.screenFps === 15 || this.data.screenFps === 60 ? this.data.screenFps : 30;
-    return {
-      size: RES[res],
-      fps,
-      maxBitrate: Math.round(MBIT[res][fps] * 1_000_000),
-      hint: this.data.screenHint === 'motion' ? 'motion' : 'detail',
-    };
+  /**
+   * How a screen is captured and sent. `serverMbit` is what the server passes on of one share;
+   * the bitrate stays below it whatever was picked.
+   */
+  screenProfile(serverMbit = SCREEN_MBIT_SERVER): ScreenProfile {
+    const d = this.data;
+    const res = d.screenRes in RES ? d.screenRes : '1080';
+    const hint: ScreenHint = d.screenHint === 'motion' ? 'motion' : 'detail';
+    const asked = hint === 'motion' ? d.screenGameFps : d.screenFps;
+    const fps: ScreenFps = asked === 15 || asked === 60 ? asked : 30;
+    const picked = (SCREEN_MBIT as readonly number[]).includes(d.screenMbit) ? d.screenMbit : 0;
+    const mbit = picked || MBIT[res][fps] * (hint === 'motion' ? MOTION_FACTOR : 1);
+    const ceiling = (serverMbit > 0 ? serverMbit : SCREEN_MBIT_SERVER) * SERVER_HEADROOM;
+    return { size: RES[res], fps, maxBitrate: Math.round(Math.min(mbit, ceiling) * 1_000_000), hint };
   }
 }
 

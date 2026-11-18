@@ -66,6 +66,7 @@ export class App {
     onLeft: (conn) => this.removeServer(conn.base),
     onVoiceAnswer: (conn, sdp) => this.voice.onAnswer(conn, sdp),
     onVoiceOffer: (conn, sdp, screen) => this.voice.onOffer(conn, sdp, screen),
+    onScreenCodecs: (conn, accepts) => this.voice.onScreenCodecs(conn, accepts),
     onVoiceClosed: (conn, reason) => this.voice.onClosed(conn, reason),
     onVoiceState: (conn, state, prev) => this.voice.onState(conn, state, prev),
   };
