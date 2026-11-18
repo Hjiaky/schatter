@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, Path, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, put};
@@ -46,9 +46,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/desktop/{*file}", get(desktop))
         .route(
             "/api/upload/{ticket}",
-            put(upload)
-                .options(upload_options)
-                .layer(DefaultBodyLimit::max(crate::proto::UPLOAD_CHUNK)),
+            // The size of a piece is held to where it is read (`upload`).
+            put(upload).options(upload_options),
         )
         .fallback(static_file)
         .with_state(app)
@@ -60,7 +59,12 @@ pub fn router(app: Arc<App>) -> Router {
 fn forwarded_ip(headers: &HeaderMap) -> Option<IpAddr> {
     let last = headers.get_all("x-forwarded-for").iter().next_back()?;
     let entry = last.to_str().ok()?.rsplit(',').next()?.trim();
-    Some(entry.parse::<IpAddr>().ok()?.to_canonical())
+    // Some proxies add the port: `203.0.113.7:4711`, `[2001:db8::1]:4711`.
+    let ip = entry
+        .parse::<IpAddr>()
+        .or_else(|_| entry.parse::<SocketAddr>().map(|addr| addr.ip()))
+        .ok()?;
+    Some(ip.to_canonical())
 }
 
 async fn ws_upgrade(
@@ -69,36 +73,42 @@ async fn ws_upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    // Behind a proxy the connection limit per address cannot be applied
-    // when the connection is accepted, so it is applied here. A request
-    // that does not say whom it is for (it did not come through the proxy,
-    // or the proxy does not set the header) counts as whoever sent it:
-    // leaving the header out must not be a way to go uncounted and
-    // unbannable.
-    let forwarded = app.cfg.trust_proxy.then(|| {
-        forwarded_ip(&headers).unwrap_or_else(|| {
+    // Behind a trusted proxy: who the proxy says is connecting.
+    let said = app
+        .cfg
+        .trust_proxy
+        .then(|| forwarded_ip(&headers))
+        .flatten();
+    // The connection limit per address cannot be applied when the
+    // connection is accepted then, so it is applied here. A request that
+    // does not say whom it is for (it did not come through the proxy, or
+    // the proxy does not set the header) is counted as whoever sent it:
+    // leaving the header out must not be a way to go uncounted.
+    let counted = app.cfg.trust_proxy.then(|| {
+        said.unwrap_or_else(|| {
             static WARNED: std::sync::Once = std::sync::Once::new();
             WARNED.call_once(|| {
                 tracing::warn!(
                     "--trust-proxy is set, but a connection came without a usable \
-                     X-Forwarded-For header; it is counted as {}",
+                     X-Forwarded-For header; such connections are counted as {}",
                     peer.ip()
                 );
             });
             peer.ip().to_canonical()
         })
     });
-    // Who is connecting, as well as we know: behind a proxy that is not
-    // trusted to say, nobody in particular. An IPv6 address stands for its
-    // network, here as where connections are counted: a ban of an address
-    // or a limit on joins that one could step around by taking the next of
-    // 2^64 addresses would be none.
+    // Who is connecting, as well as we know, for bans of an address and the
+    // limit on joins: behind a proxy, only what the proxy said. Its own
+    // address is nobody's, and banning it would ban everyone. An IPv6
+    // address stands for its network, as where connections are counted: a
+    // ban one could step around by taking the next of 2^64 addresses would
+    // be none.
     let ip = match app.cfg.behind_proxy() {
-        true => forwarded,
+        true => said,
         false => Some(peer.ip().to_canonical()),
     }
     .map(crate::limits::group);
-    let admission = match (&app.ws_limits, forwarded) {
+    let admission = match (&app.ws_limits, counted) {
         (Some(limits), Some(ip)) => match limits.admit(ip) {
             Some(admission) => Some(admission),
             None => return StatusCode::TOO_MANY_REQUESTS.into_response(),
@@ -538,5 +548,10 @@ mod tests {
         assert_eq!(forwarded_ip(&headers), "2001:db8::1".parse().ok());
         headers.append("x-forwarded-for", "not an address".parse().unwrap());
         assert_eq!(forwarded_ip(&headers), None);
+        // With the port some proxies add.
+        headers.append("x-forwarded-for", "203.0.113.7:4711".parse().unwrap());
+        assert_eq!(forwarded_ip(&headers), "203.0.113.7".parse().ok());
+        headers.append("x-forwarded-for", "[2001:db8::1]:4711".parse().unwrap());
+        assert_eq!(forwarded_ip(&headers), "2001:db8::1".parse().ok());
     }
 }

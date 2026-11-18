@@ -72,6 +72,9 @@ pub struct Budgets {
     /// Stricter budgets for things that are stored or fan out to everyone.
     pub messages: TokenBucket,
     pub voice: TokenBucket,
+    /// Answers to the server's offers, and watching a screen or not: each
+    /// makes the voice engine go through a connection's tracks.
+    pub voice_signal: TokenBucket,
     /// Muting and unmuting: told to the whole voice channel each time.
     pub voice_state: TokenBucket,
     pub profile: TokenBucket,
@@ -91,7 +94,12 @@ impl Budgets {
         Self {
             requests: TokenBucket::new(60.0, 30.0),
             messages: TokenBucket::new(8.0, 2.0),
-            voice: TokenBucket::new(4.0, 0.5),
+            // Joining and starting a share. Each costs everyone in the
+            // channel a track that is never given back, so it is plenty at
+            // once and little over time: moving around and coming back
+            // after a bad link, not going in and out all day.
+            voice: TokenBucket::new(10.0, 0.1),
+            voice_signal: TokenBucket::new(30.0, 5.0),
             voice_state: TokenBucket::new(10.0, 2.0),
             profile: TokenBucket::new(3.0, 0.2),
             actions: TokenBucket::new(30.0, 1.0),
@@ -112,6 +120,7 @@ impl Budgets {
             &self.requests,
             &self.messages,
             &self.voice,
+            &self.voice_signal,
             &self.voice_state,
             &self.profile,
             &self.actions,

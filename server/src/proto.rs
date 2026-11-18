@@ -58,13 +58,21 @@ pub const MAX_BLOCKS: usize = 1000;
 /// members may invite, and a moderator or above.
 pub const MAX_INVITES_PER_MEMBER: usize = 50;
 pub const MAX_INVITES_PER_MOD: usize = 1000;
+/// People in one voice channel. Everyone hears everyone through the
+/// server, and each coming and going costs all the others a track.
+pub const MAX_VOICE_MEMBERS: usize = 50;
+
 /// Channels and groups a server can have. Both are listed whole in every
 /// `ready`.
 pub const MAX_CHANNELS: usize = 500;
 pub const MAX_GROUPS: usize = 250;
-/// Bytes of a member's daily text allowance that a reaction, and each
-/// person a message pings, count as: both are rows of their own.
-pub const ROW_COST: usize = 100;
+/// Groups one member can be in. `ready` lists every member with theirs.
+pub const MAX_GROUPS_PER_MEMBER: usize = 50;
+/// Bytes of a member's daily text allowance that a stored row counts as,
+/// whatever is in it: a message, each person it pings, a reaction, an
+/// entry in the audit log. A message of one letter takes about this much
+/// room with its signature and its place in the indexes.
+pub const ROW_COST: usize = 250;
 
 /// Entries in the list of invites and in the list of bans. Both go out as
 /// one frame, which has to stay far below what a connection may have queued.

@@ -9,9 +9,20 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,str0m=warn".into()),
+                // rustls reports every malformed handshake, which anyone
+                // can send as often as they can connect.
+                .unwrap_or_else(|_| "info,str0m=warn,rustls=error".into()),
         )
         .init();
+
+    // Whatever this process creates (the database and its journal, the
+    // certificate and its key, uploads, backups) is for its own user only,
+    // also inside a data directory that others can list.
+    #[cfg(unix)]
+    // SAFETY: sets a process-wide number, before any thread of ours runs.
+    unsafe {
+        libc::umask(0o077);
+    }
 
     let cfg = Config::parse();
     if cfg.reset_owner {
@@ -37,6 +48,9 @@ async fn main() -> Result<()> {
     }
 
     let cfg = &server.app.cfg;
+    for warning in cfg.warnings() {
+        warn!("{warning}");
+    }
     if cfg.tls_mode() == TlsMode::Off && cfg.public_url.is_none() && !server.addr.ip().is_loopback()
     {
         warn!(
@@ -52,8 +66,24 @@ async fn main() -> Result<()> {
 
     server
         .serve(async {
-            let _ = tokio::signal::ctrl_c().await;
+            stop_signal().await;
             info!("shutting down");
         })
         .await
+}
+
+/// Ctrl-C, or the SIGTERM a service manager or `docker stop` sends.
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }

@@ -178,6 +178,10 @@ struct VoicePresence {
     /// In the channel since (unix ms).
     since: i64,
     session: SessionId,
+    /// Names this stay to the voice engine, which says it back with all it
+    /// reports: a report about an earlier stay of the same session is not
+    /// about this one.
+    tag: u64,
     channel: String,
     muted: bool,
     deafened: bool,
@@ -268,10 +272,14 @@ pub struct App {
     /// When and from where new people were admitted to an open server.
     joins: Mutex<VecDeque<(Instant, Option<IpAddr>)>>,
     hub: Mutex<Hub>,
+    /// Held while one request is checked and carried out, see
+    /// [`App::one_at_a_time`].
+    serial: Mutex<()>,
     /// What each member may still ask for, by user id. Outlives their
     /// connections; see [`App::forget_idle_budgets`].
     budgets: Mutex<HashMap<String, Arc<Budgets>>>,
     next_session: AtomicU64,
+    next_voice: AtomicU64,
 }
 
 fn frame(msg: &ServerMsg) -> Arc<str> {
@@ -292,7 +300,7 @@ impl App {
     ) -> Self {
         let ws_limits = cfg.trust_proxy.then(|| {
             Limits::new(
-                cfg.max_connections,
+                cfg.connection_cap(),
                 cfg.per_forwarded_ip_limit(),
                 cfg.per_forwarded_ip_rate(),
             )
@@ -319,9 +327,26 @@ impl App {
                 keys: HashMap::new(),
                 member_invites,
             }),
+            serial: Mutex::new(()),
             budgets: Mutex::new(HashMap::new()),
             next_session: AtomicU64::new(1),
+            next_voice: AtomicU64::new(1),
         }
+    }
+
+    /// One request at a time, from the first check to the last write.
+    ///
+    /// A request is checked against the database (is this a member, what is
+    /// their rank, does the channel exist, may they) and then changes it.
+    /// With two requests at once, the second can change between those two
+    /// steps what the first just checked: a message goes into a channel
+    /// that was deleted meanwhile, someone banned this instant is admitted,
+    /// the server is handed to someone who just left. Whoever handles a
+    /// request holds this for all of it, so what was checked still holds
+    /// when it is acted on. The work is short and already takes turns at
+    /// the database; this only makes the turn as long as the request.
+    pub fn one_at_a_time(&self) -> MutexGuard<'_, ()> {
+        self.serial.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The budgets of `user`: the same ones on every connection of theirs,
@@ -588,7 +613,17 @@ impl App {
     /// For everything that belongs to one channel: goes to the sessions
     /// whose user may view it.
     pub fn broadcast_channel(&self, channel: &str, msg: &ServerMsg) {
-        let viewers = self.viewers(channel);
+        self.broadcast_to(&self.viewers(channel), msg);
+    }
+
+    /// Who would be sent what belongs to `channel` now; for what has to be
+    /// said about it once it is gone.
+    pub fn audience(&self, channel: &str) -> Option<HashSet<String>> {
+        self.viewers(channel)
+    }
+
+    /// To the sessions of these people; `None`: to everyone.
+    pub fn broadcast_to(&self, viewers: &Option<HashSet<String>>, msg: &ServerMsg) {
         let frame = frame(msg);
         for s in self.hub().sessions.values() {
             if viewers.as_ref().is_none_or(|v| v.contains(&s.user)) {
@@ -609,6 +644,11 @@ impl App {
                 tracing::error!("reading the members of {channel}: {e:#}");
                 return Some(HashSet::new());
             }
+        }
+        // A channel that is not there has no access list, which must not
+        // read as "everyone may": what is said about it goes to nobody.
+        if !self.db.channel_exists(channel).unwrap_or(false) {
+            return Some(HashSet::new());
         }
         match self.db.acl_subjects(channel, Perm::View.as_str()) {
             Ok(list) if list.is_empty() => None,
@@ -725,6 +765,20 @@ impl App {
             .collect()
     }
 
+    /// Whether a moderator has muted `user` in voice.
+    pub fn voice_gagged(&self, user: &str) -> bool {
+        self.hub().gagged.contains(user)
+    }
+
+    /// How many people other than `user` are in a voice channel.
+    pub fn voice_others(&self, channel: &str, user: &str) -> usize {
+        self.hub()
+            .voice
+            .iter()
+            .filter(|(who, p)| p.channel == channel && who.as_str() != user)
+            .count()
+    }
+
     /// The voice channel `user` is in.
     pub fn voice_channel_of(&self, user: &str) -> Option<String> {
         self.hub().voice.get(user).map(|p| p.channel.clone())
@@ -788,11 +842,13 @@ impl App {
             let mut hub = self.hub();
             let by_moderator = hub.gagged.contains(user);
             let gagged = by_moderator || listen_only;
+            let tag = self.next_voice.fetch_add(1, Ordering::Relaxed);
             let previous = hub.voice.insert(
                 user.to_owned(),
                 VoicePresence {
                     since: db::now_ms(),
                     session,
+                    tag,
                     channel: channel.to_owned(),
                     muted: false,
                     deafened: false,
@@ -811,6 +867,7 @@ impl App {
             }
             self.voice.send(voice::Cmd::Join {
                 session,
+                tag,
                 user: user.to_owned(),
                 channel: channel.to_owned(),
                 offer,
@@ -1029,19 +1086,41 @@ impl App {
 
     /// Relays what the voice engine has to say to the affected client.
     pub fn on_voice_event(&self, event: voice::Event) {
+        // In turn with the requests: between a report and what is done
+        // about it, nobody leaves or joins.
+        let _turn = self.one_at_a_time();
+        let (session, tag) = match &event {
+            voice::Event::Answer { session, tag, .. }
+            | voice::Event::Offer { session, tag, .. }
+            | voice::Event::Closed { session, tag, .. } => (*session, *tag),
+        };
+        // About a stay in voice that is over: the session has left, or has
+        // left and joined again, and this must not reach the new stay (as
+        // someone else's offer, or as its end).
+        let current = self
+            .hub()
+            .voice
+            .values()
+            .any(|p| p.session == session && p.tag == tag);
+        if !current {
+            return;
+        }
         match event {
-            voice::Event::Answer { session, sdp } => {
+            voice::Event::Answer { session, sdp, .. } => {
                 self.send_to(session, &ServerMsg::VoiceAnswer { sdp });
             }
             voice::Event::Offer {
                 session,
                 sdp,
                 screen,
+                ..
             } => {
                 let screen = screen.map(|(video, audio)| ScreenSlots { video, audio });
                 self.send_to(session, &ServerMsg::VoiceOffer { sdp, screen });
             }
-            voice::Event::Closed { session, reason } => {
+            voice::Event::Closed {
+                session, reason, ..
+            } => {
                 if self.voice_leave(session) {
                     self.send_to(session, &ServerMsg::VoiceClosed { reason });
                 }

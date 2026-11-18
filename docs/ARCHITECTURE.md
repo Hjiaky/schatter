@@ -317,6 +317,13 @@ What the rules above amount to today:
   seconds, TLS handshakes within 10, a piece of an upload within two
   minutes, and a connection is closed after 60 seconds in which the client
   neither sent anything nor took anything it was sent. HTTP/1.1 only.
+- **One at a time.** A request is checked against the database and then
+  changes it, and so is a login. The server deals with one of them at a
+  time, from the first check to the last write, so that what was checked
+  still holds when it is acted on: no message into a channel deleted that
+  instant, no member out of someone banned that instant, no server handed
+  to someone who just left. What is said about a channel that is not there
+  goes to nobody.
 - **Requests.** Every member has a request budget that every frame they
   send counts against, a ping or a malformed one included; when it is used up
   the server stops reading from them, so a flood backs up into the sender's
@@ -333,12 +340,17 @@ What the rules above amount to today:
   server accepted is one every client can check. A member blocks at most
   1000 people and holds at most 50 invites that still work (a moderator
   1000); the lists of invites and of bans show the newest 1000. A server has
-  at most 500 channels and 250 groups. Names, topics, reasons and file names
-  hold nothing invisible: no direction overrides, no blank fillers.
+  at most 500 channels and 250 groups, a member is in at most 50 groups, a
+  voice channel holds 50 people. Names of people, channels and groups hold
+  nothing invisible; topics, reasons and file names nothing that turns the
+  text around (they keep what belongs to writing: joiners, soft hyphens).
 - **Text.** The budget for messages is per second, which says nothing about
   a day. What a member writes in a day, in messages and edits, is counted
-  like their uploads and ends at `--text-daily-kb` (5 MB unless set); a
-  reaction, and each person a message pings, counts as a hundred bytes. At
+  like their uploads and ends at `--text-daily-kb` (5 MB unless set).
+  Every row counts as 250 bytes besides what is in it: a message, each
+  person it pings, a reaction, an entry in the audit log. Actions are
+  counted too, since they are kept for good with whatever else was put in
+  them. At
   most `--max-bans` bans are in force (10 000 unless set), since any key
   can be banned; one that ran out is forgotten when the next is made.
 - **Set by the operator only.** These limits are start flags or environment
@@ -353,7 +365,11 @@ What the rules above amount to today:
   moderator reads in the audit log what was done to people and what was
   done in channels they can see; each entry records which channel it is
   about. A block holds for edits and reactions as for messages. An action
-  id stands for one action: used again for another, it is refused.
+  id stands for one action: used again for another, it is refused, and
+  said again in the same words it is confirmed again. A timeout also
+  covers the soundboard and the server's picture; a moderator cannot
+  disconnect someone from a voice channel they cannot see, and is told the
+  same as if that person were in none.
 - **Voice.** Upstream media is capped per track (voice 640 kbit/s, screen
   video `--screen-max-mbit`), because everything a participant sends is
   multiplied by the number of listeners; every packet counts as its
@@ -361,7 +377,15 @@ What the rules above amount to today:
   only within the sender's channel, whatever tracks a receiver still
   holds, and only to connections that are up. A client has 20 seconds to
   connect and 15 to answer an offer, or it is disconnected; so is one whose
-  connection has collected 96 tracks, which then starts over. A person has
+  connection has collected too many tracks (128, a video track counting as
+  four: the size its answers then have), which then starts over. Joining
+  costs everyone else in the channel a track, so it has a budget that is
+  generous at once and small over time. A connection is told apart from an
+  earlier one of the same session, so nothing meant for the one that left
+  reaches the one that came back: no track, no numbering, no report from
+  the engine. A peer starts 32 streams at once and one more every ten
+  seconds, because the library keeps something for each. A stopped share
+  is not watched anymore; the next one is asked for again. A person has
   one voice connection, and the engine is told of joins and leaves in the
   order they happened. Unauthenticated UDP packets are never answered, so
   the voice port cannot be used to reflect traffic. The engine contains
@@ -372,7 +396,18 @@ What the rules above amount to today:
   on disk that the quota does not count. Download addresses are never
   passed on as a referrer.
 - **Storage.** The data directory is created private to the server's user,
-  the database file is owner-only. It contains the server's private key.
+  and whatever the server writes is owner-only, also in a directory someone
+  made beforehand with other rights (it says so at start): the database
+  and its journal, certificates, uploads, backups. It contains the server's
+  private key. The copy made before a migration gets its name only when
+  it is complete.
+- **Start.** Settings are checked before anything listens: an empty value
+  counts as not given, a public URL has to be one, numbers are held to
+  what can be counted. Where a setting switches a protection off (the
+  limits per address behind a proxy, a trusted header on a port anyone
+  reaches) the server says so at start. The claim link works for a day; a
+  later start makes a new one. SIGTERM ends the server as Ctrl-C does.
+  Malformed TLS handshakes are not logged: anyone can send them.
 
 Known gaps, in the order they should be closed. The first four are about
 who gets in; five to eight are what many members at once can still cost
@@ -408,28 +443,49 @@ and are smaller, or would need a change of design:
 9. Whoever has many addresses (a /56 or /48 of IPv6 is 256 or 65 536
    networks) can hold every connection there is, each one kept alive by a
    byte a minute. Only a limit on larger networks, or a firewall, helps.
-10. A member's download key is one for all files, sits in every file
+10. Without `--domain` or `--public-url` the server does not know its own
+    address and accepts a login signed for any. Another server can then
+    pass a visitor's login on to this one and hold their session here: it
+    reads what they may read and sends every frame that needs no
+    signature, which includes the frames of clients from before `act`
+    (roles, channels, invites). The server warns at start. Dropping those
+    old frames would leave such a session little to do; it is a decision
+    about compatibility that has not been made.
+11. A member's download key is one for all files, sits in every file
     address, and lasts as long as they are connected. Whoever is given one
     address, or reads it in a proxy's log, can fetch what that member can.
     A key per file that expires would end that.
-11. Work for the database runs on the threads that also carry voice, and
+12. Work for the database runs on the threads that also carry voice, and
     what changes what people may see sends everyone everything at once.
     An admin's burst of changes, or gap 5, can therefore be heard as
     stutter. Unsent data is capped per connection, so a member who reads
-    nothing holds eight times 8 MB.
-12. In the voice engine: the library keeps a little state for every stream
-    id a participant has ever sent from, with no end; a participant who can
-    forge source addresses can point their channel's media at a victim
-    (inherent to ICE-lite); and any panic one member can reach in the
-    library disconnects everyone's voice, not only theirs.
-13. A moderator's ban can delete everything the banned person ever wrote,
+    nothing holds eight times 8 MB. `ready` passes 8 MB, and nobody can
+    log in, at some 6000 members who are each in 50 groups.
+13. In the voice engine: every coming and going costs each other
+    connection a track that the library never gives back, so one member
+    going in and out as fast as their budget allows makes a channel start
+    over about every twenty minutes; a participant who can forge source
+    addresses can point their channel's media at a victim (inherent to
+    ICE-lite); any panic one member can reach in the library disconnects
+    everyone's voice, not only theirs; and every datagram is held against
+    every connection in turn.
+14. `seq` counts the messages of the whole server, and members see it on
+    every message: they can tell how much is written overall, private
+    channels and conversations included, though not where or by whom.
+15. A moderator's ban can delete everything the banned person ever wrote,
     in channels the moderator cannot see as well. The quota for files can
-    be passed by one upload when two finish at once. Being banned in the
-    instant of connecting can leave a connection that hears broadcasts
-    until its first request.
-14. Names may still be made of stacked combining marks, the emoji check
+    be passed by one upload when two finish at once, and does not count
+    pictures of members (256 kB each). A moderator who is shown little of
+    a long audit log cannot page past 5000 entries hidden from them in a
+    row.
+16. Names may still be made of stacked combining marks, the emoji check
     lets through a few sequences that look alike or like nothing, and
     `meta` carries whatever else a client puts in it, up to its 4 kB.
+17. Outside the server itself: the container and the release build take
+    whatever the base images and the package manager are that day (no
+    digests, no pinned pnpm), and releases are not signed; `SHA256SUMS`
+    lies next to what it sums, so it shows a broken download and not a
+    replaced one. A certificate given with `--tls-cert` is read once.
 
 ## Encryption
 

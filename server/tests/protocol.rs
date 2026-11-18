@@ -3732,12 +3732,13 @@ impl Client {
 #[tokio::test]
 async fn a_member_writes_only_so_much_text_a_day() {
     let (server, mut owner, ready, mut others) =
-        server_with_args(&["--text-daily-kb=1"], &["Mo"]).await;
+        server_with_args(&["--text-daily-kb=2"], &["Mo"]).await;
     let general = channel_id(&ready, "text");
     let mo = &mut others[0];
-    let long = "x".repeat(400);
+    let long = "x".repeat(600);
 
-    // A thousand bytes a day: two messages of 400 fit, a third does not.
+    // Two thousand bytes a day, and a message counts as its text and 250
+    // for the row it takes: two of 600 fit, a third does not.
     for id in ["firstfirstfirst01", "secondsecondsec02"] {
         assert_eq!(mo.write(&general, id, &long).await["t"], "message");
     }
@@ -3751,13 +3752,13 @@ async fn a_member_writes_only_so_much_text_a_day() {
     // ... and neither does one that is refused for another reason.
     let unsigned = json!({
         "t": "send", "channel": general, "id": "unsignedunsigned1", "ts": 1,
-        "content": "y".repeat(150), "sig": "",
+        "content": "y".repeat(40), "sig": "",
     });
     mo.send(unsigned).await;
     assert_eq!(mo.recv_t("error").await["code"], "bad_signature");
-    // 800 of 1000 are used: 150 more still fit.
+    // 1700 of 2000 are used: forty letters and their row still fit.
     let small = mo
-        .write(&general, "smallsmallsmall04", &"y".repeat(150))
+        .write(&general, "smallsmallsmall04", &"y".repeat(40))
         .await;
     assert_eq!(small["t"], "message", "{small}");
 
@@ -3778,9 +3779,9 @@ async fn a_member_writes_only_so_much_text_a_day() {
     let frame = edit(mo, &"z".repeat(100));
     mo.send(frame).await;
     assert_eq!(mo.recv_t("error").await["code"], "daily_limit");
-    let frame = edit(mo, &"z".repeat(50));
+    let frame = edit(mo, &"z".repeat(10));
     mo.send(frame).await;
-    assert_eq!(mo.recv_t("edited").await["content"], "z".repeat(50));
+    assert_eq!(mo.recv_t("edited").await["content"], "z".repeat(10));
 
     // Everyone has their own day, the owner like anyone else ...
     assert_eq!(
@@ -4497,8 +4498,11 @@ async fn a_timeout_takes_authority_away_and_leaving_does_not_end_it() {
     ada.send(json!({"t": "channel_create", "name": "mine", "kind": "text"}))
         .await;
     assert_eq!(ada.recv_t("error").await["code"], "timed_out");
-    // Nor do they show everyone a new name.
+    // Nor do they show everyone a new name, or touch the soundboard.
     ada.send(json!({"t": "set_name", "name": "Queen"})).await;
+    assert_eq!(ada.recv_t("error").await["code"], "timed_out");
+    ada.send(json!({"t": "sound_delete", "id": "0000000000000000"}))
+        .await;
     assert_eq!(ada.recv_t("error").await["code"], "timed_out");
 
     // Leaving is theirs to do. Coming back does not end the timeout.
@@ -4736,7 +4740,7 @@ async fn an_action_id_stands_for_one_action() {
 #[tokio::test]
 async fn more_things_have_an_end() {
     let (server, mut owner, ready, mut others) =
-        server_with_args(&["--text-daily-kb=1"], &["Mo"]).await;
+        server_with_args(&["--text-daily-kb=3"], &["Mo"]).await;
     let general = channel_id(&ready, "text");
     let mo = &mut others[0];
     let db = database(&server);
@@ -4772,10 +4776,10 @@ async fn more_things_have_an_end() {
         .await;
     assert_eq!(mo.recv_t("read").await["seq"], 0);
 
-    // A reaction is stored like a short message, and counted like one:
-    // with a thousand bytes a day, ten of them.
+    // A reaction is a row like a short message is, and counted like one:
+    // with three thousand bytes a day, twelve of them.
     let emoji = [
-        "👍", "🎉", "🔥", "😀", "😎", "🙈", "🚀", "🌈", "🍕", "🎈", "🎁",
+        "👍", "🎉", "🔥", "😀", "😎", "🙈", "🚀", "🌈", "🍕", "🎈", "🎁", "🎵", "🌍",
     ];
     for (n, e) in emoji.iter().enumerate() {
         mo.react_to(&general, "elsewhere0000001", e, true, now + n as i64)
@@ -4792,7 +4796,7 @@ async fn more_things_have_an_end() {
             break;
         }
     }
-    assert_eq!(refused, 1, "eleven were added, ten fit");
+    assert_eq!(refused, 1, "thirteen were added, twelve fit");
 
     // Channels and groups.
     for n in 0..500 {
@@ -5159,4 +5163,314 @@ async fn the_voice_port_answers_no_stranger() {
         .send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
         .await;
     owner.recv_t("voice_answer").await;
+}
+
+// ---- What a third reading found ----
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_was_checked_still_holds_when_it_is_done() {
+    let (server, mut owner, _ready, mut others) =
+        server_with_args(&["--max-connects-per-minute=0"], &["Mo", "Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    let code = owner.invite().await;
+
+    // A message sent into a private channel in the instant it is deleted
+    // either got there first or finds no channel. It must not land in a
+    // channel that is gone, and be told to everyone for want of a list of
+    // who may see it.
+    let mut channels = Vec::new();
+    for round in 0..6 {
+        let name = format!("private{round}");
+        owner
+            .acted(json!({"k": "channel_create", "name": name, "kind": "text"}))
+            .await;
+        let ready = owner.resynced(|r| channel_named(r, &name).is_some()).await;
+        let id = channel_named(&ready, &name).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        owner
+            .acted(json!({"k": "acl_set", "channel": id, "perm": "view",
+                          "subjects": [format!("u:{}", mo.id)]}))
+            .await;
+        let message = format!("racingracing{round:04}");
+        let delete = json!({"k": "channel_delete", "id": id});
+        // At once, from two connections; who is first changes with the round.
+        if round % 2 == 0 {
+            tokio::join!(mo.say(&id, &message, "for this channel only"), async {
+                owner.act(delete).await;
+            });
+        } else {
+            tokio::join!(
+                async {
+                    owner.act(delete).await;
+                },
+                mo.say(&id, &message, "for this channel only")
+            );
+        }
+        channels.push(id);
+    }
+
+    // Someone banned in the instant they join is banned, not a member.
+    let mut joined = Vec::new();
+    for _ in 0..6 {
+        let key = new_key();
+        let id = hex::encode(key.verifying_key().to_bytes());
+        let join = Join {
+            name: "Racer",
+            invite: Some(&code),
+            ..Default::default()
+        };
+        let ban = json!({"k": "ban", "user": id});
+        let ((client, verdict), _) = tokio::join!(Client::connect(&server, key, join), async {
+            owner.act(ban).await;
+        });
+        joined.push((client, verdict));
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // Mia saw none of the private channels, and none of what was written
+    // into them.
+    mia.send(json!({"t": "members_get", "ids": []})).await;
+    loop {
+        let frame = mia.recv().await;
+        if frame["t"] == "members" {
+            break;
+        }
+        if frame["t"] == "message" {
+            let channel = frame["m"]["channel"].as_str().unwrap();
+            assert!(!channels.iter().any(|c| c == channel), "{frame}");
+        }
+    }
+    let db = database(&server);
+    let count = |sql: &str| -> i64 { db.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(
+        count("SELECT COUNT(*) FROM messages WHERE channel_id NOT IN (SELECT id FROM channels)"),
+        0,
+        "messages in channels that are gone"
+    );
+    assert_eq!(
+        count(
+            "SELECT COUNT(*) FROM users u JOIN bans b ON b.user = u.id WHERE u.status = 'member'"
+        ),
+        0,
+        "banned and a member at once"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM users WHERE role = 'owner' AND status = 'member'"),
+        1
+    );
+}
+
+#[tokio::test]
+async fn an_action_counts_as_what_it_writes_and_a_retry_is_confirmed() {
+    let (_server, mut owner, _ready, mut others) =
+        server_with_args(&["--text-daily-kb=2"], &["Mo"]).await;
+    let mo = &mut others[0];
+
+    // What an action says besides what the server reads of it is stored
+    // too, for good: it counts against the day like a message does.
+    let act = json!({"k": "invite_create", "pad": "x".repeat(1500)});
+    owner
+        .acted(json!({"k": "server_update", "invites_by": "member"}))
+        .await;
+    mo.act(act.clone()).await;
+    mo.recv_t("invite").await;
+    assert_eq!(mo.refused(act).await, "daily_limit");
+
+    // The same statement again, because its answer got lost, is confirmed
+    // again, even where doing it again would be refused.
+    let id = auth::random_hex::<10>();
+    let ts = 1_700_000_000_000i64;
+    let role = json!({"k": "role", "user": mo.id, "role": "mod"}).to_string();
+    let sig = owner.sign(&auth::act_payload(&owner.server_id, &id, ts, &role));
+    let frame = json!({"t": "act", "id": id, "ts": ts, "act": role, "sig": sig});
+    for _ in 0..2 {
+        owner.send(frame.clone()).await;
+        loop {
+            let answer = owner.recv().await;
+            assert_ne!(answer["t"], "error", "{answer}");
+            if answer["t"] == "acted" {
+                break;
+            }
+        }
+    }
+    // Asked anew, it is what it is: nothing to change.
+    assert_eq!(
+        owner
+            .refused(json!({"k": "role", "user": mo.id, "role": "mod"}))
+            .await,
+        "bad_request"
+    );
+}
+
+#[tokio::test]
+async fn a_moderator_does_not_reach_into_a_voice_channel_they_cannot_see() {
+    let (_server, mut owner, _ready, mut others) = server_with(&["Mo", "Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "role", "user": mo.id, "role": "mod"}))
+        .await;
+    owner
+        .acted(json!({"k": "channel_create", "name": "backroom", "kind": "voice"}))
+        .await;
+    let ready = owner
+        .resynced(|r| channel_named(r, "backroom").is_some())
+        .await;
+    let backroom = channel_named(&ready, "backroom").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    owner
+        .acted(json!({"k": "acl_set", "channel": backroom, "perm": "view",
+                      "subjects": [format!("u:{}", mia.id)]}))
+        .await;
+    let offer = include_str!("fixtures/chrome_offer.sdp");
+    mia.send(json!({"t": "voice_join", "channel": backroom, "sdp": offer}))
+        .await;
+    mia.recv_t("voice_answer").await;
+
+    // To the moderator, Mia is in no voice channel: the same answer as for
+    // someone who is in none, and nothing happens to her.
+    assert_eq!(
+        mo.refused(json!({"k": "voice_kick", "user": mia.id})).await,
+        "not_found"
+    );
+    assert_eq!(
+        mo.refused(json!({"k": "voice_kick", "user": owner.id}))
+            .await,
+        "forbidden"
+    );
+    mia.expect_no("voice_closed").await;
+    // An admin sees the channel, and reaches her.
+    owner
+        .acted(json!({"k": "voice_kick", "user": mia.id}))
+        .await;
+    assert_eq!(mia.recv_t("voice_closed").await["reason"], "kicked");
+}
+
+#[tokio::test]
+async fn a_claim_link_works_for_a_day() {
+    let server = start(&[]).await;
+    database(&server)
+        .execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'claim_token_at'",
+            [(db_now() - 25 * 3_600_000).to_string()],
+        )
+        .unwrap();
+    let join = Join {
+        name: "Late",
+        claim: Some(&server.claim),
+        ..Default::default()
+    };
+    let (_, verdict) = Client::connect(&server, new_key(), join).await;
+    assert_eq!(verdict["code"], "forbidden", "{verdict}");
+
+    // In time, it works, once.
+    let server = start(&[]).await;
+    for expected in ["ready", "error"] {
+        let join = Join {
+            name: "Olivia",
+            claim: Some(&server.claim),
+            ..Default::default()
+        };
+        let (_, verdict) = Client::connect(&server, new_key(), join).await;
+        assert_eq!(verdict["t"], expected, "{verdict}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voice_channel_and_a_member_s_groups_have_a_most() {
+    let names: Vec<String> = (0..50).map(|n| format!("Voice {n}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (server, mut owner, ready, mut crowd) =
+        server_with_args(&["--max-connects-per-minute=0"], &names).await;
+    let lounge = channel_id(&ready, "voice");
+    let offer = include_str!("fixtures/chrome_offer.sdp");
+
+    // Fifty are in; the fifty-first is told the channel is full. (Nobody
+    // waits for the engine here: who is in a channel is known at once.)
+    for member in crowd.iter_mut() {
+        member
+            .send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+            .await;
+        member.send(json!({"t": "members_get", "ids": []})).await;
+        member.recv_t("members").await;
+    }
+    owner
+        .send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+        .await;
+    assert_eq!(owner.recv_t("error").await["code"], "full");
+    // One leaves, and there is room for one.
+    crowd[0].send(json!({"t": "voice_leave"})).await;
+    crowd[0].send(json!({"t": "members_get", "ids": []})).await;
+    crowd[0].recv_t("members").await;
+    owner
+        .send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+        .await;
+    loop {
+        let frame = owner.recv().await;
+        assert_ne!(frame["t"], "error", "{frame}");
+        if frame["t"] == "voice_state" && frame["state"]["user"] == owner.id.as_str() {
+            assert_eq!(frame["state"]["channel"], lounge.as_str());
+            break;
+        }
+    }
+
+    // Groups: fifty for one member.
+    let db = database(&server);
+    let member = crowd[1].id.clone();
+    for n in 0..51 {
+        let id = format!("group{n:011}");
+        db.execute("INSERT INTO groups (id, name) VALUES (?1, 'g')", [&id])
+            .unwrap();
+        if n < 50 {
+            db.execute(
+                "INSERT INTO group_members (grp, user) VALUES (?1, ?2)",
+                [&id, &member],
+            )
+            .unwrap();
+        }
+    }
+    assert_eq!(
+        owner
+            .refused(json!({"k": "group_member", "group": "group00000000050",
+                            "user": member, "on": true}))
+            .await,
+        "bad_request"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn what_lies_next_to_the_database_is_private_too() {
+    use std::os::unix::fs::PermissionsExt;
+    // A data directory someone made beforehand, open to everyone, as a
+    // mounted volume or a directory under /var/lib usually is.
+    let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let server = start_in(dir.clone(), &[]).await;
+    let (_owner, verdict) = Client::connect(
+        &server,
+        new_key(),
+        Join {
+            name: "Olivia",
+            claim: Some(&server.claim),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(verdict["t"], "ready");
+    // The journal holds what the database holds: the server's key.
+    for name in ["schatter.db", "schatter.db-wal", "schatter.db-shm"] {
+        let path = dir.join(name);
+        if path.exists() {
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{name}");
+        }
+    }
+    assert!(dir.join("schatter.db-wal").exists(), "the journal is there");
 }

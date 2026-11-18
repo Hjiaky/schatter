@@ -42,7 +42,8 @@ pub struct Limits {
 /// network of an IPv6 address. A /64 is what one subscriber is given, and
 /// whoever has one has more addresses in it than could ever be counted.
 pub fn group(ip: IpAddr) -> IpAddr {
-    match ip {
+    // An IPv4 address written as IPv6 is that IPv4 address.
+    match ip.to_canonical() {
         IpAddr::V6(v6) => {
             let s = v6.segments();
             IpAddr::V6(Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
@@ -101,7 +102,7 @@ impl Limits {
     /// `per_minute`: new connections one address may open in a minute.
     pub fn new(total: usize, per_ip: Option<u32>, per_minute: Option<u32>) -> Arc<Self> {
         Arc::new(Self {
-            total: Arc::new(Semaphore::new(total)),
+            total: Arc::new(Semaphore::new(total.min(Semaphore::MAX_PERMITS))),
             per_ip,
             by_ip: Mutex::new(HashMap::new()),
             arrivals: per_minute.map(|n| Mutex::new(Arrivals::new(n, std::time::Instant::now()))),
@@ -403,6 +404,9 @@ mod tests {
     fn an_ipv6_network_counts_as_one_address() {
         let limits = Limits::new(100, Some(2), Some(3));
         let v6 = |s: &str| s.parse::<IpAddr>().unwrap();
+        // IPv4 is itself, however it is written.
+        assert_eq!(group(v6("::ffff:10.1.2.3")), v6("10.1.2.3"));
+        assert_ne!(group(v6("::ffff:10.1.2.3")), group(v6("::ffff:10.1.2.4")));
         let first = limits.admit(v6("2001:db8:1:2::1")).unwrap();
         let _second = limits
             .admit(v6("2001:db8:1:2:ffff:ffff:ffff:ffff"))

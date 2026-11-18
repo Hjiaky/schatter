@@ -174,6 +174,9 @@ struct Leaving {
 
 impl Drop for Leaving {
     fn drop(&mut self) {
+        // In turn with the requests, like everything that changes who is
+        // here and who is in voice.
+        let _turn = self.app.one_at_a_time();
         let went_offline = self.app.unregister(self.session);
         self.writer.abort();
         if went_offline && let Ok(Some(member)) = self.app.db.user(&self.user) {
@@ -296,17 +299,23 @@ async fn handshake(
         return Ok(None);
     };
 
-    match admit(
-        app,
-        &server_nonce,
-        &user,
-        &sig,
-        &name,
-        &host,
-        invite,
-        claim,
-        ip,
-    ) {
+    // Admitting someone is checking and writing too (a ban, an invite, the
+    // member), and takes its turn with the requests of those already in.
+    let admitted = {
+        let _turn = app.one_at_a_time();
+        admit(
+            app,
+            &server_nonce,
+            &user,
+            &sig,
+            &name,
+            &host,
+            invite,
+            claim,
+            ip,
+        )
+    };
+    match admitted {
         Ok(member) => Ok(Some(member)),
         Err(reject) => {
             send(sink, &reject.into_msg()).await?;
@@ -366,10 +375,10 @@ fn admit(
     // The claim token turns whoever presents it first into the owner.
     let claims_ownership = match claim.as_deref() {
         Some(token) if !token.is_empty() => {
-            let valid = app
-                .db
-                .meta("claim_token")?
-                .is_some_and(|expected| constant_time_eq(expected.as_bytes(), token.as_bytes()));
+            let valid =
+                app.db.meta("claim_token")?.is_some_and(|expected| {
+                    constant_time_eq(expected.as_bytes(), token.as_bytes())
+                }) && crate::claim_is_fresh(&app.db)?;
             if !valid {
                 return Err(Reject::new(
                     "forbidden",
@@ -449,7 +458,8 @@ fn ready_for(app: &App, me: &Member) -> Result<ServerMsg> {
             Some(Storage {
                 used: app.db.storage_used()?,
                 // Decimal, as the upload check counts it.
-                quota: app.cfg.storage_quota_gb.saturating_mul(1_000 * MB) as i64,
+                quota: i64::try_from(app.cfg.storage_quota_gb.saturating_mul(1_000 * MB))
+                    .unwrap_or(i64::MAX),
             })
         } else {
             None
@@ -541,6 +551,7 @@ impl Conn {
                     ) {
                         app.touch(self.session);
                     }
+                    let _turn = app.one_at_a_time();
                     self.dispatch(msg)
                 }
                 Incoming::Malformed(e) => Err(Reject::bad(format!("Malformed message: {e}"))),
@@ -825,6 +836,7 @@ impl Conn {
                 data,
             } => {
                 require(&me, Role::Admin)?;
+                active(&me)?;
                 // Filling a board is many uploads in a row.
                 self.limit(&self.budgets.actions)?;
                 let (name, role) = check_sound(&name, color.as_deref(), role)?;
@@ -852,6 +864,7 @@ impl Conn {
                 role,
             } => {
                 require(&me, Role::Admin)?;
+                active(&me)?;
                 // Each change tells everyone everything again.
                 self.limit(&self.budgets.actions)?;
                 let (name, role) = check_sound(&name, color.as_deref(), role)?;
@@ -864,6 +877,7 @@ impl Conn {
 
             ClientMsg::SoundDelete { id } => {
                 require(&me, Role::Admin)?;
+                active(&me)?;
                 self.limit(&self.budgets.actions)?;
                 if !app.db.delete_sound(&id)? {
                     return Err(Reject::not_found("Sound"));
@@ -878,6 +892,7 @@ impl Conn {
                 admin,
             } => {
                 require(&me, Role::Owner)?;
+                active(&me)?;
                 if [member, moderator, admin]
                     .iter()
                     .any(|n| *n > MAX_SOUND_SLOTS)
@@ -903,6 +918,7 @@ impl Conn {
 
             ClientMsg::SetIcon { data } => {
                 require(&me, Role::Owner)?;
+                active(&me)?;
                 self.limit(&self.budgets.profile)?;
                 let image = data.as_deref().map(check_image).transpose()?;
                 let hash = image.as_ref().map(|(hash, _, _)| hash.clone());
@@ -1150,13 +1166,20 @@ impl Conn {
                 if sdp.len() > 32 * 1024 {
                     return Err(Reject::bad("Offer too large."));
                 }
+                if app.voice_others(&channel, &self.user) >= MAX_VOICE_MEMBERS - 1 {
+                    return Err(Reject::new("full", "This voice channel is full."));
+                }
                 let listen_only = !app.can(&me, Perm::Speak, &joined);
                 app.voice_join(self.session, &self.user, &channel, sdp, listen_only);
                 Ok(())
             }
 
             ClientMsg::VoiceSdp { sdp } => {
-                if sdp.len() > 64 * 1024 {
+                self.limit(&self.budgets.voice_signal)?;
+                // A browser's answer has about 0.7 kB for every audio line
+                // and 2.5 kB for every video line there ever was; the engine
+                // starts a connection over before that reaches this.
+                if sdp.len() > 128 * 1024 {
                     return Err(Reject::bad("Answer too large."));
                 }
                 app.voice_answer(self.session, sdp);
@@ -1194,6 +1217,7 @@ impl Conn {
             }
 
             ClientMsg::ScreenWatch { user, watch } => {
+                self.limit(&self.budgets.voice_signal)?;
                 // Unwatching someone who already left is not an error.
                 if !app.screen_watch(self.session, &user, watch) && watch {
                     return Err(Reject::not_found("Screen"));
@@ -1256,7 +1280,8 @@ impl Conn {
         };
         let day = db::now_ms() / 86_400_000;
         let daily = i64::try_from(cfg.upload_daily_mb.saturating_mul(MB)).unwrap_or(i64::MAX);
-        if !app.db.count_upload(&self.user, day, size as i64, daily)? {
+        let counted = i64::try_from(size).unwrap_or(i64::MAX);
+        if !app.db.count_upload(&self.user, day, counted, daily)? {
             app.tickets.close(&ticket);
             return Err(Reject::new(
                 "daily_limit",
@@ -1295,6 +1320,15 @@ impl Conn {
         }
         let action: Action = serde_json::from_str(act)
             .map_err(|_| Reject::new("unsupported", "This server does not know that action."))?;
+        // Said before in these very words (the answer got lost): confirmed
+        // again, before anything looks at whether it could still be done.
+        // It could not: the role is given, the member gone.
+        let said = self.app.db.audit_entry(id)?;
+        if said.is_some_and(|(actor, stored)| actor == self.user && stored == act) {
+            let id = id.to_owned();
+            self.app.send_to(self.session, &ServerMsg::Acted { id });
+            return Ok(());
+        }
         let audit = Audit {
             id,
             actor: &self.user,
@@ -1342,6 +1376,9 @@ impl Conn {
         audit: &Audit<'_>,
         change: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(T, Vec<String>)>,
     ) -> Reply<Option<T>> {
+        // What is logged is kept for good, and counted like what is written:
+        // an action can carry anything next to what the server reads of it.
+        self.count_text(audit.act, None, 1)?;
         let done = self.app.db.audited(audit, change)?;
         let done = done.map(|(out, gone)| {
             self.app.files.remove(&self.app.db, &gone);
@@ -1578,6 +1615,9 @@ impl Conn {
 
             Action::VoiceMute { user, on } => {
                 self.member_below(me, &user)?;
+                if app.voice_gagged(&user) == on {
+                    return Err(Reject::bad("Nothing to change."));
+                }
                 if self.commit(audit, |_| Ok(()))?.is_some() {
                     app.voice_gag(&user, on);
                 }
@@ -1585,7 +1625,12 @@ impl Conn {
 
             Action::VoiceKick { user } => {
                 self.member_below(me, &user)?;
-                if app.voice_channel_of(&user).is_none() {
+                // In no voice channel, or in one this moderator cannot see:
+                // the same answer, or it would tell which.
+                let seen = app
+                    .voice_channel_of(&user)
+                    .is_some_and(|channel| app.allowed(me, Perm::View, &channel));
+                if !seen {
                     return Err(Reject::not_found("Voice connection"));
                 }
                 if self.commit(audit, |_| Ok(()))?.is_some() {
@@ -1678,7 +1723,7 @@ impl Conn {
                 position,
             } => {
                 require(me, Role::Admin)?;
-                self.managed(&id)?;
+                let current = self.managed(&id)?;
                 let name = match name {
                     Some(name) => Some(
                         clean_name(&name, MAX_CHANNEL_NAME_LEN)
@@ -1689,7 +1734,7 @@ impl Conn {
                 let topic = topic.map(|t| t.trim().to_owned());
                 if topic.as_deref().is_some_and(|t| {
                     t.chars().count() > MAX_TOPIC_LEN
-                        || t.chars().any(|c| c.is_control() || is_invisible(c))
+                        || t.chars().any(|c| c.is_control() || is_deceptive(c))
                 }) {
                     return Err(Reject::bad(
                         "Topics are one line of at most 200 characters.",
@@ -1698,7 +1743,10 @@ impl Conn {
                 if position.is_some_and(|p| !(0..=100_000).contains(&p)) {
                     return Err(Reject::bad("Invalid position."));
                 }
-                if name.is_none() && topic.is_none() && position.is_none() {
+                if name.as_deref().is_none_or(|n| n == current.name)
+                    && topic.as_deref().is_none_or(|t| t == current.topic)
+                    && position.is_none()
+                {
                     return Err(Reject::bad("Nothing to change."));
                 }
                 let audit = &audit.about(&id);
@@ -1826,6 +1874,11 @@ impl Conn {
                 if target.groups.contains(&group) == on {
                     return Err(Reject::bad("Nothing to change."));
                 }
+                if on && target.groups.len() >= MAX_GROUPS_PER_MEMBER {
+                    return Err(Reject::bad(format!(
+                        "A member is in at most {MAX_GROUPS_PER_MEMBER} groups."
+                    )));
+                }
                 if self
                     .commit(audit, |tx| db::set_group_member(tx, &group, &user, on))?
                     .is_some()
@@ -1838,12 +1891,15 @@ impl Conn {
                 require(me, Role::Admin)?;
                 self.managed(&id)?;
                 app.voice_close_channel(&id);
+                // Who could see it is told that it is gone; to the others it
+                // was never there.
+                let audience = app.audience(&id);
                 let audit = &audit.about(&id);
                 if self
                     .commit_dropping(audit, |tx| db::delete_channel(tx, &id))?
                     .is_some()
                 {
-                    app.broadcast(&ServerMsg::ChannelDeleted { id });
+                    app.broadcast_to(&audience, &ServerMsg::ChannelDeleted { id });
                 }
             }
 
@@ -1898,7 +1954,10 @@ impl Conn {
                     Some(_) => return Err(Reject::bad("Invites are made by mod or member.")),
                     None => None,
                 };
-                if name.is_none() && member_invites.is_none() {
+                let now_is = app.server_info();
+                if name.as_deref().is_none_or(|n| n == now_is.name)
+                    && member_invites.is_none_or(|m| m == now_is.member_invites)
+                {
                     return Err(Reject::bad("Nothing to change."));
                 }
                 let done = self.commit(audit, |tx| {
@@ -2220,7 +2279,7 @@ impl Conn {
         if app.db.message_ref(id)?.is_some() {
             return Err(Reject::bad("Duplicate message id."));
         }
-        self.count_text(content, meta, mentions.len())?;
+        self.count_text(content, meta, mentions.len() + 1)?;
         if !info.files.is_empty() {
             for (f, fid) in info.files.iter().zip(&ids) {
                 rows.push(db::FileRow {
@@ -2230,7 +2289,7 @@ impl Conn {
                     name: &f.n,
                     hash: &f.h,
                     thumb: f.t.as_deref(),
-                    size: f.s as i64,
+                    size: i64::try_from(f.s).unwrap_or(i64::MAX),
                     uploader: &self.user,
                     ts: now,
                     msg: id,
@@ -2274,8 +2333,9 @@ impl Conn {
     /// is no limit on what a patient client writes into the database; this
     /// is. Set by whoever runs the server (`--text-daily-kb`), not in the app.
     ///
-    /// `rows`: what else is stored for it, one row each: the people a
-    /// message pings ("here" pings everyone online) or a reaction.
+    /// `rows`: what is stored for it, one row each: the message, the people
+    /// it pings ("here" pings everyone online), a reaction, an entry in the
+    /// audit log. A row takes room however little is written in it.
     fn count_text(&self, content: &str, meta: Option<&str>, rows: usize) -> Reply {
         let most = self.app.cfg.text_daily_kb;
         if most == 0 {
@@ -2320,7 +2380,7 @@ impl Conn {
             let Some((size, _)) = app.db.uploaded(&me.id, &f.h)? else {
                 return Err(missing());
             };
-            if size != f.s as i64 {
+            if i64::try_from(f.s).ok() != Some(size) {
                 return Err(Reject::bad("The size of a file is not what was uploaded."));
             }
             if let Some(t) = &f.t {
@@ -2489,7 +2549,7 @@ fn check_reason(reason: Option<&str>) -> Reply {
     match reason {
         Some(r)
             if r.chars().count() > MAX_REASON_LEN
-                || r.chars().any(|c| c.is_control() || is_invisible(c)) =>
+                || r.chars().any(|c| c.is_control() || is_deceptive(c)) =>
         {
             Err(Reject::bad("Reasons are at most 200 characters."))
         }
@@ -2572,16 +2632,16 @@ impl Default for MetaInfo {
     }
 }
 
-/// A file or folder name: 1 to `max` bytes, no `/`, `\`, control or
-/// invisible characters (a name that reads `photo.jpg` must not end in
-/// `.exe` written backwards), not `.` or `..`.
+/// A file or folder name: 1 to `max` bytes, no `/`, `\` or control
+/// characters, nothing that turns the text around (a name that reads
+/// `photo.jpg` must not end in `.exe` written backwards), not `.` or `..`.
 fn valid_name(s: &str, max: usize) -> bool {
     (1..=max).contains(&s.len())
         && s != "."
         && s != ".."
         && !s
             .chars()
-            .any(|c| c == '/' || c == '\\' || c.is_control() || is_invisible(c))
+            .any(|c| c == '/' || c == '\\' || c.is_control() || is_deceptive(c))
 }
 
 pub fn valid_file_name(s: &str) -> bool {
@@ -2726,7 +2786,7 @@ fn clean_name(name: &str, max: usize) -> Option<String> {
 /// Characters that change how text is displayed without being visible:
 /// direction overrides, zero-width characters and blank fillers. They let
 /// one name be rendered as another, or as nothing, so they are not allowed
-/// in names, topics, reasons and file names.
+/// in the names of people, channels, groups and sounds.
 fn is_invisible(c: char) -> bool {
     matches!(c,
         '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
@@ -2739,6 +2799,19 @@ fn is_invisible(c: char) -> bool {
         // Tags, variation selectors beyond the emoji one, and what is
         // nobody's to assign.
         | '\u{E0000}'..='\u{E0FFF}' | '\u{FFF9}'..='\u{FFFB}')
+}
+
+/// Characters that make text read as something else: overrides and
+/// isolates of the writing direction, and separators that break a line
+/// without being a control character. Kept out of everything shown on one
+/// line that someone else has to trust: topics, reasons, file names.
+///
+/// Much less than [`is_invisible`], on purpose. Joiners and non-joiners
+/// are part of writing Persian and of many emoji, a soft hyphen comes with
+/// pasted text, and a file is called what its owner called it.
+fn is_deceptive(c: char) -> bool {
+    matches!(c,
+        '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
 }
 
 /// Compares secrets without revealing through timing where they differ.
@@ -2771,7 +2844,16 @@ mod tests {
         // A file that reads `photo.jpg` and is `photo<override>gpj.exe`.
         assert!(valid_file_name("photo.jpg"));
         assert!(!valid_file_name("photo\u{202E}gpj.exe"));
-        assert!(!valid_folder("/maps\u{200B}"));
+        assert!(!valid_folder("/maps\u{2066}"));
+        // What belongs to writing stays: a non-joiner in Persian, the
+        // joiner inside an emoji, a soft hyphen.
+        for fine in [
+            "می\u{200C}خواهم.txt",
+            "👨\u{200D}👩\u{200D}👧.png",
+            "co\u{00AD}op.pdf",
+        ] {
+            assert!(valid_file_name(fine), "{fine}");
+        }
         // The reason is shown to whoever was removed.
         assert!(check_reason(Some("spam")).is_ok());
         assert!(check_reason(Some("spam\u{202E}")).is_err());

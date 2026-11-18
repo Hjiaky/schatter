@@ -694,7 +694,10 @@ export class ServerConn {
         break;
       }
       case 'purged':
-        for (const log of Object.values(this.logs)) {
+        // What they wrote in channels; a conversation is not a moderator's
+        // to reach into, and the server leaves it alone.
+        for (const [id, log] of Object.entries(this.logs)) {
+          if (this.channel(id)?.kind === 'dm') continue;
           log.items = log.items.filter((x) => x.author !== msg.user || x.seq <= msg.since_seq);
         }
         for (const id of Object.keys(this.fileEntries)) this.loadFiles(id);

@@ -50,7 +50,8 @@ cargo run --release
 ```
 
 The server prints a claim link. Open it in a browser to become the owner,
-then create an invite from the server menu and send it to your friends.
+then create an invite from the server menu and send it to your friends. The
+link works for a day; started again later, the server prints a new one.
 
 Open TCP and UDP port 4747 on your firewall. That is enough to try it on
 `localhost`; for anything else, turn on HTTPS.

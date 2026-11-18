@@ -233,18 +233,29 @@ ALTER TABLE users ADD COLUMN text_bytes INTEGER NOT NULL DEFAULT 0;
     // 12: what a member's request must not have to walk a whole table
     // for: the messages that ping everyone, the pings of one message, and
     // the groups of one member. And the channel an audit log entry is
-    // about, which decides who may read it.
+    // about, which decides who may read it. Whoever left or was removed
+    // before this version is taken off the access lists, as everyone is
+    // from now on when they go (`set_user_gone`).
     r#"
 CREATE INDEX messages_mention_all ON messages (channel_id, seq)
     WHERE mention_all = 1 AND del_ts IS NULL;
 CREATE INDEX mentions_by_message ON mentions (channel, seq);
 CREATE INDEX group_members_by_user ON group_members (user, grp);
 ALTER TABLE audit_log ADD COLUMN scope TEXT;
+INSERT OR IGNORE INTO channel_acl (channel, perm, subject)
+    SELECT a.channel, a.perm, 'r:admin' FROM channel_acl a
+    WHERE a.subject IN (SELECT 'u:' || id FROM users WHERE status != 'member')
+      AND NOT EXISTS
+          (SELECT 1 FROM channel_acl b
+           WHERE b.channel = a.channel AND b.perm = a.perm
+             AND b.subject NOT IN (SELECT 'u:' || id FROM users WHERE status != 'member'));
+DELETE FROM channel_acl
+    WHERE subject IN (SELECT 'u:' || id FROM users WHERE status != 'member');
 "#,
 ];
 
 /// Entries of the audit log read at most to fill one page of it.
-const AUDIT_SCAN: i64 = 20_000;
+const AUDIT_SCAN: i64 = 5_000;
 
 /// A message as its author sent it, checked and ready to be stored.
 pub struct NewMessage<'a> {
@@ -885,7 +896,9 @@ impl Db {
         )?;
         let mut rows = stmt.query(params![before.unwrap_or(i64::MAX), AUDIT_SCAN])?;
         let mut entries = Vec::new();
+        let mut read = 0;
         while let Some(r) = rows.next()? {
+            read += 1;
             let entry = AuditEntry {
                 seq: r.get(0)?,
                 id: r.get(1)?,
@@ -904,7 +917,10 @@ impl Db {
             }
             entries.push(entry);
         }
-        Ok((entries, false))
+        // Stopped by the limit on reading, not by the end of the log: there
+        // may be more, and whoever has an entry to go on from can ask.
+        let more = read == AUDIT_SCAN && !entries.is_empty();
+        Ok((entries, more))
     }
 
     /// Appends `entry` to the audit log and runs `apply` in the same
@@ -1131,6 +1147,15 @@ impl Db {
             [format!("g:{id}")],
             |r| r.get(0),
         )?)
+    }
+
+    pub fn channel_exists(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .conn()
+            .prepare_cached("SELECT 1 FROM channels WHERE id = ?1")?
+            .query_row([id], |_| Ok(()))
+            .optional()?
+            .is_some())
     }
 
     /// How many channels there are, conversations aside.
@@ -1703,15 +1728,17 @@ pub fn set_user_gone(conn: &Connection, id: &str, status: &str) -> Result<()> {
     )?;
     conn.execute("DELETE FROM channel_acl WHERE subject = ?1", [&subject])?;
     // The invites they made let nobody in anymore: someone who was removed
-    // must not have left the door open for their next key. They are kept,
-    // because they say how others got here.
-    if status != "left" {
-        conn.execute(
-            "UPDATE invites SET expires_at = ?2
-             WHERE created_by = ?1 AND (expires_at IS NULL OR expires_at > ?2)",
-            params![id, now_ms()],
-        )?;
-    }
+    // must not have left the door open for their next key, and leaving a
+    // moment before being removed must not be the way to keep it open.
+    // They are kept, because they say how others got here.
+    conn.execute(
+        "UPDATE invites SET expires_at = ?2
+         WHERE created_by = ?1 AND (expires_at IS NULL OR expires_at > ?2)",
+        params![id, now_ms()],
+    )?;
+    // Their picture is theirs, and nobody is shown it anymore.
+    conn.execute("UPDATE users SET avatar = NULL WHERE id = ?1", [id])?;
+    drop_unused_files(conn)?;
     Ok(())
 }
 
@@ -1979,6 +2006,7 @@ pub fn delete_channel(conn: &Connection, id: &str) -> Result<(bool, Vec<String>)
     for table in ["mentions", "read_state", "channel_acl"] {
         conn.execute(&format!("DELETE FROM {table} WHERE channel = ?1"), [id])?;
     }
+    conn.execute("DELETE FROM notify_prefs WHERE scope = ?1", [id])?;
     conn.execute("DELETE FROM messages WHERE channel_id = ?1", [id])?;
     let existed = conn.execute("DELETE FROM channels WHERE id = ?1", [id])? > 0;
     Ok((existed, drop_files_of_channel(conn, id)?))
@@ -2044,6 +2072,13 @@ fn backup_before_migration(conn: &Connection, path: &Path, latest: usize) -> Res
     if copy.exists() {
         return Ok(());
     }
+    // Written under another name and given its own only when complete: a
+    // copy cut short (the disk full, the process killed) must not pass for
+    // the backup at the next start, which would then migrate without one.
+    let mut partial = copy.clone().into_os_string();
+    partial.push(".partial");
+    let partial = PathBuf::from(partial);
+    let _ = std::fs::remove_file(&partial);
     // Created empty and private first: the copy holds the server's key.
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -2053,13 +2088,15 @@ fn backup_before_migration(conn: &Connection, path: &Path, latest: usize) -> Res
         options.mode(0o600);
     }
     options
-        .open(&copy)
-        .with_context(|| format!("creating {}", copy.display()))?;
-    let target = copy
+        .open(&partial)
+        .with_context(|| format!("creating {}", partial.display()))?;
+    let target = partial
         .to_str()
         .context("the data directory path is not valid UTF-8")?;
     conn.execute("VACUUM INTO ?1", [target])
-        .with_context(|| format!("copying the database to {}", copy.display()))?;
+        .with_context(|| format!("copying the database to {}", partial.display()))?;
+    std::fs::rename(&partial, &copy)
+        .with_context(|| format!("naming the copy {}", copy.display()))?;
     tracing::info!("database copied to {} before migrating", copy.display());
     Ok(())
 }
@@ -2290,6 +2327,40 @@ mod tests {
         drop(conn);
         drop(db);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn migration_12_takes_who_is_gone_off_the_access_lists() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn, None, &MIGRATIONS[..11]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO users (id, name, role, joined_at, status) VALUES
+                 ('here', 'Ada', 'member', 1, 'member'),
+                 ('gone', 'Mo', 'member', 1, 'kicked'),
+                 ('left', 'Mia', 'member', 1, 'left');
+             INSERT INTO channel_acl (channel, perm, subject) VALUES
+                 ('alone', 'view', 'u:gone'),
+                 ('both', 'view', 'u:gone'), ('both', 'view', 'u:left'),
+                 ('mixed', 'view', 'u:gone'), ('mixed', 'view', 'u:here'),
+                 ('mixed', 'send', 'u:left'),
+                 ('other', 'view', 'g:crew');",
+        )
+        .unwrap();
+        migrate(&mut conn, None, MIGRATIONS).unwrap();
+        let list = |channel: &str, perm: &str| -> Vec<String> {
+            let mut stmt = conn
+                .prepare("SELECT subject FROM channel_acl WHERE channel = ?1 AND perm = ?2 ORDER BY subject")
+                .unwrap();
+            let rows = stmt.query_map([channel, perm], |r| r.get(0)).unwrap();
+            rows.collect::<rusqlite::Result<_>>().unwrap()
+        };
+        // A list that named only people who are gone is left to the admins:
+        // never empty, which would open the channel to everyone.
+        assert_eq!(list("alone", "view"), ["r:admin"]);
+        assert_eq!(list("both", "view"), ["r:admin"]);
+        assert_eq!(list("mixed", "view"), ["u:here"]);
+        assert_eq!(list("mixed", "send"), ["r:admin"]);
+        assert_eq!(list("other", "view"), ["g:crew"]);
     }
 
     #[test]

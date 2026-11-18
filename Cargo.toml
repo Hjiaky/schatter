@@ -9,6 +9,9 @@ license = "AGPL-3.0-or-later"
 repository = "https://github.com/hjiaky/schatter"
 
 [profile.release]
+# As in the builds the tests run: arithmetic that overflows ends the request
+# it happened in, instead of carrying on with a number nobody meant.
+overflow-checks = true
 lto = "thin"
 codegen-units = 4
 strip = true
