@@ -8,7 +8,7 @@ Automated, and not repeated here: `cargo test -p schatter-server` (rules of the 
 permissions, direct messages, moderation), `node client/scripts/gate.check.mjs` (the voice gate
 with made-up sounds), `node client/scripts/desktop.check.mjs` (the desktop offer and version rules), `pnpm --dir client check`
 (types; no style outside the design tokens; every theme readable with any accent) and
-`node e2e/smoke.mjs` (51 steps in two to three browsers, with fake microphone and screen).
+`node e2e/smoke.mjs` (54 steps in two to three browsers, with fake microphone and screen).
 
 **Setup:** two people, or two browser profiles (a private window counts as a second person). "A" is
 the owner, "B" a plain member, "C" a third member where one is needed. Reload the page once after
@@ -45,6 +45,32 @@ Nothing here can be checked by a program on the real server.
 - [ ] **Red dot on the tab.** In a call and not muted, or sharing a screen: the tab's icon has a
   red dot. Muted and not sharing, or out of the call: it is gone.
 - [ ] **Screen share with sound.** A shares a browser tab with audio. B hears it.
+- [ ] **Voices after the stereo change.** Built 2026-11-18, not deployed. So that the sound of a
+  share can be stereo, every voice is now encoded by a stereo-capable Opus at the same 32 kbit/s
+  (measured: same bitrate, silence still sends nothing). Nobody has listened to it: A and B talk
+  for a minute and say whether voices sound as before, including quiet speech and laughter.
+- [ ] **Sharing a game.** Built 2026-11-18, not deployed. A shares a running game with "A game or
+  video". B sees it at full size from the first second and moving smoothly; under A's voice
+  panel a line says what is sent (about `1080p · 60 fps`), and the settings say with which
+  codec and whether the graphics card encodes. Programs measured this with a moving test
+  picture, not with a game.
+- [ ] **Game sound in stereo.** A shares something with sound on one side only (a video with a
+  left-right test). B hears it on that side.
+- [ ] **Graphics card.** On a computer whose graphics card encodes H.264 (most do), the settings
+  say "H.264 High" or "H.264 Main" and "encoded by the graphics card" while sharing. Until
+  2026-11-18 such a share went out as VP8 from the processor without anyone noticing: the
+  browser ignored the codec the app asked for. The path was tested with a browser that only
+  claims to have such a card; a real one has not been tried. If the picture is wrong (green,
+  blocky, frozen), note the graphics card and system.
+- [ ] **A viewer who cannot show it.** While A shares in H.264 as above, C watches with Firefox,
+  or with a Chromium without H.264. Everyone's picture blinks once and C sees the share; A's
+  settings then name another codec.
+- [ ] **Bitrate.** Settings → Screen sharing → Bitrate → 2 Mbit/s while sharing: the line under
+  the voice panel drops to about 2 Mbit/s within a few seconds, and a viewer on a slow
+  connection stops stuttering.
+- [ ] **A viewer on a bad connection.** C watches over a link that loses packets (a phone with
+  poor reception). C's picture freezes now and then; A's and B's does not get coarser every
+  few seconds because of it.
 - [ ] **Mute by a moderator.** A: member menu of B → "Mute in voice". Nobody hears B, B cannot
   undo it. A: "Allow to speak again" → B is heard again.
 - [ ] **Voice survives a server restart.** While in a call, the server is deployed. Both are back in
@@ -319,7 +345,15 @@ theme, `node e2e/smoke.mjs --shots DIR --theme ID` pictures of the app in one.
 ## Desktop app
 
 Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm install`, `npm start`.
-`npm run check` is the automated part (origin, bridge, client rendered, permissions, screen-source order, navigation, CSP, single instance, tray image, global keys, close hides). The menu of screen sources is a hand check below.
+`npm run check` is the automated part (origin, bridge, client rendered, permissions, the graphics-card switch being kept, screen-source order, navigation, CSP, single instance, tray image, global keys, close hides). The menu of screen sources is a hand check below.
+
+- [ ] **Graphics card on Linux.** Built 2026-11-18 and never started: the program that wrote it
+  could not download Electron, so not even `npm run check` has run with it. Settings → Screen
+  sharing → "Encode shares on the graphics card", restart the app, share a screen: the settings
+  say "encoded by the graphics card" (AMD or Intel graphics with VA-API; `vainfo` lists an H.264
+  encoder). With NVIDIA's own driver expect "encoded by the processor" as before. Switch it off
+  and restart: back to the processor. If the app does not start or a share is black with the
+  switch on, delete `encoding.json` in the app's data directory (next to `look.json`).
 
 - [ ] **Window.** It opens with the "add a server" screen. Add a server, sign in, join voice: the
   microphone works without a permission prompt.
