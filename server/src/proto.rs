@@ -715,27 +715,15 @@ pub enum ClientMsg {
     SetName {
         name: String,
     },
-    ChannelCreate {
-        name: String,
-        kind: ChannelKind,
-    },
-    ChannelDelete {
-        id: String,
-    },
-    ServerRename {
-        name: String,
-    },
-    InviteCreate {
-        #[serde(default)]
-        max_uses: Option<u32>,
-        /// Seconds until expiry.
-        #[serde(default)]
-        expires_in: Option<i64>,
-    },
-    SetRole {
-        user: String,
-        role: Role,
-    },
+    /// What clients from before `act` sent to administrate, unsigned. No
+    /// longer acted on: whatever changes the server is a statement its
+    /// maker signed, so that holding someone's connection is not holding
+    /// their authority. Still recognised, to be refused in so many words.
+    ChannelCreate {},
+    ChannelDelete {},
+    ServerRename {},
+    InviteCreate {},
+    SetRole {},
     /// Join a voice channel. `sdp` is the client's WebRTC offer carrying its
     /// microphone track.
     VoiceJoin {

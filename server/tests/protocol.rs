@@ -248,7 +248,7 @@ async fn claim_invite_chat_and_permissions() {
 
     // Single-use invite.
     owner
-        .send(json!({"t": "invite_create", "max_uses": 1}))
+        .act(json!({"k": "invite_create", "max_uses": 1}))
         .await;
     let code = owner.recv_t("invite").await["code"]
         .as_str()
@@ -347,12 +347,12 @@ async fn claim_invite_chat_and_permissions() {
 
     // Members cannot administrate; owners can.
     guest
-        .send(json!({"t": "channel_create", "name": "mine", "kind": "text"}))
+        .act(json!({"k": "channel_create", "name": "mine", "kind": "text"}))
         .await;
     assert_eq!(guest.recv_t("error").await["code"], "forbidden");
 
     owner
-        .send(json!({"t": "channel_create", "name": "  Gaming  ", "kind": "voice"}))
+        .act(json!({"k": "channel_create", "name": "  Gaming  ", "kind": "voice"}))
         .await;
     let created = guest.recv_t("channel").await;
     assert_eq!(created["channel"]["name"], "Gaming");
@@ -360,11 +360,11 @@ async fn claim_invite_chat_and_permissions() {
 
     // Promotion takes effect immediately.
     owner
-        .send(json!({"t": "set_role", "user": guest.id, "role": "admin"}))
+        .act(json!({"k": "role", "user": guest.id, "role": "admin"}))
         .await;
     assert_eq!(guest.recv_t("member").await["member"]["role"], "admin");
     guest
-        .send(json!({"t": "channel_create", "name": "mine", "kind": "text"}))
+        .act(json!({"k": "channel_create", "name": "mine", "kind": "text"}))
         .await;
     assert_eq!(guest.recv_t("channel").await["channel"]["name"], "mine");
 
@@ -706,8 +706,8 @@ async fn signed_actions_leaving_and_message_metadata() {
     .await;
     assert_eq!(verdict["code"], "invite_required");
 
-    // A new invite, asked for the old way, brings them back as a member.
-    owner.send(json!({"t": "invite_create"})).await;
+    // A new invite brings them back as a member.
+    owner.act(json!({"k": "invite_create"})).await;
     let code = owner.recv_t("invite").await["code"]
         .as_str()
         .unwrap()
@@ -2557,7 +2557,7 @@ async fn attaching_needs_the_permission_and_folders_need_manage_messages() {
         .await;
     assert_eq!(err["code"], "forbidden", "{err}");
     owner
-        .send(json!({"t": "set_role", "user": max.id, "role": "mod"}))
+        .act(json!({"k": "role", "user": max.id, "role": "mod"}))
         .await;
     max.recv_t("member").await;
     let hash = max.upload(&server, &text, &blob(5000)).await;
@@ -4483,7 +4483,7 @@ async fn a_timeout_takes_authority_away_and_leaving_does_not_end_it() {
         .await;
 
     // An admin in a timeout decides nothing for others: not by a signed
-    // action, not by deleting, not by the frames of old clients.
+    // action, not by deleting.
     assert_eq!(
         ada.refused(json!({"k": "kick", "user": mo.id})).await,
         "timed_out"
@@ -4494,9 +4494,6 @@ async fn a_timeout_takes_authority_away_and_leaving_does_not_end_it() {
         "timed_out"
     );
     ada.delete(&general, "momomomomomomomo1").await;
-    assert_eq!(ada.recv_t("error").await["code"], "timed_out");
-    ada.send(json!({"t": "channel_create", "name": "mine", "kind": "text"}))
-        .await;
     assert_eq!(ada.recv_t("error").await["code"], "timed_out");
     // Nor do they show everyone a new name, or touch the soundboard.
     ada.send(json!({"t": "set_name", "name": "Queen"})).await;
@@ -4583,30 +4580,33 @@ async fn who_is_removed_is_off_the_lists_and_their_invites_end() {
 }
 
 #[tokio::test]
-async fn old_frames_have_the_budget_of_the_new() {
-    let (_server, mut owner, _ready, _) = server_with(&[]).await;
-    for _ in 0..45 {
-        owner
-            .send(json!({"t": "invite_create", "expires_in": 1}))
-            .await;
+async fn what_changes_the_server_is_signed() {
+    let (server, mut owner, _ready, mut others) = server_with(&["Mo"]).await;
+    let mo = &mut others[0];
+    // The frames clients sent before there were signed actions are known
+    // and refused, from the owner as from anyone: who holds a connection
+    // holds no authority by that.
+    for old in [
+        json!({"t": "channel_create", "name": "old", "kind": "text"}),
+        json!({"t": "channel_delete", "id": "whatever"}),
+        json!({"t": "server_rename", "name": "Old"}),
+        json!({"t": "invite_create", "max_uses": 1, "expires_in": 60}),
+        json!({"t": "set_role", "user": mo.id, "role": "admin"}),
+    ] {
+        owner.send(old.clone()).await;
+        let answer = owner.recv_t("error").await;
+        assert_eq!(answer["code"], "unsupported", "{old}: {answer}");
     }
-    owner.send(json!({"t": "members_get", "ids": []})).await;
-    let (mut made, mut refused) = (0, 0);
-    loop {
-        let frame = owner.recv().await;
-        match frame["t"].as_str() {
-            Some("invite") => made += 1,
-            Some("error") => {
-                assert_eq!(frame["code"], "rate_limited", "{frame}");
-                refused += 1;
-            }
-            Some("members") => break,
-            _ => {}
-        }
-    }
-    // Thirty at once is the budget; one was used setting up.
-    assert!((28..=31).contains(&made), "{made} made, {refused} refused");
-    assert_eq!(made + refused, 45);
+    mo.expect_no("channel").await;
+    let db = database(&server);
+    let count = |sql: &str| -> i64 { db.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(count("SELECT COUNT(*) FROM channels WHERE name = 'old'"), 0);
+    assert_eq!(count("SELECT COUNT(*) FROM users WHERE role = 'admin'"), 0);
+    // Every entry of the log that states an action carries its signature.
+    owner
+        .acted(json!({"k": "channel_create", "name": "new", "kind": "text"}))
+        .await;
+    assert_eq!(count("SELECT COUNT(*) FROM audit_log WHERE sig IS NULL"), 0);
 }
 
 #[tokio::test]

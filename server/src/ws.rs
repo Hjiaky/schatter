@@ -1137,27 +1137,15 @@ impl Conn {
             }
 
             // The frames of clients from before `act`: the same actions,
-            // unsigned.
-            ClientMsg::ChannelCreate { name, kind } => {
-                self.legacy(&me, Action::ChannelCreate { name, kind })
-            }
-            ClientMsg::ChannelDelete { id } => self.legacy(&me, Action::ChannelDelete { id }),
-            ClientMsg::ServerRename { name } => {
-                let name = Some(name);
-                let invites_by = None;
-                self.legacy(&me, Action::ServerUpdate { name, invites_by })
-            }
-            ClientMsg::InviteCreate {
-                max_uses,
-                expires_in,
-            } => self.legacy(
-                &me,
-                Action::InviteCreate {
-                    max_uses,
-                    expires_in,
-                },
-            ),
-            ClientMsg::SetRole { user, role } => self.legacy(&me, Action::Role { user, role }),
+            // unsigned, and for that reason not taken anymore.
+            ClientMsg::ChannelCreate {}
+            | ClientMsg::ChannelDelete {}
+            | ClientMsg::ServerRename {}
+            | ClientMsg::InviteCreate {}
+            | ClientMsg::SetRole {} => Err(Reject::new(
+                "unsupported",
+                "This server takes that only as a signed action. Update your client.",
+            )),
 
             ClientMsg::VoiceJoin { channel, sdp } => {
                 self.limit(&self.budgets.voice)?;
@@ -1335,23 +1323,6 @@ impl Conn {
             ts,
             act,
             sig: Some(sig),
-            scope: None,
-        };
-        self.apply(me, action, &audit)
-    }
-
-    /// An action from a frame that carries no signature. Logged as such.
-    fn legacy(&self, me: &Member, action: Action) -> Reply {
-        // The same budget as the signed way, or this would be the way around it.
-        self.limit(&self.budgets.actions)?;
-        let act = serde_json::to_string(&action).map_err(anyhow::Error::from)?;
-        let id = auth::random_hex::<16>();
-        let audit = Audit {
-            id: &id,
-            actor: &self.user,
-            ts: db::now_ms(),
-            act: &act,
-            sig: None,
             scope: None,
         };
         self.apply(me, action, &audit)

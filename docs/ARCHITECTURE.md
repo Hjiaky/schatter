@@ -125,6 +125,12 @@ audit log in the same transaction as its effect. The log can therefore be
 verified by every admin and cannot attribute an action to someone who did not
 take it.
 
+There is no other way to change the server. Clients from before `act` sent
+unsigned frames for the same things (`channel_create`, `channel_delete`,
+`server_rename`, `invite_create`, `set_role`); the server knows them and
+refuses them. A connection alone, however it was come by, therefore carries
+no authority over the server: that takes the key.
+
 ### Who may see what
 
 Authority is a fixed ladder (owner, admin, moderator, member) and one rule: act
@@ -330,8 +336,7 @@ What the rules above amount to today:
   own buffers. Stricter budgets apply to what is stored or fans out to
   everyone: messages, reactions, renames, voice joins, muting, actions, new
   conversations; and to what is large to put together: pages of history,
-  lists, the audit log. The frames of clients from before `act` draw on the
-  same budget as `act`. The budgets are the member's (`budget.rs`): their
+  lists, the audit log. The budgets are the member's (`budget.rs`): their
   connections, at most 8, share them, and a new connection starts with what
   the last one left. Connecting has a budget too, because every arrival is
   sent the whole server and told to everyone.
@@ -445,12 +450,12 @@ and are smaller, or would need a change of design:
    byte a minute. Only a limit on larger networks, or a firewall, helps.
 10. Without `--domain` or `--public-url` the server does not know its own
     address and accepts a login signed for any. Another server can then
-    pass a visitor's login on to this one and hold their session here: it
-    reads what they may read and sends every frame that needs no
-    signature, which includes the frames of clients from before `act`
-    (roles, channels, invites). The server warns at start. Dropping those
-    old frames would leave such a session little to do; it is a decision
-    about compatibility that has not been made.
+    pass a visitor's login on to this one and hold their session here. It
+    reads what they may read, joins voice as them, and sends the frames
+    that need no signature: a name, a picture, blocks, read marks, and for
+    an admin the soundboard. It cannot write, react, delete or change the
+    server in their name, which all take the key. The server warns at
+    start.
 11. A member's download key is one for all files, sits in every file
     address, and lasts as long as they are connected. Whoever is given one
     address, or reads it in a proxy's log, can fetch what that member can.

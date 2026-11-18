@@ -370,8 +370,10 @@ fn attach_reader_view(conn: &Connection, messages: &mut [Message], me: &str) -> 
 }
 
 /// One entry of the audit log: who stated what. `sig` is the actor's
-/// signature over [`crate::auth::act_payload`], `None` for the unsigned
-/// frames of clients older than the `act` frame.
+/// signature over [`crate::auth::act_payload`]. `None`: the entry was
+/// written by the server for something signed another way (a moderator
+/// deleting a message, whose signature over the deletion is inside `act`),
+/// or by a version that still took unsigned frames.
 #[derive(Clone, Copy)]
 pub struct Audit<'a> {
     pub id: &'a str,
