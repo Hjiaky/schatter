@@ -234,7 +234,9 @@ export class App {
     const ch = conn.channel(m.channel);
     const where = ch?.kind === 'dm' ? `a direct message · ${conn.name}` : `#${ch?.name ?? '…'} · ${conn.name}`;
     const title = `${conn.memberName(m.author)} in ${where}`;
-    const body = (m.content ? plainText(m.content, (id) => conn.memberName(id)) : filesLabel(m.meta)).slice(0, 200);
+    const body = !this.settings.data.notifyPreview
+      ? 'New message'
+      : (m.content ? plainText(m.content, (id) => conn.memberName(id)) : filesLabel(m.meta)).slice(0, 200);
     if (desktop) return desktop.notify({ title, body, tag: m.id, server: conn.base, channel: m.channel });
     // The same tag in every tab of this browser: one notification, not several.
     const n = new Notification(title, { body, tag: m.id });

@@ -205,7 +205,7 @@ picture of each theme in its own colours.
 
 - Setting `theme`: `'system'` (the default) or a theme's id. Per device, like every setting.
 - `'system'` is Moss, dark or light by the system's setting, and follows it while the app is open.
-- Settings → **Appearance**: a picture of each theme, "Same as the system" first.
+- Settings → **Appearance** (a tab): a picture of each theme, "Same as the system" first.
 
 ### 7.3 An accent of one's own
 
@@ -292,7 +292,26 @@ components. A component's own `<style>` holds layout: grid, flex, gaps, position
 | Toolbar | `.toolbar`: icon buttons that belong together, on one piece of ground |
 | Segmented control | `.seg`: one of a few, all in view |
 | Swatch | `.swatch` (`.small`): a colour somebody chose |
+| Explained term | `Term` (`.term`, `.tip`): a word that needs explaining. See below |
+| Tabs beside a page | `.seg` as a `tablist`, laid out by the component: in a column beside the page, three to a row above it under 640 px (the settings) |
 | Dialog, avatar, icon, emoji picker | `Modal`, `Avatar`, `Icon`, `EmojiPicker` |
+
+**Explained term.** `<Term tip="…">word</Term>`: a dotted line under the word; its explanation
+is a float that opens on hover, on keyboard focus and on a tap, and closes on leaving, on Escape
+(which then does not close the dialog around it) and on a tap elsewhere. The term is a button, so
+it is in the tab order and a tap on it inside a label does not flip the label's switch; the
+explanation is its `aria-describedby`, with `role="tooltip"`. The explanation is fixed to the
+window, under the term or above it where there is no room, so a scrolling dialog cannot cut it
+off. Rules for its use:
+
+- A clearer label comes first. A term is for a word that is the right one and still not known to
+  everyone ("Bitrate", "SHA-256", "Noise suppression"), or for a number that needs a scale ("-45 dB").
+- One or two sentences in the words of §4: what it does for the person, and when to change it.
+- Never the only way to learn something one needs in order to act safely; that is a `.hint`.
+- Not on a heading, not inside a button, not on a whole sentence.
+
+`Modal` comes in four widths: the plain one, `wide` (520 px), `large` (720 px, for a dialog with
+tabs beside its page) and `huge` (920 px).
 
 The stylesheet is four files, loaded in this order by `main.ts`: `theme/tokens.css`,
 `theme/themes.css`, `base.css` (reset, page, focus), `controls.css`.

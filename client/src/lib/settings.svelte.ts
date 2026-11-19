@@ -47,6 +47,10 @@ export interface SettingsData {
   soundVolume: number;
   /** Show system notifications for new messages while the window is away. */
   notifications: boolean;
+  /** A notification shows what the message says; off, it only says who wrote and where. */
+  notifyPreview: boolean;
+  /** The microphone is muted on joining a voice channel. */
+  joinMuted: boolean;
   /** Per-user playback volume 0..1, keyed by user id. */
   volumes: Record<string, number>;
   screenRes: ScreenRes;
@@ -91,6 +95,8 @@ const defaults: SettingsData = {
   bannerFolded: false,
   soundVolume: 0.6,
   notifications: false,
+  notifyPreview: true,
+  joinMuted: false,
   volumes: {},
   screenRes: '1080',
   screenFps: 30,

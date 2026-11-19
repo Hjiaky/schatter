@@ -86,7 +86,7 @@ Since 2026-11-17 (not deployed) it asks a voice detector (RNNoise) and opens onl
 that is also louder than the threshold. Programs measured that with recordings (see below);
 nobody has heard it yet, so every line here is open again.
 
-- [ ] **Level meter.** Settings → "Test microphone", outside a call. The bar moves with the voice
+- [ ] **Level meter.** Settings → Voice → "Test microphone", outside a call. The bar moves with the voice
   and changes colour when the gate opens. The line under it says that only a voice keeps the
   microphone open; if it says the browser cannot tell a voice from noise, the detector did not
   load (note the browser). Closing the settings ends the test (the browser's microphone sign
@@ -119,7 +119,7 @@ nobody has heard it yet, so every line here is open again.
   click, and A's ring is only lit while A speaks (it may flicker once when a noise starts).
 - [ ] **Other tab.** A switches to another tab or another program and speaks. B hears the first
   word in full. (This is why the gate does not run on a timer.)
-- [ ] **Always.** Transmit → "Always": B hears A's background noise all the time again.
+- [ ] **Always.** Settings → Voice → Others hear me → "Always": B hears A's background noise all the time again.
 - [ ] **Push to talk still holds.** With push to talk, nothing is sent without the key, whatever
   the level.
 - [ ] **Changing the microphone during a call.** Pick another device in the settings: the call goes
@@ -160,7 +160,7 @@ and 8 %, a vacuum cleaner 98 % and 15 %, a washing machine 98 % and 14 %.
 
 Built 2026-11-17, not deployed. Checked by a program with a one-pixel picture.
 
-- [ ] **Own picture.** Settings → Picture → a JPEG from a phone (large). It appears round and
+- [ ] **Own picture.** Settings → Profile → a JPEG from a phone (large). It appears round and
   sharp in the member list, in the chat, in voice and in direct messages, for B too.
 - [ ] **GIF.** A small animated GIF moves. One that is too large is refused with a reason, and the
   old picture stays.
@@ -172,7 +172,7 @@ Built 2026-11-17, not deployed. Checked by a program with a one-pixel picture.
   remembered after a reload. Only the owner has the menu entry.
 - [ ] **Faces.** Someone without a picture shows a face like `*_*` instead of initials. In the
   voice list its mouth moves while they speak and closes when they stop. It is readable at that
-  size. Settings → Picture → the checkbox brings the initials back.
+  size. Settings → Appearance → the checkbox brings the initials back.
 - [ ] **Member card.** Click a member: "Connected for" and "Idle for" are right. Leave the keyboard
   alone for two minutes: "Idle for" counts up for the others. Speaking in voice counts as active.
 - [ ] **Details.** Open "Details" on someone in voice: ping, loss and data rates are there and
@@ -276,7 +276,7 @@ The automated test covers a small picture, a text file and a spoiler. These need
 
 - [ ] **A phone photo.** Send a photo straight from a phone camera. The others see it right side
   up, and its location data is gone: download the original and look at its details. Switch
-  "Remove location data from photos" off in the settings and send another: now the location
+  "Remove location data from photos" off in Settings → Messages and send another: now the location
   stays.
 - [ ] **A big file.** Send a file of about 25 MB. The chip shows progress, the send button waits,
   and the others can download it. A file just over the limit is refused with a sentence before
@@ -307,6 +307,32 @@ need a person.
   list changes without reloading. A moderator does not get Rename, Move or Delete on a file of
   another moderator or an admin, only Download and Show in chat.
 - [ ] **Storage.** An admin sees "used of quota" in the title; a moderator sees none.
+
+## Settings
+
+Built 2026-11-19, not deployed. A program checks the tabs (one page at a time, arrow keys, Home
+and End, the tab remembered) and the explained terms (hover, keyboard focus, tap, Escape, tied to
+the term by `aria-describedby`, whole inside the window) in Chromium.
+
+- [ ] **Finding things.** Six tabs: Profile, Voice, Screen sharing, Messages, Appearance, About.
+  Beside the page on a wide window, three to a row above it on a phone. Every setting that was
+  there before is there, and none is in a place one would not look.
+- [ ] **Keyboard.** Tab reaches the chosen tab, the arrow keys change it, Tab goes on into the
+  page. Focus is always visible.
+- [ ] **Screen reader.** The tabs are announced as tabs with "selected"; an explained term reads
+  its explanation after its name (Orca, NVDA or VoiceOver). Not done by anyone yet.
+- [ ] **Explained terms.** Words with a dotted line under them (the dB value, "Noise
+  suppression", "key", "Bitrate", "SHA-256") explain themselves on hover, on focus and on a tap;
+  the explanation is never cut off by the dialog, follows the term while the page scrolls, and
+  goes away on Escape without closing the settings. On a real phone: a tap opens it, a tap
+  elsewhere closes it. A tap on a term inside a checkbox's label does not flip the checkbox.
+- [ ] **Join muted.** Voice → "Join voice channels with the microphone muted": joining shows you
+  muted to the others at once; unmuting works as always. Off again: you join unmuted.
+- [ ] **Notification without the text.** Messages → notifications on, "Show what the message
+  says" off: a notification names who wrote and where, and says "New message" instead of the text.
+- [ ] **Old settings.** A browser that used the app before this change keeps all its choices.
+- [ ] **Desktop app.** "Keys that work in other programs" is at the end of Voice, the graphics
+  card switch and the sound of programs under Screen sharing; none of it shows in a browser.
 
 ## Appearance
 

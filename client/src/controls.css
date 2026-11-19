@@ -304,3 +304,38 @@
 .toolbar.rides {
   box-shadow: 0 0 0 1px var(--ring);
 }
+
+/* ---- explained terms ----------------------------------------------------- */
+
+/* A word that needs explaining (components/Term.svelte): a dotted line under
+   it, and its explanation on hover, on keyboard focus and on tap. */
+.term {
+  text-decoration: underline dotted var(--text-3);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  cursor: help;
+  /* Text that can be tapped must not start a selection instead. */
+  user-select: none;
+}
+
+/* The explanation: a float, fixed to the window so that nothing clips it. */
+.tip {
+  display: none;
+  position: fixed;
+  z-index: var(--z-float);
+  width: max-content;
+  max-width: min(288px, calc(100vw - var(--s4)));
+  padding: var(--s2) var(--s3);
+  font-size: var(--fs-s);
+  font-weight: var(--w);
+  font-family: var(--font);
+  line-height: 1.45;
+  color: var(--text);
+  text-align: left;
+  white-space: normal;
+  cursor: auto;
+}
+
+.tip.open {
+  display: block;
+}

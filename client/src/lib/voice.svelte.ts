@@ -347,6 +347,7 @@ export class Voice {
     if (this.isIn(conn, channelId) && this.status !== 'failed') return;
     this.rejoinUsed = false;
     this.rewatch = [];
+    if (this.settings.data.joinMuted && this.status === 'idle') this.muted = true;
     await this.start(conn, channelId);
   }
 
