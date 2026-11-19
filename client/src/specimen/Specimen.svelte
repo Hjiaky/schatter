@@ -3,6 +3,7 @@
   // first; a theme is judged here. Not part of the release build (main.ts).
   import Avatar from '../components/Avatar.svelte';
   import Icon, { iconNames } from '../components/Icon.svelte';
+  import Term from '../components/Term.svelte';
   import { THEMES } from '../lib/themes';
 
   // /#specimen=<theme id> opens in that theme, for e2e/specimen.mjs.
@@ -167,6 +168,23 @@
       <button role="radio" aria-checked="true">Voice</button>
       <button role="radio" aria-checked="false">Always</button>
       <button role="radio" aria-checked="false">Key</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Explained term</h2>
+    <p class="hint">A word that needs explaining. Hover, focus or tap it.</p>
+    <label class="field">
+      <span class="label">
+        Open the microphone above
+        <Term tip="How loud a sound must be before others hear it. Raise it if your keyboard gets through.">-45 dB</Term>
+      </span>
+    </label>
+    <p>
+      Whoever holds your <Term tip="A long secret number that this device made up. It proves that you are you.">key</Term> can be you.
+    </p>
+    <div class="row">
+      <span class="float tip open still">The explanation as it stands when open: a float with small writing.</span>
     </div>
   </section>
 
