@@ -5,7 +5,8 @@ cannot be automated (sound, pictures, system notifications). Tick a line when it
 hosted server; write the date and what went wrong under it when it did not.
 
 Automated, and not repeated here: `cargo test -p schatter-server` (rules of the protocol,
-permissions, direct messages, moderation), `node client/scripts/gate.check.mjs` (the voice gate
+permissions, direct messages, moderation; in `server/tests/rtc.rs` two Rust WebRTC clients talk
+and share a screen with sound through the server), `node client/scripts/gate.check.mjs` (the voice gate
 with made-up sounds), `node client/scripts/desktop.check.mjs` (the desktop offer and version rules), `pnpm --dir client check`
 (types; no style outside the design tokens; every theme readable with any accent) and
 `node e2e/smoke.mjs` (58 steps in two to three browsers, with fake microphone and screen).
