@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('schatterDesktop', {
   setVoiceState: (s) => ipcRenderer.send('voice-state', s),
   setUnread: (n) => ipcRenderer.send('unread', n),
   setBackground: (colour) => ipcRenderer.send('background', colour),
+  setWords: (words) => ipcRenderer.send('words', words),
   setKeys: (keys) => ipcRenderer.invoke('keys', keys),
   notify: (n) => ipcRenderer.send('notify', n),
   shareAudio: (on, pick) => ipcRenderer.invoke('share-audio', on, pick),

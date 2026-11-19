@@ -491,6 +491,7 @@ export const reactPayload = (
 
 /** The bridge the Electron shell (`desktop/preload.js`) puts on `window`; absent in a browser. */
 export type DesktopKey = 'mute' | 'deafen';
+export type DesktopWord = 'show' | 'mute' | 'deafen' | 'leave' | 'quit' | 'off' | 'live' | 'muted' | 'deaf' | 'tray';
 export interface DesktopBridge {
   version: string;
   setVoiceState(s: 'off' | 'live' | 'muted' | 'deaf'): void;
@@ -521,6 +522,13 @@ export interface DesktopBridge {
   setGpuEncoding?(on: boolean): Promise<boolean>;
   /** The colour of the window before the page has loaded: `#rrggbb`, the theme's main surface. */
   setBackground?(colour: string): void;
+  /**
+   * The app's own words in the language in use: the tray's menu (`show`, `mute`, `deafen`, `leave`,
+   * `quit`), its tooltip by voice state (`off`, `live`, `muted`, `deaf`) and what it says the first
+   * time the window closes to the tray (`tray`). Absent in an app older than the translations,
+   * which speaks English.
+   */
+  setWords?(words: Record<DesktopWord, string>): void;
   onKey(fn: (k: DesktopKey | 'leave') => void): void;
   onOpen(fn: (o: { server: string; channel: string }) => void): void;
 }

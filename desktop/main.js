@@ -214,7 +214,39 @@ if (probe) {
   start();
 }
 
-const TOOLTIPS = { off: 'not in voice', live: 'in voice', muted: 'muted', deaf: 'deafened' };
+// The app's own words: the tray's menu, its tooltip, and the one notification. English until the
+// page says them in its user's language (`setWords`); the translations live in the client
+// (locales/*/core.ts, `core.desktop.*`), so the app needs none of its own.
+const STATES = ['off', 'live', 'muted', 'deaf'];
+const words = {
+  show: 'Show',
+  mute: 'Mute',
+  deafen: 'Deafen',
+  leave: 'Leave voice',
+  quit: 'Quit',
+  off: 'not in voice',
+  live: 'in voice',
+  muted: 'muted',
+  deaf: 'deafened',
+  tray: 'Schatter keeps running in the tray. Quit from the tray menu.',
+};
+// What the page sends is untrusted: only the names above, strings only, no control characters,
+// cut short. A word that is not one keeps what was there. True when something changed.
+const MAX_WORD = { tray: 200 };
+function takeWords(given) {
+  if (typeof given !== 'object' || given === null) return false;
+  let changed = false;
+  for (const name of Object.keys(words)) {
+    const raw = Object.hasOwn(given, name) ? given[name] : undefined;
+    if (typeof raw !== 'string') continue;
+    // eslint-disable-next-line no-control-regex
+    const word = raw.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, MAX_WORD[name] ?? 40);
+    if (!word || word === words[name]) continue;
+    words[name] = word;
+    changed = true;
+  }
+  return changed;
+}
 let quitting = false;
 const trayLines = [];
 app.on('before-quit', () => (quitting = true));
@@ -246,28 +278,36 @@ function setupTray(win) {
     if (shown === `${state} ${dot}`) return;
     shown = `${state} ${dot}`;
     tray.setImage(path.join(import.meta.dirname, `icons/${state}${dot === 'dot' ? '-dot' : ''}.png`));
-    tray.setToolTip(`Schatter: ${TOOLTIPS[state]}`);
+    tray.setToolTip(`Schatter: ${words[state]}`);
     if (auto) {
       trayLines.push(shown);
     }
   };
   const key = (k) => () => win.webContents.send('key', k);
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: 'Show', click: show },
-      { label: 'Mute', click: key('mute') },
-      { label: 'Deafen', click: key('deafen') },
-      { label: 'Leave voice', click: key('leave') },
-      { type: 'separator' },
-      { label: 'Quit', click: () => app.quit() },
-    ]),
-  );
+  const menu = () =>
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: words.show, click: show },
+        { label: words.mute, click: key('mute') },
+        { label: words.deafen, click: key('deafen') },
+        { label: words.leave, click: key('leave') },
+        { type: 'separator' },
+        { label: words.quit, click: () => app.quit() },
+      ]),
+    );
   tray.on('click', () => (win.isVisible() ? win.hide() : show()));
+  menu();
   render();
 
   ipcMain.on('voice-state', (_e, s) => {
-    if (Object.hasOwn(TOOLTIPS, s)) state = s;
+    if (STATES.includes(s)) state = s;
     render();
+  });
+  // The page's language changed, or it has just loaded: the menu and the tooltip follow.
+  ipcMain.on('words', (_e, given) => {
+    if (!takeWords(given)) return;
+    menu();
+    tray.setToolTip(`Schatter: ${words[state]}`);
   });
   ipcMain.on('unread', (_e, n) => {
     unread = Number(n) || 0;
@@ -282,7 +322,7 @@ function setupTray(win) {
     if (told) return;
     told = true;
     if (Notification.isSupported() && !auto)
-      new Notification({ title: 'Schatter', body: 'Schatter keeps running in the tray. Quit from the tray menu.' }).show();
+      new Notification({ title: 'Schatter', body: words.tray }).show();
   });
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type !== 'keyDown' || !input.control) return;
@@ -689,6 +729,19 @@ async function runChecks(win) {
     await run(`schatterDesktop.setVoiceState('deaf')`);
     await new Promise((r) => setTimeout(r, 300));
     return trayLines.at(-1) === 'deaf dot' ? '' : `tray stopped answering: ${trayLines.slice(before)}`;
+  });
+  await check('words', async () => {
+    // The page names the tray's words. Only known names, only text, cut short, nothing a menu cannot show.
+    const before = { ...words };
+    await run(`schatterDesktop.setWords({ mute: 'Stummschalten', quit: 7, deaf: '', toString: 'x', nope: 'y', leave: 'a\\u0000b', show: 'x'.repeat(500) })`);
+    await new Promise((r) => setTimeout(r, 300));
+    const got = { ...words };
+    for (const bad of [null, 'text', 3, [], { mute: { toString: () => 'x' } }]) await run(`schatterDesktop.setWords(${JSON.stringify(bad)})`);
+    await new Promise((r) => setTimeout(r, 300));
+    const want = { ...before, mute: 'Stummschalten', leave: 'a b', show: 'x'.repeat(40) };
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    Object.assign(words, before);
+    return same(got, want) && same(Object.keys(got), Object.keys(before)) ? '' : `words became ${JSON.stringify(got)}`;
   });
   await check('keys', async () => {
     const log = [];
