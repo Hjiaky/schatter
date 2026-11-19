@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
+  import Term from './Term.svelte';
 
   // Which programs a share carries the sound of. Only where the desktop app can tell them apart
   // (Linux with PipeWire); everywhere else this shows nothing.
@@ -39,7 +40,9 @@
 
 {#if playing}
   <div class="sound" data-testid="share-sound">
-    <span class="label">With sound from</span>
+    <span class="label">
+      <Term tip="Viewers hear these programs along with the picture. Your voice is sent as always and is not part of this.">With sound from</Term>
+    </span>
     <label class="row">
       <input
         type="checkbox"

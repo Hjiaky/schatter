@@ -648,19 +648,116 @@ try {
   await olivia.keyboard.press('Escape');
   step('a member card says since when someone is connected, with details on request');
 
-  // The microphone test in the settings works without a call.
+  // The settings are groups behind tabs: one is shown, the arrow keys move between them, and
+  // the tab that has the focus is the one whose page is there.
   await olivia.getByTestId('open-settings').click();
+  const tabState = (page) =>
+    page.evaluate(() => {
+      const tabs = [...document.querySelectorAll('[role="tablist"][aria-label="Settings"] [role="tab"]')];
+      const on = tabs.filter((t) => t.getAttribute('aria-selected') === 'true');
+      const pane = document.querySelector('[role="tabpanel"]');
+      return {
+        tabs: tabs.length,
+        chosen: on.map((t) => t.dataset.testid).join(),
+        reachable: tabs.filter((t) => t.tabIndex === 0).map((t) => t.dataset.testid).join(),
+        focused: document.activeElement?.dataset.testid ?? '',
+        names: on[0] && pane?.getAttribute('aria-labelledby') === on[0].id && on[0].getAttribute('aria-controls') === pane.id,
+      };
+    });
+  const onTab = async (page, id, how) => {
+    const t = await tabState(page);
+    if (t.chosen !== `settings-tab-${id}` || t.reachable !== t.chosen || !t.names) {
+      throw new Error(`${how}: expected the tab ${id} alone chosen, in the tab order and naming its page: ${JSON.stringify(t)}`);
+    }
+    return t;
+  };
+  if ((await onTab(olivia, 'profile', 'the settings open')).tabs < 5) throw new Error('the settings have fewer than five tabs');
+  await olivia.getByTestId('settings-name').waitFor();
+  if (await olivia.getByTestId('mic-test').count()) throw new Error('the voice settings are shown on the profile tab');
+  await olivia.getByTestId('settings-tab-profile').focus();
+  await olivia.keyboard.press('ArrowDown');
+  if ((await onTab(olivia, 'voice', 'arrow down')).focused !== 'settings-tab-voice') throw new Error('the arrow key chose a tab and left the focus behind');
+  await olivia.getByTestId('mic-test').waitFor();
+  if (await olivia.getByTestId('settings-name').count()) throw new Error('the profile is still shown on the voice tab');
+  await olivia.keyboard.press('End');
+  await onTab(olivia, 'about', 'End');
+  await olivia.getByTestId('version').waitFor();
+  await olivia.keyboard.press('ArrowRight');
+  await onTab(olivia, 'profile', 'arrow right on the last tab');
+  await olivia.keyboard.press('ArrowLeft');
+  await olivia.keyboard.press('Home');
+  await onTab(olivia, 'profile', 'Home');
+  await olivia.getByTestId('settings-tab-voice').click();
+  await olivia.keyboard.press('Escape');
+  await olivia.getByTestId('open-settings').click();
+  await onTab(olivia, 'voice', 'the settings opened again');
+  step('the settings are tabs: one page at a time, moved by arrow keys, and they open where they were left');
+
+  // A word that needs explaining says so on hover and on keyboard focus, is tied to its
+  // explanation for a screen reader, and the dialog does not cut the explanation off.
+  const term = olivia.getByTestId('settings-panel').locator('.term').first();
+  const tipOf = async (page, el) => {
+    const id = await el.getAttribute('aria-describedby');
+    const tip = page.locator(`[id="${id}"]`);
+    if (!id || (await tip.getAttribute('role')) !== 'tooltip' || !(await tip.textContent()).trim()) {
+      throw new Error('an explained term is not described by a tooltip with words in it');
+    }
+    return tip;
+  };
+  // All of it inside the window, and nothing lying over it.
+  const whole = (tip) =>
+    tip.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const inside = r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+      // Its corners are round: looked at a little way in.
+      const ends = [[r.left + 12, r.top + 6], [r.right - 12, r.bottom - 6]];
+      return inside && ends.every(([x, y]) => el.contains(document.elementFromPoint(x, y)));
+    });
+  const tip = await tipOf(olivia, term);
+  if (await tip.isVisible()) throw new Error('an explanation is shown before anyone asked');
+  await term.hover();
+  await tip.waitFor();
+  if (!(await whole(tip))) throw new Error('the explanation is cut off or covered');
+  await shot(olivia, 'settings-term');
+  await olivia.mouse.move(2, 2);
+  await tip.waitFor({ state: 'hidden' });
+  await term.focus();
+  await tip.waitFor();
+  await olivia.keyboard.press('Escape');
+  await tip.waitFor({ state: 'hidden' });
+  if (!(await olivia.getByTestId('settings-panel').count())) throw new Error('Escape on an explanation closed the settings with it');
+  // Asking for an explanation inside a label does not flip the switch the label belongs to.
+  const switchTerm = olivia.locator('label:has([data-testid="noise-suppression"]) .term');
+  await switchTerm.click();
+  await (await tipOf(olivia, switchTerm)).waitFor();
+  if (!(await olivia.getByTestId('noise-suppression').isChecked())) throw new Error('a click on an explained term switched its setting off');
+  await olivia.keyboard.press('Escape');
+  step('an explained term shows its explanation on hover and on focus, whole, and is described by it');
+
+  // The microphone test in the settings works without a call.
   await olivia.getByTestId('mic-test').click();
   await olivia.locator('[data-testid="mic-meter"][data-open="true"]').waitFor();
   // The gate got its voice detector: WebAssembly loads under the page's content security policy.
   await olivia.waitForFunction(() => window.__schatter.voice.micVoice);
   await olivia.getByTestId('mic-meter').scrollIntoViewIfNeeded();
   await shot(olivia, 'mic-test');
-  const version = await olivia.getByTestId('version').innerText();
-  if (!/^Schatter \d+\.\d+\.\d+, build \w+$/.test(version.trim())) throw new Error(`no version in the settings: ${version}`);
   await olivia.keyboard.press('Escape');
   await olivia.waitForFunction(() => window.__schatter.voice.micLevel === null);
-  step('the microphone test shows the level and ends with the settings');
+  // Nor does it go on unseen behind another tab.
+  await olivia.getByTestId('open-settings').click();
+  await olivia.getByTestId('mic-test').click();
+  await olivia.waitForFunction(() => window.__schatter.voice.micLevel !== null);
+  await olivia.getByTestId('settings-tab-about').click();
+  await olivia.waitForFunction(() => window.__schatter.voice.micLevel === null);
+  const version = await olivia.getByTestId('version').innerText();
+  if (!/^Schatter \d+\.\d+\.\d+, build \w+$/.test(version.trim())) throw new Error(`no version in the settings: ${version}`);
+  for (const id of ['profile', 'screen', 'messages', 'look', 'about']) {
+    await olivia.getByTestId(`settings-tab-${id}`).click();
+    await shot(olivia, `settings-${id}`);
+  }
+  await olivia.getByTestId('settings-tab-voice').click();
+  await olivia.keyboard.press('Escape');
+  step('the microphone test shows the level and ends with the settings or with their voice tab');
 
   // The server says which client it serves; a page that is another build offers a reload.
   if (await olivia.getByTestId('update-notice').count()) throw new Error('an update is offered for the build that is running');
@@ -1059,6 +1156,7 @@ try {
   typist = await chromium.launch({ args: typingKeys });
   const kit = await person('Kit', inviteLink, undefined, typist);
   await kit.getByTestId('open-settings').click();
+  await kit.getByTestId('settings-tab-voice').click();
   await kit.getByTestId('mic-test').click();
   await kit.waitForFunction(() => window.__schatter.voice.micVoice);
   const heard = await kit.evaluate(async () => {
@@ -1083,6 +1181,7 @@ try {
   const other = (await worn(kit)) === 'moss-dark' ? 'moss-light' : 'moss-dark';
   const before = await ground(kit);
   await kit.getByTestId('open-settings').click();
+  await kit.getByTestId('settings-tab-look').click();
   await kit.getByTestId(`theme-${other}`).click();
   if ((await worn(kit)) !== other) throw new Error(`chose ${other}, the page wears ${await worn(kit)}`);
   if ((await ground(kit)) === before) throw new Error('the theme changed and the page looks the same');
@@ -1138,6 +1237,36 @@ try {
     });
     if (clash) throw new Error(`on a phone: ${clash}`);
     step('on a phone the toolbar sits under the reactions');
+
+    // The settings on a phone: every tab in view without scrolling sideways, and an
+    // explanation opens on a tap and stays inside the window.
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => (window.__schatter.dialog = { kind: 'settings' }));
+    await page.getByTestId('settings-tab-profile').waitFor();
+    if (shots) await page.waitForTimeout(300); // the dialog fades in
+    await shot(page, 'settings-phone-light');
+    await page.getByTestId('settings-tab-voice').tap();
+    const cramped = await page.evaluate(() => {
+      const nav = document.querySelector('[role="tablist"][aria-label="Settings"]');
+      const box = nav.getBoundingClientRect();
+      const out = [...nav.children].filter((t) => {
+        const r = t.getBoundingClientRect();
+        return r.left < box.left - 0.5 || r.right > box.right + 0.5 || t.scrollWidth > t.clientWidth;
+      });
+      const pane = document.querySelector('[role="tabpanel"]').parentElement.parentElement;
+      return out.length ? `tabs cut off: ${out.map((t) => t.textContent.trim())}` : pane.scrollWidth > pane.clientWidth ? 'the settings scroll sideways' : '';
+    });
+    if (cramped) throw new Error(`on a phone: ${cramped}`);
+    const tapped = page.getByTestId('settings-panel').locator('.term').first();
+    await tapped.scrollIntoViewIfNeeded();
+    await tapped.tap();
+    const phoneTip = await tipOf(page, tapped);
+    await phoneTip.waitFor();
+    if (!(await whole(phoneTip))) throw new Error('on a phone the explanation is cut off or covered');
+    await shot(page, 'settings-term-phone-light');
+    await page.getByRole('heading', { name: 'Settings' }).tap();
+    await phoneTip.waitFor({ state: 'hidden' });
+    step('on a phone the settings tabs fit and an explanation opens on a tap');
     await phone.close();
   }
 

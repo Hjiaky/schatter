@@ -67,7 +67,7 @@ The preload script exposes exactly these with `contextBridge`. `nodeIntegration`
     signals), one dependency (`dbus-next`). Built only if the spike shows that the release
     arrives on the operator's desktop. Windows and X11 need a keyboard hook instead
     (`uiohook-napi`, a native module): not designed.
-- Keys are set in the settings dialog, in a section shown only in the app. No defaults: nothing
+- Keys are set in the settings dialog (Voice → "Keys that work in other programs"), in a section shown only in the app. No defaults: nothing
   is grabbed until the user picks a key.
 
 ## 6. Notifications
@@ -128,7 +128,7 @@ app out itself.
   that directory at start. Absent when the directory is empty. Feature `desktop`.
 - `GET /desktop/{file}`: no login, streamed, `Content-Disposition: attachment`, only names that
   match the two patterns above. The rate limit of the other public routes applies.
-- Browser client: a "Get the desktop app" entry in the settings dialog, shown when the server
+- Browser client: a "Get the desktop app" entry in the settings dialog (About), shown when the server
   offers a package for the visitor's system. Not shown inside the app.
 - App: on connect, compares its own version with `desktop.version` of each server and shows the
   notice once per version. It never downloads or installs by itself.
