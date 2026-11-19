@@ -1,0 +1,84 @@
+import type en from '../en/core';
+
+const de: Record<keyof typeof en, string> = {
+  // The connection to a server
+  'core.conn.httpsOnly': 'Diese Seite wird über HTTPS ausgeliefert und kann sich ohne HTTPS nicht mit einem Server verbinden.',
+  'core.conn.badAddress': 'Die Serveradresse ist ungültig.',
+  'core.conn.lostMessage': 'Die Verbindung ist abgebrochen, bevor der Server diese Nachricht bestätigt hat.',
+  'core.conn.unreachable': 'Server nicht erreichbar. Neuer Verbindungsversuch …',
+  'core.conn.inviteInvalid': 'Diese Einladung ist nicht (mehr) gültig.',
+  'core.conn.inviteOnly': 'Dieser Server ist nur mit Einladung zugänglich.',
+  'core.conn.rejectedLogin': 'Der Server hat die Anmeldung abgelehnt.',
+  'core.conn.protocolVersion': 'Dieser Server spricht Protokoll v{server}, dieser Client braucht v{client}.',
+  'core.conn.serverProof': 'Der Server konnte seine Identität nicht nachweisen. Es wird keine Verbindung hergestellt.',
+  'core.conn.identityChanged':
+    'Die Identität dieses Servers hat sich seit deiner letzten Verbindung geändert. Das passiert, wenn ein Server neu installiert wird, kann aber auch bedeuten, dass sich jemand als dieser Server ausgibt.',
+  'core.conn.notConnected': 'Keine Verbindung zum Server.',
+  'core.conn.noResponse': 'Der Server hat nicht geantwortet.',
+  'core.conn.brokeOff': 'Die Verbindung zum Server ist abgebrochen.',
+
+  // Messages
+  'core.msg.filesPerMsg_one': 'Eine Nachricht enthält höchstens {count} Datei.',
+  'core.msg.filesPerMsg_other': 'Eine Nachricht enthält höchstens {count} Dateien.',
+  'core.msg.metaTooBig': 'Zu viele Dateien oder Erwähnungen für eine Nachricht.',
+  'core.msg.sendingFailed': 'Senden fehlgeschlagen.',
+
+  // Files and uploads
+  'core.file.notLoaded': 'Die Datei konnte nicht geladen werden.',
+  'core.file.notSigned': 'Diese Datei ist nicht die, die ihr Absender signiert hat.',
+  'core.file.empty': 'Diese Datei ist leer.',
+  'core.file.notAccepted': 'Der Server hat die Datei nicht angenommen.',
+  'core.file.disagree': 'Der Server und dieser Client sind sich über den Upload nicht einig.',
+  'core.file.interrupted': 'Das Hochladen wurde unterbrochen. Versuch es erneut.',
+  'core.file.damaged': 'Die Datei wurde unterwegs beschädigt oder ist nicht die angekündigte. Versuch es erneut.',
+  'core.file.refusedStatus': 'Der Server hat das Hochladen abgelehnt ({status}).',
+  'core.file.noUploads': 'Dieser Server erlaubt kein Hochladen.',
+  'core.file.tooLarge': 'Diese Datei ist größer als die {limit} MB, die dieser Server annimmt.',
+
+  // Pictures
+  'core.picture.type': 'Ein Bild ist eine PNG-, JPEG- oder GIF-Datei.',
+  'core.picture.unreadableFile': 'Diese Datei ist kein Bild, das der Browser lesen kann.',
+  'core.picture.gifSize': 'Ein GIF darf höchstens {pixels} Pixel breit und hoch sein.',
+  'core.picture.notPrepared': 'Das Bild konnte nicht aufbereitet werden.',
+  'core.picture.tooLarge': 'Das Bild ist zu groß: höchstens {size} KB.',
+  'core.picture.notRead': 'Das Bild konnte nicht gelesen werden.',
+
+  // Identity files
+  'core.identity.notFile': 'Das ist keine Schatter-Identitätsdatei.',
+  'core.identity.damaged': 'Die Identitätsdatei ist beschädigt.',
+
+  // Days
+  'core.day.today': 'Heute',
+  'core.day.yesterday': 'Gestern',
+
+  // System notifications
+  'core.notify.title': '{author} in {where}',
+  'core.notify.inDm': 'einer Direktnachricht · {server}',
+  'core.notify.inChannel': '#{channel} · {server}',
+  'core.notify.newMessage': 'Neue Nachricht',
+
+  // Adding a server
+  'core.add.notAddress': 'Das sieht weder nach einer Serveradresse noch nach einem Einladungslink aus.',
+  'core.add.httpsOnly': 'Diese Seite wird über HTTPS ausgeliefert und kann sich deshalb nur mit Servern verbinden, die ebenfalls HTTPS nutzen.',
+
+  // Who an access list entry stands for
+  'core.acl.deletedGroup': 'eine gelöschte Gruppe',
+  'core.acl.everyone': 'Alle',
+  'core.acl.modsUp': 'Moderatoren und höher',
+  'core.acl.admins': 'Admins',
+  'core.acl.owner': 'Der Besitzer',
+
+  // The desktop app's tray: its menu, its tooltip after "Schatter: ", and its note on first closing
+  'core.desktop.show': 'Anzeigen',
+  'core.desktop.mute': 'Stummschalten',
+  'core.desktop.deafen': 'Ton ausschalten',
+  'core.desktop.leave': 'Sprachkanal verlassen',
+  'core.desktop.quit': 'Beenden',
+  'core.desktop.off': 'nicht im Sprachkanal',
+  'core.desktop.live': 'im Sprachkanal',
+  'core.desktop.muted': 'stumm',
+  'core.desktop.deaf': 'Ton aus',
+  'core.desktop.tray': 'Schatter läuft im Infobereich weiter. Beenden kannst du es über das Menü dort.',
+};
+
+export default de;

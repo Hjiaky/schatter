@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
+  import { t } from '../lib/i18n.svelte';
   import { rankOf, type Role, type Sound } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
   import type { LocalSound } from '../lib/sounds.svelte';
@@ -89,13 +90,13 @@
     if (!file) return;
     const [maxBytes] = conn.pictureLimits;
     if (file.size > maxBytes) {
-      problem = `A sound on the server may be at most ${Math.floor(maxBytes / 1024)} KB.`;
+      problem = t('people.sound.serverTooLarge', { kb: Math.floor(maxBytes / 1024) });
       return;
     }
     problem = null;
     const reader = new FileReader();
     reader.onload = () => {
-      const name = file.name.replace(/\.[^.]*$/, '').slice(0, 32) || 'Sound';
+      const name = file.name.replace(/\.[^.]*$/, '').slice(0, 32) || t('people.sound.defaultName');
       conn.addSound(name, nextColor(board.sounds.length), 'member', String(reader.result));
     };
     reader.readAsDataURL(file);
@@ -116,39 +117,37 @@
 <svelte:window onkeydown={onKey} />
 <svelte:document onpointerdowncapture={onPress} />
 
-<aside class="board popover" bind:this={panel} style={place} aria-label="Soundboard" data-testid="soundboard">
+<aside class="board popover" bind:this={panel} style={place} aria-label={t('people.soundboard')} data-testid="soundboard">
   <div class="top">
-    <h2>Soundboard</h2>
+    <h2>{t('people.soundboard')}</h2>
     <label class="volume">
       <Icon name="speaker" size={16} />
       <input
         type="range"
         min="0"
         max="100"
-        aria-label="Soundboard volume"
+        aria-label={t('people.soundboardVolume')}
         value={Math.round(app.settings.data.soundVolume * 100)}
         oninput={(e) => voice.setSoundVolume(Number(e.currentTarget.value) / 100)}
       />
     </label>
     <button class="btn" class:primary={editing} data-testid="sound-edit" onclick={() => ((editing = !editing), (open = null))}>
-      {editing ? 'Done' : 'Edit'}
+      {editing ? t('common.done') : t('common.edit')}
     </button>
-    <button class="icon-btn" data-testid="sound-close" aria-label="Close the soundboard" onclick={onclose}>
+    <button class="icon-btn" data-testid="sound-close" aria-label={t('people.closeSoundboard')} onclick={onclose}>
       <Icon name="x" size={16} />
     </button>
   </div>
   {#if !canPlay}
     <p class="hint" data-testid="sound-idle">
-      {voice.conn === conn && voice.active && !voice.canPlay
-        ? 'This browser cannot mix sounds into your voice.'
-        : 'Join a voice channel here to play sounds. The others hear them like your voice.'}
+      {voice.conn === conn && voice.active && !voice.canPlay ? t('people.sound.noMix') : t('people.sound.join')}
     </p>
   {/if}
   {#if problem ?? app.sounds.error}<p class="error-text" role="alert">{problem ?? app.sounds.error}</p>{/if}
 
   <div class="areas">
-    <section aria-label="My sounds">
-      <h3>Mine <span class="hint">{Math.min(mine.length, slots)} of {slots}</span></h3>
+    <section aria-label={t('people.mySounds')}>
+      <h3>{t('people.mine')} <span class="hint">{t('people.sound.count', { shown: Math.min(mine.length, slots), total: slots })}</span></h3>
       <div class="pads">
         {#each mine as s, i (s.id)}
           {@const key = mineKey(s)}
@@ -160,43 +159,43 @@
             data-testid="sound-mine"
             aria-pressed={voice.playing === key}
             disabled={!editing && (!canPlay || i >= slots)}
-            title={i >= slots ? 'Your role keeps fewer sounds here' : s.name}
+            title={i >= slots ? t('people.sound.fewerSlots') : s.name}
             onclick={() => press(key, () => s.file.arrayBuffer())}
           >
             <span class="truncate">{s.name}</span>
           </button>
         {/each}
         {#if mine.length < slots}
-          <button class="pad add" data-testid="sound-add-mine" aria-label="Add a sound of mine" onclick={() => myFile?.click()}>
+          <button class="pad add" data-testid="sound-add-mine" aria-label={t('people.sound.addMine')} onclick={() => myFile?.click()}>
             <Icon name="plus" />
           </button>
         {/if}
       </div>
       {#if slots === 0 && mine.length === 0}
-        <p class="hint">Your role keeps no sounds of its own on this server.</p>
+        <p class="hint">{t('people.sound.noOwn')}</p>
       {:else}
-        <p class="hint">Your own sounds stay in this browser.</p>
+        <p class="hint">{t('people.sound.localOnly')}</p>
       {/if}
       {#each mine as s (s.id)}
         {#if open === mineKey(s)}
           <div class="editor">
             <input
               class="input"
-              aria-label="Name"
+              aria-label={t('common.name')}
               maxlength="32"
               value={s.name}
               onchange={(e) => changeMine(s, { name: e.currentTarget.value.trim() || s.name })}
             />
-            <input type="color" aria-label="Colour" value={s.color} onchange={(e) => changeMine(s, { color: e.currentTarget.value })} />
-            <button class="btn danger" onclick={() => removeMine(s)}>Delete</button>
+            <input type="color" aria-label={t('people.sound.colour')} value={s.color} onchange={(e) => changeMine(s, { color: e.currentTarget.value })} />
+            <button class="btn danger" onclick={() => removeMine(s)}>{t('common.delete')}</button>
           </div>
         {/if}
       {/each}
       <input bind:this={myFile} type="file" accept="audio/*" hidden data-testid="sound-file-mine" onchange={addMine} />
     </section>
 
-    <section aria-label="Server sounds">
-      <h3>Server</h3>
+    <section aria-label={t('people.serverSounds')}>
+      <h3>{t('people.server')}</h3>
       <div class="pads">
         {#each board.sounds as s (s.id)}
           {@const key = serverKey(s)}
@@ -215,42 +214,42 @@
           </button>
         {/each}
         {#if isAdmin}
-          <button class="pad add" data-testid="sound-add-server" aria-label="Add a server sound" onclick={() => serverFile?.click()}>
+          <button class="pad add" data-testid="sound-add-server" aria-label={t('people.sound.addServer')} onclick={() => serverFile?.click()}>
             <Icon name="plus" />
           </button>
         {/if}
       </div>
       {#if board.sounds.length === 0 && !isAdmin}
-        <p class="hint">No sounds for your role yet.</p>
+        <p class="hint">{t('people.sound.noneForRole')}</p>
       {/if}
       {#each board.sounds as s (s.id)}
         {#if open === serverKey(s) && isAdmin}
           <div class="editor">
             <input
               class="input"
-              aria-label="Name"
+              aria-label={t('common.name')}
               maxlength="32"
               value={s.name}
               onchange={(e) => changeServer(s, { name: e.currentTarget.value })}
             />
             <input
               type="color"
-              aria-label="Colour"
+              aria-label={t('people.sound.colour')}
               value={s.color ?? COLORS[7]}
               onchange={(e) => changeServer(s, { color: e.currentTarget.value })}
             />
             <select
               class="select"
-              aria-label="Who may play it"
+              aria-label={t('people.sound.whoMayPlay')}
               data-testid="sound-role"
               value={s.role}
               onchange={(e) => changeServer(s, { role: e.currentTarget.value as Role })}
             >
-              <option value="member">Everyone</option>
-              <option value="mod">Moderators and up</option>
-              <option value="admin">Admins</option>
+              <option value="member">{t('people.sound.everyone')}</option>
+              <option value="mod">{t('people.sound.modsUp')}</option>
+              <option value="admin">{t('people.sound.admins')}</option>
             </select>
-            <button class="btn danger" onclick={() => removeServer(s)}>Delete</button>
+            <button class="btn danger" onclick={() => removeServer(s)}>{t('common.delete')}</button>
           </div>
         {/if}
       {/each}

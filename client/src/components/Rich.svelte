@@ -1,6 +1,7 @@
 <script lang="ts">
   import { parseMarkup, type Inline } from '../lib/markup';
   import { copyText } from '../lib/util';
+  import { t } from '../lib/i18n.svelte';
 
   // Shows message text with its formatting. Everything is rendered as
   // elements and text nodes, so nothing in a message can become markup.
@@ -29,7 +30,7 @@
         class:shown={shown[`${path}.${i}`]}
         role="button"
         tabindex="0"
-        aria-label={shown[`${path}.${i}`] ? undefined : 'Spoiler, press to show'}
+        aria-label={shown[`${path}.${i}`] ? undefined : t('chat.spoiler.press')}
         onclick={() => (shown[`${path}.${i}`] = true)}
         onkeydown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') shown[`${path}.${i}`] = true;
@@ -40,7 +41,7 @@
   {#if b.t === 'pre'}
     <div class="pre">
       <pre><code>{b.text}</code></pre>
-      <button class="copy" onclick={() => copy(b.text, i)}>{copied === i ? 'Copied' : 'Copy'}</button>
+      <button class="copy" onclick={() => copy(b.text, i)}>{copied === i ? t('common.copied') : t('common.copy')}</button>
     </div>
   {:else if b.t === 'quote'}
     <blockquote>{@render inline(b.c, String(i))}</blockquote>

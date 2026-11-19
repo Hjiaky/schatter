@@ -1,6 +1,7 @@
 <script lang="ts">
   import { MAX_CHANNEL_NAME_LEN, type Perm } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
+  import { t, type Key } from '../lib/i18n.svelte';
   import { cleanName } from '../lib/util';
   import Modal from './Modal.svelte';
 
@@ -24,15 +25,15 @@
     topic = ch?.topic ?? '';
   });
 
-  const PERMS: { perm: Perm; label: string; kinds: string[]; everyone: boolean }[] = [
-    { perm: 'view', label: 'See the channel', kinds: ['text', 'voice'], everyone: true },
-    { perm: 'send', label: 'Write messages', kinds: ['text'], everyone: true },
-    { perm: 'react', label: 'React', kinds: ['text'], everyone: true },
-    { perm: 'mention_everyone', label: 'Ping @everyone', kinds: ['text'], everyone: false },
-    { perm: 'manage_messages', label: "Delete others' messages", kinds: ['text'], everyone: false },
-    { perm: 'attach', label: 'Attach files', kinds: ['text'], everyone: true },
-    { perm: 'speak', label: 'Speak', kinds: ['voice'], everyone: true },
-    { perm: 'share', label: 'Share a screen', kinds: ['voice'], everyone: true },
+  const PERMS: { perm: Perm; label: Key; kinds: string[]; everyone: boolean }[] = [
+    { perm: 'view', label: 'dialogs.perm.view', kinds: ['text', 'voice'], everyone: true },
+    { perm: 'send', label: 'dialogs.perm.send', kinds: ['text'], everyone: true },
+    { perm: 'react', label: 'dialogs.perm.react', kinds: ['text'], everyone: true },
+    { perm: 'mention_everyone', label: 'dialogs.perm.mentionEveryone', kinds: ['text'], everyone: false },
+    { perm: 'manage_messages', label: 'dialogs.perm.manageMessages', kinds: ['text'], everyone: false },
+    { perm: 'attach', label: 'dialogs.perm.attach', kinds: ['text'], everyone: true },
+    { perm: 'speak', label: 'dialogs.perm.speak', kinds: ['voice'], everyone: true },
+    { perm: 'share', label: 'dialogs.perm.share', kinds: ['voice'], everyone: true },
   ];
   const perms = $derived(PERMS.filter((p) => !ch || p.kinds.includes(ch.kind)));
 
@@ -40,8 +41,9 @@
     const list = lists[p.perm];
     if (list?.length) return list.map((s) => conn.subjectName(s)).join(', ');
     const fallback = channel ? conn.acl['']?.[p.perm] : undefined;
-    if (fallback?.length) return `Server default: ${fallback.map((s) => conn.subjectName(s)).join(', ')}`;
-    return p.everyone ? 'Everyone' : 'Moderators and up';
+    if (fallback?.length)
+      return t('dialogs.acl.serverDefault', { names: fallback.map((s) => conn.subjectName(s)).join(', ') });
+    return p.everyone ? t('dialogs.acl.everyone') : t('dialogs.acl.modsAndUp');
   }
 
   function change(perm: Perm) {
@@ -71,44 +73,47 @@
   const members = $derived(Object.values(conn.members).sort((a, b) => a.name.localeCompare(b.name)));
 </script>
 
-<Modal title={ch ? `Channel: ${ch.name}` : 'Access defaults for all channels'} {onclose} wide>
+<Modal title={ch ? t('dialogs.channel.title', { name: ch.name }) : t('dialogs.accessDefaults')} {onclose} wide>
   {#if ch}
     <form class="details" onsubmit={saveDetails}>
       <label class="field">
-        <span class="label">Name</span>
+        <span class="label">{t('common.name')}</span>
         <input class="input" data-testid="channel-rename" bind:value={name} maxlength={MAX_CHANNEL_NAME_LEN} />
       </label>
       <label class="field">
-        <span class="label">Topic</span>
+        <span class="label">{t('dialogs.channel.topic')}</span>
         <input class="input" data-testid="channel-topic" bind:value={topic} maxlength={200} />
       </label>
       <div class="row">
-        <button type="button" class="btn quiet" onclick={() => conn.moveChannel(ch.id, -1)}>Move up</button>
-        <button type="button" class="btn quiet" onclick={() => conn.moveChannel(ch.id, 1)}>Move down</button>
-        <button class="btn primary" data-testid="channel-save">Save</button>
+        <button type="button" class="btn quiet" onclick={() => conn.moveChannel(ch.id, -1)}>
+          {t('dialogs.channel.moveUp')}
+        </button>
+        <button type="button" class="btn quiet" onclick={() => conn.moveChannel(ch.id, 1)}>
+          {t('dialogs.channel.moveDown')}
+        </button>
+        <button class="btn primary" data-testid="channel-save">{t('common.save')}</button>
       </div>
     </form>
   {/if}
 
-  <p class="label head">Who may</p>
+  <p class="label head">{t('dialogs.acl.heading')}</p>
   <p class="hint">
-    A list names exactly who may; without one the default applies. Owner and admins always may. To keep a single
-    person out, moderate them: lists only ever allow.
+    {t('dialogs.acl.hint')}
   </p>
   {#each perms as p (p.perm)}
     <div class="perm">
       <div class="what">
-        <span>{p.label}</span>
+        <span>{t(p.label)}</span>
         <span class="hint" data-testid="acl-{p.perm}">{summary(p)}</span>
       </div>
-      <button class="btn" data-testid="acl-change-{p.perm}" onclick={() => change(p.perm)}>Change</button>
+      <button class="btn" data-testid="acl-change-{p.perm}" onclick={() => change(p.perm)}>{t('dialogs.acl.change')}</button>
     </div>
     {#if editing === p.perm}
       <div class="picker" data-testid="acl-picker">
         <div class="choices scroll">
           <label class="check">
             <input type="checkbox" checked={chosen.includes('r:mod')} onchange={() => toggle('r:mod')} />
-            <span>Moderators and up</span>
+            <span>{t('dialogs.acl.modsAndUp')}</span>
           </label>
           {#each conn.groups as g (g.id)}
             <label class="check">
@@ -118,7 +123,7 @@
                 checked={chosen.includes(`g:${g.id}`)}
                 onchange={() => toggle(`g:${g.id}`)}
               />
-              <span>Group: {g.name}</span>
+              <span>{t('dialogs.acl.group', { name: g.name })}</span>
             </label>
           {/each}
           {#each members as m (m.id)}
@@ -129,10 +134,10 @@
           {/each}
         </div>
         <div class="row">
-          <button class="btn quiet" onclick={() => (editing = null)}>Cancel</button>
-          <button class="btn" onclick={() => save(null)}>Use the default</button>
+          <button class="btn quiet" onclick={() => (editing = null)}>{t('common.cancel')}</button>
+          <button class="btn" onclick={() => save(null)}>{t('dialogs.acl.useDefault')}</button>
           <button class="btn primary" data-testid="acl-save" disabled={chosen.length === 0} onclick={() => save(chosen)}>
-            Only these
+            {t('dialogs.acl.onlyThese')}
           </button>
         </div>
       </div>

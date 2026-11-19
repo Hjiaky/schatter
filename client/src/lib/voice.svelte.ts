@@ -1,6 +1,7 @@
 import type { ScreenSlots, VoiceState } from './protocol';
 import type { ServerConn } from './server.svelte';
 import { MAX_VOLUME, type ScreenHint, type ScreenProfile, type Settings } from './settings.svelte';
+import { formatNumber, t, type Key } from './i18n.svelte';
 // The voice detector for the gate (RNNoise as WebAssembly), built into the server like every other file of the client.
 import rnnoiseUrl from '@jitsi/rnnoise-wasm/dist/rnnoise.wasm?url';
 
@@ -38,14 +39,14 @@ interface Mic {
 const SPEAK_THRESHOLD = 0.012;
 const SPEAK_HOLD_MS = 280;
 /** Why the server ended voice on purpose; anything else is a fault and is retried once. */
-const CLOSED_ON_PURPOSE: Record<string, string | null> = {
+const CLOSED_ON_PURPOSE: Record<string, Key | null> = {
   left: null,
-  moved: 'Voice was taken over by another of your devices.',
-  channel_deleted: 'The voice channel was deleted.',
-  kicked: 'A moderator disconnected you from voice.',
+  moved: 'voice.closed.moved',
+  channel_deleted: 'voice.closed.channelDeleted',
+  kicked: 'voice.closed.kicked',
   banned: null,
-  timed_out: 'You are timed out and cannot be in voice.',
-  no_access: 'You no longer have access to this voice channel.',
+  timed_out: 'voice.closed.timedOut',
+  no_access: 'voice.closed.noAccess',
 };
 const NO_REJOIN = new Set(Object.keys(CLOSED_ON_PURPOSE));
 const SCREEN_AUDIO_BITRATE = 128_000;
@@ -131,7 +132,7 @@ export interface ShareStats {
   limit: 'cpu' | 'bandwidth' | null;
 }
 
-const NUMBER = (n: number, digits = 1) => n.toLocaleString(undefined, { maximumFractionDigits: digits });
+const NUMBER = (n: number, digits = 1) => formatNumber(n, { maximumFractionDigits: digits });
 
 /** `1080p · 60 fps · 7.8 Mbit/s` */
 export function shareLine(s: ShareStats): string {
@@ -140,14 +141,11 @@ export function shareLine(s: ShareStats): string {
 
 /** A sentence or two with everything `ShareStats` knows. */
 export function shareDetail(s: ShareStats): string {
-  const by = s.hardware === null ? '' : s.hardware ? ', encoded by the graphics card' : ', encoded by the processor';
-  const limit =
-    s.limit === 'cpu'
-      ? ' The processor cannot keep up with more.'
-      : s.limit === 'bandwidth'
-        ? ' The connection does not carry more.'
-        : '';
-  return `${s.width} × ${s.height} at ${NUMBER(s.fps, 0)} fps, ${NUMBER(s.mbit)} Mbit/s, ${s.codec}${by}.${limit}`;
+  const params = { width: s.width, height: s.height, fps: NUMBER(s.fps, 0), mbit: NUMBER(s.mbit), codec: s.codec };
+  const base =
+    s.hardware === null ? t('voice.share.detail', params) : s.hardware ? t('voice.share.detailGpu', params) : t('voice.share.detailCpu', params);
+  const limit = s.limit === 'cpu' ? t('voice.share.limitCpu') : s.limit === 'bandwidth' ? t('voice.share.limitBandwidth') : '';
+  return limit ? `${base} ${limit}` : base;
 }
 
 /** How a video codec is told apart when asking who can show it: `VP8`, or `H264 4d00 1` (profile, packetization mode). */
@@ -212,14 +210,14 @@ function describeMediaError(err: unknown): string {
   switch (name) {
     case 'NotAllowedError':
     case 'SecurityError':
-      return 'Microphone access was denied. Allow it in your browser to talk.';
+      return t('voice.media.denied');
     case 'NotFoundError':
     case 'OverconstrainedError':
-      return 'No microphone was found.';
+      return t('voice.media.noDevice');
     case 'NotReadableError':
-      return 'The microphone is in use by another application.';
+      return t('voice.media.inUse');
     default:
-      return (err as Error)?.message || 'Could not start voice.';
+      return (err as Error)?.message || t('voice.media.other');
   }
 }
 
@@ -467,7 +465,7 @@ export class Voice {
       this.statsTimer = setInterval(() => void this.measureShare(), 2000);
       if (!conn.send({ t: 'screen_start', audio: !!audio })) this.stopShare(false);
     } catch (err) {
-      if (!isCancel(err)) this.notice = 'The screen could not be shared.';
+      if (!isCancel(err)) this.notice = t('voice.share.failed');
     } finally {
       this.sharePending = false;
     }
@@ -686,7 +684,7 @@ export class Voice {
       source.start();
     } catch {
       if (this.playing === key) this.playing = null;
-      this.notice = 'This sound could not be played.';
+      this.notice = t('voice.soundboard.failed');
     }
   }
 
@@ -821,11 +819,12 @@ export class Voice {
       this.conn = null;
       this.channelId = null;
       this.status = 'idle';
-      this.error = CLOSED_ON_PURPOSE[reason] ?? null;
+      const why = CLOSED_ON_PURPOSE[reason];
+      this.error = why ? t(why) : null;
       this.cue('leave');
       return;
     }
-    void this.recover(false, `Voice connection closed (${reason}).`);
+    void this.recover(false, t('voice.err.closed', { reason }));
   }
 
   /**
@@ -904,8 +903,8 @@ export class Voice {
       this.channelId = channelId;
       this.status = 'failed';
       this.error = window.isSecureContext
-        ? 'This browser does not support voice.'
-        : 'Voice needs a secure connection. Open this server over HTTPS (or via localhost) to use the microphone.';
+        ? t('voice.unsupported.browser')
+        : t('voice.unsupported.secure');
       return;
     }
     this.release(true, this.parked !== null);
@@ -951,12 +950,12 @@ export class Voice {
       if (gen !== this.gen) return;
       const sdp = tuneOpus(pc.localDescription?.sdp ?? offer.sdp ?? '');
       if (!conn.send({ t: 'voice_join', channel: channelId, sdp })) {
-        throw new Error('Not connected to the server.');
+        throw new Error(t('voice.err.notConnected'));
       }
       this.startMeter();
       this.watchdog = setTimeout(() => {
         if (gen !== this.gen || this.status === 'connected') return;
-        void this.recover(true, 'Voice could not connect. The server may be unreachable over UDP.');
+        void this.recover(true, t('voice.err.connectFailed'));
       }, 20000);
     } catch (err) {
       if (gen !== this.gen) return;
@@ -1073,7 +1072,7 @@ export class Voice {
       .catch((err) => {
         if (gen !== this.gen) return;
         console.warn('[schatter] voice negotiation failed', err);
-        void this.recover(true, 'Voice negotiation failed.');
+        void this.recover(true, t('voice.err.negotiation'));
       });
   }
 
@@ -1093,7 +1092,7 @@ export class Voice {
         this.status = 'reconnecting';
         break;
       case 'failed':
-        void this.recover(true, 'Voice connection lost.');
+        void this.recover(true, t('voice.err.lost'));
         break;
       default:
         break;
@@ -1191,7 +1190,7 @@ export class Voice {
     if (sound && window.schatterDesktop && (sound.getSettings() as { restrictOwnAudio?: boolean }).restrictOwnAudio !== true) {
       sound.stop();
       stream.removeTrack(sound);
-      this.notice = 'Shared without sound: this system cannot keep the call out of it.';
+      this.notice = t('voice.share.noSound');
     }
     if (!stream.getAudioTracks().length) await this.addDesktopAudio(stream, audio);
     return stream;

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
+  import { t } from '../lib/i18n.svelte';
   import type { ServerConn } from '../lib/server.svelte';
   import Icon from './Icon.svelte';
   import Viewers from './Viewers.svelte';
@@ -79,7 +80,7 @@
   <!-- svelte-ignore a11y_media_has_caption -->
   <video bind:this={video} autoplay playsinline ondblclick={toggleFull}></video>
   {#if !stream}
-    <span class="breath wait" aria-label="Waiting for the screen"></span>
+    <span class="breath wait" aria-label={t('voice.tile.waiting')}></span>
   {/if}
   <Viewers {user} {conn} />
   <figcaption>
@@ -92,7 +93,7 @@
           min="0"
           max="100"
           step="1"
-          aria-label="Volume of the screen of {name}"
+          aria-label={t('voice.tile.volume', { name })}
           value={Math.round(volume * 100)}
           oninput={(e) => {
             muted = false;
@@ -103,8 +104,8 @@
           class="icon-btn"
           data-testid="screen-mute-{user}"
           aria-pressed={muted}
-          aria-label={muted ? `Unmute the screen of ${name}` : `Mute the screen of ${name}`}
-          title={muted ? 'Unmute' : 'Mute'}
+          aria-label={muted ? t('voice.tile.unmuteLabel', { name }) : t('voice.tile.muteLabel', { name })}
+          title={muted ? t('voice.tile.unmute') : t('voice.tile.mute')}
           onclick={() => (muted = !muted)}
         >
           <Icon name={muted || voice.deafened ? 'speaker-off' : 'speaker'} size={16} />
@@ -114,8 +115,8 @@
         <button
           class="icon-btn"
           data-testid="screen-full-all"
-          aria-label="All screens in full screen"
-          title="All screens in full screen"
+          aria-label={t('voice.tile.allFull')}
+          title={t('voice.tile.allFull')}
           onclick={onfullall}
         >
           <Icon name="tiles" size={16} />
@@ -124,8 +125,8 @@
       <button
         class="icon-btn"
         data-testid="screen-full-{user}"
-        aria-label={full ? 'Leave full screen' : 'Full screen'}
-        title={full ? 'Leave full screen' : 'Full screen'}
+        aria-label={full ? t('voice.tile.leaveFull') : t('voice.tile.fullScreen')}
+        title={full ? t('voice.tile.leaveFull') : t('voice.tile.fullScreen')}
         onclick={toggleFull}
       >
         <Icon name="expand" size={16} />
@@ -133,8 +134,8 @@
       <button
         class="icon-btn"
         data-testid="screen-close-{user}"
-        aria-label="Stop watching the screen of {name}"
-        title="Stop watching"
+        aria-label={t('voice.tile.stopWatchingLabel', { name })}
+        title={t('voice.tile.stopWatching')}
         onclick={() => voice.watch(user, false)}
       >
         <Icon name="x" size={16} />

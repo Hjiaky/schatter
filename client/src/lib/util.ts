@@ -1,3 +1,8 @@
+import { dateFormat, formatNumber, t } from './i18n.svelte';
+
+/** One place after the point, or after the comma where the language writes one. */
+export const ONE_DECIMAL = { minimumFractionDigits: 1, maximumFractionDigits: 1 };
+
 const HEX = '0123456789abcdef';
 
 export function toHex(bytes: Uint8Array): string {
@@ -120,11 +125,12 @@ export function cleanName(raw: string, max: number): string {
   return raw.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
-const timeFmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
-const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-const fullFmt = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
+// Dates are written the way the chosen language writes them, not the way the browser's does.
+const timeFmt = () => dateFormat('time', { hour: '2-digit', minute: '2-digit' });
+const dayFmt = () => dateFormat('day', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const fullFmt = () => dateFormat('full', { dateStyle: 'medium', timeStyle: 'medium' });
 
-export const formatTime = (ms: number) => timeFmt.format(ms);
+export const formatTime = (ms: number) => timeFmt().format(ms);
 
 /** A length of time in the two largest units that matter: `2 h 5 min`, `40 s`. */
 export function formatSpan(ms: number): string {
@@ -139,8 +145,8 @@ export function formatSpan(ms: number): string {
 
 export function formatBytes(n: number): string {
   if (n < 1024) return `${Math.round(n)} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  if (n < 1024 * 1024) return `${formatNumber(n / 1024, ONE_DECIMAL)} KB`;
+  return `${formatNumber(n / 1024 / 1024, ONE_DECIMAL)} MB`;
 }
 
 const PICTURE_SIDE = 256;
@@ -160,19 +166,19 @@ export async function preparePicture(
   shape: 'square' | 'keep' = 'square',
 ): Promise<string> {
   if (!['image/png', 'image/jpeg', 'image/gif'].includes(file.type)) {
-    throw new Error('A picture is a PNG, JPEG or GIF file.');
+    throw new Error(t('core.picture.type'));
   }
   const url = URL.createObjectURL(file);
   try {
     const img = new Image();
     img.src = url;
     await img.decode().catch(() => {
-      throw new Error('This file is not a picture the browser can read.');
+      throw new Error(t('core.picture.unreadableFile'));
     });
     let blob: Blob = file;
     if (file.type === 'image/gif') {
       if (img.naturalWidth > maxSide || img.naturalHeight > maxSide) {
-        throw new Error(`A GIF may be at most ${maxSide} pixels wide and high.`);
+        throw new Error(t('core.picture.gifSize', { pixels: maxSide }));
       }
     } else {
       const { naturalWidth: w, naturalHeight: h } = img;
@@ -190,23 +196,23 @@ export async function preparePicture(
         draw?.drawImage(img, (w - cut) / 2, (h - cut) / 2, cut, cut, 0, 0, side, side);
       }
       const made = await new Promise<Blob | null>((done) => canvas.toBlob(done, file.type, 0.9));
-      if (!made) throw new Error('The picture could not be prepared.');
+      if (!made) throw new Error(t('core.picture.notPrepared'));
       blob = made;
     }
     if (blob.size > maxBytes) {
-      throw new Error(`The picture is too large: at most ${Math.floor(maxBytes / 1024)} KB.`);
+      throw new Error(t('core.picture.tooLarge', { size: Math.floor(maxBytes / 1024) }));
     }
     return await new Promise<string>((done, fail) => {
       const reader = new FileReader();
       reader.onload = () => done(String(reader.result));
-      reader.onerror = () => fail(new Error('The picture could not be read.'));
+      reader.onerror = () => fail(new Error(t('core.picture.notRead')));
       reader.readAsDataURL(blob);
     });
   } finally {
     URL.revokeObjectURL(url);
   }
 }
-export const formatFull = (ms: number) => fullFmt.format(ms);
+export const formatFull = (ms: number) => fullFmt().format(ms);
 
 export function dayKey(ms: number): string {
   const d = new Date(ms);
@@ -216,9 +222,9 @@ export function dayKey(ms: number): string {
 export function formatDay(ms: number): string {
   const today = new Date();
   const key = dayKey(ms);
-  if (key === dayKey(today.getTime())) return 'Today';
-  if (key === dayKey(today.getTime() - 86400000)) return 'Yesterday';
-  return dayFmt.format(ms);
+  if (key === dayKey(today.getTime())) return t('core.day.today');
+  if (key === dayKey(today.getTime() - 86400000)) return t('core.day.yesterday');
+  return dayFmt().format(ms);
 }
 
 export interface ParsedAddress {

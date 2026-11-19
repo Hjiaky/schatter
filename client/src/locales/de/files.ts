@@ -1,0 +1,36 @@
+import type en from '../en/files';
+
+const de: Record<keyof typeof en, string> = {
+  'files.title': 'Dateien',
+  'files.titleUsage': 'Dateien, {used} von {quota}',
+  'files.count_one': '{count} Datei',
+  'files.count_other': '{count} Dateien',
+  'files.newFolder': 'Neuer Ordner',
+  'files.newFolderMore': 'Neuer Ordner…',
+  'files.nameInside': 'Name, in {folder}',
+  'files.renameTitle': 'Datei umbenennen',
+  'files.moveTitle': '{name} verschieben',
+  'files.moveTo': 'Verschieben nach…',
+  'files.deleteTitle': '{name} löschen',
+  'files.deleteHint': 'Die Datei wird für alle entfernt. Die Nachricht, mit der sie kam, bleibt und zeigt „Datei entfernt“.',
+  'files.ok': 'OK',
+  'files.treeLabel': 'Kanäle und Ordner',
+  'files.upload': 'Hochladen',
+  'files.emptyFolder': 'Dieser Ordner ist leer. Er verschwindet, sobald du ihn verlässt, außer es kommt eine Datei hinein.',
+  'files.size': 'Größe',
+  'files.date': 'Datum',
+  'files.from': 'Von',
+  'files.noneHere': 'Hier gibt es keine Dateien.',
+  'files.download': 'Herunterladen',
+  'files.showInChat': 'Im Chat anzeigen',
+  'files.actionsFor': 'Aktionen für {name}',
+  'files.badName': 'Das ist kein brauchbarer Dateiname: keine Schrägstriche, höchstens 255 Bytes.',
+  'files.badFolder': 'Das ist kein brauchbarer Ordnername: ein Name, bis zu 64 Bytes, höchstens acht Ebenen.',
+  'files.fileEmpty': '{name} ist leer.',
+  'files.tooLarge': '{name} ist größer als die {max}, die dieser Server annimmt.',
+  'files.duplicate': 'Diese Datei ist schon angehängt.',
+  'files.uploadFailed': 'Das Hochladen ist fehlgeschlagen.',
+  'files.sendFailed': 'Die Nachricht konnte nicht gesendet werden.',
+};
+
+export default de;

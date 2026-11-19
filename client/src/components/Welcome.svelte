@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
+  import { t } from '../lib/i18n.svelte';
   import { MAX_NAME_LEN } from '../lib/protocol';
   import { autofocus } from '../lib/actions';
 
@@ -15,7 +16,7 @@
   <form onsubmit={submit}>
     <h1>Schatter</h1>
     <label class="field">
-      <span class="label">What should people call you?</span>
+      <span class="label">{t('sidebar.welcome.name')}</span>
       <input
         class="input"
         data-testid="name-input"
@@ -26,8 +27,8 @@
         use:autofocus
       />
     </label>
-    <button class="btn primary" data-testid="name-submit" disabled={!name.trim()}>Continue</button>
-    <p class="hint">No account, no email. Your identity is a key that stays on this device.</p>
+    <button class="btn primary" data-testid="name-submit" disabled={!name.trim()}>{t('sidebar.welcome.continue')}</button>
+    <p class="hint">{t('sidebar.welcome.hint')}</p>
   </form>
 </div>
 

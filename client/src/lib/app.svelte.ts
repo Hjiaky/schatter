@@ -1,7 +1,8 @@
 import { importIdentity, loadIdentity, saveIdentity, type Identity } from './identity';
 import { filesLabel } from './files';
+import { t, tn } from './i18n.svelte';
 import { plainText } from './markup';
-import { MAX_NAME_LEN, desktopOffer, shouldNotice, type ChannelKind, type DesktopKey, type Message } from './protocol';
+import { MAX_NAME_LEN, desktopOffer, shouldNotice, type ChannelKind, type DesktopKey, type DesktopWord, type Message } from './protocol';
 import { ServerConn, type ConnHooks } from './server.svelte';
 import { LocalSounds } from './sounds.svelte';
 import { Settings } from './settings.svelte';
@@ -191,6 +192,22 @@ export class App {
       });
       // Direct messages already count in mentionTotal: a message to us is always a ping.
       $effect(() => desktop.setUnread(this.mentionTotal));
+      // The tray speaks the language the page is in; an app older than that keeps its English.
+      $effect(() => {
+        const word = (name: DesktopWord) => t(`core.desktop.${name}`);
+        desktop.setWords?.({
+          show: word('show'),
+          mute: word('mute'),
+          deafen: word('deafen'),
+          leave: word('leave'),
+          quit: word('quit'),
+          off: word('off'),
+          live: word('live'),
+          muted: word('muted'),
+          deaf: word('deaf'),
+          tray: word('tray'),
+        });
+      });
     });
     void this.applyDesktopKeys(this.settings.data.desktopKeys);
     desktop.onOpen((o) => {
@@ -232,11 +249,14 @@ export class App {
     const desktop = window.schatterDesktop;
     if (!desktop && (typeof Notification === 'undefined' || Notification.permission !== 'granted')) return;
     const ch = conn.channel(m.channel);
-    const where = ch?.kind === 'dm' ? `a direct message · ${conn.name}` : `#${ch?.name ?? '…'} · ${conn.name}`;
-    const title = `${conn.memberName(m.author)} in ${where}`;
+    const where =
+      ch?.kind === 'dm'
+        ? t('core.notify.inDm', { server: conn.name })
+        : t('core.notify.inChannel', { channel: ch?.name ?? '…', server: conn.name });
+    const title = t('core.notify.title', { author: conn.memberName(m.author), where });
     const body = !this.settings.data.notifyPreview
-      ? 'New message'
-      : (m.content ? plainText(m.content, (id) => conn.memberName(id)) : filesLabel(m.meta)).slice(0, 200);
+      ? t('core.notify.newMessage')
+      : (m.content ? plainText(m.content, (id) => conn.memberName(id)) : filesLabel(m.meta, (n) => tn('files.count', n))).slice(0, 200);
     if (desktop) return desktop.notify({ title, body, tag: m.id, server: conn.base, channel: m.channel });
     // The same tag in every tab of this browser: one notification, not several.
     const n = new Notification(title, { body, tag: m.id });
@@ -290,9 +310,9 @@ export class App {
   /** Add a server by URL, host or invite link. Returns an error message or null. */
   addServer(input: string): string | null {
     const parsed = parseServerAddress(input);
-    if (!parsed) return 'That does not look like a server address or invite link.';
+    if (!parsed) return t('core.add.notAddress');
     if (location.protocol === 'https:' && parsed.base.startsWith('http:')) {
-      return 'This page is served over HTTPS, so it can only connect to servers that use HTTPS too.';
+      return t('core.add.httpsOnly');
     }
     let conn = this.servers.find((s) => s.base === parsed.base);
     if (conn) {

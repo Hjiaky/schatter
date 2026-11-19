@@ -1,12 +1,26 @@
 <script lang="ts">
   import { autofocus, dismissable } from '../lib/actions';
   import { loadJson, saveJson } from '../lib/util';
+  import { t, type Key } from '../lib/i18n.svelte';
 
   let { onpick, onclose }: { onpick: (emoji: string) => void; onclose: () => void } = $props();
 
   type Group = { name: string; items: [string, string][] };
   const RECENT_KEY = 'schatter.emoji';
   const QUICK = ['👍', '❤️', '😂', '🎉', '😮', '😢', '🙏', '👀'];
+  // The category names of the emoji data, in English, and the words for them.
+  const CATEGORY: Record<string, Key> = {
+    'Smileys & Emotion': 'chat.emoji.group.smileys',
+    'People & Body': 'chat.emoji.group.people',
+    'Animals & Nature': 'chat.emoji.group.animals',
+    'Food & Drink': 'chat.emoji.group.food',
+    'Travel & Places': 'chat.emoji.group.travel',
+    Activities: 'chat.emoji.group.activities',
+    Objects: 'chat.emoji.group.objects',
+    Symbols: 'chat.emoji.group.symbols',
+    Flags: 'chat.emoji.group.flags',
+  };
+  const category = (name: string) => (CATEGORY[name] ? t(CATEGORY[name]) : name);
 
   // The list is its own chunk, loaded when a picker is first opened.
   let groups = $state<Group[]>([]);
@@ -39,12 +53,12 @@
   </div>
 {/snippet}
 
-<div class="picker float ground" role="dialog" aria-label="Choose an emoji" data-testid="emoji-picker" use:dismissable={onclose}>
+<div class="picker float ground" role="dialog" aria-label={t('chat.emoji.choose')} data-testid="emoji-picker" use:dismissable={onclose}>
   <input
     class="input"
     type="search"
-    placeholder="Search emoji"
-    aria-label="Search emoji"
+    placeholder={t('chat.emoji.search')}
+    aria-label={t('chat.emoji.search')}
     data-testid="emoji-search"
     autocomplete="off"
     bind:value={query}
@@ -53,11 +67,11 @@
   <div class="list scroll">
     {#if found}
       {@render grid(found)}
-      {#if found.length === 0}<p class="hint">Nothing found.</p>{/if}
+      {#if found.length === 0}<p class="hint">{t('chat.emoji.none')}</p>{/if}
     {:else}
       {@render grid(top.map((e) => [e, e]))}
       {#each groups as g (g.name)}
-        <p class="label">{g.name}</p>
+        <p class="label">{category(g.name)}</p>
         {@render grid(g.items)}
       {/each}
     {/if}

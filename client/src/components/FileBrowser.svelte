@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { app } from '../lib/app.svelte';
+  import { formatNumber, t } from '../lib/i18n.svelte';
   import { autofocus, dismissable } from '../lib/actions';
   import { folderTree, validFileName, validFolder } from '../lib/files';
   import type { FileEntry, MetaFile } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
-  import { formatBytes, formatDay } from '../lib/util';
+  import { ONE_DECIMAL, formatBytes, formatDay } from '../lib/util';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
 
@@ -114,12 +115,12 @@
     if (!ask || !chan) return;
     const name = text.trim();
     if (ask.k === 'rename') {
-      if (!validFileName(name)) return void (problem = 'That is not a usable file name: no slashes, at most 255 bytes.');
+      if (!validFileName(name)) return void (problem = t('files.badName'));
       if (name !== ask.f.name) conn.moveFile(chan, ask.f, ask.f.folder, name);
     } else if (ask.k === 'folder') {
       const target = join(folder, name);
       if (!validFileName(name) || !validFolder(target)) {
-        return void (problem = 'That is not a usable folder name: one name, up to 64 bytes, at most eight levels.');
+        return void (problem = t('files.badFolder'));
       }
       if (ask.f) conn.moveFile(chan, ask.f, target, ask.f.name);
       else {
@@ -157,8 +158,8 @@
     const most = conn.info?.limits?.files_per_msg ?? 10;
     const done: MetaFile[] = [];
     for (const file of list) {
-      if (file.size === 0) conn.notice = `${file.name} is empty.`;
-      else if (file.size > max) conn.notice = `${file.name} is larger than the ${formatBytes(max)} this server takes.`;
+      if (file.size === 0) conn.notice = t('files.fileEmpty', { name: file.name });
+      else if (file.size > max) conn.notice = t('files.tooLarge', { name: file.name, max: formatBytes(max) });
       else {
         const row: Upload = $state({ name: file.name, sent: 0, of: file.size });
         ups.push(row);
@@ -169,10 +170,10 @@
             signal: new AbortController().signal,
           });
           // One upload backs one attachment: the same bytes twice would fail the whole message.
-          if (done.some((d) => d.h === f.h)) conn.notice = 'That file is already attached.';
+          if (done.some((d) => d.h === f.h)) conn.notice = t('files.duplicate');
           else done.push(f);
         } catch (e) {
-          conn.notice = e instanceof Error ? e.message : 'The upload failed.';
+          conn.notice = e instanceof Error ? e.message : t('files.uploadFailed');
         }
         ups = ups.filter((u) => u !== row);
       }
@@ -182,7 +183,7 @@
       try {
         conn.sendMessage(ch, '', { files: done.slice(i, i + most), dir });
       } catch (e) {
-        conn.notice = e instanceof Error ? e.message : 'The message could not be sent.';
+        conn.notice = e instanceof Error ? e.message : t('files.sendFailed');
       }
     }
   }
@@ -202,49 +203,53 @@
 
   const arrow = (k: SortKey) => (sortKey === k ? (sortUp ? ' ▲' : ' ▼') : '');
   const chanName = $derived(managed.find((c) => c.id === chan)?.name ?? '');
-  const gb = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : formatBytes(n));
-  const title = $derived(conn.storage ? `Files, ${gb(conn.storage.used)} of ${gb(conn.storage.quota)}` : 'Files');
+  const gb = (n: number) => (n >= 1e9 ? `${formatNumber(n / 1e9, ONE_DECIMAL)} GB` : formatBytes(n));
+  const title = $derived(
+    conn.storage
+      ? t('files.titleUsage', { used: gb(conn.storage.used), quota: gb(conn.storage.quota) })
+      : t('files.title'),
+  );
 </script>
 
 {#if ask?.k === 'move'}
   {@const f = ask.f}
-  <Modal title="Move {f.name}" onclose={() => (ask = null)}>
+  <Modal title={t('files.moveTitle', { name: f.name })} onclose={() => (ask = null)}>
     <div class="list" data-testid="files-move-list">
       {#each folders as target (target)}
         <button class="menu-item" data-testid="files-move-to" disabled={target === f.folder} onclick={() => moveTo(f, target)}>
           {target}
         </button>
       {/each}
-      <button class="menu-item" data-testid="files-move-new" onclick={() => start({ k: 'folder', f })}>New folder…</button>
+      <button class="menu-item" data-testid="files-move-new" onclick={() => start({ k: 'folder', f })}>{t('files.newFolderMore')}</button>
     </div>
   </Modal>
 {:else if ask?.k === 'delete'}
   {@const f = ask.f}
-  <Modal title="Delete {f.name}" onclose={() => (ask = null)}>
-    <p>The file is removed for everyone. The message that carried it stays and shows "File removed".</p>
+  <Modal title={t('files.deleteTitle', { name: f.name })} onclose={() => (ask = null)}>
+    <p>{t('files.deleteHint')}</p>
     <div class="actions">
-      <button class="btn quiet" onclick={() => (ask = null)}>Cancel</button>
-      <button class="btn danger" data-testid="files-confirm" use:autofocus onclick={() => remove(f)}>Delete</button>
+      <button class="btn quiet" onclick={() => (ask = null)}>{t('common.cancel')}</button>
+      <button class="btn danger" data-testid="files-confirm" use:autofocus onclick={() => remove(f)}>{t('common.delete')}</button>
     </div>
   </Modal>
 {:else if ask}
-  <Modal title={ask.k === 'rename' ? 'Rename file' : 'New folder'} onclose={() => (ask = null)}>
+  <Modal title={ask.k === 'rename' ? t('files.renameTitle') : t('files.newFolder')} onclose={() => (ask = null)}>
     <form onsubmit={submit}>
       <label class="field">
-        <span class="label">{ask.k === 'rename' ? 'Name' : `Name, inside ${folder}`}</span>
+        <span class="label">{ask.k === 'rename' ? t('common.name') : t('files.nameInside', { folder })}</span>
         <input class="input" data-testid="files-prompt-input" bind:value={text} autocomplete="off" use:autofocus />
       </label>
       {#if problem}<p class="error-text" role="alert">{problem}</p>{/if}
       <div class="actions">
-        <button type="button" class="btn quiet" onclick={() => (ask = null)}>Cancel</button>
-        <button class="btn primary" data-testid="files-prompt-ok" disabled={!text.trim()}>OK</button>
+        <button type="button" class="btn quiet" onclick={() => (ask = null)}>{t('common.cancel')}</button>
+        <button class="btn primary" data-testid="files-prompt-ok" disabled={!text.trim()}>{t('files.ok')}</button>
       </div>
     </form>
   </Modal>
 {:else}
   <Modal {title} {onclose} huge>
     <div class="browser">
-      <nav class="tree scroll" data-testid="files-tree" aria-label="Channels and folders">
+      <nav class="tree scroll" data-testid="files-tree" aria-label={t('files.treeLabel')}>
         {#each managed as c (c.id)}
           <button class="node" class:on={c.id === chan && folder === '/'} onclick={() => choose(c.id)}>
             <Icon name={c.restricted ? 'lock' : 'hash'} size={16} />
@@ -272,23 +277,23 @@
           <span class="path truncate">#{chanName} {folder}</span>
           {#if canUpload}
             <button class="btn" data-testid="files-upload" onclick={() => input?.click()}>
-              <Icon name="upload" size={16} /> Upload
+              <Icon name="upload" size={16} /> {t('files.upload')}
             </button>
           {/if}
-          <button class="btn" data-testid="files-new-folder" onclick={() => start({ k: 'folder' })}>New folder</button>
+          <button class="btn" data-testid="files-new-folder" onclick={() => start({ k: 'folder' })}>{t('files.newFolder')}</button>
           <input class="hidden" type="file" multiple data-testid="files-input" bind:this={input} onchange={picked} />
         </div>
         {#if conn.notice}<p class="error-text" role="status">{conn.notice}</p>{/if}
         {#if placeholderFolder}
-          <p class="hint">This folder is empty. It disappears when you leave it, unless a file is put in.</p>
+          <p class="hint">{t('files.emptyFolder')}</p>
         {/if}
 
         <div class="table scroll">
           <div class="row head">
-            <button class="cell name" onclick={() => sortBy('name')}>Name{arrow('name')}</button>
-            <button class="cell" onclick={() => sortBy('size')}>Size{arrow('size')}</button>
-            <button class="cell" onclick={() => sortBy('ts')}>Date{arrow('ts')}</button>
-            <button class="cell" onclick={() => sortBy('uploader')}>From{arrow('uploader')}</button>
+            <button class="cell name" onclick={() => sortBy('name')}>{t('common.name')}{arrow('name')}</button>
+            <button class="cell" onclick={() => sortBy('size')}>{t('files.size')}{arrow('size')}</button>
+            <button class="cell" onclick={() => sortBy('ts')}>{t('files.date')}{arrow('ts')}</button>
+            <button class="cell" onclick={() => sortBy('uploader')}>{t('files.from')}{arrow('uploader')}</button>
             <span class="cell act"></span>
           </div>
           {#each subs as f (f)}
@@ -309,11 +314,11 @@
               <span class="cell">{formatDay(f.ts)}</span>
               <span class="cell truncate">{conn.memberName(f.uploader)}</span>
               <span class="cell act">
-                <button class="icon-btn" data-testid="files-menu" aria-label="Actions for {f.name}" aria-haspopup="menu" onclick={(e) => openMenu(e, f)}>⋯</button>
+                <button class="icon-btn" data-testid="files-menu" aria-label={t('files.actionsFor', { name: f.name })} aria-haspopup="menu" onclick={(e) => openMenu(e, f)}>⋯</button>
               </span>
             </div>
           {:else}
-            {#if !subs.length && !ups.length}<p class="hint">No files here.</p>{/if}
+            {#if !subs.length && !ups.length}<p class="hint">{t('files.noneHere')}</p>{/if}
           {/each}
         </div>
       </div>
@@ -324,14 +329,14 @@
       {@const mine = conn.canActOnFile(f.uploader)}
       <div class="popover pop" style:top="{menu.top}px" style:right="{menu.right}px" role="menu" use:dismissable={() => (menu = null)}>
         <!-- A new tab: `download` is ignored for another server's address, and this tab holds the call. -->
-        <a class="menu-item" role="menuitem" data-testid="files-download" href={conn.fileUrl(f.hash, f.name)} download={f.name} target="_blank" rel="noopener" onclick={() => (menu = null)}>Download</a>
+        <a class="menu-item" role="menuitem" data-testid="files-download" href={conn.fileUrl(f.hash, f.name)} download={f.name} target="_blank" rel="noopener" onclick={() => (menu = null)}>{t('files.download')}</a>
         {#if mine}
-          <button class="menu-item" role="menuitem" data-testid="files-rename" onclick={() => start({ k: 'rename', f })}>Rename</button>
-          <button class="menu-item" role="menuitem" data-testid="files-move" onclick={() => start({ k: 'move', f })}>Move to…</button>
+          <button class="menu-item" role="menuitem" data-testid="files-rename" onclick={() => start({ k: 'rename', f })}>{t('common.rename')}</button>
+          <button class="menu-item" role="menuitem" data-testid="files-move" onclick={() => start({ k: 'move', f })}>{t('files.moveTo')}</button>
         {/if}
-        <button class="menu-item" role="menuitem" data-testid="files-show" onclick={() => show(f)}>Show in chat</button>
+        <button class="menu-item" role="menuitem" data-testid="files-show" onclick={() => show(f)}>{t('files.showInChat')}</button>
         {#if mine}
-          <button class="menu-item danger" role="menuitem" data-testid="files-delete" onclick={() => start({ k: 'delete', f })}>Delete</button>
+          <button class="menu-item danger" role="menuitem" data-testid="files-delete" onclick={() => start({ k: 'delete', f })}>{t('common.delete')}</button>
         {/if}
       </div>
     {/if}

@@ -190,7 +190,10 @@ inviting, chatting and a three-person voice call, and checks that audio
 actually arrives (needs Playwright, a built client and a built server).
 `pnpm --dir client check` checks the types and holds the stylesheets to the design
 tokens and every theme to readable contrast; how the client looks, and how to add
-a theme, is in [docs/design/identity.md](docs/design/identity.md).
+a theme, is in [docs/design/identity.md](docs/design/identity.md). The client speaks English
+and German and follows the browser's language unless the settings say otherwise; the same
+check holds every text to its translations, and how to add a language is in
+[Languages](docs/ARCHITECTURE.md#languages).
 
 ## How it works
 

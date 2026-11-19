@@ -1,3 +1,4 @@
+import { t } from './i18n.svelte';
 import { ulid } from './util';
 
 /** A soundboard button of one's own. It lives in this browser only. */
@@ -49,14 +50,14 @@ export class LocalSounds {
 
   add(file: File, color: string): Promise<void> {
     if (!file.type.startsWith('audio/') && !file.type.startsWith('video/')) {
-      this.error = 'A sound is an audio file.';
+      this.error = t('people.sound.notAudio');
       return Promise.resolve();
     }
     if (file.size > MAX_LOCAL_SOUND) {
-      this.error = `The sound is too large: at most ${MAX_LOCAL_SOUND / 1024 / 1024} MB.`;
+      this.error = t('people.sound.localTooLarge', { mb: MAX_LOCAL_SOUND / 1024 / 1024 });
       return Promise.resolve();
     }
-    const name = file.name.replace(/\.[^.]*$/, '').slice(0, 32) || 'Sound';
+    const name = file.name.replace(/\.[^.]*$/, '').slice(0, 32) || t('people.sound.defaultName');
     return this.put({ id: ulid(), name, color, file });
   }
 
@@ -79,7 +80,7 @@ export class LocalSounds {
       this.error = null;
       await work();
     } catch {
-      this.error = 'This browser does not let the page keep sounds.';
+      this.error = t('people.sound.noStorage');
     }
   }
 }

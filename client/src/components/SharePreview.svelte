@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
+  import { t } from '../lib/i18n.svelte';
   import type { ServerConn } from '../lib/server.svelte';
   import Modal from './Modal.svelte';
   import Viewers from './Viewers.svelte';
@@ -56,8 +57,8 @@
     type="button"
     class="open"
     data-testid="share-preview"
-    aria-label="Your shared screen. Open it larger"
-    title="Open larger"
+    aria-label={t('voice.preview.openLabel')}
+    title={t('voice.preview.open')}
     onclick={() => (large = true)}
   >
     <canvas bind:this={canvas} width="16" height="9"></canvas>
@@ -68,7 +69,7 @@
 </div>
 
 {#if large}
-  <Modal title="Your shared screen" huge onclose={() => (large = false)}>
+  <Modal title={t('voice.preview.title')} huge onclose={() => (large = false)}>
     <!-- svelte-ignore a11y_media_has_caption -->
     <video class="live" bind:this={video} muted autoplay playsinline data-testid="share-preview-live"></video>
   </Modal>

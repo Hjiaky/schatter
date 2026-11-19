@@ -1,0 +1,59 @@
+import type en from '../en/voice';
+
+const de: Record<keyof typeof en, string> = {
+  'voice.stage.label': 'Geteilte Bildschirme',
+
+  'voice.tile.waiting': 'Warte auf den Bildschirm',
+  'voice.tile.volume': 'Lautstärke des Bildschirms von {name}',
+  'voice.tile.unmuteLabel': 'Ton des Bildschirms von {name} einschalten',
+  'voice.tile.muteLabel': 'Ton des Bildschirms von {name} ausschalten',
+  'voice.tile.unmute': 'Ton einschalten',
+  'voice.tile.mute': 'Ton ausschalten',
+  'voice.tile.allFull': 'Alle Bildschirme im Vollbild',
+  'voice.tile.leaveFull': 'Vollbild verlassen',
+  'voice.tile.fullScreen': 'Vollbild',
+  'voice.tile.stopWatchingLabel': 'Bildschirm von {name} nicht mehr ansehen',
+  'voice.tile.stopWatching': 'Nicht mehr ansehen',
+
+  'voice.preview.openLabel': 'Dein geteilter Bildschirm. Größer öffnen',
+  'voice.preview.open': 'Größer öffnen',
+  'voice.preview.title': 'Dein geteilter Bildschirm',
+
+  'voice.sound.tip': 'Zuschauer hören diese Programme zusammen mit dem Bild. Deine Stimme wird wie immer gesendet und ist nicht Teil davon.',
+  'voice.sound.label': 'Mit Ton von',
+  'voice.sound.every': 'Jedes Programm',
+  'voice.sound.notPlaying': 'gerade ohne Ton',
+  'voice.sound.empty': 'Gerade ist nichts zu hören. Ein Programm erscheint hier, sobald es einen Ton abspielt.',
+
+  'voice.closed.moved': 'Die Sprachverbindung wurde von einem deiner anderen Geräte übernommen.',
+  'voice.closed.channelDeleted': 'Der Sprachkanal wurde gelöscht.',
+  'voice.closed.kicked': 'Ein Moderator hat deine Sprachverbindung getrennt.',
+  'voice.closed.timedOut': 'Du hast eine Auszeit und kannst in keinem Sprachkanal sein.',
+  'voice.closed.noAccess': 'Du hast keinen Zugang mehr zu diesem Sprachkanal.',
+
+  'voice.media.denied': 'Der Zugriff auf das Mikrofon wurde verweigert. Erlaube ihn in deinem Browser, um zu sprechen.',
+  'voice.media.noDevice': 'Kein Mikrofon gefunden.',
+  'voice.media.inUse': 'Das Mikrofon wird gerade von einer anderen Anwendung benutzt.',
+  'voice.media.other': 'Der Sprachchat konnte nicht gestartet werden.',
+
+  'voice.err.notConnected': 'Keine Verbindung zum Server.',
+  'voice.err.connectFailed': 'Die Sprachverbindung konnte nicht aufgebaut werden. Der Server ist über UDP womöglich nicht erreichbar.',
+  'voice.err.negotiation': 'Die Sprachverbindung konnte nicht ausgehandelt werden.',
+  'voice.err.lost': 'Die Sprachverbindung ist abgebrochen.',
+  'voice.err.closed': 'Die Sprachverbindung wurde geschlossen ({reason}).',
+
+  'voice.unsupported.browser': 'Dieser Browser unterstützt keinen Sprachchat.',
+  'voice.unsupported.secure': 'Der Sprachchat braucht eine sichere Verbindung. Öffne diesen Server über HTTPS (oder über localhost), um das Mikrofon zu nutzen.',
+
+  'voice.share.failed': 'Der Bildschirm konnte nicht geteilt werden.',
+  'voice.share.noSound': 'Ohne Ton geteilt: Dieses System kann das Gespräch nicht aus dem Ton heraushalten.',
+  'voice.share.detail': '{width} × {height} bei {fps} fps, {mbit} Mbit/s, {codec}.',
+  'voice.share.detailGpu': '{width} × {height} bei {fps} fps, {mbit} Mbit/s, {codec}, kodiert von der Grafikkarte.',
+  'voice.share.detailCpu': '{width} × {height} bei {fps} fps, {mbit} Mbit/s, {codec}, kodiert vom Prozessor.',
+  'voice.share.limitCpu': 'Mehr schafft der Prozessor nicht.',
+  'voice.share.limitBandwidth': 'Mehr gibt die Verbindung nicht her.',
+
+  'voice.soundboard.failed': 'Dieser Sound konnte nicht abgespielt werden.',
+};
+
+export default de;

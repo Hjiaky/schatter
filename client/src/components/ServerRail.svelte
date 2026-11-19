@@ -1,10 +1,11 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
+  import { t, tn } from '../lib/i18n.svelte';
   import { initials } from '../lib/util';
   import Icon from './Icon.svelte';
 </script>
 
-<nav class="rail scroll" aria-label="Servers">
+<nav class="rail scroll" aria-label={t('sidebar.rail.servers')}>
   {#each app.servers as s (s.base)}
     <button
       class="server"
@@ -22,16 +23,16 @@
         <span class="glyph">{initials(s.name)}</span>
       {/if}
       {#if s.mentionTotal > 0}
-        <span class="count rides" aria-label="{s.mentionTotal} mentions">{s.mentionTotal}</span>
+        <span class="count rides" aria-label={tn('sidebar.mentions', s.mentionTotal)}>{s.mentionTotal}</span>
       {:else if s.hasUnread && s.base !== app.activeBase}
-        <span class="dot" aria-label="Unread messages"></span>
+        <span class="dot" aria-label={t('sidebar.rail.unread')}></span>
       {/if}
     </button>
   {/each}
   <button
     class="server add"
-    title="Add a server"
-    aria-label="Add a server"
+    title={t('sidebar.addServer')}
+    aria-label={t('sidebar.addServer')}
     data-testid="add-server"
     onclick={() => (app.dialog = { kind: 'add-server' })}
   >

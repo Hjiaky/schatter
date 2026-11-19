@@ -4,6 +4,7 @@
   import { MAX_CONTENT_LEN, type Channel, type MetaFile } from '../lib/protocol';
   import type { ServerConn, UiMessage } from '../lib/server.svelte';
   import { plainText } from '../lib/markup';
+  import { t, tn } from '../lib/i18n.svelte';
   import { filesLabel } from '../lib/files';
   import { dayKey, formatDay, formatFull, formatTime, formatBytes } from '../lib/util';
   import EmojiPicker from './EmojiPicker.svelte';
@@ -12,6 +13,7 @@
   import Icon from './Icon.svelte';
   import Attachments from './Attachments.svelte';
   import ScreenStage from './ScreenStage.svelte';
+  import T from './T.svelte';
 
   let { conn, channel }: { conn: ServerConn; channel: Channel } = $props();
 
@@ -201,7 +203,7 @@
   function preview(id: string): string {
     const p = conn.preview(channel.id, id);
     if (p === undefined) return '…';
-    if (p === null) return 'Original message was deleted';
+    if (p === null) return t('chat.preview.deleted');
     return `${conn.memberName(p.author)}: ${p.content ? plainText(p.content, nameOf).slice(0, 140) : filesLabel(p.meta)}`;
   }
 
@@ -217,8 +219,8 @@
         scroller?.querySelector(`[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'center' });
       }),
     );
-    const t = setTimeout(() => (marked = null), 2500);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => (marked = null), 2500);
+    return () => clearTimeout(timer);
   });
 
   // Keep the view anchored: bottom when following, in place when history is prepended.
@@ -322,15 +324,15 @@
     const most = conn.info?.limits?.files_per_msg ?? 10;
     for (const file of list) {
       if (chips.length >= most) {
-        conn.notice = `A message carries at most ${most} files.`;
+        conn.notice = tn('chat.filesMost', most);
         break;
       }
       if (file.size === 0) {
-        conn.notice = `${file.name} is empty.`;
+        conn.notice = t('chat.file.empty', { name: file.name });
         continue;
       }
       if (file.size > max) {
-        conn.notice = `${file.name} is larger than the ${formatBytes(max)} this server takes.`;
+        conn.notice = t('chat.file.tooLarge', { name: file.name, size: formatBytes(max) });
         continue;
       }
       const chip: Chip = $state({ file, spoiler: false, sent: 0, of: file.size, stop: new AbortController() });
@@ -345,12 +347,12 @@
         .then((f) => {
           // One upload backs one attachment: the same bytes twice would fail the whole message.
           if (chips.some((c) => c !== chip && c.done?.h === f.h)) {
-            conn.notice = 'That file is already attached.';
+            conn.notice = t('chat.file.duplicate');
             chips = chips.filter((c) => c !== chip);
           } else chip.done = f;
         })
         .catch((e) => {
-          if (!chip.stop.signal.aborted) chip.error = e instanceof Error ? e.message : 'The upload failed.';
+          if (!chip.stop.signal.aborted) chip.error = e instanceof Error ? e.message : t('chat.upload.failed');
         });
     }
   }
@@ -377,7 +379,7 @@
     if ((!text && !(chips.length && !editing)) || !conn.connected || waiting) return;
     const { content, at, all, here } = resolveMentions(text);
     if (content.length > MAX_CONTENT_LEN) {
-      conn.notice = 'That message is too long.';
+      conn.notice = t('chat.message.tooLong');
       return;
     }
     suggest = null;
@@ -394,7 +396,7 @@
     try {
       conn.sendMessage(channel.id, content, { re: replyTo?.id, at, all, here, files });
     } catch (e) {
-      conn.notice = e instanceof Error ? e.message : 'The message could not be sent.';
+      conn.notice = e instanceof Error ? e.message : t('chat.message.notSent');
       return;
     }
     chips = [];
@@ -408,7 +410,7 @@
     try {
       conn.retryMessage(channel.id, m.id);
     } catch (e) {
-      conn.notice = e instanceof Error ? e.message : 'The message could not be sent.';
+      conn.notice = e instanceof Error ? e.message : t('chat.message.notSent');
     }
   }
 
@@ -452,11 +454,9 @@
     const own = m.author === conn.me?.id;
     app.dialog = {
       kind: 'confirm',
-      title: 'Delete this message?',
-      body: own
-        ? 'It is removed for everyone and cannot be brought back.'
-        : `It is removed for everyone and cannot be brought back. The audit log records that you deleted a message by ${conn.memberName(m.author)}.`,
-      action: 'Delete',
+      title: t('chat.delete.title'),
+      body: own ? t('chat.delete.own') : t('chat.delete.other', { name: conn.memberName(m.author) }),
+      action: t('common.delete'),
       danger: true,
       run: () => conn.deleteMessage(m),
     };
@@ -467,20 +467,20 @@
   const timedOutUntil = $derived((conn.timedOutUntil ?? 0) > now ? conn.timedOutUntil : null);
   $effect(() => {
     if (!timedOutUntil) return;
-    const t = setTimeout(() => (now = Date.now()), Math.min(timedOutUntil - Date.now() + 500, 2 ** 31 - 1));
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => (now = Date.now()), Math.min(timedOutUntil - Date.now() + 500, 2 ** 31 - 1));
+    return () => clearTimeout(timer);
   });
 
   // Server notices fade on their own.
   $effect(() => {
     if (!conn.notice) return;
-    const t = setTimeout(() => (conn.notice = null), 5000);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => (conn.notice = null), 5000);
+    return () => clearTimeout(timer);
   });
 </script>
 
 <header>
-  <button class="icon-btn nav-toggle" aria-label="Open navigation" onclick={() => (app.drawer = 'nav')}>
+  <button class="icon-btn nav-toggle" aria-label={t('chat.nav.open')} onclick={() => (app.drawer = 'nav')}>
     <Icon name="menu" />
   </button>
   <h1 class="truncate" data-testid="channel-title">
@@ -489,8 +489,8 @@
   </h1>
   <button
     class="icon-btn members-toggle"
-    aria-label="Toggle member list"
-    title="Members"
+    aria-label={t('chat.members.toggle')}
+    title={t('chat.members')}
     data-testid="toggle-members"
     onclick={() => app.toggleMembers()}
   >
@@ -500,19 +500,16 @@
 
 <ScreenStage />
 
-<div class="messages scroll" bind:this={scroller} onscroll={onScroll} role="log" aria-label="Messages in {label}">
+<div class="messages scroll" bind:this={scroller} onscroll={onScroll} role="log" aria-label={t('chat.log', { label })}>
   <div class="inner">
     {#if log?.loaded && !log.more}
       {#if dm}
-        <p class="edge" data-testid="dm-notice">
-          Direct messages are private from other members. The person running this server could read them until
-          end-to-end encryption arrives.
-        </p>
+        <p class="edge" data-testid="dm-notice">{t('chat.dm.notice')}</p>
       {:else}
-        <p class="edge">This is where #{channel.name} begins.</p>
+        <p class="edge">{t('chat.start', { name: channel.name })}</p>
       {/if}
     {:else if log?.loading}
-      <p class="edge"><span class="breath" aria-label="Loading"></span></p>
+      <p class="edge"><span class="breath" aria-label={t('chat.loading')}></span></p>
     {/if}
 
     {#each rows as { m, head, day } (m.id)}
@@ -552,7 +549,7 @@
           {/if}
           {#if conn.blocked.includes(m.author) && !unfolded[m.id]}
             <button class="quote" data-testid="blocked-message" onclick={() => (unfolded[m.id] = true)}>
-              Message from someone you blocked. Show
+              {t('chat.blocked')}
             </button>
           {/if}
           <div
@@ -563,12 +560,12 @@
           >
             <Rich content={m.content} {nameOf} me={conn.me?.id} />
             {#if m.edit}
-              <span class="edited hint" title="Edited {formatFull(m.edit.ts)}">(edited)</span>
+              <span class="edited hint" title={t('chat.editedAt', { time: formatFull(m.edit.ts) })}>{t('chat.edited')}</span>
             {/if}
           </div>
           {#if isLong(m.content) && !(conn.blocked.includes(m.author) && !unfolded[m.id])}
             <button class="more" data-testid="show-more" onclick={() => (expanded[m.id] = !expanded[m.id])}>
-              {expanded[m.id] ? 'Show less' : 'Show more'}
+              {expanded[m.id] ? t('chat.showLess') : t('chat.showMore')}
             </button>
           {/if}
           <Attachments {conn} message={m} />
@@ -578,7 +575,7 @@
                 <button
                   class="chip rides"
                   aria-pressed={r.me}
-                  aria-label="{r.e}, {r.n} {r.n === 1 ? 'reaction' : 'reactions'}"
+                  aria-label={tn('chat.reactionCount', r.n, { emoji: r.e })}
                   data-testid="reaction"
                   disabled={!canReact}
                   onclick={() => conn.react(m, r.e, !r.me)}
@@ -588,38 +585,38 @@
                 </button>
               {/each}
               {#if canReact && conn.has('react')}
-                <button class="chip rides add" aria-label="Add reaction" data-testid="reaction-add" onclick={() => (pickerFor = m)}>
+                <button class="chip rides add" aria-label={t('chat.reactionAdd')} data-testid="reaction-add" onclick={() => (pickerFor = m)}>
                   <Icon name="smile" size={14} />
                 </button>
               {/if}
             </div>
           {/if}
           {#if m.verified === false}
-            <p class="flag" title="The signature of this message does not match its author. It may have been altered.">
-              <Icon name="warning" size={14} /> Signature could not be verified
+            <p class="flag" title={t('chat.signature.badTitle')}>
+              <Icon name="warning" size={14} /> {t('chat.signature.bad')}
             </p>
           {/if}
           {#if !m.pending && !m.failed}
             <div class="tools toolbar rides" class:open={pickerFor?.id === m.id}>
               {#if canReact && conn.has('react')}
-                <button class="icon-btn" aria-label="Add reaction" data-testid="message-react" onclick={() => (pickerFor = m)}>
+                <button class="icon-btn" aria-label={t('chat.reactionAdd')} data-testid="message-react" onclick={() => (pickerFor = m)}>
                   <Icon name="smile" size={16} />
                 </button>
               {/if}
               {#if canWrite && conn.has('reply')}
-                <button class="icon-btn" aria-label="Reply" data-testid="message-reply" onclick={() => startReply(m)}>
+                <button class="icon-btn" aria-label={t('chat.reply')} data-testid="message-reply" onclick={() => startReply(m)}>
                   <Icon name="reply" size={16} />
                 </button>
               {/if}
               {#if canWrite && conn.has('edit') && m.author === conn.me?.id}
-                <button class="icon-btn" aria-label="Edit message" data-testid="message-edit" onclick={() => startEdit(m)}>
+                <button class="icon-btn" aria-label={t('chat.editMessage')} data-testid="message-edit" onclick={() => startEdit(m)}>
                   <Icon name="pencil" size={16} />
                 </button>
               {/if}
               {#if conn.canDelete(m)}
                 <button
                   class="icon-btn"
-                  aria-label="Delete message"
+                  aria-label={t('chat.deleteMessage')}
                   data-testid="message-delete"
                   onclick={() => confirmDelete(m)}
                 >
@@ -631,8 +628,8 @@
           {#if m.failed}
             <p class="flag">
               <span>{m.failed}</span>
-              <button class="link" onclick={() => retry(m)}>Send again</button>
-              <button class="link" onclick={() => conn.discardMessage(channel.id, m.id)}>Discard</button>
+              <button class="link" onclick={() => retry(m)}>{t('chat.sendAgain')}</button>
+              <button class="link" onclick={() => conn.discardMessage(channel.id, m.id)}>{t('chat.discard')}</button>
             </p>
           {/if}
         </div>
@@ -656,21 +653,21 @@
 <footer>
   {#if log?.moreAfter}
     <button class="present" data-testid="jump-present" onclick={() => conn.present(channel.id)}>
-      You are looking at older messages. <span class="link">Jump to present</span>
+      <T k="chat.jumpPresent">{#snippet link(words: string)}<span class="link">{words}</span>{/snippet}</T>
     </button>
   {/if}
   {#if editing}
     <p class="mode">
-      <span class="truncate">Editing your message</span>
-      <button class="link" onclick={cancelEdit}>Cancel</button>
+      <span class="truncate">{t('chat.editing')}</span>
+      <button class="link" onclick={cancelEdit}>{t('common.cancel')}</button>
     </p>
   {:else if replyTo}
     <p class="mode" data-testid="replying">
-      <span class="truncate">Replying to {conn.memberName(replyTo.author)}</span>
+      <span class="truncate">{t('chat.replying', { name: conn.memberName(replyTo.author) })}</span>
       {#if conn.has('mention') && replyTo.author !== conn.me?.id}
-        <label class="notify"><input type="checkbox" bind:checked={replyPing} /> notify</label>
+        <label class="notify"><input type="checkbox" bind:checked={replyPing} /> {t('chat.notify')}</label>
       {/if}
-      <button class="link" onclick={() => (replyTo = null)}>Cancel</button>
+      <button class="link" onclick={() => (replyTo = null)}>{t('common.cancel')}</button>
     </p>
   {/if}
   {#if conn.notice}
@@ -678,11 +675,11 @@
   {/if}
   {#if timedOutUntil}
     <p class="notice" role="status" data-testid="timed-out">
-      You are timed out until {formatFull(timedOutUntil)}. You can read, but not write or join voice.
+      {t('chat.timedOut', { until: formatFull(timedOutUntil) })}
     </p>
   {/if}
   {#if suggest && candidates.length > 0}
-    <ul class="suggest float" role="listbox" aria-label="Mention" data-testid="mention-list">
+    <ul class="suggest float" role="listbox" aria-label={t('chat.mention.label')} data-testid="mention-list">
       {#each candidates as c, i (c.id ?? c.label)}
         <li>
           <button
@@ -696,7 +693,7 @@
             {#if c.id}
               <span class="hint mono">{c.id.slice(0, 6)}</span>
             {:else}
-              <span class="hint">{c.group === 'all' ? 'everyone in this channel' : 'everyone online'}</span>
+              <span class="hint">{c.group === 'all' ? t('chat.mention.all') : t('chat.mention.here')}</span>
             {/if}
           </button>
         </li>
@@ -704,7 +701,7 @@
     </ul>
   {/if}
   {#if !timedOutUntil && !conn.can(channel.id, 'send')}
-    <p class="notice quiet" role="status" data-testid="read-only">You can read here, but not write.</p>
+    <p class="notice quiet" role="status" data-testid="read-only">{t('chat.readOnly')}</p>
   {/if}
   {#if chips.length}
     <ul class="pending">
@@ -718,8 +715,8 @@
           {:else}
             <span class="hint">{formatBytes(c.file.size)}</span>
           {/if}
-          <label class="hint"><input type="checkbox" data-testid="chip-spoiler" bind:checked={c.spoiler} /> Spoiler</label>
-          <button class="icon-btn" aria-label="Remove {c.file.name}" data-testid="chip-remove" onclick={() => removeChip(c)}>
+          <label class="hint"><input type="checkbox" data-testid="chip-spoiler" bind:checked={c.spoiler} /> {t('chat.spoiler')}</label>
+          <button class="icon-btn" aria-label={t('chat.file.remove', { name: c.file.name })} data-testid="chip-remove" onclick={() => removeChip(c)}>
             <Icon name="x" size={14} />
           </button>
         </li>
@@ -734,7 +731,7 @@
     ondrop={onDrop}
   >
     {#if canAttach}
-      <button class="icon-btn" aria-label="Attach files" data-testid="attach" onclick={() => fileInput?.click()}>
+      <button class="icon-btn" aria-label={t('chat.attach')} data-testid="attach" onclick={() => fileInput?.click()}>
         <Icon name="clip" />
       </button>
       <input
@@ -762,8 +759,8 @@
       data-testid="composer"
       rows="1"
       maxlength={MAX_CONTENT_LEN}
-      placeholder="Message {label}"
-      aria-label="Message {label}"
+      placeholder={t('chat.composer.placeholder', { label })}
+      aria-label={t('chat.composer.placeholder', { label })}
       onkeydown={onKey}
     ></textarea>
     {#if draft.length > MAX_CONTENT_LEN - 400}
@@ -772,10 +769,10 @@
     {#if draft.trim() || chips.length}
       <button
         class="icon-btn send"
-        aria-label="Send"
+        aria-label={t('chat.send')}
         data-testid="send"
         disabled={waiting}
-        title={waiting ? 'Waiting for the files to arrive' : undefined}
+        title={waiting ? t('chat.waitingFiles') : undefined}
         onclick={send}
       >
         <Icon name="send" />

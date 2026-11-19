@@ -157,8 +157,11 @@ export function parseMetaFiles(raw: unknown): MetaFile[] {
   return out;
 }
 
-/** A message's files as one line, where its text would stand and it has none: "📎 holiday.jpg", "📎 3 files". */
-export function filesLabel(meta: string | undefined): string {
+/**
+ * A message's files as one line, where its text would stand and it has none: "📎 holiday.jpg", "📎 3 files".
+ * `many` gives the counted text; the English default keeps this file free of the interface's words.
+ */
+export function filesLabel(meta: string | undefined, many: (count: number) => string = (count) => `${count} files`): string {
   let files: MetaFile[] = [];
   try {
     files = parseMetaFiles(JSON.parse(meta ?? '{}')?.files);
@@ -166,7 +169,7 @@ export function filesLabel(meta: string | undefined): string {
     // Not JSON: no files to name.
   }
   if (files.length === 0) return '';
-  return files.length === 1 ? `📎 ${files[0].n}` : `📎 ${files.length} files`;
+  return files.length === 1 ? `📎 ${files[0].n}` : `📎 ${many(files.length)}`;
 }
 
 /** The type a checked picture is shown as, from its own first bytes: one of five picture types, else an opaque file. */

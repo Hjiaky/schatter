@@ -39,6 +39,7 @@ import {
 } from './protocol';
 import { parseMetaFiles, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
 import { loadJson, randomHex, saveJson, ulid } from './util';
+import { t, tn } from './i18n.svelte';
 
 export interface UiMessage extends Message {
   /** Sent optimistically, not yet confirmed by the server. */
@@ -433,8 +434,8 @@ export class ServerConn {
       this.fatal(
         'unreachable',
         mixed
-          ? 'This page is served over HTTPS and cannot connect to a server without HTTPS.'
-          : 'The server address is not valid.',
+          ? t('core.conn.httpsOnly')
+          : t('core.conn.badAddress'),
       );
       return;
     }
@@ -521,11 +522,11 @@ export class ServerConn {
     this.phase = 'hello';
     for (const m of this.members ? Object.values(this.members) : []) m.online = false;
     this.voice = {};
-    this.failPending('Connection lost before the server confirmed this message.');
+    this.failPending(t('core.conn.lostMessage'));
     if (wasReady) this.hooks.onDisconnected(this);
     if (this.disposed || this.status === 'needs_invite' || this.status === 'error') return;
     this.status = 'offline';
-    this.error = 'Server unreachable. Reconnecting…';
+    this.error = t('core.conn.unreachable');
     const delay = Math.min(30000, 1000 * 2 ** this.retry) * (0.75 + Math.random() * 0.5);
     this.retry = Math.min(this.retry + 1, 6);
     this.timer = setTimeout(() => this.connect(), delay);
@@ -578,7 +579,7 @@ export class ServerConn {
           this.invite = undefined;
           this.fatal(
             msg.code,
-            had ? 'That invite is not valid (anymore).' : 'This server is invite-only.',
+            had ? t('core.conn.inviteInvalid') : t('core.conn.inviteOnly'),
             'needs_invite',
           );
         } else if (msg.code === 'rate_limited') {
@@ -589,9 +590,9 @@ export class ServerConn {
           // would be refused again; without it, whoever already is a
           // member (the owner who kept the link) simply gets in.
           this.claim = undefined;
-          this.fatal(msg.code, msg.message || 'The server rejected the login.');
+          this.fatal(msg.code, msg.message || t('core.conn.rejectedLogin'));
         } else {
-          this.fatal(msg.code, msg.message || 'The server rejected the login.');
+          this.fatal(msg.code, msg.message || t('core.conn.rejectedLogin'));
         }
       }
       return;
@@ -864,12 +865,12 @@ export class ServerConn {
 
   private onChallenge(msg: Extract<ServerMsg, { t: 'challenge' }>): void {
     if (msg.v !== PROTOCOL_VERSION) {
-      this.fatal('version', `This server speaks protocol v${msg.v}; this client needs v${PROTOCOL_VERSION}.`);
+      this.fatal('version', t('core.conn.protocolVersion', { server: msg.v, client: PROTOCOL_VERSION }));
       return;
     }
     const proof = serverProofPayload(this.clientNonce, msg.nonce);
     if (!verify(msg.server.id, proof, msg.sig)) {
-      this.fatal('server_proof', 'The server could not prove its identity. Not connecting.');
+      this.fatal('server_proof', t('core.conn.serverProof'));
       return;
     }
     const pins = loadJson<Record<string, string>>(PINS_KEY, {});
@@ -877,8 +878,7 @@ export class ServerConn {
     if (pinned && pinned !== msg.server.id) {
       this.fatal(
         'identity_changed',
-        'The identity of this server has changed since you last connected. ' +
-          'This happens when a server is reinstalled, but it can also mean someone is impersonating it.',
+        t('core.conn.identityChanged'),
       );
       return;
     }
@@ -1229,10 +1229,10 @@ export class ServerConn {
     const meta = encodeMeta(this.has('mention') ? fields : { re: fields.re });
     const lim = this.info.limits;
     if (lim?.files_per_msg && (fields.files?.length ?? 0) > lim.files_per_msg) {
-      throw new Error(`A message carries at most ${lim.files_per_msg} files.`);
+      throw new Error(tn('core.msg.filesPerMsg', lim.files_per_msg));
     }
     if (lim && meta !== undefined && new TextEncoder().encode(meta).length > lim.meta) {
-      throw new Error('Too many files or mentions for one message.');
+      throw new Error(t('core.msg.metaTooBig'));
     }
     const sig = sign(
       identity,
@@ -1263,14 +1263,14 @@ export class ServerConn {
     const frame: ClientMsg = { t: 'send', channel: channelId, id, ts, content: text, sig };
     if (meta !== undefined) frame.meta = meta;
     if (!this.send(frame)) {
-      this.markFailed(id, 'Not connected to the server.');
+      this.markFailed(id, t('core.conn.notConnected'));
       return;
     }
     this.sendTimers.set(
       id,
       setTimeout(() => {
         this.sendTimers.delete(id);
-        this.markFailed(id, 'The server did not respond.');
+        this.markFailed(id, t('core.conn.noResponse'));
       }, SEND_TIMEOUT_MS),
     );
   }
@@ -1289,9 +1289,9 @@ export class ServerConn {
    */
   private async checkedBlob(hash: string, name: string): Promise<Blob> {
     const res = await fetch(this.fileUrl(hash, name)).catch(() => null);
-    if (!res?.ok) throw new Error('The file could not be loaded.');
+    if (!res?.ok) throw new Error(t('core.file.notLoaded'));
     const bytes = new Uint8Array(await res.arrayBuffer());
-    if ((await sha256Hex(bytes)) !== hash) throw new Error('This file is not what its sender signed.');
+    if ((await sha256Hex(bytes)) !== hash) throw new Error(t('core.file.notSigned'));
     return new Blob([bytes], { type: pictureType(bytes) });
   }
 
@@ -1355,7 +1355,7 @@ export class ServerConn {
   /** Asks for permission to upload as `id`; resolves with the address to PUT to. */
   private ticket(id: string, channel: string, size: number, sha256: string, signal: AbortSignal): Promise<string> {
     return new Promise<string>((ok, fail) => {
-      const timer = setTimeout(() => done(() => fail(new Error('The server did not respond.'))), SEND_TIMEOUT_MS);
+      const timer = setTimeout(() => done(() => fail(new Error(t('core.conn.noResponse')))), SEND_TIMEOUT_MS);
       const abort = () => done(() => fail(signal.reason));
       signal.addEventListener('abort', abort, { once: true });
       const done = (f: () => void) => {
@@ -1369,14 +1369,14 @@ export class ServerConn {
         fail: (e) => done(() => fail(e)),
       });
       if (!this.send({ t: 'file_begin', id, channel, size, sha256 })) {
-        done(() => fail(new Error('Not connected to the server.')));
+        done(() => fail(new Error(t('core.conn.notConnected'))));
       }
     });
   }
 
   /** Sends one blob in pieces, resuming where the server says it is. */
   private async transfer(channel: string, data: Blob, sha256: string, signal: AbortSignal, progress: (n: number) => void) {
-    if (data.size === 0) throw new Error('This file is empty.');
+    if (data.size === 0) throw new Error(t('core.file.empty'));
     signal.throwIfAborted();
     const id = ulid();
     try {
@@ -1395,13 +1395,13 @@ export class ServerConn {
     let tries = 0;
     for (;;) {
       signal.throwIfAborted();
-      if (at >= data.size) throw new Error('The server did not accept the file.');
+      if (at >= data.size) throw new Error(t('core.file.notAccepted'));
       let res: Response;
       try {
         res = await fetch(`${url}?at=${at}`, { method: 'PUT', body: data.slice(at, at + chunk), signal });
       } catch (e) {
         if (signal.aborted) throw e;
-        if (++tries >= 5) throw new Error('The connection to the server broke off.');
+        if (++tries >= 5) throw new Error(t('core.conn.brokeOff'));
         await new Promise((r) => setTimeout(r, 500 * tries));
         continue;
       }
@@ -1411,14 +1411,14 @@ export class ServerConn {
         tries = 0;
         progress(at);
       } else if (res.status === 409) {
-        if (++tries >= 5) throw new Error('The server and this client disagree about the upload.');
+        if (++tries >= 5) throw new Error(t('core.file.disagree'));
         at = Number(((await res.json().catch(() => ({}))) as { at?: number }).at ?? at);
       } else if (res.status === 404) {
-        throw new Error('The upload was interrupted. Try again.');
+        throw new Error(t('core.file.interrupted'));
       } else if (res.status === 422) {
-        throw new Error('The file was damaged on the way, or is not what was announced. Try again.');
+        throw new Error(t('core.file.damaged'));
       } else {
-        if (++tries >= 5) throw new Error(`The server refused the upload (${res.status}).`);
+        if (++tries >= 5) throw new Error(t('core.file.refusedStatus', { status: res.status }));
         await new Promise((r) => setTimeout(r, 500 * tries));
       }
     }
@@ -1463,8 +1463,8 @@ export class ServerConn {
     opts: { spoiler: boolean; onProgress(sent: number, of: number): void; signal: AbortSignal },
   ): Promise<MetaFile> {
     const max = this.info?.limits?.upload ?? 0;
-    if (!max) throw new Error('This server takes no uploads.');
-    if (file.size > max) throw new Error(`This file is larger than the ${Math.round(max / 1e6)} MB this server takes.`);
+    if (!max) throw new Error(t('core.file.noUploads'));
+    if (file.size > max) throw new Error(t('core.file.tooLarge', { limit: Math.round(max / 1e6) }));
     await this.uploadTurn(opts.signal);
     try {
       return await this.uploadNow(channelId, file, opts);
@@ -1532,9 +1532,9 @@ export class ServerConn {
       const item = log.items.find((x) => x.id === id);
       if (item && item.pending) {
         item.pending = false;
-        item.failed = reason || 'Sending failed.';
-        const t = this.sendTimers.get(id);
-        if (t) clearTimeout(t);
+        item.failed = reason || t('core.msg.sendingFailed');
+        const timer = this.sendTimers.get(id);
+        if (timer) clearTimeout(timer);
         this.sendTimers.delete(id);
         return true;
       }
@@ -1889,8 +1889,15 @@ export class ServerConn {
   subjectName(subject: string): string {
     const [kind, id] = [subject.slice(0, 1), subject.slice(2)];
     if (kind === 'u') return this.memberName(id);
-    if (kind === 'g') return this.groups.find((g) => g.id === id)?.name ?? 'a deleted group';
-    return { member: 'Everyone', mod: 'Moderators and up', admin: 'Admins', owner: 'The owner' }[id] ?? subject;
+    if (kind === 'g') return this.groups.find((g) => g.id === id)?.name ?? t('core.acl.deletedGroup');
+    return (
+      {
+        member: t('core.acl.everyone'),
+        mod: t('core.acl.modsUp'),
+        admin: t('core.acl.admins'),
+        owner: t('core.acl.owner'),
+      } as Record<string, string>
+    )[id] ?? subject;
   }
 
   /** Whether this server lets a member give up their membership. */
