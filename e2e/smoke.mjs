@@ -1251,7 +1251,7 @@ try {
       const box = nav.getBoundingClientRect();
       const out = [...nav.children].filter((t) => {
         const r = t.getBoundingClientRect();
-        return r.left < box.left - 0.5 || r.right > box.right + 0.5 || t.scrollWidth > t.clientWidth;
+        return r.left < box.left - 0.5 || r.right > box.right + 0.5 || t.scrollWidth > t.clientWidth || t.scrollHeight > t.clientHeight;
       });
       const pane = document.querySelector('[role="tabpanel"]').parentElement.parentElement;
       return out.length ? `tabs cut off: ${out.map((t) => t.textContent.trim())}` : pane.scrollWidth > pane.clientWidth ? 'the settings scroll sideways' : '';
