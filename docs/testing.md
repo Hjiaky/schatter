@@ -259,7 +259,8 @@ Built 2026-11-17, not deployed. A program played a test tone; nobody has heard i
 - [ ] **System notification.** B allows notifications, puts the tab in the background. A mentions
   B: the operating system shows a notification; clicking it opens the channel. Never tested.
 - [ ] **Formatting.** `**bold**`, `*italic*`, `` `code` ``, a fenced code block, a `> quote`, a
-  link, a list. Each looks right; the link opens in a new tab.
+  `||spoiler||`, a link. Each looks right; the spoiler shows its text when pressed; the link
+  opens in a new tab. There are no lists: a line that starts with `-` stays as typed.
 - [ ] **Jump to an old message.** Click the quoted line of a reply whose original is far up. The
   view jumps there and marks it; "jump to present" brings the newest messages back.
 - [ ] **Edit by keyboard.** Arrow up in an empty input box opens the last own message for editing;
@@ -274,7 +275,7 @@ Built 2026-11-17, not deployed. A program played a test tone; nobody has heard i
 - [ ] **Who may write to me.** B switches off "members may start a direct message with me". C
   cannot open a conversation with B; an existing one keeps working.
 - [ ] **Hidden from the owner.** B and C write to each other. A, the owner, finds the conversation
-  nowhere: not in the list, not in the log, not by search.
+  nowhere: not in the list, not in the log.
 - [ ] **Notice.** The start of a conversation says that it is private from members and readable by
   whoever runs the server.
 

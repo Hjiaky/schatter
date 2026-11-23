@@ -8,14 +8,16 @@ own, voice rooms that are simply there and fast) and of Discord (text channels
 with history, many communities in one client, join by link) and puts them in
 one small program.
 
-**Status: early.** The core works end to end — identity, invites, text, voice —
-but many everyday features are still missing. See the
-[roadmap](docs/ARCHITECTURE.md#roadmap).
+**Status: early.** What a community needs every day works end to end: text with
+files, direct messages, voice, screen sharing, moderation, a desktop app. Not
+built: camera video, search, end-to-end encryption, mobile apps, federation.
+See the [roadmap](docs/ARCHITECTURE.md#roadmap).
 
 ## What it does today
 
 - **One binary.** Server, voice engine and web client in a single executable.
-  One SQLite file for data. One port number (TCP for the app, UDP for voice).
+  One data directory: a SQLite file, and next to it the files people attach.
+  One port number (TCP for the app, UDP for voice).
 - **No accounts.** Your identity is a key pair created on your device. No
   e-mail, no password, nothing to register. The same identity works on every
   server, and you can back it up as a file.
@@ -28,9 +30,29 @@ but many everyday features are still missing. See the
   where the browser can capture it. Share as text (kept sharp) or as a game
   (kept smooth, 60 fps); resolution, frame rate and bitrate are your choice.
   Nobody receives a stream they did not click on.
-- **Text channels** with history, unread markers and signed messages: every
-  message carries its author's signature, so a server cannot forge them.
-- **Invites and roles.** Join by link. Owner, admins, members.
+- **Text channels** with history, unread markers that follow you to your
+  other devices, and signed messages: every message carries its author's
+  signature, so a server cannot forge them. Edit and delete, reply, react
+  with emoji, mention people. Bold, italic, code, quotes and spoilers.
+- **Files.** Attach files and pictures to a message, up to the size and the
+  quota the operator sets. Photos lose their location data before they are
+  sent, unless you switch that off. Moderators sort a channel's files into
+  folders, rename and delete them.
+- **Direct messages** between two members of a server. No other member sees
+  them, whatever their role; they are stored in plain text, so whoever runs
+  the server could read them, and the app says so.
+- **Invites, roles and moderation.** Join by link. Owner, admins, moderators,
+  members. Time out, kick, ban; each such step is signed by whoever took it
+  and kept in an audit log.
+- **Private channels.** For each channel, who may see it, write, react,
+  attach, speak or share: everyone, or exactly the people, groups and roles
+  on its list. Admins see every channel.
+- **Pictures and a soundboard.** A picture for each member and for the
+  server; sounds that play into the voice channel you are in.
+- **A desktop app** for Linux and Windows around the same client: a tray
+  icon, keys for mute and deafen that work in other programs, notifications.
+  A server can hand it out; see [below](#desktop-app-releases).
+- **English and German.**
 - **Nothing phones home.** No telemetry, CDN, external fonts or external
   STUN/TURN servers.
 
