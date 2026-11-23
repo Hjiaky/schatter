@@ -91,14 +91,14 @@ See [what is and is not quantum-resistant](docs/ARCHITECTURE.md#encryption).
 | Flag | Environment | Default | |
 |---|---|---|---|
 | `--listen` | `SCHATTER_LISTEN` | `0.0.0.0:4747`, or `:443` with HTTPS | HTTP(S) and WebSocket address |
-| `--domain` | `SCHATTER_DOMAIN` | | Domain name; turns on HTTPS with an automatic certificate |
+| `--domain` | `SCHATTER_DOMAIN` | | Domain name, or several with commas between them; turns on HTTPS with an automatic certificate. People can log in through each |
 | `--acme-email` | `SCHATTER_ACME_EMAIL` | | Contact address given to the certificate authority |
 | `--acme-staging` | `SCHATTER_ACME_STAGING` | off | Use Let's Encrypt's test environment |
 | `--tls-self-signed` | `SCHATTER_TLS_SELF_SIGNED` | off | HTTPS with a generated self-signed certificate |
 | `--tls-cert`, `--tls-key` | `SCHATTER_TLS_CERT`, `SCHATTER_TLS_KEY` | | HTTPS with your own certificate (PEM) |
 | `--data-dir` | `SCHATTER_DATA` | `data` | Where the database and certificates live |
 | `--name` | `SCHATTER_NAME` | `Schatter` | Server name on first start |
-| `--public-url` | `SCHATTER_PUBLIC_URL` | derived from `--domain` | Public base URL, e.g. `https://chat.example.org` |
+| `--public-url` | `SCHATTER_PUBLIC_URL` | derived from the first `--domain` | Public base URL, e.g. `https://chat.example.org` |
 | `--voice-port` | `SCHATTER_VOICE_PORT` | same as the HTTP(S) port | UDP port for voice |
 | `--voice-ip` | `SCHATTER_VOICE_IP` | all local IPv4 addresses | Address(es) clients reach voice on; set to your public IP behind NAT |
 | `--open` | `SCHATTER_OPEN` | off | Let anyone join without an invite |

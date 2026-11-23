@@ -388,9 +388,9 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Member> {
         return Err(Reject::bad("Invalid host."));
     }
     // Binding the signature to our host stops another server from relaying
-    // this login to us.
+    // this login to us. With several domains, each of them is our host.
     if let Some(expected) = app.cfg.public_host()
-        && !host.eq_ignore_ascii_case(expected)
+        && !app.cfg.is_own_host(host)
     {
         return Err(Reject::new(
             "bad_signature",

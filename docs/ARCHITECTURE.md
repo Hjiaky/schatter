@@ -123,8 +123,9 @@ client                                   server
   id for that address (trust on first use); a changed id is refused.
 - `auth.sig` is the user's signature over
   `schatter-auth-v1\n{server_id}\n{host}\n{Ns}`, where `host` is the address the
-  client believes it is talking to. With `--public-url` set, the server only
-  accepts its own host, so a rogue server cannot relay a login to another one.
+  client believes it is talking to. With `--public-url` or `--domain` set,
+  the server only accepts its own host (with several domains, each of them),
+  so a rogue server cannot relay a login to another one.
 - New identities need an invite code unless the server is `--open`. On first
   start the server prints a one-time claim link; whoever opens it becomes the
   owner (TeamSpeak's privilege key, as a link).

@@ -581,6 +581,98 @@ async fn https_refuses_a_client_that_offers_only_tls_1_2() {
         .expect("TLS handshake");
 }
 
+/// Logs a new identity in over the server's own HTTPS, with a login signed
+/// for `host`, as a browser makes it that opened the page there. Returns
+/// the server's verdict.
+async fn login_over_https(server: &TestServer, host: &str) -> Value {
+    use std::sync::Arc;
+    use tokio_rustls::rustls::pki_types::pem::PemObject;
+    use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
+    use tokio_rustls::rustls::{self, ClientConfig, RootCertStore};
+
+    let mut roots = RootCertStore::empty();
+    for cert in CertificateDer::pem_file_iter(server.dir.join("tls/cert.pem")).unwrap() {
+        roots.add(cert.unwrap()).unwrap();
+    }
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let tcp = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    let tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await
+        .expect("TLS handshake");
+    let (mut ws, _) = tokio_tungstenite::client_async("ws://localhost/ws", tls)
+        .await
+        .unwrap();
+    let next = async |ws: &mut tokio_tungstenite::WebSocketStream<_>, frame: Value| -> Value {
+        ws.send(Message::Text(frame.to_string().into()))
+            .await
+            .unwrap();
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await
+                .expect("timed out waiting for a frame")
+                .expect("connection closed")
+                .unwrap();
+            if let Message::Text(text) = msg {
+                return serde_json::from_str(text.as_str()).unwrap();
+            }
+        }
+    };
+
+    let key = new_key();
+    let nonce = auth::random_hex::<32>();
+    let challenge = next(&mut ws, json!({"t": "hello", "nonce": nonce})).await;
+    assert_eq!(challenge["t"], "challenge");
+    let server_id = challenge["server"]["id"].as_str().unwrap();
+    let payload = auth::auth_payload(server_id, host, challenge["nonce"].as_str().unwrap());
+    let auth = json!({
+        "t": "auth", "user": hex::encode(key.verifying_key().to_bytes()),
+        "sig": hex::encode(key.sign(payload.as_bytes()).to_bytes()),
+        "name": "Ada", "host": host,
+    });
+    next(&mut ws, auth).await
+}
+
+/// `--domain` takes several names. The certificate is for all of them, so
+/// people arrive through all of them, and a login made at any of them is a
+/// login to this server. One made anywhere else is still worth nothing here.
+#[tokio::test]
+async fn a_login_is_taken_through_each_of_the_server_s_domains() {
+    let domains = "--domain=one.example,two.example";
+    let server = start(&["--open", "--tls-self-signed", domains]).await;
+    let port = server.addr.port();
+    for own in ["one.example", "two.example", "TWO.example"] {
+        let verdict = login_over_https(&server, &format!("{own}:{port}")).await;
+        assert_eq!(verdict["t"], "ready", "{own}: {verdict}");
+    }
+    for other in [
+        format!("three.example:{port}"),
+        format!("two.example.evil.example:{port}"),
+        // Its name, on a port it is not reached at.
+        "two.example".to_owned(),
+        format!("two.example:{}", port.wrapping_add(1)),
+        format!("localhost:{port}"),
+    ] {
+        let verdict = login_over_https(&server, &other).await;
+        assert_eq!(verdict["code"], "bad_signature", "{other}: {verdict}");
+    }
+
+    // A public URL that is none of the domains is the one address there is.
+    let url = "--public-url=https://chat.example";
+    let server = start(&["--open", "--tls-self-signed", domains, url]).await;
+    let verdict = login_over_https(&server, "chat.example").await;
+    assert_eq!(verdict["t"], "ready", "{verdict}");
+    for other in ["one.example", "two.example"] {
+        let verdict = login_over_https(&server, other).await;
+        assert_eq!(verdict["code"], "bad_signature", "{other}: {verdict}");
+    }
+}
+
 #[tokio::test]
 async fn signed_actions_leaving_and_message_metadata() {
     let server = start(&[]).await;
