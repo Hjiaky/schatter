@@ -570,6 +570,20 @@ try {
   for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
   step('joining the group opens the channel, with its history and topic');
 
+  // A name picked from the list belongs to the draft it was picked in: something sent in
+  // another channel in between does not turn it back into plain text.
+  await gus.getByTestId('composer').pressSequentially('Held back for @Oli');
+  await gus.getByTestId('mention-list').getByText('@Olivia').waitFor();
+  await gus.getByTestId('composer').press('Enter');
+  await gus.getByTestId('channel-hideout').click();
+  await say(gus, 'Meanwhile in the hideout.');
+  await messageRow(gus, 'Meanwhile in the hideout.').waitFor();
+  await gus.getByTestId('channel-general').click();
+  await waitFor('the draft to be back', async () => (await gus.getByTestId('composer').inputValue()) === 'Held back for @Olivia ');
+  await gus.getByTestId('composer').press('Enter');
+  await messageRow(olivia, 'Held back for').locator('.at.me').waitFor();
+  step('a mention picked in a draft is still one after a message sent in another channel');
+
   // --- a direct message ---------------------------------------------------
   await gus.getByTestId(`member-${oliviaId}`).click();
   await gus.getByTestId('member-message').click();

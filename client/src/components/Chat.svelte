@@ -1,3 +1,18 @@
+<script module lang="ts">
+  /** Someone chosen from the list while typing `@`. */
+  interface Pick {
+    label: string;
+    /** A member id, or everyone / everyone online. */
+    id?: string;
+    group?: 'all' | 'here';
+  }
+
+  // Unsent text by server and channel, each with the people picked in it: a name in a draft
+  // means nobody without its pick. Kept outside the view, which is built anew for every server
+  // looked at, and gone with the page.
+  const drafts = new Map<string, { text: string; picks: Pick[] }>();
+</script>
+
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import { app } from '../lib/app.svelte';
@@ -44,7 +59,6 @@
   let scroller = $state<HTMLDivElement>();
   let input = $state<HTMLTextAreaElement>();
   let draft = $state('');
-  let drafts: Record<string, string> = {};
 
   // Plain (non-reactive) scroll bookkeeping.
   let stick = true;
@@ -70,14 +84,10 @@
   /** Whether a reply also pings the person it answers. */
   let replyPing = $state(true);
 
-  // Mentions. The textarea shows `@Name`; what is sent says who is meant.
-  interface Pick {
-    label: string;
-    /** A member id, or everyone / everyone online. */
-    id?: string;
-    group?: 'all' | 'here';
-  }
+  // Mentions. The textarea shows `@Name`; what is sent says who is meant. The picks belong to
+  // the text in the composer and are put aside and brought back with it.
   let picks: Pick[] = [];
+  let picksBeforeEdit: Pick[] = [];
   let suggest = $state<{ start: number; end: number; query: string } | null>(null);
   let suggestAt = $state(0);
 
@@ -175,8 +185,12 @@
 
   function startEdit(m: UiMessage) {
     replyTo = null;
-    if (!editing) beforeEdit = draft;
+    if (!editing) {
+      beforeEdit = draft;
+      picksBeforeEdit = picks;
+    }
     editing = m;
+    picks = [];
     draft = showMentions(m.content);
     input?.focus();
   }
@@ -185,6 +199,7 @@
     if (!editing) return;
     editing = null;
     draft = beforeEdit;
+    picks = picksBeforeEdit;
   }
 
   // An edit the server refused comes back into the composer, with what was typed.
@@ -269,12 +284,17 @@
     return () => ro.disconnect();
   });
 
-  // Remember unsent text per channel.
+  // Remember unsent text per channel, with its picks.
   $effect.pre(() => {
-    const id = channel.id;
-    draft = drafts[id] ?? '';
+    const key = `${conn.base}\n${channel.id}`;
+    const kept = drafts.get(key);
+    draft = kept?.text ?? '';
+    picks = kept?.picks ?? [];
     return () => {
-      drafts[id] = draft;
+      // An edit under way is not the draft: what was there before it is.
+      const left = editing ? { text: beforeEdit, picks: picksBeforeEdit } : { text: draft, picks };
+      if (left.text) drafts.set(key, left);
+      else drafts.delete(key);
     };
   });
 
@@ -386,7 +406,6 @@
     if (editing) {
       conn.editMessage(editing, content);
       cancelEdit();
-      picks = [];
       return;
     }
     // Writing something means being back in the present.
