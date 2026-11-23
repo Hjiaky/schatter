@@ -39,6 +39,7 @@ export default {
   'chat.attach': 'Attach files',
   'chat.jumpPresent': 'You are looking at older messages. <link>Jump to present</link>',
   'chat.preview.deleted': 'Original message was deleted',
+  'chat.preview.unsigned': 'The signature of the original message could not be verified',
   'chat.filesMost_one': 'A message carries at most {count} file.',
   'chat.filesMost_other': 'A message carries at most {count} files.',
   'chat.file.empty': '{name} is empty.',

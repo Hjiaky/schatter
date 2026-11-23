@@ -204,6 +204,7 @@
     const p = conn.preview(channel.id, id);
     if (p === undefined) return '…';
     if (p === null) return t('chat.preview.deleted');
+    if (p === 'unsigned') return t('chat.preview.unsigned');
     return `${conn.memberName(p.author)}: ${p.content ? plainText(p.content, nameOf).slice(0, 140) : filesLabel(p.meta)}`;
   }
 

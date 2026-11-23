@@ -587,6 +587,17 @@ try {
   await posing.context().close();
   step('a server that proves one identity and then names another is refused, and its pin stays');
 
+  // The original of a reply that is not loaded comes by itself, in a `messages` frame; this
+  // server gives it other words. The honest case is the reply to the anchor further up.
+  const misquoted = await liedTo((frame) => {
+    if (frame.t === 'messages') for (const m of frame.messages) m.content = 'I never said this.';
+  });
+  const misquote = messageRow(misquoted, 'Back to the anchor.').getByTestId('reply-quote');
+  await misquote.filter({ hasText: 'could not be verified' }).waitFor();
+  if ((await misquoted.getByText('I never said this.').count()) !== 0) throw new Error('words the server made up are shown as the author\'s');
+  await misquoted.context().close();
+  step('a reply does not show words the server made up for its original');
+
   // --- a private channel --------------------------------------------------
   await olivia.getByTestId('server-menu').click();
   await olivia.getByTestId('menu-groups').click();

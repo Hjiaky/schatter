@@ -93,8 +93,11 @@ function decodeMeta(meta: string | undefined): MetaFields {
   }
 }
 
-/** What is shown of a message someone replied to; null if it is gone. */
-export type Preview = { author: string; content: string; meta?: string } | null;
+/**
+ * What is shown of a message someone replied to; null if it is gone, `unsigned` if what the
+ * server sent for it is not what its author signed.
+ */
+export type Preview = { author: string; content: string; meta?: string } | 'unsigned' | null;
 
 type Cursor = 'newest' | 'before' | 'after' | 'around';
 
@@ -241,8 +244,11 @@ export class ServerConn {
   private buffered = new Map<string, Message[]>();
   /** Which page the history request in flight asked for, per channel. */
   private historyCursor = new Map<string, Cursor>();
-  private askedPreviews = new Set<string>();
+  /** The messages we asked for to show above a reply, with the channel we asked in. */
+  private askedPreviews = new Map<string, string>();
   private previewQueue = new Map<string, string[]>();
+  /** Answers to that, waiting for their signature to be checked. */
+  private previewChecks: Message[] = [];
   private jumpTarget: string | null = null;
   private verifyQueue: { channel: string; id: string }[] = [];
   private verifyScheduled = false;
@@ -658,8 +664,16 @@ export class ServerConn {
         else delete this.prefs[msg.scope];
         break;
       case 'messages':
-        for (const m of msg.messages) this.previews[m.id] = { author: m.author, content: m.content, meta: m.meta };
-        for (const id of msg.gone) this.previews[id] = null;
+        // Shown as the author's words, so each is checked like a message in the log first; until
+        // then the reply shows that its original is on the way. Only what was asked for is taken,
+        // and only for the channel it was asked in.
+        for (const m of msg.messages) {
+          if (this.askedPreviews.get(m.id) !== msg.channel || Object.hasOwn(this.previews, m.id)) continue;
+          if (this.previewChecks.some((x) => x.id === m.id)) continue;
+          this.previewChecks.push({ ...m, channel: msg.channel });
+        }
+        this.scheduleVerify();
+        for (const id of msg.gone) if (this.askedPreviews.get(id) === msg.channel) this.previews[id] = null;
         break;
       case 'edited': {
         const item = this.logs[msg.channel]?.items.find((x) => x.id === msg.id);
@@ -670,7 +684,18 @@ export class ServerConn {
           item.verified = null;
           this.queueVerify(msg.channel, msg.id);
         }
-        if (this.previews[msg.id]) this.previews[msg.id] = { ...this.previews[msg.id]!, content: msg.content, meta: msg.meta };
+        // A preview follows the edit only if its author signed the new text; the frame does not
+        // name the author, the preview does.
+        const shown = this.previews[msg.id];
+        if (shown && shown !== 'unsigned') {
+          const payload = editPayload(this.info?.id ?? '', msg.channel, msg.id, msg.edit.ts, msg.meta ?? '', msg.content);
+          this.previews[msg.id] = verify(shown.author, payload, msg.edit.sig)
+            ? { author: shown.author, content: msg.content, meta: msg.meta }
+            : 'unsigned';
+        }
+        // One whose check has not run yet is checked as edited.
+        const waiting = this.previewChecks.find((x) => x.id === msg.id);
+        if (waiting) Object.assign(waiting, { content: msg.content, meta: msg.meta, edit: msg.edit });
         this.edits.delete(msg.id);
         break;
       }
@@ -969,6 +994,7 @@ export class ServerConn {
       this.nameQueue = [];
       this.askedPreviews.clear();
       this.previewQueue.clear();
+      this.previewChecks = [];
       this.previews = {};
       this.jumpTarget = null;
       this.leaveId = null;
@@ -1040,15 +1066,20 @@ export class ServerConn {
   /** What to show for the message `id` that something in `channel` replies to. */
   preview(channel: string, id: string): Preview | undefined {
     const loaded = this.logs[channel]?.items.find((x) => x.id === id);
-    if (loaded) return { author: loaded.author, content: loaded.content, meta: loaded.meta };
-    if (id in this.previews) return this.previews[id];
+    if (loaded) {
+      // What is loaded is checked in the log, where a wrong signature is flagged on the message itself.
+      if (loaded.verified === false) return 'unsigned';
+      return { author: loaded.author, content: loaded.content, meta: loaded.meta };
+    }
+    // `in` is what the view follows; an id can also be a name every object knows, which is no preview.
+    if (id in this.previews && Object.hasOwn(this.previews, id)) return this.previews[id];
     this.wantPreview(channel, id);
     return undefined;
   }
 
   private wantPreview(channel: string, id: string): void {
     if (this.askedPreviews.has(id)) return;
-    this.askedPreviews.add(id);
+    this.askedPreviews.set(id, channel);
     const queue = this.previewQueue.get(channel) ?? [];
     this.previewQueue.set(channel, queue);
     if (queue.push(id) > 1) return;
@@ -1584,9 +1615,25 @@ export class ServerConn {
 
   private queueVerify(channel: string, id: string): void {
     this.verifyQueue.push({ channel, id });
+    this.scheduleVerify();
+  }
+
+  private scheduleVerify(): void {
     if (this.verifyScheduled) return;
     this.verifyScheduled = true;
     setTimeout(() => this.runVerify(), 0);
+  }
+
+  /** Whether the author signed this message as it stands: the original, or its last edit. */
+  private signed(serverId: string, m: Message): boolean {
+    if (m.edit) {
+      return verify(m.author, editPayload(serverId, m.channel, m.id, m.edit.ts, m.meta ?? '', m.content), m.edit.sig);
+    }
+    const payload =
+      m.meta === undefined
+        ? messagePayload(serverId, m.channel, m.id, m.ts, m.content)
+        : messagePayloadV2(serverId, m.channel, m.id, m.ts, m.meta, m.content);
+    return verify(m.author, payload, m.sig);
   }
 
   /** Verify signatures in small time slices so long histories never block the UI. */
@@ -1597,18 +1644,14 @@ export class ServerConn {
       const job = this.verifyQueue.pop()!; // newest (visible) first
       const item = this.logs[job.channel]?.items.find((x) => x.id === job.id);
       if (!item || item.verified !== null) continue;
-      if (item.edit) {
-        const payload = editPayload(serverId, item.channel, item.id, item.edit.ts, item.meta ?? '', item.content);
-        item.verified = verify(item.author, payload, item.edit.sig);
-        continue;
-      }
-      const payload =
-        item.meta === undefined
-          ? messagePayload(serverId, item.channel, item.id, item.ts, item.content)
-          : messagePayloadV2(serverId, item.channel, item.id, item.ts, item.meta, item.content);
-      item.verified = verify(item.author, payload, item.sig);
+      item.verified = this.signed(serverId, item);
     }
-    if (serverId && this.verifyQueue.length > 0) {
+    // The originals of replies come after what is in the log itself.
+    while (serverId && this.previewChecks.length > 0 && performance.now() - start < 8) {
+      const m = this.previewChecks.shift()!;
+      this.previews[m.id] = this.signed(serverId, m) ? { author: m.author, content: m.content, meta: m.meta } : 'unsigned';
+    }
+    if (serverId && this.verifyQueue.length + this.previewChecks.length > 0) {
       setTimeout(() => this.runVerify(), 0);
     } else {
       this.verifyScheduled = false;

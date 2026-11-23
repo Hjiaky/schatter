@@ -42,6 +42,7 @@ const de: Record<keyof typeof en, string> = {
   'chat.attach': 'Dateien anhängen',
   'chat.jumpPresent': 'Du schaust dir ältere Nachrichten an. <link>Zu den neuesten springen</link>',
   'chat.preview.deleted': 'Die Originalnachricht wurde gelöscht',
+  'chat.preview.unsigned': 'Die Signatur der Originalnachricht konnte nicht geprüft werden',
   'chat.filesMost_one': 'Eine Nachricht enthält höchstens {count} Datei.',
   'chat.filesMost_other': 'Eine Nachricht enthält höchstens {count} Dateien.',
   'chat.file.empty': '{name} ist leer.',
