@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
 members = ["proto", "core", "server"]
+# Experiments with their own dependencies (a GUI toolkit needs system
+# libraries the server and the core do not).
+exclude = ["spikes"]
 
 [workspace.package]
 version = "0.1.0"

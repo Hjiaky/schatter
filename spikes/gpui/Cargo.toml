@@ -1,0 +1,20 @@
+[package]
+name = "schatter-gpui-spike"
+description = "Can GPUI carry Schatter's interface? A throwaway that answers three questions; see README.md"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[dependencies]
+gpui = "0.2.2"
+image = { version = "0.25", default-features = false }
+log = "0.4"
+
+# The desktop around the window, which GPUI leaves to others.
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+global-hotkey = "0.10"
+
+[profile.release]
+debug = false
