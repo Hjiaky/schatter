@@ -279,6 +279,12 @@ port to open. Behind NAT, set `--voice-ip` to the public address.
 Loss concealment, jitter buffering, echo cancellation and noise suppression
 happen in the clients (Opus in-band FEC and DTX are enabled).
 
+Two things silence someone in a channel, and `voice_state` says which:
+`listen_only`, when the channel does not let them speak, and `gagged`, when a
+moderator muted them. They are told apart because a moderator can lift only
+the second. Either way the server passes on nothing that person sends, a
+screen included: `screen_start` is refused, and a share that is running ends.
+
 ### Screen sharing
 
 A screen share is two more tracks on the sharer's existing voice connection:

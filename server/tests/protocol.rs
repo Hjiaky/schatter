@@ -5578,6 +5578,169 @@ async fn a_refusal_in_voice_says_what_was_refused() {
     assert_eq!(refused["ref"], "screen_start");
 }
 
+impl Client {
+    /// The next voice state of `user` that this client is told.
+    async fn voice_state_of(&mut self, user: &str) -> Value {
+        loop {
+            let frame = self.recv_t("voice_state").await;
+            if frame["state"]["user"] == user {
+                return frame["state"].clone();
+            }
+        }
+    }
+
+    /// Asks to share a screen and returns the refusal.
+    async fn share_refused(&mut self) -> Value {
+        self.send(json!({"t": "screen_start", "audio": false}))
+            .await;
+        let refused = self.recv_t("error").await;
+        assert_eq!(refused["ref"], "screen_start", "{refused}");
+        refused
+    }
+}
+
+/// How often `kind` stands in the audit log.
+async fn audited(reader: &mut Client, kind: &str) -> usize {
+    reader.send(json!({"t": "audit_get"})).await;
+    reader.recv_t("audit").await["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["act"].as_str().unwrap().contains(kind))
+        .count()
+}
+
+#[tokio::test]
+async fn listen_only_and_a_moderator_s_mute_are_told_apart() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    let lounge = channel_id(&ready, "voice");
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let offer = include_str!("fixtures/chrome_offer.sdp");
+    let speak = |subjects: Value| json!({"k": "acl_set", "channel": lounge, "perm": "speak", "subjects": subjects});
+
+    // Only Max may speak in the lounge. Mia may still join, and everyone is
+    // told why she is not heard: the channel, not a moderator.
+    owner.acted(speak(json!([format!("u:{}", max.id)]))).await;
+    mia.send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+        .await;
+    let state = max.voice_state_of(&mia.id).await;
+    assert_eq!(state["channel"], lounge.as_str());
+    assert_eq!(state["listen_only"], true, "{state}");
+    assert_eq!(state["gagged"], Value::Null, "{state}");
+
+    // Her client offers no share. One that asks anyway is refused, instead
+    // of announced to everyone and then shown to nobody.
+    assert_eq!(mia.share_refused().await["code"], "forbidden");
+    max.expect_no("voice_state").await;
+
+    // There is no mute to lift: lifting it changes nothing, so it is
+    // refused, told to nobody and not logged.
+    let unmute = json!({"k": "voice_mute", "user": mia.id, "on": false});
+    assert_eq!(owner.refused(unmute.clone()).await, "bad_request");
+    max.expect_no("voice_state").await;
+    assert_eq!(audited(&mut owner, "voice_mute").await, 0);
+
+    // A moderator's mute comes on top, and is told as that.
+    let mute = json!({"k": "voice_mute", "user": mia.id, "on": true});
+    owner.acted(mute.clone()).await;
+    let state = max.voice_state_of(&mia.id).await;
+    assert_eq!(state["gagged"], true, "{state}");
+    assert_eq!(state["listen_only"], true, "{state}");
+    // Whoever arrives now is told both as well.
+    let (_late, ready) = again(&server, &max.key, "Max").await;
+    let listed = ready["voice"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["user"] == mia.id.as_str())
+        .unwrap();
+    assert_eq!(listed["gagged"], true, "{listed}");
+    assert_eq!(listed["listen_only"], true, "{listed}");
+    // Muting the muted is nothing either.
+    assert_eq!(owner.refused(mute).await, "bad_request");
+    max.expect_no("voice_state").await;
+    assert_eq!(audited(&mut owner, "voice_mute").await, 1);
+
+    // The channel lets her speak again; the moderator's mute stands, and
+    // with it the refusal to share.
+    owner.acted(speak(Value::Null)).await;
+    let state = max.voice_state_of(&mia.id).await;
+    assert_eq!(state["gagged"], true, "{state}");
+    assert_eq!(state["listen_only"], Value::Null, "{state}");
+    assert_eq!(mia.share_refused().await["code"], "forbidden");
+
+    // Lifted, she is as everyone else, and her share is announced.
+    owner.acted(unmute.clone()).await;
+    let state = max.voice_state_of(&mia.id).await;
+    assert_eq!(state["gagged"], Value::Null, "{state}");
+    assert_eq!(state["listen_only"], Value::Null, "{state}");
+    mia.send(json!({"t": "screen_start", "audio": false})).await;
+    assert_eq!(max.voice_state_of(&mia.id).await["screen"], true);
+    assert_eq!(owner.refused(unmute).await, "bad_request");
+    assert_eq!(audited(&mut owner, "voice_mute").await, 2);
+}
+
+#[tokio::test]
+async fn a_share_ends_when_its_owner_is_silenced() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    let lounge = channel_id(&ready, "voice");
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let offer = include_str!("fixtures/chrome_offer.sdp");
+    for member in [&mut max, &mut mia] {
+        member
+            .send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+            .await;
+        member.recv_t("voice_answer").await;
+    }
+    assert_eq!(max.voice_state_of(&mia.id).await["screen"], false);
+    let watched = async |mia: &mut Client, max: &mut Client| {
+        mia.send(json!({"t": "screen_start", "audio": false})).await;
+        assert_eq!(max.voice_state_of(&mia.id).await["screen"], true);
+        max.send(json!({"t": "screen_watch", "user": mia.id, "watch": true}))
+            .await;
+        let state = max.voice_state_of(&mia.id).await;
+        assert_eq!(state["viewers"], json!([max.id]), "{state}");
+    };
+
+    // Muted by a moderator while sharing: the engine would drop the picture
+    // like the voice. The share ends where everyone sees it, in the one
+    // frame that tells of the mute, and has no viewers left.
+    watched(&mut mia, &mut max).await;
+    owner
+        .acted(json!({"k": "voice_mute", "user": mia.id, "on": true}))
+        .await;
+    let state = max.voice_state_of(&mia.id).await;
+    assert_eq!(state["screen"], false, "{state}");
+    assert_eq!(state["gagged"], true, "{state}");
+    assert_eq!(state["viewers"], Value::Null, "{state}");
+    max.expect_no("voice_state").await;
+    // A client that goes on as if nothing had happened is refused.
+    assert_eq!(mia.share_refused().await["code"], "forbidden");
+    owner
+        .acted(json!({"k": "voice_mute", "user": mia.id, "on": false}))
+        .await;
+    assert_eq!(max.voice_state_of(&mia.id).await["gagged"], Value::Null);
+
+    // The same when the channel stops letting her speak, though she may
+    // still share by its list.
+    watched(&mut mia, &mut max).await;
+    owner
+        .acted(json!({"k": "acl_set", "channel": lounge, "perm": "speak",
+                      "subjects": [format!("u:{}", max.id)]}))
+        .await;
+    let state = max.voice_state_of(&mia.id).await;
+    assert_eq!(state["screen"], false, "{state}");
+    assert_eq!(state["listen_only"], true, "{state}");
+    assert_eq!(state["viewers"], Value::Null, "{state}");
+    max.expect_no("voice_state").await;
+    assert_eq!(mia.share_refused().await["code"], "forbidden");
+    // Max, who may speak, shares as before.
+    max.send(json!({"t": "screen_start", "audio": false})).await;
+    assert_eq!(mia.voice_state_of(&max.id).await["screen"], true);
+}
+
 #[tokio::test]
 async fn a_ticket_is_good_for_one_piece_at_a_time() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

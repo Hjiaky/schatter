@@ -1243,8 +1243,12 @@ impl Conn {
             ClientMsg::ScreenStart { audio } => (|| {
                 self.limit(&self.budgets.voice)?;
                 active(&me)?;
+                // Nothing a silenced member sends is passed on: their share
+                // would be announced to everyone and shown to nobody.
                 if let Some(channel) = app.voice_channel_of(&self.user)
-                    && !app.allowed(&me, Perm::Share, &channel)
+                    && (!app.allowed(&me, Perm::Share, &channel)
+                        || !app.allowed(&me, Perm::Speak, &channel)
+                        || app.voice_silenced(&self.user))
                 {
                     return Err(Reject::forbidden());
                 }

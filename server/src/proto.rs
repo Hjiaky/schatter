@@ -517,6 +517,10 @@ pub struct VoiceState {
     /// Muted by a moderator: nothing they send is passed on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub gagged: bool,
+    /// The channel lets them listen, not speak: nothing they send is passed
+    /// on. Apart from `gagged`, because a moderator can lift only that.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub listen_only: bool,
     /// Who chose to watch this user's screen, by user id.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub viewers: Vec<String>,
