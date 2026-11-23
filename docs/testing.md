@@ -11,7 +11,7 @@ permissions, direct messages, moderation), `pnpm --dir client test` (the five ch
 offer and version rules; `gate.check.mjs`, the voice gate with made-up sounds), `pnpm --dir client check`
 (types; no style outside the design tokens; every theme readable with any accent; every text
 translated, none written into markup) and
-`node e2e/smoke.mjs` (63 steps in two to three browsers, with fake microphone and screen).
+`node e2e/smoke.mjs` (83 steps in two to three browsers, with fake microphone and screen).
 
 The browser test needs Playwright and its Chromium, once: `pnpm --dir e2e install
 --frozen-lockfile`, then `pnpm --dir e2e exec playwright install chromium`. `e2e/package.json`
