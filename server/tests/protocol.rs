@@ -4962,6 +4962,123 @@ async fn an_action_said_again_is_confirmed_though_it_cannot_be_done_again() {
     assert_eq!(status, "member");
 }
 
+/// A refusal names what is wrong with a name. One that holds a character
+/// nobody can see (the joiner inside many emoji is one) is told so, and
+/// not sent looking at its length, which is fine.
+#[tokio::test]
+async fn a_name_refused_for_what_cannot_be_seen_is_told_so() {
+    let (server, mut owner, _ready, mut others) = server_with(&["Mo"]).await;
+    let mo = &mut others[0];
+    // A woman and a laptop, made one emoji by U+200D between them.
+    let joined = "Ada \u{1F469}\u{200D}\u{1F4BB}";
+    let long = "x".repeat(49);
+    let unseen = |refusal: &Value| {
+        assert_eq!(refusal["code"], "bad_request", "{refusal}");
+        let message = refusal["message"].as_str().unwrap();
+        assert!(message.contains("invisible"), "{message}");
+        assert!(!message.contains("characters."), "{message}");
+        // Nothing of what was sent is said back.
+        assert!(!message.contains('\u{200D}'), "{message}");
+    };
+    let too_long = |refusal: &Value, most: &str| {
+        assert_eq!(refusal["code"], "bad_request", "{refusal}");
+        let message = refusal["message"].as_str().unwrap();
+        assert!(message.contains(most), "{message}");
+        assert!(!message.contains("invisible"), "{message}");
+    };
+
+    // Joining.
+    let code = owner.invite().await;
+    for (name, invisible) in [(joined, true), (long.as_str(), false)] {
+        let join = Join {
+            name,
+            invite: Some(&code),
+            ..Default::default()
+        };
+        let (_, verdict) = Client::connect(&server, new_key(), join).await;
+        if invisible {
+            unseen(&verdict);
+        } else {
+            too_long(&verdict, "1–32");
+        }
+    }
+
+    // Taking another name.
+    mo.send(json!({"t": "set_name", "name": joined})).await;
+    unseen(&mo.recv_t("error").await);
+    mo.send(json!({"t": "set_name", "name": long})).await;
+    too_long(&mo.recv_t("error").await, "1–32");
+
+    // Channels, groups and the server itself.
+    for act in [
+        json!({"k": "channel_create", "name": joined, "kind": "text"}),
+        json!({"k": "group_create", "name": joined}),
+        json!({"k": "server_update", "name": joined}),
+    ] {
+        owner.act(act).await;
+        unseen(&owner.recv_t("error").await);
+    }
+    owner
+        .act(json!({"k": "channel_create", "name": long, "kind": "text"}))
+        .await;
+    too_long(&owner.recv_t("error").await, "1–48");
+}
+
+/// "4 weeks" is the longest timeout there is, and its end is a time on the
+/// moderator's clock. One that runs a little ahead of the server's must not
+/// turn the longest timeout into one that is too long.
+#[tokio::test]
+async fn the_longest_timeout_allows_for_a_clock_that_runs_ahead() {
+    let (_server, mut owner, _ready, others) = server_with(&["Mo"]).await;
+    let mo = &others[0];
+    let four_weeks = 28 * 24 * 3_600_000i64;
+    let timeout = |until: i64| json!({"k": "timeout", "user": mo.id, "until": until});
+
+    // Two hours is no clock that runs ahead, and the past is no end.
+    let refused = owner
+        .refused(timeout(db_now() + four_weeks + 7_200_000))
+        .await;
+    assert_eq!(refused, "bad_request");
+    assert_eq!(owner.refused(timeout(db_now() - 1)).await, "bad_request");
+
+    // Half an hour ahead: taken as it was said.
+    let until = db_now() + four_weeks + 1_800_000;
+    owner.acted(timeout(until)).await;
+    assert_eq!(owner.recv_t("member").await["member"]["muted_until"], until);
+}
+
+/// What `limits` says about the server's name, topics and reasons is what
+/// the server holds everyone to: that many characters are taken, one more
+/// is refused.
+#[tokio::test]
+async fn the_lengths_a_server_names_are_the_ones_it_enforces() {
+    let (_server, mut owner, ready, others) = server_with(&["Mo"]).await;
+    let mo = &others[0];
+    let text = channel_id(&ready, "text");
+    let limits = &ready["server"]["limits"];
+    let most = |key: &str| limits[key].as_u64().expect(key) as usize;
+    assert_eq!(most("server_name"), 48);
+    assert_eq!(most("topic"), 200);
+    assert_eq!(most("reason"), 200);
+    // Characters, not bytes: each of these is two.
+    let of = |len: usize| "ü".repeat(len);
+
+    let name = |len| json!({"k": "server_update", "name": of(len)});
+    assert_eq!(
+        owner.refused(name(most("server_name") + 1)).await,
+        "bad_request"
+    );
+    owner.acted(name(most("server_name"))).await;
+
+    let topic = |len| json!({"k": "channel_update", "id": text, "topic": of(len)});
+    assert_eq!(owner.refused(topic(most("topic") + 1)).await, "bad_request");
+    owner.acted(topic(most("topic"))).await;
+
+    let kick = |len| json!({"k": "kick", "user": mo.id, "reason": of(len)});
+    assert_eq!(owner.refused(kick(most("reason") + 1)).await, "bad_request");
+    owner.acted(kick(most("reason"))).await;
+}
+
 #[tokio::test]
 async fn more_things_have_an_end() {
     let (server, mut owner, ready, mut others) =

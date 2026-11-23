@@ -11,6 +11,7 @@ pub const PROTOCOL_VERSION: u32 = 1;
 
 pub const MAX_NAME_LEN: usize = 32;
 pub const MAX_CHANNEL_NAME_LEN: usize = 48;
+pub const MAX_SERVER_NAME_LEN: usize = 48;
 pub const MAX_CONTENT_LEN: usize = 4000;
 pub const HISTORY_PAGE: u32 = 50;
 /// Longest `meta` of a message and `act` of an action, in bytes.
@@ -80,6 +81,9 @@ pub const MAX_LIST: usize = 1000;
 
 /// Longest timeout a moderator can give, in milliseconds.
 pub const MAX_TIMEOUT_MS: i64 = 28 * 24 * 3600 * 1000;
+/// How far past that the end of a timeout may lie: it is named by the
+/// moderator's clock, which may run ahead of the server's.
+pub const TIMEOUT_SLACK_MS: i64 = 3600 * 1000;
 pub const MAX_REASON_LEN: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +175,12 @@ pub struct Limits {
     pub meta: usize,
     pub name: usize,
     pub channel_name: usize,
+    /// Characters in the server's name.
+    pub server_name: usize,
+    /// Characters in a channel's topic.
+    pub topic: usize,
+    /// Characters in the reason given with a timeout, a kick or a ban.
+    pub reason: usize,
     /// Bytes of an avatar file.
     pub avatar: usize,
     /// Pixels of its longer side.
@@ -196,6 +206,9 @@ pub fn limits(cfg: &Config) -> Limits {
         meta: MAX_META_LEN,
         name: MAX_NAME_LEN,
         channel_name: MAX_CHANNEL_NAME_LEN,
+        server_name: MAX_SERVER_NAME_LEN,
+        topic: MAX_TOPIC_LEN,
+        reason: MAX_REASON_LEN,
         avatar: MAX_AVATAR_LEN,
         avatar_side: MAX_AVATAR_SIDE,
         upload: if cfg.no_uploads {

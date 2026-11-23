@@ -438,7 +438,8 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Member> {
     let mut member = match existing {
         Some(member) => member,
         None => {
-            let name = clean_name(name, MAX_NAME_LEN).ok_or_else(|| Reject::bad(BAD_NAME))?;
+            let name = clean_name(name, MAX_NAME_LEN)
+                .ok_or_else(|| bad_name(name, "Names", MAX_NAME_LEN))?;
             // Someone who left comes back the way a stranger gets in.
             let mut invited_by = None;
             if !claims_ownership && app.cfg.open && !app.admit_new_identity(ip) {
@@ -1181,7 +1182,8 @@ impl Conn {
             ClientMsg::SetName { name } => {
                 self.limit(&self.budgets.profile)?;
                 active(&me)?;
-                let name = clean_name(&name, MAX_NAME_LEN).ok_or_else(|| Reject::bad(BAD_NAME))?;
+                let name = clean_name(&name, MAX_NAME_LEN)
+                    .ok_or_else(|| bad_name(&name, "Names", MAX_NAME_LEN))?;
                 app.db.set_user_name(&self.user, &name)?;
                 self.broadcast_member(&self.user)
             }
@@ -1578,7 +1580,11 @@ impl Conn {
                 if until.is_none() && target.muted_until.is_none() {
                     return Err(Reject::bad("They are not timed out."));
                 }
-                if until.is_some_and(|until| until <= now || until - now > MAX_TIMEOUT_MS) {
+                // The end is a time on the moderator's clock. The longest
+                // timeout from a clock that runs a little ahead is still
+                // the longest, so the check gives an hour.
+                let most = MAX_TIMEOUT_MS + TIMEOUT_SLACK_MS;
+                if until.is_some_and(|until| until <= now || until - now > most) {
                     return Err(Reject::bad("A timeout lasts at most 28 days."));
                 }
                 if self
@@ -1759,7 +1765,7 @@ impl Conn {
                     return Err(Reject::bad("Conversations are not created this way."));
                 }
                 let name = clean_name(&name, MAX_CHANNEL_NAME_LEN)
-                    .ok_or_else(|| Reject::bad("Channel names must be 1–48 characters."))?;
+                    .ok_or_else(|| bad_name(&name, "Channel names", MAX_CHANNEL_NAME_LEN))?;
                 if app.db.channel_count()? >= MAX_CHANNELS {
                     return Err(Reject::bad(format!(
                         "A server has at most {MAX_CHANNELS} channels."
@@ -1796,10 +1802,11 @@ impl Conn {
                 require(me, Role::Admin)?;
                 let current = self.managed(&id)?;
                 let name = match name {
-                    Some(name) => Some(
-                        clean_name(&name, MAX_CHANNEL_NAME_LEN)
-                            .ok_or_else(|| Reject::bad("Channel names must be 1–48 characters."))?,
-                    ),
+                    Some(name) => {
+                        Some(clean_name(&name, MAX_CHANNEL_NAME_LEN).ok_or_else(|| {
+                            bad_name(&name, "Channel names", MAX_CHANNEL_NAME_LEN)
+                        })?)
+                    }
                     None => None,
                 };
                 let topic = topic.map(|t| t.trim().to_owned());
@@ -1859,7 +1866,7 @@ impl Conn {
             Action::GroupCreate { name, color } => {
                 require(me, Role::Admin)?;
                 let name = clean_name(&name, MAX_NAME_LEN)
-                    .ok_or_else(|| Reject::bad("Group names must be 1–32 characters."))?;
+                    .ok_or_else(|| bad_name(&name, "Group names", MAX_NAME_LEN))?;
                 check_color(color.as_deref())?;
                 if app.db.groups()?.len() >= MAX_GROUPS {
                     return Err(Reject::bad(format!(
@@ -1882,7 +1889,7 @@ impl Conn {
                 let name = match name {
                     Some(name) => Some(
                         clean_name(&name, MAX_NAME_LEN)
-                            .ok_or_else(|| Reject::bad("Group names must be 1–32 characters."))?,
+                            .ok_or_else(|| bad_name(&name, "Group names", MAX_NAME_LEN))?,
                     ),
                     None => None,
                 };
@@ -2006,8 +2013,8 @@ impl Conn {
                 require(me, Role::Owner)?;
                 let name = match name {
                     Some(name) => Some(
-                        clean_name(&name, MAX_CHANNEL_NAME_LEN)
-                            .ok_or_else(|| Reject::bad("Server names must be 1–48 characters."))?,
+                        clean_name(&name, MAX_SERVER_NAME_LEN)
+                            .ok_or_else(|| bad_name(&name, "Server names", MAX_SERVER_NAME_LEN))?,
                     ),
                     None => None,
                 };
@@ -2497,7 +2504,7 @@ fn sound_slots(app: &App) -> Result<SoundSlots> {
 /// the highest.
 fn check_sound(name: &str, color: Option<&str>, role: Role) -> Reply<(String, Role)> {
     let name = clean_name(name, MAX_NAME_LEN)
-        .ok_or_else(|| Reject::bad("Sound names must be 1–32 characters."))?;
+        .ok_or_else(|| bad_name(name, "Sound names", MAX_NAME_LEN))?;
     check_color(color)?;
     if role > Role::Admin {
         return Err(Reject::bad("A sound is for members, moderators or admins."));
@@ -2839,12 +2846,22 @@ fn is_emoji(s: &str) -> bool {
         })
 }
 
-/// What someone is told whose name was not taken. It names the reason a
-/// person cannot see for themselves: an emoji made of several joined ones,
-/// or a script that writes with joiners, holds characters that are refused
-/// in names because they can make one name read as another.
-const BAD_NAME: &str = "Names are 1 to 32 characters, without invisible ones \
-                        (some emoji and some scripts contain them).";
+/// What someone is told whose name ([`clean_name`]) was not taken: the
+/// reason that holds, and not the length where the length is fine. An
+/// invisible character is the reason a person cannot see for themselves:
+/// an emoji made of several joined ones, or a script that writes with
+/// joiners, holds characters that are refused in names because they can
+/// make one name read as another. `what` is whose name: "Channel names".
+fn bad_name(given: &str, what: &str, max: usize) -> Reject {
+    let unseen = |c: char| c.is_control() || is_invisible(c);
+    if given.trim().chars().any(unseen) {
+        Reject::bad(format!(
+            "{what} cannot contain invisible characters (some emoji and some scripts have them)."
+        ))
+    } else {
+        Reject::bad(format!("{what} must be 1–{max} characters."))
+    }
+}
 
 /// Trims and validates a human-chosen name. Rejects control characters.
 fn clean_name(name: &str, max: usize) -> Option<String> {

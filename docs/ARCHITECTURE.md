@@ -209,7 +209,10 @@ lost.
 A server lists its
 capabilities in `features` (in `/api/info` and the handshake) and a client
 offers only what is listed, because one client talks to servers of many
-versions.
+versions. Next to them, `limits` says what the server holds everyone to, so
+that no client has to have it compiled in: the characters of a message, of
+the names of people, channels and the server, of a topic and of a reason,
+and the sizes of pictures, uploads and a screen share.
 
 The web client knows which build it is: the commit, which `git archive` writes
 into `client/build-id` (a checkout asks git; a build with neither is told apart
