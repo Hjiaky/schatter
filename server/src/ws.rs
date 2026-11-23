@@ -1125,6 +1125,25 @@ impl Conn {
                 self.send_dm_settings()
             }
 
+            ClientMsg::DmArchive { channel, on } => {
+                self.limit(&self.budgets.prefs)?;
+                // Whether it is theirs is read from the database. Anything
+                // else, a channel or nothing at all, is not there for them.
+                if !auth::is_hex(&channel, auth::DM_CHANNEL_ID_LEN)
+                    || app.db.dm(&channel, &self.user)?.is_none()
+                {
+                    return Err(Reject::not_found("Channel"));
+                }
+                // Only a change is told, and only to the member's own
+                // connections.
+                if app.db.set_dm_archived(&channel, &self.user, on)?
+                    && let Some(dm) = app.db.dm(&channel, &self.user)?
+                {
+                    app.send_to_user(&self.user, &ServerMsg::Dm { dm });
+                }
+                Ok(())
+            }
+
             ClientMsg::AclGet { channel } => {
                 require(&me, Role::Admin)?;
                 if !channel.is_empty() {
