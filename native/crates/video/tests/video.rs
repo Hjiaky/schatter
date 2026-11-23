@@ -1,0 +1,762 @@
+//! What the crate promises, tried from outside: colours, sizes, a round trip
+//! through the encoder and the decoder, and a decoder fed with rubbish.
+//!
+//! The tests marked `#[ignore]` need more than `cargo test` gives them; each
+//! says how it is run.
+
+use schatter_video::capture::Capturer;
+use schatter_video::{Decoder, Encoder, Picture, bgra_to_i420, fit, i420_to_bgra, is_keyframe};
+
+/// A small generator of the same numbers every run (xorshift64*).
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+
+    /// Up to `max` bytes.
+    fn some(&mut self, max: usize) -> Vec<u8> {
+        let len = self.below(max);
+        self.bytes(len)
+    }
+
+    fn bytes(&mut self, len: usize) -> Vec<u8> {
+        (0..len).map(|_| self.next() as u8).collect()
+    }
+}
+
+/// Something like a screen: a soft gradient, a window with "lines of text",
+/// and a coloured box that moves with `step`.
+fn screen(width: u32, height: u32, step: u32) -> Picture {
+    let (w, h) = (width as usize, height as usize);
+    let mut bgra = vec![255u8; w * h * 4];
+    let (bx, by) = (
+        (step as usize * 7) % (w - w / 8),
+        (step as usize * 3) % (h - h / 8),
+    );
+    for y in 0..h {
+        for x in 0..w {
+            let px = &mut bgra[(y * w + x) * 4..][..3];
+            let window = x > w / 6 && x < w * 5 / 6 && y > h / 6 && y < h * 5 / 6;
+            if x >= bx && x < bx + w / 8 && y >= by && y < by + h / 8 {
+                px.copy_from_slice(&[40, 90, 220]);
+            } else if window {
+                let text = y % 12 >= 4 && y % 12 < 7 && (x / 5 + y / 12) % 4 != 0;
+                px.copy_from_slice(if text {
+                    &[40, 40, 40]
+                } else {
+                    &[240, 240, 236]
+                });
+            } else {
+                px.copy_from_slice(&[
+                    (60 + x * 100 / w) as u8,
+                    (80 + y * 100 / h) as u8,
+                    (120 - x * 60 / w) as u8,
+                ]);
+            }
+        }
+    }
+    Picture {
+        width,
+        height,
+        bgra,
+    }
+}
+
+/// Peak signal to noise ratio of the colours of two pictures, in dB.
+fn psnr(a: &Picture, b: &Picture) -> f64 {
+    assert_eq!((a.width, a.height), (b.width, b.height));
+    assert_eq!(a.bgra.len(), b.bgra.len());
+    let mut sum = 0f64;
+    for (p, q) in a.bgra.chunks_exact(4).zip(b.bgra.chunks_exact(4)) {
+        for c in 0..3 {
+            let d = p[c] as f64 - q[c] as f64;
+            sum += d * d;
+        }
+    }
+    let mse = sum / (a.bgra.len() as f64 * 0.75);
+    if mse == 0.0 {
+        return f64::INFINITY;
+    }
+    10.0 * (255.0f64 * 255.0 / mse).log10()
+}
+
+/// Encodes `count` moving pictures; frame `keyframe_at` is asked to be a
+/// keyframe. Skipped frames are left out.
+fn encoded(width: u32, height: u32, count: u32, keyframe_at: u32) -> Vec<(Picture, Vec<u8>)> {
+    let mut encoder = Encoder::new(width, height, 15.0, 2_000_000).unwrap();
+    let mut out = Vec::new();
+    for step in 0..count {
+        let picture = screen(width, height, step);
+        let frame = encoder.encode(&picture, step == keyframe_at).unwrap();
+        if !frame.is_empty() {
+            out.push((picture, frame));
+        }
+    }
+    out
+}
+
+#[test]
+fn colours_survive_the_round_trip() {
+    // Smooth colours, so that halving the chroma loses little.
+    let (w, h) = (64u32, 48u32);
+    let mut bgra = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            bgra.extend_from_slice(&[(x * 4) as u8, (y * 5) as u8, ((x + y) * 2) as u8, 255]);
+        }
+    }
+    let i420 = bgra_to_i420(&bgra, w, h).unwrap();
+    assert_eq!(i420.len(), (w * h * 3 / 2) as usize);
+    let (y, chroma) = i420.split_at((w * h) as usize);
+    let (u, v) = chroma.split_at((w * h / 4) as usize);
+    let strides = (w as usize, w as usize / 2, w as usize / 2);
+    let back = i420_to_bgra(y, u, v, strides, w, h).unwrap();
+    assert_eq!((back.width, back.height), (w, h));
+    let worst = bgra
+        .iter()
+        .zip(&back.bgra)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap();
+    assert!(worst <= 12, "worst error {worst}");
+    assert!(back.bgra.chunks_exact(4).all(|p| p[3] == 255));
+    let original = Picture {
+        width: w,
+        height: h,
+        bgra,
+    };
+    assert!(psnr(&original, &back) > 38.0, "{}", psnr(&original, &back));
+
+    // Flat colours come back almost exactly, whatever the colour.
+    for colour in [
+        [0, 0, 0],
+        [255, 255, 255],
+        [255, 0, 0],
+        [0, 255, 0],
+        [0, 0, 255],
+        [0x99, 0x66, 0x33],
+    ] {
+        let flat: Vec<u8> = (0..16)
+            .flat_map(|_| [colour[0], colour[1], colour[2], 7])
+            .collect();
+        let i420 = bgra_to_i420(&flat, 4, 4).unwrap();
+        let back = i420_to_bgra(&i420[..16], &i420[16..20], &i420[20..], (4, 2, 2), 4, 4).unwrap();
+        for p in back.bgra.chunks_exact(4) {
+            for c in 0..3 {
+                assert!(
+                    p[c].abs_diff(colour[c]) <= 3,
+                    "{colour:?} came back as {p:?}"
+                );
+            }
+            assert_eq!(p[3], 255);
+        }
+    }
+}
+
+#[test]
+fn wrong_sizes_are_refused() {
+    let bgra = vec![0u8; 16 * 16 * 4];
+    assert!(bgra_to_i420(&bgra, 16, 16).is_ok());
+    assert!(bgra_to_i420(&bgra, 16, 18).is_err());
+    assert!(bgra_to_i420(&bgra[..bgra.len() - 1], 16, 16).is_err());
+    assert!(bgra_to_i420(&vec![0u8; 15 * 16 * 4], 15, 16).is_err());
+    assert!(bgra_to_i420(&vec![0u8; 16 * 15 * 4], 16, 15).is_err());
+    assert!(bgra_to_i420(&[], 0, 0).is_err());
+    assert!(bgra_to_i420(&[], 0, 16).is_err());
+    assert!(bgra_to_i420(&bgra, u32::MAX, u32::MAX).is_err());
+    assert!(bgra_to_i420(&bgra, 65536, 65536).is_err());
+    assert!(bgra_to_i420(&bgra, 8192, 2).is_err());
+
+    let (y, u, v) = (vec![0u8; 16 * 16], vec![0u8; 8 * 8], vec![0u8; 8 * 8]);
+    assert!(i420_to_bgra(&y, &u, &v, (16, 8, 8), 16, 16).is_ok());
+    assert!(i420_to_bgra(&y[..255], &u, &v, (16, 8, 8), 16, 16).is_err());
+    assert!(i420_to_bgra(&y, &u[..63], &v, (16, 8, 8), 16, 16).is_err());
+    assert!(i420_to_bgra(&y, &u, &v[..63], (16, 8, 8), 16, 16).is_err());
+    assert!(i420_to_bgra(&y, &u, &v, (15, 8, 8), 16, 16).is_err());
+    assert!(i420_to_bgra(&y, &u, &v, (16, 7, 8), 16, 16).is_err());
+    assert!(i420_to_bgra(&y, &u, &v, (16, 8, 0), 16, 16).is_err());
+    assert!(i420_to_bgra(&y, &u, &v, (usize::MAX, usize::MAX, usize::MAX), 16, 16).is_err());
+    assert!(i420_to_bgra(&y, &u, &v, (16, 8, 8), 16, 18).is_err());
+    assert!(i420_to_bgra(&y, &u, &v, (16, 8, 8), 0, 0).is_err());
+    assert!(i420_to_bgra(&y, &u, &v, (16, 8, 8), u32::MAX, u32::MAX).is_err());
+    assert!(i420_to_bgra(&[], &[], &[], (0, 0, 0), 2, 2).is_err());
+    // Strides wider than the picture, and an odd size.
+    let (y, u, v) = (vec![0u8; 20 * 5], vec![0u8; 12 * 3], vec![0u8; 12 * 3]);
+    let odd = i420_to_bgra(&y, &u, &v, (20, 12, 12), 5, 5).unwrap();
+    assert_eq!(odd.bgra.len(), 5 * 5 * 4);
+    assert!(i420_to_bgra(&y, &u, &v, (20, 12, 12), 5, 7).is_err());
+}
+
+#[test]
+fn fit_makes_smaller_even_pictures() {
+    let source = screen(1280, 720, 0);
+    for (max, want) in [
+        ((1280, 720), (1280, 720)),
+        ((4000, 4000), (1280, 720)),
+        ((640, 360), (640, 360)),
+        ((640, 4000), (640, 360)),
+        ((4000, 360), (640, 360)),
+        ((641, 361), (640, 360)),
+        ((100, 100), (100, 56)),
+        ((300, 100), (176, 100)),
+        ((1, 1), (2, 2)),
+        ((0, 0), (2, 2)),
+    ] {
+        let fitted = fit(&source, max.0, max.1);
+        assert_eq!((fitted.width, fitted.height), want, "limit {max:?}");
+        assert_eq!(fitted.bgra.len(), (want.0 * want.1 * 4) as usize);
+        assert!(fitted.bgra.chunks_exact(4).all(|p| p[3] == 255));
+    }
+    assert!(fit(&source, 1280, 720) == source);
+    assert!(fit(&source, u32::MAX, u32::MAX) == source);
+
+    // Odd sizes become even without growing.
+    let odd = Picture {
+        width: 101,
+        height: 77,
+        bgra: vec![200; 101 * 77 * 4],
+    };
+    let fitted = fit(&odd, 1000, 1000);
+    assert_eq!((fitted.width, fitted.height), (100, 76));
+    assert!(fitted.bgra.iter().all(|&b| b == 200 || b == 255));
+    let fitted = fit(&odd, 51, 1000);
+    assert_eq!((fitted.width, fitted.height), (50, 38));
+
+    // Whatever the sizes: even, inside the limits, not larger, same shape.
+    let mut rng = Rng(7);
+    for _ in 0..300 {
+        let (w, h) = (2 + rng.below(300) as u32, 2 + rng.below(300) as u32);
+        let (mw, mh) = (2 + rng.below(400) as u32, 2 + rng.below(400) as u32);
+        let picture = Picture {
+            width: w,
+            height: h,
+            bgra: rng.bytes((w * h * 4) as usize),
+        };
+        let fitted = fit(&picture, mw, mh);
+        let (fw, fh) = (fitted.width, fitted.height);
+        assert!(fw % 2 == 0 && fh % 2 == 0 && fw >= 2 && fh >= 2);
+        assert!(
+            fw <= mw.max(2) && fh <= mh.max(2),
+            "{w}x{h} in {mw}x{mh}: {fw}x{fh}"
+        );
+        assert!(fw <= w.max(2) && fh <= h.max(2));
+        assert_eq!(fitted.bgra.len(), (fw * fh * 4) as usize);
+        // Evenness may cost up to two pixels on the side that was computed.
+        let (across, down) = (fw as i64 * h as i64, fh as i64 * w as i64);
+        assert!(
+            (across - down).abs() <= 2 * (w.max(h) as i64) + across.max(down) / 50,
+            "{w}x{h} in {mw}x{mh}: {fw}x{fh}"
+        );
+    }
+
+    // The picture is averaged, not sampled: a fine checkerboard turns grey.
+    let mut bgra = Vec::new();
+    for y in 0..64 {
+        for x in 0..64 {
+            let c = if (x + y) % 2 == 0 { 0 } else { 255 };
+            bgra.extend_from_slice(&[c, c, c, 255]);
+        }
+    }
+    let board = Picture {
+        width: 64,
+        height: 64,
+        bgra,
+    };
+    let grey = fit(&board, 32, 32);
+    assert!(
+        grey.bgra
+            .chunks_exact(4)
+            .all(|p| p[0] == 128 && p[1] == 128 && p[2] == 128)
+    );
+
+    // Pictures that are not what they say come back as they are.
+    let broken = Picture {
+        width: 100,
+        height: 100,
+        bgra: vec![0; 10],
+    };
+    assert!(fit(&broken, 10, 10) == broken);
+    let empty = Picture {
+        width: 0,
+        height: 0,
+        bgra: Vec::new(),
+    };
+    assert!(fit(&empty, 10, 10) == empty);
+    let thin = Picture {
+        width: 1,
+        height: 9,
+        bgra: vec![9; 36],
+    };
+    let fitted = fit(&thin, 4, 4);
+    assert_eq!((fitted.width, fitted.height), (2, 4));
+}
+
+#[test]
+fn encoder_refuses_what_it_cannot_do() {
+    assert!(Encoder::new(0, 0, 15.0, 1_000_000).is_err());
+    assert!(Encoder::new(641, 360, 15.0, 1_000_000).is_err());
+    assert!(Encoder::new(640, 361, 15.0, 1_000_000).is_err());
+    assert!(Encoder::new(4098, 2160, 15.0, 1_000_000).is_err());
+    assert!(Encoder::new(8192, 8192, 15.0, 1_000_000).is_err());
+    assert!(Encoder::new(u32::MAX - 1, 2, 15.0, 1_000_000).is_err());
+    assert!(Encoder::new(640, 360, f32::NAN, 1_000_000).is_err());
+    let mut encoder = Encoder::new(640, 360, 15.0, 1_000_000).unwrap();
+    assert_eq!(encoder.size(), (640, 360));
+    assert!(encoder.encode(&screen(320, 180, 0), false).is_err());
+    let lying = Picture {
+        width: 640,
+        height: 360,
+        bgra: vec![0; 100],
+    };
+    assert!(encoder.encode(&lying, false).is_err());
+    // And it still works after that.
+    assert!(is_keyframe(
+        &encoder.encode(&screen(640, 360, 0), false).unwrap()
+    ));
+    // Odd rates are held to something sane.
+    for (fps, bitrate) in [
+        (0.0, 0),
+        (-5.0, 1),
+        (1e9, u32::MAX),
+        (f32::MIN_POSITIVE, 10),
+    ] {
+        let mut encoder = Encoder::new(64, 64, fps, bitrate).unwrap();
+        assert!(is_keyframe(
+            &encoder.encode(&screen(64, 64, 0), false).unwrap()
+        ));
+    }
+}
+
+/// The NAL unit types in a frame, in order.
+fn types(frame: &[u8]) -> Vec<u8> {
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i + 3 < frame.len() {
+        if frame[i..i + 3] == [0, 0, 1] {
+            found.push(frame[i + 3] & 0x1f);
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    found
+}
+
+#[test]
+fn pictures_survive_the_codec() {
+    let frames = encoded(640, 360, 30, 20);
+    assert!(
+        frames.len() >= 25,
+        "only {} of 30 frames were encoded",
+        frames.len()
+    );
+
+    let mut decoder = Decoder::new().unwrap();
+    let mut keyframes = 0;
+    let mut worst = f64::INFINITY;
+    for (i, (picture, frame)) in frames.iter().enumerate() {
+        // Annex B: every frame begins with a start code.
+        assert!(frame.starts_with(&[0, 0, 0, 1]) || frame.starts_with(&[0, 0, 1]));
+        let kinds = types(frame);
+        if is_keyframe(frame) {
+            keyframes += 1;
+            // Parameter sets travel with every keyframe.
+            assert!(
+                kinds.contains(&7) && kinds.contains(&8) && kinds.contains(&5),
+                "{kinds:?}"
+            );
+        } else {
+            assert!(kinds.iter().all(|&k| k == 1), "{kinds:?}");
+        }
+        assert_eq!(i == 0, is_keyframe(frame) && keyframes == 1, "frame {i}");
+        let decoded = decoder.decode(frame).unwrap().expect("a picture per frame");
+        assert_eq!((decoded.width, decoded.height), (640, 360));
+        assert!(decoded.bgra.chunks_exact(4).all(|p| p[3] == 255));
+        worst = worst.min(psnr(picture, &decoded));
+    }
+    assert_eq!(keyframes, 2, "the first frame and the one asked for");
+    assert!(worst > 30.0, "worst PSNR {worst:.1} dB");
+    println!("worst PSNR over {} frames: {worst:.1} dB", frames.len());
+
+    // The stream is constrained baseline: profile 66 with constraint_set1.
+    let first = &frames[0].1;
+    let sps = first
+        .windows(4)
+        .position(|w| w[..3] == [0, 0, 1] && w[3] & 0x1f == 7)
+        .unwrap();
+    assert_eq!(first[sps + 4], 66, "profile_idc");
+    assert_eq!(first[sps + 5] & 0x40, 0x40, "constraint_set1_flag");
+}
+
+#[test]
+fn a_keyframe_on_request_is_one() {
+    let mut encoder = Encoder::new(320, 180, 15.0, 1_000_000).unwrap();
+    let mut asked = 0;
+    let mut got = 0;
+    for step in 0..40 {
+        let ask = step % 9 == 5;
+        let frame = encoder.encode(&screen(320, 180, step), ask).unwrap();
+        if frame.is_empty() {
+            continue;
+        }
+        if ask {
+            asked += 1;
+            assert!(
+                is_keyframe(&frame),
+                "frame {step} was asked to be a keyframe"
+            );
+        }
+        if is_keyframe(&frame) {
+            got += 1;
+        }
+    }
+    assert!(asked >= 3);
+    assert_eq!(got, asked + 1);
+    assert!(!is_keyframe(&[]));
+    assert!(!is_keyframe(&[0, 0, 1]));
+    assert!(!is_keyframe(&[0x65, 0x65, 0x65]));
+    assert!(is_keyframe(&[0, 0, 1, 0x65, 0x80]));
+    assert!(is_keyframe(&[0, 0, 0, 1, 0x25, 0x80]));
+    assert!(!is_keyframe(&[0, 0, 0, 1, 0x41, 0x80]));
+}
+
+#[test]
+fn a_stream_joined_late_waits_for_a_keyframe() {
+    let frames = encoded(320, 180, 24, 12);
+    let key = frames
+        .iter()
+        .skip(1)
+        .position(|(_, f)| is_keyframe(f))
+        .unwrap()
+        + 1;
+    assert!(key > 3 && key + 3 < frames.len());
+
+    // Joined after the first keyframe: nothing, then pictures.
+    let mut decoder = Decoder::new().unwrap();
+    for (_, frame) in &frames[1..key] {
+        assert_eq!(decoder.decode(frame), Ok(None));
+    }
+    for (picture, frame) in &frames[key..] {
+        let decoded = decoder.decode(frame).unwrap().unwrap();
+        assert!(psnr(picture, &decoded) > 30.0);
+    }
+
+    // A damaged frame: an error for it and for what follows, until a keyframe.
+    let mut decoder = Decoder::new().unwrap();
+    assert!(decoder.decode(&frames[0].1).unwrap().is_some());
+    assert!(decoder.decode(&frames[1].1).unwrap().is_some());
+    let cut = &frames[2].1[..frames[2].1.len() / 2];
+    let outcome = decoder.decode(cut);
+    println!("half a frame: {:?}", outcome.as_ref().map(|p| p.is_some()));
+    if outcome.is_err() {
+        for (_, frame) in &frames[3..key] {
+            assert!(decoder.decode(frame).is_err());
+        }
+    }
+    for (picture, frame) in &frames[key..] {
+        let decoded = decoder.decode(frame).unwrap().unwrap();
+        assert!(psnr(picture, &decoded) > 30.0);
+    }
+
+    // A frame that never arrived: no panic, and right again at the keyframe.
+    let mut decoder = Decoder::new().unwrap();
+    assert!(decoder.decode(&frames[0].1).unwrap().is_some());
+    let mut noticed = 0;
+    for (_, frame) in &frames[2..key] {
+        if decoder.decode(frame).is_err() {
+            noticed += 1;
+        }
+    }
+    println!(
+        "after a lost frame, {noticed} of {} frames were errors",
+        key - 2
+    );
+    for (picture, frame) in &frames[key..] {
+        let decoded = decoder.decode(frame).unwrap().unwrap();
+        assert!(psnr(picture, &decoded) > 30.0);
+    }
+}
+
+/// A baseline sequence parameter set for pictures of this many macroblocks.
+fn sps(width_mbs: u32, height_mbs: u32) -> Vec<u8> {
+    fn ue(bits: &mut Vec<bool>, value: u32) {
+        let v = value as u64 + 1;
+        let len = 64 - v.leading_zeros();
+        bits.extend(std::iter::repeat_n(false, len as usize - 1));
+        bits.extend((0..len).rev().map(|i| (v >> i) & 1 == 1));
+    }
+    let mut bits = Vec::new();
+    ue(&mut bits, 0); // seq_parameter_set_id
+    ue(&mut bits, 0); // log2_max_frame_num_minus4
+    ue(&mut bits, 2); // pic_order_cnt_type
+    ue(&mut bits, 1); // max_num_ref_frames
+    bits.push(false); // gaps_in_frame_num_value_allowed_flag
+    ue(&mut bits, width_mbs - 1);
+    ue(&mut bits, height_mbs - 1);
+    bits.extend([true, false, false, false, true]); // frames only, ..., no VUI, stop
+    let mut out = vec![0, 0, 0, 1, 0x67, 66, 0xc0, 51];
+    for chunk in bits.chunks(8) {
+        let mut byte = 0u8;
+        for (i, &bit) in chunk.iter().enumerate() {
+            byte |= (bit as u8) << (7 - i);
+        }
+        out.push(byte);
+    }
+    out
+}
+
+#[test]
+fn huge_pictures_are_refused() {
+    let mut decoder = Decoder::new().unwrap();
+    // A parameter set of a sane size is taken (and shows nothing).
+    assert_eq!(decoder.decode(&sps(40, 30)), Ok(None));
+    for (w, h) in [
+        (257, 16),
+        (16, 257),
+        (1024, 1024),
+        (65536, 65536),
+        (1 << 30, 1),
+    ] {
+        let outcome = decoder.decode(&sps(w, h));
+        assert!(outcome.is_err(), "{w}x{h} macroblocks: {outcome:?}");
+    }
+    // A frame too long to look at.
+    let mut long = vec![0, 0, 1, 0x41];
+    long.resize(schatter_video::MAX_FRAME_BYTES + 1, 0x55);
+    assert!(decoder.decode(&long).is_err());
+    // And the decoder still works.
+    let frames = encoded(320, 180, 3, 99);
+    for (_, frame) in &frames {
+        assert!(decoder.decode(frame).unwrap().is_some());
+    }
+}
+
+#[test]
+fn hostile_frames_do_not_panic() {
+    let frames = encoded(320, 180, 12, 6);
+    let real: Vec<&Vec<u8>> = frames.iter().map(|(_, f)| f).collect();
+    // More rounds or other numbers for a longer search:
+    // SCHATTER_VIDEO_ROUNDS=200000 SCHATTER_VIDEO_SEED=3 cargo test ...
+    let number = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok());
+    let rounds = number("SCHATTER_VIDEO_ROUNDS").unwrap_or(4000);
+    let mut rng = Rng(number("SCHATTER_VIDEO_SEED").unwrap_or(0x5c4a_77e2_0000_0001) | 1 << 40);
+    let mut decoder = Decoder::new().unwrap();
+    let (mut pictures, mut errors, mut nothing) = (0u32, 0u32, 0u32);
+    let mut count = |outcome: Result<Option<Picture>, String>| match outcome {
+        Ok(Some(picture)) => {
+            assert!(picture.width <= 4096 && picture.height <= 4096);
+            assert_eq!(
+                picture.bgra.len(),
+                (picture.width * picture.height * 4) as usize
+            );
+            pictures += 1;
+        }
+        Ok(None) => nothing += 1,
+        Err(reason) => {
+            assert!(!reason.is_empty() && reason.len() < 200);
+            errors += 1;
+        }
+    };
+
+    count(decoder.decode(&[]));
+    for fixed in [
+        &[0u8][..],
+        &[0, 0, 1],
+        &[0, 0, 0, 1],
+        &[0, 0, 1, 0x65],
+        &[0, 0, 1, 0x67],
+        &[0, 0, 1, 0x68],
+        &[0, 0, 1, 0x41],
+        &[0, 0, 1, 0xff, 0xff],
+        &[0, 0, 1, 0x67, 0, 0, 1, 0x68, 0, 0, 1, 0x65, 0, 0, 1, 0x41],
+        &[0xff; 64],
+        &[0; 64],
+    ] {
+        count(decoder.decode(fixed));
+    }
+
+    for round in 0..rounds {
+        // Every so often the decoder is given good frames again, so that the
+        // rubbish meets a decoder in every state, not only one that waits.
+        if round % 8 == 0 {
+            let from = if rng.below(2) == 0 { 0 } else { 6 };
+            for frame in &real[from..from + 1 + rng.below(3)] {
+                count(decoder.decode(frame));
+            }
+        }
+        let frame = real[rng.below(real.len())];
+        let bad = match round % 8 {
+            // Random bytes.
+            0 => rng.some(600),
+            // Random bytes that look like a NAL unit of some type.
+            1 => {
+                let mut bytes = vec![0, 0, 0, 1, rng.next() as u8 & 0x7f];
+                bytes.extend(rng.some(400));
+                bytes
+            }
+            // Random bytes behind the header of a slice or a parameter set.
+            2 => {
+                let mut bytes = Vec::new();
+                for _ in 0..1 + rng.below(4) {
+                    bytes.extend([0, 0, 1, [0x65, 0x41, 0x67, 0x68, 0x61, 0x25][rng.below(6)]]);
+                    bytes.extend(rng.some(200));
+                }
+                bytes
+            }
+            // A real frame, cut short.
+            3 => frame[..rng.below(frame.len())].to_vec(),
+            // A real frame without its beginning.
+            4 => frame[rng.below(frame.len())..].to_vec(),
+            // A real frame with a few bytes flipped.
+            5 | 6 => {
+                let mut bytes = frame.clone();
+                for _ in 0..1 + rng.below(if round % 8 == 5 { 2 } else { 20 }) {
+                    let at = rng.below(bytes.len());
+                    bytes[at] ^= 1 << rng.below(8);
+                }
+                bytes
+            }
+            // Real parameter sets in front of rubbish, and frames glued together.
+            _ => {
+                let mut bytes = real[0][..real[0].len().min(40)].to_vec();
+                bytes.extend(rng.some(300));
+                bytes.extend_from_slice(&frame[..rng.below(frame.len())]);
+                bytes
+            }
+        };
+        count(decoder.decode(&bad));
+    }
+
+    // After all that, a keyframe is still decoded properly.
+    let decoded = decoder.decode(real[0]).unwrap().unwrap();
+    assert!(psnr(&frames[0].0, &decoded) > 30.0);
+    println!("hostile frames: {pictures} pictures, {errors} errors, {nothing} times nothing");
+    assert!(errors > 1000);
+
+    // The same rubbish to decoders that have seen nothing else.
+    let mut rng = Rng(99);
+    for _ in 0..200 {
+        let mut fresh = Decoder::new().unwrap();
+        for _ in 0..3 {
+            let mut bytes = vec![0, 0, 1, [0x65, 0x67, 0x68][rng.below(3)]];
+            bytes.extend(rng.some(300));
+            let _ = fresh.decode(&bytes);
+        }
+    }
+}
+
+#[test]
+fn no_display_is_a_plain_error() {
+    // Only this test touches the environment, and only when there is no
+    // display anyway (under xvfb-run the capture test below does the work).
+    if std::env::var_os("DISPLAY").is_some() {
+        return;
+    }
+    let reason = Capturer::new().err().expect("no display, no capturer");
+    assert!(reason.contains("DISPLAY"), "{reason}");
+}
+
+/// Needs an X display to paint on and read back, and `xsetroot`:
+///
+/// ```text
+/// xvfb-run -a -s "-screen 0 1280x720x24" cargo test -p schatter-video -- --ignored
+/// ```
+#[test]
+#[ignore = "needs an X display: xvfb-run -a -s \"-screen 0 1280x720x24\" cargo test -p schatter-video -- --ignored"]
+fn the_screen_is_captured() {
+    let mut capturer = Capturer::new().unwrap();
+    let (width, height) = capturer.size();
+    assert!(width >= 16 && height >= 16, "{width}x{height}");
+
+    for (colour, bgr) in [
+        ("#336699", [0x99, 0x66, 0x33]),
+        ("#e01020", [0x20, 0x10, 0xe0]),
+    ] {
+        let status = std::process::Command::new("xsetroot")
+            .args(["-solid", colour])
+            .status()
+            .expect("xsetroot is needed for this test");
+        assert!(status.success());
+        let picture = capturer.grab().unwrap();
+        assert_eq!((picture.width, picture.height), (width, height));
+        assert_eq!(picture.bgra.len(), (width * height * 4) as usize);
+        // Everything but the mouse pointer, which is not part of the image
+        // anyway, has the colour of the root window.
+        let wrong = picture
+            .bgra
+            .chunks_exact(4)
+            .filter(|p| p[..3] != bgr || p[3] != 255)
+            .count();
+        assert_eq!(
+            wrong,
+            0,
+            "{colour}: {wrong} pixels differ, first is {:?}",
+            &picture.bgra[..4]
+        );
+    }
+
+    // What is captured goes through the codec like anything else.
+    let picture = fit(&capturer.grab().unwrap(), 640, 360);
+    let mut encoder = Encoder::new(picture.width, picture.height, 15.0, 1_000_000).unwrap();
+    let frame = encoder.encode(&picture, false).unwrap();
+    let decoded = Decoder::new().unwrap().decode(&frame).unwrap().unwrap();
+    assert!(psnr(&picture, &decoded) > 30.0);
+}
+
+/// How long a 1280×720 frame takes. Only means something optimised:
+///
+/// ```text
+/// cargo test -p schatter-video --release -- --ignored speed --nocapture
+/// ```
+#[test]
+#[ignore = "a measurement: cargo test -p schatter-video --release -- --ignored speed --nocapture"]
+fn speed() {
+    use std::time::Instant;
+    let pictures: Vec<Picture> = (0..60).map(|step| screen(1280, 720, step)).collect();
+    let mut encoder = Encoder::new(1280, 720, 15.0, 2_500_000).unwrap();
+    let start = Instant::now();
+    let frames: Vec<Vec<u8>> = pictures
+        .iter()
+        .map(|p| encoder.encode(p, false).unwrap())
+        .collect();
+    let encode = start.elapsed().as_secs_f64() * 1000.0 / pictures.len() as f64;
+    let bytes: usize = frames.iter().map(Vec::len).sum();
+    let skipped = frames.iter().filter(|f| f.is_empty()).count();
+
+    let mut decoder = Decoder::new().unwrap();
+    let start = Instant::now();
+    let mut shown = 0;
+    for frame in frames.iter().filter(|f| !f.is_empty()) {
+        decoder.decode(frame).unwrap().unwrap();
+        shown += 1;
+    }
+    let decode = start.elapsed().as_secs_f64() * 1000.0 / shown as f64;
+
+    let start = Instant::now();
+    for picture in &pictures {
+        bgra_to_i420(&picture.bgra, 1280, 720).unwrap();
+    }
+    let convert = start.elapsed().as_secs_f64() * 1000.0 / pictures.len() as f64;
+    let start = Instant::now();
+    for picture in &pictures {
+        fit(picture, 960, 540);
+    }
+    let scale = start.elapsed().as_secs_f64() * 1000.0 / pictures.len() as f64;
+
+    println!(
+        "1280x720: encode {encode:.1} ms/frame (of which BGRA to I420 {convert:.1} ms), decode \
+         {decode:.1} ms/frame (to BGRA), fit to 960x540 {scale:.1} ms; {} bytes/frame, {skipped} of \
+         {} skipped",
+        bytes / shown.max(1),
+        pictures.len()
+    );
+}

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# The end-to-end test, where there is no screen: a virtual X display and a
+# window manager (GPUI draws only once it is told its window is shown),
+# Vulkan on the CPU. Screenshots go to the directory given, if one is.
+#
+#   apt install xvfb openbox xdotool imagemagick mesa-vulkan-drivers
+#   ./e2e.sh [/tmp/shots]
+set -euo pipefail
+cd "$(dirname "$0")"
+if [ -n "${1:-}" ]; then
+  mkdir -p "$1"
+  export E2E_SHOTS=$(cd "$1" && pwd)
+fi
+cargo build
+cargo test --test e2e --no-run
+xvfb-run -a -s "-screen 0 1600x1000x24" bash -c '
+  openbox >/dev/null 2>&1 &
+  sleep 1
+  cargo test --test e2e -- --ignored --nocapture
+'

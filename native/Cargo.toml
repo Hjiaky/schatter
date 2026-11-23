@@ -1,0 +1,49 @@
+[workspace]
+resolver = "2"
+members = [".", "crates/audio", "crates/video", "crates/input"]
+
+[workspace.package]
+version = "0.1.0-rc.1"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/hjiaky/schatter"
+
+[workspace.dependencies]
+gpui = "0.2.2"
+
+[package]
+name = "schatter-native"
+description = "Schatter as a desktop program written in Rust: text, voice and screen sharing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "schatter-native"
+path = "src/main.rs"
+
+[dependencies]
+schatter-core = { path = "../core" }
+schatter-proto = { path = "../proto" }
+schatter-audio = { path = "crates/audio" }
+schatter-video = { path = "crates/video" }
+schatter-input = { path = "crates/input" }
+gpui = { workspace = true }
+image = { version = "0.25", default-features = false }
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "macros", "net", "sync", "time"] }
+
+[profile.release]
+overflow-checks = true
+lto = "thin"
+codegen-units = 4
+strip = true
+
+[dev-dependencies]
+schatter-server = { path = "../server" }
+clap = { version = "4", features = ["derive", "env"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
