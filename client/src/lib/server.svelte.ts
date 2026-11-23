@@ -413,9 +413,15 @@ export class ServerConn {
     return this.members[id]?.name ?? this.formerNames[id] ?? `${id.slice(0, 8)}…`;
   }
 
-  /** Whether the server offers a capability beyond protocol v1. */
+  /**
+   * Whether the server offers a capability beyond protocol v1. Replies, mentions and files
+   * travel in a message's signed `meta`, which is what `msg2` stands for: a server that lists
+   * one of them without it could not take what they send, so there they are not offered.
+   */
   has(feature: string): boolean {
-    return this.info?.features?.includes(feature) ?? false;
+    const features = this.info?.features;
+    if (!features?.includes(feature)) return false;
+    return features.includes('msg2') || !['reply', 'mention', 'files'].includes(feature);
   }
 
   // ---------------------------------------------------------------- lifecycle

@@ -3,8 +3,8 @@
   import { app } from '../lib/app.svelte';
   import { autofocus } from '../lib/actions';
   import { t, tn, type Key } from '../lib/i18n.svelte';
-  import { MAX_CHANNEL_NAME_LEN, MAX_NAME_LEN, type ChannelKind, type NotifyLevel } from '../lib/protocol';
-  import { cleanName, copyText, preparePicture, settle } from '../lib/util';
+  import { limitOf, type ChannelKind, type NotifyLevel } from '../lib/protocol';
+  import { cleanName, copyText, nameError, preparePicture, settle } from '../lib/util';
   import Modal from './Modal.svelte';
   import ChannelSettings from './ChannelSettings.svelte';
   import FileBrowser from './FileBrowser.svelte';
@@ -60,11 +60,25 @@
     if (!error) close();
   }
 
+  // How long the name in `text` may be on the server the dialog is about: a channel's, the
+  // server's own, a group's. The server says so; where it does not, the lengths it had before.
+  const nameLimit = $derived(
+    dialog?.kind === 'create-channel'
+      ? limitOf(dialog.conn.info, 'channel_name')
+      : dialog?.kind === 'rename-server'
+        ? limitOf(dialog.conn.info, 'server_name')
+        : dialog?.kind === 'groups'
+          ? limitOf(dialog.conn.info, 'name')
+          : 0,
+  );
+  // What the server would refuse in it is said while it can still be changed, and not sent.
+  const nameProblem = $derived(nameLimit && text.trim() ? nameError(cleanName(text), nameLimit) : null);
+
   function createChannel(e: SubmitEvent) {
     e.preventDefault();
     if (dialog?.kind !== 'create-channel') return;
-    const name = cleanName(text, MAX_CHANNEL_NAME_LEN);
-    if (!name) return;
+    const name = cleanName(text);
+    if (!name || nameProblem) return;
     dialog.conn.createChannel(name, kind);
     close();
   }
@@ -72,8 +86,8 @@
   function renameServer(e: SubmitEvent) {
     e.preventDefault();
     if (dialog?.kind !== 'rename-server') return;
-    const name = cleanName(text, MAX_NAME_LEN);
-    if (!name) return;
+    const name = cleanName(text);
+    if (!name || nameProblem) return;
     dialog.conn.renameServer(name);
     close();
   }
@@ -117,8 +131,8 @@
   function createGroup(e: SubmitEvent) {
     e.preventDefault();
     if (dialog?.kind !== 'groups') return;
-    const name = cleanName(text, MAX_NAME_LEN);
-    if (!name) return;
+    const name = cleanName(text);
+    if (!name || nameProblem) return;
     dialog.conn.createGroup(name, groupColor);
     text = '';
   }
@@ -244,13 +258,14 @@
           class="input"
           data-testid="channel-name-input"
           bind:value={text}
-          maxlength={MAX_CHANNEL_NAME_LEN}
+          maxlength={nameLimit}
           autocomplete="off"
           use:autofocus
         />
       </label>
+      {#if nameProblem}<p class="error-text" role="alert" data-testid="name-error">{nameProblem}</p>{/if}
       <div class="actions">
-        <button class="btn primary" data-testid="channel-create-submit" disabled={!text.trim()}>
+        <button class="btn primary" data-testid="channel-create-submit" disabled={!text.trim() || !!nameProblem}>
           {t('common.create')}
         </button>
       </div>
@@ -288,10 +303,20 @@
     <form onsubmit={renameServer}>
       <label class="field">
         <span class="label">{t('common.name')}</span>
-        <input class="input" bind:value={text} maxlength={MAX_NAME_LEN} autocomplete="off" use:autofocus />
+        <input
+          class="input"
+          data-testid="server-name"
+          bind:value={text}
+          maxlength={nameLimit}
+          autocomplete="off"
+          use:autofocus
+        />
       </label>
+      {#if nameProblem}<p class="error-text" role="alert" data-testid="name-error">{nameProblem}</p>{/if}
       <div class="actions">
-        <button class="btn primary" disabled={!text.trim()}>{t('common.save')}</button>
+        <button class="btn primary" data-testid="server-name-save" disabled={!text.trim() || !!nameProblem}>
+          {t('common.save')}
+        </button>
       </div>
     </form>
     {#if dialog.conn.has('sound')}
@@ -349,12 +374,15 @@
           class="input"
           data-testid="group-name"
           bind:value={text}
-          maxlength={MAX_NAME_LEN}
+          maxlength={nameLimit}
           placeholder={t('dialogs.groups.newPlaceholder')}
           aria-label={t('dialogs.groups.newLabel')}
         />
-        <button class="btn primary" data-testid="group-create" disabled={!text.trim()}>{t('common.create')}</button>
+        <button class="btn primary" data-testid="group-create" disabled={!text.trim() || !!nameProblem}>
+          {t('common.create')}
+        </button>
       </form>
+      {#if nameProblem}<p class="error-text" role="alert" data-testid="name-error">{nameProblem}</p>{/if}
       <div class="actions">
         <button class="btn" onclick={() => (app.dialog = { kind: 'channel-settings', conn: c, channel: '' })}>
           {t('dialogs.accessDefaults')}
@@ -482,7 +510,14 @@
       {/if}
       <label class="field">
         <span class="label">{t('dialogs.moderate.reasonLabel')}</span>
-        <input class="input" data-testid="mod-reason" bind:value={text} maxlength={200} autocomplete="off" use:autofocus />
+        <input
+          class="input"
+          data-testid="mod-reason"
+          bind:value={text}
+          maxlength={limitOf(dialog.conn.info, 'reason')}
+          autocomplete="off"
+          use:autofocus
+        />
       </label>
       <div class="actions">
         <button type="button" class="btn quiet" onclick={close}>{t('common.cancel')}</button>

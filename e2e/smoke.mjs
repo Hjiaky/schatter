@@ -212,6 +212,16 @@ try {
   await wearTheme(stranger);
   const strangerPage = await stranger.newPage();
   await strangerPage.goto(`http://127.0.0.1:${port}/`);
+  // A woman and a laptop joined into one emoji: the joiner cannot be seen, and the server
+  // takes no name with such a character. The page says so before anything is sent.
+  await strangerPage.getByTestId('name-input').fill(`Ada ${String.fromCodePoint(0x1f469, 0x200d, 0x1f4bb)}`);
+  await strangerPage.getByTestId('name-error').filter({ hasText: 'cannot be seen' }).waitFor();
+  if (!(await strangerPage.getByTestId('name-submit').isDisabled())) throw new Error('a name the server refuses can be sent');
+  await strangerPage.getByTestId('name-input').fill(`Ada ${String.fromCodePoint(0x1f469, 0x1f4bb)}`);
+  await strangerPage.getByTestId('name-error').waitFor({ state: 'detached' });
+  if (await strangerPage.getByTestId('name-submit').isDisabled()) throw new Error('a name with two plain emoji is refused');
+  step('a name with a character nobody can see is refused where it is typed, with the reason');
+
   await strangerPage.getByTestId('name-input').fill('Nobody');
   await strangerPage.getByTestId('name-submit').click();
   await strangerPage.getByTestId('invite-input').waitFor();
@@ -673,6 +683,26 @@ try {
   await gus.getByTestId('server-banner').click();
   await shown(gus, '[data-testid="server-banner"] img');
   step('the owner gives the server a picture and says how many sounds members keep');
+
+  // A server's name may be as long as the server says, which is longer than a person's: it
+  // is typed and kept whole. A hidden character in it is refused where it is typed.
+  const longName = 'Still Water, where nobody is in a hurry';
+  await olivia.getByTestId('server-menu').click();
+  await olivia.getByTestId('menu-rename').click();
+  await olivia.getByTestId('server-name').fill(`Still${String.fromCodePoint(0x200b)}Water`);
+  await olivia.getByTestId('name-error').waitFor();
+  if (!(await olivia.getByTestId('server-name-save').isDisabled())) throw new Error('a name with a hidden character can be saved');
+  await olivia.getByTestId('server-name').fill('');
+  await olivia.getByTestId('server-name').pressSequentially(longName);
+  await olivia.getByTestId('name-error').waitFor({ state: 'detached' });
+  await olivia.getByTestId('server-name-save').click();
+  await gus.getByTestId('server-menu').filter({ hasText: longName }).waitFor();
+  await olivia.getByTestId('server-menu').click();
+  await olivia.getByTestId('menu-rename').click();
+  await olivia.getByTestId('server-name').fill('Still Water');
+  await olivia.getByTestId('server-name-save').click();
+  await waitFor('the name to be back', async () => (await gus.getByTestId('server-menu').innerText()).trim() === 'Still Water');
+  step('a server name longer than a person\'s is kept whole; a hidden character in it is refused');
 
   await olivia.getByTestId(`member-${gusId}`).click();
   await olivia.getByTestId('presence-online').waitFor();

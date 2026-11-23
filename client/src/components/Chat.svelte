@@ -16,7 +16,7 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import { app } from '../lib/app.svelte';
-  import { MAX_CONTENT_LEN, type Channel, type MetaFile } from '../lib/protocol';
+  import { limitOf, type Channel, type MetaFile } from '../lib/protocol';
   import type { ServerConn, UiMessage } from '../lib/server.svelte';
   import { plainText } from '../lib/markup';
   import { t, tn } from '../lib/i18n.svelte';
@@ -165,7 +165,9 @@
   const nameOf = (id: string) => conn.memberName(id);
 
   const dm = $derived(channel.kind === 'dm');
-  const label = $derived(dm ? conn.channelLabel(channel) : `#${channel.name}`);
+  /** How long a message may be here, as the server says. */
+  const maxContent = $derived(limitOf(conn.info, 'content'));
+  const label =$derived(dm ? conn.channelLabel(channel) : `#${channel.name}`);
   /** Messages of blocked people the reader chose to look at anyway. */
   let unfolded = $state<Record<string, boolean>>({});
   let expanded = $state<Record<string, boolean>>({});
@@ -398,7 +400,7 @@
     const text = draft.trim();
     if ((!text && !(chips.length && !editing)) || !conn.connected || waiting) return;
     const { content, at, all, here } = resolveMentions(text);
-    if (content.length > MAX_CONTENT_LEN) {
+    if (content.length > maxContent) {
       conn.notice = t('chat.message.tooLong');
       return;
     }
@@ -777,13 +779,13 @@
       bind:value={draft}
       data-testid="composer"
       rows="1"
-      maxlength={MAX_CONTENT_LEN}
+      maxlength={maxContent}
       placeholder={t('chat.composer.placeholder', { label })}
       aria-label={t('chat.composer.placeholder', { label })}
       onkeydown={onKey}
     ></textarea>
-    {#if draft.length > MAX_CONTENT_LEN - 400}
-      <span class="remaining hint">{MAX_CONTENT_LEN - draft.length}</span>
+    {#if draft.length > maxContent - 400}
+      <span class="remaining hint">{maxContent - draft.length}</span>
     {/if}
     {#if draft.trim() || chips.length}
       <button

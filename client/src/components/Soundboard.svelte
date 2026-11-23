@@ -2,9 +2,10 @@
   import { dismissable } from '../lib/actions';
   import { app } from '../lib/app.svelte';
   import { t } from '../lib/i18n.svelte';
-  import { rankOf, type Role, type Sound } from '../lib/protocol';
+  import { limitOf, rankOf, type Role, type Sound } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
   import type { LocalSound } from '../lib/sounds.svelte';
+  import { cleanName, nameError } from '../lib/util';
   import Icon from './Icon.svelte';
 
   // `anchor` is the voice controls the board is placed by, `opener` the button in them that opens it.
@@ -21,6 +22,8 @@
   const board = $derived(conn.soundboard);
   const isAdmin = $derived(rankOf(conn.me?.role ?? 'member') >= 2);
   const canPlay = $derived(voice.canPlay && voice.conn === conn);
+  /** Characters the name of a server sound may have, as the server says. */
+  const nameLimit = $derived(limitOf(conn.info, 'name'));
 
   // New buttons take the next of these, so a fresh board is not all one colour.
   const COLORS = ['#b4553d', '#c08a2e', '#5f7a3a', '#3f7d74', '#44689c', '#7a5a9c', '#a14a78', '#6b6257'];
@@ -96,7 +99,9 @@
     problem = null;
     const reader = new FileReader();
     reader.onload = () => {
-      const name = file.name.replace(/\.[^.]*$/, '').slice(0, 32) || t('people.sound.defaultName');
+      // Named after its file, as far as that is a name the server takes; it can be renamed.
+      const given = cleanName([...cleanName(file.name.replace(/\.[^.]*$/, ''))].slice(0, nameLimit).join(''));
+      const name = nameError(given, nameLimit) ? t('people.sound.defaultName') : given;
       conn.addSound(name, nextColor(board.sounds.length), 'member', String(reader.result));
     };
     reader.readAsDataURL(file);
@@ -104,7 +109,13 @@
 
   function changeServer(s: Sound, change: Partial<Sound>) {
     const next = { ...s, ...change };
-    if (next.name.trim()) conn.updateSound(s.id, next.name.trim(), next.color, next.role);
+    problem = null;
+    if (change.name !== undefined) {
+      // What the server would refuse in a new name is said here and not sent.
+      next.name = cleanName(change.name);
+      problem = nameError(next.name, nameLimit);
+    }
+    if (!problem) conn.updateSound(s.id, next.name, next.color, next.role);
   }
 
   function removeServer(s: Sound) {
@@ -231,7 +242,7 @@
             <input
               class="input"
               aria-label={t('common.name')}
-              maxlength="32"
+              maxlength={nameLimit}
               value={s.name}
               onchange={(e) => changeServer(s, { name: e.currentTarget.value })}
             />

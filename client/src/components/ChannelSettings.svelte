@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { MAX_CHANNEL_NAME_LEN, type Perm } from '../lib/protocol';
+  import { limitOf, type Perm } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
   import { t, type Key } from '../lib/i18n.svelte';
-  import { cleanName } from '../lib/util';
+  import { cleanName, nameError } from '../lib/util';
   import Modal from './Modal.svelte';
 
   // Settings of one channel, or with `channel = ''` the access defaults
@@ -60,10 +60,17 @@
     editing = null;
   }
 
+  // What the server would refuse in a new name is said here and not sent. A name left as it
+  // is, or emptied, is not changed and so not judged.
+  const nameProblem = $derived.by(() => {
+    const next = cleanName(name);
+    return ch && next && next !== ch.name ? nameError(next, limitOf(conn.info, 'channel_name')) : null;
+  });
+
   function saveDetails(e: SubmitEvent) {
     e.preventDefault();
-    if (!ch) return;
-    const next = cleanName(name, MAX_CHANNEL_NAME_LEN);
+    if (!ch || nameProblem) return;
+    const next = cleanName(name);
     const change: { name?: string; topic?: string } = {};
     if (next && next !== ch.name) change.name = next;
     if (topic.trim() !== (ch.topic ?? '')) change.topic = topic.trim();
@@ -78,11 +85,17 @@
     <form class="details" onsubmit={saveDetails}>
       <label class="field">
         <span class="label">{t('common.name')}</span>
-        <input class="input" data-testid="channel-rename" bind:value={name} maxlength={MAX_CHANNEL_NAME_LEN} />
+        <input
+          class="input"
+          data-testid="channel-rename"
+          bind:value={name}
+          maxlength={limitOf(conn.info, 'channel_name')}
+        />
       </label>
+      {#if nameProblem}<p class="error-text" role="alert" data-testid="name-error">{nameProblem}</p>{/if}
       <label class="field">
         <span class="label">{t('dialogs.channel.topic')}</span>
-        <input class="input" data-testid="channel-topic" bind:value={topic} maxlength={200} />
+        <input class="input" data-testid="channel-topic" bind:value={topic} maxlength={limitOf(conn.info, 'topic')} />
       </label>
       <div class="row">
         <button type="button" class="btn quiet" onclick={() => conn.moveChannel(ch.id, -1)}>
@@ -91,7 +104,7 @@
         <button type="button" class="btn quiet" onclick={() => conn.moveChannel(ch.id, 1)}>
           {t('dialogs.channel.moveDown')}
         </button>
-        <button class="btn primary" data-testid="channel-save">{t('common.save')}</button>
+        <button class="btn primary" data-testid="channel-save" disabled={!!nameProblem}>{t('common.save')}</button>
       </div>
     </form>
   {/if}

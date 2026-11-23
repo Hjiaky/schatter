@@ -2,7 +2,7 @@ import { importIdentity, loadIdentity, saveIdentity, type Identity } from './ide
 import { filesLabel } from './files';
 import { t, tn } from './i18n.svelte';
 import { plainText } from './markup';
-import { MAX_NAME_LEN, desktopOffer, shouldNotice, type ChannelKind, type DesktopKey, type DesktopWord, type Message } from './protocol';
+import { MAX_NAME_LEN, desktopOffer, limitOf, nameProblem, shouldNotice, type ChannelKind, type DesktopKey, type DesktopWord, type Message } from './protocol';
 import { ServerConn, type ConnHooks } from './server.svelte';
 import { LocalSounds } from './sounds.svelte';
 import { Settings } from './settings.svelte';
@@ -393,10 +393,16 @@ export class App {
     for (const s of this.servers) s.active();
   }
 
-  /** Set the display name here and on every connected server. */
+  /** Characters a display name may have: one name goes to every server, so the least any of them allows. */
+  get nameLimit(): number {
+    const told = this.servers.map((s) => limitOf(s.info, 'name'));
+    return told.length > 0 ? Math.min(...told) : MAX_NAME_LEN;
+  }
+
+  /** Set the display name here and on every connected server. False for a name a server would refuse. */
   setName(raw: string): boolean {
-    const name = cleanName(raw, MAX_NAME_LEN);
-    if (!name) return false;
+    const name = cleanName(raw);
+    if (nameProblem(name, this.nameLimit)) return false;
     this.identity = { ...this.identity, name };
     saveIdentity(this.identity);
     if (!this.started) {

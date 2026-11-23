@@ -1,0 +1,86 @@
+// Self-check for nameProblem and limitOf in src/lib/protocol.ts: `node scripts/names.check.mjs`.
+//
+// The rule is the server's (`clean_name` and `is_invisible` in server/src/ws.rs); the cases
+// of its own tests are repeated here, so that the two are seen to agree. Characters that
+// cannot be seen are written as numbers.
+import assert from 'node:assert/strict';
+import { limitOf, nameProblem } from '../src/lib/protocol.ts';
+
+const c = (...points) => String.fromCodePoint(...points);
+const ok = (name, max = 32) => assert.equal(nameProblem(name, max), null, JSON.stringify(name));
+const not = (name, why, max = 32) => assert.equal(nameProblem(name, max), why, JSON.stringify(name));
+
+// names_are_trimmed_and_validated
+ok('  Ada  ');
+not('   ', 'empty');
+not('', 'empty');
+not('a\nb', 'invisible');
+not(`admin${c(0x202e)}nimda`, 'invisible');
+not(`Oli${c(0x200b)}via`, 'invisible');
+not('x'.repeat(33), 'long');
+ok('x'.repeat(32));
+ok(c(0xfc).repeat(32));
+
+// what_cannot_be_seen_is_in_no_name
+for (const blank of [c(0x3164), c(0x2800, 0x2800), c(0x115f), `a${c(0x2028)}b`]) not(blank, 'invisible');
+
+// Every range the server lists, at both ends, and the neighbours it does not list.
+const refused = [
+  [0x00, 0x1f], [0x7f, 0x9f], [0xad, 0xad], [0x61c, 0x61c], [0x180e, 0x180e], [0x200b, 0x200f],
+  [0x202a, 0x202e], [0x2060, 0x2069], [0xfeff, 0xfeff], [0x2028, 0x2029], [0x115f, 0x1160],
+  [0x2800, 0x2800], [0x3164, 0x3164], [0xffa0, 0xffa0], [0xe0000, 0xe0fff], [0xfff9, 0xfffb],
+];
+for (const [from, to] of refused) {
+  not(`a${c(from)}b`, 'invisible');
+  not(`a${c(to)}b`, 'invisible');
+}
+for (const fine of [0x20, 0x7e, 0xa0, 0xac, 0xae, 0x61b, 0x115e, 0x1161, 0x200a, 0x2010, 0x202f, 0x205f, 0x206a, 0x27ff, 0x2801, 0xfe0f, 0xfff8, 0xfffc, 0x1f600]) {
+  ok(`a${c(fine)}b`);
+}
+
+// The case of the issue: an emoji made of two joined by U+200D is refused and the reason is
+// the joiner, not the length; the same people side by side are fine.
+const woman = 0x1f469;
+const laptop = 0x1f4bb;
+not(`Ada ${c(woman, 0x200d, laptop)}`, 'invisible');
+ok(`Ada ${c(woman, laptop)}`);
+// A flag is two letters without a joiner, a skin tone a modifier without one.
+ok(c(0x1f1e9, 0x1f1ea));
+ok(c(0x1f44b, 0x1f3fd));
+
+// Length is counted in characters as the server counts them, not in the units a browser's
+// `maxlength` counts: 32 emoji are 32, and 33 are one too many.
+ok(c(woman).repeat(32));
+not(c(woman).repeat(33), 'long');
+// What is trimmed does not count, and the server trims Unicode's white space.
+ok(` ${c(0x3000)}${'x'.repeat(32)}${c(0x85)}\t`);
+not(c(0x2000, 0x3000, 0xa0), 'empty');
+// Half of a pair is no character and cannot be sent.
+not(`a${c(woman)[0]}`, 'invisible');
+// Another limit, as for channels and the server's own name.
+ok('y'.repeat(48), 48);
+not('y'.repeat(49), 'long', 48);
+
+// Limits: what the server says, and what servers allowed before they said.
+const info = (limits) => ({ id: 'x', name: 'x', open: true, version: '1', limits });
+assert.equal(limitOf(null, 'content'), 4000);
+assert.equal(limitOf(info(undefined), 'name'), 32);
+assert.equal(limitOf(info(undefined), 'channel_name'), 48);
+const old = info({ content: 2000, meta: 4096, name: 24, channel_name: 40 });
+assert.equal(limitOf(old, 'content'), 2000);
+assert.equal(limitOf(old, 'name'), 24);
+assert.equal(limitOf(old, 'channel_name'), 40);
+// An older server names neither of these three.
+assert.equal(limitOf(old, 'server_name'), 48);
+assert.equal(limitOf(old, 'topic'), 200);
+assert.equal(limitOf(old, 'reason'), 200);
+const now = info({ content: 4000, meta: 4096, name: 32, channel_name: 48, server_name: 64, topic: 300, reason: 100 });
+assert.equal(limitOf(now, 'server_name'), 64);
+assert.equal(limitOf(now, 'topic'), 300);
+assert.equal(limitOf(now, 'reason'), 100);
+// What is no length is not taken for one.
+for (const odd of [0, -5, 1.5, NaN, Infinity, '64', null]) {
+  assert.equal(limitOf(info({ content: 4000, meta: 4096, name: odd, channel_name: 48 }), 'name'), 32, String(odd));
+}
+
+console.log('names: ok');
