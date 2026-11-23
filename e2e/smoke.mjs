@@ -589,6 +589,90 @@ try {
   for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
   step('a direct message reaches the other person and nobody else is shown it');
 
+  // --- putting conversations away, and folding the lists ------------------
+  const gusRow = olivia.getByTestId(`dm-${gusId}`);
+  const dmsFold = olivia.getByTestId('dms-fold');
+  const archiveFold = olivia.getByTestId('archive-fold');
+  const folded = (fold, want) =>
+    waitFor(`the list to be ${want ? 'folded' : 'open'}`, async () =>
+      (await fold.getAttribute('aria-expanded')) === String(!want));
+  const inChat = (page, name) => page.getByTestId('channel-title').filter({ hasText: name }).waitFor();
+
+  // The button is reached with the keyboard and shows itself there, without a pointer over it.
+  await gusRow.focus();
+  await olivia.keyboard.press('Tab');
+  const reached = await olivia
+    .getByTestId(`dm-archive-${gusId}`)
+    .evaluate((el) => el === document.activeElement && getComputedStyle(el).opacity === '1');
+  if (!reached) throw new Error('the archive button is not reached, or not shown, by keyboard');
+  await olivia.keyboard.press('Enter');
+  // The archive starts folded: one line under the channels' own lists.
+  await folded(archiveFold, true);
+  if ((await gusRow.count()) !== 0 || (await dmsFold.count()) !== 0) throw new Error('an archived conversation is still listed');
+  await archiveFold.click();
+  await folded(archiveFold, false);
+  await olivia.getByTestId(`dm-unarchive-${gusId}`).waitFor();
+  await shot(olivia, 'archive');
+  step('an archived conversation leaves the list and waits in the archive');
+
+  await gusRow.click();
+  await inChat(olivia, 'Gus');
+  await archiveFold.click();
+  await folded(archiveFold, true);
+  await gusRow.waitFor({ state: 'detached' });
+  await inChat(olivia, 'Gus');
+  await messageRow(olivia, 'Psst, only for you.').waitFor();
+  await archiveFold.click();
+  await folded(archiveFold, false);
+  if ((await gusRow.getAttribute('aria-current')) !== 'page') throw new Error('the open conversation is not marked in the archive');
+  await archiveFold.click();
+  await folded(archiveFold, true);
+  step('the archive folds and unfolds while a conversation in it is open, and the conversation stays open');
+
+  await olivia.getByTestId('channel-general').click();
+  await gus.getByTestId(`dm-${oliviaId}`).click();
+  await say(gus, 'Are you still there?');
+  await gusRow.getByTestId('dm-badge').filter({ hasText: '1' }).waitFor();
+  await archiveFold.waitFor({ state: 'detached' });
+  step('a new message brings an archived conversation back into the list');
+
+  await dmsFold.click();
+  await folded(dmsFold, true);
+  await gusRow.waitFor({ state: 'detached' });
+  await olivia.getByTestId('dms-fold-badge').filter({ hasText: '1' }).waitFor();
+  await olivia.reload();
+  await olivia.getByTestId('composer').waitFor();
+  await folded(dmsFold, true);
+  if ((await gusRow.count()) !== 0) throw new Error('the direct messages did not stay folded');
+  await olivia.locator('[data-testid="dms-fold-badge"], [data-testid="dms-fold-unread"]').waitFor();
+  await dmsFold.click();
+  await folded(dmsFold, false);
+  await gusRow.click();
+  await messageRow(olivia, 'Are you still there?').waitFor();
+  step('the direct messages fold away, say that something in them is unread, and stay folded over a reload');
+
+  await olivia.getByTestId(`dm-archive-${gusId}`).click();
+  await folded(archiveFold, true);
+  await inChat(olivia, 'Gus');
+  await say(olivia, 'I am.');
+  await gusRow.waitFor();
+  await archiveFold.waitFor({ state: 'detached' });
+  await messageRow(gus, 'I am.').waitFor();
+  step('writing into an archived conversation brings it back as well');
+
+  await olivia.getByTestId(`dm-archive-${gusId}`).click();
+  await archiveFold.click();
+  await folded(archiveFold, false);
+  await olivia.reload();
+  await olivia.getByTestId('composer').waitFor();
+  await folded(archiveFold, false);
+  if ((await dmsFold.count()) !== 0) throw new Error('the conversation did not stay archived');
+  await olivia.getByTestId(`dm-unarchive-${gusId}`).click();
+  await olivia.getByTestId(`dm-archive-${gusId}`).waitFor();
+  await archiveFold.waitFor({ state: 'detached' });
+  for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
+  step('the archive is kept over a reload, open as it was left, and a conversation is taken out of it by hand');
+
   // --- voice -------------------------------------------------------------
   const connected = (page) =>
     page.locator('[data-testid="voice-panel"][data-status="connected"]').waitFor();

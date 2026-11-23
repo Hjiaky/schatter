@@ -23,6 +23,12 @@ export default {
 
   // Sections and channels.
   'sidebar.section.directMessages': 'Direct messages',
+  'sidebar.section.archived': 'Archived',
+  'sidebar.section.archivedDms': 'Archived direct messages',
+  'sidebar.dm.archive': 'Archive the conversation with {name}',
+  'sidebar.dm.archiveShort': 'Archive',
+  'sidebar.dm.unarchive': 'Take the conversation with {name} out of the archive',
+  'sidebar.dm.unarchiveShort': 'Unarchive',
   'sidebar.section.text': 'Text',
   'sidebar.section.textChannels': 'Text channels',
   'sidebar.section.voice': 'Voice',

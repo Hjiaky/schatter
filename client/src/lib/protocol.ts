@@ -208,6 +208,8 @@ export interface Channel {
   restricted?: boolean;
   /** For a direct-message conversation (`kind: 'dm'`): the other member. */
   peer?: string;
+  /** For a conversation we put away: the newest message there was in it then. */
+  archived?: number;
 }
 
 /** A direct-message conversation as the server lists it. */
@@ -216,6 +218,7 @@ export interface Dm {
   peer: string;
   last_seq: number;
   read_seq: number | null;
+  archived?: number;
 }
 
 export type Perm = 'view' | 'send' | 'react' | 'mention_everyone' | 'manage_messages' | 'speak' | 'share' | 'attach';
@@ -358,6 +361,7 @@ export type ClientMsg =
   | { t: 'dm_open'; user: string }
   | { t: 'block'; user: string; on: boolean }
   | { t: 'dm_policy'; allow: 'everyone' | 'nobody' }
+  | { t: 'dm_archive'; channel: string; on: boolean; seq?: number }
   | { t: 'notify_set'; scope: string; level: NotifyLevel | null }
   | { t: 'set_name'; name: string }
   | { t: 'presence_get'; user: string }

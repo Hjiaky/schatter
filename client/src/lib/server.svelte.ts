@@ -147,6 +147,7 @@ const dmChannel = (dm: Dm): Channel => ({
   last_seq: dm.last_seq,
   read_seq: dm.read_seq,
   peer: dm.peer,
+  archived: dm.archived,
   can: ['view', 'send', 'react'],
 });
 
@@ -284,9 +285,23 @@ export class ServerConn {
     return this.channels.filter((c) => c.kind === 'text');
   }
 
-  /** Conversations, the most recently active first. */
+  /** Conversations in the list, the most recently active first. */
   get dmChannels(): Channel[] {
-    return this.channels.filter((c) => c.kind === 'dm').sort((a, b) => b.last_seq - a.last_seq);
+    return this.channels.filter((c) => c.kind === 'dm' && !this.isArchived(c)).sort((a, b) => b.last_seq - a.last_seq);
+  }
+
+  /** Conversations that were put away. */
+  get archivedDms(): Channel[] {
+    return this.channels.filter((c) => this.isArchived(c)).sort((a, b) => b.last_seq - a.last_seq);
+  }
+
+  /**
+   * A conversation is archived for as long as nothing was written in it since it was put away.
+   * This is the one place that decides it: a message from either side moves `last_seq` past the
+   * mark and so brings the conversation back, here and on every other device.
+   */
+  isArchived(c: Channel): boolean {
+    return c.kind === 'dm' && typeof c.archived === 'number' && c.last_seq <= c.archived;
   }
 
   /** What to call a channel: its name, or for a conversation the other person's. */
@@ -1838,6 +1853,16 @@ export class ServerConn {
     }
     this.pendingDm = user;
     this.send({ t: 'dm_open', user });
+  }
+
+  /**
+   * Put a conversation away, or take it out of the archive again. The server answers with `dm`.
+   * It is put away up to the newest message we have: one that is on its way to us is newer, and
+   * brings the conversation straight back.
+   */
+  setArchived(channelId: string, on: boolean): void {
+    const seq = this.channel(channelId)?.last_seq;
+    this.send(on && seq !== undefined ? { t: 'dm_archive', channel: channelId, on, seq } : { t: 'dm_archive', channel: channelId, on });
   }
 
   block(user: string, on: boolean): void {
