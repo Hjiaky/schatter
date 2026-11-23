@@ -253,7 +253,7 @@ DELETE FROM channel_acl
     WHERE subject IN (SELECT 'u:' || id FROM users WHERE status != 'member');
 "#,
     // 13: a conversation one of its two members has put away. The value is
-    // the newest message there was in it then; no row is added for it.
+    // the newest message they had of it then; no row is added for it.
     r#"
 ALTER TABLE dm_members ADD COLUMN archived INTEGER;
 "#,
@@ -1071,27 +1071,28 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Puts a conversation away for `user`, or takes it out again. Away, it
-    /// carries the newest message there is in it, deleted ones included, so
-    /// that the mark is never behind what a client has seen. Returns whether
+    /// Puts a conversation away for `user` (`upto`: the newest message they
+    /// have of it), or takes it out again (`None`). The mark is never past
+    /// the newest message there is in the conversation, deleted ones
+    /// included: those a client may have seen, and the newest message of
+    /// the whole server is nothing a member is told. Returns whether
     /// anything changed: not if it already stood so, and not if `user` is
     /// not part of the conversation.
-    pub fn set_dm_archived(&self, channel: &str, user: &str, on: bool) -> Result<bool> {
+    pub fn set_dm_archived(&self, channel: &str, user: &str, upto: Option<i64>) -> Result<bool> {
         let conn = self.conn();
-        let changed = if on {
-            conn.execute(
-                "UPDATE dm_members SET archived = newest.seq
+        let changed = match upto {
+            Some(seq) => conn.execute(
+                "UPDATE dm_members SET archived = MIN(?3, newest.seq)
                  FROM (SELECT COALESCE(MAX(seq), 0) AS seq FROM messages
                        WHERE channel_id = ?1) AS newest
-                 WHERE channel = ?1 AND user = ?2 AND archived IS NOT newest.seq",
-                [channel, user],
-            )?
-        } else {
-            conn.execute(
+                 WHERE channel = ?1 AND user = ?2 AND archived IS NOT MIN(?3, newest.seq)",
+                params![channel, user, seq.max(0)],
+            )?,
+            None => conn.execute(
                 "UPDATE dm_members SET archived = NULL
                  WHERE channel = ?1 AND user = ?2 AND archived IS NOT NULL",
                 [channel, user],
-            )?
+            )?,
         };
         Ok(changed > 0)
     }

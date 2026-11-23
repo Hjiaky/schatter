@@ -1125,7 +1125,7 @@ impl Conn {
                 self.send_dm_settings()
             }
 
-            ClientMsg::DmArchive { channel, on } => {
+            ClientMsg::DmArchive { channel, on, seq } => {
                 self.limit(&self.budgets.prefs)?;
                 // Whether it is theirs is read from the database. Anything
                 // else, a channel or nothing at all, is not there for them.
@@ -1134,9 +1134,11 @@ impl Conn {
                 {
                     return Err(Reject::not_found("Channel"));
                 }
-                // Only a change is told, and only to the member's own
-                // connections.
-                if app.db.set_dm_archived(&channel, &self.user, on)?
+                // Whatever number is named, the mark ends at the newest
+                // message of the conversation. Only a change is told, and
+                // only to the member's own connections.
+                let upto = on.then(|| seq.unwrap_or(i64::MAX));
+                if app.db.set_dm_archived(&channel, &self.user, upto)?
                     && let Some(dm) = app.db.dm(&channel, &self.user)?
                 {
                     app.send_to_user(&self.user, &ServerMsg::Dm { dm });

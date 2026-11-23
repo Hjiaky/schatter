@@ -1850,6 +1850,27 @@ async fn a_conversation_is_put_away_by_one_of_the_two_until_more_is_written() {
         assert_eq!(told["dm"]["archived"], third);
     }
 
+    // Put away up to what a client had when it asked: a message that
+    // arrived meanwhile is past the mark, and the conversation is back at
+    // once. A number from nowhere ends at the newest message there is.
+    for (seq, mark) in [
+        (json!(first), first),
+        (json!(-5), 0),
+        (json!(i64::MAX), third),
+        (json!(second), second),
+    ] {
+        mia.send(json!({"t": "dm_archive", "channel": dm, "on": true, "seq": seq}))
+            .await;
+        for device in [&mut mia, &mut phone] {
+            let told = device.recv_t("dm").await;
+            assert_eq!(told["dm"]["last_seq"], second);
+            assert_eq!(told["dm"]["archived"], mark, "{seq}");
+        }
+    }
+    mia.send(json!({"t": "dm_archive", "channel": dm, "on": true, "seq": second}))
+        .await;
+    mia.told_no_dm().await;
+
     // Taken out again, once.
     mia.send(archive(&dm, false)).await;
     for device in [&mut mia, &mut phone] {
@@ -1873,6 +1894,9 @@ async fn a_conversation_is_put_away_by_one_of_the_two_until_more_is_written() {
     for frame in [
         json!({"t": "dm_archive", "channel": dm, "on": "yes"}),
         json!({"t": "dm_archive", "channel": dm}),
+        json!({"t": "dm_archive", "channel": dm, "on": true, "seq": "1"}),
+        json!({"t": "dm_archive", "channel": dm, "on": true, "seq": 1.5}),
+        json!({"t": "dm_archive", "channel": dm, "on": true, "seq": 1e30}),
         json!({"t": "dm_archive", "channel": [dm], "on": true}),
         json!({"t": "dm_archive", "on": true}),
     ] {
@@ -4320,7 +4344,7 @@ fn some_frame(rng: &mut Rng, known: &Known, who: &Client) -> String {
                 44 => json!({"t": "history", "channel": channel, "around": message, "after": 1}),
                 45 => json!({"t": "messages_get", "channel": channel, "ids": [message, id]}),
                 46 if rng.chance(60) => json!({"t": "dm_open", "user": user}),
-                46 => json!({"t": "dm_archive", "on": rng.chance(50),
+                46 => json!({"t": "dm_archive", "on": rng.chance(50), "seq": rng.below(50),
                              "channel": auth::dm_channel_id(sid, &who.id, &user)}),
                 47 => json!({"t": "block", "user": user, "on": rng.chance(50)}),
                 48 => json!({"t": "dm_policy", "allow": rng.pick(&["everyone", "nobody"])}),

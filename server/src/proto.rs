@@ -319,7 +319,7 @@ pub struct Dm {
     pub last_seq: i64,
     pub read_seq: Option<i64>,
     /// Set while the member has put the conversation away: the newest
-    /// message there was in it at that moment. A newer one brings it back,
+    /// message they had of it at that moment. A newer one brings it back,
     /// which a client tells by comparing with `last_seq`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archived: Option<i64>,
@@ -693,11 +693,15 @@ pub enum ClientMsg {
         allow: String,
     },
     /// Put one of my conversations away, or take it out again (feature
-    /// `archive`). Answered with `dm` to all my devices if it changed; the
-    /// other person is not told.
+    /// `archive`). `seq` is the newest message I have of it, so that one
+    /// that arrives meanwhile brings it back at once; without it, the
+    /// newest there is. Answered with `dm` to all my devices if it changed;
+    /// the other person is not told.
     DmArchive {
         channel: String,
         on: bool,
+        #[serde(default)]
+        seq: Option<i64>,
     },
     /// The access lists of a channel (`""`: the server's defaults). Admins.
     AclGet {
