@@ -46,6 +46,12 @@ export default {
   'core.identity.notFile': 'This is not a Schatter identity file.',
   'core.identity.damaged': 'The identity file is damaged.',
 
+  // Names of people, channels, groups, sounds and the server
+  'core.name.empty': 'A name needs at least one character.',
+  'core.name.long': 'This name is too long: at most {max} characters.',
+  'core.name.invisible':
+    'This name contains a character that cannot be seen, and names may not. Some emoji are several joined by one (a family, a person at work), and some scripts use them.',
+
   // Days
   'core.day.today': 'Today',
   'core.day.yesterday': 'Yesterday',

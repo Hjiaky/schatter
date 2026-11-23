@@ -7,12 +7,12 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
   import { exportIdentity } from '../lib/identity';
-  import { type DesktopKey, MAX_NAME_LEN } from '../lib/protocol';
+  import type { DesktopKey } from '../lib/protocol';
   import { GATE_MAX_DB, GATE_MIN_DB, SCREEN_MBIT, type ScreenFps, keyLabel } from '../lib/settings.svelte';
   import { shareDetail } from '../lib/voice.svelte';
   import { THEMES, accentNow } from '../lib/themes';
   import { LOCALES, formatNumber, t, type Key } from '../lib/i18n.svelte';
-  import { copyText, formatBytes, shortId } from '../lib/util';
+  import { cleanName, copyText, formatBytes, nameError, shortId } from '../lib/util';
   import Avatar from './Avatar.svelte';
   import Modal from './Modal.svelte';
   import ShareSound from './ShareSound.svelte';
@@ -105,6 +105,8 @@
   });
 
   const nameChanged = $derived(name.trim() !== '' && name.trim() !== app.identity.name);
+  // What a server would refuse is said here, before the name is sent anywhere.
+  const nameProblem = $derived(nameChanged ? nameError(cleanName(name), app.nameLimit) : null);
 
   $effect(() => {
     void voice.status; // device labels become available once the microphone was granted
@@ -309,19 +311,20 @@
                 class="input"
                 data-testid="settings-name"
                 bind:value={name}
-                maxlength={MAX_NAME_LEN}
+                maxlength={app.nameLimit}
                 autocomplete="nickname"
                 spellcheck="false"
               />
             </label>
             {#if nameChanged}
-              <button class="btn primary" data-testid="settings-name-save">{t('common.save')}</button>
+              <button class="btn primary" data-testid="settings-name-save" disabled={!!nameProblem}>{t('common.save')}</button>
             {/if}
           </form>
+          {#if nameProblem}<p class="error-text" role="alert" data-testid="name-error">{nameProblem}</p>{/if}
           <div class="line picture">
-            <Avatar id={app.identity.pub} name={app.identity.name} size={56} src={app.avatar ?? undefined} />
+            <Avatar id={app.identity.pub} name={app.identity.name} size={56} src={app.picture} />
             <button class="btn" data-testid="avatar-choose" onclick={() => pictureInput?.click()}>{t('settings.picture.choose')}</button>
-            {#if app.avatar}
+            {#if app.picture}
               <button class="btn quiet" data-testid="avatar-remove" onclick={() => app.setAvatar(null)}>{t('common.remove')}</button>
             {/if}
             <input

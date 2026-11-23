@@ -1,12 +1,20 @@
 <script lang="ts">
+  import { dismissable } from '../lib/actions';
   import { app } from '../lib/app.svelte';
   import { t } from '../lib/i18n.svelte';
-  import { rankOf, type Role, type Sound } from '../lib/protocol';
+  import { limitOf, rankOf, type Role, type Sound } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
   import type { LocalSound } from '../lib/sounds.svelte';
+  import { cleanName, nameError } from '../lib/util';
   import Icon from './Icon.svelte';
 
-  let { conn, onclose }: { conn: ServerConn; onclose: () => void } = $props();
+  // `anchor` is the voice controls the board is placed by, `opener` the button in them that opens it.
+  let {
+    conn,
+    anchor,
+    opener,
+    onclose,
+  }: { conn: ServerConn; anchor?: HTMLElement; opener?: HTMLElement; onclose: () => void } = $props();
 
   const voice = app.voice;
   const mine = $derived(app.sounds.list);
@@ -14,16 +22,18 @@
   const board = $derived(conn.soundboard);
   const isAdmin = $derived(rankOf(conn.me?.role ?? 'member') >= 2);
   const canPlay = $derived(voice.canPlay && voice.conn === conn);
+  /** Characters the name of a server sound may have, as the server says. */
+  const nameLimit = $derived(limitOf(conn.info, 'name'));
 
   // New buttons take the next of these, so a fresh board is not all one colour.
   const COLORS = ['#b4553d', '#c08a2e', '#5f7a3a', '#3f7d74', '#44689c', '#7a5a9c', '#a14a78', '#6b6257'];
   const nextColor = (count: number) => COLORS[count % COLORS.length];
 
-  // A small panel beside the voice controls: it stays open while one chats,
-  // and is placed once from where those controls are.
+  // A small panel beside the voice controls, placed once from where those
+  // controls are. A press anywhere else or Escape puts it away.
   let place = $state('left: 8px; bottom: 8px');
   $effect(() => {
-    const panel = document.querySelector('[data-testid="voice-panel"]')?.getBoundingClientRect();
+    const panel = anchor?.getBoundingClientRect();
     if (!panel) return;
     const width = Math.min(360, innerWidth - 16);
     const beside = panel.right + 12 + width <= innerWidth - 8;
@@ -33,17 +43,10 @@
       : `left: ${Math.max(8, Math.min(panel.left, innerWidth - width - 8))}px; bottom: ${innerHeight - panel.top + 8}px`;
   });
 
-  function onKey(e: KeyboardEvent) {
-    if (e.key === 'Escape' && !app.dialog) onclose();
-  }
-
-  // A press anywhere else puts the board away. Its own button is left alone:
-  // that one closes it by itself, and would open it again right after.
-  let panel = $state<HTMLElement>();
-  function onPress(e: PointerEvent) {
-    const target = e.target as Element;
-    if (!panel?.contains(target) && !target.closest?.('[data-testid="open-soundboard"]')) onclose();
-  }
+  // A dialog opened from the keyboard takes its place: Escape is then the dialog's.
+  $effect(() => {
+    if (app.dialog) onclose();
+  });
 
   let editing = $state(false);
   /** The button whose name, colour and role are being changed. */
@@ -96,7 +99,9 @@
     problem = null;
     const reader = new FileReader();
     reader.onload = () => {
-      const name = file.name.replace(/\.[^.]*$/, '').slice(0, 32) || t('people.sound.defaultName');
+      // Named after its file, as far as that is a name the server takes; it can be renamed.
+      const given = cleanName([...cleanName(file.name.replace(/\.[^.]*$/, ''))].slice(0, nameLimit).join(''));
+      const name = nameError(given, nameLimit) ? t('people.sound.defaultName') : given;
       conn.addSound(name, nextColor(board.sounds.length), 'member', String(reader.result));
     };
     reader.readAsDataURL(file);
@@ -104,7 +109,13 @@
 
   function changeServer(s: Sound, change: Partial<Sound>) {
     const next = { ...s, ...change };
-    if (next.name.trim()) conn.updateSound(s.id, next.name.trim(), next.color, next.role);
+    problem = null;
+    if (change.name !== undefined) {
+      // What the server would refuse in a new name is said here and not sent.
+      next.name = cleanName(change.name);
+      problem = nameError(next.name, nameLimit);
+    }
+    if (!problem) conn.updateSound(s.id, next.name, next.color, next.role);
   }
 
   function removeServer(s: Sound) {
@@ -114,10 +125,13 @@
   }
 </script>
 
-<svelte:window onkeydown={onKey} />
-<svelte:document onpointerdowncapture={onPress} />
-
-<aside class="board popover" bind:this={panel} style={place} aria-label={t('people.soundboard')} data-testid="soundboard">
+<aside
+  class="board popover"
+  style={place}
+  aria-label={t('people.soundboard')}
+  data-testid="soundboard"
+  use:dismissable={{ close: onclose, opener }}
+>
   <div class="top">
     <h2>{t('people.soundboard')}</h2>
     <label class="volume">
@@ -232,7 +246,7 @@
             <input
               class="input"
               aria-label={t('common.name')}
-              maxlength="32"
+              maxlength={nameLimit}
               value={s.name}
               onchange={(e) => changeServer(s, { name: e.currentTarget.value })}
             />

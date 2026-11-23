@@ -426,9 +426,15 @@ export class ServerConn {
     return this.members[id]?.name ?? this.formerNames[id] ?? `${id.slice(0, 8)}…`;
   }
 
-  /** Whether the server offers a capability beyond protocol v1. */
+  /**
+   * Whether the server offers a capability beyond protocol v1. Replies, mentions and files
+   * travel in a message's signed `meta`, which is what `msg2` stands for: a server that lists
+   * one of them without it could not take what they send, so there they are not offered.
+   */
   has(feature: string): boolean {
-    return this.info?.features?.includes(feature) ?? false;
+    const features = this.info?.features;
+    if (!features?.includes(feature)) return false;
+    return features.includes('msg2') || !['reply', 'mention', 'files'].includes(feature);
   }
 
   // ---------------------------------------------------------------- lifecycle
@@ -1729,15 +1735,15 @@ export class ServerConn {
    * nothing here knows how often the last one was used.
    */
   createInvite(opts: { maxUses?: number; expiresIn?: number } = {}): void {
-    // Asked for already and on its way (a dialog opening sets its options, which asks again).
+    // Asked for already and on its way (a second press on the button asks again).
     const pending = `${opts.expiresIn ?? 0}|${opts.maxUses ?? 0}`;
     if (this.invitePending === pending && this.connected) return;
     this.inviteError = null;
     const key = `${opts.expiresIn ?? 0}`;
-    const made = opts.maxUses ? undefined : this.invitesMade.get(key);
     const life = (opts.expiresIn ?? 0) * 1000;
-    if (made && (life === 0 || made.until - Date.now() > life / 2)) {
-      this.lastInvite = made.code;
+    const made = this.madeInvite(opts);
+    if (made) {
+      this.lastInvite = made;
       return;
     }
     this.lastInvite = null;
@@ -1749,6 +1755,13 @@ export class ServerConn {
     if (opts.expiresIn) action.expires_in = legacy.expires_in = opts.expiresIn;
     this.inviteAct = this.act(action, legacy);
     if (!this.inviteAct && this.has('act')) this.invitePending = null;
+  }
+
+  /** The link `createInvite` would hand out again for these options, if there is one. Asks for nothing. */
+  madeInvite(opts: { maxUses?: number; expiresIn?: number } = {}): string | null {
+    const made = opts.maxUses ? undefined : this.invitesMade.get(`${opts.expiresIn ?? 0}`);
+    const life = (opts.expiresIn ?? 0) * 1000;
+    return made && (life === 0 || made.until - Date.now() > life / 2) ? made.code : null;
   }
 
   setRole(user: string, role: Role): void {

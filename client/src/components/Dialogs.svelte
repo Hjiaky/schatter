@@ -3,8 +3,8 @@
   import { app } from '../lib/app.svelte';
   import { autofocus } from '../lib/actions';
   import { t, tn, type Key } from '../lib/i18n.svelte';
-  import { MAX_CHANNEL_NAME_LEN, MAX_NAME_LEN, type ChannelKind, type NotifyLevel } from '../lib/protocol';
-  import { cleanName, copyText, preparePicture, settle } from '../lib/util';
+  import { limitOf, type ChannelKind, type NotifyLevel } from '../lib/protocol';
+  import { cleanName, copyText, nameError, preparePicture, settle } from '../lib/util';
   import Modal from './Modal.svelte';
   import ChannelSettings from './ChannelSettings.svelte';
   import FileBrowser from './FileBrowser.svelte';
@@ -21,6 +21,11 @@
   let copied = $state(false);
   let expires = $state(604800);
   let uses = $state(0);
+  // Every link made is a door that stays open, a signed entry in the audit log and a row for
+  // the moderators, so none is made by looking: `asked` says the button was pressed for the
+  // options shown, `made` is the link made with them earlier, which is shown again as it is.
+  let asked = $state(false);
+  let made = $state<string | null>(null);
   // Moderation form.
   let duration = $state(3600);
   let purge = $state(0);
@@ -37,7 +42,8 @@
         // A link that never expires is a standing door; a week is the default.
         expires = 604800;
         uses = 0;
-        d.conn.createInvite({ expiresIn: expires });
+        asked = false;
+        made = d.conn.madeInvite({ expiresIn: expires });
       }
       if (d?.kind === 'moderate') {
         duration = d.action === 'ban' ? 0 : 3600;
@@ -54,11 +60,25 @@
     if (!error) close();
   }
 
+  // How long the name in `text` may be on the server the dialog is about: a channel's, the
+  // server's own, a group's. The server says so; where it does not, the lengths it had before.
+  const nameLimit = $derived(
+    dialog?.kind === 'create-channel'
+      ? limitOf(dialog.conn.info, 'channel_name')
+      : dialog?.kind === 'rename-server'
+        ? limitOf(dialog.conn.info, 'server_name')
+        : dialog?.kind === 'groups'
+          ? limitOf(dialog.conn.info, 'name')
+          : 0,
+  );
+  // What the server would refuse in it is said while it can still be changed, and not sent.
+  const nameProblem = $derived(nameLimit && text.trim() ? nameError(cleanName(text), nameLimit) : null);
+
   function createChannel(e: SubmitEvent) {
     e.preventDefault();
     if (dialog?.kind !== 'create-channel') return;
-    const name = cleanName(text, MAX_CHANNEL_NAME_LEN);
-    if (!name) return;
+    const name = cleanName(text);
+    if (!name || nameProblem) return;
     dialog.conn.createChannel(name, kind);
     close();
   }
@@ -66,8 +86,8 @@
   function renameServer(e: SubmitEvent) {
     e.preventDefault();
     if (dialog?.kind !== 'rename-server') return;
-    const name = cleanName(text, MAX_NAME_LEN);
-    if (!name) return;
+    const name = cleanName(text);
+    if (!name || nameProblem) return;
     dialog.conn.renameServer(name);
     close();
   }
@@ -111,17 +131,32 @@
   function createGroup(e: SubmitEvent) {
     e.preventDefault();
     if (dialog?.kind !== 'groups') return;
-    const name = cleanName(text, MAX_NAME_LEN);
-    if (!name) return;
+    const name = cleanName(text);
+    if (!name || nameProblem) return;
     dialog.conn.createGroup(name, groupColor);
     text = '';
   }
 
-  function regenerate() {
+  const inviteOptions = () => ({ expiresIn: expires || undefined, maxUses: uses || undefined });
+
+  /** Other options: the link shown was for the ones before, and one for these waits for the button. */
+  function optionsChanged() {
     if (dialog?.kind !== 'invite') return;
     copied = false;
-    dialog.conn.createInvite({ expiresIn: expires || undefined, maxUses: uses || undefined });
+    asked = false;
+    made = dialog.conn.madeInvite(inviteOptions());
   }
+
+  function createInvite() {
+    if (dialog?.kind !== 'invite') return;
+    asked = true;
+    dialog.conn.createInvite(inviteOptions());
+  }
+
+  // A link asked for on a connection that then broke is not on its way anymore.
+  $effect(() => {
+    if (dialog?.kind === 'invite' && asked && !dialog.conn.lastInvite && !dialog.conn.connected) asked = false;
+  });
 
   async function copyInvite(link: string) {
     copied = await copyText(link);
@@ -153,7 +188,9 @@
     </form>
   </Modal>
 {:else if dialog?.kind === 'invite'}
-  {@const code = dialog.conn.lastInvite}
+  {@const code = asked ? dialog.conn.lastInvite : made}
+  {@const refused = asked ? dialog.conn.inviteError : null}
+  {@const creating = asked && !code && !refused}
   {@const link = code ? dialog.conn.inviteLink(code) : ''}
   <Modal title={t('dialogs.invite.title')} onclose={close}>
     <div class="form">
@@ -165,22 +202,28 @@
             data-testid="invite-link"
             readonly
             value={link}
-            placeholder={dialog.conn.inviteError ? t('dialogs.invite.noLink') : t('dialogs.invite.creating')}
+            placeholder={creating ? t('dialogs.invite.creating') : t('dialogs.invite.noLink')}
             aria-label={t('dialogs.invite.linkLabel')}
             onfocus={(e) => e.currentTarget.select()}
           />
-          <button class="btn primary" data-testid="invite-copy" disabled={!code} onclick={() => copyInvite(link)}>
-            {copied ? t('common.copied') : t('common.copy')}
+          <!-- One button, so that the focus stays where it is when the link arrives. -->
+          <button
+            class="btn primary"
+            data-testid={code ? 'invite-copy' : 'invite-create'}
+            disabled={!code && (creating || !dialog.conn.connected)}
+            onclick={() => (code ? copyInvite(link) : createInvite())}
+          >
+            {code ? (copied ? t('common.copied') : t('common.copy')) : t('dialogs.invite.create')}
           </button>
         </div>
-        {#if dialog.conn.inviteError}
-          <p class="error-text" role="alert" data-testid="invite-error">{dialog.conn.inviteError}</p>
+        {#if refused}
+          <p class="error-text" role="alert" data-testid="invite-error">{refused}</p>
         {/if}
       </div>
       <div class="pair">
         <label class="field">
           <span class="label">{t('dialogs.invite.expiresLabel')}</span>
-          <select class="select" bind:value={expires} onchange={regenerate}>
+          <select class="select" data-testid="invite-expires" bind:value={expires} disabled={creating} onchange={optionsChanged}>
             <option value={3600}>{t('dialogs.invite.expiresHour')}</option>
             <option value={86400}>{t('dialogs.invite.expiresDay')}</option>
             <option value={604800}>{t('dialogs.invite.expiresWeek')}</option>
@@ -189,7 +232,7 @@
         </label>
         <label class="field">
           <span class="label">{t('dialogs.invite.usesLabel')}</span>
-          <select class="select" bind:value={uses} onchange={regenerate}>
+          <select class="select" data-testid="invite-uses" bind:value={uses} disabled={creating} onchange={optionsChanged}>
             <option value={0}>{t('dialogs.invite.usesAny')}</option>
             <option value={1}>{t('dialogs.invite.usesOnce')}</option>
             <option value={10}>{t('dialogs.invite.usesTen')}</option>
@@ -215,13 +258,14 @@
           class="input"
           data-testid="channel-name-input"
           bind:value={text}
-          maxlength={MAX_CHANNEL_NAME_LEN}
+          maxlength={nameLimit}
           autocomplete="off"
           use:autofocus
         />
       </label>
+      {#if nameProblem}<p class="error-text" role="alert" data-testid="name-error">{nameProblem}</p>{/if}
       <div class="actions">
-        <button class="btn primary" data-testid="channel-create-submit" disabled={!text.trim()}>
+        <button class="btn primary" data-testid="channel-create-submit" disabled={!text.trim() || !!nameProblem}>
           {t('common.create')}
         </button>
       </div>
@@ -259,10 +303,20 @@
     <form onsubmit={renameServer}>
       <label class="field">
         <span class="label">{t('common.name')}</span>
-        <input class="input" bind:value={text} maxlength={MAX_NAME_LEN} autocomplete="off" use:autofocus />
+        <input
+          class="input"
+          data-testid="server-name"
+          bind:value={text}
+          maxlength={nameLimit}
+          autocomplete="off"
+          use:autofocus
+        />
       </label>
+      {#if nameProblem}<p class="error-text" role="alert" data-testid="name-error">{nameProblem}</p>{/if}
       <div class="actions">
-        <button class="btn primary" disabled={!text.trim()}>{t('common.save')}</button>
+        <button class="btn primary" data-testid="server-name-save" disabled={!text.trim() || !!nameProblem}>
+          {t('common.save')}
+        </button>
       </div>
     </form>
     {#if dialog.conn.has('sound')}
@@ -320,12 +374,15 @@
           class="input"
           data-testid="group-name"
           bind:value={text}
-          maxlength={MAX_NAME_LEN}
+          maxlength={nameLimit}
           placeholder={t('dialogs.groups.newPlaceholder')}
           aria-label={t('dialogs.groups.newLabel')}
         />
-        <button class="btn primary" data-testid="group-create" disabled={!text.trim()}>{t('common.create')}</button>
+        <button class="btn primary" data-testid="group-create" disabled={!text.trim() || !!nameProblem}>
+          {t('common.create')}
+        </button>
       </form>
+      {#if nameProblem}<p class="error-text" role="alert" data-testid="name-error">{nameProblem}</p>{/if}
       <div class="actions">
         <button class="btn" onclick={() => (app.dialog = { kind: 'channel-settings', conn: c, channel: '' })}>
           {t('dialogs.accessDefaults')}
@@ -453,7 +510,14 @@
       {/if}
       <label class="field">
         <span class="label">{t('dialogs.moderate.reasonLabel')}</span>
-        <input class="input" data-testid="mod-reason" bind:value={text} maxlength={200} autocomplete="off" use:autofocus />
+        <input
+          class="input"
+          data-testid="mod-reason"
+          bind:value={text}
+          maxlength={limitOf(dialog.conn.info, 'reason')}
+          autocomplete="off"
+          use:autofocus
+        />
       </label>
       <div class="actions">
         <button type="button" class="btn quiet" onclick={close}>{t('common.cancel')}</button>

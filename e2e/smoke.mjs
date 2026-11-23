@@ -167,17 +167,29 @@ try {
   const olivia = await person('Olivia', claimLink);
   step('first visitor claims the server with the link from the log');
 
+  // Every link made is a door that stays open, so the dialog makes none by being looked at:
+  // not when it opens and not when its options are turned, only when its button is pressed.
+  const invitesAsked = () => olivia.sent.filter((frame) => frame.includes('invite_create')).length;
   await olivia.getByTestId('server-menu').click();
   await olivia.getByTestId('menu-invite').click();
+  await olivia.getByTestId('invite-uses').selectOption('1');
+  await olivia.getByTestId('invite-uses').selectOption('0');
+  await olivia.getByTestId('invite-create').waitFor();
+  await olivia.waitForTimeout(200);
+  if (invitesAsked() !== 0 || (await olivia.getByTestId('invite-link').inputValue()) !== '') {
+    throw new Error('the invite dialog made a link nobody asked for');
+  }
+  await olivia.getByTestId('invite-create').click();
   const inviteLink = await waitFor('an invite link', async () => {
     const value = await olivia.getByTestId('invite-link').inputValue();
     return value.includes('#invite=') ? value : null;
   });
+  await olivia.getByTestId('invite-copy').waitFor();
   await olivia.keyboard.press('Escape');
-  step('owner creates an invite link');
+  step('owner creates an invite link, and only by asking for one');
 
-  // Every link made is a door that stays open: asking again hands out the
-  // one that is there, and only other options make another.
+  // Asking again hands out the one that is there, and only other options
+  // make another: those turn the link shown back into the button.
   await olivia.getByTestId('server-menu').click();
   await olivia.getByTestId('menu-invite').click();
   const again = await waitFor('the invite link again', async () => {
@@ -185,6 +197,14 @@ try {
     return value.includes('#invite=') ? value : null;
   });
   if (again !== inviteLink) throw new Error(`a second link was made: ${again} after ${inviteLink}`);
+  await olivia.getByTestId('invite-expires').selectOption('3600');
+  await olivia.getByTestId('invite-create').waitFor();
+  if ((await olivia.getByTestId('invite-link').inputValue()) !== '') throw new Error('the link for other options is still shown');
+  await olivia.getByTestId('invite-expires').selectOption('604800');
+  await olivia.getByTestId('invite-copy').waitFor();
+  if ((await olivia.getByTestId('invite-link').inputValue()) !== inviteLink || invitesAsked() !== 1) {
+    throw new Error(`${invitesAsked()} links were asked for where one was made`);
+  }
   await olivia.keyboard.press('Escape');
   step('opening the invite dialog again offers the same link');
 
@@ -192,6 +212,16 @@ try {
   await wearTheme(stranger);
   const strangerPage = await stranger.newPage();
   await strangerPage.goto(`http://127.0.0.1:${port}/`);
+  // A woman and a laptop joined into one emoji: the joiner cannot be seen, and the server
+  // takes no name with such a character. The page says so before anything is sent.
+  await strangerPage.getByTestId('name-input').fill(`Ada ${String.fromCodePoint(0x1f469, 0x200d, 0x1f4bb)}`);
+  await strangerPage.getByTestId('name-error').filter({ hasText: 'cannot be seen' }).waitFor();
+  if (!(await strangerPage.getByTestId('name-submit').isDisabled())) throw new Error('a name the server refuses can be sent');
+  await strangerPage.getByTestId('name-input').fill(`Ada ${String.fromCodePoint(0x1f469, 0x1f4bb)}`);
+  await strangerPage.getByTestId('name-error').waitFor({ state: 'detached' });
+  if (await strangerPage.getByTestId('name-submit').isDisabled()) throw new Error('a name with two plain emoji is refused');
+  step('a name with a character nobody can see is refused where it is typed, with the reason');
+
   await strangerPage.getByTestId('name-input').fill('Nobody');
   await strangerPage.getByTestId('name-submit').click();
   await strangerPage.getByTestId('invite-input').waitFor();
@@ -570,6 +600,20 @@ try {
   for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
   step('joining the group opens the channel, with its history and topic');
 
+  // A name picked from the list belongs to the draft it was picked in: something sent in
+  // another channel in between does not turn it back into plain text.
+  await gus.getByTestId('composer').pressSequentially('Held back for @Oli');
+  await gus.getByTestId('mention-list').getByText('@Olivia').waitFor();
+  await gus.getByTestId('composer').press('Enter');
+  await gus.getByTestId('channel-hideout').click();
+  await say(gus, 'Meanwhile in the hideout.');
+  await messageRow(gus, 'Meanwhile in the hideout.').waitFor();
+  await gus.getByTestId('channel-general').click();
+  await waitFor('the draft to be back', async () => (await gus.getByTestId('composer').inputValue()) === 'Held back for @Olivia ');
+  await gus.getByTestId('composer').press('Enter');
+  await messageRow(olivia, 'Held back for').locator('.at.me').waitFor();
+  step('a mention picked in a draft is still one after a message sent in another channel');
+
   // --- a direct message ---------------------------------------------------
   await gus.getByTestId(`member-${oliviaId}`).click();
   await gus.getByTestId('member-message').click();
@@ -639,6 +683,26 @@ try {
   await gus.getByTestId('server-banner').click();
   await shown(gus, '[data-testid="server-banner"] img');
   step('the owner gives the server a picture and says how many sounds members keep');
+
+  // A server's name may be as long as the server says, which is longer than a person's: it
+  // is typed and kept whole. A hidden character in it is refused where it is typed.
+  const longName = 'Still Water, where nobody is in a hurry';
+  await olivia.getByTestId('server-menu').click();
+  await olivia.getByTestId('menu-rename').click();
+  await olivia.getByTestId('server-name').fill(`Still${String.fromCodePoint(0x200b)}Water`);
+  await olivia.getByTestId('name-error').waitFor();
+  if (!(await olivia.getByTestId('server-name-save').isDisabled())) throw new Error('a name with a hidden character can be saved');
+  await olivia.getByTestId('server-name').fill('');
+  await olivia.getByTestId('server-name').pressSequentially(longName);
+  await olivia.getByTestId('name-error').waitFor({ state: 'detached' });
+  await olivia.getByTestId('server-name-save').click();
+  await gus.getByTestId('server-menu').filter({ hasText: longName }).waitFor();
+  await olivia.getByTestId('server-menu').click();
+  await olivia.getByTestId('menu-rename').click();
+  await olivia.getByTestId('server-name').fill('Still Water');
+  await olivia.getByTestId('server-name-save').click();
+  await waitFor('the name to be back', async () => (await gus.getByTestId('server-menu').innerText()).trim() === 'Still Water');
+  step('a server name longer than a person\'s is kept whole; a hidden character in it is refused');
 
   await olivia.getByTestId(`member-${gusId}`).click();
   await olivia.getByTestId('presence-online').waitFor();
@@ -790,6 +854,23 @@ try {
   }
   if (mouths.size < 2) throw new Error(`the face of someone speaking does not move: ${[...mouths]}`);
   step('two people in a voice channel hear each other');
+
+  // The button of a popover closes it again, as its `aria-expanded` says it would: the press
+  // that puts a popover away is not allowed to do so before the button's own click arrives.
+  for (const [opener, inside] of [
+    ['server-menu', 'menu-invite'],
+    [`member-${gusId}`, 'member-message'],
+    [`voice-user-${gusId}`, 'voice-volume'],
+  ]) {
+    await olivia.getByTestId(opener).click();
+    await olivia.getByTestId(inside).waitFor();
+    await olivia.getByTestId(opener).click();
+    await olivia.getByTestId(inside).waitFor({ state: 'detached' });
+    // Gone, and not back a moment later.
+    await olivia.waitForTimeout(150);
+    if ((await olivia.getByTestId(inside).count()) > 0) throw new Error(`a second click on ${opener} opened its popover again`);
+  }
+  step('a second click on the button of a popover closes it');
 
   // A threshold nothing reaches: the gate closes and the other one hears nothing.
   const gate = (page, db) =>
@@ -1193,6 +1274,35 @@ try {
   await olivia.getByTestId(`member-${gusId}`).waitFor({ state: 'detached' });
   await gus.getByText('You were removed from this server. Reason: enough').waitFor();
   step('a kicked person is disconnected and told why');
+
+  // The browser Gus sat at takes another identity. The picture kept in it was chosen for
+  // Gus: the newcomer does not wear it, here or for the others, and it is not sent for them.
+  const sentAsGus = gus.sent.length;
+  await gus.getByTestId('open-settings').click();
+  await gus.getByTestId('settings-tab-profile').click();
+  await gus.getByTestId('avatar-remove').waitFor();
+  await gus.getByTestId('identity-file').setInputFiles({
+    name: 'hedda.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ type: 'schatter-identity', v: 1, secret: '5a'.repeat(32), name: 'Hedda' })),
+  });
+  await gus.getByTestId('avatar-remove').waitFor({ state: 'detached' });
+  await gus.keyboard.press('Escape');
+  await gus.getByTestId('invite-input').fill(inviteLink);
+  await gus.getByTestId('invite-submit').click();
+  await gus.getByTestId('composer').waitFor();
+  const heddaId = await userId(gus);
+  if (heddaId === gusId) throw new Error('the identity was not replaced');
+  // A message there and back: whatever the page sends on arriving has been sent by then.
+  await say(gus, 'A new face.');
+  await messageRow(olivia, 'A new face.').waitFor();
+  if (gus.sent.slice(sentAsGus).some((frame) => frame.includes('"set_avatar"'))) {
+    throw new Error('the picture of the identity before was sent for the imported one');
+  }
+  if ((await gus.locator('[data-testid="open-settings"] img').count()) > 0 || (await olivia.locator(`[data-testid="member-${heddaId}"] img`).count()) > 0) {
+    throw new Error('the imported identity is shown with the picture of the one before');
+  }
+  step('an imported identity does not get the picture of the one before');
 
   // Someone whose microphone hears nothing but a keyboard: the level passes
   // the threshold again and again, and the gate stays shut all the same, or

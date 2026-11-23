@@ -17,6 +17,8 @@
   };
 
   let openFor = $state<string | null>(null);
+  /** The members' rows by id: each is the opener of its card. */
+  let rows = $state<Record<string, HTMLButtonElement | null>>({});
   let copied = $state(false);
 
   const sorted = $derived(
@@ -85,6 +87,7 @@
               data-testid="member-{m.id}"
               aria-haspopup="menu"
               aria-expanded={openFor === m.id}
+              bind:this={rows[m.id]}
               onclick={() => toggle(m.id)}
             >
               <Avatar id={m.id} name={m.name} size={28} dim={!m.online} src={conn.pictureUrl(m.avatar)} />
@@ -99,7 +102,7 @@
               {/if}
             </button>
             {#if openFor === m.id}
-              <div class="popover card" role="menu" use:dismissable={() => (openFor = null)}>
+              <div class="popover card" role="menu" use:dismissable={{ close: () => (openFor = null), opener: rows[m.id] }}>
                 <p class="who">
                   <span class="truncate">{m.id === conn.me?.id ? t('people.nameYou', { name: m.name }) : m.name}</span>
                   <span class="hint mono" title={m.id}>{shortId(m.id)}</span>

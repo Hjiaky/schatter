@@ -47,6 +47,12 @@ const de: Record<keyof typeof en, string> = {
   'core.identity.notFile': 'Das ist keine Schatter-Identitätsdatei.',
   'core.identity.damaged': 'Die Identitätsdatei ist beschädigt.',
 
+  // Names of people, channels, groups, sounds and the server
+  'core.name.empty': 'Ein Name braucht mindestens ein Zeichen.',
+  'core.name.long': 'Dieser Name ist zu lang: höchstens {max} Zeichen.',
+  'core.name.invisible':
+    'Dieser Name enthält ein Zeichen, das man nicht sieht, und das dürfen Namen nicht. Manche Emoji sind mehrere, die ein solches verbindet (eine Familie, ein Mensch bei der Arbeit), und manche Schriften verwenden sie.',
+
   // Days
   'core.day.today': 'Heute',
   'core.day.yesterday': 'Gestern',
