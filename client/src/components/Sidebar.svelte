@@ -17,15 +17,17 @@
 
   const voice = app.voice;
   let menuOpen = $state(false);
+  let menuButton = $state<HTMLButtonElement>();
   /** `${channelId}:${userId}` of the occupant whose volume popover is open. */
   let volumeFor = $state<string | null>(null);
+  /** The occupants' buttons by the same key: each is the opener of its volume popover. */
+  let occupantButtons = $state<Record<string, HTMLButtonElement | null>>({});
   /** The question what is about to be shared is open. */
   let shareMenu = $state(false);
   let shareButton = $state<HTMLButtonElement>();
-  // A press on the button itself is the button's to answer, or its click would open the menu again.
-  const closeShareMenu = (e: Event) => {
-    if (!shareButton?.contains(e.target as Node)) shareMenu = false;
-  };
+  /** The soundboard is placed by the voice controls and opened by a button in them. */
+  let voicePanel = $state<HTMLDivElement>();
+  let soundButton = $state<HTMLButtonElement>();
 
   // The answer decides how the screen is sent, so it is asked every time. The capture prompt
   // has to open inside the click, which this still is.
@@ -110,13 +112,14 @@
         aria-haspopup="menu"
         aria-expanded={menuOpen}
         data-testid="server-menu"
+        bind:this={menuButton}
         onclick={() => (menuOpen = !menuOpen)}
       >
         <span class="truncate">{conn.name}</span>
         <span class="chev"><Icon name="chevron" size={16} /></span>
       </button>
       {#if menuOpen}
-        <div class="popover server-menu" role="menu" use:dismissable={() => (menuOpen = false)}>
+        <div class="popover server-menu" role="menu" use:dismissable={{ close: () => (menuOpen = false), opener: menuButton }}>
           {#if ready && conn.canInvite}
             <button
               class="menu-item"
@@ -368,6 +371,7 @@
                   <button
                     class="occupant"
                     data-testid="voice-user-{o.user}"
+                    bind:this={occupantButtons[key]}
                     data-speaking={here && voice.speaking[o.user] ? 'true' : 'false'}
                     disabled={self || !here}
                     title={self || !here ? undefined : t('sidebar.occupant.adjustVolume')}
@@ -416,7 +420,11 @@
                   {/if}
                 </div>
                 {#if volumeFor === key}
-                  <div class="popover volume" use:dismissable={() => (volumeFor = null)}>
+                  <div
+                    class="popover volume"
+                    data-testid="voice-volume"
+                    use:dismissable={{ close: () => (volumeFor = null), opener: occupantButtons[key] }}
+                  >
                     <label class="field">
                       <span class="label">
                         {t('sidebar.volume.label', { name: conn.memberName(o.user), percent: Math.round(app.settings.volumeOf(o.user) * 100) })}
@@ -441,10 +449,16 @@
   </div>
 
   {#if voice.active && voice.conn && app.soundboard}
-    <Soundboard conn={voice.conn} onclose={() => (app.soundboard = false)} />
+    <Soundboard conn={voice.conn} anchor={voicePanel} opener={soundButton} onclose={() => (app.soundboard = false)} />
   {/if}
   {#if voice.active}
-    <div class="voice" class:live={voice.status === 'connected'} data-testid="voice-panel" data-status={voice.status}>
+    <div
+      class="voice"
+      class:live={voice.status === 'connected'}
+      data-testid="voice-panel"
+      data-status={voice.status}
+      bind:this={voicePanel}
+    >
       <div class="voice-text">
         <span class="voice-status" role="status">{voiceLine}</span>
         {#if voice.status === 'failed' && voice.error}
@@ -491,6 +505,7 @@
               class:sharing={!!voice.playing}
               class:on={app.soundboard}
               data-testid="open-soundboard"
+              bind:this={soundButton}
               aria-label={t('sidebar.voice.soundboard')}
               aria-expanded={app.soundboard}
               title={t('sidebar.voice.soundboard')}
@@ -532,7 +547,7 @@
         </button>
       </div>
       {#if shareMenu && !voice.sharing && voice.status === 'connected'}
-        <div class="popover share-menu" role="menu" aria-label={t('sidebar.share.menu')} use:dismissable={closeShareMenu}>
+        <div class="popover share-menu" role="menu" aria-label={t('sidebar.share.menu')} use:dismissable={{ close: () => (shareMenu = false), opener: shareButton }}>
           <span class="label">{t('sidebar.share.question')}</span>
           <button class="menu-item" role="menuitem" data-testid="screen-share-detail" onclick={() => share('detail')}>
             {t('sidebar.share.detail')}

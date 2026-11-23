@@ -1,13 +1,25 @@
-/** Calls `handler` when a pointer press or Escape happens outside of `node`, with what was pressed. */
-export function dismissable(node: HTMLElement, handler: (e: Event) => void) {
-  let current = handler;
+type Dismiss = (e: Event) => void;
+
+/** How a popover is put away, and the button that opened it where it has one. */
+export type Dismissable = Dismiss | { close: Dismiss; opener?: Element | null };
+
+/**
+ * Calls the handler when a pointer press or Escape happens outside of `node`, with what was pressed.
+ * A press on the opener is left to the opener: its click closes the popover, and closing it here
+ * first would make that same click open it again.
+ */
+export function dismissable(node: HTMLElement, how: Dismissable) {
+  let current = how;
+  const close = (e: Event) => (typeof current === 'function' ? current : current.close)(e);
   const onDown = (e: PointerEvent) => {
-    if (!node.contains(e.target as Node)) current(e);
+    const target = e.target as Node;
+    const opener = typeof current === 'function' ? null : current.opener;
+    if (!node.contains(target) && !opener?.contains(target)) close(e);
   };
   const onKey = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
       e.stopPropagation();
-      current(e);
+      close(e);
     }
   };
   // Defer so the click that opened the popover does not close it again.
@@ -16,7 +28,7 @@ export function dismissable(node: HTMLElement, handler: (e: Event) => void) {
     document.addEventListener('keydown', onKey, true);
   }, 0);
   return {
-    update(next: (e: Event) => void) {
+    update(next: Dismissable) {
       current = next;
     },
     destroy() {

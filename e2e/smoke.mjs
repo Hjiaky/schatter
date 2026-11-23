@@ -791,6 +791,23 @@ try {
   if (mouths.size < 2) throw new Error(`the face of someone speaking does not move: ${[...mouths]}`);
   step('two people in a voice channel hear each other');
 
+  // The button of a popover closes it again, as its `aria-expanded` says it would: the press
+  // that puts a popover away is not allowed to do so before the button's own click arrives.
+  for (const [opener, inside] of [
+    ['server-menu', 'menu-invite'],
+    [`member-${gusId}`, 'member-message'],
+    [`voice-user-${gusId}`, 'voice-volume'],
+  ]) {
+    await olivia.getByTestId(opener).click();
+    await olivia.getByTestId(inside).waitFor();
+    await olivia.getByTestId(opener).click();
+    await olivia.getByTestId(inside).waitFor({ state: 'detached' });
+    // Gone, and not back a moment later.
+    await olivia.waitForTimeout(150);
+    if ((await olivia.getByTestId(inside).count()) > 0) throw new Error(`a second click on ${opener} opened its popover again`);
+  }
+  step('a second click on the button of a popover closes it');
+
   // A threshold nothing reaches: the gate closes and the other one hears nothing.
   const gate = (page, db) =>
     page.evaluate((db) => {
