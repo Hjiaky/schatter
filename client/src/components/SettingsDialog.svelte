@@ -442,7 +442,10 @@
             <p class="hint" data-testid="mode-says">{t('settings.voice.openHint')}</p>
           {/if}
 
-          {#if s.mode === 'vad'}
+          {#if s.mode === 'vad' && voice.noGate && voice.supported}
+            <!-- Sliders for a gate that is not there would move nothing. -->
+            <p class="hint" data-testid="no-gate">{t('settings.voice.noGate')}</p>
+          {:else if s.mode === 'vad'}
             <label class="field">
               <span class="label">
                 {t('settings.voice.gate')}

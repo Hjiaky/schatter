@@ -236,6 +236,12 @@ export class Voice {
   micOpen = $state(false);
   /** The gate can tell a voice from noise; false where it goes by loudness alone. */
   micVoice = $state(false);
+  /**
+   * The gate cannot run here: the browser has no AudioWorklet, or the gate's code did not load.
+   * The microphone is then sent as it is, and "When I speak" does what "Always" does. Whether
+   * the code loads is only known once a microphone was opened.
+   */
+  noGate = $state(typeof AudioWorkletNode === 'undefined');
   /** The microphone runs for the test in the settings, outside a call. */
   testing = $state(false);
   /** We play our own outgoing sound back to ourselves. */
@@ -1460,7 +1466,10 @@ export class Voice {
   private async buildMic(stream: MediaStream): Promise<Mic> {
     const plain: Mic = { out: stream.getAudioTracks()[0], outStream: stream, node: null, source: null, dest: null };
     const ctx = this.ensureContext();
-    if (!ctx?.audioWorklet || typeof AudioWorkletNode === 'undefined') return plain;
+    if (!ctx?.audioWorklet || typeof AudioWorkletNode === 'undefined') {
+      this.noGate = true;
+      return plain;
+    }
     try {
       this.gateModule ??= ctx.audioWorklet.addModule(new URL('gate-worklet.js', document.baseURI));
       await this.gateModule;
@@ -1487,10 +1496,12 @@ export class Voice {
         this.micOpen = e.data.open;
         this.micVoice = e.data.voice;
       };
+      this.noGate = false;
       return { out: dest.stream.getAudioTracks()[0], outStream: dest.stream, node, source, dest };
     } catch (err) {
       console.warn('[schatter] no voice gate, sending the microphone as it is', err);
       this.gateModule = null;
+      this.noGate = true;
       return plain;
     }
   }

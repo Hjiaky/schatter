@@ -1291,6 +1291,43 @@ try {
     await phone.close();
   }
 
+  {
+    // A browser without AudioWorklet cannot run the voice gate: "When I speak" then does what
+    // "Always" does. The settings say so where the two sliders would be, before the microphone
+    // runs and while it does.
+    const context = await browser.newContext({ colorScheme });
+    await context.addInitScript(() => delete window.AudioWorkletNode);
+    await wearTheme(context);
+    const nell = await context.newPage();
+    nell.on('pageerror', (e) => {
+      throw new Error(`[Nell] page error: ${e.message}`);
+    });
+    await nell.goto(inviteLink);
+    await nell.getByTestId('name-input').fill('Nell');
+    await nell.getByTestId('name-submit').click();
+    await nell.getByTestId('composer').waitFor();
+    await nell.getByTestId('open-settings').click();
+    await nell.getByTestId('settings-tab-voice').click();
+    const noSliders = async (when) => {
+      await nell.getByTestId('no-gate').waitFor();
+      const sliders = await nell.locator('[data-testid="gate-threshold"], [data-testid="gate-hold"]').count();
+      if (sliders) throw new Error(`no voice gate, and ${when} the settings show ${sliders} sliders for it`);
+    };
+    await noSliders('before the microphone runs');
+    await nell.getByTestId('mic-test').click();
+    await nell.waitForFunction(() => window.__schatter.voice.testing);
+    await noSliders('while the microphone runs');
+    // The other two ways of being heard need no gate and say nothing of it.
+    await nell.getByTestId('mode-open').click();
+    await nell.getByTestId('no-gate').waitFor({ state: 'detached' });
+    await nell.getByTestId('mode-vad').click();
+    await nell.getByTestId('no-gate').waitFor();
+    await shot(nell, 'settings-no-gate');
+    await nell.keyboard.press('Escape');
+    step('a browser without AudioWorklet says that the microphone stays open, in place of the sliders');
+    await context.close();
+  }
+
   console.log(`\nAll ${steps.length} steps passed.`);
 } catch (error) {
   console.error(`\nFAILED after "${steps.at(-1) ?? 'start'}":\n${error.stack ?? error}`);
