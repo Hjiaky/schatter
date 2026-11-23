@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
+  import { t } from '../lib/i18n.svelte';
   import Term from './Term.svelte';
 
   // Which programs a share carries the sound of. Only where the desktop app can tell them apart
@@ -29,7 +30,7 @@
   // A program picked earlier stays in the list while it is quiet, so that it can be let go.
   const rows = $derived([
     ...(playing ?? []),
-    ...(pick ?? []).filter((name) => !playing?.some((p) => p.name === name)).map((name) => ({ name, title: 'not playing now' })),
+    ...(pick ?? []).filter((name) => !playing?.some((p) => p.name === name)).map((name) => ({ name, title: t('voice.sound.notPlaying') })),
   ]);
 
   function toggle(name: string, on: boolean) {
@@ -41,7 +42,7 @@
 {#if playing}
   <div class="sound" data-testid="share-sound">
     <span class="label">
-      <Term tip="Viewers hear these programs along with the picture. Your voice is sent as always and is not part of this.">With sound from</Term>
+      <Term tip={t('voice.sound.tip')}>{t('voice.sound.label')}</Term>
     </span>
     <label class="row">
       <input
@@ -50,7 +51,7 @@
         checked={pick === null}
         onchange={(e) => voice.setShareSound(e.currentTarget.checked ? null : [])}
       />
-      <span>Every program</span>
+      <span>{t('voice.sound.every')}</span>
     </label>
     {#if pick !== null}
       {#each rows as row (row.name)}
@@ -64,7 +65,7 @@
           <span class="truncate">{row.name}{row.title ? ` · ${row.title}` : ''}</span>
         </label>
       {:else}
-        <span class="hint">Nothing is playing right now. A program appears here once it makes a sound.</span>
+        <span class="hint">{t('voice.sound.empty')}</span>
       {/each}
     {/if}
   </div>

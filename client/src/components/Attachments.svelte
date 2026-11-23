@@ -7,6 +7,7 @@
 <script lang="ts">
   import type { ServerConn, ShownFile, UiMessage } from '../lib/server.svelte';
   import { formatBytes } from '../lib/util';
+  import { t } from '../lib/i18n.svelte';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
 
@@ -32,7 +33,7 @@
   <div class="files">
     {#each files as f (f.h)}
       {#if f.gone}
-        <p class="hint" data-testid="file-gone">File removed</p>
+        <p class="hint" data-testid="file-gone">{t('chat.file.removed')}</p>
       {:else}
         {@const covered = f.sp && !revealed.has(key(f))}
         <div class="item">
@@ -44,11 +45,11 @@
               data-testid="file-image"
               style:aspect-ratio={f.w ? `${f.w} / ${f.ht}` : undefined}
               style:width={boxWidth(f) ? `${boxWidth(f)}px` : undefined}
-              aria-label="Open {f.name}"
+              aria-label={t('chat.file.open', { name: f.name })}
               onclick={() => (viewing = f)}
             >
               {#await conn.checkedUrl(f.t!, f.name)}
-                <span class="hint">Loading</span>
+                <span class="hint">{t('chat.loading')}</span>
               {:then url}
                 <img src={url} alt={f.name} />
               {:catch e}
@@ -68,7 +69,7 @@
               <a
                 class="icon-btn"
                 data-testid="file-download"
-                aria-label="Download {f.name}"
+                aria-label={t('chat.file.download', { name: f.name })}
                 href={conn.fileUrl(f.h, f.name)}
                 download={f.name}
                 target="_blank"
@@ -80,7 +81,7 @@
           {/if}
           </div>
           {#if covered}
-            <button class="cover" data-testid="file-spoiler" onclick={() => revealed.add(key(f))}>Spoiler, click to show</button>
+            <button class="cover" data-testid="file-spoiler" onclick={() => revealed.add(key(f))}>{t('chat.spoiler.reveal')}</button>
           {/if}
         </div>
       {/if}
@@ -93,13 +94,13 @@
   <Modal title={f.name} wide onclose={() => (viewing = null)}>
     <div class="viewer" data-testid="viewer">
       {#await original}
-        <p class="hint">Loading</p>
+        <p class="hint">{t('chat.loading')}</p>
       {:then url}
         <img src={url} alt={f.name} />
       {:catch e}
         <p class="error-text">{e.message}</p>
       {/await}
-      <a href={conn.fileUrl(f.h, f.name)} target="_blank" rel="noopener">Open original</a>
+      <a href={conn.fileUrl(f.h, f.name)} target="_blank" rel="noopener">{t('chat.file.openOriginal')}</a>
     </div>
   </Modal>
 {/if}

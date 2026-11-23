@@ -11,13 +11,27 @@
   import { GATE_MAX_DB, GATE_MIN_DB, SCREEN_MBIT, type ScreenFps, keyLabel } from '../lib/settings.svelte';
   import { shareDetail } from '../lib/voice.svelte';
   import { THEMES, accentNow } from '../lib/themes';
+  import { LOCALES, formatNumber, t, type Key } from '../lib/i18n.svelte';
   import { copyText, formatBytes, shortId } from '../lib/util';
   import Avatar from './Avatar.svelte';
   import Modal from './Modal.svelte';
   import ShareSound from './ShareSound.svelte';
+  import T from './T.svelte';
   import Term from './Term.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
+
+  // The names of the themes, which are kept in lib/themes.ts in English. An id not listed here shows its own name.
+  const THEME_NAME: Record<string, Key> = {
+    'moss-dark': 'settings.theme.mossDark',
+    'moss-light': 'settings.theme.mossLight',
+    'contrast-dark': 'settings.theme.contrastDark',
+    slate: 'settings.theme.slate',
+    paper: 'settings.theme.paper',
+    plum: 'settings.theme.plum',
+    tide: 'settings.theme.tide',
+    dawn: 'settings.theme.dawn',
+  };
 
   const voice = app.voice;
   const s = app.settings.data;
@@ -25,19 +39,19 @@
   const tabs = $derived(
     (
       [
-        ['profile', 'Profile'],
-        ['voice', 'Voice'],
-        ['screen', 'Screen sharing'],
-        ['messages', 'Messages'],
-        ['look', 'Appearance'],
-        ['about', 'About'],
+        ['profile', 'settings.tab.profile'],
+        ['voice', 'settings.tab.voice'],
+        ['screen', 'settings.tab.screen'],
+        ['messages', 'settings.tab.messages'],
+        ['look', 'settings.tab.look'],
+        ['about', 'settings.tab.about'],
       ] as const
     )
       .filter(([id]) => id !== 'screen' || voice.canShare)
       .map(([id, label]) => ({ id, label })),
   );
   let picked = $state<Tab>(last);
-  const tab = $derived(tabs.some((t) => t.id === picked) ? picked : 'profile');
+  const tab = $derived(tabs.some((x) => x.id === picked) ? picked : 'profile');
 
   function pick(id: Tab) {
     picked = last = id;
@@ -50,7 +64,7 @@
 
   /** Arrow keys, Home and End move between the tabs; the tab that has the focus is the one shown. */
   function navKey(e: KeyboardEvent) {
-    const i = tabs.findIndex((t) => t.id === tab);
+    const i = tabs.findIndex((x) => x.id === tab);
     const to =
       e.key === 'ArrowRight' || e.key === 'ArrowDown'
         ? (i + 1) % tabs.length
@@ -183,7 +197,7 @@
     else voice.applyGate();
   }
 
-  const mbit = $derived((voice.screenProfile.maxBitrate / 1_000_000).toLocaleString(undefined, { maximumFractionDigits: 1 }));
+  const mbit = $derived(formatNumber(voice.screenProfile.maxBitrate / 1_000_000, { maximumFractionDigits: 1 }));
   /** The frame rate of the kind of share that is picked. */
   const screenFps = $derived(voice.screenProfile.fps);
 
@@ -265,22 +279,22 @@
 
 <svelte:window onkeydowncapture={captureKey} />
 
-<Modal title="Settings" {onclose} large>
+<Modal title={t('settings.title')} {onclose} large>
   <div class="layout">
     <!-- svelte-ignore a11y_interactive_supports_focus (the chosen tab takes the focus, the arrow keys move it) -->
-    <div class="seg nav" role="tablist" aria-label="Settings" onkeydown={navKey}>
-      {#each tabs as t (t.id)}
+    <div class="seg nav" role="tablist" aria-label={t('settings.title')} onkeydown={navKey}>
+      {#each tabs as entry (entry.id)}
         <button
           type="button"
           role="tab"
-          id="settings-tab-{t.id}"
-          data-testid="settings-tab-{t.id}"
-          aria-selected={tab === t.id}
+          id="settings-tab-{entry.id}"
+          data-testid="settings-tab-{entry.id}"
+          aria-selected={tab === entry.id}
           aria-controls="settings-panel"
-          tabindex={tab === t.id ? 0 : -1}
-          onclick={() => pick(t.id)}
+          tabindex={tab === entry.id ? 0 : -1}
+          onclick={() => pick(entry.id)}
         >
-          {t.label}
+          {t(entry.label)}
         </button>
       {/each}
     </div>
@@ -290,7 +304,7 @@
         <section>
           <form class="line" onsubmit={saveName}>
             <label class="field grow">
-              <span class="label">Name</span>
+              <span class="label">{t('common.name')}</span>
               <input
                 class="input"
                 data-testid="settings-name"
@@ -301,14 +315,14 @@
               />
             </label>
             {#if nameChanged}
-              <button class="btn primary" data-testid="settings-name-save">Save</button>
+              <button class="btn primary" data-testid="settings-name-save">{t('common.save')}</button>
             {/if}
           </form>
           <div class="line picture">
             <Avatar id={app.identity.pub} name={app.identity.name} size={56} src={app.avatar ?? undefined} />
-            <button class="btn" data-testid="avatar-choose" onclick={() => pictureInput?.click()}>Choose a picture</button>
+            <button class="btn" data-testid="avatar-choose" onclick={() => pictureInput?.click()}>{t('settings.picture.choose')}</button>
             {#if app.avatar}
-              <button class="btn quiet" data-testid="avatar-remove" onclick={() => app.setAvatar(null)}>Remove</button>
+              <button class="btn quiet" data-testid="avatar-remove" onclick={() => app.setAvatar(null)}>{t('common.remove')}</button>
             {/if}
             <input
               bind:this={pictureInput}
@@ -319,33 +333,29 @@
               onchange={choosePicture}
             />
           </div>
-          <p class="hint">PNG, JPEG or GIF. Name and picture are shown to the members of every server you are on.</p>
+          <p class="hint">{t('settings.picture.hint')}</p>
           {#if pictureError}<p class="error-text" role="alert">{pictureError}</p>{/if}
         </section>
 
         <section>
-          <h3>Identity</h3>
+          <h3>{t('settings.identity.title')}</h3>
           <p class="hint">
-            There is no account and no password. You are a
-            <Term tip="A long secret number that this device made up. It proves to every server that you are you. It never leaves this device unless you export it."
-              >key</Term
-            > kept on this device, the same on every server. To be the same person on another device, export it here and
-            import it there. Whoever holds the file can be you, so keep it safe.
+            <T k="settings.identity.about">
+              {#snippet key(words: string)}<Term tip={t('settings.identity.keyTip')}>{words}</Term>{/snippet}
+            </T>
           </p>
           <div class="line">
             <span class="key">
               <span class="label">
-                <Term tip="The half of your key that others may see. Servers and members know you by it; your name can change, this cannot. Sharing it is safe."
-                  >Public key</Term
-                >
+                <Term tip={t('settings.identity.pubKeyTip')}>{t('settings.identity.pubKey')}</Term>
               </span>
               <span class="mono" title={app.identity.pub} data-testid="fingerprint">{shortId(app.identity.pub)}</span>
             </span>
-            <button class="btn quiet" onclick={copyKey}>{copied ? 'Copied' : 'Copy'}</button>
+            <button class="btn quiet" onclick={copyKey}>{copied ? t('common.copied') : t('common.copy')}</button>
           </div>
           <div class="line">
-            <button class="btn" data-testid="identity-export" onclick={doExport}>Export to a file</button>
-            <button class="btn" data-testid="identity-import" onclick={() => fileInput?.click()}>Import from a file</button>
+            <button class="btn" data-testid="identity-export" onclick={doExport}>{t('settings.identity.export')}</button>
+            <button class="btn" data-testid="identity-import" onclick={() => fileInput?.click()}>{t('settings.identity.import')}</button>
             <input
               bind:this={fileInput}
               type="file"
@@ -356,32 +366,30 @@
             />
           </div>
           {#if importError}<p class="error-text" role="alert">{importError}</p>{/if}
-          {#if imported}<p class="hint" role="status">Identity imported. Reconnecting as {app.identity.name}.</p>{/if}
+          {#if imported}<p class="hint" role="status">{t('settings.identity.imported', { name: app.identity.name })}</p>{/if}
         </section>
       {:else if tab === 'voice'}
         <section>
           {#if !voice.supported}
             <p class="hint">
-              {window.isSecureContext
-                ? 'This browser does not support voice.'
-                : 'Voice needs a secure connection. Open this server over HTTPS to use the microphone.'}
+              {window.isSecureContext ? t('settings.voice.noBrowser') : t('settings.voice.needsHttps')}
             </p>
           {/if}
           <label class="field">
-            <span class="label">Microphone</span>
+            <span class="label">{t('settings.voice.microphone')}</span>
             <select class="select" data-testid="input-device" bind:value={s.inputDevice} onchange={() => changed(true)}>
-              <option value="">System default</option>
+              <option value="">{t('settings.voice.systemDefault')}</option>
               {#each devices as d, i (d.deviceId || i)}
                 {#if d.deviceId && d.deviceId !== 'default'}
-                  <option value={d.deviceId}>{d.label || `Microphone ${i + 1}`}</option>
+                  <option value={d.deviceId}>{d.label || t('settings.voice.microphoneN', { n: i + 1 })}</option>
                 {/if}
               {/each}
             </select>
           </label>
 
           <div class="field">
-            <span class="label">Others hear me</span>
-            <div class="seg" role="radiogroup" aria-label="Others hear me">
+            <span class="label">{t('settings.voice.othersHearMe')}</span>
+            <div class="seg" role="radiogroup" aria-label={t('settings.voice.othersHearMe')}>
               <button
                 type="button"
                 role="radio"
@@ -392,7 +400,7 @@
                   changed(false);
                 }}
               >
-                When I speak
+                {t('settings.voice.vad')}
               </button>
               <button
                 type="button"
@@ -404,7 +412,7 @@
                   changed(false);
                 }}
               >
-                Always
+                {t('settings.voice.open')}
               </button>
               <button
                 type="button"
@@ -416,7 +424,7 @@
                   changed(false);
                 }}
               >
-                Push to talk
+                {t('settings.voice.ptt')}
               </button>
             </div>
           </div>
@@ -424,23 +432,21 @@
           {#if s.mode === 'ptt'}
             <div class="line">
               <span class="grow hint" data-testid="mode-says">
-                Others hear you only while you hold this key. It works while this window has the focus.
+                {t('settings.voice.pttHint')}
               </span>
               <button class="btn" data-testid="ptt-key" onclick={() => (capturing = true)}>
-                {capturing ? 'Press a key' : keyLabel(s.pttKey)}
+                {capturing ? t('settings.pressKey') : keyLabel(s.pttKey)}
               </button>
             </div>
           {:else if s.mode === 'open'}
-            <p class="hint" data-testid="mode-says">The microphone stays open: others hear everything, also while you are quiet.</p>
+            <p class="hint" data-testid="mode-says">{t('settings.voice.openHint')}</p>
           {/if}
 
           {#if s.mode === 'vad'}
             <label class="field">
               <span class="label">
-                Open the microphone above
-                <Term tip="How loud a sound must be before others hear it, in decibels: -70 is very quiet, -10 is loud. Raise it if your keyboard or breathing gets through. Lower it if the start of your words is cut off."
-                  ><span class="mono">{s.gateThreshold} dB</span></Term
-                >
+                {t('settings.voice.gate')}
+                <Term tip={t('settings.voice.gateTip')}><span class="mono">{s.gateThreshold} dB</span></Term>
               </span>
               <span class="meter" class:open={voice.micOpen} data-testid="mic-meter" data-open={voice.micOpen}>
                 {#if micLive}
@@ -459,17 +465,17 @@
             </label>
             <p class="hint">
               {!micLive
-                ? 'Start the test, or join a voice channel, to see your level here.'
+                ? t('settings.voice.levelIdle')
                 : voice.micVoice
-                  ? 'Speak: the bar should pass the slider and change colour. Typing may pass the slider too, but only a voice keeps the microphone open.'
-                  : 'Speak: the bar should pass the slider. Stay quiet: it should stay left of it. This browser cannot tell a voice from noise, so anything louder opens the microphone.'}
+                  ? t('settings.voice.levelVoice')
+                  : t('settings.voice.levelNoise')}
             </p>
             <label class="field">
               <span class="label">
-                <Term tip="Bridges the short pauses between words. Longer: the end of a sentence is never cut off, but others hear more of your room after you stop."
-                  >Keep it open after speech</Term
-                >
-                for <span class="mono">{(s.gateHold / 1000).toFixed(2)} s</span>
+                <T k="settings.voice.hold" params={{ seconds: formatNumber(s.gateHold / 1000, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }}>
+                  {#snippet term(words: string)}<Term tip={t('settings.voice.holdTip')}>{words}</Term>{/snippet}
+                  {#snippet value(words: string)}<span class="mono">{words}</span>{/snippet}
+                </T>
               </span>
               <input
                 type="range"
@@ -486,9 +492,9 @@
           {#if voice.supported}
             <div class="line">
               {#if voice.testing}
-                <button class="btn" data-testid="mic-test" onclick={() => voice.stopTest()}>Stop the test</button>
+                <button class="btn" data-testid="mic-test" onclick={() => voice.stopTest()}>{t('settings.voice.stopTest')}</button>
               {:else if !voice.active}
-                <button class="btn" data-testid="mic-test" onclick={() => voice.startTest()}>Test microphone</button>
+                <button class="btn" data-testid="mic-test" onclick={() => voice.startTest()}>{t('settings.voice.test')}</button>
               {/if}
               <label class="check grow">
                 <input
@@ -498,54 +504,48 @@
                   disabled={!voice.testing && !voice.active}
                   onchange={(e) => voice.setMonitoring(e.currentTarget.checked)}
                 />
-                <span>Hear what the others hear from me (use headphones)</span>
+                <span>{t('settings.voice.monitor')}</span>
               </label>
             </div>
             {#if voice.error && !voice.active}<p class="error-text" role="alert">{voice.error}</p>{/if}
           {/if}
           <label class="check">
             <input type="checkbox" data-testid="join-muted" bind:checked={s.joinMuted} onchange={() => changed(false)} />
-            <span>Join voice channels with the microphone muted</span>
+            <span>{t('settings.voice.joinMuted')}</span>
           </label>
         </section>
 
         <section>
-          <h3>Clean up my sound</h3>
+          <h3>{t('settings.sound.title')}</h3>
           <label class="check">
             <input type="checkbox" data-testid="noise-suppression" bind:checked={s.noiseSuppression} onchange={() => changed(true)} />
             <span>
-              <Term tip="Takes steady background noise out of your microphone: a fan, a hum, rain. Switch it off if your voice sounds dull or music gets mangled."
-                >Noise suppression</Term
-              >
+              <Term tip={t('settings.sound.noiseTip')}>{t('settings.sound.noise')}</Term>
             </span>
           </label>
           <label class="check">
             <input type="checkbox" data-testid="echo-cancellation" bind:checked={s.echoCancellation} onchange={() => changed(true)} />
             <span>
-              <Term tip="Keeps your microphone from sending what your speakers play, so the others do not hear themselves back. With headphones it is not needed."
-                >Echo cancellation</Term
-              >
+              <Term tip={t('settings.sound.echoTip')}>{t('settings.sound.echo')}</Term>
             </span>
           </label>
           <label class="check">
             <input type="checkbox" data-testid="auto-gain" bind:checked={s.autoGainControl} onchange={() => changed(true)} />
             <span>
-              <Term tip="Turns your microphone up while you are quiet and down while you are loud, so the others hear you at an even level."
-                >Automatic microphone level</Term
-              >
+              <Term tip={t('settings.sound.gainTip')}>{t('settings.sound.gain')}</Term>
             </span>
           </label>
         </section>
 
         <section>
-          <h3>Tones</h3>
+          <h3>{t('settings.tones.title')}</h3>
           <label class="check">
             <input type="checkbox" data-testid="cue-toggle" bind:checked={s.sounds} onchange={() => changed(false)} />
-            <span>Tone when someone joins, leaves or shares their screen</span>
+            <span>{t('settings.tones.toggle')}</span>
           </label>
           {#if s.sounds}
             <label class="field">
-              <span class="label">Volume of these tones</span>
+              <span class="label">{t('settings.tones.volume')}</span>
               <input
                 type="range"
                 data-testid="cue-volume"
@@ -560,44 +560,44 @@
               />
             </label>
           {/if}
-          <p class="hint">How loud one person is: the slider under their name in the voice channel. The soundboard has its own.</p>
+          <p class="hint">{t('settings.tones.hint')}</p>
         </section>
 
         {#if desktop}
           <section>
-            <h3>Keys that work in other programs</h3>
-            {#each [['mute', 'Mute'], ['deafen', 'Deafen']] as const as [name, label] (name)}
+            <h3>{t('settings.keys.title')}</h3>
+            {#each [['mute', 'settings.keys.mute'], ['deafen', 'settings.keys.deafen']] as const as [name, label] (name)}
               <div class="line">
                 <span class="grow">
                   {#if name === 'deafen'}
-                    <Term tip="You hear nobody, and nobody hears you.">{label}</Term>
-                  {:else}{label}{/if}
+                    <Term tip={t('settings.keys.deafenTip')}>{t(label)}</Term>
+                  {:else}{t(label)}{/if}
                 </span>
                 <button class="btn" data-testid="desktop-key-{name}" onclick={() => (capturingDesktop = name)}>
-                  {capturingDesktop === name ? 'Press a key' : (s.desktopKeys[name] ?? 'None')}
+                  {capturingDesktop === name ? t('settings.pressKey') : (s.desktopKeys[name] ?? t('settings.keys.none'))}
                 </button>
                 {#if s.desktopKeys[name]}
-                  <button class="btn quiet" onclick={() => setDesktopKey(name, null)}>None</button>
+                  <button class="btn quiet" onclick={() => setDesktopKey(name, null)}>{t('settings.keys.none')}</button>
                 {/if}
               </div>
               {#if taken === name || app.desktopKeysRefused.includes(name)}
-                <p class="hint">This key is taken</p>
+                <p class="hint">{t('settings.keys.taken')}</p>
               {:else if notUsable === name}
-                <p class="hint">This key cannot be used</p>
+                <p class="hint">{t('settings.keys.unusable')}</p>
               {/if}
             {/each}
             <p class="hint">
-              They work while a game or another window is in front. A key needs Ctrl, Alt or
-              <Term tip="The key with the Windows sign; Command on a Mac.">Super</Term>, unless it is F1 to F24. Only
-              letters, digits and F-keys.
+              <T k="settings.keys.rules">
+                {#snippet modkey(words: string)}<Term tip={t('settings.keys.superTip')}>{words}</Term>{/snippet}
+              </T>
             </p>
           </section>
         {/if}
       {:else if tab === 'screen'}
         <section>
           <div class="field">
-            <span class="label">What you share</span>
-            <div class="seg" role="radiogroup" aria-label="What you share">
+            <span class="label">{t('settings.screen.what')}</span>
+            <div class="seg" role="radiogroup" aria-label={t('settings.screen.what')}>
               <button
                 type="button"
                 role="radio"
@@ -608,7 +608,7 @@
                   screenChanged();
                 }}
               >
-                Text and code
+                {t('settings.screen.detail')}
               </button>
               <button
                 type="button"
@@ -620,29 +620,26 @@
                   screenChanged();
                 }}
               >
-                Games and video
+                {t('settings.screen.motion')}
               </button>
             </div>
           </div>
-          <p class="hint">
-            When the connection is tight, text and code stays sharp and may stutter; games and video stay smooth and get
-            coarser. Each kind keeps its own frame rate.
-          </p>
+          <p class="hint">{t('settings.screen.hint')}</p>
           <div class="pair">
             <label class="field">
               <span class="label">
-                <Term tip="How many dots the picture has. More shows small writing clearly and needs a faster connection. 1080p is a full HD screen.">Resolution</Term>
+                <Term tip={t('settings.screen.resTip')}>{t('settings.screen.res')}</Term>
               </span>
               <select class="select" data-testid="screen-res" bind:value={s.screenRes} onchange={screenChanged}>
                 <option value="720">720p</option>
                 <option value="1080">1080p</option>
                 <option value="1440">1440p</option>
-                <option value="source">As large as the screen</option>
+                <option value="source">{t('settings.screen.source')}</option>
               </select>
             </label>
             <label class="field">
               <span class="label">
-                <Term tip="Pictures per second. 60 is smooth for games; 15 is enough for text and needs the least.">Frame rate</Term>
+                <Term tip={t('settings.screen.fpsTip')}>{t('settings.screen.fps')}</Term>
               </span>
               <select class="select" data-testid="screen-fps" value={screenFps} onchange={fpsChanged}>
                 <option value={15}>15</option>
@@ -653,37 +650,34 @@
           </div>
           <label class="field">
             <span class="label">
-              <Term tip="How much data your share may send each second. More looks better. Everyone watching gets the same picture, so a lower value helps a viewer on a slow connection."
-                >Bitrate</Term
-              >
+              <Term tip={t('settings.screen.bitrateTip')}>{t('settings.screen.bitrate')}</Term>
             </span>
             <select class="select" data-testid="screen-mbit" bind:value={s.screenMbit} onchange={screenChanged}>
-              <option value={0}>Automatic</option>
+              <option value={0}>{t('settings.screen.auto')}</option>
               {#each SCREEN_MBIT as m (m)}
                 <option value={m}>{m} Mbit/s</option>
               {/each}
             </select>
           </label>
-          <p class="hint">With these choices: up to {mbit} Mbit/s.</p>
+          <p class="hint">{t('settings.screen.upTo', { mbit })}</p>
           {#if voice.shareStats}
-            <p class="hint" data-testid="screen-stats">Sending now: {shareDetail(voice.shareStats)}</p>
+            <p class="hint" data-testid="screen-stats">{t('settings.screen.now', { detail: shareDetail(voice.shareStats) })}</p>
           {/if}
           <ShareSound />
           {#if gpu}
             <label class="check">
               <input type="checkbox" data-testid="gpu-encoding" checked={gpu.on} onchange={(e) => void setGpu(e.currentTarget.checked)} />
-              <span>Encode shares on the graphics card</span>
+              <span>{t('settings.screen.gpu')}</span>
             </label>
             <p class="hint">
-              Leaves the processor to the game. On Linux this is experimental and works with AMD and Intel graphics; if a
-              share stays black, switch it off again.
-              {#if gpu.on !== gpu.running}Applies the next time the app starts.{/if}
+              {t('settings.screen.gpuHint')}
+              {#if gpu.on !== gpu.running}{t('settings.screen.gpuRestart')}{/if}
             </p>
           {/if}
         </section>
       {:else if tab === 'messages'}
         <section>
-          <h3>Notifications</h3>
+          <h3>{t('settings.messages.notifications')}</h3>
           <label class="check">
             <input
               type="checkbox"
@@ -692,10 +686,10 @@
               disabled={typeof Notification === 'undefined' && !window.schatterDesktop}
               onchange={toggleNotifications}
             />
-            <span>Notify me about new messages while this window is in the background</span>
+            <span>{t('settings.messages.notify')}</span>
           </label>
           {#if notifyDenied}
-            <p class="hint">The browser did not allow notifications for this page.</p>
+            <p class="hint">{t('settings.messages.denied')}</p>
           {/if}
           <label class="check">
             <input
@@ -705,23 +699,29 @@
               disabled={!s.notifications}
               onchange={() => changed(false)}
             />
-            <span>Show what the message says in the notification</span>
+            <span>{t('settings.messages.preview')}</span>
           </label>
-          <p class="hint">
-            Which messages count (every one, only mentions, none) is chosen per server and per channel: the server's menu,
-            Notifications. This switch is for this device only.
-          </p>
+          <p class="hint">{t('settings.messages.countHint')}</p>
         </section>
         <section>
-          <h3>Photos</h3>
+          <h3>{t('settings.messages.photos')}</h3>
           <label class="check">
             <input type="checkbox" data-testid="strip-location" bind:checked={s.stripLocation} onchange={() => changed(false)} />
-            <span>Remove location data from photos before they are sent</span>
+            <span>{t('settings.messages.location')}</span>
           </label>
         </section>
       {:else if tab === 'look'}
         <section>
-          <div class="themes" role="radiogroup" aria-label="Theme">
+          <label class="field">
+            <span class="label">{t('settings.language.label')}</span>
+            <select class="select" data-testid="language" bind:value={s.language} onchange={() => app.settings.save()}>
+              <option value="system">{t('settings.language.system')}</option>
+              {#each LOCALES as locale (locale.id)}
+                <option value={locale.id}>{locale.name}</option>
+              {/each}
+            </select>
+          </label>
+          <div class="themes" role="radiogroup" aria-label={t('settings.look.theme')}>
             <button
               type="button"
               role="radio"
@@ -735,22 +735,22 @@
                   <span class="half" data-theme={id}><i class="line"></i><i class="pill"></i></span>
                 {/each}
               </span>
-              <span class="truncate">Same as the system</span>
+              <span class="truncate">{t('settings.look.system')}</span>
             </button>
-            {#each THEMES as t (t.id)}
+            {#each THEMES as theme (theme.id)}
               <button
                 type="button"
                 role="radio"
                 class="theme"
-                data-testid="theme-{t.id}"
-                aria-checked={s.theme === t.id}
-                onclick={() => pickTheme(t.id)}
+                data-testid="theme-{theme.id}"
+                aria-checked={s.theme === theme.id}
+                onclick={() => pickTheme(theme.id)}
               >
-                <span class="look" data-theme={t.id} aria-hidden="true">
+                <span class="look" data-theme={theme.id} aria-hidden="true">
                   <b class="rail"></b><b class="side"></b>
                   <span class="half"><i class="line"></i><i class="pill"></i></span>
                 </span>
-                <span class="truncate">{t.name}</span>
+                <span class="truncate">{THEME_NAME[theme.id] ? t(THEME_NAME[theme.id]) : theme.name}</span>
               </button>
             {/each}
           </div>
@@ -762,15 +762,15 @@
               onchange={(e) => toggleAccent(e.currentTarget.checked)}
             />
             <span>
-              An
-              <Term tip="The one colour that marks what is yours or new: the main button, unread counts, your reactions, who is speaking.">accent colour</Term>
-              of my own
+              <T k="settings.look.accent">
+                {#snippet accent(words: string)}<Term tip={t('settings.look.accentTip')}>{words}</Term>{/snippet}
+              </T>
             </span>
           </label>
           {#if s.accent}
             <div class="pair">
               <label class="field">
-                <span class="label">Colour</span>
+                <span class="label">{t('settings.look.colour')}</span>
                 <span class="spectrum" aria-hidden="true">
                   {#each hues as h (h)}<i style:--hue={h}></i>{/each}
                 </span>
@@ -786,7 +786,7 @@
                 />
               </label>
               <label class="field">
-                <span class="label">Strength</span>
+                <span class="label">{t('settings.look.strength')}</span>
                 <span class="spectrum" aria-hidden="true">
                   {#each [0, 0.25, 0.5, 0.75, 1] as part (part)}<i class="own" style:--part={part * maxChroma}></i>{/each}
                 </span>
@@ -802,35 +802,39 @@
                 />
               </label>
             </div>
-            <p class="hint">The theme decides how light the accent is, so writing stays readable on it and next to it.</p>
+            <p class="hint">{t('settings.look.accentHint')}</p>
           {/if}
           <label class="check">
             <input type="checkbox" data-testid="faces-toggle" bind:checked={s.faces} onchange={() => changed(false)} />
-            <span>People without a picture get a small face that talks, instead of their initials</span>
+            <span>{t('settings.look.faces')}</span>
           </label>
         </section>
       {:else}
         <section>
           <p class="hint" data-testid="version">
-            Schatter <span class="mono">{__APP_VERSION__}</span>, build <span class="mono">{__APP_BUILD__}</span>{#if desktop?.version}, desktop app <span class="mono">{desktop.version}</span>{/if}
+            {#if desktop?.version}
+              <T k="settings.about.versionDesktop" params={{ version: __APP_VERSION__, build: __APP_BUILD__, desktop: desktop.version }}>
+                {#snippet mono(words: string)}<span class="mono">{words}</span>{/snippet}
+              </T>
+            {:else}
+              <T k="settings.about.version" params={{ version: __APP_VERSION__, build: __APP_BUILD__ }}>
+                {#snippet mono(words: string)}<span class="mono">{words}</span>{/snippet}
+              </T>
+            {/if}
           </p>
         </section>
         {#if app.homeOffer}
           {@const offer = app.homeOffer}
           <section>
-            <h3>Get the desktop app</h3>
+            <h3>{t('settings.about.getApp')}</h3>
+            <p class="hint">{t('settings.about.appHint')}</p>
             <p class="hint">
-              Its own window, a tray icon that shows whether you are muted, and keys for muting that work while a game is
-              in front.
-            </p>
-            <p class="hint">
-              <a href={offer.href} target="_blank" rel="noopener" data-testid="desktop-download">Download version {offer.version}</a>
+              <a href={offer.href} target="_blank" rel="noopener" data-testid="desktop-download">{t('settings.about.download', { version: offer.version })}</a>
               ({formatBytes(offer.size)})
             </p>
             <p class="hint">
-              <Term tip="A fingerprint of the file. Work it out for the file you downloaded (Linux: sha256sum, Windows: certutil -hashfile FILE SHA256). If it is the same as this one, the file arrived unchanged."
-                >SHA-256</Term
-              >: <code class="hash">{offer.sha256}</code>
+              <!-- i18n-check: an algorithm's name, the same in every language -->
+              <Term tip={t('settings.about.hashTip')}>SHA-256</Term>: <code class="hash">{offer.sha256}</code>
             </p>
           </section>
         {/if}

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import { t } from '../lib/i18n.svelte';
   import Icon from './Icon.svelte';
 
   let {
@@ -50,7 +51,7 @@
   <div class="panel" class:wide class:large class:huge role="dialog" aria-modal="true" aria-label={title} tabindex="-1" bind:this={panel}>
     <header>
       <h2>{title}</h2>
-      <button class="icon-btn" aria-label="Close" onclick={onclose}><Icon name="x" /></button>
+      <button class="icon-btn" aria-label={t('common.close')} onclick={onclose}><Icon name="x" /></button>
     </header>
     <div class="content scroll">
       {@render children()}

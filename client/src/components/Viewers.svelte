@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
   import type { ServerConn } from '../lib/server.svelte';
   import Icon from './Icon.svelte';
 
@@ -12,7 +13,7 @@
   type="button"
   class="viewers"
   data-testid="viewers-{user}"
-  aria-label={names.length ? `Watching: ${names.join(', ')}` : 'Nobody is watching'}
+  aria-label={names.length ? t('people.viewers.watching', { names: names.join(', ') }) : t('people.viewers.none')}
 >
   <Icon name="eye" size={14} />
   {names.length}

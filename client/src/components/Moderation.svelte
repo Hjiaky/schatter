@@ -1,11 +1,14 @@
 <script lang="ts">
   import type { ServerConn } from '../lib/server.svelte';
+  import { t, tn } from '../lib/i18n.svelte';
   import { formatFull } from '../lib/util';
   import Modal from './Modal.svelte';
 
   let { conn, onclose }: { conn: ServerConn; onclose: () => void } = $props();
 
   type Tab = 'bans' | 'invites' | 'audit';
+  type Ban = ServerConn['bans'][number];
+  type Invite = ServerConn['invites'][number];
   let tab = $state<Tab>('bans');
 
   $effect(() => {
@@ -13,6 +16,29 @@
     else if (tab === 'invites') conn.loadInvites();
     else conn.loadAudit();
   });
+
+  /** "until <date>", or "until lifted" for a ban that does not end. */
+  const banEnd = (at?: number | null) => (at ? t('dialogs.bans.until', { date: formatFull(at) }) : t('dialogs.bans.untilLifted'));
+
+  /** One line about a ban: who made it, until when, and why. */
+  function banLine(b: Ban): string {
+    const name = conn.memberName(b.by);
+    const end = banEnd(b.until);
+    return b.reason ? t('dialogs.bans.byReason', { name, end, reason: b.reason }) : t('dialogs.bans.by', { name, end });
+  }
+
+  /** One line about an invite: who made it, how often it was used, when it ends. */
+  function inviteLine(i: Invite): string {
+    const uses = i.max_uses
+      ? tn('dialogs.modInvites.usedOf', i.uses, { max: i.max_uses })
+      : tn('dialogs.modInvites.used', i.uses);
+    const expiry = i.expires_at
+      ? i.expires_at < Date.now()
+        ? t('dialogs.modInvites.expired')
+        : t('dialogs.modInvites.expires', { date: formatFull(i.expires_at) })
+      : t('dialogs.modInvites.never');
+    return t('dialogs.modInvites.line', { name: conn.memberName(i.created_by), uses, expiry });
+  }
 
   /** One line saying what an audit log entry did. */
   function describe(act: string): string {
@@ -23,54 +49,73 @@
       return act;
     }
     const who = typeof a.user === 'string' ? conn.memberName(a.user) : '';
-    const why = typeof a.reason === 'string' ? ` — ${a.reason}` : '';
+    // A reason, when there is one, goes after the sentence.
+    const reason = typeof a.reason === 'string' ? a.reason : null;
     switch (a.k) {
       case 'leave':
-        return 'left the server';
+        return t('dialogs.audit.leave');
       case 'role':
-        return `made ${who} ${a.role}`;
+        return t('dialogs.audit.role', { name: who, role: String(a.role) });
       case 'timeout':
-        return a.until ? `timed out ${who} until ${formatFull(Number(a.until))}${why}` : `ended the timeout of ${who}`;
+        if (!a.until) return t('dialogs.audit.timeoutEnded', { name: who });
+        return reason === null
+          ? t('dialogs.audit.timeout', { name: who, date: formatFull(Number(a.until)) })
+          : t('dialogs.audit.timeoutReason', { name: who, date: formatFull(Number(a.until)), reason });
       case 'kick':
-        return `kicked ${who}${why}`;
+        return reason === null
+          ? t('dialogs.audit.kick', { name: who })
+          : t('dialogs.audit.kickReason', { name: who, reason });
       case 'ban':
-        return `banned ${who}${a.purge ? ' and deleted their recent messages' : ''}${why}`;
+        if (a.purge)
+          return reason === null
+            ? t('dialogs.audit.banPurge', { name: who })
+            : t('dialogs.audit.banPurgeReason', { name: who, reason });
+        return reason === null ? t('dialogs.audit.ban', { name: who }) : t('dialogs.audit.banReason', { name: who, reason });
       case 'unban':
-        return `lifted the ban on ${who}`;
+        return t('dialogs.audit.unban', { name: who });
       case 'voice_mute':
-        return a.on ? `muted ${who} in voice` : `let ${who} speak again`;
+        return a.on ? t('dialogs.audit.voiceMuted', { name: who }) : t('dialogs.audit.voiceUnmuted', { name: who });
       case 'voice_kick':
-        return `disconnected ${who} from voice`;
+        return t('dialogs.audit.voiceKick', { name: who });
       case 'invite_create':
-        return 'created an invite';
+        return t('dialogs.audit.inviteCreate');
       case 'invite_revoke':
-        return 'revoked an invite';
+        return t('dialogs.audit.inviteRevoke');
       case 'channel_create':
-        return `created the ${a.kind} channel ${a.name}`;
+        if (a.kind === 'text') return t('dialogs.audit.channelText', { name: String(a.name) });
+        if (a.kind === 'voice') return t('dialogs.audit.channelVoice', { name: String(a.name) });
+        return t('dialogs.audit.channelOther', { kind: String(a.kind), name: String(a.name) });
       case 'channel_delete':
-        return 'deleted a channel';
+        return t('dialogs.audit.channelDelete');
       case 'server_update':
-        return a.name ? `renamed the server to ${a.name}` : `changed who may invite to ${a.invites_by}`;
+        return a.name
+          ? t('dialogs.audit.renameServer', { server: String(a.name) })
+          : t('dialogs.audit.invitesBy', { who: String(a.invites_by) });
       case 'file_move':
-        return `moved file ${a.from} to ${a.folder === '/' ? '' : a.folder}/${a.name}`;
+        return t('dialogs.audit.fileMove', {
+          from: String(a.from),
+          to: `${a.folder === '/' ? '' : a.folder}/${a.name}`,
+        });
       case 'file_delete':
-        return `deleted file ${a.name}`;
+        return t('dialogs.audit.fileDelete', { name: String(a.name) });
       case 'message_delete':
-        return `deleted a message by ${typeof a.author === 'string' ? conn.memberName(a.author) : 'someone'}`;
+        return typeof a.author === 'string'
+          ? t('dialogs.audit.messageDelete', { name: conn.memberName(a.author) })
+          : t('dialogs.audit.messageDeleteSomeone');
       default:
         return String(a.k ?? act);
     }
   }
 </script>
 
-<Modal title="Moderation" {onclose} wide>
+<Modal title={t('dialogs.moderation.title')} {onclose} wide>
   <div class="seg" role="tablist">
-    <button role="tab" aria-selected={tab === 'bans'} onclick={() => (tab = 'bans')}>Bans</button>
+    <button role="tab" aria-selected={tab === 'bans'} onclick={() => (tab = 'bans')}>{t('dialogs.moderation.tabBans')}</button>
     <button role="tab" aria-selected={tab === 'invites'} data-testid="mod-tab-invites" onclick={() => (tab = 'invites')}>
-      Invites
+      {t('dialogs.moderation.tabInvites')}
     </button>
     <button role="tab" aria-selected={tab === 'audit'} data-testid="mod-tab-audit" onclick={() => (tab = 'audit')}>
-      Audit log
+      {t('dialogs.moderation.tabAudit')}
     </button>
   </div>
 
@@ -80,19 +125,15 @@
         <div class="item">
           <div class="what">
             <span class="truncate">{b.name ?? `${b.user.slice(0, 8)}…`}</span>
-            <span class="hint">
-              by {conn.memberName(b.by)}, {b.until ? `until ${formatFull(b.until)}` : 'until lifted'}{b.reason
-                ? ` — ${b.reason}`
-                : ''}
-            </span>
+            <span class="hint">{banLine(b)}</span>
           </div>
-          <button class="btn" onclick={() => conn.unban(b.user)}>Lift</button>
+          <button class="btn" onclick={() => conn.unban(b.user)}>{t('dialogs.bans.lift')}</button>
         </div>
       {:else}
-        <p class="hint empty">Nobody is banned.</p>
+        <p class="hint empty">{t('dialogs.bans.empty')}</p>
       {/each}
       <p class="hint note">
-        A ban holds an identity, and identities are free: what keeps someone out is that they need a new invite.
+        {t('dialogs.bans.note')}
       </p>
     {:else if tab === 'invites'}
       {#if conn.me?.role === 'owner'}
@@ -102,25 +143,21 @@
             checked={!!conn.info?.member_invites}
             onchange={(e) => conn.setMemberInvites(e.currentTarget.checked)}
           />
-          <span>Every member may create invites</span>
+          <span>{t('dialogs.modInvites.memberInvites')}</span>
         </label>
       {/if}
       {#each conn.invites as i (i.code)}
         <div class="item">
           <div class="what">
             <span class="mono truncate">{i.code}</span>
-            <span class="hint">
-              by {conn.memberName(i.created_by)}, used {i.uses}{i.max_uses ? ` of ${i.max_uses}` : ''} times, {i.expires_at
-                ? i.expires_at < Date.now()
-                  ? 'expired'
-                  : `expires ${formatFull(i.expires_at)}`
-                : 'never expires'}
-            </span>
+            <span class="hint">{inviteLine(i)}</span>
           </div>
-          <button class="btn danger" data-testid="invite-revoke" onclick={() => conn.revokeInvite(i.code)}>Revoke</button>
+          <button class="btn danger" data-testid="invite-revoke" onclick={() => conn.revokeInvite(i.code)}>
+            {t('dialogs.modInvites.revoke')}
+          </button>
         </div>
       {:else}
-        <p class="hint empty">No invites.</p>
+        <p class="hint empty">{t('dialogs.modInvites.empty')}</p>
       {/each}
     {:else}
       {#each conn.audit.entries as e (e.seq)}
@@ -129,15 +166,19 @@
             <span><b>{conn.memberName(e.actor)}</b> {describe(e.act)}</span>
             <span class="hint">
               {formatFull(e.at)} ·
-              {e.verified === true ? 'signed' : e.verified === false ? 'signature does not match' : 'not signed'}
+              {e.verified === true
+                ? t('dialogs.audit.signed')
+                : e.verified === false
+                  ? t('dialogs.audit.badSignature')
+                  : t('dialogs.audit.unsigned')}
             </span>
           </div>
         </div>
       {:else}
-        <p class="hint empty">Nothing has been logged yet.</p>
+        <p class="hint empty">{t('dialogs.audit.empty')}</p>
       {/each}
       {#if conn.audit.more}
-        <button class="btn quiet" onclick={() => conn.loadAudit(true)}>Older entries</button>
+        <button class="btn quiet" onclick={() => conn.loadAudit(true)}>{t('dialogs.audit.older')}</button>
       {/if}
     {/if}
   </div>

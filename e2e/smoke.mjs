@@ -1246,8 +1246,8 @@ try {
     if (shots) await page.waitForTimeout(300); // the dialog fades in
     await shot(page, 'settings-phone-light');
     await page.getByTestId('settings-tab-voice').tap();
-    const cramped = await page.evaluate(() => {
-      const nav = document.querySelector('[role="tablist"][aria-label="Settings"]');
+    const tabsFit = () => {
+      const nav = document.querySelector('[role="dialog"] [role="tablist"]');
       const box = nav.getBoundingClientRect();
       const out = [...nav.children].filter((t) => {
         const r = t.getBoundingClientRect();
@@ -1255,7 +1255,8 @@ try {
       });
       const pane = document.querySelector('[role="tabpanel"]').parentElement.parentElement;
       return out.length ? `tabs cut off: ${out.map((t) => t.textContent.trim())}` : pane.scrollWidth > pane.clientWidth ? 'the settings scroll sideways' : '';
-    });
+    };
+    const cramped = await page.evaluate(tabsFit);
     if (cramped) throw new Error(`on a phone: ${cramped}`);
     const tapped = page.getByTestId('settings-panel').locator('.term').first();
     await tapped.scrollIntoViewIfNeeded();
@@ -1267,6 +1268,26 @@ try {
     await page.getByRole('heading', { name: 'Settings' }).tap();
     await phoneTip.waitFor({ state: 'hidden' });
     step('on a phone the settings tabs fit and an explanation opens on a tap');
+
+    // Another language: the words change while the app runs, without a reload, dates follow, and
+    // the longer German tab names still fit a phone. The choice is kept.
+    await page.getByTestId('settings-tab-look').tap();
+    await page.getByTestId('language').selectOption('de');
+    await page.getByRole('heading', { name: 'Einstellungen' }).waitFor();
+    await page.getByTestId('settings-tab-look').getByText('Aussehen').waitFor();
+    const german = await page.evaluate(() => ({
+      lang: document.documentElement.lang,
+      kept: JSON.parse(localStorage.getItem('schatter.settings')).language,
+      composer: document.querySelector('[data-testid="composer"]')?.getAttribute('placeholder') ?? '',
+    }));
+    if (german.lang !== 'de' || german.kept !== 'de' || !german.composer.startsWith('Nachricht an'))
+      throw new Error(`German did not take everywhere: ${JSON.stringify(german)}`);
+    const crampedDe = await page.evaluate(tabsFit);
+    if (crampedDe) throw new Error(`on a phone, in German: ${crampedDe}`);
+    await shot(page, 'settings-phone-german');
+    await page.getByTestId('language').selectOption('system');
+    await page.getByRole('heading', { name: 'Settings' }).waitFor();
+    step('the language changes while the app runs, and German fits a phone');
     await phone.close();
   }
 

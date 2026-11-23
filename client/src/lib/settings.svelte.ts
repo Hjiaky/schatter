@@ -1,3 +1,4 @@
+import { i18n, t, type Key } from './i18n.svelte';
 import { type Accent, THEMES } from './themes';
 import { loadJson, saveJson } from './util';
 
@@ -77,6 +78,8 @@ export interface SettingsData {
   theme: string;
   /** An accent of one's own in place of the theme's; null = the theme's. */
   accent: Accent | null;
+  /** A language's id (lib/i18n.svelte.ts), or `system` to follow the browser. */
+  language: string;
 }
 
 const defaults: SettingsData = {
@@ -109,6 +112,7 @@ const defaults: SettingsData = {
   desktopNoticed: {},
   theme: 'system',
   accent: null,
+  language: 'system',
 };
 
 const RES: Record<ScreenRes, { width: number; height: number } | null> = {
@@ -164,6 +168,9 @@ function load(): SettingsData {
     a && typeof a === 'object' && Number.isFinite(a.hue) && Number.isFinite(a.chroma)
       ? { hue: Number(a.hue), chroma: Number(a.chroma) }
       : null;
+  // The words are there before anything is drawn. A language this version does not have follows the system.
+  i18n.use(data.language);
+  data.language = i18n.choice;
   return data;
 }
 
@@ -171,6 +178,7 @@ export class Settings {
   data = $state<SettingsData>(load());
 
   save(): void {
+    i18n.use(this.data.language);
     saveJson(KEY, $state.snapshot(this.data));
   }
 
@@ -204,16 +212,18 @@ export class Settings {
 export function keyLabel(code: string): string {
   if (code.startsWith('Key')) return code.slice(3);
   if (code.startsWith('Digit')) return code.slice(5);
-  const map: Record<string, string> = {
+  const map: Record<string, Key | '`'> = {
     Backquote: '`',
-    Space: 'Space',
-    ControlLeft: 'Left Ctrl',
-    ControlRight: 'Right Ctrl',
-    ShiftLeft: 'Left Shift',
-    ShiftRight: 'Right Shift',
-    AltLeft: 'Left Alt',
-    AltRight: 'Right Alt',
-    CapsLock: 'Caps Lock',
+    Space: 'settings.keyName.space',
+    ControlLeft: 'settings.keyName.leftCtrl',
+    ControlRight: 'settings.keyName.rightCtrl',
+    ShiftLeft: 'settings.keyName.leftShift',
+    ShiftRight: 'settings.keyName.rightShift',
+    AltLeft: 'settings.keyName.leftAlt',
+    AltRight: 'settings.keyName.rightAlt',
+    CapsLock: 'settings.keyName.capsLock',
   };
-  return map[code] ?? code;
+  const name = map[code];
+  if (name === undefined) return code;
+  return name === '`' ? name : t(name);
 }

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app } from './lib/app.svelte';
+  import { t } from './lib/i18n.svelte';
   import { applyTheme, followTheme } from './lib/themes';
   import Chat from './components/Chat.svelte';
   import ConnState from './components/ConnState.svelte';
@@ -7,6 +8,7 @@
   import Members from './components/Members.svelte';
   import ServerRail from './components/ServerRail.svelte';
   import Sidebar from './components/Sidebar.svelte';
+  import T from './components/T.svelte';
   import Welcome from './components/Welcome.svelte';
 
   const conn = $derived(app.active);
@@ -72,7 +74,7 @@
     {/if}
 
     {#if app.drawer !== 'none'}
-      <button class="veil" aria-label="Close panel" onclick={() => (app.drawer = 'none')}></button>
+      <button class="veil" aria-label={t('sidebar.app.closePanel')} onclick={() => (app.drawer = 'none')}></button>
     {/if}
   </div>
 {/if}
@@ -81,18 +83,19 @@
   {@const n = app.desktopNotice}
   <p class="update" role="status" data-testid="desktop-notice">
     <span>
-      Version {n.version} of the app is available from {n.server}.
-      <a href={n.href} target="_blank" rel="noopener" onclick={() => app.noticed(n.base, n.version)}>Download</a>
+      <T k="sidebar.app.desktopNotice" params={{ version: n.version, server: n.server }}>
+        {#snippet link(words: string)}<a href={n.href} target="_blank" rel="noopener" onclick={() => app.noticed(n.base, n.version)}>{words}</a>{/snippet}
+      </T>
     </span>
-    <button class="btn" onclick={() => app.noticed(n.base, n.version)}>Dismiss</button>
+    <button class="btn" onclick={() => app.noticed(n.base, n.version)}>{t('sidebar.dismiss')}</button>
   </p>
 {/if}
 
 {#if app.updateReady}
   <p class="update" role="status" data-testid="update-notice">
-    <span>A new version of Schatter is ready on this server.</span>
-    <button class="btn primary" onclick={() => location.reload()}>Reload</button>
-    <button class="btn" onclick={() => app.putOffUpdate()}>Later</button>
+    <span>{t('sidebar.app.updateReady')}</span>
+    <button class="btn primary" onclick={() => location.reload()}>{t('sidebar.app.reload')}</button>
+    <button class="btn" onclick={() => app.putOffUpdate()}>{t('sidebar.app.later')}</button>
   </p>
 {/if}
 

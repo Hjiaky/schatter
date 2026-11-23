@@ -1,0 +1,161 @@
+import type en from '../en/settings';
+
+const de: Record<keyof typeof en, string> = {
+  'settings.title': 'Einstellungen',
+
+  'settings.tab.profile': 'Profil',
+  'settings.tab.voice': 'Sprachchat',
+  'settings.tab.screen': 'Bildschirm',
+  'settings.tab.messages': 'Nachrichten',
+  'settings.tab.look': 'Aussehen',
+  'settings.tab.about': 'Info',
+
+  'settings.pressKey': 'Taste drücken',
+  'settings.keyName.space': 'Leertaste',
+  'settings.keyName.leftCtrl': 'Strg links',
+  'settings.keyName.rightCtrl': 'Strg rechts',
+  'settings.keyName.leftShift': 'Umschalt links',
+  'settings.keyName.rightShift': 'Umschalt rechts',
+  'settings.keyName.leftAlt': 'Alt links',
+  'settings.keyName.rightAlt': 'Alt rechts',
+  'settings.keyName.capsLock': 'Feststelltaste',
+
+  'settings.picture.choose': 'Bild auswählen',
+  'settings.picture.hint': 'PNG, JPEG oder GIF. Name und Bild werden den Mitgliedern jedes Servers angezeigt, auf dem du bist.',
+
+  'settings.identity.title': 'Identität',
+  'settings.identity.about':
+    'Es gibt kein Konto und kein Passwort. Du bist ein <key>Schlüssel</key>, der auf diesem Gerät liegt und auf jedem Server derselbe ist. Um auf einem anderen Gerät dieselbe Person zu sein, exportiere ihn hier und importiere ihn dort. Wer die Datei besitzt, kann sich als du ausgeben, also bewahre sie gut auf.',
+  'settings.identity.keyTip':
+    'Eine lange geheime Zahl, die dieses Gerät erzeugt hat. Sie beweist jedem Server, dass du du bist. Sie verlässt dieses Gerät nur, wenn du sie exportierst.',
+  'settings.identity.pubKey': 'Öffentlicher Schlüssel',
+  'settings.identity.pubKeyTip':
+    'Die Hälfte deines Schlüssels, die andere sehen dürfen. Server und Mitglieder erkennen dich daran; dein Name kann sich ändern, er nicht. Ihn weiterzugeben ist unbedenklich.',
+  'settings.identity.export': 'In eine Datei exportieren',
+  'settings.identity.import': 'Aus einer Datei importieren',
+  'settings.identity.imported': 'Identität importiert. Verbindung wird als {name} neu aufgebaut.',
+
+  'settings.voice.noBrowser': 'Dieser Browser unterstützt keinen Sprachchat.',
+  'settings.voice.needsHttps':
+    'Der Sprachchat braucht eine sichere Verbindung. Öffne diesen Server über HTTPS, um das Mikrofon zu nutzen.',
+  'settings.voice.microphone': 'Mikrofon',
+  'settings.voice.systemDefault': 'Systemstandard',
+  'settings.voice.microphoneN': 'Mikrofon {n}',
+  'settings.voice.othersHearMe': 'Andere hören mich',
+  'settings.voice.vad': 'Wenn ich spreche',
+  'settings.voice.open': 'Immer',
+  'settings.voice.ptt': 'Push-to-Talk',
+  'settings.voice.pttHint':
+    'Andere hören dich nur, solange du diese Taste gedrückt hältst. Das funktioniert, solange dieses Fenster im Vordergrund ist.',
+  'settings.voice.openHint': 'Das Mikrofon bleibt offen: Andere hören alles, auch wenn du still bist.',
+  'settings.voice.gate': 'Mikrofon öffnen ab',
+  'settings.voice.gateTip':
+    'Wie laut ein Geräusch sein muss, bevor andere es hören, in Dezibel: -70 ist sehr leise, -10 ist laut. Erhöhe den Wert, wenn deine Tastatur oder dein Atmen durchkommt. Senke ihn, wenn der Anfang deiner Wörter abgeschnitten wird.',
+  'settings.voice.levelIdle': 'Starte den Test oder tritt einem Sprachkanal bei, um hier deinen Pegel zu sehen.',
+  'settings.voice.levelVoice':
+    'Sprich: Der Balken sollte über den Regler hinausgehen und die Farbe wechseln. Tippen kann auch über den Regler kommen, aber nur eine Stimme hält das Mikrofon offen.',
+  'settings.voice.levelNoise':
+    'Sprich: Der Balken sollte über den Regler hinausgehen. Sei still: Er sollte links davon bleiben. Dieser Browser kann eine Stimme nicht von Geräuschen unterscheiden, deshalb öffnet alles Lautere das Mikrofon.',
+  'settings.voice.hold': '<term>Nach dem Sprechen offen halten</term> für <value>{seconds} s</value>',
+  'settings.voice.holdTip':
+    'Überbrückt die kurzen Pausen zwischen Wörtern. Länger: Das Ende eines Satzes wird nie abgeschnitten, aber andere hören nach dem Verstummen mehr von deinem Raum.',
+  'settings.voice.test': 'Mikrofon testen',
+  'settings.voice.stopTest': 'Test beenden',
+  'settings.voice.monitor': 'Hören, was die anderen von mir hören (Kopfhörer benutzen)',
+  'settings.voice.joinMuted': 'Sprachkanälen mit stummem Mikrofon beitreten',
+
+  'settings.sound.title': 'Meinen Ton aufbereiten',
+  'settings.sound.noise': 'Rauschunterdrückung',
+  'settings.sound.noiseTip':
+    'Entfernt gleichmäßige Hintergrundgeräusche aus deinem Mikrofon: einen Lüfter, ein Brummen, Regen. Schalte es aus, wenn deine Stimme dumpf klingt oder Musik verzerrt wird.',
+  'settings.sound.echo': 'Echounterdrückung',
+  'settings.sound.echoTip':
+    'Verhindert, dass dein Mikrofon sendet, was deine Lautsprecher abspielen, damit die anderen sich nicht selbst hören. Mit Kopfhörern ist sie nicht nötig.',
+  'settings.sound.gain': 'Automatischer Mikrofonpegel',
+  'settings.sound.gainTip':
+    'Dreht dein Mikrofon auf, wenn du leise bist, und herunter, wenn du laut bist, damit die anderen dich gleichmäßig laut hören.',
+
+  'settings.tones.title': 'Töne',
+  'settings.tones.toggle': 'Ton, wenn jemand beitritt, geht oder seinen Bildschirm teilt',
+  'settings.tones.volume': 'Lautstärke dieser Töne',
+  'settings.tones.hint':
+    'Wie laut eine Person ist: der Regler unter ihrem Namen im Sprachkanal. Das Soundboard hat einen eigenen.',
+
+  'settings.keys.title': 'Tasten, die in anderen Programmen wirken',
+  'settings.keys.mute': 'Stummschalten',
+  'settings.keys.deafen': 'Ton ausschalten',
+  'settings.keys.deafenTip': 'Du hörst niemanden, und niemand hört dich.',
+  'settings.keys.none': 'Keine',
+  'settings.keys.taken': 'Diese Taste ist schon belegt',
+  'settings.keys.unusable': 'Diese Taste kann nicht verwendet werden',
+  'settings.keys.rules':
+    'Sie wirken, während ein Spiel oder ein anderes Fenster im Vordergrund ist. Eine Taste braucht Strg, Alt oder <modkey>Super</modkey>, außer sie ist F1 bis F24. Nur Buchstaben, Ziffern und F-Tasten.',
+  'settings.keys.superTip': 'Die Taste mit dem Windows-Zeichen; auf dem Mac Command.',
+
+  'settings.screen.what': 'Was du teilst',
+  'settings.screen.detail': 'Text und Code',
+  'settings.screen.motion': 'Spiele und Videos',
+  'settings.screen.hint':
+    'Ist die Verbindung knapp, bleiben Text und Code scharf und können ruckeln; Spiele und Videos bleiben flüssig und werden gröber. Jede Art behält ihre eigene Bildrate.',
+  'settings.screen.res': 'Auflösung',
+  'settings.screen.resTip':
+    'Wie viele Punkte das Bild hat. Mehr zeigt kleine Schrift klarer und braucht eine schnellere Verbindung. 1080p ist ein Full-HD-Bildschirm.',
+  'settings.screen.source': 'So groß wie der Bildschirm',
+  'settings.screen.fps': 'Bildrate',
+  'settings.screen.fpsTip':
+    'Bilder pro Sekunde. 60 ist flüssig für Spiele; 15 reicht für Text und braucht am wenigsten.',
+  'settings.screen.bitrate': 'Bitrate',
+  'settings.screen.bitrateTip':
+    'Wie viele Daten deine Übertragung pro Sekunde senden darf. Mehr sieht besser aus. Alle Zuschauer bekommen dasselbe Bild, daher hilft ein niedrigerer Wert Zuschauern mit langsamer Verbindung.',
+  'settings.screen.auto': 'Automatisch',
+  'settings.screen.upTo': 'Mit diesen Einstellungen: bis zu {mbit} Mbit/s.',
+  'settings.screen.now': 'Wird gerade gesendet: {detail}',
+  'settings.screen.gpu': 'Übertragungen über die Grafikkarte kodieren',
+  'settings.screen.gpuHint':
+    'Überlässt den Prozessor dem Spiel. Unter Linux ist das experimentell und funktioniert mit Grafik von AMD und Intel; bleibt eine Übertragung schwarz, schalte es wieder aus.',
+  'settings.screen.gpuRestart': 'Gilt ab dem nächsten Start der App.',
+
+  'settings.messages.notifications': 'Benachrichtigungen',
+  'settings.messages.notify': 'Mich über neue Nachrichten benachrichtigen, solange dieses Fenster im Hintergrund ist',
+  'settings.messages.denied': 'Der Browser hat Benachrichtigungen für diese Seite nicht erlaubt.',
+  'settings.messages.preview': 'Den Inhalt der Nachricht in der Benachrichtigung zeigen',
+  'settings.messages.countHint':
+    'Welche Nachrichten zählen (alle, nur Erwähnungen, keine), wird pro Server und pro Kanal gewählt: im Menü des Servers unter Benachrichtigungen. Dieser Schalter gilt nur für dieses Gerät.',
+  'settings.messages.photos': 'Fotos',
+  'settings.messages.location': 'Standortdaten aus Fotos entfernen, bevor sie gesendet werden',
+
+  'settings.look.theme': 'Design',
+  'settings.look.system': 'Wie das System',
+  'settings.look.accent': 'Eine eigene <accent>Akzentfarbe</accent>',
+  'settings.look.accentTip':
+    'Die eine Farbe, die zeigt, was dir gehört oder neu ist: der Hauptknopf, Zähler für Ungelesenes, deine Reaktionen und wer gerade spricht.',
+  'settings.look.colour': 'Farbe',
+  'settings.look.strength': 'Stärke',
+  'settings.look.accentHint':
+    'Das Design bestimmt, wie hell die Akzentfarbe ist, damit Schrift auf ihr und neben ihr lesbar bleibt.',
+  'settings.look.faces': 'Personen ohne Bild bekommen ein kleines, sprechendes Gesicht statt ihrer Initialen',
+
+  'settings.language.label': 'Sprache',
+  'settings.language.system': 'Systemsprache',
+
+  'settings.theme.mossDark': 'Moos',
+  'settings.theme.mossLight': 'Moos, hell',
+  'settings.theme.contrastDark': 'Hoher Kontrast',
+  'settings.theme.slate': 'Schiefer',
+  'settings.theme.paper': 'Papier',
+  'settings.theme.plum': 'Pflaume',
+  'settings.theme.tide': 'Gezeiten',
+  'settings.theme.dawn': 'Morgenrot',
+
+  'settings.about.version': 'Schatter <mono>{version}</mono>, Build <mono>{build}</mono>',
+  'settings.about.versionDesktop':
+    'Schatter <mono>{version}</mono>, Build <mono>{build}</mono>, Desktop-App <mono>{desktop}</mono>',
+  'settings.about.getApp': 'Desktop-App holen',
+  'settings.about.appHint':
+    'Ein eigenes Fenster, ein Symbol im Infobereich, das zeigt, ob du stumm bist, und Tasten zum Stummschalten, die auch bei einem Spiel im Vordergrund wirken.',
+  'settings.about.download': 'Version {version} herunterladen',
+  'settings.about.hashTip':
+    'Ein Fingerabdruck der Datei. Berechne ihn für die heruntergeladene Datei (Linux: sha256sum, Windows: certutil -hashfile FILE SHA256). Ist er derselbe wie dieser hier, ist die Datei unverändert angekommen.',
+};
+
+export default de;

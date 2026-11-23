@@ -1,12 +1,20 @@
 <script lang="ts">
   import { dismissable } from '../lib/actions';
   import { app } from '../lib/app.svelte';
+  import { formatNumber, t, type Key } from '../lib/i18n.svelte';
   import { rankOf, type Member, type Role } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
-  import { copyText, formatBytes, formatDay, formatSpan, settle, shortId } from '../lib/util';
+  import { ONE_DECIMAL, copyText, formatBytes, formatDay, formatSpan, settle, shortId } from '../lib/util';
   import Avatar from './Avatar.svelte';
 
   let { conn }: { conn: ServerConn } = $props();
+
+  const ROLE_LABEL: Record<Role, Key> = {
+    owner: 'people.role.owner',
+    admin: 'people.role.admin',
+    mod: 'people.role.mod',
+    member: 'people.role.member',
+  };
 
   let openFor = $state<string | null>(null);
   let copied = $state(false);
@@ -35,7 +43,7 @@
     const timer = setInterval(ask, 4000);
     return () => clearInterval(timer);
   });
-  const percent = (share: number | undefined) => (share === undefined ? '–' : `${(share * 100).toFixed(1)} %`);
+  const percent = (share: number | undefined) => (share === undefined ? '–' : `${formatNumber(share * 100, ONE_DECIMAL)} %`);
 
   function toggle(id: string) {
     copied = false;
@@ -85,15 +93,15 @@
                 <span class="swatch small" title={g.name} style:background={g.color}></span>
               {/each}
               {#if timedOut(m)}
-                <span class="role">timed out</span>
+                <span class="role">{t('people.timedOut')}</span>
               {:else if m.role !== 'member'}
-                <span class="role">{m.role}</span>
+                <span class="role">{t(ROLE_LABEL[m.role])}</span>
               {/if}
             </button>
             {#if openFor === m.id}
               <div class="popover card" role="menu" use:dismissable={() => (openFor = null)}>
                 <p class="who">
-                  <span class="truncate">{m.name}{m.id === conn.me?.id ? ' (you)' : ''}</span>
+                  <span class="truncate">{m.id === conn.me?.id ? t('people.nameYou', { name: m.name }) : m.name}</span>
                   <span class="hint mono" title={m.id}>{shortId(m.id)}</span>
                 </p>
                 {#if conn.presence[m.id]}
@@ -101,40 +109,40 @@
                   {@const idle = now - (p.active_at ?? now)}
                   <dl class="facts" data-testid="presence">
                     {#if p.online_since}
-                      <dt>Connected for</dt>
+                      <dt>{t('people.connectedFor')}</dt>
                       <dd data-testid="presence-online">{formatSpan(now - p.online_since)}</dd>
-                      <dt>Idle for</dt>
-                      <dd>{idle < 60_000 ? 'active now' : formatSpan(idle)}</dd>
+                      <dt>{t('people.idleFor')}</dt>
+                      <dd>{idle < 60_000 ? t('people.activeNow') : formatSpan(idle)}</dd>
                     {:else}
-                      <dt>Connected</dt>
-                      <dd>no</dd>
+                      <dt>{t('people.connected')}</dt>
+                      <dd>{t('people.notConnected')}</dd>
                     {/if}
                   </dl>
                   <details class="more">
-                    <summary data-testid="presence-details">Details</summary>
+                    <summary data-testid="presence-details">{t('people.details')}</summary>
                     <dl class="facts">
-                      <dt>Member since</dt>
+                      <dt>{t('people.memberSince')}</dt>
                       <dd>{formatDay(p.joined_at)}</dd>
                       {#if p.online_since}
-                        <dt>Devices</dt>
+                        <dt>{t('people.devices')}</dt>
                         <dd>{p.devices}</dd>
                       {/if}
                       {#if p.voice}
-                        <dt>In voice for</dt>
+                        <dt>{t('people.inVoiceFor')}</dt>
                         <dd>{formatSpan(now - p.voice.since)}</dd>
-                        <dt>Ping</dt>
+                        <dt>{t('people.ping')}</dt>
                         <dd>{p.voice.rtt === undefined ? '–' : `${Math.round(p.voice.rtt)} ms`}</dd>
-                        <dt>Packets lost, sending</dt>
+                        <dt>{t('people.lossUp')}</dt>
                         <dd>{percent(p.voice.loss_up)}</dd>
-                        <dt>Packets lost, receiving</dt>
+                        <dt>{t('people.lossDown')}</dt>
                         <dd>{percent(p.voice.loss_down)}</dd>
-                        <dt>Sending</dt>
+                        <dt>{t('people.sending')}</dt>
                         <dd>{formatBytes(p.voice.rate_up)}/s</dd>
-                        <dt>Receiving</dt>
+                        <dt>{t('people.receiving')}</dt>
                         <dd>{formatBytes(p.voice.rate_down)}/s</dd>
-                        <dt>Sent in all</dt>
+                        <dt>{t('people.sentInAll')}</dt>
                         <dd>{formatBytes(p.voice.bytes_up)}</dd>
-                        <dt>Received in all</dt>
+                        <dt>{t('people.receivedInAll')}</dt>
                         <dd>{formatBytes(p.voice.bytes_down)}</dd>
                       {/if}
                     </dl>
@@ -151,11 +159,11 @@
                         app.drawer = 'none';
                       })}
                   >
-                    Message
+                    {t('people.message')}
                   </button>
                 {/if}
                 <button class="menu-item" role="menuitem" onclick={() => copyId(m.id)}>
-                  {copied ? 'Copied' : 'Copy identity key'}
+                  {copied ? t('common.copied') : t('people.copyIdentity')}
                 </button>
                 {#if conn.has('dm') && m.id !== conn.me?.id}
                   {@const blocked = conn.blocked.includes(m.id)}
@@ -165,31 +173,31 @@
                     data-testid="member-block"
                     onclick={() => act(() => conn.block(m.id, !blocked))}
                   >
-                    {blocked ? 'Unblock' : 'Block'}
+                    {blocked ? t('people.unblock') : t('people.block')}
                   </button>
                 {/if}
                 {#if isOwner && m.id !== conn.me?.id && m.role !== 'admin'}
                   <button class="menu-item" role="menuitem" data-testid="make-admin" onclick={() => setRole(m, 'admin')}>
-                    Make admin
+                    {t('people.makeAdmin')}
                   </button>
                 {:else if isOwner && m.id !== conn.me?.id && m.role === 'admin'}
                   <button class="menu-item" role="menuitem" data-testid="remove-admin" onclick={() => setRole(m, 'member')}>
-                    Remove admin
+                    {t('people.removeAdmin')}
                   </button>
                 {/if}
                 {#if conn.has('mod') && myRank >= 2 && m.id !== conn.me?.id && rankOf(m.role) < myRank}
                   {#if m.role === 'member'}
                     <button class="menu-item" role="menuitem" data-testid="make-mod" onclick={() => setRole(m, 'mod')}>
-                      Make moderator
+                      {t('people.makeMod')}
                     </button>
                   {:else if m.role === 'mod'}
                     <button class="menu-item" role="menuitem" onclick={() => setRole(m, 'member')}>
-                      Remove moderator
+                      {t('people.removeMod')}
                     </button>
                   {/if}
                 {/if}
                 {#if conn.canManage && conn.groups.length > 0}
-                  <p class="label groups-head">Groups</p>
+                  <p class="label groups-head">{t('people.groups')}</p>
                   {#each conn.groups as g (g.id)}
                     <label class="menu-item check">
                       <input
@@ -213,7 +221,7 @@
                       role="menuitem"
                       onclick={() => act(() => conn.voiceMute(m.id, !inVoice.gagged))}
                     >
-                      {inVoice.gagged ? 'Allow to speak again' : 'Mute in voice'}
+                      {inVoice.gagged ? t('people.voiceUnmute') : t('people.voiceMute')}
                     </button>
                     <button
                       class="menu-item"
@@ -221,12 +229,12 @@
                       data-testid="mod-voice-kick"
                       onclick={() => act(() => conn.voiceKick(m.id))}
                     >
-                      Disconnect from voice
+                      {t('people.voiceKick')}
                     </button>
                   {/if}
                   {#if timedOut(m)}
                     <button class="menu-item" role="menuitem" onclick={() => act(() => conn.timeout(m.id, null))}>
-                      End timeout
+                      {t('people.endTimeout')}
                     </button>
                   {:else}
                     <button
@@ -235,14 +243,14 @@
                       data-testid="mod-timeout"
                       onclick={() => moderate(m, 'timeout')}
                     >
-                      Time out…
+                      {t('people.timeOut')}
                     </button>
                   {/if}
                   <button class="menu-item danger" role="menuitem" data-testid="mod-kick" onclick={() => moderate(m, 'kick')}>
-                    Kick…
+                    {t('people.kick')}
                   </button>
                   <button class="menu-item danger" role="menuitem" data-testid="mod-ban" onclick={() => moderate(m, 'ban')}>
-                    Ban…
+                    {t('people.ban')}
                   </button>
                 {/if}
               </div>
@@ -255,8 +263,8 @@
 {/snippet}
 
 <div class="members scroll">
-  {@render group('Online', online)}
-  {@render group('Offline', offline)}
+  {@render group(t('people.group.online'), online)}
+  {@render group(t('people.group.offline'), offline)}
 </div>
 
 <style>

@@ -1,0 +1,81 @@
+// English, the source language. Keys start with `core.`.
+export default {
+  // The connection to a server
+  'core.conn.httpsOnly': 'This page is served over HTTPS and cannot connect to a server without HTTPS.',
+  'core.conn.badAddress': 'The server address is not valid.',
+  'core.conn.lostMessage': 'Connection lost before the server confirmed this message.',
+  'core.conn.unreachable': 'Server unreachable. Reconnecting…',
+  'core.conn.inviteInvalid': 'That invite is not valid (anymore).',
+  'core.conn.inviteOnly': 'This server is invite-only.',
+  'core.conn.rejectedLogin': 'The server rejected the login.',
+  'core.conn.protocolVersion': 'This server speaks protocol v{server}; this client needs v{client}.',
+  'core.conn.serverProof': 'The server could not prove its identity. Not connecting.',
+  'core.conn.identityChanged':
+    'The identity of this server has changed since you last connected. This happens when a server is reinstalled, but it can also mean someone is impersonating it.',
+  'core.conn.notConnected': 'Not connected to the server.',
+  'core.conn.noResponse': 'The server did not respond.',
+  'core.conn.brokeOff': 'The connection to the server broke off.',
+
+  // Messages
+  'core.msg.filesPerMsg_one': 'A message carries at most {count} file.',
+  'core.msg.filesPerMsg_other': 'A message carries at most {count} files.',
+  'core.msg.metaTooBig': 'Too many files or mentions for one message.',
+  'core.msg.sendingFailed': 'Sending failed.',
+
+  // Files and uploads
+  'core.file.notLoaded': 'The file could not be loaded.',
+  'core.file.notSigned': 'This file is not what its sender signed.',
+  'core.file.empty': 'This file is empty.',
+  'core.file.notAccepted': 'The server did not accept the file.',
+  'core.file.disagree': 'The server and this client disagree about the upload.',
+  'core.file.interrupted': 'The upload was interrupted. Try again.',
+  'core.file.damaged': 'The file was damaged on the way, or is not what was announced. Try again.',
+  'core.file.refusedStatus': 'The server refused the upload ({status}).',
+  'core.file.noUploads': 'This server takes no uploads.',
+  'core.file.tooLarge': 'This file is larger than the {limit} MB this server takes.',
+
+  // Pictures
+  'core.picture.type': 'A picture is a PNG, JPEG or GIF file.',
+  'core.picture.unreadableFile': 'This file is not a picture the browser can read.',
+  'core.picture.gifSize': 'A GIF may be at most {pixels} pixels wide and high.',
+  'core.picture.notPrepared': 'The picture could not be prepared.',
+  'core.picture.tooLarge': 'The picture is too large: at most {size} KB.',
+  'core.picture.notRead': 'The picture could not be read.',
+
+  // Identity files
+  'core.identity.notFile': 'This is not a Schatter identity file.',
+  'core.identity.damaged': 'The identity file is damaged.',
+
+  // Days
+  'core.day.today': 'Today',
+  'core.day.yesterday': 'Yesterday',
+
+  // System notifications
+  'core.notify.title': '{author} in {where}',
+  'core.notify.inDm': 'a direct message · {server}',
+  'core.notify.inChannel': '#{channel} · {server}',
+  'core.notify.newMessage': 'New message',
+
+  // Adding a server
+  'core.add.notAddress': 'That does not look like a server address or invite link.',
+  'core.add.httpsOnly': 'This page is served over HTTPS, so it can only connect to servers that use HTTPS too.',
+
+  // Who an access list entry stands for
+  'core.acl.deletedGroup': 'a deleted group',
+  'core.acl.everyone': 'Everyone',
+  'core.acl.modsUp': 'Moderators and up',
+  'core.acl.admins': 'Admins',
+  'core.acl.owner': 'The owner',
+
+  // The desktop app's tray: its menu, its tooltip after "Schatter: ", and its note on first closing
+  'core.desktop.show': 'Show',
+  'core.desktop.mute': 'Mute',
+  'core.desktop.deafen': 'Deafen',
+  'core.desktop.leave': 'Leave voice',
+  'core.desktop.quit': 'Quit',
+  'core.desktop.off': 'not in voice',
+  'core.desktop.live': 'in voice',
+  'core.desktop.muted': 'muted',
+  'core.desktop.deaf': 'deafened',
+  'core.desktop.tray': 'Schatter keeps running in the tray. Quit from the tray menu.',
+} as const;
