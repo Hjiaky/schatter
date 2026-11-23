@@ -9,7 +9,7 @@ use openh264::encoder::{
 use openh264::formats::{YUVSlices, YUVSource};
 
 use crate::nal::{self, NAL_IDR, NAL_PARTITION_A, NAL_PARTITION_C, NAL_PPS, NAL_SLICE, NAL_SPS};
-use crate::{MAX_DIMENSION, MAX_FRAME_BYTES, Picture, bgra_to_i420, i420_to_bgra};
+use crate::{Colour, MAX_DIMENSION, MAX_FRAME_BYTES, Picture, bgra_to_i420, i420_to_bgra_as};
 
 /// Decodes one H.264 stream (one person's screen) into pictures.
 ///
@@ -28,6 +28,8 @@ pub struct Decoder {
     need_keyframe: bool,
     /// What of a frame is handed to OpenH264.
     scratch: Vec<u8>,
+    /// How the stream says its colours are to be read.
+    colour: Colour,
 }
 
 impl Decoder {
@@ -39,6 +41,7 @@ impl Decoder {
             started: false,
             need_keyframe: true,
             scratch: Vec::new(),
+            colour: Colour::default(),
         })
     }
 
@@ -84,6 +87,7 @@ impl Decoder {
                 NAL_IDR => idr = true,
                 NAL_SPS => {
                     nal::sps_size(unit)?;
+                    self.colour = nal::sps_colour(unit);
                 }
                 NAL_PPS => {}
                 NAL_PARTITION_A..=NAL_PARTITION_C => {
@@ -128,13 +132,14 @@ impl Decoder {
         if width == 0 || height == 0 || width > max || height > max {
             return Err(format!("picture of {width}x{height} is not accepted"));
         }
-        let picture = i420_to_bgra(
+        let picture = i420_to_bgra_as(
             yuv.y(),
             yuv.u(),
             yuv.v(),
             yuv.strides(),
             width as u32,
             height as u32,
+            self.colour,
         )?;
         if idr {
             self.started = true;

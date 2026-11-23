@@ -131,6 +131,37 @@ pub fn i420_to_bgra(
     width: u32,
     height: u32,
 ) -> Result<Picture, String> {
+    i420_to_bgra_as(y, u, v, strides, width, height, Colour::default())
+}
+
+/// How the numbers of a YUV picture stand for colours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Colour {
+    /// Luma from 0 to 255 instead of 16 to 235. Browsers send screens
+    /// like this and say so; read as limited, everything comes out darker.
+    pub full_range: bool,
+    /// The BT.709 matrix instead of BT.601.
+    pub bt709: bool,
+}
+
+/// [`i420_to_bgra`] for a stream that says how its colours are to be read.
+pub fn i420_to_bgra_as(
+    y: &[u8],
+    u: &[u8],
+    v: &[u8],
+    strides: (usize, usize, usize),
+    width: u32,
+    height: u32,
+    colour: Colour,
+) -> Result<Picture, String> {
+    // Fixed point, eight bits behind the point: luma scale and offset, then
+    // red from V, green from U and from V, blue from U.
+    let (scale, offset, rv, gu, gv, bu) = match (colour.full_range, colour.bt709) {
+        (false, false) => (298, 16, 409, -100, -208, 516),
+        (true, false) => (256, 0, 359, -88, -183, 454),
+        (false, true) => (298, 16, 459, -55, -136, 541),
+        (true, true) => (256, 0, 403, -48, -120, 475),
+    };
     let len = bgra_len(width, height)?;
     let (w, h) = (width as usize, height as usize);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
@@ -156,11 +187,11 @@ pub fn i420_to_bgra(
         for ((ys, px), (&cu, &cv)) in y_row.chunks(2).zip(out.chunks_mut(8)).zip(chroma) {
             let d = cu as i32 - 128;
             let e = cv as i32 - 128;
-            let r_add = 409 * e + 128;
-            let g_add = -100 * d - 208 * e + 128;
-            let b_add = 516 * d + 128;
+            let r_add = rv * e + 128;
+            let g_add = gu * d + gv * e + 128;
+            let b_add = bu * d + 128;
             for (&luma, p) in ys.iter().zip(px.chunks_exact_mut(4)) {
-                let c = 298 * (luma as i32 - 16);
+                let c = scale * (luma as i32 - offset);
                 p[0] = clamp_u8((c + b_add) >> 8);
                 p[1] = clamp_u8((c + g_add) >> 8);
                 p[2] = clamp_u8((c + r_add) >> 8);
@@ -245,5 +276,64 @@ pub fn fit(picture: &Picture, max_width: u32, max_height: u32) -> Picture {
         width: tw as u32,
         height: th as u32,
         bgra,
+    }
+}
+
+#[cfg(test)]
+mod colour_tests {
+    use super::*;
+
+    /// One grey and one coloured value, written the way each convention
+    /// writes them, come back as what they were.
+    #[test]
+    fn each_convention_is_read_back() {
+        // (colour, [Y, U, V] of sRGB (43, 58, 54)), computed by the
+        // matrices of BT.601 and BT.709, limited and full range.
+        let cases = [
+            (
+                Colour {
+                    full_range: false,
+                    bt709: false,
+                },
+                [62u8, 128, 122],
+            ),
+            (
+                Colour {
+                    full_range: true,
+                    bt709: false,
+                },
+                [53, 128, 121],
+            ),
+            (
+                Colour {
+                    full_range: false,
+                    bt709: true,
+                },
+                [63, 128, 122],
+            ),
+            (
+                Colour {
+                    full_range: true,
+                    bt709: true,
+                },
+                [55, 128, 121],
+            ),
+        ];
+        for (colour, [y, u, v]) in cases {
+            let picture = i420_to_bgra_as(&[y; 4], &[u], &[v], (2, 1, 1), 2, 2, colour).unwrap();
+            let (b, g, r) = (
+                picture.bgra[0] as i32,
+                picture.bgra[1] as i32,
+                picture.bgra[2] as i32,
+            );
+            assert!(
+                (r - 43).abs() <= 3 && (g - 58).abs() <= 3 && (b - 54).abs() <= 3,
+                "{colour:?} gave #{r:02x}{g:02x}{b:02x}"
+            );
+        }
+        // Read the wrong way, full range comes out darker: that is what
+        // a browser's screen looked like before the stream was asked.
+        let wrong = i420_to_bgra(&[55; 4], &[128], &[121], (2, 1, 1), 2, 2).unwrap();
+        assert!(wrong.bgra[1] < 52, "{}", wrong.bgra[1]);
     }
 }

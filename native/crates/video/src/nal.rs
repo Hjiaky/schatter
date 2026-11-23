@@ -2,7 +2,7 @@
 //! start, what type they are, and how large a picture a sequence parameter
 //! set announces. Everything here reads bytes from the network.
 
-use crate::MAX_DIMENSION;
+use crate::{Colour, MAX_DIMENSION};
 
 /// A coded slice of a picture that is not an IDR picture.
 pub(crate) const NAL_SLICE: u8 = 1;
@@ -130,10 +130,9 @@ impl<'a> Bits<'a> {
     }
 }
 
-/// The size in pixels, before cropping, of the pictures a sequence parameter
-/// set (the whole NAL unit, header byte included) announces. `Err` when the
-/// set cannot be read.
-pub(crate) fn sps_size(unit: &[u8]) -> Result<(u32, u32), String> {
+/// Reads a sequence parameter set up to the size of its pictures: that
+/// size, the reader where it stopped, and whether the stream is frames only.
+fn sps_head(unit: &[u8]) -> Result<(u32, u32, Bits<'_>, bool), String> {
     let mut bits = Bits::new(unit.get(1..).unwrap_or(&[]));
     let profile = bits.bits(8)?;
     bits.bits(16)?; // constraint flags, level
@@ -201,7 +200,66 @@ pub(crate) fn sps_size(unit: &[u8]) -> Result<(u32, u32), String> {
     if width > max || height > max {
         return Err(format!("picture of {width}x{height} is too large"));
     }
-    Ok((width as u32, height as u32))
+    Ok((width as u32, height as u32, bits, frames_only == 1))
+}
+
+/// The size in pixels, before cropping, of the pictures a sequence parameter
+/// set (the whole NAL unit, header byte included) announces. `Err` when the
+/// set cannot be read.
+pub(crate) fn sps_size(unit: &[u8]) -> Result<(u32, u32), String> {
+    sps_head(unit).map(|(width, height, ..)| (width, height))
+}
+
+/// How the colours of a stream are to be read, as its sequence parameter
+/// set says. What it does not say, or says in a way that cannot be read,
+/// is taken as the usual: limited range, and BT.709 for pictures of 720
+/// lines and more, BT.601 below.
+pub(crate) fn sps_colour(unit: &[u8]) -> Colour {
+    let Ok((_, height, mut bits, frames_only)) = sps_head(unit) else {
+        return Colour::default();
+    };
+    let usual = Colour {
+        full_range: false,
+        bt709: height >= 720,
+    };
+    vui_colour(&mut bits, frames_only, usual).unwrap_or(usual)
+}
+
+fn vui_colour(bits: &mut Bits<'_>, frames_only: bool, usual: Colour) -> Result<Colour, String> {
+    if !frames_only {
+        bits.bit()?; // mb_adaptive_frame_field_flag
+    }
+    bits.bit()?; // direct_8x8_inference_flag
+    if bits.bit()? == 1 {
+        // frame cropping
+        for _ in 0..4 {
+            bits.ue()?;
+        }
+    }
+    if bits.bit()? == 0 {
+        return Ok(usual); // no VUI
+    }
+    if bits.bit()? == 1 && bits.bits(8)? == 255 {
+        bits.bits(32)?; // an aspect ratio spelled out
+    }
+    if bits.bit()? == 1 {
+        bits.bit()?; // overscan_appropriate_flag
+    }
+    if bits.bit()? == 0 {
+        return Ok(usual); // no video signal type
+    }
+    bits.bits(3)?; // video_format
+    let full_range = bits.bit()? == 1;
+    let mut bt709 = usual.bt709;
+    if bits.bit()? == 1 {
+        bits.bits(16)?; // colour_primaries, transfer_characteristics
+        match bits.bits(8)? {
+            1 => bt709 = true,
+            5 | 6 => bt709 = false,
+            _ => {}
+        }
+    }
+    Ok(Colour { full_range, bt709 })
 }
 
 #[cfg(test)]
@@ -225,6 +283,11 @@ mod tests {
 
     /// Writes the fields of a baseline sequence parameter set.
     fn sps(width_mbs: u32, height_mbs: u32) -> Vec<u8> {
+        sps_with(width_mbs, height_mbs, &[true])
+    }
+
+    /// The same, with these bits after "frames only".
+    fn sps_with(width_mbs: u32, height_mbs: u32, tail: &[bool]) -> Vec<u8> {
         let mut bits: Vec<bool> = Vec::new();
         let ue = |bits: &mut Vec<bool>, value: u32| {
             let v = value as u64 + 1;
@@ -240,7 +303,7 @@ mod tests {
         ue(&mut bits, width_mbs - 1);
         ue(&mut bits, height_mbs - 1);
         bits.push(true); // frames only
-        bits.push(true); // stop bit, roughly
+        bits.extend_from_slice(tail);
         let mut out = vec![0x67, 66, 0xc0, 31];
         for chunk in bits.chunks(8) {
             let mut byte = 0u8;
@@ -250,6 +313,66 @@ mod tests {
             out.push(byte);
         }
         out
+    }
+
+    /// The bits after "frames only" of a set with a VUI that names its
+    /// range and, if `matrix` is given, its colour description.
+    fn vui(full_range: bool, matrix: Option<u8>) -> Vec<bool> {
+        let mut bits = vec![
+            true,  // direct_8x8_inference
+            false, // no cropping
+            true,  // VUI present
+            false, // no aspect ratio
+            false, // no overscan
+            true,  // video signal type present
+            true,
+            false,
+            true, // video_format 5
+            full_range,
+            matrix.is_some(),
+        ];
+        if let Some(matrix) = matrix {
+            for byte in [1u8, 13, matrix] {
+                bits.extend((0..8).rev().map(|i| (byte >> i) & 1 == 1));
+            }
+        }
+        bits.push(true);
+        bits
+    }
+
+    #[test]
+    fn colours_are_read_as_the_stream_says() {
+        let colour = |full_range, bt709| Colour { full_range, bt709 };
+        // What a browser sends for a screen: full range, BT.709.
+        assert_eq!(
+            sps_colour(&sps_with(40, 23, &vui(true, Some(1)))),
+            colour(true, true)
+        );
+        assert_eq!(
+            sps_colour(&sps_with(40, 23, &vui(false, Some(6)))),
+            colour(false, false)
+        );
+        assert_eq!(
+            sps_colour(&sps_with(80, 45, &vui(true, Some(5)))),
+            colour(true, false)
+        );
+        // A matrix it does not name, or names as "unspecified": by size.
+        assert_eq!(
+            sps_colour(&sps_with(40, 23, &vui(true, None))),
+            colour(true, false)
+        );
+        assert_eq!(
+            sps_colour(&sps_with(80, 45, &vui(false, Some(2)))),
+            colour(false, true)
+        );
+        // No VUI, or a set that ends in the middle of one: the usual.
+        assert_eq!(sps_colour(&sps(40, 23)), colour(false, false));
+        assert_eq!(sps_colour(&sps(80, 45)), colour(false, true));
+        let whole = sps_with(40, 23, &vui(true, Some(1)));
+        for cut in 0..whole.len() {
+            let _ = sps_colour(&whole[..cut]);
+        }
+        assert_eq!(sps_colour(&[]), Colour::default());
     }
 
     #[test]

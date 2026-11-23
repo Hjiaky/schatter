@@ -88,6 +88,8 @@ pub struct Client {
     levels: HashMap<String, f32>,
     watching: Option<String>,
     picture: Option<(Arc<RenderImage>, u32, u32)>,
+    /// Pictures that were replaced, with how many frames ago and when.
+    retired: std::collections::VecDeque<(Arc<RenderImage>, u8, Instant)>,
     notice: Option<(SharedString, Instant)>,
     /// Whether the line to write in was given the focus since the server
     /// came into view.
@@ -183,6 +185,7 @@ impl Client {
             levels: HashMap::new(),
             watching: None,
             picture: None,
+            retired: Default::default(),
             notice: None,
             focused: false,
             _subscriptions: subscriptions,
@@ -602,12 +605,30 @@ impl Render for Client {
                 _ => true,
             };
             if changed && let Some((old, ..)) = std::mem::replace(&mut self.picture, newest) {
-                let _ = window.drop_image(old);
+                self.retired.push_back((old, 0, Instant::now()));
             }
             // Pictures come without telling the window: look again soon.
             window.request_animation_frame();
         } else if let Some((old, ..)) = self.picture.take() {
-            let _ = window.drop_image(old);
+            self.retired.push_back((old, 0, Instant::now()));
+        }
+        // A picture that was replaced is taken out of GPUI's atlas, or it
+        // would stay there for good; but not at once. GPUI 0.2.2 panics
+        // when a picture is removed before the frame that uploaded it has
+        // reached the graphics card, which a frame that is drawn and not
+        // presented leaves open. A few frames and a moment later it has.
+        for (_, frames, _) in &mut self.retired {
+            *frames = frames.saturating_add(1);
+        }
+        while self.retired.front().is_some_and(|(_, frames, since)| {
+            *frames > 3 && since.elapsed() > Duration::from_millis(200)
+        }) {
+            if let Some((old, ..)) = self.retired.pop_front() {
+                let _ = window.drop_image(old);
+            }
+        }
+        if !self.retired.is_empty() {
+            window.request_animation_frame();
         }
         if self
             .notice
@@ -866,7 +887,11 @@ impl Client {
                     line = line.child(
                         button(
                             "",
-                            if watching { "watching" } else { "watch screen" },
+                            if watching {
+                                "stop watching"
+                            } else {
+                                "watch screen"
+                            },
                             watching,
                         )
                         .id(SharedString::from(format!("watch-{user}")))
@@ -879,11 +904,17 @@ impl Client {
                         )),
                     );
                 } else if voice.screen {
+                    // Who watches is no secret, least of all from whoever
+                    // is being watched.
+                    let label = match voice.viewers.len() {
+                        0 => "sharing".to_owned(),
+                        n => format!("sharing · {n} watching"),
+                    };
                     line = line.child(
                         div()
                             .text_size(px(12.))
                             .text_color(rgb(DIM))
-                            .child("sharing"),
+                            .child(SharedString::from(label)),
                     );
                 }
                 column = column.child(line);

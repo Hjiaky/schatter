@@ -5,6 +5,8 @@ sharing, without a browser inside. Version **0.1.0-rc.1**: a release
 candidate, to be tried by people on real desktops before it is called 0.1.
 What it does and does not do yet is in [RELEASE.md](RELEASE.md).
 
+![The native client watching a screen shared from a browser](screenshot.png)
+
 It is a window (GPUI) on [`schatter-core`](../core), which does the
 talking to the server, and three small crates of its own:
 
@@ -37,6 +39,8 @@ person can be used from both.
 |---|---|
 | Enter | send what is written |
 | Ctrl+J | join the voice channel, or leave it |
+| Ctrl+Shift+J | go to the next voice channel |
+| Tab | next field of the form |
 | Ctrl+M / Ctrl+D | mute / deafen |
 | Ctrl+Shift+S | share the screen, or stop |
 | Ctrl+Shift+W | watch the screen someone shares, or stop |
@@ -76,6 +80,14 @@ in), the server going away and coming back (it reconnects and is in voice
 again by itself), and a second start that goes to the same server as the
 same person. It needs `xvfb openbox xdotool imagemagick
 mesa-vulkan-drivers`.
+
+`interop.sh` does the same with the web client in a headless Chromium as
+the other participant (20 checks): text both ways, the browser's voice
+heard here and this client's tone measured in the browser at 1000 Hz, mute
+shown and silent there, the browser's screen watched here in the colours
+it was sent in (it starts in VP8 and is told by the server to change to
+H.264, which this client can show), its sound played, this client's screen
+playing in the browser. It also needs Playwright with Chromium and `pnpm`.
 
 Two environment variables exist for tests: `SCHATTER_AUDIO=tone:<hz>` or
 `null` replaces the sound card, and `--trace` prints one line per event.

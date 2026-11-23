@@ -23,6 +23,9 @@ tried", and that list is what stands between this and 0.1.0.
   second). H.264 in both directions.
 - **Coming back.** A lost connection is made again by itself, and the
   voice channel is joined again.
+- **With the web client.** Both in one voice channel hear each other and
+  watch each other's screens (`interop.sh`, against Chromium). A browser
+  that shares in VP8 is told by the server to change to H.264, and does.
 
 ## What it does not do yet
 
@@ -40,16 +43,33 @@ Compared with the web client, in the order people will miss it:
   device, no echo cancellation or noise suppression of its own.
 - No tray icon and no keys that work in other programs (the GPUI spike has
   both, `spikes/gpui/`).
+- At most the newest 2000 messages of a channel can be scrolled back to.
 - Times are shown in UTC.
 - Linux only. Nothing here is known to be Linux-only except screen
   capture and the names of the sound system; Windows was not built.
 - No package: it is a binary (`native.yml` builds one), not an AppImage or
   installer, and it does not update itself.
 
+## Known to be wrong
+
+- **GPUI 0.2.2 can panic** when a picture is taken out of its atlas before
+  the frame that uploaded it reached the graphics card (`blade_atlas.rs`,
+  an `unwrap`). Watching a screen replaces a picture many times a second.
+  The window now keeps every replaced picture for a few frames before
+  letting it go. Before that, 3 of 16 runs of `interop.sh` with a release
+  build ended in the panic; after it, none of 6 runs that each stopped
+  and started watching 30 times. The cause is in GPUI and is still there.
+- **A person who shares a screen from a debug build** sends about half the
+  pictures and makes the other side's encoder work harder. Use `--release`.
+- **Real Main or High profile H.264 with CABAC** (a hardware encoder) was
+  never decoded here: Chromium announces Main and sends constrained
+  baseline.
+
 ## Not tried
 
 The tests ran where there is no sound card, no graphics card and no
-person (`e2e.sh`, `interop.sh`). So:
+person (`e2e.sh`, `interop.sh`), and the browser's screen in them is a
+drawing, not a screen. So:
 
 - **A real sound card.** Capture, playback, a device with another sample
   rate, a device that goes away: the code is there and none of it has run.

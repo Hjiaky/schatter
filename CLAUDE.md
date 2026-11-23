@@ -58,5 +58,5 @@ pnpm --dir client check
 node e2e/smoke.mjs   # needs `pnpm --dir client build` and `cargo build`
 
 # after a change under native/, core/ or proto/ (needs the libraries in native/README.md):
-(cd native && cargo fmt --all && cargo clippy --workspace --all-targets && cargo test --workspace && ./e2e.sh)
+(cd native && cargo fmt --all && cargo clippy --workspace --all-targets && cargo test --workspace && ./e2e.sh && ./interop.sh)
 ```

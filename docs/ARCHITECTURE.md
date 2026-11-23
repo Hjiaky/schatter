@@ -383,20 +383,34 @@ system libraries and exact versions the server does not
   frame that does not decode asks the sharer for a whole picture, once a
   second at most. Before OpenH264 sees a frame, its NAL units are checked
   and a stream that announces a picture larger than 4096 × 4096 is
-  refused. Sharing looks at the X11 screen ten times a second, scales it
+  refused. Colours are read the way the stream says (a browser sends a
+  screen in full range and BT.709; read otherwise, everything is darker).
+  A picture that was replaced leaves GPUI's atlas a few frames later, not
+  at once: GPUI 0.2.2 panics on a picture removed before its upload was
+  flushed. Sharing looks at the X11 screen ten times a second, scales it
   to at most 1280 × 720 and encodes it; a viewer's request makes the next
   picture a whole one.
 - **Coming back.** A lost connection is tried again after 1, 2, 4 … 30
   seconds, to the same server key or not at all, and the voice channel is
   joined again. A first connection that fails goes back to the form with
-  the reason. What the server ends itself (`voice_closed`) is joined again
-  unless the reason says the person was removed.
+  the reason. A voice connection that worked and then broke, or that the
+  server starts over (`renegotiate`), is made again, at most five times in
+  a row with growing waits. One that the server refused (an `error` that
+  refers to `voice_join`), took away for another device (`moved`) or never
+  came up is not: that is someone's decision, or would fail the same way.
+- **The screen is the person's.** Slots for a screen share that the server
+  offers without having been asked are handed back, and nothing is
+  captured.
 - **What is kept.** `identity.json` (the web client's format, readable by
-  its owner only) and `server.json` (address and the server's key).
+  its owner only) and `server.json`: the key of every server that was
+  reached (64 at most), under one spelling of its address, and which one
+  to go to. If that file cannot be read, no server is taken on trust.
 
 It holds to the rules of the core, with these ends of its own: 4 decoder
 threads, 8 screens on the stage, 64 voices in the mixer, 16 frames waiting
-between a media thread and the connection.
+between a media thread and the connection, 1024 updates between the
+connection and the window (when they are not taken, frames wait and the
+core stops reading: a flood stays at the server's end).
 
 ## Roles
 
