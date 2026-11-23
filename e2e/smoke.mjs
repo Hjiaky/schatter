@@ -43,6 +43,13 @@ const wearTheme = (context) =>
     if (!localStorage.getItem('schatter.settings')) localStorage.setItem('schatter.settings', JSON.stringify({ theme: id }));
   }, theme);
 
+// The app puts a handle on itself (`window.__schatter`) only on a page that asks for it before
+// it loads. The pages this test reads state from ask; the others show that nobody else gets one.
+const askForHandle = (context) =>
+  context.addInitScript(() => {
+    window.__schatterTest = true;
+  });
+
 const port = 20000 + Math.floor(Math.random() * 20000);
 const dataDir = mkdtempSync(join(tmpdir(), 'schatter-e2e-'));
 const server = spawn(
@@ -96,6 +103,7 @@ async function person(name, url, viewport = { width: 1280, height: 800 }, from =
   // Headless browsers have no screen to capture; stand in a moving picture
   // with sound for it.
   await context.addInitScript(fakeScreenCapture);
+  await askForHandle(context);
   await wearTheme(context);
   const page = await context.newPage();
   // What the page sends the server, to tell what it asks for and when.
@@ -196,8 +204,12 @@ try {
   await strangerPage.getByTestId('name-submit').click();
   await strangerPage.getByTestId('invite-input').waitFor();
   await shot(strangerPage, 'invite-required');
+  const handle = await strangerPage.evaluate(() => typeof window.__schatter);
   await stranger.close();
   step('a stranger without an invite is asked for one');
+  if (handle !== 'undefined') throw new Error('a page that did not ask for it has a handle on the app');
+  if (!(await olivia.evaluate(() => !!window.__schatter))) throw new Error('the page of the test has no handle on the app');
+  step('the app is within reach of the page only where the test asked for it');
 
   const gus = await person('Gus', inviteLink);
   step('a guest joins through the invite link');
@@ -1215,6 +1227,7 @@ try {
       isMobile: true,
     });
     await wearTheme(phone);
+    await askForHandle(phone);
     const page = await phone.newPage();
     await page.goto(inviteLink);
     await shot(page, 'welcome-phone-light');

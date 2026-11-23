@@ -408,6 +408,10 @@ export class App {
 
 export const app = new App();
 
-if (typeof window !== 'undefined') {
+// A handle on the app for the browser test (e2e/smoke.mjs), which reads state and drives a few
+// things no button reaches. It holds everything the page holds, the identity included, so it is
+// only put there on a page that was asked to before it loaded: the test sets the flag in an init
+// script. Nothing that comes later finds the app under a known name.
+if (typeof window !== 'undefined' && (window as unknown as { __schatterTest?: unknown }).__schatterTest === true) {
   (window as unknown as { __schatter: App }).__schatter = app;
 }
