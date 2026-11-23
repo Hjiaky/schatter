@@ -1,7 +1,9 @@
 # Schatter
 
 Self-hosted voice and text chat: a Rust server (`server/`), a Svelte client
-(`client/`) and an Electron shell around it (`desktop/`). How it works and
+(`client/`) and an Electron shell around it (`desktop/`). `core/` is the
+core of a client in Rust (identity, session, voice), and `proto/` the
+strings that get signed, which server and core both take from there. How it works and
 why is in `docs/ARCHITECTURE.md`; read it before changing the protocol.
 
 ## The server trusts no client
@@ -30,12 +32,22 @@ convenience and before brevity. In short:
   client misbehaves. Say so plainly when a gap is left open, and list it
   under "Known gaps" in the architecture document.
 
+## The core trusts no server
+
+`core/` holds a server to what the server holds a client to
+(`docs/ARCHITECTURE.md` → "The Rust core"). In short: the server proves its
+key before it is told anything; every signature that passes through is
+checked; nothing a server, a network or a file sends may panic, hang or
+grow without end; what goes wrong is an `Error` or a closed session. Each
+new frame or rule gets a test in `core/tests/hostile.rs` where a server
+misbehaves, and a line in the frames of `core/tests/damaged.rs`.
+
 ## Checks
 
 ```bash
 cargo fmt --all
-cargo clippy -p schatter-server --all-targets
-cargo test -p schatter-server
+cargo clippy --workspace --all-targets
+cargo test --workspace
 pnpm --dir client check
 node e2e/smoke.mjs   # needs `pnpm --dir client build` and `cargo build`
 ```

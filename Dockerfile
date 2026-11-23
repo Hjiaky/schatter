@@ -14,9 +14,11 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
+COPY proto/ proto/
+COPY core/ core/
 COPY server/ server/
 COPY --from=client /src/client/dist client/dist
-RUN cargo build --release --locked
+RUN cargo build --release --locked -p schatter-server
 
 FROM debian:stable-slim
 # The data directory holds the server's key: for its user alone.

@@ -53,6 +53,11 @@ where it is going. Sections marked **planned** are not implemented.
   └────────────────────────────────────────────────────────────────────────┘
 ```
 
+Beside them, in Rust: `proto/` (`schatter-proto`) holds what both sides must
+agree on byte for byte, the strings that get signed, and the server takes
+them from there; `core/` (`schatter-core`) is the core of a client that is
+not a browser. See [The Rust core](#the-rust-core).
+
 The client holds the user's key, a list of servers, and one connection per
 server. All servers are connected at once; one identity spans them. How it
 looks (the mark, the design rules, tokens, themes, and the checks that hold
@@ -288,6 +293,55 @@ regardless of audience, nobody's IP address is exposed to other members, and
 it works through the one UDP port that is already open. The price is server
 bandwidth and that the server could see the stream until end-to-end
 encryption exists. A direct mode for small audiences is **planned**.
+
+## The Rust core
+
+`core/` is what a client needs below its interface, for a desktop app, a
+bot or a command line: no window, no microphone, no codec.
+
+- **Identity.** The key, made on the device, and the file the web client
+  exports and imports, so one identity serves both.
+- **Session.** One connection to one server. It makes the server prove its
+  key over a number the server could not know, refuses a server whose key
+  is not the one that was at this address before (the caller keeps the id
+  between visits), signs the login for this server at this address, signs
+  what is sent, and checks every signature that comes back: a message or
+  an entry of the audit log says whether its author signed it, a reaction
+  nobody signed is dropped, a deletion says whether whoever is named
+  deleted. An edit and the list of who reacted do not name what the check
+  needs (the author, the channel); whoever keeps the messages checks those
+  with the same functions.
+- **Voice.** The WebRTC connection (str0m, the library the server uses),
+  as a state machine without a socket, and a task that runs it on one:
+  microphone up, voices and watched screens down, as encoded frames.
+
+It holds the server to what the server holds clients to:
+
+1. **Nothing a server sends ends the program.** Not a frame, not a session
+   description, not a datagram. A frame that cannot be read is dropped and
+   reported; a server that sends nothing else is left. Should the voice
+   engine fail on what it is fed, that ends the call, which can be joined
+   again, and nothing else.
+2. **Everything has an end.** A frame is at most 16 MB, a session
+   description 512 kB, a connection 512 tracks; the queues between the
+   core and its user are bounded, and media that finds one full is dropped.
+   What a server says in an error is quoted in a few hundred bytes.
+3. **Nothing waits for ever.** Connecting, each step of the handshake and
+   every write have a time; a server that says nothing for 70 seconds (it
+   pings every 25) is left.
+4. **What would break a signature is not sent.** A line break in a field
+   that is signed as one line is refused here, before it is signed.
+5. **Each of these is tested by breaking it**: against a server that lies,
+   stalls, floods and forges (`core/tests/hostile.rs`), with 150 000
+   damaged frames and 1500 damaged session descriptions from a fixed seed
+   (`core/tests/damaged.rs`), and against the real server for every request
+   and every answer there is (`core/tests/session.rs`, `voice.rs`).
+
+Not in it yet: the state a client keeps (members, channels, a log of
+messages rebuilt from `ready`), reconnecting, files, capture and playback,
+and a jitter buffer. A core that trusts the server's key in place of its
+certificate needs the login bound to the TLS connection first; until then
+it checks certificates as a browser does (see Known gaps).
 
 ## Roles
 
@@ -559,7 +613,15 @@ and are smaller, or would need a change of design:
 16. Names may still be made of stacked combining marks, the emoji check
     lets through a few sequences that look alike or like nothing, and
     `meta` carries whatever else a client puts in it, up to its 4 kB.
-17. Outside the server itself: the container and the release build take
+17. The login is signed for a server and a host name, not for the TLS
+    connection it travels in. A browser's certificate check makes up for
+    that. A client that trusted the server's key instead of a certificate
+    (roadmap step 3) could have its login passed on by whoever sits in
+    between, as in gap 10 and whatever `--public-url` says. Binding the
+    login to the connection (a TLS exporter in a new signed string, for
+    clients that can read one) closes it; the Rust core checks
+    certificates until then.
+18. Outside the server itself: the container and the release build take
     whatever the base images and the package manager are that day (no
     digests, no pinned pnpm), and releases are not signed; `SHA256SUMS`
     lies next to what it sums, so it shows a broken download and not a

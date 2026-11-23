@@ -2245,6 +2245,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "schatter-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "clap",
+ "ed25519-dalek",
+ "futures-util",
+ "getrandom 0.4.3",
+ "hex",
+ "opus",
+ "rustls",
+ "schatter-proto",
+ "schatter-server",
+ "serde",
+ "serde_json",
+ "str0m",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite 0.30.0",
+ "webpki-roots",
+]
+
+[[package]]
+name = "schatter-proto"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "hex",
+ "sha2",
+]
+
+[[package]]
 name = "schatter-server"
 version = "0.1.0"
 dependencies = [
@@ -2269,6 +2301,7 @@ dependencies = [
  "rust-embed",
  "rustls",
  "rustls-acme",
+ "schatter-proto",
  "serde",
  "serde_json",
  "sha2",

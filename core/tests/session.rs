@@ -1,0 +1,683 @@
+//! The core against a real server: logging in, writing, and every kind of
+//! frame the server answers with.
+
+mod common;
+
+use common::{channel, join, start, start_with, wait, with_owner};
+use schatter_core::wire::{Action, ChannelKind, Frame, Request, Role};
+use schatter_core::{Error, Event, Identity, Options, Session, verify};
+
+#[tokio::test]
+async fn logging_in_and_being_refused() {
+    let (server, olivia, mut owner, ready) = with_owner().await;
+    assert_eq!(ready.me.role, Role::Owner);
+    assert_eq!(ready.me.id, olivia.id());
+    assert_eq!(ready.me.name, "Olivia");
+    assert_eq!(ready.server.id, owner.server_id());
+    assert!(ready.server.has("act"));
+    assert!(ready.server.limits.content >= 1000);
+
+    // Nobody gets in without an invite, and the refusal says so.
+    let mallory = Identity::generate("Mallory").unwrap();
+    let refused = Session::connect(&mallory, &server.options()).await;
+    assert!(
+        matches!(&refused, Err(Error::Refused { code, .. }) if code == "invite_required"),
+        "{refused:?}"
+    );
+    let mut options = server.options();
+    options.claim = Some("wrong-token".into());
+    let refused = Session::connect(&mallory, &options).await;
+    assert!(
+        matches!(&refused, Err(Error::Refused { code, .. }) if code == "forbidden"),
+        "{refused:?}"
+    );
+
+    // With an invite, in; and the owner sees them arrive.
+    let (mo, _mo_session, ready) = join(&server, &mut owner, "Mo").await;
+    assert_eq!(ready.me.role, Role::Member);
+    assert_eq!(ready.members.len(), 2);
+    let arrived = wait(&mut owner, |f| match f {
+        Frame::Member { member } if member.id == mo.id() => Some(member.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(arrived.online);
+
+    // A member comes back without an invite, from the same identity as
+    // the file the web client would have exported.
+    let again = Identity::import(&mo.export()).unwrap();
+    let (_s, ready) = Session::connect(&again, &server.options()).await.unwrap();
+    assert_eq!(ready.me.id, mo.id());
+}
+
+#[tokio::test]
+async fn a_server_is_its_key() {
+    let (server, olivia, owner, _ready) = with_owner().await;
+    let id = owner.server_id().to_owned();
+
+    // The same server again: fine.
+    let mut options = server.options();
+    options.expect_server = Some(id.clone());
+    Session::connect(&olivia, &options).await.unwrap();
+
+    // Another key at this address than last time: refused before the
+    // server is told who is asking.
+    let other = Identity::generate("").unwrap();
+    options.expect_server = Some(other.id().to_owned());
+    let refused = Session::connect(&olivia, &options).await;
+    assert_eq!(
+        refused.err(),
+        Some(Error::ServerChanged {
+            expected: other.id().to_owned(),
+            found: id,
+        })
+    );
+}
+
+#[tokio::test]
+async fn what_is_written_arrives_signed() {
+    let (server, olivia, mut owner, ready) = with_owner().await;
+    let general = channel(&ready, ChannelKind::Text);
+    let (mo, mut mo_session, _) = join(&server, &mut owner, "Mo").await;
+
+    // A message, to both, with a signature that holds.
+    let id = owner.say(&general, "hello\nworld", None).await.unwrap();
+    for session in [&mut owner, &mut mo_session] {
+        let m = wait(session, |f| match f {
+            Frame::Message { m } => Some(m.clone()),
+            _ => None,
+        })
+        .await;
+        assert_eq!(
+            (m.id.as_str(), m.content.as_str()),
+            (id.as_str(), "hello\nworld")
+        );
+        assert_eq!(m.author, olivia.id());
+        assert!(m.verified);
+    }
+
+    // With meta next to it.
+    let meta = format!(r#"{{"reply":"{id}"}}"#);
+    let reply = mo_session.say(&general, "hi", Some(&meta)).await.unwrap();
+    let m = wait(&mut owner, |f| match f {
+        Frame::Message { m } if m.id == reply => Some(m.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(m.meta.as_deref(), Some(meta.as_str()));
+    assert!(m.verified);
+
+    // An edit: the frame does not name the author, so the keeper of the
+    // message checks it.
+    owner
+        .edit(&general, &id, "hello again", None)
+        .await
+        .unwrap();
+    let (content, edit) = wait(&mut mo_session, |f| match f {
+        Frame::Edited {
+            id: edited,
+            content,
+            edit,
+            ..
+        } if *edited == id => Some((content.clone(), edit.clone())),
+        _ => None,
+    })
+    .await;
+    let server_id = owner.server_id().to_owned();
+    assert!(verify::edited(
+        &server_id,
+        olivia.id(),
+        &general,
+        &id,
+        &content,
+        None,
+        &edit
+    ));
+    assert!(!verify::edited(
+        &server_id,
+        mo.id(),
+        &general,
+        &id,
+        &content,
+        None,
+        &edit
+    ));
+    assert!(!verify::edited(
+        &server_id,
+        olivia.id(),
+        &general,
+        &id,
+        "other words",
+        None,
+        &edit
+    ));
+
+    // A reaction, and who reacted.
+    mo_session.react(&general, &id, "👍", true).await.unwrap();
+    wait(&mut owner, |f| match f {
+        Frame::Reaction {
+            user,
+            emoji,
+            on: true,
+            ..
+        } if user == mo.id() && emoji == "👍" => Some(()),
+        _ => None,
+    })
+    .await;
+    owner
+        .request(Request::ReactionsGet { id: id.clone() })
+        .await
+        .unwrap();
+    let items = wait(&mut owner, |f| match f {
+        Frame::Reactions { items, .. } => Some(items.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(items.len(), 1);
+    assert!(verify::reaction_item(&server_id, &general, &id, &items[0]));
+
+    // History comes back checked, the edited message by its edit.
+    mo_session
+        .request(Request::History {
+            channel: general.clone(),
+            before: None,
+            after: None,
+            around: None,
+            limit: None,
+        })
+        .await
+        .unwrap();
+    let messages = wait(&mut mo_session, |f| match f {
+        Frame::History { messages, .. } => Some(messages.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(messages.len(), 2);
+    assert!(messages.iter().all(|m| m.verified));
+    assert_eq!(messages[0].content, "hello again");
+    assert!(messages[0].edit.is_some());
+    assert_eq!(messages[0].reactions[0].e, "👍");
+
+    // A deletion says who deleted, and they signed it.
+    owner.delete(&general, &reply).await.unwrap();
+    let (by, verified) = wait(&mut mo_session, |f| match f {
+        Frame::Deleted {
+            id, by, verified, ..
+        } if *id == reply => Some((by.clone(), *verified)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(by, olivia.id());
+    assert!(verified);
+
+    // What the server refuses comes back as an error that names the request.
+    let refused = mo_session.say(&general, "   ", None).await.unwrap();
+    let code = wait(&mut mo_session, |f| match f {
+        Frame::Error {
+            code, reference, ..
+        } if reference.as_deref() == Some(&refused) => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(code, "bad_request");
+}
+
+#[tokio::test]
+async fn what_would_break_a_signature_is_not_sent() {
+    let (_server, _olivia, owner, ready) = with_owner().await;
+    let general = channel(&ready, ChannelKind::Text);
+    // A line break anywhere but in the text would shift what is signed.
+    for refused in [
+        owner.say("chan\nnel", "x", None).await.err(),
+        owner.say(&general, "x", Some("{\n}")).await.err(),
+        owner.edit(&general, "id\n", "x", None).await.err(),
+        owner.react(&general, "id", "a\nb", true).await.err(),
+        owner.delete(&general, "id\r").await.err(),
+    ] {
+        assert!(matches!(refused, Some(Error::Invalid(_))), "{refused:?}");
+    }
+}
+
+/// Every request the core can make is one the real server takes, and every
+/// answer the real server gives is one the core reads.
+#[tokio::test]
+async fn every_frame_both_ways() {
+    let (server, olivia, mut owner, ready) = with_owner().await;
+    let general = channel(&ready, ChannelKind::Text);
+    let (mo, mut mo_session, _) = join(&server, &mut owner, "Mo").await;
+    let user = mo.id().to_owned();
+
+    // Actions: confirmed with `acted`, and told to everyone they concern.
+    let acted = owner
+        .act(&Action::ChannelCreate {
+            name: "plans".into(),
+            kind: ChannelKind::Text,
+            view: None,
+        })
+        .await
+        .unwrap();
+    let plans = wait(&mut owner, |f| match f {
+        Frame::Channel { channel } if channel.name == "plans" => Some(channel.clone()),
+        _ => None,
+    })
+    .await;
+    // What may be done in it comes with everything else, sent again.
+    wait(&mut owner, |f| match f {
+        Frame::Ready(ready) => ready
+            .channels
+            .iter()
+            .any(|c| c.id == plans.id && c.can("send"))
+            .then_some(()),
+        _ => None,
+    })
+    .await;
+    wait(&mut owner, |f| {
+        matches!(f, Frame::Acted { id } if *id == acted).then_some(())
+    })
+    .await;
+    owner
+        .act(&Action::ChannelUpdate {
+            id: plans.id.clone(),
+            name: None,
+            topic: Some("what next".into()),
+            position: None,
+        })
+        .await
+        .unwrap();
+    // A changed channel is told by sending everything again.
+    wait(&mut mo_session, |f| match f {
+        Frame::Ready(ready) => ready
+            .channels
+            .iter()
+            .any(|c| c.id == plans.id && c.topic == "what next")
+            .then_some(()),
+        _ => None,
+    })
+    .await;
+    owner
+        .act(&Action::GroupCreate {
+            name: "crew".into(),
+            color: Some("#336699".into()),
+        })
+        .await
+        .unwrap();
+    owner
+        .act(&Action::ServerUpdate {
+            name: Some("Harbour".into()),
+            invites_by: None,
+        })
+        .await
+        .unwrap();
+    let name = wait(&mut mo_session, |f| match f {
+        Frame::Server { server } => Some(server.name.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(name, "Harbour");
+    owner
+        .act(&Action::Role {
+            user: user.clone(),
+            role: Role::Mod,
+        })
+        .await
+        .unwrap();
+    // What Mo may see changed: he is sent everything again.
+    let again = wait(&mut mo_session, |f| match f {
+        Frame::Ready(ready) if ready.me.role == Role::Mod => Some(ready.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(again.groups.len(), 1);
+    owner
+        .act(&Action::ChannelDelete {
+            id: plans.id.clone(),
+        })
+        .await
+        .unwrap();
+    wait(&mut mo_session, |f| {
+        matches!(f, Frame::ChannelDeleted { id } if *id == plans.id).then_some(())
+    })
+    .await;
+
+    // Questions and their answers.
+    let msg = owner.say(&general, "one", None).await.unwrap();
+    wait(&mut owner, |f| {
+        matches!(f, Frame::Message { .. }).then_some(())
+    })
+    .await;
+    owner
+        .request(Request::MessagesGet {
+            channel: general.clone(),
+            ids: vec![msg.clone()],
+        })
+        .await
+        .unwrap();
+    let got = wait(&mut owner, |f| match f {
+        Frame::Messages { messages, .. } => Some(messages.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(got[0].verified);
+
+    owner.request(Request::InviteList).await.unwrap();
+    let invites = wait(&mut owner, |f| match f {
+        Frame::Invites { invites } => Some(invites.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(invites[0].created_by, olivia.id());
+
+    owner.request(Request::BansGet).await.unwrap();
+    wait(&mut owner, |f| {
+        matches!(f, Frame::Bans { bans } if bans.is_empty()).then_some(())
+    })
+    .await;
+
+    owner
+        .request(Request::AuditGet {
+            before: None,
+            limit: Some(50),
+        })
+        .await
+        .unwrap();
+    let entries = wait(&mut owner, |f| match f {
+        Frame::Audit { entries, .. } => Some(entries.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(entries.len() >= 5);
+    // Every action in the log was signed by its actor.
+    assert!(
+        entries.iter().all(|e| e.verified == Some(true)),
+        "{entries:?}"
+    );
+
+    owner
+        .request(Request::MemberInfo { user: user.clone() })
+        .await
+        .unwrap();
+    let info = wait(&mut owner, |f| match f {
+        Frame::MemberInfo { info } => Some(info.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(info.invited_by.as_deref(), Some(olivia.id()));
+
+    owner
+        .request(Request::PresenceGet { user: user.clone() })
+        .await
+        .unwrap();
+    let presence = wait(&mut owner, |f| match f {
+        Frame::Presence { presence } => Some(presence.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(presence.devices, 1);
+
+    owner
+        .request(Request::MembersGet {
+            ids: vec![user.clone()],
+        })
+        .await
+        .unwrap();
+    wait(&mut owner, |f| {
+        matches!(f, Frame::Members { .. }).then_some(())
+    })
+    .await;
+
+    owner
+        .request(Request::AclGet {
+            channel: general.clone(),
+        })
+        .await
+        .unwrap();
+    wait(&mut owner, |f| matches!(f, Frame::Acl { .. }).then_some(())).await;
+
+    owner
+        .request(Request::FilesList {
+            channel: general.clone(),
+        })
+        .await
+        .unwrap();
+    wait(&mut owner, |f| {
+        matches!(f, Frame::Files { .. }).then_some(())
+    })
+    .await;
+
+    owner
+        .request(Request::Read {
+            channel: general.clone(),
+            seq: 1,
+        })
+        .await
+        .unwrap();
+    wait(&mut owner, |f| {
+        matches!(f, Frame::Read { seq: 1, .. }).then_some(())
+    })
+    .await;
+
+    owner
+        .request(Request::NotifySet {
+            scope: "server".into(),
+            level: Some("mentions".into()),
+        })
+        .await
+        .unwrap();
+    wait(&mut owner, |f| {
+        matches!(f, Frame::Notify { .. }).then_some(())
+    })
+    .await;
+
+    owner
+        .request(Request::SetName { name: "Liv".into() })
+        .await
+        .unwrap();
+    wait(&mut mo_session, |f| {
+        matches!(f, Frame::Member { member } if member.name == "Liv").then_some(())
+    })
+    .await;
+
+    owner.request(Request::Active).await.unwrap();
+
+    // Conversations between two.
+    owner
+        .request(Request::DmOpen { user: user.clone() })
+        .await
+        .unwrap();
+    let dm = wait(&mut owner, |f| match f {
+        Frame::Dm { dm } => Some(dm.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(dm.peer, user);
+    assert_eq!(
+        dm.channel,
+        schatter_proto::dm_channel_id(owner.server_id(), olivia.id(), &user)
+    );
+    owner.say(&dm.channel, "between us", None).await.unwrap();
+    let m = wait(&mut mo_session, |f| match f {
+        Frame::Message { m } if m.channel == dm.channel => Some(m.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(m.verified);
+    mo_session
+        .request(Request::Block {
+            user: olivia.id().into(),
+            on: true,
+        })
+        .await
+        .unwrap();
+    let blocked = wait(&mut mo_session, |f| match f {
+        Frame::DmSettings { blocked, .. } => Some(blocked.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(blocked, [olivia.id()]);
+    mo_session
+        .request(Request::DmPolicy {
+            allow: "nobody".into(),
+        })
+        .await
+        .unwrap();
+    wait(&mut mo_session, |f| {
+        matches!(f, Frame::DmSettings { dm_open: false, .. }).then_some(())
+    })
+    .await;
+
+    // A file: the ticket to upload against.
+    owner
+        .request(Request::FileBegin {
+            id: "file0000000000000001".into(),
+            channel: general.clone(),
+            size: 10,
+            sha256: "ab".repeat(32),
+        })
+        .await
+        .unwrap();
+    let url = wait(&mut owner, |f| match f {
+        Frame::FileTicket { url, .. } => Some(url.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(url.starts_with("/api/upload/"), "{url}");
+    owner
+        .request(Request::FileCancel {
+            id: "file0000000000000001".into(),
+        })
+        .await
+        .unwrap();
+
+    // Moderation, and leaving.
+    let in_an_hour = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+        + 3_600_000;
+    owner
+        .act(&Action::Timeout {
+            user: user.clone(),
+            until: Some(in_an_hour),
+            reason: None,
+        })
+        .await
+        .unwrap();
+    wait(&mut mo_session, |f| {
+        matches!(f, Frame::Member { member } if member.id == user && member.muted_until.is_some())
+            .then_some(())
+    })
+    .await;
+    owner
+        .act(&Action::Kick {
+            user: user.clone(),
+            reason: Some("test".into()),
+        })
+        .await
+        .unwrap();
+    wait(&mut owner, |f| {
+        matches!(f, Frame::Member { member } if member.id == user && member.gone).then_some(())
+    })
+    .await;
+    // Being kicked ends his session.
+    loop {
+        match mo_session.next().await {
+            Some(Event::Closed(_)) => break,
+            Some(Event::Unreadable(why)) => panic!("{why}"),
+            Some(_) => {}
+            None => panic!("ended without saying so"),
+        }
+    }
+    assert_eq!(mo_session.next().await, None);
+    assert_eq!(
+        mo_session.say(&general, "x", None).await.err(),
+        Some(Error::Closed)
+    );
+}
+
+#[tokio::test]
+async fn a_session_ends_when_nobody_holds_it() {
+    let (server, _olivia, mut owner, _ready) = with_owner().await;
+    let (mo, mo_session, _) = join(&server, &mut owner, "Mo").await;
+    wait(&mut owner, |f| {
+        matches!(f, Frame::Member { member } if member.id == mo.id() && member.online).then_some(())
+    })
+    .await;
+    let handle = mo_session.handle();
+    drop(mo_session.session);
+    // A handle is still there: he stays.
+    handle.request(Request::Active).await.unwrap();
+    drop(handle);
+    wait(&mut owner, |f| {
+        matches!(f, Frame::Member { member } if member.id == mo.id() && !member.online)
+            .then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn addresses_nobody_answers_at() {
+    let olivia = Identity::generate("Olivia").unwrap();
+    // Nothing listens there.
+    let server = start().await;
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let refused =
+        Session::connect(&olivia, &Options::new(&format!("http://127.0.0.1:{port}"))).await;
+    assert!(matches!(refused, Err(Error::Network(_))), "{refused:?}");
+    // Not an address at all.
+    let refused = Session::connect(&olivia, &Options::new("ftp://example.org")).await;
+    assert!(matches!(refused, Err(Error::Address(_))), "{refused:?}");
+    // TLS to a server that speaks none.
+    let refused =
+        Session::connect(&olivia, &Options::new(&format!("https://{}", server.addr))).await;
+    assert!(matches!(refused, Err(Error::Network(_))), "{refused:?}");
+}
+
+/// The server's own HTTPS: its certificate is checked, and the login is
+/// signed for the name it was reached by.
+#[tokio::test]
+async fn over_tls() {
+    let server = start_with(&["--open", "--tls-self-signed"]).await;
+    let olivia = Identity::generate("Olivia").unwrap();
+    let address = format!("https://localhost:{}", server.addr.port());
+
+    // A certificate nobody vouches for is refused.
+    let refused = Session::connect(&olivia, &Options::new(&address)).await;
+    assert!(
+        matches!(&refused, Err(Error::Network(why)) if why.contains("TLS")),
+        "{refused:?}"
+    );
+
+    // Trusted by hand, it is taken, for the name it was made for only.
+    let pem = std::fs::read_to_string(server.dir.join("tls/cert.pem")).unwrap();
+    let der = pem_to_der(&pem);
+    let mut options = Options::new(&address);
+    options.extra_roots = vec![der.clone()];
+    let (session, ready) = Session::connect(&olivia, &options).await.unwrap();
+    assert_eq!(ready.me.id, olivia.id());
+    let general = channel(&ready, ChannelKind::Text);
+    let mut client = common::Client::from(session);
+    let id = client.say(&general, "over TLS", None).await.unwrap();
+    let m = wait(&mut client, |f| match f {
+        Frame::Message { m } if m.id == id => Some(m.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(m.verified);
+
+    // What is no certificate is not trusted, and says so.
+    let mut options = Options::new(&address);
+    options.extra_roots = vec![b"not a certificate".to_vec()];
+    let refused = Session::connect(&olivia, &options).await;
+    assert!(matches!(refused, Err(Error::Network(_))), "{refused:?}");
+}
+
+fn pem_to_der(pem: &str) -> Vec<u8> {
+    use base64::Engine;
+    let body: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+    base64::engine::general_purpose::STANDARD
+        .decode(body)
+        .unwrap()
+}

@@ -4,7 +4,8 @@ What a person still has to try in a browser, because no automated test covers it
 cannot be automated (sound, pictures, system notifications). Tick a line when it worked on the
 hosted server; write the date and what went wrong under it when it did not.
 
-Automated, and not repeated here: `cargo test -p schatter-server` (rules of the protocol,
+Automated, and not repeated here: `cargo test --workspace` (in `core/tests`: the Rust core against
+the real server, against a server that lies and stalls, and against damaged input; in `server/tests`: rules of the protocol,
 permissions, direct messages, moderation; in `server/tests/rtc.rs` two Rust WebRTC clients talk
 and share a screen with sound through the server, once with marked bytes and once with real Opus
 and H.264 that are decoded and compared with what was sent; the codecs build from source, so the
