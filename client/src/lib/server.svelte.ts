@@ -17,6 +17,8 @@ import {
   type InviteInfo,
   type MemberInfo,
   type Presence,
+  type Reaction,
+  type ReactionCount,
   type Soundboard,
   type MetaFields,
   type NotifyLevel,
@@ -50,6 +52,34 @@ export interface UiMessage extends Message {
   verified: boolean | null;
   /** Id of the message this one replies to. */
   re?: string;
+  reactions?: ShownReaction[];
+  /**
+   * Whether `reactions` is counted from reactions we checked ourselves, each signed by who gave
+   * it. Until then the counts are what the server says, and are shown as that.
+   */
+  reactionsChecked?: boolean;
+}
+
+/** One emoji under a message: how many, and from whom once that was checked. */
+export interface ShownReaction extends ReactionCount {
+  by?: string[];
+}
+
+/** The signed reactions of one message, from asking for them until they are counted. */
+interface ReactionJob {
+  channel: string;
+  id: string;
+  /** What the server answered; null while it has not. */
+  items: Reaction[] | null;
+  /** How far the answer is checked. */
+  at: number;
+  /** Who reacted, by emoji, as far as checked. */
+  by: { e: string; users: string[] }[];
+  /** Reactions that arrived by themselves since we asked; the answer may or may not know them. */
+  live: { user: string; emoji: string; on: boolean }[];
+  /** The message went away while we were asking. */
+  gone: boolean;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 /** A file of a message as it is shown: what the author signed, joined with what the server holds. */
@@ -140,6 +170,16 @@ export interface ConnHooks {
 const PINS_KEY = 'schatter.pins';
 const PENDING_SEQ = Number.MAX_SAFE_INTEGER;
 const SEND_TIMEOUT_MS = 15000;
+// Asking who reacted draws on the member's budget for reading (twenty requests at once, eight
+// more a second, shared with history and by every window the person has open). It is kept to a
+// fraction of that: a few at once, then two a second.
+const REACT_BURST = 5;
+const REACT_EVERY_MS = 500;
+const REACT_TIMEOUT_MS = 10000;
+/** Different emoji one message is shown with; what the server allows. */
+const REACT_EMOJI = 20;
+/** How many of those who gave a reaction are named. */
+export const REACT_NAMES = 12;
 
 /** A conversation, in the shape everything else knows channels by. */
 const dmChannel = (dm: Dm): Channel => ({
@@ -253,6 +293,17 @@ export class ServerConn {
   private verifyQueue: { channel: string; id: string }[] = [];
   private verifyScheduled = false;
   private sendTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** The messages on screen whose reaction counts are still the server's word, the first one first. */
+  private reactWanted: { channel: string; ids: string[] } = { channel: '', ids: [] };
+  /** The one whose signed reactions are being fetched or checked; one at a time. */
+  private reactJob: ReactionJob | null = null;
+  /** Fetches that came to nothing, by message: after two it is left as it is. */
+  private reactTries = new Map<string, number>();
+  /** Fetches in a row that got no answer; after three the server is not asked again on this connection. */
+  private reactSilent = 0;
+  private reactTokens = REACT_BURST;
+  private reactStamp = 0;
+  private reactTimer: ReturnType<typeof setTimeout> | null = null;
   /** Ids whose name we already asked the server for. */
   private askedNames = new Set<string>();
   private nameQueue: string[] = [];
@@ -705,10 +756,19 @@ export class ServerConn {
         if (!verify(msg.user, payload, msg.sig)) break;
         const item = this.logs[msg.channel]?.items.find((x) => x.id === msg.id);
         if (!item) break;
+        if (this.reactJob?.id === msg.id) this.reactJob.live.push({ user: msg.user, emoji: msg.emoji, on: msg.on });
+        // Where the server asserted nothing, the list is made of what we check ourselves.
+        if (!item.reactions?.length) {
+          item.reactions = [];
+          item.reactionsChecked = true;
+        }
+        if (item.reactionsChecked) {
+          this.applyReaction(item, msg.user, msg.emoji, msg.on);
+          break;
+        }
+        // A count that is still the server's word goes up or down by this one, and stays marked as that.
         const mine = msg.user === this.me?.id;
-        // Read back after assigning: the stored array is a reactive copy.
-        item.reactions ??= [];
-        const list = item.reactions;
+        const list = item.reactions ?? [];
         const at = list.findIndex((r) => r.e === msg.emoji);
         if (msg.on) {
           if (at < 0) list.push({ e: msg.emoji, n: 1, me: mine });
@@ -719,6 +779,9 @@ export class ServerConn {
         }
         break;
       }
+      case 'reactions':
+        this.onReactions(msg.id, msg.items);
+        break;
       case 'member':
         if (msg.member.gone) {
           this.formerNames[msg.member.id] = msg.member.name;
@@ -743,6 +806,7 @@ export class ServerConn {
       case 'deleted': {
         const log = this.logs[msg.channel];
         if (log) log.items = log.items.filter((x) => x.id !== msg.id);
+        if (this.reactJob?.id === msg.id) this.reactJob.gone = true;
         if (msg.id in this.previews) this.previews[msg.id] = null;
         // Its files went with it.
         this.refreshFiles(msg.channel);
@@ -848,6 +912,16 @@ export class ServerConn {
           break;
         }
         if (msg.ref && msg.ref === this.leaveId) this.leaveId = null;
+        // The server refuses a fetch of reactions with an error that names nothing. While one is
+        // unanswered: "not found" after the message went away is that fetch, and nobody needs
+        // telling; "slow down" may be meant for it, so it steps back and comes again later.
+        if (!msg.ref && this.reactJob && this.reactJob.items === null) {
+          if (msg.code === 'not_found' && this.reactJob.gone) {
+            this.endReactionJob();
+            break;
+          }
+          if (msg.code === 'rate_limited') this.endReactionJob(true);
+        }
         // Removed by a moderator: the server ends the connection next, and
         // coming back by itself would only be refused.
         if (msg.code === 'kicked' || msg.code === 'banned') {
@@ -995,6 +1069,10 @@ export class ServerConn {
       this.askedPreviews.clear();
       this.previewQueue.clear();
       this.previewChecks = [];
+      this.reactWanted = { channel: '', ids: [] };
+      this.endReactionJob();
+      this.reactTries.clear();
+      this.reactSilent = 0;
       this.previews = {};
       this.jumpTarget = null;
       this.leaveId = null;
@@ -1611,6 +1689,130 @@ export class ServerConn {
     this.sendTimers.clear();
   }
 
+  // ----------------------------------------------------------- who reacted
+
+  /**
+   * The view says which messages with unchecked reaction counts are on screen, the most
+   * important first. Their signed reactions are fetched one message after the other and counted
+   * here; what is not on screen is not asked for, and nothing is asked for twice.
+   */
+  watchReactions(channel: string, ids: string[]): void {
+    this.reactWanted = { channel, ids };
+    this.pumpReactions();
+  }
+
+  // ponytail: one request per message, so a screen full of reactions takes a few seconds to be
+  // checked. A request that takes several ids would do a page in one; that needs the server.
+  private pumpReactions(): void {
+    if (this.reactJob || this.reactTimer || this.reactSilent >= 3 || !this.connected || !this.has('react')) return;
+    const { channel, ids } = this.reactWanted;
+    const items = this.logs[channel]?.items ?? [];
+    const id = ids.find((id) => {
+      const item = items.find((x) => x.id === id);
+      return !!item?.reactions?.length && !item.reactionsChecked && (this.reactTries.get(id) ?? 0) < 2;
+    });
+    if (id === undefined) return;
+    const now = performance.now();
+    this.reactTokens = Math.min(REACT_BURST, this.reactTokens + (now - this.reactStamp) / REACT_EVERY_MS);
+    this.reactStamp = now;
+    if (this.reactTokens < 1) {
+      this.pauseReactions((1 - this.reactTokens) * REACT_EVERY_MS);
+      return;
+    }
+    if (!this.send({ t: 'reactions_get', id })) return;
+    this.reactTokens -= 1;
+    const timer = setTimeout(() => {
+      // No answer: a server that does not know the request, or one that keeps the answer back.
+      if (this.connected) this.reactSilent += 1;
+      this.endReactionJob(true);
+    }, REACT_TIMEOUT_MS);
+    this.reactJob = { channel, id, items: null, at: 0, by: [], live: [], gone: false, timer };
+  }
+
+  private pauseReactions(ms: number): void {
+    if (this.reactTimer) clearTimeout(this.reactTimer);
+    this.reactTimer = setTimeout(() => {
+      this.reactTimer = null;
+      this.pumpReactions();
+    }, ms);
+  }
+
+  /** The fetch under way is over. `failed`: it came to nothing, and the next one waits a while. */
+  private endReactionJob(failed = false): void {
+    const job = this.reactJob;
+    if (!job) return;
+    clearTimeout(job.timer);
+    this.reactJob = null;
+    if (failed) {
+      this.reactTries.set(job.id, (this.reactTries.get(job.id) ?? 0) + 1);
+      this.pauseReactions(5000);
+    } else {
+      this.pumpReactions();
+    }
+  }
+
+  private onReactions(id: string, items: Reaction[]): void {
+    const job = this.reactJob;
+    // Only the answer to what was asked, and only once.
+    if (!job || job.id !== id || job.items !== null) return;
+    clearTimeout(job.timer);
+    this.reactSilent = 0;
+    job.items = Array.isArray(items) ? items : [];
+    this.scheduleVerify();
+  }
+
+  /** Checks the reactions of the fetch under way until the time `until`; true when none are left. */
+  private checkReactions(serverId: string, until: number): boolean {
+    const job = this.reactJob;
+    if (!job || job.items === null) return true;
+    while (job.at < job.items.length) {
+      if (performance.now() >= until) return false;
+      const r = job.items[job.at++];
+      if (typeof r?.emoji !== 'string' || r.emoji.length > 64 || typeof r.user !== 'string') continue;
+      let entry = job.by.find((x) => x.e === r.emoji);
+      // The same reaction twice counts once, so the second need not be checked.
+      if (entry?.users.includes(r.user) || (!entry && job.by.length >= REACT_EMOJI)) continue;
+      if (!verify(r.user, reactPayload(serverId, job.channel, job.id, r.ts, true, r.emoji), r.sig)) continue;
+      if (!entry) job.by.push((entry = { e: r.emoji, users: [] }));
+      entry.users.push(r.user);
+    }
+    const item = this.logs[job.channel]?.items.find((x) => x.id === job.id);
+    if (item) {
+      // Chips keep their places; what the server counted and nobody signed is gone.
+      const before = Array.isArray(item.reactions) ? item.reactions.map((r) => r?.e) : [];
+      item.reactions = [...new Set([...before, ...job.by.map((x) => x.e)])]
+        .map((e) => this.chip(e, job.by.find((x) => x.e === e)?.users ?? []))
+        .filter((r) => r.n > 0);
+      item.reactionsChecked = true;
+      // What arrived by itself in the meantime, in the order it came: the answer may be older.
+      for (const l of job.live) this.applyReaction(item, l.user, l.emoji, l.on);
+      for (const r of item.reactions) for (const user of (r.by ?? []).slice(0, REACT_NAMES)) this.wantName(user);
+    }
+    this.endReactionJob();
+    return true;
+  }
+
+  private chip(e: string, by: string[]): ShownReaction {
+    return { e, n: by.length, me: by.includes(this.me?.id ?? ''), by };
+  }
+
+  /** One checked reaction, given or taken back, on a message whose reactions are all checked. */
+  private applyReaction(item: UiMessage, user: string, emoji: string, on: boolean): void {
+    // Read back after assigning: the stored array is a reactive copy.
+    item.reactions ??= [];
+    const list = item.reactions;
+    const at = list.findIndex((r) => r.e === emoji);
+    const by = (list[at]?.by ?? []).filter((u) => u !== user);
+    if (on) by.push(user);
+    if (by.length === 0) {
+      if (at >= 0) list.splice(at, 1);
+    } else if (at >= 0) {
+      list[at] = this.chip(emoji, by);
+    } else {
+      list.push(this.chip(emoji, by));
+    }
+  }
+
   // ------------------------------------------------------- signature checking
 
   private queueVerify(channel: string, id: string): void {
@@ -1651,7 +1853,8 @@ export class ServerConn {
       const m = this.previewChecks.shift()!;
       this.previews[m.id] = this.signed(serverId, m) ? { author: m.author, content: m.content, meta: m.meta } : 'unsigned';
     }
-    if (serverId && this.verifyQueue.length + this.previewChecks.length > 0) {
+    const reactionsDone = !serverId || this.checkReactions(serverId, start + 8);
+    if (serverId && (this.verifyQueue.length + this.previewChecks.length > 0 || !reactionsDone)) {
       setTimeout(() => this.runVerify(), 0);
     } else {
       this.verifyScheduled = false;

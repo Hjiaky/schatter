@@ -153,7 +153,10 @@ tombstone, so the id stays taken and the original cannot be replayed. A
 reaction is signed by the reactor
 (`schatter-react-v1\n{server_id}\n{channel_id}\n{msg_id}\n{ts}\n{+|-}\n{emoji}`).
 A server can still withhold any of these or show an older signed state; it
-cannot invent one.
+cannot invent one. For reactions that holds for what the client has counted
+itself: the counts that come with history are the server's word, and the
+client shows them as unchecked until it has fetched the signed reactions of
+the messages on screen (`reactions_get`) and counted those.
 
 Formatting (bold, italic, code, quotes, spoilers) is a matter of display only:
 the client parses the text into a tree and renders elements, never HTML.

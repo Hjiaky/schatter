@@ -17,6 +17,9 @@ const de: Record<keyof typeof en, string> = {
   'chat.reactionCount_one': '{emoji}, {count} Reaktion',
   'chat.reactionCount_other': '{emoji}, {count} Reaktionen',
   'chat.reactionAdd': 'Reaktion hinzufügen',
+  'chat.reactionUnchecked': 'Vom Server gezählt. Wer reagiert hat, ist noch nicht geprüft.',
+  'chat.reactionMore_one': '{names} und {count} weitere Person',
+  'chat.reactionMore_other': '{names} und {count} weitere Personen',
   'chat.signature.badTitle':
     'Die Signatur dieser Nachricht passt nicht zu ihrem Absender. Sie wurde möglicherweise verändert.',
   'chat.signature.bad': 'Signatur konnte nicht geprüft werden',

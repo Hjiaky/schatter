@@ -2,7 +2,7 @@
   import { tick, untrack } from 'svelte';
   import { app } from '../lib/app.svelte';
   import { MAX_CONTENT_LEN, type Channel, type MetaFile } from '../lib/protocol';
-  import type { ServerConn, UiMessage } from '../lib/server.svelte';
+  import { REACT_NAMES, type ServerConn, type ShownReaction, type UiMessage } from '../lib/server.svelte';
   import { plainText } from '../lib/markup';
   import { t, tn } from '../lib/i18n.svelte';
   import { filesLabel } from '../lib/files';
@@ -59,6 +59,50 @@
     stick = fromEnd < 64 && !log?.moreAfter;
     if (el.scrollTop < 160) conn.loadOlder(channel.id);
     if (fromEnd < 160) conn.loadNewer(channel.id);
+    lookForReactions();
+  }
+
+  // Reaction counts that come with history are the server's word. The connection fetches the
+  // signed reactions and counts them itself, for the messages on screen only: each one is a
+  // request, a page can hold fifty, and the server gives every member a budget.
+  let looking = false;
+  function lookForReactions() {
+    if (looking) return;
+    looking = true;
+    requestAnimationFrame(() => {
+      looking = false;
+      const el = scroller;
+      if (!el) return;
+      const view = el.getBoundingClientRect();
+      const ids: string[] = [];
+      for (const row of el.querySelectorAll<HTMLElement>('.msg[data-reactions="unchecked"]')) {
+        const r = row.getBoundingClientRect();
+        if (r.bottom > view.top && r.top < view.bottom && row.dataset.id) ids.push(row.dataset.id);
+      }
+      // The newest first: that is where a reader of a chat looks.
+      conn.watchReactions(channel.id, ids.reverse());
+    });
+  }
+
+  // Messages came or went, or a count was checked: what is on screen may be another set now.
+  $effect(() => {
+    void items.length;
+    void items[0]?.id;
+    if (items.some((m) => m.reactions?.length && !m.reactionsChecked)) lookForReactions();
+  });
+
+  // Nothing is on screen once the channel is left.
+  $effect(() => {
+    const [from, id] = [conn, channel.id];
+    return () => from.watchReactions(id, []);
+  });
+
+  /** For the tooltip of a reaction: who gave it, or that the count is still the server's word. */
+  function reactedBy(r: ShownReaction): string {
+    if (!r.by) return t('chat.reactionUnchecked');
+    const names = r.by.slice(0, REACT_NAMES).map(nameOf).join(', ');
+    const more = r.by.length - REACT_NAMES;
+    return more > 0 ? tn('chat.reactionMore', more, { names }) : names;
   }
 
   // What the composer is doing besides writing a new message.
@@ -265,6 +309,7 @@
     if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
       if (stick) el.scrollTop = el.scrollHeight;
+      lookForReactions();
     });
     ro.observe(el);
     return () => ro.disconnect();
@@ -529,6 +574,7 @@
         class:reacted={!!m.reactions?.length && m.verified !== false && !m.failed}
         data-author={m.author}
         data-verified={m.verified === null ? 'pending' : String(m.verified)}
+        data-reactions={m.reactions?.length ? (m.reactionsChecked ? 'checked' : 'unchecked') : undefined}
       >
         <div class="gutter">
           {#if head}
@@ -575,6 +621,8 @@
               {#each m.reactions as r (r.e)}
                 <button
                   class="chip rides"
+                  class:unchecked={!m.reactionsChecked}
+                  title={reactedBy(r)}
                   aria-pressed={r.me}
                   aria-label={tn('chat.reactionCount', r.n, { emoji: r.e })}
                   data-testid="reaction"
@@ -948,6 +996,16 @@
     margin-top: var(--s1);
     margin-bottom: calc(var(--h-chip) / -2);
     padding: 0;
+  }
+
+  /* A count that is still the server's word: fainter, with a broken edge, until it is checked. */
+  .chip.unchecked {
+    outline-style: dashed;
+    outline-color: var(--text-3);
+  }
+
+  .chip.unchecked .n {
+    color: var(--text-3);
   }
 
   .chip.add {

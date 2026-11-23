@@ -598,6 +598,69 @@ try {
   await misquoted.context().close();
   step('a reply does not show words the server made up for its original');
 
+  // Reaction counts that come with history are the server's word until the client has fetched
+  // the signed reactions and counted those. Olivia reacts; Gus loads the page anew.
+  const praised = messageRow(olivia, 'Back to the anchor.');
+  await praised.hover();
+  await praised.getByTestId('message-react').click();
+  await olivia.getByTestId('emoji-search').fill('thumbs up');
+  await olivia.getByTestId('emoji-picker').getByRole('button', { name: 'thumbs up' }).click();
+  await messageRow(gus, 'Back to the anchor.').getByTestId('reaction').filter({ hasText: '1' }).waitFor();
+  const sentBefore = gus.sent.length;
+  await gus.reload();
+  const counted = messageRow(gus, 'Back to the anchor.');
+  await counted.waitFor();
+  await waitFor('the reactions to be checked', async () => (await counted.getAttribute('data-reactions')) === 'checked');
+  const countedChip = counted.getByTestId('reaction');
+  if (!(await countedChip.textContent()).includes('1')) throw new Error(`one reaction was given, the chip says ${await countedChip.textContent()}`);
+  const giver = await countedChip.getAttribute('title');
+  if (giver !== 'Olivia') throw new Error(`Olivia gave the reaction, the chip names ${giver}`);
+  // Looking again, as every scroll does, asks for nothing a second time.
+  await gus.locator('.messages').evaluate((el) => {
+    el.scrollTop -= 200;
+    el.scrollTop = el.scrollHeight;
+  });
+  await gus.waitForTimeout(500);
+  const askedFor = gus.sent
+    .slice(sentBefore)
+    .map((f) => JSON.parse(f))
+    .filter((f) => f.t === 'reactions_get')
+    .map((f) => f.id);
+  if (askedFor.length === 0 || new Set(askedFor).size !== askedFor.length)
+    throw new Error(`the signed reactions were asked for ${askedFor.length} times: ${askedFor}`);
+  step('reaction counts from history are counted again from the signed reactions, once, and name who reacted');
+
+  // A server that counts more than were given, and adds a reaction nobody gave. While the signed
+  // reactions are held back both show as the server's word; once they are counted both are gone.
+  let letThrough;
+  const heldBack = new Promise((ok) => (letThrough = ok));
+  const inflated = await liedTo(async (frame) => {
+    if (frame.t === 'history') {
+      for (const m of frame.messages) {
+        if (m.reactions) m.reactions = [...m.reactions.map((r) => ({ ...r, n: 99 })), { e: '🎉', n: 7, me: false }];
+      }
+    }
+    if (frame.t === 'reactions') await heldBack;
+  });
+  const padded = messageRow(inflated, 'Back to the anchor.');
+  await padded.getByTestId('reaction').filter({ hasText: '99' }).waitFor();
+  const asServerSays = await padded.evaluate((row) => ({
+    state: row.dataset.reactions,
+    chips: [...row.querySelectorAll('[data-testid="reaction"]')].map((c) => ({
+      text: c.textContent.replace(/\s+/g, ''),
+      marked: c.classList.contains('unchecked') && c.title.startsWith('Counted by the server'),
+    })),
+  }));
+  if (asServerSays.state !== 'unchecked' || asServerSays.chips.length !== 2 || asServerSays.chips.some((c) => !c.marked))
+    throw new Error(`counts nobody checked are not marked as the server's word: ${JSON.stringify(asServerSays)}`);
+  letThrough();
+  await waitFor('the signed reactions to be counted', async () => (await padded.getAttribute('data-reactions')) === 'checked');
+  const signedOnly = (await padded.getByTestId('reaction').allTextContents()).map((c) => c.replace(/\s+/g, ''));
+  if (signedOnly.length !== 1 || !signedOnly[0].endsWith('1') || signedOnly[0].endsWith('99'))
+    throw new Error(`one reaction was signed, the message shows ${signedOnly}`);
+  await inflated.context().close();
+  step('reactions a server made up are marked as its word, and gone once the signed ones are counted');
+
   // --- a private channel --------------------------------------------------
   await olivia.getByTestId('server-menu').click();
   await olivia.getByTestId('menu-groups').click();
