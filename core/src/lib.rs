@@ -5,6 +5,7 @@
 //! - [`Session`]: one connection to one server. It makes the server prove
 //!   its key, logs in, signs what is sent and checks every signature that
 //!   comes back.
+//! - [`State`]: what a client knows about a server, kept up from the frames.
 //! - [`wire`]: the frames of the protocol.
 //! - [`verify`]: the signature checks, for whoever keeps messages.
 //! - [`voice`]: a voice connection: microphone, the others' voices, screens.
@@ -17,6 +18,7 @@ mod address;
 mod error;
 mod identity;
 mod session;
+pub mod state;
 mod tls;
 pub mod verify;
 pub mod voice;
@@ -26,3 +28,4 @@ pub use address::Address;
 pub use error::{Error, Result};
 pub use identity::Identity;
 pub use session::{Closed, Event, Handle, Options, Session, Timeouts};
+pub use state::State;

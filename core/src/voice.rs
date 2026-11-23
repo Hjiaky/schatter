@@ -158,6 +158,17 @@ impl Voice {
     /// `local`: the address of the socket this connection's datagrams will
     /// be sent from.
     pub fn new(local: SocketAddr, now: Instant) -> Result<Self> {
+        Self::with_video(local, now, &[VideoCodec::Vp8, VideoCodec::H264])
+    }
+
+    /// The same, taking only these video codecs. The server never
+    /// transcodes: a client names what it can show, and whoever shares a
+    /// screen is told to send that.
+    pub fn with_video(local: SocketAddr, now: Instant, video: &[VideoCodec]) -> Result<Self> {
+        let (vp8, h264) = (
+            video.contains(&VideoCodec::Vp8),
+            video.contains(&VideoCodec::H264),
+        );
         let made = catch_unwind(|| {
             // A client is the controlling ICE agent; the server is
             // ICE-lite. The codecs are the ones the server forwards.
@@ -165,8 +176,8 @@ impl Voice {
                 .set_crypto_provider(crypto())
                 .clear_codecs()
                 .enable_opus(true, false)
-                .enable_vp8(true)
-                .enable_h264(true)
+                .enable_vp8(vp8)
+                .enable_h264(h264)
                 .build(now);
             let candidate = Candidate::host(local, "udp").map_err(|e| e.to_string())?;
             rtc.add_local_candidate(candidate);
@@ -581,6 +592,15 @@ pub struct Call {
 impl Call {
     /// Joins the voice channel `channel`.
     pub async fn join(handle: &Handle, channel: &str) -> Result<Call> {
+        Self::join_with_video(handle, channel, &[VideoCodec::Vp8, VideoCodec::H264]).await
+    }
+
+    /// Joins, taking only these video codecs (see [`Voice::with_video`]).
+    pub async fn join_with_video(
+        handle: &Handle,
+        channel: &str,
+        video: &[VideoCodec],
+    ) -> Result<Call> {
         let net = |e: std::io::Error| Error::Network(brief(&e.to_string(), 200));
         // The address this machine reaches the server from is the one to
         // offer; asking a socket for its route sends nothing.
@@ -598,7 +618,7 @@ impl Call {
             socket.local_addr().map_err(net)?.port(),
         );
 
-        let mut voice = Voice::new(local, Instant::now())?;
+        let mut voice = Voice::with_video(local, Instant::now(), video)?;
         let sdp = voice.join_offer()?;
         handle
             .request(Request::VoiceJoin {
