@@ -34,6 +34,10 @@
     void voice.startShare(kind);
   }
 
+  // Why nobody hears someone in voice: said of the others, and of ourselves.
+  const QUIET = { channel: 'sidebar.occupant.listenOnly', moderator: 'sidebar.occupant.mutedByModerator' } as const;
+  const QUIET_SELF = { channel: 'sidebar.voice.listenOnly', moderator: 'sidebar.occupant.mutedByModerator' } as const;
+
   const ready = $derived(conn?.status === 'ready');
   const voiceChannelName = $derived(voice.conn?.channel(voice.channelId)?.name ?? '');
   const voiceLine = $derived(
@@ -41,7 +45,9 @@
       voice.status === 'connected'
         ? voice.sharing
           ? 'sidebar.voice.sharing'
-          : 'sidebar.voice.connected'
+          : voice.silenced
+            ? QUIET_SELF[voice.silenced]
+            : 'sidebar.voice.connected'
         : voice.status === 'connecting'
           ? 'sidebar.voice.connecting'
           : voice.status === 'reconnecting'
@@ -363,12 +369,14 @@
             {#each conn.occupants(c.id) as o (o.user)}
               {@const self = o.user === conn.me?.id}
               {@const key = `${c.id}:${o.user}`}
+              {@const quiet = conn.silenced(o)}
               <li>
                 <div class="occupant-row">
                   <button
                     class="occupant"
                     data-testid="voice-user-{o.user}"
                     data-speaking={here && voice.speaking[o.user] ? 'true' : 'false'}
+                    data-silenced={quiet}
                     disabled={self || !here}
                     title={self || !here ? undefined : t('sidebar.occupant.adjustVolume')}
                     onclick={() => (volumeFor = volumeFor === key ? null : key)}
@@ -381,8 +389,8 @@
                       speaking={here && !!voice.speaking[o.user]}
                     />
                     <span class="truncate">{conn.memberName(o.user)}</span>
-                    {#if o.gagged}
-                      <span class="state" title={t('sidebar.occupant.mutedByModerator')}><Icon name="mic-off" size={14} /></span>
+                    {#if quiet}
+                      <span class="state" title={t(QUIET[quiet])}><Icon name="mic-off" size={14} /></span>
                     {:else if o.deafened}
                       <span class="state" title={t('sidebar.occupant.deafened')}><Icon name="headphones-off" size={14} /></span>
                     {:else if o.muted}
@@ -444,7 +452,13 @@
     <Soundboard conn={voice.conn} onclose={() => (app.soundboard = false)} />
   {/if}
   {#if voice.active}
-    <div class="voice" class:live={voice.status === 'connected'} data-testid="voice-panel" data-status={voice.status}>
+    <div
+      class="voice"
+      class:live={voice.status === 'connected'}
+      data-testid="voice-panel"
+      data-status={voice.status}
+      data-silenced={voice.silenced}
+    >
       <div class="voice-text">
         <span class="voice-status" role="status">{voiceLine}</span>
         {#if voice.status === 'failed' && voice.error}
@@ -463,16 +477,20 @@
       </div>
       <div class="voice-actions">
         {#if voice.status !== 'failed'}
+          {@const quiet = voice.silenced}
+          {@const micLabel = quiet ? t(QUIET_SELF[quiet]) : voice.muted ? t('sidebar.voice.unmute') : t('sidebar.voice.mute')}
+          <!-- While nobody can hear us the button says so, and is no switch. -->
           <button
             class="icon-btn"
             class:on={voice.muted}
             data-testid="voice-mute"
-            aria-label={voice.muted ? t('sidebar.voice.unmute') : t('sidebar.voice.mute')}
+            aria-label={micLabel}
             aria-pressed={voice.muted}
-            title={voice.muted ? t('sidebar.voice.unmute') : t('sidebar.voice.mute')}
+            title={micLabel}
+            disabled={!!quiet}
             onclick={() => voice.setMuted(!voice.muted)}
           >
-            <Icon name={voice.muted ? 'mic-off' : 'mic'} />
+            <Icon name={voice.muted || quiet ? 'mic-off' : 'mic'} />
           </button>
           <button
             class="icon-btn"
@@ -500,18 +518,27 @@
             </button>
           {/if}
           {#if voice.canShare}
+            {@const noShare = !voice.sharing && !voice.mayShare}
             <button
               class="icon-btn"
               class:sharing={voice.sharing}
               class:on={shareMenu}
               bind:this={shareButton}
               data-testid="screen-share"
-              aria-label={voice.sharing ? t('sidebar.voice.stopShare') : t('sidebar.voice.share')}
+              aria-label={voice.sharing
+                ? t('sidebar.voice.stopShare')
+                : noShare
+                  ? t('sidebar.voice.noShare')
+                  : t('sidebar.voice.share')}
               aria-pressed={voice.sharing}
               aria-haspopup={voice.sharing ? undefined : 'menu'}
               aria-expanded={voice.sharing ? undefined : shareMenu}
-              title={voice.sharing ? t('sidebar.voice.stopShareShort') : t('sidebar.voice.share')}
-              disabled={voice.status !== 'connected'}
+              title={voice.sharing
+                ? t('sidebar.voice.stopShareShort')
+                : noShare
+                  ? t('sidebar.voice.noShare')
+                  : t('sidebar.voice.share')}
+              disabled={voice.status !== 'connected' || noShare}
               onclick={() => {
                 if (voice.sharing) voice.stopShare();
                 else shareMenu = !shareMenu;
@@ -531,7 +558,7 @@
           <Icon name={voice.status === 'failed' ? 'x' : 'hangup'} />
         </button>
       </div>
-      {#if shareMenu && !voice.sharing && voice.status === 'connected'}
+      {#if shareMenu && !voice.sharing && voice.status === 'connected' && voice.mayShare}
         <div class="popover share-menu" role="menu" aria-label={t('sidebar.share.menu')} use:dismissable={closeShareMenu}>
           <span class="label">{t('sidebar.share.question')}</span>
           <button class="menu-item" role="menuitem" data-testid="screen-share-detail" onclick={() => share('detail')}>

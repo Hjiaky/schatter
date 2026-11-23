@@ -140,7 +140,11 @@
   </div>
   {#if !canPlay}
     <p class="hint" data-testid="sound-idle">
-      {voice.conn === conn && voice.active && !voice.canPlay ? t('people.sound.noMix') : t('people.sound.join')}
+      {voice.conn === conn && voice.silenced
+        ? t('people.sound.silenced')
+        : voice.conn === conn && voice.active && !voice.canPlay
+          ? t('people.sound.noMix')
+          : t('people.sound.join')}
     </p>
   {/if}
   {#if problem ?? app.sounds.error}<p class="error-text" role="alert">{problem ?? app.sounds.error}</p>{/if}

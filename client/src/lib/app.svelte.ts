@@ -188,7 +188,7 @@ export class App {
     $effect.root(() => {
       $effect(() => {
         const v = this.voice;
-        desktop.setVoiceState(!v.active ? 'off' : v.deafened ? 'deaf' : v.muted ? 'muted' : 'live');
+        desktop.setVoiceState(!v.active ? 'off' : v.deafened ? 'deaf' : v.muted || v.silenced ? 'muted' : 'live');
       });
       // Direct messages already count in mentionTotal: a message to us is always a ping.
       $effect(() => desktop.setUnread(this.mentionTotal));

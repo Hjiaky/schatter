@@ -11,7 +11,7 @@ permissions, direct messages, moderation), `pnpm --dir client test` (the four ch
 offer and version rules; `gate.check.mjs`, the voice gate with made-up sounds), `pnpm --dir client check`
 (types; no style outside the design tokens; every theme readable with any accent; every text
 translated, none written into markup) and
-`node e2e/smoke.mjs` (62 steps in two to three browsers, with fake microphone and screen).
+`node e2e/smoke.mjs` (63 steps in two to three browsers, with fake microphone and screen).
 
 The browser test needs Playwright and its Chromium, once: `pnpm --dir e2e install
 --frozen-lockfile`, then `pnpm --dir e2e exec playwright install chromium`. `e2e/package.json`
@@ -80,7 +80,8 @@ Nothing here can be checked by a program on the real server.
   poor reception). C's picture freezes now and then; A's and B's does not get coarser every
   few seconds because of it.
 - [ ] **Mute by a moderator.** A: member menu of B → "Mute in voice". Nobody hears B, B cannot
-  undo it. A: "Allow to speak again" → B is heard again.
+  undo it: B's voice panel says "Muted by a moderator", B's microphone and share buttons are off,
+  and a screen B was sharing is gone for everyone. A: "Allow to speak again" → B is heard again.
 - [ ] **Voice survives a server restart.** While in a call, the server is deployed. Both are back in
   the call within a few seconds without clicking.
 - [ ] **Second device.** B joins voice on a phone while in the call on a desktop. The desktop says
@@ -235,8 +236,10 @@ Built 2026-11-17, not deployed. A program played a test tone; nobody has heard i
 - [ ] **Read-only channel.** A limits "write" to moderators. B sees the messages and a note instead
   of the input box.
 - [ ] **Listen only.** A denies B "speak" on the voice channel. B can join and hear, nobody hears B.
-  Never tried anywhere.
-- [ ] **No sharing.** A denies B "share screen". B's attempt to share is refused with a message.
+  B's voice panel says "May not speak here" and B's microphone and share buttons are off; A sees
+  the same on B in the voice list, and A's member menu of B offers "Mute in voice", not "Allow to
+  speak again". The automated test covers what is shown in Chromium; never tried by ear.
+- [ ] **No sharing.** A denies B "share screen". B's share button is off and says why.
 - [ ] **Losing access during a call.** B is in a voice channel; A removes B's "view". B is out of
   the call and the channel is gone from B's list.
 - [ ] **Server-wide defaults.** Groups and access → defaults: change who may mention everyone; the
@@ -448,5 +451,5 @@ Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm ins
 ## Known and not worth reporting
 
 No notification sound, no list of who reacted, no button to hand over ownership, channels are
-reordered with buttons instead of dragging, a listen-only member shows the "muted by moderator"
-icon, the share button is shown to someone who may not share (the server refuses).
+reordered with buttons instead of dragging. On a server from before `listen_only`, a listen-only
+member other than yourself still shows the "muted by moderator" icon.

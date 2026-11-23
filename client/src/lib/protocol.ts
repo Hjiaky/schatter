@@ -322,8 +322,13 @@ export interface VoiceState {
   deafened: boolean;
   /** Whether the user is sharing their screen in this channel. */
   screen: boolean;
-  /** Muted by a moderator: nothing they send is passed on. */
+  /**
+   * Muted by a moderator: nothing they send is passed on. A server from before `listen_only`
+   * says this for both.
+   */
   gagged?: boolean;
+  /** The channel lets them listen, not speak: nothing they send is passed on. */
+  listen_only?: boolean;
   /** Who chose to watch this user's screen, by user id. Absent when nobody does. */
   viewers?: string[];
 }

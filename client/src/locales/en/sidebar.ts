@@ -43,6 +43,7 @@ export default {
   // People in a voice channel.
   'sidebar.occupant.adjustVolume': 'Adjust volume',
   'sidebar.occupant.mutedByModerator': 'Muted by a moderator',
+  'sidebar.occupant.listenOnly': 'May not speak here',
   'sidebar.occupant.deafened': 'Deafened',
   'sidebar.occupant.muted': 'Muted',
   'sidebar.occupant.sharing': 'Sharing a screen',
@@ -55,6 +56,7 @@ export default {
   // The voice panel.
   'sidebar.voice.sharing': 'Sharing your screen',
   'sidebar.voice.connected': 'Voice connected',
+  'sidebar.voice.listenOnly': 'May not speak here',
   'sidebar.voice.connecting': 'Connecting',
   'sidebar.voice.reconnecting': 'Reconnecting',
   'sidebar.voice.unavailable': 'Voice unavailable',
@@ -64,6 +66,7 @@ export default {
   'sidebar.voice.undeafen': 'Undeafen',
   'sidebar.voice.soundboard': 'Soundboard',
   'sidebar.voice.share': 'Share your screen',
+  'sidebar.voice.noShare': 'You may not share your screen here',
   'sidebar.voice.stopShare': 'Stop sharing your screen',
   'sidebar.voice.stopShareShort': 'Stop sharing',
   'sidebar.voice.leave': 'Leave voice',
