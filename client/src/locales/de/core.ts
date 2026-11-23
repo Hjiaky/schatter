@@ -13,6 +13,8 @@ const de: Record<keyof typeof en, string> = {
   'core.conn.serverProof': 'Der Server konnte seine Identität nicht nachweisen. Es wird keine Verbindung hergestellt.',
   'core.conn.identityChanged':
     'Die Identität dieses Servers hat sich seit deiner letzten Verbindung geändert. Das passiert, wenn ein Server neu installiert wird, kann aber auch bedeuten, dass sich jemand als dieser Server ausgibt.',
+  'core.conn.identityMismatch':
+    'Dieser Server hat sich als ein Server ausgewiesen und sich danach als ein anderer bezeichnet. Kein ehrlicher Server tut das, deshalb wurde die Verbindung beendet.',
   'core.conn.notConnected': 'Keine Verbindung zum Server.',
   'core.conn.noResponse': 'Der Server hat nicht geantwortet.',
   'core.conn.brokeOff': 'Die Verbindung zum Server ist abgebrochen.',

@@ -43,6 +43,13 @@ const wearTheme = (context) =>
     if (!localStorage.getItem('schatter.settings')) localStorage.setItem('schatter.settings', JSON.stringify({ theme: id }));
   }, theme);
 
+// The app puts a handle on itself (`window.__schatter`) only on a page that asks for it before
+// it loads. The pages this test reads state from ask; the others show that nobody else gets one.
+const askForHandle = (context) =>
+  context.addInitScript(() => {
+    window.__schatterTest = true;
+  });
+
 const port = 20000 + Math.floor(Math.random() * 20000);
 const dataDir = mkdtempSync(join(tmpdir(), 'schatter-e2e-'));
 const server = spawn(
@@ -96,6 +103,7 @@ async function person(name, url, viewport = { width: 1280, height: 800 }, from =
   // Headless browsers have no screen to capture; stand in a moving picture
   // with sound for it.
   await context.addInitScript(fakeScreenCapture);
+  await askForHandle(context);
   await wearTheme(context);
   const page = await context.newPage();
   // What the page sends the server, to tell what it asks for and when.
@@ -226,8 +234,12 @@ try {
   await strangerPage.getByTestId('name-submit').click();
   await strangerPage.getByTestId('invite-input').waitFor();
   await shot(strangerPage, 'invite-required');
+  const handle = await strangerPage.evaluate(() => typeof window.__schatter);
   await stranger.close();
   step('a stranger without an invite is asked for one');
+  if (handle !== 'undefined') throw new Error('a page that did not ask for it has a handle on the app');
+  if (!(await olivia.evaluate(() => !!window.__schatter))) throw new Error('the page of the test has no handle on the app');
+  step('the app is within reach of the page only where the test asked for it');
 
   const gus = await person('Gus', inviteLink);
   step('a guest joins through the invite link');
@@ -562,6 +574,122 @@ try {
 
   const userId = (page) => page.evaluate(() => window.__schatter.identity.pub);
   const [oliviaId, gusId] = [await userId(olivia), await userId(gus)];
+
+  // --- a server that lies -------------------------------------------------
+  // Gus in another window, with what the server sends changed on the way. `lie` gets every
+  // frame and rewrites it, and may take its time; the client has to tell by itself.
+  const liedTo = async (lie) => {
+    const context = await browser.newContext({ storageState: await gus.context().storageState(), colorScheme });
+    await askForHandle(context);
+    const page = await context.newPage();
+    page.on('pageerror', (e) => {
+      throw new Error(`[lied to] page error: ${e.message}`);
+    });
+    await page.routeWebSocket(/\/ws$/, (ws) => {
+      const server = ws.connectToServer();
+      // One after the other, so that a frame held back holds back those behind it.
+      let turn = Promise.resolve();
+      server.onMessage((data) => {
+        turn = turn.then(async () => {
+          const frame = JSON.parse(data);
+          await lie(frame);
+          try {
+            ws.send(JSON.stringify(frame));
+          } catch {
+            /* the page has closed the connection or is gone */
+          }
+        });
+      });
+    });
+    // The address Gus is at: what the browser keeps for him, his key included, it keeps by address.
+    await page.goto(new URL(gus.url()).origin);
+    return page;
+  };
+
+  // The challenge proves one id; `ready` then names another, for the client to pin and sign under.
+  const pins = (page) => page.evaluate(() => localStorage.getItem('schatter.pins'));
+  const posing = await liedTo((frame) => {
+    if (frame.t === 'ready') frame.server.id = 'ab'.repeat(32);
+  });
+  await posing.getByText('then called itself another').waitFor();
+  if ((await posing.getByTestId('composer').count()) !== 0) throw new Error('the client went on with a server that changed its id');
+  if ((await pins(posing)) !== (await pins(gus))) throw new Error(`the pin was rewritten: ${await pins(posing)}`);
+  await posing.context().close();
+  step('a server that proves one identity and then names another is refused, and its pin stays');
+
+  // The original of a reply that is not loaded comes by itself, in a `messages` frame; this
+  // server gives it other words. The honest case is the reply to the anchor further up.
+  const misquoted = await liedTo((frame) => {
+    if (frame.t === 'messages') for (const m of frame.messages) m.content = 'I never said this.';
+  });
+  const misquote = messageRow(misquoted, 'Back to the anchor.').getByTestId('reply-quote');
+  await misquote.filter({ hasText: 'could not be verified' }).waitFor();
+  if ((await misquoted.getByText('I never said this.').count()) !== 0) throw new Error('words the server made up are shown as the author\'s');
+  await misquoted.context().close();
+  step('a reply does not show words the server made up for its original');
+
+  // Reaction counts that come with history are the server's word until the client has fetched
+  // the signed reactions and counted those. Olivia reacts; Gus loads the page anew.
+  const praised = messageRow(olivia, 'Back to the anchor.');
+  await praised.hover();
+  await praised.getByTestId('message-react').click();
+  await olivia.getByTestId('emoji-search').fill('thumbs up');
+  await olivia.getByTestId('emoji-picker').getByRole('button', { name: 'thumbs up' }).click();
+  await messageRow(gus, 'Back to the anchor.').getByTestId('reaction').filter({ hasText: '1' }).waitFor();
+  const sentBefore = gus.sent.length;
+  await gus.reload();
+  const counted = messageRow(gus, 'Back to the anchor.');
+  await counted.waitFor();
+  await waitFor('the reactions to be checked', async () => (await counted.getAttribute('data-reactions')) === 'checked');
+  const countedChip = counted.getByTestId('reaction');
+  if (!(await countedChip.textContent()).includes('1')) throw new Error(`one reaction was given, the chip says ${await countedChip.textContent()}`);
+  const giver = await countedChip.getAttribute('title');
+  if (giver !== 'Olivia') throw new Error(`Olivia gave the reaction, the chip names ${giver}`);
+  // Looking again, as every scroll does, asks for nothing a second time.
+  await gus.locator('.messages').evaluate((el) => {
+    el.scrollTop -= 200;
+    el.scrollTop = el.scrollHeight;
+  });
+  await gus.waitForTimeout(500);
+  const askedFor = gus.sent
+    .slice(sentBefore)
+    .map((f) => JSON.parse(f))
+    .filter((f) => f.t === 'reactions_get')
+    .map((f) => f.id);
+  if (askedFor.length === 0 || new Set(askedFor).size !== askedFor.length)
+    throw new Error(`the signed reactions were asked for ${askedFor.length} times: ${askedFor}`);
+  step('reaction counts from history are counted again from the signed reactions, once, and name who reacted');
+
+  // A server that counts more than were given, and adds a reaction nobody gave. While the signed
+  // reactions are held back both show as the server's word; once they are counted both are gone.
+  let letThrough;
+  const heldBack = new Promise((ok) => (letThrough = ok));
+  const inflated = await liedTo(async (frame) => {
+    if (frame.t === 'history') {
+      for (const m of frame.messages) {
+        if (m.reactions) m.reactions = [...m.reactions.map((r) => ({ ...r, n: 99 })), { e: '🎉', n: 7, me: false }];
+      }
+    }
+    if (frame.t === 'reactions') await heldBack;
+  });
+  const padded = messageRow(inflated, 'Back to the anchor.');
+  await padded.getByTestId('reaction').filter({ hasText: '99' }).waitFor();
+  const asServerSays = await padded.evaluate((row) => ({
+    state: row.dataset.reactions,
+    chips: [...row.querySelectorAll('[data-testid="reaction"]')].map((c) => ({
+      text: c.textContent.replace(/\s+/g, ''),
+      marked: c.classList.contains('unchecked') && c.title.startsWith('Counted by the server'),
+    })),
+  }));
+  if (asServerSays.state !== 'unchecked' || asServerSays.chips.length !== 2 || asServerSays.chips.some((c) => !c.marked))
+    throw new Error(`counts nobody checked are not marked as the server's word: ${JSON.stringify(asServerSays)}`);
+  letThrough();
+  await waitFor('the signed reactions to be counted', async () => (await padded.getAttribute('data-reactions')) === 'checked');
+  const signedOnly = (await padded.getByTestId('reaction').allTextContents()).map((c) => c.replace(/\s+/g, ''));
+  if (signedOnly.length !== 1 || !signedOnly[0].endsWith('1') || signedOnly[0].endsWith('99'))
+    throw new Error(`one reaction was signed, the message shows ${signedOnly}`);
+  await inflated.context().close();
+  step('reactions a server made up are marked as its word, and gone once the signed ones are counted');
 
   // --- a private channel --------------------------------------------------
   await olivia.getByTestId('server-menu').click();
@@ -1455,6 +1583,7 @@ try {
       isMobile: true,
     });
     await wearTheme(phone);
+    await askForHandle(phone);
     const page = await phone.newPage();
     await page.goto(inviteLink);
     await shot(page, 'welcome-phone-light');

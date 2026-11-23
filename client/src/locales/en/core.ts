@@ -12,6 +12,8 @@ export default {
   'core.conn.serverProof': 'The server could not prove its identity. Not connecting.',
   'core.conn.identityChanged':
     'The identity of this server has changed since you last connected. This happens when a server is reinstalled, but it can also mean someone is impersonating it.',
+  'core.conn.identityMismatch':
+    'This server proved to be one server and then called itself another. No honest server does that, so the connection was ended.',
   'core.conn.notConnected': 'Not connected to the server.',
   'core.conn.noResponse': 'The server did not respond.',
   'core.conn.brokeOff': 'The connection to the server broke off.',

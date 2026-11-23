@@ -454,6 +454,6 @@ Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm ins
 
 ## Known and not worth reporting
 
-No notification sound, no list of who reacted, no button to hand over ownership, channels are
-reordered with buttons instead of dragging. On a server from before `listen_only`, a listen-only
-member other than yourself still shows the "muted by moderator" icon.
+No notification sound, no button to hand over ownership, channels are reordered with buttons
+instead of dragging. On a server from before `listen_only`, a listen-only member other than
+yourself still shows the "muted by moderator" icon.
