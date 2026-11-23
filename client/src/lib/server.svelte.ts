@@ -229,6 +229,11 @@ export class ServerConn {
   private ws: WebSocket | null = null;
   private phase: 'hello' | 'auth' | 'ready' = 'hello';
   private clientNonce = '';
+  /**
+   * The server's id as the challenge of this connection proved it. `info` only ever carries this
+   * id: it is what the address is pinned to and what every signature we make or check is bound to.
+   */
+  private provenId: string | null = null;
   private retry = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
@@ -781,6 +786,7 @@ export class ServerConn {
         break;
       }
       case 'server':
+        if (!this.sameServer(msg.server)) break;
         this.info = msg.server;
         this.cachedName = msg.server.name;
         this.hooks.onInfo(this);
@@ -868,6 +874,7 @@ export class ServerConn {
       this.fatal('version', t('core.conn.protocolVersion', { server: msg.v, client: PROTOCOL_VERSION }));
       return;
     }
+    this.provenId = null;
     const proof = serverProofPayload(this.clientNonce, msg.nonce);
     if (!verify(msg.server.id, proof, msg.sig)) {
       this.fatal('server_proof', t('core.conn.serverProof'));
@@ -882,6 +889,7 @@ export class ServerConn {
       );
       return;
     }
+    this.provenId = msg.server.id;
     this.info = msg.server;
     this.cachedName = msg.server.name;
     const id = this.hooks.identity();
@@ -893,7 +901,23 @@ export class ServerConn {
     this.sendRaw(auth);
   }
 
+  /**
+   * Whether a frame after the challenge names the server the challenge proved. One that names
+   * another would have us pin that id and sign under it, which no honest server asks for: the
+   * connection ends there and the person is told, instead of the frame being passed over quietly.
+   */
+  private sameServer(server: ServerInfo | undefined): boolean {
+    const proven = this.provenId;
+    if (proven !== null && server?.id === proven) return true;
+    const live = this.phase === 'ready';
+    this.fatal('identity_mismatch', t('core.conn.identityMismatch'));
+    if (live) this.hooks.onDisconnected(this);
+    return false;
+  }
+
   private onReady(msg: Extract<ServerMsg, { t: 'ready' }>, resync = false): void {
+    const proven = this.provenId;
+    if (!this.sameServer(msg.server) || proven === null) return;
     this.phase = 'ready';
     this.retry = 0;
     this.error = null;
@@ -901,9 +925,10 @@ export class ServerConn {
     this.invite = undefined;
     this.claim = undefined;
 
+    // Pinned once the login went through, and under the id that was proven.
     const pins = loadJson<Record<string, string>>(PINS_KEY, {});
-    if (pins[this.base] !== msg.server.id) {
-      pins[this.base] = msg.server.id;
+    if (pins[this.base] !== proven) {
+      pins[this.base] = proven;
       saveJson(PINS_KEY, pins);
     }
 

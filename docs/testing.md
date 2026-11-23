@@ -9,7 +9,7 @@ permissions, direct messages, moderation), `node client/scripts/gate.check.mjs` 
 with made-up sounds), `node client/scripts/desktop.check.mjs` (the desktop offer and version rules), `pnpm --dir client check`
 (types; no style outside the design tokens; every theme readable with any accent; every text
 translated, none written into markup) and
-`node e2e/smoke.mjs` (63 steps in two to three browsers, with fake microphone and screen).
+`node e2e/smoke.mjs` (64 steps in two to three browsers, with fake microphone and screen).
 
 **Setup:** two people, or two browser profiles (a private window counts as a second person). "A" is
 the owner, "B" a plain member, "C" a third member where one is needed. Reload the page once after

@@ -545,6 +545,48 @@ try {
   const userId = (page) => page.evaluate(() => window.__schatter.identity.pub);
   const [oliviaId, gusId] = [await userId(olivia), await userId(gus)];
 
+  // --- a server that lies -------------------------------------------------
+  // Gus in another window, with what the server sends changed on the way. `lie` gets every
+  // frame and rewrites it, and may take its time; the client has to tell by itself.
+  const liedTo = async (lie) => {
+    const context = await browser.newContext({ storageState: await gus.context().storageState(), colorScheme });
+    await askForHandle(context);
+    const page = await context.newPage();
+    page.on('pageerror', (e) => {
+      throw new Error(`[lied to] page error: ${e.message}`);
+    });
+    await page.routeWebSocket(/\/ws$/, (ws) => {
+      const server = ws.connectToServer();
+      // One after the other, so that a frame held back holds back those behind it.
+      let turn = Promise.resolve();
+      server.onMessage((data) => {
+        turn = turn.then(async () => {
+          const frame = JSON.parse(data);
+          await lie(frame);
+          try {
+            ws.send(JSON.stringify(frame));
+          } catch {
+            /* the page has closed the connection or is gone */
+          }
+        });
+      });
+    });
+    // The address Gus is at: what the browser keeps for him, his key included, it keeps by address.
+    await page.goto(new URL(gus.url()).origin);
+    return page;
+  };
+
+  // The challenge proves one id; `ready` then names another, for the client to pin and sign under.
+  const pins = (page) => page.evaluate(() => localStorage.getItem('schatter.pins'));
+  const posing = await liedTo((frame) => {
+    if (frame.t === 'ready') frame.server.id = 'ab'.repeat(32);
+  });
+  await posing.getByText('then called itself another').waitFor();
+  if ((await posing.getByTestId('composer').count()) !== 0) throw new Error('the client went on with a server that changed its id');
+  if ((await pins(posing)) !== (await pins(gus))) throw new Error(`the pin was rewritten: ${await pins(posing)}`);
+  await posing.context().close();
+  step('a server that proves one identity and then names another is refused, and its pin stays');
+
   // --- a private channel --------------------------------------------------
   await olivia.getByTestId('server-menu').click();
   await olivia.getByTestId('menu-groups').click();
