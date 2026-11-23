@@ -65,13 +65,12 @@ Today `db.rs` runs one `CREATE TABLE IF NOT EXISTS` script; a column cannot be a
 - `MIGRATIONS: &[&str]`, applied in order inside one transaction each at startup.
 - A database **newer** than the binary: the server refuses to start with a clear message
   (today it would run and misbehave).
-- **Step 2 migrations are additive only**: new tables, new nullable or defaulted columns. An
-  older binary still starts on a migrated database, which is what makes
-  `schatter-rollback` in the ops runbook safe. What an old binary does *not* do on a newer
-  database is enforce newer rules (bans, channel visibility); a rollback is a short emergency
-  measure, and §13 says so.
+- An older binary does **not** start on a migrated database: it refuses it like any database
+  newer than itself. A rollback therefore means restoring the copy described next, and loses
+  what was written after the migration; §13 says so.
 - Before migrating, the server copies the database file to `schatter.db.pre-v{n}` once
-  (`VACUUM INTO`). One file, removed by the operator when satisfied.
+  (`VACUUM INTO`), next to the database; `n` is the schema version it migrates to. One file,
+  removed by the operator when satisfied.
 
 ### 2.2 Feature negotiation
 
@@ -794,8 +793,8 @@ real server; `e2e/smoke.mjs` drives Chromium. Per phase:
 - **Protocol tests** for every new frame: the happy path, wrong signature, wrong author, wrong
   role, target above actor, rate limit, oversized input, replayed `id`.
 - **Migration test:** a fixture database written by the *current* release (checked in) is
-  opened by the new binary; every row survives; then the *old* binary opens the migrated file
-  (the rollback promise of §2.1).
+  opened by the new binary; every row survives; then the *old* binary refuses the migrated file
+  and opens the `pre-v{n}` copy (the rollback of §2.1).
 - **Audience tests** (phase 5 on): for every frame type, a session that must not receive it is
   connected and asserted to stay silent. One table-driven test over all `ServerMsg` variants so
   a future variant cannot be forgotten — the test fails on an unlisted variant.
@@ -827,10 +826,10 @@ repo):
   `backup.sh` and restore cell need a second step from phase 4 on.
 - **Disk:** `--storage-quota-gb` exists because the box is at 90 % (2026-10-29). Pick it
   deliberately before enabling uploads.
-- **Deploys:** each phase migrates the schema on first start. Migrations are additive, so
-  `schatter-rollback` still works, with the stated loss: an older binary does not enforce
-  newer rules (bans from phase 1 on, private channels from phase 5 on). Roll back for minutes,
-  not days.
+- **Deploys:** each phase migrates the schema on first start. The previous binary refuses the
+  migrated database, so `schatter-rollback` has to put `schatter.db.pre-v{n}` back in the place
+  of `schatter.db` before it starts that binary. What was written since the deploy is lost, so
+  decide within minutes, not days.
 - **New flags:** `--trust-proxy`, `--max-joins-per-hour`, `--reset-owner`, `--max-upload-mb`,
   `--storage-quota-gb`, `--upload-daily-mb`, `--no-uploads`, `--camera-max-mbit`,
   `--max-video-publishers`, `--web-push`. All with environment equivalents, as today.

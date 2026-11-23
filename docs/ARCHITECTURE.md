@@ -197,8 +197,16 @@ encryption (step 4).
 
 ### Versions
 
-The schema version lives in SQLite's `user_version`; migrations only ever add,
-so the previous binary still starts on a migrated database. A server lists its
+The schema version lives in SQLite's `user_version`. A binary migrates an
+older database when it starts and refuses a newer one, so the previous binary
+does not start on a migrated database. Before migrating a database that holds
+anything, the server copies it to `schatter.db.pre-v{n}` next to it (`n` is
+the version it migrates to; an existing copy is kept). Going back means
+stopping the server, putting that copy in the place of `schatter.db` (and
+removing `schatter.db-wal` and `schatter.db-shm`, should they be left over)
+and starting the previous binary; what was written after the migration is
+lost.
+A server lists its
 capabilities in `features` (in `/api/info` and the handshake) and a client
 offers only what is listed, because one client talks to servers of many
 versions.

@@ -61,9 +61,12 @@ CREATE TABLE IF NOT EXISTS invites (
 "#;
 
 /// Schema migrations, applied in order; `PRAGMA user_version` is the number
-/// of the last one applied. Only ever append, and only additive changes
-/// (new tables, new nullable or defaulted columns): an older binary must
-/// still start on a migrated database so that a rollback works.
+/// of the last one applied. Only ever append: a script that has run
+/// somewhere is never changed. There is no way back through them. A binary
+/// refuses a database with a higher number than it knows (`migrate`), so
+/// going back to an older binary means putting back the copy the server
+/// made before it migrated (`backup_before_migration`), and losing what
+/// was written since.
 const MIGRATIONS: &[&str] = &[
     SCHEMA,
     // 2: former members, invite accountability, signed message metadata,
@@ -2068,7 +2071,10 @@ fn migrate(conn: &mut Connection, path: Option<&Path>, migrations: &[&str]) -> R
 }
 
 /// One copy of the database as it was, next to it, kept until the operator
-/// removes it. An existing copy is left alone: it is the older state.
+/// removes it: the database's name with `.pre-v{latest}` added, where
+/// `latest` is the schema version being migrated to (`schatter.db.pre-v9`,
+/// say, in the data directory). An existing copy is left alone: it is the
+/// older state. This copy is what a rollback restores.
 fn backup_before_migration(conn: &Connection, path: &Path, latest: usize) -> Result<()> {
     let mut name = path.as_os_str().to_owned();
     name.push(format!(".pre-v{latest}"));
@@ -2511,6 +2517,44 @@ mod tests {
             .unwrap();
         let refused = Db::open(&path).err().unwrap().to_string();
         assert!(refused.contains("newer Schatter"), "{refused}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What a rollback is: the binary from before does not take the
+    /// migrated database, and does take the copy made before migrating.
+    #[test]
+    fn the_previous_binary_starts_on_the_copy_not_on_the_migrated_database() {
+        let dir =
+            std::env::temp_dir().join(format!("schatter-db-{}", crate::auth::random_hex::<8>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("schatter.db");
+
+        // A binary that knew one migration less wrote this.
+        let previous = &MIGRATIONS[..MIGRATIONS.len() - 1];
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            migrate(&mut conn, Some(&path), previous).unwrap();
+            conn.execute(
+                "INSERT INTO users (id, name, role, joined_at) VALUES ('u', 'Ada', 'owner', 1)",
+                [],
+            )
+            .unwrap();
+        }
+        drop(Db::open(&path).unwrap());
+
+        let mut migrated = Connection::open(&path).unwrap();
+        let refused = migrate(&mut migrated, Some(&path), previous)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("newer Schatter"), "{refused}");
+
+        let copy = dir.join(format!("schatter.db.pre-v{}", MIGRATIONS.len()));
+        let mut restored = Connection::open(&copy).unwrap();
+        migrate(&mut restored, Some(&copy), previous).unwrap();
+        let name: String = restored
+            .query_row("SELECT name FROM users", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(name, "Ada");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
