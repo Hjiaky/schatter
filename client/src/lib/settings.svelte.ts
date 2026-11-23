@@ -44,6 +44,9 @@ export interface SettingsData {
   faces: boolean;
   /** The server's picture above the channel list is folded away. */
   bannerFolded: boolean;
+  /** The list of direct messages is folded away, and the list of archived ones. */
+  dmsFolded: boolean;
+  archiveFolded: boolean;
   /** Loudness 0..1 of what the soundboard plays, for us and for the others. */
   soundVolume: number;
   /** Show system notifications for new messages while the window is away. */
@@ -96,6 +99,8 @@ const defaults: SettingsData = {
   cueVolume: 0.6,
   faces: true,
   bannerFolded: false,
+  dmsFolded: false,
+  archiveFolded: true,
   soundVolume: 0.6,
   notifications: false,
   notifyPreview: true,

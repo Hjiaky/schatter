@@ -281,6 +281,10 @@ Built 2026-11-17, not deployed. A program played a test tone; nobody has heard i
   nowhere: not in the list, not in the log.
 - [ ] **Notice.** The start of a conversation says that it is private from members and readable by
   whoever runs the server.
+- [ ] **Archive on two devices.** B is logged in twice (app and browser, or two browsers) and
+  archives the conversation with C in one: it moves under "Archived" in both, C notices nothing.
+  C writes: it is back in the list in both. On a phone the archive button is on the row without
+  pressing anything, and both lists fold and unfold while a conversation in them is open.
 
 ## Files
 

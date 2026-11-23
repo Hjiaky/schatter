@@ -110,6 +110,72 @@
   }
 </script>
 
+<!--
+  The direct messages, or the ones that were put away. A folded list shows none of its rows, the
+  open conversation included (it stays open in the chat), so the control answers every time; what
+  is unread in the rows it hides is counted on the head instead.
+-->
+{#snippet dmSection(on: ServerConn, kind: 'dms' | 'archive', list: Channel[])}
+  {#if list.length > 0}
+    {@const archive = kind === 'archive'}
+    {@const folded = archive ? app.settings.data.archiveFolded : app.settings.data.dmsFolded}
+    {@const pings = list.reduce((sum, c) => sum + (on.mentions[c.id] ?? 0), 0)}
+    <section aria-label={t(archive ? 'sidebar.section.archivedDms' : 'sidebar.section.directMessages')}>
+      <div class="section-head">
+        <button
+          class="fold-head"
+          class:folded
+          data-testid="{kind}-fold"
+          aria-expanded={!folded}
+          onclick={() => {
+            if (archive) app.settings.data.archiveFolded = !folded;
+            else app.settings.data.dmsFolded = !folded;
+            app.settings.save();
+          }}
+        >
+          <span class="label">{t(archive ? 'sidebar.section.archived' : 'sidebar.section.directMessages')}</span>
+          <span class="fold-mark"><Icon name="chevron" size={14} /></span>
+          {#if folded && pings}
+            <span class="count" data-testid="{kind}-fold-badge" aria-label={tn('sidebar.mentions', pings)}>{pings}</span>
+          {:else if folded && list.some((c) => on.isUnread(c))}
+            <span class="dot" data-testid="{kind}-fold-unread" aria-label={t('sidebar.unread')}></span>
+          {/if}
+        </button>
+      </div>
+      {#if !folded}
+        {#each list as c (c.id)}
+          {@const name = on.channelLabel(c)}
+          <div class="row" class:active={c.id === on.activeChannel} class:unread={on.isUnread(c)}>
+            <button
+              class="channel"
+              data-testid="dm-{c.peer}"
+              aria-current={c.id === on.activeChannel ? 'page' : undefined}
+              onclick={() => app.selectChannel(on, c.id)}
+            >
+              <Avatar id={c.peer ?? ''} {name} size={20} src={on.avatarOf(c.peer ?? '')} />
+              <span class="truncate">{name}</span>
+              {#if on.mentions[c.id]}
+                <span class="count" data-testid="dm-badge">{on.mentions[c.id]}</span>
+              {:else if on.isUnread(c)}<span class="dot" aria-label={t('sidebar.unread')}></span>{/if}
+            </button>
+            {#if on.has('archive')}
+              <button
+                class="icon-btn reveal"
+                aria-label={t(archive ? 'sidebar.dm.unarchive' : 'sidebar.dm.archive', { name })}
+                title={t(archive ? 'sidebar.dm.unarchiveShort' : 'sidebar.dm.archiveShort')}
+                data-testid="dm-{archive ? 'unarchive' : 'archive'}-{c.peer}"
+                onclick={() => on.setArchived(c.id, !archive)}
+              >
+                <Icon name={archive ? 'unarchive' : 'archive'} size={16} />
+              </button>
+            {/if}
+          </div>
+        {/each}
+      {/if}
+    </section>
+  {/if}
+{/snippet}
+
 <div class="sidebar">
   <header>
     {#if conn}
@@ -246,29 +312,8 @@
 
   <div class="channels scroll">
     {#if conn && ready}
-      {#if conn.dmChannels.length > 0}
-        <section aria-label={t('sidebar.section.directMessages')}>
-          <div class="section-head">
-            <span class="label">{t('sidebar.section.directMessages')}</span>
-          </div>
-          {#each conn.dmChannels as c (c.id)}
-            <div class="row" class:active={c.id === conn.activeChannel} class:unread={conn.isUnread(c)}>
-              <button
-                class="channel"
-                data-testid="dm-{c.peer}"
-                aria-current={c.id === conn.activeChannel ? 'page' : undefined}
-                onclick={() => app.selectChannel(conn, c.id)}
-              >
-                <Avatar id={c.peer ?? ''} name={conn.channelLabel(c)} size={20} src={conn.avatarOf(c.peer ?? '')} />
-                <span class="truncate">{conn.channelLabel(c)}</span>
-                {#if conn.mentions[c.id]}
-                  <span class="count" data-testid="dm-badge">{conn.mentions[c.id]}</span>
-                {:else if conn.isUnread(c)}<span class="dot" aria-label={t('sidebar.unread')}></span>{/if}
-              </button>
-            </div>
-          {/each}
-        </section>
-      {/if}
+      {@render dmSection(conn, 'dms', conn.dmChannels)}
+      {@render dmSection(conn, 'archive', conn.archivedDms)}
       <section aria-label={t('sidebar.section.textChannels')}>
         <div class="section-head">
           <span class="label">{t('sidebar.section.text')}</span>
@@ -737,6 +782,31 @@
     justify-content: space-between;
     height: var(--h-icon);
     padding-left: var(--s2);
+  }
+
+  /* The head of a list that folds: the whole line is the control. */
+  .fold-head {
+    flex: 1;
+    min-width: 0;
+    align-self: stretch;
+    display: flex;
+    align-items: center;
+    gap: var(--s1);
+    padding-right: var(--s2);
+    border-radius: var(--radius-s);
+  }
+
+  .fold-mark {
+    color: var(--text-3);
+    transition: transform var(--dur) var(--ease);
+  }
+
+  .fold-head.folded .fold-mark {
+    transform: rotate(-90deg);
+  }
+
+  .fold-head:hover .label {
+    color: var(--text-2);
   }
 
   .row {

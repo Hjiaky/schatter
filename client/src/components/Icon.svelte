@@ -18,6 +18,8 @@
     warning: 'M12 3.5 2.5 20h19L12 3.5zM12 10v4.5M12 17.2v.3',
     check: 'M5 12.5l4.5 4.5L19 7.5',
     trash: 'M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13',
+    archive: 'M4 5h16v4H4zM5.5 9v10h13V9M10 13h4',
+    unarchive: 'M4 5h16v4H4zM5.5 9v10h13V9M12 17v-5M9.5 14.5 12 12l2.5 2.5',
     download: 'M12 4v11M7 11l5 5 5-5M5 20h14',
     upload: 'M12 16V5M7 9l5-5 5 5M5 20h14',
     send: 'M4 12 20 4l-6 16-3-7-7-1z',

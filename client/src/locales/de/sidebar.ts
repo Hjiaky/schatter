@@ -24,6 +24,12 @@ const de: Record<keyof typeof en, string> = {
 
   // Sections and channels.
   'sidebar.section.directMessages': 'Direktnachrichten',
+  'sidebar.section.archived': 'Archiviert',
+  'sidebar.section.archivedDms': 'Archivierte Direktnachrichten',
+  'sidebar.dm.archive': 'Unterhaltung mit {name} archivieren',
+  'sidebar.dm.archiveShort': 'Archivieren',
+  'sidebar.dm.unarchive': 'Unterhaltung mit {name} aus dem Archiv holen',
+  'sidebar.dm.unarchiveShort': 'Aus dem Archiv holen',
   'sidebar.section.text': 'Textkanäle',
   'sidebar.section.textChannels': 'Textkanäle',
   'sidebar.section.voice': 'Sprachkanäle',

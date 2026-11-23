@@ -255,6 +255,11 @@ INSERT OR IGNORE INTO channel_acl (channel, perm, subject)
 DELETE FROM channel_acl
     WHERE subject IN (SELECT 'u:' || id FROM users WHERE status != 'member');
 "#,
+    // 13: a conversation one of its two members has put away. The value is
+    // the newest message they had of it then; no row is added for it.
+    r#"
+ALTER TABLE dm_members ADD COLUMN archived INTEGER;
+"#,
 ];
 
 /// Entries of the audit log read at most to fill one page of it.
@@ -1051,7 +1056,7 @@ impl Db {
             "SELECT mine.channel, theirs.user,
                     COALESCE((SELECT MAX(seq) FROM messages m
                               WHERE m.channel_id = mine.channel AND m.del_ts IS NULL), 0),
-                    rs.seq
+                    rs.seq, mine.archived
              FROM dm_members mine
              JOIN dm_members theirs ON theirs.channel = mine.channel AND theirs.user != mine.user
              LEFT JOIN read_state rs ON rs.user = mine.user AND rs.channel = mine.channel
@@ -1063,9 +1068,36 @@ impl Db {
                 peer: r.get(1)?,
                 last_seq: r.get(2)?,
                 read_seq: r.get(3)?,
+                archived: r.get(4)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Puts a conversation away for `user` (`upto`: the newest message they
+    /// have of it), or takes it out again (`None`). The mark is never past
+    /// the newest message there is in the conversation, deleted ones
+    /// included: those a client may have seen, and the newest message of
+    /// the whole server is nothing a member is told. Returns whether
+    /// anything changed: not if it already stood so, and not if `user` is
+    /// not part of the conversation.
+    pub fn set_dm_archived(&self, channel: &str, user: &str, upto: Option<i64>) -> Result<bool> {
+        let conn = self.conn();
+        let changed = match upto {
+            Some(seq) => conn.execute(
+                "UPDATE dm_members SET archived = MIN(?3, newest.seq)
+                 FROM (SELECT COALESCE(MAX(seq), 0) AS seq FROM messages
+                       WHERE channel_id = ?1) AS newest
+                 WHERE channel = ?1 AND user = ?2 AND archived IS NOT MIN(?3, newest.seq)",
+                params![channel, user, seq.max(0)],
+            )?,
+            None => conn.execute(
+                "UPDATE dm_members SET archived = NULL
+                 WHERE channel = ?1 AND user = ?2 AND archived IS NOT NULL",
+                [channel, user],
+            )?,
+        };
+        Ok(changed > 0)
     }
 
     pub fn set_block(&self, user: &str, blocked: &str, on: bool) -> Result<()> {

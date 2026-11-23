@@ -1895,6 +1895,169 @@ async fn direct_messages_belong_to_two_people() {
 }
 
 /// `GET path` over plain HTTP: the response head and the body.
+impl Client {
+    /// Fails if a `dm` frame arrives before the answer to a request sent
+    /// now, which a member is refused: whatever was asked before has been
+    /// dealt with by then.
+    async fn told_no_dm(&mut self) {
+        self.send(json!({"t": "invite_list"})).await;
+        loop {
+            let frame = self.recv().await;
+            assert_ne!(frame["t"], "dm", "{frame}");
+            if frame["t"] == "error" {
+                assert_eq!(frame["code"], "forbidden", "{frame}");
+                return;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_conversation_is_put_away_by_one_of_the_two_until_more_is_written() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    let general = channel_id(&ready, "text");
+    let features = ready["server"]["features"].as_array().unwrap();
+    assert!(features.contains(&json!("archive")));
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let archive =
+        |channel: &str, on: bool| json!({"t": "dm_archive", "channel": channel, "on": on});
+
+    mia.send(json!({"t": "dm_open", "user": max.id})).await;
+    let dm = mia.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    mia.say(&dm, "putawayputaway01", "hi").await;
+    let first = mia.recv_t("message").await["m"]["seq"].as_i64().unwrap();
+    assert!(max.recv_t("dm").await["dm"].get("archived").is_none());
+    // Mia is here twice.
+    let (mut phone, _) = again(&server, &mia.key, "Mia").await;
+
+    // She puts the conversation away: both her connections are told, with
+    // the newest message as the mark, and Max is not.
+    mia.send(archive(&dm, true)).await;
+    for device in [&mut mia, &mut phone] {
+        let told = device.recv_t("dm").await;
+        assert_eq!(told["dm"]["channel"], dm.as_str());
+        assert_eq!(told["dm"]["last_seq"], first);
+        assert_eq!(told["dm"]["archived"], first);
+    }
+    max.expect_no("dm").await;
+
+    // Asking for what already holds tells nobody.
+    phone.send(archive(&dm, true)).await;
+    phone.told_no_dm().await;
+    mia.told_no_dm().await;
+
+    // It is kept, for her and not for him.
+    let (_, ready) = again(&server, &mia.key, "Mia").await;
+    assert_eq!(ready["dms"][0]["archived"], first);
+    let (_, ready) = again(&server, &max.key, "Max").await;
+    assert_eq!(ready["dms"][0]["channel"], dm.as_str());
+    assert!(ready["dms"][0].get("archived").is_none());
+
+    // What is written afterwards is newer than the mark, which is how a
+    // client tells that the conversation is back. The mark itself stays.
+    max.say(&dm, "putawayputaway02", "still there?").await;
+    let second = mia.recv_t("message").await["m"]["seq"].as_i64().unwrap();
+    phone.recv_t("message").await;
+    assert!(second > first);
+    let (_, ready) = again(&server, &mia.key, "Mia").await;
+    assert_eq!(ready["dms"][0]["last_seq"], second);
+    assert_eq!(ready["dms"][0]["archived"], first);
+
+    // Put away once more, the mark moves up. A deleted message counts for
+    // it: a client that saw the message must not find the mark behind it.
+    mia.say(&dm, "putawayputaway03", "never mind").await;
+    let third = mia.recv_t("message").await["m"]["seq"].as_i64().unwrap();
+    mia.delete(&dm, "putawayputaway03").await;
+    mia.recv_t("deleted").await;
+    phone.send(archive(&dm, true)).await;
+    for device in [&mut mia, &mut phone] {
+        let told = device.recv_t("dm").await;
+        assert_eq!(told["dm"]["last_seq"], second);
+        assert_eq!(told["dm"]["archived"], third);
+    }
+
+    // Put away up to what a client had when it asked: a message that
+    // arrived meanwhile is past the mark, and the conversation is back at
+    // once. A number from nowhere ends at the newest message there is.
+    for (seq, mark) in [
+        (json!(first), first),
+        (json!(-5), 0),
+        (json!(i64::MAX), third),
+        (json!(second), second),
+    ] {
+        mia.send(json!({"t": "dm_archive", "channel": dm, "on": true, "seq": seq}))
+            .await;
+        for device in [&mut mia, &mut phone] {
+            let told = device.recv_t("dm").await;
+            assert_eq!(told["dm"]["last_seq"], second);
+            assert_eq!(told["dm"]["archived"], mark, "{seq}");
+        }
+    }
+    mia.send(json!({"t": "dm_archive", "channel": dm, "on": true, "seq": second}))
+        .await;
+    mia.told_no_dm().await;
+
+    // Taken out again, once.
+    mia.send(archive(&dm, false)).await;
+    for device in [&mut mia, &mut phone] {
+        assert!(device.recv_t("dm").await["dm"].get("archived").is_none());
+    }
+    mia.send(archive(&dm, false)).await;
+    mia.told_no_dm().await;
+    phone.told_no_dm().await;
+
+    // Only one's own conversation: to the owner it is not there, and
+    // neither is a channel, or an id that is none.
+    owner.send(archive(&dm, true)).await;
+    assert_eq!(owner.recv_t("error").await["code"], "not_found");
+    let long = "a".repeat(100_000);
+    for channel in [general.as_str(), "", &dm.to_uppercase(), &dm[1..], &long] {
+        mia.send(archive(channel, true)).await;
+        let refused = mia.recv_t("error").await;
+        assert_eq!(refused["code"], "not_found", "{refused}");
+        assert!(refused["message"].as_str().unwrap().len() < 200);
+    }
+    for frame in [
+        json!({"t": "dm_archive", "channel": dm, "on": "yes"}),
+        json!({"t": "dm_archive", "channel": dm}),
+        json!({"t": "dm_archive", "channel": dm, "on": true, "seq": "1"}),
+        json!({"t": "dm_archive", "channel": dm, "on": true, "seq": 1.5}),
+        json!({"t": "dm_archive", "channel": dm, "on": true, "seq": 1e30}),
+        json!({"t": "dm_archive", "channel": [dm], "on": true}),
+        json!({"t": "dm_archive", "on": true}),
+    ] {
+        mia.send(frame).await;
+        assert_eq!(mia.recv_t("error").await["code"], "bad_request");
+    }
+    mia.told_no_dm().await;
+    max.expect_no("dm").await;
+    let (_, ready) = again(&server, &mia.key, "Mia").await;
+    assert!(ready["dms"][0].get("archived").is_none());
+
+    // It is on the budget for settings, which her connections share.
+    for n in 0..25 {
+        mia.send(archive(&dm, n % 2 == 0)).await;
+    }
+    for n in 0..25 {
+        phone.send(archive(&dm, n % 2 == 1)).await;
+    }
+    phone.send(json!({"t": "invite_list"})).await;
+    let mut refused = 0;
+    loop {
+        let frame = phone.recv().await;
+        if frame["t"] == "error" && frame["code"] == "rate_limited" {
+            refused += 1;
+        } else if frame["t"] == "error" {
+            break;
+        }
+    }
+    assert!(refused >= 10, "only {refused} of 25 were refused");
+}
+
 async fn http_get(server: &TestServer, path: &str) -> (String, Vec<u8>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut tcp = tokio::net::TcpStream::connect(server.addr).await.unwrap();
@@ -4374,7 +4537,9 @@ fn some_frame(rng: &mut Rng, known: &Known, who: &Client) -> String {
                 43 => json!({"t": "history", "channel": channel, "before": 50, "limit": 20}),
                 44 => json!({"t": "history", "channel": channel, "around": message, "after": 1}),
                 45 => json!({"t": "messages_get", "channel": channel, "ids": [message, id]}),
-                46 => json!({"t": "dm_open", "user": user}),
+                46 if rng.chance(60) => json!({"t": "dm_open", "user": user}),
+                46 => json!({"t": "dm_archive", "on": rng.chance(50), "seq": rng.below(50),
+                             "channel": auth::dm_channel_id(sid, &who.id, &user)}),
                 47 => json!({"t": "block", "user": user, "on": rng.chance(50)}),
                 48 => json!({"t": "dm_policy", "allow": rng.pick(&["everyone", "nobody"])}),
                 49 => json!({"t": "acl_get", "channel": channel}),

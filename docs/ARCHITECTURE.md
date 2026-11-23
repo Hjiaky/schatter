@@ -213,6 +213,17 @@ not reach into it. It is still stored in plain text on the server, and the
 client says so where the conversation starts; that changes with end-to-end
 encryption (step 4).
 
+Either of the two can put the conversation away for themselves (`dm_archive`,
+feature `archive`). The server keeps it with their membership of the
+conversation, as the `seq` of the newest message they had of it at that
+moment (the client names it, and the server lets it be no later than the
+newest message the conversation has), so it adds no row and follows the
+person to their other devices; only those are told, with a `dm` frame, and
+only when something changed. A conversation counts as archived for as long as
+nothing newer than that mark is in it (`dm.archived` against `dm.last_seq`):
+a message from either side brings it back without the server writing
+anything, one that crossed with the request included.
+
 ### Versions
 
 The schema version lives in SQLite's `user_version`. A binary migrates an
