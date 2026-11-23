@@ -167,17 +167,29 @@ try {
   const olivia = await person('Olivia', claimLink);
   step('first visitor claims the server with the link from the log');
 
+  // Every link made is a door that stays open, so the dialog makes none by being looked at:
+  // not when it opens and not when its options are turned, only when its button is pressed.
+  const invitesAsked = () => olivia.sent.filter((frame) => frame.includes('invite_create')).length;
   await olivia.getByTestId('server-menu').click();
   await olivia.getByTestId('menu-invite').click();
+  await olivia.getByTestId('invite-uses').selectOption('1');
+  await olivia.getByTestId('invite-uses').selectOption('0');
+  await olivia.getByTestId('invite-create').waitFor();
+  await olivia.waitForTimeout(200);
+  if (invitesAsked() !== 0 || (await olivia.getByTestId('invite-link').inputValue()) !== '') {
+    throw new Error('the invite dialog made a link nobody asked for');
+  }
+  await olivia.getByTestId('invite-create').click();
   const inviteLink = await waitFor('an invite link', async () => {
     const value = await olivia.getByTestId('invite-link').inputValue();
     return value.includes('#invite=') ? value : null;
   });
+  await olivia.getByTestId('invite-copy').waitFor();
   await olivia.keyboard.press('Escape');
-  step('owner creates an invite link');
+  step('owner creates an invite link, and only by asking for one');
 
-  // Every link made is a door that stays open: asking again hands out the
-  // one that is there, and only other options make another.
+  // Asking again hands out the one that is there, and only other options
+  // make another: those turn the link shown back into the button.
   await olivia.getByTestId('server-menu').click();
   await olivia.getByTestId('menu-invite').click();
   const again = await waitFor('the invite link again', async () => {
@@ -185,6 +197,14 @@ try {
     return value.includes('#invite=') ? value : null;
   });
   if (again !== inviteLink) throw new Error(`a second link was made: ${again} after ${inviteLink}`);
+  await olivia.getByTestId('invite-expires').selectOption('3600');
+  await olivia.getByTestId('invite-create').waitFor();
+  if ((await olivia.getByTestId('invite-link').inputValue()) !== '') throw new Error('the link for other options is still shown');
+  await olivia.getByTestId('invite-expires').selectOption('604800');
+  await olivia.getByTestId('invite-copy').waitFor();
+  if ((await olivia.getByTestId('invite-link').inputValue()) !== inviteLink || invitesAsked() !== 1) {
+    throw new Error(`${invitesAsked()} links were asked for where one was made`);
+  }
   await olivia.keyboard.press('Escape');
   step('opening the invite dialog again offers the same link');
 

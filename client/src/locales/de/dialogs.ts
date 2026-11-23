@@ -8,6 +8,7 @@ const de: Record<keyof typeof en, string> = {
   'dialogs.invite.lead': 'Wer diesen Link hat, kann {name} beitreten',
   'dialogs.invite.linkLabel': 'Einladungslink',
   'dialogs.invite.noLink': 'Kein Link',
+  'dialogs.invite.create': 'Link erstellen',
   'dialogs.invite.creating': 'Link wird erstellt',
   'dialogs.invite.expiresLabel': 'Läuft ab',
   'dialogs.invite.expiresHour': 'In einer Stunde',

@@ -7,6 +7,7 @@ export default {
   'dialogs.invite.lead': 'Anyone with this link can join {name}',
   'dialogs.invite.linkLabel': 'Invite link',
   'dialogs.invite.noLink': 'No link',
+  'dialogs.invite.create': 'Create link',
   'dialogs.invite.creating': 'Creating a link',
   'dialogs.invite.expiresLabel': 'Expires',
   'dialogs.invite.expiresHour': 'In an hour',
