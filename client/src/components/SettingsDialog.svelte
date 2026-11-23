@@ -319,9 +319,9 @@
             {/if}
           </form>
           <div class="line picture">
-            <Avatar id={app.identity.pub} name={app.identity.name} size={56} src={app.avatar ?? undefined} />
+            <Avatar id={app.identity.pub} name={app.identity.name} size={56} src={app.picture} />
             <button class="btn" data-testid="avatar-choose" onclick={() => pictureInput?.click()}>{t('settings.picture.choose')}</button>
-            {#if app.avatar}
+            {#if app.picture}
               <button class="btn quiet" data-testid="avatar-remove" onclick={() => app.setAvatar(null)}>{t('common.remove')}</button>
             {/if}
             <input

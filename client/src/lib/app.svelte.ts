@@ -61,7 +61,7 @@ export class App {
     onReady: (conn) => {
       void this.checkUpdate();
       this.voice.onConnReady(conn);
-      // The picture goes with the identity: a server that has none of us yet gets it.
+      // The picture kept here is this identity's: a server that has none of us yet gets it.
       if (this.avatar && !conn.me?.avatar) conn.setAvatar(this.avatar);
     },
     onDisconnected: (conn) => this.voice.onConnDisconnected(conn),
@@ -348,8 +348,24 @@ export class App {
   /** Our own soundboard buttons; they stay in this browser. */
   sounds = new LocalSounds();
 
-  /** Our own picture as a `data:` URL; kept here so every server we join gets it. */
+  /**
+   * Our own picture as a `data:` URL, as it was last chosen in this browser; kept so that a
+   * server we join later gets it too. It belongs to the identity it was chosen for and is
+   * dropped when another one is imported. The identity file does not carry it: the servers do.
+   */
   avatar = $state<string | null>(loadJson<string | null>(AVATAR_KEY, null));
+
+  /**
+   * Our picture as we are shown it: what the server looked at holds of us, which is what the
+   * others there see, also when it was chosen on another device. The copy kept here stands in
+   * where that server has none.
+   */
+  get picture(): string | undefined {
+    const conn = this.active;
+    // While reconnecting after an import, `me` is still who we were.
+    const held = conn?.me?.id === this.identity.pub ? conn.pictureUrl(conn.me.avatar) : undefined;
+    return held ?? this.avatar ?? undefined;
+  }
 
   /** Set or remove the picture here and on every connected server. Throws with the reason. */
   async setAvatar(file: File | null): Promise<void> {
@@ -396,6 +412,11 @@ export class App {
     const next = importIdentity(text);
     if (!next.name) next.name = this.identity.name;
     this.voice.leave();
+    if (next.pub !== this.identity.pub) {
+      // The picture kept here was chosen for the identity that goes; it is not the new one's to wear.
+      this.avatar = null;
+      saveJson(AVATAR_KEY, null);
+    }
     this.identity = next;
     saveIdentity(next);
     if (this.started) {

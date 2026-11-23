@@ -1199,6 +1199,35 @@ try {
   await gus.getByText('You were removed from this server. Reason: enough').waitFor();
   step('a kicked person is disconnected and told why');
 
+  // The browser Gus sat at takes another identity. The picture kept in it was chosen for
+  // Gus: the newcomer does not wear it, here or for the others, and it is not sent for them.
+  const sentAsGus = gus.sent.length;
+  await gus.getByTestId('open-settings').click();
+  await gus.getByTestId('settings-tab-profile').click();
+  await gus.getByTestId('avatar-remove').waitFor();
+  await gus.getByTestId('identity-file').setInputFiles({
+    name: 'hedda.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ type: 'schatter-identity', v: 1, secret: '5a'.repeat(32), name: 'Hedda' })),
+  });
+  await gus.getByTestId('avatar-remove').waitFor({ state: 'detached' });
+  await gus.keyboard.press('Escape');
+  await gus.getByTestId('invite-input').fill(inviteLink);
+  await gus.getByTestId('invite-submit').click();
+  await gus.getByTestId('composer').waitFor();
+  const heddaId = await userId(gus);
+  if (heddaId === gusId) throw new Error('the identity was not replaced');
+  // A message there and back: whatever the page sends on arriving has been sent by then.
+  await say(gus, 'A new face.');
+  await messageRow(olivia, 'A new face.').waitFor();
+  if (gus.sent.slice(sentAsGus).some((frame) => frame.includes('"set_avatar"'))) {
+    throw new Error('the picture of the identity before was sent for the imported one');
+  }
+  if ((await gus.locator('[data-testid="open-settings"] img').count()) > 0 || (await olivia.locator(`[data-testid="member-${heddaId}"] img`).count()) > 0) {
+    throw new Error('the imported identity is shown with the picture of the one before');
+  }
+  step('an imported identity does not get the picture of the one before');
+
   // Someone whose microphone hears nothing but a keyboard: the level passes
   // the threshold again and again, and the gate stays shut all the same, or
   // nearly: Chromium's noise suppression makes a click now and then look like

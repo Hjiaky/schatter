@@ -573,7 +573,7 @@
       id={app.identity.pub}
       name={app.identity.name}
       size={32}
-      src={app.avatar ?? conn?.pictureUrl(conn.me?.avatar)}
+      src={app.picture}
       speaking={!!voice.conn?.me && !!voice.speaking[voice.conn.me.id]}
     />
     <span class="truncate">{app.identity.name}</span>
