@@ -5,6 +5,9 @@ members = ["server"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+# The dependencies in Cargo.lock ask for 1.89 (str0m, rusqlite); the code
+# itself needs 1.88 for let chains.
+rust-version = "1.89"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/hjiaky/schatter"
 

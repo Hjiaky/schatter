@@ -36,7 +36,7 @@ but many everyday features are still missing. See the
 
 ## Run it
 
-You need Rust (1.85+), a C compiler, Node.js (20+) and pnpm.
+You need Rust (1.89+), a C compiler, Node.js (22.18+) and pnpm.
 
 ```bash
 pnpm --dir client install
@@ -174,26 +174,60 @@ cargo test
 ```
 
 ```bash
-node e2e/smoke.mjs
+pnpm --dir client check
 ```
 
 ```bash
-pnpm --dir client check
+pnpm --dir client test
 ```
 
 `cargo test` covers the protocol with real WebSocket clients, a real TLS
 handshake, and thousands of malformed inputs to the voice engine. The server
 is written for clients that do not behave, since anyone can write one: the
 rules a change to it is held to are in
-[Clients are not trusted](docs/ARCHITECTURE.md#clients-are-not-trusted). The end-to-end script drives Chromium through claiming a server,
-inviting, chatting and a three-person voice call, and checks that audio
-actually arrives (needs Playwright, a built client and a built server).
+[Clients are not trusted](docs/ARCHITECTURE.md#clients-are-not-trusted).
+`pnpm --dir client test` runs the checks of the client that need no browser:
+how messages are formatted, file names and what is taken out of a photo, the
+offer of the desktop app, and the voice gate with made-up sound. Three of them
+import TypeScript files as they are, which Node does without a flag from 22.18
+on; that is where the Node version above comes from.
 `pnpm --dir client check` checks the types and holds the stylesheets to the design
 tokens and every theme to readable contrast; how the client looks, and how to add
 a theme, is in [docs/design/identity.md](docs/design/identity.md). The client speaks English
 and German and follows the browser's language unless the settings say otherwise; the same
 check holds every text to its translations, and how to add a language is in
 [Languages](docs/ARCHITECTURE.md#languages).
+
+The browser test starts a server and drives Chromium through claiming it,
+inviting, chatting and a three-person voice call, and checks that audio
+actually arrives. It needs Playwright, in the version `e2e/package.json`
+names, and the Chromium that belongs to it. Once:
+
+```bash
+pnpm --dir e2e install --frozen-lockfile
+```
+
+```bash
+pnpm --dir e2e exec playwright install chromium
+```
+
+(`playwright install --with-deps chromium` also installs the system libraries
+that Chromium needs.) Then, with the client and the server built:
+
+```bash
+pnpm --dir client build
+```
+
+```bash
+cargo build
+```
+
+```bash
+node e2e/smoke.mjs
+```
+
+The test runs `target/release/schatter` if there is one and the debug build
+otherwise; `SCHATTER_BIN` names another binary.
 
 ## How it works
 

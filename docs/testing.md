@@ -5,11 +5,18 @@ cannot be automated (sound, pictures, system notifications). Tick a line when it
 hosted server; write the date and what went wrong under it when it did not.
 
 Automated, and not repeated here: `cargo test -p schatter-server` (rules of the protocol,
-permissions, direct messages, moderation), `node client/scripts/gate.check.mjs` (the voice gate
-with made-up sounds), `node client/scripts/desktop.check.mjs` (the desktop offer and version rules), `pnpm --dir client check`
+permissions, direct messages, moderation), `pnpm --dir client test` (the four checks in
+`client/scripts/` that are not part of `check`: `markup.check.mjs`, how a message is formatted;
+`files.check.mjs`, file names and what is taken out of a photo; `desktop.check.mjs`, the desktop
+offer and version rules; `gate.check.mjs`, the voice gate with made-up sounds), `pnpm --dir client check`
 (types; no style outside the design tokens; every theme readable with any accent; every text
 translated, none written into markup) and
 `node e2e/smoke.mjs` (62 steps in two to three browsers, with fake microphone and screen).
+
+The browser test needs Playwright and its Chromium, once: `pnpm --dir e2e install
+--frozen-lockfile`, then `pnpm --dir e2e exec playwright install chromium`. `e2e/package.json`
+names the version. It also needs the client and the server built (`pnpm --dir client build`,
+`cargo build`).
 
 **Setup:** two people, or two browser profiles (a private window counts as a second person). "A" is
 the owner, "B" a plain member, "C" a third member where one is needed. Reload the page once after
