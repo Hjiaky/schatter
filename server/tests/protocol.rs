@@ -1923,6 +1923,70 @@ async fn pictures_and_who_is_connected_how() {
     assert_eq!(mia.recv_t("error").await["code"], "not_found");
 }
 
+/// Whoever connects is told about themselves what everyone else is told
+/// about them: `me` in `ready`, their entry among its members and the
+/// `member` frame that announces them all come from the database. That
+/// holds for the picture too, which a connection that ends keeps and
+/// leaving the server gives up.
+#[tokio::test]
+async fn who_comes_back_is_shown_to_themselves_as_to_everyone() {
+    use base64::Engine as _;
+    let (server, mut owner, _, mut others) = server_with(&["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let key = mia.key.clone();
+    let id = mia.id.clone();
+    // The next `member` frame about Mia in which `online` is this.
+    let told = async |owner: &mut Client, online: bool| loop {
+        let frame = owner.recv_t("member").await["member"].clone();
+        if frame["id"] == id.as_str() && frame["online"] == online {
+            return frame;
+        }
+    };
+    let listed = |ready: &Value| {
+        let members = ready["members"].as_array().unwrap();
+        members.iter().find(|m| m["id"] == id.as_str()).cloned()
+    };
+
+    let file = png(64, 64);
+    let data = base64::engine::general_purpose::STANDARD.encode(&file);
+    mia.send(json!({"t": "set_avatar", "data": data})).await;
+    let hash = loop {
+        if let Some(hash) = mia.recv_t("member").await["member"]["avatar"].as_str() {
+            break hash.to_owned();
+        }
+    };
+
+    // Her connection ends and she connects again: the picture is hers still.
+    drop(mia);
+    told(&mut owner, false).await;
+    let (mut mia, ready) = again(&server, &key, "Mia").await;
+    assert_eq!(ready["me"]["avatar"], hash.as_str());
+    assert_eq!(listed(&ready).unwrap(), ready["me"]);
+    assert_eq!(told(&mut owner, true).await, ready["me"]);
+
+    // She leaves the server. Her picture goes with her, the file too.
+    mia.act(json!({"k": "leave"})).await;
+    mia.closed_with().await;
+    let gone = told(&mut owner, false).await;
+    assert_eq!(gone["gone"], true);
+    assert!(gone["avatar"].is_null(), "{gone}");
+    let (head, _) = http_get(&server, &format!("/api/avatar/{hash}")).await;
+    assert!(head.starts_with("http/1.1 404"), "{head}");
+
+    // Back with an invite, she reads of herself what the others read.
+    let code = owner.invite().await;
+    let join = Join {
+        name: "Mia",
+        invite: Some(&code),
+        ..Default::default()
+    };
+    let (_mia, ready) = Client::connect(&server, key.clone(), join).await;
+    assert_eq!(ready["t"], "ready", "{ready}");
+    assert_eq!(listed(&ready).expect("she is a member again"), ready["me"]);
+    assert!(ready["me"]["avatar"].is_null(), "{ready}");
+    assert_eq!(told(&mut owner, true).await, ready["me"]);
+}
+
 #[tokio::test]
 async fn the_soundboard_gives_each_role_its_sounds() {
     use base64::Engine as _;
