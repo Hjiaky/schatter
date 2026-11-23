@@ -1073,6 +1073,52 @@ try {
   await olivia.getByTestId('share-preview').waitFor({ state: 'detached' });
   step('stopping the share removes it for everyone; voice continues');
 
+  // --- listen only --------------------------------------------------------
+  // Mei shares; then only the crew may speak in the Lounge, and she is not in it.
+  const speakIn = async (testId) => {
+    await olivia.getByTestId('channel-Lounge').hover();
+    await olivia.getByTestId('channel-settings-Lounge').click();
+    await olivia.getByTestId('acl-change-speak').click();
+    if (testId === 'acl-save') await olivia.getByTestId('acl-group-crew').check();
+    await olivia.getByTestId(testId).click();
+    await olivia.getByTestId('acl-speak').filter({ hasText: testId === 'acl-save' ? 'crew' : 'Everyone' }).waitFor();
+    await olivia.keyboard.press('Escape');
+  };
+  await shareAs(mei, 'detail');
+  await olivia.getByTestId(`screen-watch-${meiId}`).waitFor();
+  await speakIn('acl-save');
+  await mei.locator('[data-testid="voice-panel"][data-silenced="channel"]').waitFor();
+  await mei.getByTestId('voice-panel').getByRole('status').filter({ hasText: 'May not speak here' }).waitFor();
+  // Her share ended with it: nothing of hers is passed on, and nothing on her side says otherwise.
+  await olivia.getByTestId(`screen-watch-${meiId}`).waitFor({ state: 'detached' });
+  await mei.getByTestId('share-preview').waitFor({ state: 'detached' });
+  const pretends = await mei.evaluate(() => {
+    const voice = window.__schatter.voice;
+    const off = (id) => document.querySelector(`[data-testid="${id}"]`).disabled;
+    return {
+      capture: !!voice.capture,
+      sharing: voice.sharing,
+      microphone: voice.mic.out.enabled,
+      muteButton: !off('voice-mute'),
+      shareButton: !off('screen-share'),
+    };
+  });
+  const pretended = Object.keys(pretends).filter((what) => pretends[what]);
+  if (pretended.length > 0) throw new Error(`may not speak, but still on: ${pretended.join(', ')}`);
+  await waitFor('the tab icon to lose its red dot', async () => (await tabIcon(mei)) === '/favicon.svg');
+  for (const page of [olivia, gus, mei]) {
+    await page.locator(`[data-testid="voice-user-${meiId}"][data-silenced="channel"][data-speaking="false"]`).waitFor();
+  }
+  await mei.getByTestId('open-soundboard').click();
+  await mei.getByTestId('sound-idle').filter({ hasText: 'Nobody hears you' }).waitFor();
+  await mei.getByTestId('sound-close').click();
+  // Allowed to speak again, she is heard again, without having to do anything.
+  await speakIn('acl-default');
+  await mei.locator('[data-testid="voice-panel"]:not([data-silenced])').waitFor();
+  await hears(olivia, meiId);
+  if ((await tabIcon(mei)) !== '/favicon-live.svg') throw new Error('no red dot on the tab icon when allowed to speak again');
+  step('someone a channel lets only listen is told so, as are the others; their share ends and nothing pretends to send');
+
   await gus.getByTestId('voice-mute').click();
   await olivia
     .locator(`[data-testid="voice-user-${gusId}"][data-speaking="false"]`)

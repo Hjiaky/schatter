@@ -45,6 +45,7 @@ export default {
   'people.soundboardVolume': 'Soundboard volume',
   'people.closeSoundboard': 'Close the soundboard',
   'people.sound.noMix': 'This browser cannot mix sounds into your voice.',
+  'people.sound.silenced': 'Nobody hears you here right now, so sounds cannot be played.',
   'people.sound.join': 'Join a voice channel here to play sounds. The others hear them like your voice.',
   'people.sound.serverTooLarge': 'A sound on the server may be at most {kb} KB.',
   'people.sound.localTooLarge': 'The sound is too large: at most {mb} MB.',

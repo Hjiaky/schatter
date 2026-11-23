@@ -391,6 +391,15 @@ export class ServerConn {
     return out.sort((a, b) => this.memberName(a.user).localeCompare(this.memberName(b.user)));
   }
 
+  /** Why nobody hears this person in voice, if so: the channel lets them only listen, or a moderator muted them. */
+  silenced(st: VoiceState): 'channel' | 'moderator' | null {
+    // A server from before `listen_only` says `gagged` for both. For ourselves, what the
+    // channel lets us do tells them apart.
+    const ours = st.user === this.me?.id && st.channel !== null && !this.can(st.channel, 'speak');
+    if (st.listen_only || ours) return 'channel';
+    return st.gagged ? 'moderator' : null;
+  }
+
   /** Address of the picture with this hash on this server. */
   pictureUrl(hash: string | undefined): string | undefined {
     return hash ? `${this.base}/api/avatar/${hash}` : undefined;

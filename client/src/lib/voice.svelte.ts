@@ -335,6 +335,20 @@ export class Voice {
     return typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
   }
 
+  /**
+   * Why nothing we send in this call is passed on, if so. The server drops it either way; this
+   * is for saying so, and for not sending it in the first place.
+   */
+  get silenced(): 'channel' | 'moderator' | null {
+    const st = this.conn?.voice[this.conn.me?.id ?? ''];
+    return this.conn && st && st.channel === this.channelId ? this.conn.silenced(st) : null;
+  }
+
+  /** The channel lets us share a screen, and what we send is passed on. */
+  get mayShare(): boolean {
+    return !!this.conn && !!this.channelId && this.conn.can(this.channelId, 'share') && !this.silenced;
+  }
+
   isIn(conn: ServerConn, channelId: string): boolean {
     return this.conn === conn && this.channelId === channelId && this.status !== 'idle';
   }
@@ -434,7 +448,7 @@ export class Voice {
   async startShare(kind?: ScreenHint): Promise<void> {
     const conn = this.conn;
     if (!conn || !this.pc || this.status !== 'connected') return;
-    if (this.sharing || this.sharePending || !this.canShare) return;
+    if (this.sharing || this.sharePending || !this.canShare || !this.mayShare) return;
     if (kind && kind !== this.settings.data.screenHint) {
       this.settings.data.screenHint = kind;
       this.settings.save();
@@ -645,9 +659,9 @@ export class Voice {
     if (this.testing) this.release(false);
   }
 
-  /** The soundboard can play: we are in a call and our sound runs through the mixer. */
+  /** The soundboard can play: we are in a call, heard, and our sound runs through the mixer. */
   get canPlay(): boolean {
-    return this.status === 'connected' && !!this.mic?.dest;
+    return this.status === 'connected' && !!this.mic?.dest && !this.silenced;
   }
 
   /**
@@ -729,7 +743,7 @@ export class Voice {
     const s = this.settings.data;
     // Mute and push-to-talk switch the track itself off: that holds whatever the gate does.
     // While the soundboard plays the track has to stay on, so then the gate is shut instead.
-    const talking = !this.muted && (s.mode !== 'ptt' || this.pttDown);
+    const talking = !this.muted && !this.silenced && (s.mode !== 'ptt' || this.pttDown);
     mic.out.enabled = talking || !!this.sound;
     mic.node?.port.postMessage({
       mode: !talking ? 'closed' : s.mode === 'vad' ? 'gate' : 'open',
@@ -857,6 +871,9 @@ export class Voice {
       // The server ended our share (it only counts once it had announced it).
       if (here && state.screen) this.shareConfirmed = true;
       else if (this.sharing && this.shareConfirmed) this.stopShare(false);
+      // Silenced, or heard again: the microphone follows, and a sound nobody hears ends.
+      if (this.silenced) this.stopSound();
+      else this.applyGate();
       return;
     }
     const wasHere = prev?.channel === this.channelId;
@@ -1569,7 +1586,7 @@ export class Voice {
     this.meterTimer = setInterval(() => {
       const now = performance.now();
       const me = this.conn?.me?.id;
-      const talking = !this.muted && (this.settings.data.mode !== 'ptt' || this.pttDown);
+      const talking = !this.muted && !this.silenced && (this.settings.data.mode !== 'ptt' || this.pttDown);
       const sending = (talking || !!this.sound) && this.status === 'connected';
       if (me && this.mic?.node) {
         // The gate already knows, and it holds the gate open itself.

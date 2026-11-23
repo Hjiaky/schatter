@@ -135,7 +135,7 @@
         </div>
         <div class="row">
           <button class="btn quiet" onclick={() => (editing = null)}>{t('common.cancel')}</button>
-          <button class="btn" onclick={() => save(null)}>{t('dialogs.acl.useDefault')}</button>
+          <button class="btn" data-testid="acl-default" onclick={() => save(null)}>{t('dialogs.acl.useDefault')}</button>
           <button class="btn primary" data-testid="acl-save" disabled={chosen.length === 0} onclick={() => save(chosen)}>
             {t('dialogs.acl.onlyThese')}
           </button>

@@ -36,7 +36,7 @@
   // The tab icon gets a red dot while this tab sends your microphone or your screen.
   $effect(() => {
     const voice = app.voice;
-    const live = voice.status === 'connected' && (!voice.muted || voice.sharing);
+    const live = voice.status === 'connected' && ((!voice.muted && !voice.silenced) || voice.sharing);
     document.getElementById('favicon')?.setAttribute('href', live ? '/favicon-live.svg' : '/favicon.svg');
   });
 </script>
