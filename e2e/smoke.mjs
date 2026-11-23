@@ -1291,6 +1291,25 @@ try {
     await phone.close();
   }
 
+  // Leaving voice while a sound is still being fetched: nothing stays marked as playing, here
+  // or in the next call.
+  await connected(olivia);
+  const leftLoading = await olivia.evaluate(async (bytes) => {
+    const { voice } = window.__schatter;
+    void voice.playSound('mine:slow', () => new Promise((r) => setTimeout(() => r(new Uint8Array(bytes).buffer), 400)));
+    const loading = voice.playing;
+    voice.leave();
+    await new Promise((r) => setTimeout(r, 800));
+    return { loading, later: voice.playing };
+  }, [...tone('Slow.wav', 1).buffer]);
+  if (leftLoading.loading !== 'mine:slow') throw new Error(`the sound did not start to load: ${JSON.stringify(leftLoading)}`);
+  if (leftLoading.later !== null) throw new Error(`voice was left while a sound loaded, and it still counts as playing: ${JSON.stringify(leftLoading)}`);
+  await olivia.getByTestId('channel-Lounge').click();
+  await connected(olivia);
+  await olivia.getByTestId('open-soundboard').waitFor();
+  if (await olivia.locator('[data-testid="open-soundboard"].sharing').count()) throw new Error('back in voice, the soundboard shows a sound as playing');
+  step('leaving voice while a sound loads leaves nothing marked as playing');
+
   {
     // A browser without AudioWorklet cannot run the voice gate: "When I speak" then does what
     // "Always" does. The settings say so where the two sliders would be, before the microphone
