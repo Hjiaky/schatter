@@ -1945,6 +1945,14 @@ impl Conn {
             Action::ChannelDelete { id } => {
                 require(me, Role::Admin)?;
                 self.managed(&id)?;
+                // A voice channel is emptied first, while those who see it
+                // can still be told who left. So what the commit could
+                // still refuse this for, an id that stands for another
+                // action, is asked before: a refusal must not have thrown
+                // everyone out on its way.
+                if app.db.audit_entry(audit.id)?.is_some() {
+                    return Err(Reject::bad("Duplicate action id."));
+                }
                 app.voice_close_channel(&id);
                 // Who could see it is told that it is gone; to the others it
                 // was never there.

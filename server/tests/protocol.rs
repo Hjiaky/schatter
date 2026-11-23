@@ -4778,6 +4778,126 @@ async fn an_action_id_stands_for_one_action() {
     assert_eq!(groups, 1);
 }
 
+impl Client {
+    /// States `act` under the action id `id` and returns the server's
+    /// answer to it: `acted` or `error`.
+    async fn stated(&mut self, id: &str, act: &Value) -> Value {
+        let ts = 1_700_000_000_000i64;
+        let act = act.to_string();
+        let sig = self.sign(&auth::act_payload(&self.server_id, id, ts, &act));
+        self.send(json!({"t": "act", "id": id, "ts": ts, "act": act, "sig": sig}))
+            .await;
+        loop {
+            let frame = self.recv().await;
+            if frame["t"] == "acted" || frame["t"] == "error" {
+                return frame;
+            }
+        }
+    }
+
+    /// States `act` twice under one id, as after a lost answer: confirmed
+    /// both times. Returns the id.
+    async fn stated_twice(&mut self, act: &Value) -> String {
+        let id = auth::random_hex::<10>();
+        for _ in 0..2 {
+            let answer = self.stated(&id, act).await;
+            assert_eq!(answer["t"], "acted", "{act}: {answer}");
+        }
+        id
+    }
+}
+
+/// An answer that got lost makes a client say the same again. What the
+/// action did the first time (the member gone, the ban lifted, the channel
+/// deleted) must not be why the second one is refused.
+#[tokio::test]
+async fn an_action_said_again_is_confirmed_though_it_cannot_be_done_again() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mo", "Mia", "Max"]).await;
+    let lounge = channel_id(&ready, "voice");
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let mo = others.pop().unwrap();
+    let logged = |id: &str| -> i64 {
+        database(&server)
+            .query_row("SELECT COUNT(*) FROM audit_log WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+
+    let kick = json!({"k": "kick", "user": mo.id});
+    let id = owner.stated_twice(&kick).await;
+    assert_eq!(logged(&id), 1);
+    // Everyone was told once that Mo is gone, not twice.
+    loop {
+        let told = mia.recv_t("member").await;
+        if told["member"]["id"] == mo.id.as_str() && told["member"]["gone"] == true {
+            break;
+        }
+    }
+    mia.expect_no("member").await;
+    // Asked anew it is what it is: there is nobody to remove.
+    assert_eq!(owner.refused(kick).await, "not_found");
+
+    owner.acted(json!({"k": "ban", "user": mo.id})).await;
+    let unban = json!({"k": "unban", "user": mo.id});
+    let id = owner.stated_twice(&unban).await;
+    assert_eq!(logged(&id), 1);
+    assert_eq!(owner.refused(unban).await, "not_found");
+
+    let code = owner.invite().await;
+    let revoke = json!({"k": "invite_revoke", "code": code});
+    let id = owner.stated_twice(&revoke).await;
+    assert_eq!(logged(&id), 1);
+    assert_eq!(owner.refused(revoke).await, "not_found");
+
+    // Deleting a voice channel throws out who is in it. An id that stands
+    // for another action is refused before that happens, not after.
+    let offer = include_str!("fixtures/chrome_offer.sdp");
+    mia.send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+        .await;
+    mia.recv_t("voice_answer").await;
+    let delete = json!({"k": "channel_delete", "id": lounge});
+    let used = owner.stated(&id, &delete).await;
+    assert_eq!(used["code"], "bad_request", "{used}");
+    mia.expect_no("voice_closed").await;
+    let id = owner.stated_twice(&delete).await;
+    assert_eq!(logged(&id), 1);
+    assert_eq!(
+        mia.recv_t("voice_closed").await["reason"],
+        "channel_deleted"
+    );
+    assert_eq!(owner.refused(delete).await, "not_found");
+
+    // Leaving ends the connection, so the retry comes after coming back.
+    // It is the statement that was already carried out: confirmed, and Max
+    // stays.
+    let id = auth::random_hex::<10>();
+    let leave = json!({"k": "leave"});
+    assert_eq!(max.stated(&id, &leave).await["t"], "acted");
+    max.closed_with().await;
+    let code = owner.invite().await;
+    let join = Join {
+        name: "Max",
+        invite: Some(&code),
+        ..Default::default()
+    };
+    let (mut max, verdict) = Client::connect(&server, max.key.clone(), join).await;
+    assert_eq!(verdict["t"], "ready", "{verdict}");
+    assert_eq!(max.stated(&id, &leave).await["t"], "acted");
+    assert_eq!(logged(&id), 1);
+    assert_eq!(
+        max.refused(json!({"k": "kick", "user": owner.id})).await,
+        "forbidden"
+    );
+    let status: String = database(&server)
+        .query_row("SELECT status FROM users WHERE id = ?1", [&max.id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(status, "member");
+}
+
 #[tokio::test]
 async fn more_things_have_an_end() {
     let (server, mut owner, ready, mut others) =
