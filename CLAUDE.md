@@ -37,5 +37,6 @@ cargo fmt --all
 cargo clippy -p schatter-server --all-targets
 cargo test -p schatter-server
 pnpm --dir client check
+pnpm --dir client test
 node e2e/smoke.mjs   # needs `pnpm --dir client build` and `cargo build`
 ```
