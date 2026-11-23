@@ -29,6 +29,7 @@ export default {
   'voice.closed.kicked': 'A moderator disconnected you from voice.',
   'voice.closed.timedOut': 'You are timed out and cannot be in voice.',
   'voice.closed.noAccess': 'You no longer have access to this voice channel.',
+  'voice.closed.gaveUp': 'Voice ended: {server} is no longer connected.',
 
   'voice.media.denied': 'Microphone access was denied. Allow it in your browser to talk.',
   'voice.media.noDevice': 'No microphone was found.',

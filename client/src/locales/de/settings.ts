@@ -56,6 +56,8 @@ const de: Record<keyof typeof en, string> = {
     'Sprich: Der Balken sollte über den Regler hinausgehen und die Farbe wechseln. Tippen kann auch über den Regler kommen, aber nur eine Stimme hält das Mikrofon offen.',
   'settings.voice.levelNoise':
     'Sprich: Der Balken sollte über den Regler hinausgehen. Sei still: Er sollte links davon bleiben. Dieser Browser kann eine Stimme nicht von Geräuschen unterscheiden, deshalb öffnet alles Lautere das Mikrofon.',
+  'settings.voice.noGate':
+    'Dieser Browser kann nicht erkennen, wann du sprichst. Das Mikrofon bleibt deshalb offen wie bei „Immer“: Andere hören alles, auch wenn du still bist.',
   'settings.voice.hold': '<term>Nach dem Sprechen offen halten</term> für <value>{seconds} s</value>',
   'settings.voice.holdTip':
     'Überbrückt die kurzen Pausen zwischen Wörtern. Länger: Das Ende eines Satzes wird nie abgeschnitten, aber andere hören nach dem Verstummen mehr von deinem Raum.',

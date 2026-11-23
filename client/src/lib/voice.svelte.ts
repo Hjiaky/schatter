@@ -64,6 +64,12 @@ const VOICE_BITRATE = 32_000;
  * moment instead, and by the end of this the connection has been measured.
  */
 const SHARE_SETTLE_MS = 5000;
+/**
+ * How much decoded sound the soundboard keeps for the next press, counted as samples: nearly six
+ * minutes of one channel, or three of two. Past that the sounds played longest ago are let go and
+ * decoded again when they are asked for.
+ */
+const SOUND_CACHE_BYTES = 64 * 1024 * 1024;
 
 /** Add `key=1` to every Opus payload type of `sdp` that does not say otherwise. */
 function opusParams(sdp: string, keys: string[]): string {
@@ -236,6 +242,12 @@ export class Voice {
   micOpen = $state(false);
   /** The gate can tell a voice from noise; false where it goes by loudness alone. */
   micVoice = $state(false);
+  /**
+   * The gate cannot run here: the browser has no AudioWorklet, or the gate's code did not load.
+   * The microphone is then sent as it is, and "When I speak" does what "Always" does. Whether
+   * the code loads is only known once a microphone was opened.
+   */
+  noGate = $state(typeof AudioWorkletNode === 'undefined');
   /** The microphone runs for the test in the settings, outside a call. */
   testing = $state(false);
   /** We play our own outgoing sound back to ourselves. */
@@ -265,13 +277,19 @@ export class Voice {
   /** The voice detector's code, fetched once; null where it could not be had. */
   private detector: Promise<ArrayBuffer | null> | null = null;
   private monitorEl: HTMLAudioElement | null = null;
-  private sound: { source: AudioBufferSourceNode; gain: GainNode } | null = null;
+  /** `direct`: we hear it straight from the mixer (`hearSound`). */
+  private sound: { source: AudioBufferSourceNode; gain: GainNode; direct: boolean } | null = null;
+  /** Decoded sounds by their key, the one played longest ago first. */
   private decoded = new Map<string, AudioBuffer>();
+  /** Counts the presses of soundboard buttons, to tell a load that a later press has overtaken. */
+  private soundTurn = 0;
   private sender: RTCRtpSender | null = null;
   private ctx: AudioContext | null = null;
   private localMeter: Meter | null = null;
   private remotes = new Map<string, Remote>();
   private queue: Promise<void> = Promise.resolve();
+  /** Counts the calls of `refreshInput`: of several under way, the last one asked for is taken. */
+  private inputTurn = 0;
   /** Bumped whenever the session is torn down, to cancel stale async work. */
   private gen = 0;
   private rejoinUsed = false;
@@ -609,10 +627,15 @@ export class Voice {
     this.applyGate();
     if (!this.stream) return;
     const gen = this.gen;
+    // Two changes in a row each fetch the microphone, and the fetches may come back in either
+    // order. Each reads the settings when it starts, so only the last one started is taken:
+    // the microphone then runs as the settings say.
+    const turn = ++this.inputTurn;
+    const wanted = () => gen === this.gen && turn === this.inputTurn;
     try {
       const stream = await this.acquire();
-      const mic = gen === this.gen ? await this.buildMic(stream) : null;
-      if (!mic || gen !== this.gen) {
+      const mic = wanted() ? await this.buildMic(stream) : null;
+      if (!mic || !wanted()) {
         stream.getTracks().forEach((t) => t.stop());
         this.closeMic(mic);
         return;
@@ -626,7 +649,8 @@ export class Voice {
       this.applyGate();
       this.syncMonitor();
     } catch (err) {
-      this.error = describeMediaError(err);
+      // A fetch that was overtaken has nothing to report: the later one speaks for the microphone.
+      if (wanted()) this.error = describeMediaError(err);
     }
   }
 
@@ -676,30 +700,69 @@ export class Voice {
     const ctx = this.ctx;
     if (!ctx || !this.canPlay) return;
     this.playing = key; // at once, so a quick second click cancels
+    const turn = ++this.soundTurn;
     try {
-      let buffer = this.decoded.get(key);
-      if (!buffer) {
-        buffer = await ctx.decodeAudioData(await load());
-        this.decoded.set(key, buffer);
-      }
+      // ponytail: a sound is decoded whole. An own sound may be 5 MB, which can be ten minutes
+      // and some hundred MB of samples; limit its length where it is added if that is met.
+      const buffer = this.decoded.get(key) ?? (await ctx.decodeAudioData(await load()));
+      this.keepSound(key, buffer);
+      // Stopped while it loaded (by a press, or by voice ending), or pressed again after that:
+      // then it is the later press that plays it.
+      if (this.playing !== key || turn !== this.soundTurn) return;
       const dest = this.mic?.dest;
-      if (this.playing !== key || !dest) return;
+      if (!dest) {
+        // The mixer went while the sound loaded: nothing plays, so nothing is shown as playing.
+        this.playing = null;
+        return;
+      }
       const source = ctx.createBufferSource();
       const gain = ctx.createGain();
       gain.gain.value = this.settings.data.soundVolume;
       source.buffer = buffer;
       source.connect(gain).connect(dest);
-      if (!this.deafened) gain.connect(ctx.destination);
       source.onended = () => {
         if (this.sound?.source === source) this.stopSound();
       };
-      this.sound = { source, gain };
+      this.sound = { source, gain, direct: false };
+      this.hearSound();
       this.applyGate();
       source.start();
     } catch {
-      if (this.playing === key) this.playing = null;
+      if (this.playing === key && turn === this.soundTurn) this.playing = null;
       this.notice = t('voice.soundboard.failed');
     }
+  }
+
+  /** Keeps a decoded sound for the next press, within `SOUND_CACHE_BYTES`. */
+  private keepSound(key: string, buffer: AudioBuffer): void {
+    const bytes = (b: AudioBuffer) => b.length * b.numberOfChannels * 4;
+    // A map hands out its entries in the order they were put in: taken out and put back, this
+    // sound is the newest.
+    this.decoded.delete(key);
+    this.decoded.set(key, buffer);
+    let total = 0;
+    for (const b of this.decoded.values()) total += bytes(b);
+    for (const [old, b] of this.decoded) {
+      // The sound that was just asked for stays, however long it is.
+      if (total <= SOUND_CACHE_BYTES || old === key) break;
+      this.decoded.delete(old);
+      total -= bytes(b);
+    }
+  }
+
+  /**
+   * Lets us hear the soundboard ourselves, straight from the mixer. Not while we listen to what
+   * we send: the sound is in that too, and would be heard twice, a moment apart.
+   */
+  private hearSound(): void {
+    const sound = this.sound;
+    const ctx = this.ctx;
+    if (!sound || !ctx) return;
+    const direct = !this.deafened && !this.monitorEl?.srcObject;
+    if (direct === sound.direct) return;
+    sound.direct = direct;
+    if (direct) sound.gain.connect(ctx.destination);
+    else sound.gain.disconnect(ctx.destination);
   }
 
   stopSound(): void {
@@ -890,6 +953,17 @@ export class Voice {
   onConnDisconnected(conn: ServerConn): void {
     if (conn !== this.conn) return;
     if (this.status === 'idle' || this.status === 'failed') return;
+    // The connection has given up (banned or removed meanwhile, a server that is not the one
+    // remembered): it will not be ready again by itself, and waiting for it would never end.
+    if (conn.status === 'error' || conn.status === 'needs_invite') {
+      this.rewatch = [];
+      this.release(false);
+      this.conn = null;
+      this.channelId = null;
+      this.status = 'idle';
+      this.error = t('voice.closed.gaveUp', { server: conn.name });
+      return;
+    }
     this.rewatch = Object.keys(this.watching);
     this.release(false);
     this.status = 'reconnecting';
@@ -1066,6 +1140,8 @@ export class Voice {
     this.stream = null;
     this.closeMic(this.mic);
     this.mic = null;
+    // A sound that was still loading has nowhere to play any more.
+    this.playing = null;
     this.micLevel = null;
     this.micOpen = false;
     this.micVoice = false;
@@ -1477,7 +1553,10 @@ export class Voice {
   private async buildMic(stream: MediaStream): Promise<Mic> {
     const plain: Mic = { out: stream.getAudioTracks()[0], outStream: stream, node: null, source: null, dest: null };
     const ctx = this.ensureContext();
-    if (!ctx?.audioWorklet || typeof AudioWorkletNode === 'undefined') return plain;
+    if (!ctx?.audioWorklet || typeof AudioWorkletNode === 'undefined') {
+      this.noGate = true;
+      return plain;
+    }
     try {
       this.gateModule ??= ctx.audioWorklet.addModule(new URL('gate-worklet.js', document.baseURI));
       await this.gateModule;
@@ -1504,10 +1583,12 @@ export class Voice {
         this.micOpen = e.data.open;
         this.micVoice = e.data.voice;
       };
+      this.noGate = false;
       return { out: dest.stream.getAudioTracks()[0], outStream: dest.stream, node, source, dest };
     } catch (err) {
       console.warn('[schatter] no voice gate, sending the microphone as it is', err);
       this.gateModule = null;
+      this.noGate = true;
       return plain;
     }
   }
@@ -1530,11 +1611,13 @@ export class Voice {
     if (!stream) {
       if (this.monitorEl) this.monitorEl.srcObject = null;
       if (!this.mic) this.monitoring = false;
+      this.hearSound();
       return;
     }
     this.monitorEl ??= new Audio();
     if (this.monitorEl.srcObject !== stream) this.monitorEl.srcObject = stream;
     void this.monitorEl.play().catch(() => {});
+    this.hearSound();
   }
 
   private makeMeter(stream: MediaStream): Meter | null {

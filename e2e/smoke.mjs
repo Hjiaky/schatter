@@ -1337,6 +1337,118 @@ try {
     await phone.close();
   }
 
+  // Two changes of a microphone setting in a row fetch the microphone twice, and the first
+  // fetch may come back last. The microphone that stays is the one the settings describe.
+  await connected(olivia);
+  const fetched = await olivia.evaluate(async () => {
+    const { voice, settings } = window.__schatter;
+    const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    const calls = [];
+    navigator.mediaDevices.getUserMedia = async (constraints) => {
+      const call = { noise: constraints.audio.noiseSuppression, track: null };
+      // The first fetch comes back late, the second at once.
+      if (calls.push(call) === 1) await new Promise((r) => setTimeout(r, 600));
+      const stream = await real(constraints);
+      call.track = stream.getAudioTracks()[0];
+      return stream;
+    };
+    const was = settings.data.noiseSuppression;
+    try {
+      settings.data.noiseSuppression = !was;
+      const first = voice.refreshInput();
+      settings.data.noiseSuppression = was;
+      await Promise.all([first, voice.refreshInput()]);
+    } finally {
+      navigator.mediaDevices.getUserMedia = real;
+    }
+    return { wanted: was, calls: calls.map((c) => ({ noise: c.noise, live: c.track?.readyState === 'live' })) };
+  });
+  const kept = fetched.calls.filter((c) => c.live);
+  if (fetched.calls.length !== 2 || kept.length !== 1 || kept[0].noise !== fetched.wanted) {
+    throw new Error(`two quick changes of a microphone setting left the microphone like this: ${JSON.stringify(fetched)}`);
+  }
+  // And that microphone runs: its level keeps moving.
+  const levels = new Set();
+  for (let i = 0; i < 10; i++) {
+    levels.add(await olivia.evaluate(() => window.__schatter.voice.micLevel));
+    await olivia.waitForTimeout(60);
+  }
+  if (levels.size < 2) throw new Error(`after the changes the microphone's level stands still: ${[...levels]}`);
+  step('two quick changes of a microphone setting leave the microphone as the settings say');
+
+  // Leaving voice while a sound is still being fetched: nothing stays marked as playing, here
+  // or in the next call.
+  await connected(olivia);
+  const leftLoading = await olivia.evaluate(async (bytes) => {
+    const { voice } = window.__schatter;
+    void voice.playSound('mine:slow', () => new Promise((r) => setTimeout(() => r(new Uint8Array(bytes).buffer), 400)));
+    const loading = voice.playing;
+    voice.leave();
+    await new Promise((r) => setTimeout(r, 800));
+    return { loading, later: voice.playing };
+  }, [...tone('Slow.wav', 1).buffer]);
+  if (leftLoading.loading !== 'mine:slow') throw new Error(`the sound did not start to load: ${JSON.stringify(leftLoading)}`);
+  if (leftLoading.later !== null) throw new Error(`voice was left while a sound loaded, and it still counts as playing: ${JSON.stringify(leftLoading)}`);
+  await olivia.getByTestId('channel-Lounge').click();
+  await connected(olivia);
+  await olivia.getByTestId('open-soundboard').waitFor();
+  if (await olivia.locator('[data-testid="open-soundboard"].sharing').count()) throw new Error('back in voice, the soundboard shows a sound as playing');
+  step('leaving voice while a sound loads leaves nothing marked as playing');
+
+  {
+    // A browser without AudioWorklet cannot run the voice gate: "When I speak" then does what
+    // "Always" does. The settings say so where the two sliders would be, before the microphone
+    // runs and while it does.
+    const context = await browser.newContext({ colorScheme });
+    await context.addInitScript(() => delete window.AudioWorkletNode);
+    await wearTheme(context);
+    const nell = await context.newPage();
+    nell.on('pageerror', (e) => {
+      throw new Error(`[Nell] page error: ${e.message}`);
+    });
+    await nell.goto(inviteLink);
+    await nell.getByTestId('name-input').fill('Nell');
+    await nell.getByTestId('name-submit').click();
+    await nell.getByTestId('composer').waitFor();
+    await nell.getByTestId('open-settings').click();
+    await nell.getByTestId('settings-tab-voice').click();
+    const noSliders = async (when) => {
+      await nell.getByTestId('no-gate').waitFor();
+      const sliders = await nell.locator('[data-testid="gate-threshold"], [data-testid="gate-hold"]').count();
+      if (sliders) throw new Error(`no voice gate, and ${when} the settings show ${sliders} sliders for it`);
+    };
+    await noSliders('before the microphone runs');
+    await nell.getByTestId('mic-test').click();
+    await nell.waitForFunction(() => window.__schatter.voice.testing);
+    await noSliders('while the microphone runs');
+    // The other two ways of being heard need no gate and say nothing of it.
+    await nell.getByTestId('mode-open').click();
+    await nell.getByTestId('no-gate').waitFor({ state: 'detached' });
+    await nell.getByTestId('mode-vad').click();
+    await nell.getByTestId('no-gate').waitFor();
+    await shot(nell, 'settings-no-gate');
+    await nell.keyboard.press('Escape');
+    step('a browser without AudioWorklet says that the microphone stays open, in place of the sliders');
+
+    // Voice waits for a server connection that broke for as long as that connection keeps
+    // trying. One that gives up (here: the server is not the one this browser remembers) ends
+    // the wait. The socket is closed from inside the page; there is no other way to drop it.
+    await nell.getByTestId('channel-Lounge').click();
+    await connected(nell);
+    await nell.evaluate(() => {
+      const conn = window.__schatter.voice.conn;
+      const pins = JSON.parse(localStorage.getItem('schatter.pins'));
+      pins[conn.base] = 'f'.repeat(64);
+      localStorage.setItem('schatter.pins', JSON.stringify(pins));
+      conn.ws.close();
+    });
+    await nell.locator('[data-testid="voice-panel"][data-status="reconnecting"]').waitFor();
+    await nell.getByTestId('voice-panel').waitFor({ state: 'detached' });
+    await nell.getByText('Voice ended: Still Water is no longer connected.').waitFor();
+    step('voice stops waiting for a server connection that has given up');
+    await context.close();
+  }
+
   console.log(`\nAll ${steps.length} steps passed.`);
 } catch (error) {
   console.error(`\nFAILED after "${steps.at(-1) ?? 'start'}":\n${error.stack ?? error}`);

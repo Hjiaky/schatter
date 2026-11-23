@@ -30,6 +30,7 @@ const de: Record<keyof typeof en, string> = {
   'voice.closed.kicked': 'Ein Moderator hat deine Sprachverbindung getrennt.',
   'voice.closed.timedOut': 'Du hast eine Auszeit und kannst in keinem Sprachkanal sein.',
   'voice.closed.noAccess': 'Du hast keinen Zugang mehr zu diesem Sprachkanal.',
+  'voice.closed.gaveUp': 'Sprachverbindung beendet: {server} ist nicht mehr verbunden.',
 
   'voice.media.denied': 'Der Zugriff auf das Mikrofon wurde verweigert. Erlaube ihn in deinem Browser, um zu sprechen.',
   'voice.media.noDevice': 'Kein Mikrofon gefunden.',
