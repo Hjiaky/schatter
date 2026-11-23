@@ -1043,9 +1043,7 @@ export class ServerConn {
   private sameServer(server: ServerInfo | undefined): boolean {
     const proven = this.provenId;
     if (proven !== null && server?.id === proven) return true;
-    const live = this.phase === 'ready';
     this.fatal('identity_mismatch', t('core.conn.identityMismatch'));
-    if (live) this.hooks.onDisconnected(this);
     return false;
   }
 
