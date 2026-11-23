@@ -1724,6 +1724,7 @@ try {
     // runs and while it does.
     const context = await browser.newContext({ colorScheme });
     await context.addInitScript(() => delete window.AudioWorkletNode);
+    await askForHandle(context);
     await wearTheme(context);
     const nell = await context.newPage();
     nell.on('pageerror', (e) => {
