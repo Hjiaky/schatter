@@ -340,8 +340,8 @@ permissions are **planned**.
 
 ## Security notes
 
-- The server speaks HTTPS itself (TLS 1.3, or 1.2 with a client that has
-  nothing newer; certificate via ACME, your own, or
+- The server speaks HTTPS itself (TLS 1.3 only: a client that has nothing
+  newer than 1.2 is refused; certificate via ACME, your own, or
   self-signed) or sits behind a proxy that does. See [Encryption](#encryption).
 - Voice is encrypted hop by hop (DTLS-SRTP). The server can technically hear
   it, like every SFU without end-to-end encryption. Messages are stored in
@@ -606,7 +606,10 @@ and are smaller, or would need a change of design:
     whatever the base images and the package manager are that day (no
     digests, no pinned pnpm), and releases are not signed; `SHA256SUMS`
     lies next to what it sums, so it shows a broken download and not a
-    replaced one. A certificate given with `--tls-cert` is read once.
+    replaced one. A certificate given with `--tls-cert` is read once. With
+    `--domain`, the handshake by which the certificate authority checks the
+    domain is answered by the ACME library, which also takes TLS 1.2 there;
+    it carries a certificate made for the check and nothing else.
 
 ## Encryption
 

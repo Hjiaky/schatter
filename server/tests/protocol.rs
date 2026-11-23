@@ -543,6 +543,44 @@ async fn https_negotiates_post_quantum_key_exchange() {
     assert!(response.contains("\"open\":true"));
 }
 
+/// A client that has nothing newer than TLS 1.2 is refused: over that, the
+/// key exchange would be one a recording can be opened with later.
+#[tokio::test]
+async fn https_refuses_a_client_that_offers_only_tls_1_2() {
+    use std::sync::Arc;
+    use tokio_rustls::rustls::pki_types::pem::PemObject;
+    use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
+    use tokio_rustls::rustls::{self, ClientConfig, RootCertStore};
+
+    let server = start(&["--open", "--tls-self-signed"]).await;
+    let mut roots = RootCertStore::empty();
+    for cert in CertificateDer::pem_file_iter(server.dir.join("tls/cert.pem")).unwrap() {
+        roots.add(cert.unwrap()).unwrap();
+    }
+    let handshake = async |versions: &[&'static rustls::SupportedProtocolVersion]| {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(versions)
+            .unwrap()
+            .with_root_certificates(roots.clone())
+            .with_no_client_auth();
+        let tcp = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+        tokio_rustls::TlsConnector::from(Arc::new(config))
+            .connect(ServerName::try_from("localhost").unwrap(), tcp)
+            .await
+    };
+
+    let refused = handshake(&[&rustls::version::TLS12])
+        .await
+        .expect_err("a TLS 1.2 handshake must not complete");
+    // Refused for the version, not for anything else about this client.
+    assert!(refused.to_string().contains("ProtocolVersion"), "{refused}");
+    // The same client, offering 1.3 as well, gets in.
+    handshake(&[&rustls::version::TLS12, &rustls::version::TLS13])
+        .await
+        .expect("TLS handshake");
+}
+
 #[tokio::test]
 async fn signed_actions_leaving_and_message_metadata() {
     let server = start(&[]).await;
