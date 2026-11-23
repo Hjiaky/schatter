@@ -140,8 +140,9 @@ client                                   server
   id for that address (trust on first use); a changed id is refused.
 - `auth.sig` is the user's signature over
   `schatter-auth-v1\n{server_id}\n{host}\n{Ns}`, where `host` is the address the
-  client believes it is talking to. With `--public-url` set, the server only
-  accepts its own host, so a rogue server cannot relay a login to another one.
+  client believes it is talking to. With `--public-url` or `--domain` set,
+  the server only accepts its own host (with several domains, each of them),
+  so a rogue server cannot relay a login to another one.
 - New identities need an invite code unless the server is `--open`. On first
   start the server prints a one-time claim link; whoever opens it becomes the
   owner (TeamSpeak's privilege key, as a link).
@@ -214,11 +215,22 @@ encryption (step 4).
 
 ### Versions
 
-The schema version lives in SQLite's `user_version`; migrations only ever add,
-so the previous binary still starts on a migrated database. A server lists its
+The schema version lives in SQLite's `user_version`. A binary migrates an
+older database when it starts and refuses a newer one, so the previous binary
+does not start on a migrated database. Before migrating a database that holds
+anything, the server copies it to `schatter.db.pre-v{n}` next to it (`n` is
+the version it migrates to; an existing copy is kept). Going back means
+stopping the server, putting that copy in the place of `schatter.db` (and
+removing `schatter.db-wal` and `schatter.db-shm`, should they be left over)
+and starting the previous binary; what was written after the migration is
+lost.
+A server lists its
 capabilities in `features` (in `/api/info` and the handshake) and a client
 offers only what is listed, because one client talks to servers of many
-versions.
+versions. Next to them, `limits` says what the server holds everyone to, so
+that no client has to have it compiled in: the characters of a message, of
+the names of people, channels and the server, of a topic and of a reason,
+and the sizes of pictures, uploads and a screen share.
 
 The web client knows which build it is: the commit, which `git archive` writes
 into `client/build-id` (a checkout asks git; a build with neither is told apart
@@ -385,8 +397,8 @@ authority.
 
 ## Security notes
 
-- The server speaks HTTPS itself (TLS 1.3, or 1.2 with a client that has
-  nothing newer; certificate via ACME, your own, or
+- The server speaks HTTPS itself (TLS 1.3 only: a client that has nothing
+  newer than 1.2 is refused; certificate via ACME, your own, or
   self-signed) or sits behind a proxy that does. See [Encryption](#encryption).
 - Voice is encrypted hop by hop (DTLS-SRTP). The server can technically hear
   it, like every SFU without end-to-end encryption. Messages are stored in
@@ -651,7 +663,10 @@ and are smaller, or would need a change of design:
     whatever the base images and the package manager are that day (no
     digests, no pinned pnpm), and releases are not signed; `SHA256SUMS`
     lies next to what it sums, so it shows a broken download and not a
-    replaced one. A certificate given with `--tls-cert` is read once.
+    replaced one. A certificate given with `--tls-cert` is read once. With
+    `--domain`, the handshake by which the certificate authority checks the
+    domain is answered by the ACME library, which also takes TLS 1.2 there;
+    it carries a certificate made for the check and nothing else.
 
 ## Encryption
 

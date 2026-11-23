@@ -543,6 +543,136 @@ async fn https_negotiates_post_quantum_key_exchange() {
     assert!(response.contains("\"open\":true"));
 }
 
+/// A client that has nothing newer than TLS 1.2 is refused: over that, the
+/// key exchange would be one a recording can be opened with later.
+#[tokio::test]
+async fn https_refuses_a_client_that_offers_only_tls_1_2() {
+    use std::sync::Arc;
+    use tokio_rustls::rustls::pki_types::pem::PemObject;
+    use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
+    use tokio_rustls::rustls::{self, ClientConfig, RootCertStore};
+
+    let server = start(&["--open", "--tls-self-signed"]).await;
+    let mut roots = RootCertStore::empty();
+    for cert in CertificateDer::pem_file_iter(server.dir.join("tls/cert.pem")).unwrap() {
+        roots.add(cert.unwrap()).unwrap();
+    }
+    let handshake = async |versions: &[&'static rustls::SupportedProtocolVersion]| {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(versions)
+            .unwrap()
+            .with_root_certificates(roots.clone())
+            .with_no_client_auth();
+        let tcp = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+        tokio_rustls::TlsConnector::from(Arc::new(config))
+            .connect(ServerName::try_from("localhost").unwrap(), tcp)
+            .await
+    };
+
+    let refused = handshake(&[&rustls::version::TLS12])
+        .await
+        .expect_err("a TLS 1.2 handshake must not complete");
+    // Refused for the version, not for anything else about this client.
+    assert!(refused.to_string().contains("ProtocolVersion"), "{refused}");
+    // The same client, offering 1.3 as well, gets in.
+    handshake(&[&rustls::version::TLS12, &rustls::version::TLS13])
+        .await
+        .expect("TLS handshake");
+}
+
+/// Logs a new identity in over the server's own HTTPS, with a login signed
+/// for `host`, as a browser makes it that opened the page there. Returns
+/// the server's verdict.
+async fn login_over_https(server: &TestServer, host: &str) -> Value {
+    use std::sync::Arc;
+    use tokio_rustls::rustls::pki_types::pem::PemObject;
+    use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
+    use tokio_rustls::rustls::{self, ClientConfig, RootCertStore};
+
+    let mut roots = RootCertStore::empty();
+    for cert in CertificateDer::pem_file_iter(server.dir.join("tls/cert.pem")).unwrap() {
+        roots.add(cert.unwrap()).unwrap();
+    }
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let tcp = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    let tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await
+        .expect("TLS handshake");
+    let (mut ws, _) = tokio_tungstenite::client_async("ws://localhost/ws", tls)
+        .await
+        .unwrap();
+    let next = async |ws: &mut tokio_tungstenite::WebSocketStream<_>, frame: Value| -> Value {
+        ws.send(Message::Text(frame.to_string().into()))
+            .await
+            .unwrap();
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await
+                .expect("timed out waiting for a frame")
+                .expect("connection closed")
+                .unwrap();
+            if let Message::Text(text) = msg {
+                return serde_json::from_str(text.as_str()).unwrap();
+            }
+        }
+    };
+
+    let key = new_key();
+    let nonce = auth::random_hex::<32>();
+    let challenge = next(&mut ws, json!({"t": "hello", "nonce": nonce})).await;
+    assert_eq!(challenge["t"], "challenge");
+    let server_id = challenge["server"]["id"].as_str().unwrap();
+    let payload = auth::auth_payload(server_id, host, challenge["nonce"].as_str().unwrap());
+    let auth = json!({
+        "t": "auth", "user": hex::encode(key.verifying_key().to_bytes()),
+        "sig": hex::encode(key.sign(payload.as_bytes()).to_bytes()),
+        "name": "Ada", "host": host,
+    });
+    next(&mut ws, auth).await
+}
+
+/// `--domain` takes several names. The certificate is for all of them, so
+/// people arrive through all of them, and a login made at any of them is a
+/// login to this server. One made anywhere else is still worth nothing here.
+#[tokio::test]
+async fn a_login_is_taken_through_each_of_the_server_s_domains() {
+    let domains = "--domain=one.example,two.example";
+    let server = start(&["--open", "--tls-self-signed", domains]).await;
+    let port = server.addr.port();
+    for own in ["one.example", "two.example", "TWO.example"] {
+        let verdict = login_over_https(&server, &format!("{own}:{port}")).await;
+        assert_eq!(verdict["t"], "ready", "{own}: {verdict}");
+    }
+    for other in [
+        format!("three.example:{port}"),
+        format!("two.example.evil.example:{port}"),
+        // Its name, on a port it is not reached at.
+        "two.example".to_owned(),
+        format!("two.example:{}", port.wrapping_add(1)),
+        format!("localhost:{port}"),
+    ] {
+        let verdict = login_over_https(&server, &other).await;
+        assert_eq!(verdict["code"], "bad_signature", "{other}: {verdict}");
+    }
+
+    // A public URL that is none of the domains is the one address there is.
+    let url = "--public-url=https://chat.example";
+    let server = start(&["--open", "--tls-self-signed", domains, url]).await;
+    let verdict = login_over_https(&server, "chat.example").await;
+    assert_eq!(verdict["t"], "ready", "{verdict}");
+    for other in ["one.example", "two.example"] {
+        let verdict = login_over_https(&server, other).await;
+        assert_eq!(verdict["code"], "bad_signature", "{other}: {verdict}");
+    }
+}
+
 #[tokio::test]
 async fn signed_actions_leaving_and_message_metadata() {
     let server = start(&[]).await;
@@ -1883,6 +2013,70 @@ async fn pictures_and_who_is_connected_how() {
     mia.send(json!({"t": "presence_get", "user": "ab".repeat(32)}))
         .await;
     assert_eq!(mia.recv_t("error").await["code"], "not_found");
+}
+
+/// Whoever connects is told about themselves what everyone else is told
+/// about them: `me` in `ready`, their entry among its members and the
+/// `member` frame that announces them all come from the database. That
+/// holds for the picture too, which a connection that ends keeps and
+/// leaving the server gives up.
+#[tokio::test]
+async fn who_comes_back_is_shown_to_themselves_as_to_everyone() {
+    use base64::Engine as _;
+    let (server, mut owner, _, mut others) = server_with(&["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let key = mia.key.clone();
+    let id = mia.id.clone();
+    // The next `member` frame about Mia in which `online` is this.
+    let told = async |owner: &mut Client, online: bool| loop {
+        let frame = owner.recv_t("member").await["member"].clone();
+        if frame["id"] == id.as_str() && frame["online"] == online {
+            return frame;
+        }
+    };
+    let listed = |ready: &Value| {
+        let members = ready["members"].as_array().unwrap();
+        members.iter().find(|m| m["id"] == id.as_str()).cloned()
+    };
+
+    let file = png(64, 64);
+    let data = base64::engine::general_purpose::STANDARD.encode(&file);
+    mia.send(json!({"t": "set_avatar", "data": data})).await;
+    let hash = loop {
+        if let Some(hash) = mia.recv_t("member").await["member"]["avatar"].as_str() {
+            break hash.to_owned();
+        }
+    };
+
+    // Her connection ends and she connects again: the picture is hers still.
+    drop(mia);
+    told(&mut owner, false).await;
+    let (mut mia, ready) = again(&server, &key, "Mia").await;
+    assert_eq!(ready["me"]["avatar"], hash.as_str());
+    assert_eq!(listed(&ready).unwrap(), ready["me"]);
+    assert_eq!(told(&mut owner, true).await, ready["me"]);
+
+    // She leaves the server. Her picture goes with her, the file too.
+    mia.act(json!({"k": "leave"})).await;
+    mia.closed_with().await;
+    let gone = told(&mut owner, false).await;
+    assert_eq!(gone["gone"], true);
+    assert!(gone["avatar"].is_null(), "{gone}");
+    let (head, _) = http_get(&server, &format!("/api/avatar/{hash}")).await;
+    assert!(head.starts_with("http/1.1 404"), "{head}");
+
+    // Back with an invite, she reads of herself what the others read.
+    let code = owner.invite().await;
+    let join = Join {
+        name: "Mia",
+        invite: Some(&code),
+        ..Default::default()
+    };
+    let (_mia, ready) = Client::connect(&server, key.clone(), join).await;
+    assert_eq!(ready["t"], "ready", "{ready}");
+    assert_eq!(listed(&ready).expect("she is a member again"), ready["me"]);
+    assert!(ready["me"]["avatar"].is_null(), "{ready}");
+    assert_eq!(told(&mut owner, true).await, ready["me"]);
 }
 
 #[tokio::test]
@@ -4738,6 +4932,243 @@ async fn an_action_id_stands_for_one_action() {
         .query_row("SELECT COUNT(*) FROM groups", [], |r| r.get(0))
         .unwrap();
     assert_eq!(groups, 1);
+}
+
+impl Client {
+    /// States `act` under the action id `id` and returns the server's
+    /// answer to it: `acted` or `error`.
+    async fn stated(&mut self, id: &str, act: &Value) -> Value {
+        let ts = 1_700_000_000_000i64;
+        let act = act.to_string();
+        let sig = self.sign(&auth::act_payload(&self.server_id, id, ts, &act));
+        self.send(json!({"t": "act", "id": id, "ts": ts, "act": act, "sig": sig}))
+            .await;
+        loop {
+            let frame = self.recv().await;
+            if frame["t"] == "acted" || frame["t"] == "error" {
+                return frame;
+            }
+        }
+    }
+
+    /// States `act` twice under one id, as after a lost answer: confirmed
+    /// both times. Returns the id.
+    async fn stated_twice(&mut self, act: &Value) -> String {
+        let id = auth::random_hex::<10>();
+        for _ in 0..2 {
+            let answer = self.stated(&id, act).await;
+            assert_eq!(answer["t"], "acted", "{act}: {answer}");
+        }
+        id
+    }
+}
+
+/// An answer that got lost makes a client say the same again. What the
+/// action did the first time (the member gone, the ban lifted, the channel
+/// deleted) must not be why the second one is refused.
+#[tokio::test]
+async fn an_action_said_again_is_confirmed_though_it_cannot_be_done_again() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mo", "Mia", "Max"]).await;
+    let lounge = channel_id(&ready, "voice");
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let mo = others.pop().unwrap();
+    let logged = |id: &str| -> i64 {
+        database(&server)
+            .query_row("SELECT COUNT(*) FROM audit_log WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+
+    let kick = json!({"k": "kick", "user": mo.id});
+    let id = owner.stated_twice(&kick).await;
+    assert_eq!(logged(&id), 1);
+    // Everyone was told once that Mo is gone, not twice.
+    loop {
+        let told = mia.recv_t("member").await;
+        if told["member"]["id"] == mo.id.as_str() && told["member"]["gone"] == true {
+            break;
+        }
+    }
+    mia.expect_no("member").await;
+    // Asked anew it is what it is: there is nobody to remove.
+    assert_eq!(owner.refused(kick).await, "not_found");
+
+    owner.acted(json!({"k": "ban", "user": mo.id})).await;
+    let unban = json!({"k": "unban", "user": mo.id});
+    let id = owner.stated_twice(&unban).await;
+    assert_eq!(logged(&id), 1);
+    assert_eq!(owner.refused(unban).await, "not_found");
+
+    let code = owner.invite().await;
+    let revoke = json!({"k": "invite_revoke", "code": code});
+    let id = owner.stated_twice(&revoke).await;
+    assert_eq!(logged(&id), 1);
+    assert_eq!(owner.refused(revoke).await, "not_found");
+
+    // Deleting a voice channel throws out who is in it. An id that stands
+    // for another action is refused before that happens, not after.
+    let offer = include_str!("fixtures/chrome_offer.sdp");
+    mia.send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+        .await;
+    mia.recv_t("voice_answer").await;
+    let delete = json!({"k": "channel_delete", "id": lounge});
+    let used = owner.stated(&id, &delete).await;
+    assert_eq!(used["code"], "bad_request", "{used}");
+    mia.expect_no("voice_closed").await;
+    let id = owner.stated_twice(&delete).await;
+    assert_eq!(logged(&id), 1);
+    assert_eq!(
+        mia.recv_t("voice_closed").await["reason"],
+        "channel_deleted"
+    );
+    assert_eq!(owner.refused(delete).await, "not_found");
+
+    // Leaving ends the connection, so the retry comes after coming back.
+    // It is the statement that was already carried out: confirmed, and Max
+    // stays.
+    let id = auth::random_hex::<10>();
+    let leave = json!({"k": "leave"});
+    assert_eq!(max.stated(&id, &leave).await["t"], "acted");
+    max.closed_with().await;
+    let code = owner.invite().await;
+    let join = Join {
+        name: "Max",
+        invite: Some(&code),
+        ..Default::default()
+    };
+    let (mut max, verdict) = Client::connect(&server, max.key.clone(), join).await;
+    assert_eq!(verdict["t"], "ready", "{verdict}");
+    assert_eq!(max.stated(&id, &leave).await["t"], "acted");
+    assert_eq!(logged(&id), 1);
+    assert_eq!(
+        max.refused(json!({"k": "kick", "user": owner.id})).await,
+        "forbidden"
+    );
+    let status: String = database(&server)
+        .query_row("SELECT status FROM users WHERE id = ?1", [&max.id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(status, "member");
+}
+
+/// A refusal names what is wrong with a name. One that holds a character
+/// nobody can see (the joiner inside many emoji is one) is told so, and
+/// not sent looking at its length, which is fine.
+#[tokio::test]
+async fn a_name_refused_for_what_cannot_be_seen_is_told_so() {
+    let (server, mut owner, _ready, mut others) = server_with(&["Mo"]).await;
+    let mo = &mut others[0];
+    // A woman and a laptop, made one emoji by U+200D between them.
+    let joined = "Ada \u{1F469}\u{200D}\u{1F4BB}";
+    let long = "x".repeat(49);
+    let unseen = |refusal: &Value| {
+        assert_eq!(refusal["code"], "bad_request", "{refusal}");
+        let message = refusal["message"].as_str().unwrap();
+        assert!(message.contains("invisible"), "{message}");
+        assert!(!message.contains("characters."), "{message}");
+        // Nothing of what was sent is said back.
+        assert!(!message.contains('\u{200D}'), "{message}");
+    };
+    let too_long = |refusal: &Value, most: &str| {
+        assert_eq!(refusal["code"], "bad_request", "{refusal}");
+        let message = refusal["message"].as_str().unwrap();
+        assert!(message.contains(most), "{message}");
+        assert!(!message.contains("invisible"), "{message}");
+    };
+
+    // Joining.
+    let code = owner.invite().await;
+    for (name, invisible) in [(joined, true), (long.as_str(), false)] {
+        let join = Join {
+            name,
+            invite: Some(&code),
+            ..Default::default()
+        };
+        let (_, verdict) = Client::connect(&server, new_key(), join).await;
+        if invisible {
+            unseen(&verdict);
+        } else {
+            too_long(&verdict, "1–32");
+        }
+    }
+
+    // Taking another name.
+    mo.send(json!({"t": "set_name", "name": joined})).await;
+    unseen(&mo.recv_t("error").await);
+    mo.send(json!({"t": "set_name", "name": long})).await;
+    too_long(&mo.recv_t("error").await, "1–32");
+
+    // Channels, groups and the server itself.
+    for act in [
+        json!({"k": "channel_create", "name": joined, "kind": "text"}),
+        json!({"k": "group_create", "name": joined}),
+        json!({"k": "server_update", "name": joined}),
+    ] {
+        owner.act(act).await;
+        unseen(&owner.recv_t("error").await);
+    }
+    owner
+        .act(json!({"k": "channel_create", "name": long, "kind": "text"}))
+        .await;
+    too_long(&owner.recv_t("error").await, "1–48");
+}
+
+/// "4 weeks" is the longest timeout there is, and its end is a time on the
+/// moderator's clock. One that runs a little ahead of the server's must not
+/// turn the longest timeout into one that is too long.
+#[tokio::test]
+async fn the_longest_timeout_allows_for_a_clock_that_runs_ahead() {
+    let (_server, mut owner, _ready, others) = server_with(&["Mo"]).await;
+    let mo = &others[0];
+    let four_weeks = 28 * 24 * 3_600_000i64;
+    let timeout = |until: i64| json!({"k": "timeout", "user": mo.id, "until": until});
+
+    // Two hours is no clock that runs ahead, and the past is no end.
+    let refused = owner
+        .refused(timeout(db_now() + four_weeks + 7_200_000))
+        .await;
+    assert_eq!(refused, "bad_request");
+    assert_eq!(owner.refused(timeout(db_now() - 1)).await, "bad_request");
+
+    // Half an hour ahead: taken as it was said.
+    let until = db_now() + four_weeks + 1_800_000;
+    owner.acted(timeout(until)).await;
+    assert_eq!(owner.recv_t("member").await["member"]["muted_until"], until);
+}
+
+/// What `limits` says about the server's name, topics and reasons is what
+/// the server holds everyone to: that many characters are taken, one more
+/// is refused.
+#[tokio::test]
+async fn the_lengths_a_server_names_are_the_ones_it_enforces() {
+    let (_server, mut owner, ready, others) = server_with(&["Mo"]).await;
+    let mo = &others[0];
+    let text = channel_id(&ready, "text");
+    let limits = &ready["server"]["limits"];
+    let most = |key: &str| limits[key].as_u64().expect(key) as usize;
+    assert_eq!(most("server_name"), 48);
+    assert_eq!(most("topic"), 200);
+    assert_eq!(most("reason"), 200);
+    // Characters, not bytes: each of these is two.
+    let of = |len: usize| "ü".repeat(len);
+
+    let name = |len| json!({"k": "server_update", "name": of(len)});
+    assert_eq!(
+        owner.refused(name(most("server_name") + 1)).await,
+        "bad_request"
+    );
+    owner.acted(name(most("server_name"))).await;
+
+    let topic = |len| json!({"k": "channel_update", "id": text, "topic": of(len)});
+    assert_eq!(owner.refused(topic(most("topic") + 1)).await, "bad_request");
+    owner.acted(topic(most("topic"))).await;
+
+    let kick = |len| json!({"k": "kick", "user": mo.id, "reason": of(len)});
+    assert_eq!(owner.refused(kick(most("reason") + 1)).await, "bad_request");
+    owner.acted(kick(most("reason"))).await;
 }
 
 #[tokio::test]
