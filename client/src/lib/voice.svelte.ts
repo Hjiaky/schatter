@@ -288,6 +288,8 @@ export class Voice {
   private localMeter: Meter | null = null;
   private remotes = new Map<string, Remote>();
   private queue: Promise<void> = Promise.resolve();
+  /** Counts the calls of `refreshInput`: of several under way, the last one asked for is taken. */
+  private inputTurn = 0;
   /** Bumped whenever the session is torn down, to cancel stale async work. */
   private gen = 0;
   private rejoinUsed = false;
@@ -611,10 +613,15 @@ export class Voice {
     this.applyGate();
     if (!this.stream) return;
     const gen = this.gen;
+    // Two changes in a row each fetch the microphone, and the fetches may come back in either
+    // order. Each reads the settings when it starts, so only the last one started is taken:
+    // the microphone then runs as the settings say.
+    const turn = ++this.inputTurn;
+    const wanted = () => gen === this.gen && turn === this.inputTurn;
     try {
       const stream = await this.acquire();
-      const mic = gen === this.gen ? await this.buildMic(stream) : null;
-      if (!mic || gen !== this.gen) {
+      const mic = wanted() ? await this.buildMic(stream) : null;
+      if (!mic || !wanted()) {
         stream.getTracks().forEach((t) => t.stop());
         this.closeMic(mic);
         return;
@@ -628,7 +635,8 @@ export class Voice {
       this.applyGate();
       this.syncMonitor();
     } catch (err) {
-      this.error = describeMediaError(err);
+      // A fetch that was overtaken has nothing to report: the later one speaks for the microphone.
+      if (wanted()) this.error = describeMediaError(err);
     }
   }
 
@@ -928,6 +936,17 @@ export class Voice {
   onConnDisconnected(conn: ServerConn): void {
     if (conn !== this.conn) return;
     if (this.status === 'idle' || this.status === 'failed') return;
+    // The connection has given up (banned or removed meanwhile, a server that is not the one
+    // remembered): it will not be ready again by itself, and waiting for it would never end.
+    if (conn.status === 'error' || conn.status === 'needs_invite') {
+      this.rewatch = [];
+      this.release(false);
+      this.conn = null;
+      this.channelId = null;
+      this.status = 'idle';
+      this.error = t('voice.closed.gaveUp', { server: conn.name });
+      return;
+    }
     this.rewatch = Object.keys(this.watching);
     this.release(false);
     this.status = 'reconnecting';

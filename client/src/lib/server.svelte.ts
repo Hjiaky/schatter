@@ -117,6 +117,10 @@ export interface ConnHooks {
   identity(): Identity;
   isViewing(conn: ServerConn, channelId: string): boolean;
   onReady(conn: ServerConn): void;
+  /**
+   * The connection broke, or it gave up. It tries again by itself unless its `status` is
+   * `error` or `needs_invite` by now: then nothing more comes of it until the user acts.
+   */
   onDisconnected(conn: ServerConn): void;
   onInfo(conn: ServerConn): void;
   /** A message arrived that we are not looking at. `ping`: it mentions us. */
@@ -538,6 +542,8 @@ export class ServerConn {
     this.error = message;
     this.clearTimer();
     this.closeSocket();
+    // Also when this ends an attempt to come back: whoever waits for that has to hear of it.
+    this.hooks.onDisconnected(this);
   }
 
   // ------------------------------------------------------------------ sending
@@ -821,7 +827,6 @@ export class ServerConn {
         // coming back by itself would only be refused.
         if (msg.code === 'kicked' || msg.code === 'banned') {
           this.fatal(msg.code, msg.message);
-          this.hooks.onDisconnected(this);
           break;
         }
         if (msg.ref && msg.ref === this.jumpTarget) {
