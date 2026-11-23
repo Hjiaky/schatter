@@ -19,6 +19,14 @@ use crate::wire::{
 /// again with `history`.
 pub const MAX_LOG: usize = 2000;
 
+/// The most people, channels and conversations kept. A `ready` is bounded
+/// by the size of a frame; these keep a server from growing the state
+/// beyond that one frame at a time. They are far above what a server has
+/// (500 channels, 50 people in a voice channel).
+pub const MAX_MEMBERS: usize = 200_000;
+pub const MAX_CHANNELS: usize = 2_000;
+pub const MAX_DMS: usize = 10_000;
+
 /// What a frame changed, so that only that is drawn again.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Changed {
@@ -88,19 +96,23 @@ impl State {
         self.me = ready.me;
         self.server = ready.server;
         self.channels = ready.channels;
+        self.channels.truncate(MAX_CHANNELS);
         self.channels
             .sort_by(|a, b| (a.position, &a.id).cmp(&(b.position, &b.id)));
         self.members = ready
             .members
             .into_iter()
+            .take(MAX_MEMBERS)
             .map(|m| (m.id.clone(), m))
             .collect();
         self.groups = ready.groups;
         self.dms = ready.dms;
+        self.dms.truncate(MAX_DMS);
         self.voice = ready
             .voice
             .into_iter()
             .filter(|v| v.channel.is_some())
+            .take(MAX_MEMBERS)
             .map(|v| (v.user.clone(), v))
             .collect();
         self.file_key = ready.file_key;
@@ -166,7 +178,8 @@ impl State {
                         self.remember(&old.id, &old.name);
                     }
                     changed.voice = self.voice.remove(&member.id).is_some();
-                } else {
+                } else if self.members.len() < MAX_MEMBERS || self.members.contains_key(&member.id)
+                {
                     if member.id == self.me.id {
                         self.me = member.clone();
                     }
@@ -181,6 +194,7 @@ impl State {
                 changed.members = true;
             }
             Frame::Channel { channel } => {
+                let room = self.channels.len() < MAX_CHANNELS;
                 match self.channels.iter_mut().find(|c| c.id == channel.id) {
                     // What may be done in it comes with `ready`; a bare
                     // `channel` frame does not say, and must not take it away.
@@ -191,7 +205,8 @@ impl State {
                             known.can = can;
                         }
                     }
-                    None => self.channels.push(channel.clone()),
+                    None if room => self.channels.push(channel.clone()),
+                    None => {}
                 }
                 self.channels
                     .sort_by(|a, b| (a.position, &a.id).cmp(&(b.position, &b.id)));
@@ -205,15 +220,19 @@ impl State {
                 changed.voice = true;
             }
             Frame::Dm { dm } => {
+                let room = self.dms.len() < MAX_DMS;
                 match self.dms.iter_mut().find(|d| d.channel == dm.channel) {
                     Some(known) => *known = dm.clone(),
-                    None => self.dms.push(dm.clone()),
+                    None if room => self.dms.push(dm.clone()),
+                    None => {}
                 }
                 changed.channels = true;
             }
             Frame::VoiceState { state } => {
                 if state.channel.is_some() {
-                    self.voice.insert(state.user.clone(), state.clone());
+                    if self.voice.len() < MAX_MEMBERS || self.voice.contains_key(&state.user) {
+                        self.voice.insert(state.user.clone(), state.clone());
+                    }
                 } else {
                     self.voice.remove(&state.user);
                 }
@@ -509,6 +528,34 @@ mod tests {
         });
         assert_eq!(state.log("general").unwrap().messages.len(), 5);
         assert!(state.log("elsewhere").is_none());
+    }
+
+    #[test]
+    fn a_server_cannot_grow_it_one_frame_at_a_time() {
+        let me = Identity::generate("Olivia").unwrap();
+        let mut state = State::new(ready(&me));
+        for n in 0..MAX_CHANNELS + 50 {
+            state.apply(&Frame::Channel {
+                channel: channel(&format!("c{n}"), ChannelKind::Text, n as i64),
+            });
+        }
+        assert_eq!(state.channels.len(), MAX_CHANNELS);
+        // One that is known is still kept up.
+        let mut known = channel("general", ChannelKind::Text, 1);
+        known.topic = "still here".into();
+        state.apply(&Frame::Channel { channel: known });
+        assert_eq!(state.channel("general").unwrap().topic, "still here");
+        for n in 0..MAX_DMS + 50 {
+            state.apply(&Frame::Dm {
+                dm: Dm {
+                    channel: format!("d{n}"),
+                    peer: "p".into(),
+                    last_seq: 0,
+                    read_seq: None,
+                },
+            });
+        }
+        assert_eq!(state.dms.len(), MAX_DMS);
     }
 
     #[test]

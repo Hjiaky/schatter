@@ -587,6 +587,7 @@ pub struct Call {
     handle: Handle,
     cmds: mpsc::Sender<Cmd>,
     events: mpsc::Receiver<VoiceEvent>,
+    task: tokio::task::JoinHandle<()>,
 }
 
 impl Call {
@@ -628,11 +629,12 @@ impl Call {
             .await?;
         let (cmds, cmd_rx) = mpsc::channel(CALL_QUEUE);
         let (event_tx, events) = mpsc::channel(CALL_QUEUE);
-        tokio::spawn(run(voice, socket, handle.clone(), cmd_rx, event_tx));
+        let task = tokio::spawn(run(voice, socket, handle.clone(), cmd_rx, event_tx));
         Ok(Call {
             handle: handle.clone(),
             cmds,
             events,
+            task,
         })
     }
 
@@ -705,9 +707,17 @@ impl Call {
             .await
     }
 
-    /// Leaves the voice channel.
+    /// Leaves the voice channel. Returns once the server has been told,
+    /// so that what is asked of it next (joining another channel, say)
+    /// comes after the leaving and is not undone by it.
     pub async fn leave(self) {
-        let _ = self.cmds.send(Cmd::Leave).await;
+        let Call {
+            cmds, events, task, ..
+        } = self;
+        let _ = cmds.send(Cmd::Leave).await;
+        // Nobody takes the events anymore: the task must not wait for that.
+        drop(events);
+        let _ = tokio::time::timeout(Duration::from_secs(3), task).await;
     }
 }
 

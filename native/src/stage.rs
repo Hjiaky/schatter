@@ -30,8 +30,9 @@ impl Stage {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Puts up a new picture of `user`'s screen. Says whether it did.
-    pub fn show(&self, user: &str, picture: Picture) -> bool {
+    /// Puts up a new picture of `user`'s screen, if it is still wanted
+    /// (`live`). Says whether it did.
+    pub fn show(&self, user: &str, picture: Picture, live: &std::sync::atomic::AtomicBool) -> bool {
         let (width, height) = (picture.width, picture.height);
         let at = (height as usize / 2 * width as usize + width as usize / 2) * 4;
         let centre = match picture.bgra.get(at..at + 3) {
@@ -44,6 +45,11 @@ impl Stage {
         };
         let image = Arc::new(RenderImage::new(vec![Frame::new(buffer)]));
         let mut screens = self.lock();
+        // Under the lock: whoever takes the picture down clears `live`
+        // first, so it cannot come back after that.
+        if !live.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
         if !screens.contains_key(user) && screens.len() >= MAX_SCREENS {
             return false;
         }

@@ -32,6 +32,8 @@ actions!(
         ToggleShare,
         ToggleWatch,
         NextChannel,
+        NextVoice,
+        NextField,
         Quit
     ]
 );
@@ -47,7 +49,7 @@ pub struct Start {
 }
 
 /// A line of the message list, ready to draw.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Row {
     /// "Older messages": asks for the page before `before`.
     Older { before: i64 },
@@ -104,7 +106,7 @@ const DANGER: u32 = 0xd9534f;
 impl Client {
     pub fn new(
         net: mpsc::UnboundedSender<Cmd>,
-        mut updates: mpsc::UnboundedReceiver<Update>,
+        mut updates: mpsc::Receiver<Update>,
         stage: Stage,
         start: Start,
         trace: bool,
@@ -147,9 +149,15 @@ impl Client {
         cx.spawn(async move |this, cx| {
             while let Some(update) = updates.recv().await {
                 if this.update(cx, |this, cx| this.took(update, cx)).is_err() {
-                    break;
+                    return;
                 }
             }
+            // The thread behind the window is gone: say so, where the
+            // window would otherwise look alive and do nothing.
+            let gone = Update::Status(ConnStatus::Failed(
+                "The program's connection ended unexpectedly. Start it again.".into(),
+            ));
+            let _ = this.update(cx, |this, cx| this.took(gone, cx));
         })
         .detach();
 
@@ -242,7 +250,7 @@ impl Client {
         match update {
             Update::Status(status) => {
                 if let ConnStatus::Failed(why) = &status {
-                    self.form_error = Some(why.clone().into());
+                    self.form_error = Some(cut(why, 300).into());
                     self.state = None;
                 }
                 if status == ConnStatus::Idle {
@@ -264,17 +272,27 @@ impl Client {
             }
             Update::Frame(frame) => self.frame(*frame),
             Update::Voice(voice) => {
-                if voice.channel.is_none() {
+                if !voice.connected {
                     self.levels.clear();
+                }
+                if voice.channel.is_none() {
                     self.want_share = false;
                     self.unwatch();
+                }
+                // A call that was made again knows nothing of what was
+                // watched on the one before: ask again.
+                if voice.connected
+                    && !self.voice.connected
+                    && let Some(user) = self.watching.clone()
+                {
+                    self.send(Cmd::Watch { user, on: true });
                 }
                 self.voice = voice;
             }
             Update::Levels(levels) => self.levels = levels.into_iter().collect(),
             Update::Notice(text) => {
                 self.trace(|| format!("notice {text}"));
-                self.notice = Some((text.into(), Instant::now()));
+                self.notice = Some((cut(&text, 300).into(), Instant::now()));
             }
         }
         cx.notify();
@@ -337,13 +355,13 @@ impl Client {
             }
             Frame::Error { code, message, .. } => {
                 self.trace(|| format!("error {code} {message}"));
-                self.notice = Some((message.clone().into(), Instant::now()));
+                self.notice = Some((cut(message, 300).into(), Instant::now()));
             }
             _ => {}
         }
         if changed.all {
             self.after_ready();
-        } else if changed.messages {
+        } else if changed.messages && touches(&frame, self.selected.as_deref()) {
             self.rebuild();
         }
         if changed.voice
@@ -378,24 +396,27 @@ impl Client {
     }
 
     /// Makes the rows of the selected channel anew and tells the list
-    /// what changed: new messages at the end are added where they are,
-    /// anything else starts the list over.
+    /// exactly which of them changed, so that whoever reads further up
+    /// stays where they are.
     fn rebuild(&mut self) {
         let mut rows = Vec::new();
         if let (Some(state), Some(channel)) = (&self.state, &self.selected)
             && let Some(log) = state.log(channel)
         {
+            // A log holds only so many messages; at that point asking
+            // for older ones would only push them out again.
             if log.more_before
+                && log.messages.len() < schatter_core::state::MAX_LOG
                 && let Some(oldest) = log.messages.first()
             {
                 rows.push(Row::Older { before: oldest.seq });
             }
             for m in &log.messages {
                 rows.push(Row::Message {
-                    author: state.name_of(&m.author).into(),
+                    author: cut(&state.name_of(&m.author), 64).into(),
                     colour: colour_of(&m.author),
                     time: clock(m.ts).into(),
-                    text: m.content.clone().into(),
+                    text: cut(&m.content, 8000).into(),
                     verified: m.verified,
                     edited: m.edit.is_some(),
                 });
@@ -413,15 +434,27 @@ impl Client {
                 seq: newest.seq,
             });
         }
-        let (old, new) = (self.rows.len(), rows.len());
-        let appended = new > old && old > 0 && same_start(&self.rows, &rows);
-        if appended {
-            self.list.splice(old..old, new - old);
-        } else if new != old || !same_start(&self.rows, &rows) {
-            self.list.reset(new);
-        } else {
-            // The same rows with other text (an edit): measured again.
-            self.list.splice(0..old, new);
+        // What is the same at the start and at the end stays; what lies
+        // between is replaced. A new message is a row more at the end, an
+        // edit one row replaced, an older page rows put in at the top.
+        let (old, new) = (&self.rows, &rows);
+        let same_front = old
+            .iter()
+            .zip(new.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let same_back = old[same_front..]
+            .iter()
+            .rev()
+            .zip(new[same_front..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let (gone, come) = (
+            same_front..old.len() - same_back,
+            new.len() - same_back - same_front,
+        );
+        if !gone.is_empty() || come > 0 {
+            self.list.splice(gone, come);
         }
         self.rows = Arc::new(rows);
     }
@@ -443,6 +476,26 @@ impl Client {
             (Some(_), _) => self.send(Cmd::LeaveVoice),
             (None, Some(wanted)) => self.send(Cmd::JoinVoice { channel: wanted }),
             (None, None) => {}
+        }
+    }
+
+    /// Goes to the voice channel after the one this client is in.
+    fn next_voice(&mut self) {
+        let Some(state) = &self.state else { return };
+        let ids: Vec<&String> = state
+            .channels_of(ChannelKind::Voice)
+            .map(|c| &c.id)
+            .collect();
+        let at = ids
+            .iter()
+            .position(|id| Some(*id) == self.voice.channel.as_ref());
+        let next = ids.get(at.map_or(0, |at| (at + 1) % ids.len().max(1)));
+        if let Some(next) = next
+            && Some(*next) != self.voice.channel.as_ref()
+        {
+            self.send(Cmd::JoinVoice {
+                channel: (*next).clone(),
+            });
         }
     }
 
@@ -493,20 +546,28 @@ impl Client {
     }
 }
 
-fn same_start(old: &[Row], new: &[Row]) -> bool {
-    // Rows have no id of their own; the first one's time and text do.
-    match (old.first(), new.first()) {
-        (Some(Row::Older { before: a }), Some(Row::Older { before: b })) => a == b,
-        (
-            Some(Row::Message {
-                time: a, text: at, ..
-            }),
-            Some(Row::Message {
-                time: b, text: bt, ..
-            }),
-        ) => a == b && at == bt,
-        (None, None) => true,
-        _ => false,
+/// Whether a frame is about the channel on screen.
+fn touches(frame: &Frame, selected: Option<&str>) -> bool {
+    let channel = match frame {
+        Frame::Message { m } => &m.channel,
+        Frame::History { channel, .. }
+        | Frame::Edited { channel, .. }
+        | Frame::Deleted { channel, .. }
+        | Frame::FileChanged { channel, .. }
+        | Frame::Reaction { channel, .. } => channel,
+        // About several channels, or none in particular.
+        _ => return true,
+    };
+    selected == Some(channel.as_str())
+}
+
+/// At most `max` characters of what a server sent, for showing: the
+/// server's own limits are far below these, and a server that ignores them
+/// does not get to fill the window.
+fn cut(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text.to_owned(),
     }
 }
 
@@ -564,6 +625,10 @@ impl Render for Client {
                 this.toggle_voice(None);
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &NextVoice, _, cx| {
+                this.next_voice();
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &ToggleMute, _, cx| {
                 this.muted = !this.muted;
                 this.send(Cmd::SetMuted(this.muted));
@@ -583,6 +648,20 @@ impl Render for Client {
             }))
             .on_action(cx.listener(|this, _: &ToggleWatch, _, cx| {
                 this.toggle_watch(None);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &NextField, window, cx| {
+                // Tab goes through the fields of the form.
+                if this.state.is_some() {
+                    return;
+                }
+                let fields = [&this.form_name, &this.form_address, &this.form_invite];
+                let at = fields
+                    .iter()
+                    .position(|f| f.read(cx).focus_handle(cx).is_focused(window));
+                let next = fields[at.map_or(0, |at| (at + 1) % fields.len())];
+                let handle = next.read(cx).focus_handle(cx);
+                window.focus(&handle);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &NextChannel, _, cx| {
@@ -710,7 +789,7 @@ impl Client {
                     .px_3()
                     .py_2()
                     .font_weight(gpui::FontWeight::BOLD)
-                    .child(SharedString::from(state.server.name.clone())),
+                    .child(SharedString::from(cut(&state.server.name, 64))),
             );
         if self.status == ConnStatus::Reconnecting {
             column = column.child(
@@ -720,7 +799,9 @@ impl Client {
                     .child("Connection lost. Trying again…"),
             );
         }
-        for channel in state.channels_of(ChannelKind::Text) {
+        // More than a server may have; a server that lists more gets the
+        // rest left out, not a window that stands still drawing them.
+        for channel in state.channels_of(ChannelKind::Text).take(600) {
             let id = channel.id.clone();
             let active = self.selected.as_ref() == Some(&id);
             column = column.child(
@@ -732,14 +813,14 @@ impl Client {
                     .cursor_pointer()
                     .when(active, |d| d.bg(rgb(0x2f333d)))
                     .hover(|s| s.bg(rgb(0x2a2d35)))
-                    .child(SharedString::from(format!("# {}", channel.name)))
+                    .child(SharedString::from(format!("# {}", cut(&channel.name, 64))))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.select(id.clone());
                         cx.notify();
                     })),
             );
         }
-        for channel in state.channels_of(ChannelKind::Voice) {
+        for channel in state.channels_of(ChannelKind::Voice).take(200) {
             let id = channel.id.clone();
             let here = self.voice.channel.as_ref() == Some(&id);
             column = column.child(
@@ -752,13 +833,13 @@ impl Client {
                     .cursor_pointer()
                     .text_color(if here { rgb(ACCENT) } else { rgb(DIM) })
                     .hover(|s| s.bg(rgb(0x2a2d35)))
-                    .child(SharedString::from(format!("🔊 {}", channel.name)))
+                    .child(SharedString::from(format!("🔊 {}", cut(&channel.name, 64))))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.toggle_voice(Some(id.clone()));
                         cx.notify();
                     })),
             );
-            for voice in state.voices_in(&channel.id) {
+            for voice in state.voices_in(&channel.id).take(100) {
                 let user = voice.user.clone();
                 let me = user == state.me.id;
                 let speaking = self.levels.get(&user).copied().unwrap_or(0.0) > 0.02;
@@ -779,7 +860,7 @@ impl Client {
                                 rgb(0x4a4f5c)
                             },
                         ))
-                        .child(SharedString::from(state.name_of(&user)));
+                        .child(SharedString::from(cut(&state.name_of(&user), 64)));
                 if voice.screen && !me && here {
                     let watching = self.watching.as_ref() == Some(&user);
                     line = line.child(
@@ -916,7 +997,13 @@ impl Client {
             .as_ref()
             .zip(self.selected.as_ref())
             .and_then(|(state, id)| state.channel(id))
-            .map(|c| (format!("# {}", c.name), c.topic.clone(), c.can("send")));
+            .map(|c| {
+                (
+                    format!("# {}", cut(&c.name, 64)),
+                    cut(&c.topic, 300),
+                    c.can("send"),
+                )
+            });
         let (name, topic, can_send) = title.unwrap_or_else(|| ("".into(), String::new(), false));
         let rows = self.rows.clone();
         let this = cx.entity().downgrade();
@@ -1105,11 +1192,13 @@ pub fn bind_keys(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.bind_keys([
         KeyBinding::new("ctrl-j", ToggleVoice, None),
+        KeyBinding::new("ctrl-shift-j", NextVoice, None),
         KeyBinding::new("ctrl-m", ToggleMute, None),
         KeyBinding::new("ctrl-d", ToggleDeafen, None),
         KeyBinding::new("ctrl-shift-s", ToggleShare, None),
         KeyBinding::new("ctrl-shift-w", ToggleWatch, None),
         KeyBinding::new("ctrl-tab", NextChannel, None),
+        KeyBinding::new("tab", NextField, None),
         KeyBinding::new("ctrl-q", Quit, None),
     ]);
 }

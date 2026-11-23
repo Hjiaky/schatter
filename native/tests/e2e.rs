@@ -620,6 +620,147 @@ async fn the_program_from_the_outside() {
     })
     .await;
 
+    // ---- from one voice channel to another, without a gap
+    bot.session
+        .act(&Action::ChannelCreate {
+            name: "Second".into(),
+            kind: ChannelKind::Voice,
+            view: None,
+        })
+        .await
+        .unwrap();
+    app.expect(&mut bot, "the new channel", |l| {
+        l == "TRACE ready members=2 channels=3"
+    })
+    .await;
+    let second = bot
+        .state
+        .channels
+        .iter()
+        .find(|c| c.name == "Second")
+        .unwrap()
+        .id
+        .clone();
+    app.forget();
+    bot.frames.clear();
+    let asked = Instant::now();
+    xdotool(&["key", "ctrl+shift+j"]);
+    app.expect(&mut bot, "voice in the other channel", |l| {
+        l == "TRACE voice connected"
+    })
+    .await;
+    assert!(
+        asked.elapsed() < Duration::from_secs(8),
+        "changing the channel took {:?}",
+        asked.elapsed()
+    );
+    bot.until("Mo in the other channel", |bot| {
+        bot.state
+            .voice
+            .get(&mo)
+            .is_some_and(|v| v.channel.as_deref() == Some(second.as_str()))
+    })
+    .await;
+
+    // ---- the same person joins from another device: this one lets go
+    let twin =
+        Identity::import(&std::fs::read_to_string(app_dir.join("identity.json")).unwrap()).unwrap();
+    assert_eq!(twin.id(), mo);
+    let (twin_session, _) = Session::connect(&twin, &Options::new(&server.url()))
+        .await
+        .unwrap();
+    let mut twin_call = Call::join(&twin_session.handle(), &second).await.unwrap();
+    app.forget();
+    app.expect(&mut bot, "being moved out", |l| {
+        l == "TRACE voice closed moved"
+    })
+    .await;
+    // It must not take the call back: for three seconds the other device
+    // keeps it, and this one stays out.
+    let kept = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match twin_call.next().await {
+                Some(VoiceEvent::Closed(why)) => break why,
+                None => break "ended".into(),
+                Some(_) => {}
+            }
+        }
+    })
+    .await;
+    assert!(
+        kept.is_err(),
+        "the other device lost the call again: {kept:?}"
+    );
+    bot.run(Duration::from_millis(200)).await;
+    assert!(
+        !app.lines.try_iter().any(|l| l == "TRACE voice connected"),
+        "it joined again by itself"
+    );
+    twin_call.leave().await;
+    drop(twin_session);
+
+    // ---- a join the server refuses is not tried again and again
+    let in_an_hour = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+        + 3_600_000;
+    bot.session
+        .act(&Action::Timeout {
+            user: mo.clone(),
+            until: Some(in_an_hour),
+            reason: None,
+        })
+        .await
+        .unwrap();
+    bot.until("Mo timed out", |bot| {
+        bot.state
+            .members
+            .get(&mo)
+            .is_some_and(|m| m.muted_until.is_some())
+    })
+    .await;
+    app.forget();
+    xdotool(&["key", "ctrl+j"]);
+    app.expect(&mut bot, "the refusal", |l| l.starts_with("TRACE error "))
+        .await;
+    bot.run(Duration::from_secs(3)).await;
+    assert!(
+        !app.lines.try_iter().any(|l| l == "TRACE voice connected"),
+        "in voice although the server said no"
+    );
+    assert!(
+        !bot.state.voice.contains_key(&mo),
+        "the server has Mo in voice"
+    );
+    bot.session
+        .act(&Action::Timeout {
+            user: mo.clone(),
+            until: None,
+            reason: None,
+        })
+        .await
+        .unwrap();
+    bot.until("the timeout lifted", |bot| {
+        bot.state
+            .members
+            .get(&mo)
+            .is_some_and(|m| m.muted_until.is_none())
+    })
+    .await;
+    // Asked again by the person, it works again.
+    app.forget();
+    xdotool(&["key", "ctrl+j"]);
+    app.expect(&mut bot, "voice again", |l| l == "TRACE voice connected")
+        .await;
+    bot.until("Mo in the lounge", |bot| {
+        bot.state
+            .voice
+            .get(&mo)
+            .is_some_and(|v| v.channel.as_deref() == Some(lounge.as_str()))
+    })
+    .await;
+
     // ---- the server goes away and comes back
     app.forget();
     drop(bot);

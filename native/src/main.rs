@@ -102,7 +102,7 @@ fn main() {
     };
 
     // Where to go: what was asked for, else where it went last.
-    let saved = store.server();
+    let saved = store.last();
     let code = match (&args.claim, &args.invite) {
         (Some(claim), _) => format!("claim:{claim}"),
         (None, Some(invite)) => invite.clone(),

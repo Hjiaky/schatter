@@ -337,11 +337,66 @@ It holds the server to what the server holds clients to:
    (`core/tests/damaged.rs`), and against the real server for every request
    and every answer there is (`core/tests/session.rs`, `voice.rs`).
 
-Not in it yet: the state a client keeps (members, channels, a log of
-messages rebuilt from `ready`), reconnecting, files, capture and playback,
-and a jitter buffer. A core that trusts the server's key in place of its
+- **State.** What a client knows about a server, built from `ready` and
+  kept up by applying frames: members, channels, who is in voice, and a
+  log of at most 2000 messages per channel. An edit is checked here,
+  against the author of the message it edits.
+
+Not in it: reconnecting, files, and everything that makes or plays media.
+Those are the program's around it (see [The native client](#the-native-client)). A core that trusts the server's key in place of its
 certificate needs the login bound to the TLS connection first; until then
 it checks certificates as a browser does (see Known gaps).
+
+## The native client
+
+`native/` is Schatter as a desktop program without a browser inside: a
+GPUI window on the core. It is a workspace of its own, because GPUI needs
+system libraries and exact versions the server does not
+(`native/README.md`).
+
+```
+  ui.rs      the window; keeps a State and draws it          (GPUI's thread)
+     ▲ Update            │ Cmd
+     │                   ▼
+  net.rs     Session, Call, reconnecting                     (a thread with tokio)
+     │  Opus frames ▲        │ H.264 frames ▲
+     ▼              │        ▼              │
+  audio: Mixer → sound card  decode thread → stage → window
+         sound card → Opus   share thread: capture → H.264
+```
+
+- **One thread owns the connection.** The window sends it commands and is
+  sent frames and statuses; it never waits for the network. Media never
+  crosses the window's thread, except the newest picture of a watched
+  screen, which the window takes when it draws.
+- **Sound.** The microphone is opened when a call is joined and closed
+  when it is left. It is encoded where it is captured and dropped there
+  when the connection cannot take it: late sound is worth nothing. Each
+  voice that arrives is decoded into a queue of its own (at most 200 ms;
+  playing starts at 60), and the sound card's thread mixes them. Without a
+  sound card the call works all the same, and the window says what is
+  missing.
+- **Screens.** Video is H.264 only, both ways, with OpenH264: the client
+  says so when it joins, and the server tells whoever shares in another
+  codec to change (`screen_codecs`). A watched screen has a decoder thread
+  of its own; frames it cannot keep up with are dropped before it, and a
+  frame that does not decode asks the sharer for a whole picture, once a
+  second at most. Before OpenH264 sees a frame, its NAL units are checked
+  and a stream that announces a picture larger than 4096 × 4096 is
+  refused. Sharing looks at the X11 screen ten times a second, scales it
+  to at most 1280 × 720 and encodes it; a viewer's request makes the next
+  picture a whole one.
+- **Coming back.** A lost connection is tried again after 1, 2, 4 … 30
+  seconds, to the same server key or not at all, and the voice channel is
+  joined again. A first connection that fails goes back to the form with
+  the reason. What the server ends itself (`voice_closed`) is joined again
+  unless the reason says the person was removed.
+- **What is kept.** `identity.json` (the web client's format, readable by
+  its owner only) and `server.json` (address and the server's key).
+
+It holds to the rules of the core, with these ends of its own: 4 decoder
+threads, 8 screens on the stage, 64 voices in the mixer, 16 frames waiting
+between a media thread and the connection.
 
 ## Roles
 
@@ -667,10 +722,12 @@ Roughly in order. Each step is usable on its own.
    image upload, mentions and notifications, direct messages, per-channel
    permissions, moderation (kick/ban), camera video, simulcast for screen
    shares.
-3. **Desktop and mobile apps.** Tauri shell around the same client: global
-   push-to-talk hotkeys, OS keychain for the identity key, no code loaded from
-   servers, server keys verified directly instead of via certificate
-   authorities.
+3. **Desktop and mobile apps.** A program that loads no code from
+   servers. Begun as `native/` (Rust, GPUI; 0.1.0-rc.1 has text, voice and
+   screen sharing on Linux). Still to come there: global push-to-talk
+   keys, the OS keychain for the identity key, server keys verified
+   directly instead of via certificate authorities (Known gap 17), and
+   everything else the web client can do.
 4. **End-to-end encryption.** MLS (RFC 9420) group keys per channel with a
    hybrid post-quantum ciphersuite; SFrame for voice so the SFU forwards
    ciphertext. Opt-in per channel, because it

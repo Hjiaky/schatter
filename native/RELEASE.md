@@ -1,0 +1,65 @@
+# 0.1.0-rc.1
+
+The first release candidate of the native client. It is here to be tried
+on real desktops; what the tests could not reach is listed under "Not
+tried", and that list is what stands between this and 0.1.0.
+
+## What it does
+
+- **Getting in.** A form for name, server address and invite (or the
+  claim token of a new server, as `claim:TOKEN`); or `--address`,
+  `--invite`, `--claim`, `--name`. The identity is made on first start and
+  kept; it is the web client's identity file, so one person can use both.
+- **The server is its key.** The key a server had on the first visit is
+  kept, and a server that answers at that address with another is refused.
+- **Text.** Channels, their messages (the newest page, older ones on a
+  button), writing. Every message says whether its author signed it; one
+  that was not is marked.
+- **Voice.** Joining and leaving a voice channel, mute, deafen, who is in
+  which channel and who is speaking. Opus, 20 ms frames, in-band error
+  correction; a queue of 60 to 200 ms per voice.
+- **Screen sharing, both ways.** Watching the screen someone shares, and
+  sharing one's own (the whole screen, at most 1280 × 720, ten pictures a
+  second). H.264 in both directions.
+- **Coming back.** A lost connection is made again by itself, and the
+  voice channel is joined again.
+
+## What it does not do yet
+
+Compared with the web client, in the order people will miss it:
+
+- One server at a time.
+- No formatting, replies, reactions, edits, deletions, mentions, files,
+  pictures of members, direct messages, notifications, unread marks.
+- No moderation or administration (invites, roles, channels, bans).
+- No sound of a shared screen, neither sent nor chosen by program. (The
+  sound of a screen someone else shares is played.)
+- Sharing captures the whole X11 screen: no choice of window or monitor,
+  no mouse pointer in the picture, and nothing under Wayland.
+- No voice gate ("when I speak"), no push to talk, no choice of sound
+  device, no echo cancellation or noise suppression of its own.
+- No tray icon and no keys that work in other programs (the GPUI spike has
+  both, `spikes/gpui/`).
+- Times are shown in UTC.
+- Linux only. Nothing here is known to be Linux-only except screen
+  capture and the names of the sound system; Windows was not built.
+- No package: it is a binary (`native.yml` builds one), not an AppImage or
+  installer, and it does not update itself.
+
+## Not tried
+
+The tests ran where there is no sound card, no graphics card and no
+person (`e2e.sh`, `interop.sh`). So:
+
+- **A real sound card.** Capture, playback, a device with another sample
+  rate, a device that goes away: the code is there and none of it has run.
+  Echo is to be expected with speakers, since nothing cancels it.
+- **A real graphics card.** Everything was drawn by Vulkan on the CPU.
+- **A real desktop.** A compositor, several monitors, a HiDPI screen,
+  Wayland (the window should work; sharing will not).
+- **Input methods**, and keyboards other than the one `xdotool` types.
+- **Long calls.** The longest call in a test is under a minute.
+- **A bad network.** Everything ran on one machine without loss.
+- **The workflow** `.github/workflows/native.yml` has never run.
+
+`docs/testing.md` → "The native client" is the list to go through by hand.

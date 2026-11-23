@@ -7,14 +7,37 @@ use std::path::{Path, PathBuf};
 use schatter_core::Identity;
 use serde::{Deserialize, Serialize};
 
-/// The server this client uses, and the key it had: a server is its key,
-/// and one that answers at this address with another is refused.
+/// A server this client has been to, and the key it had there: a server
+/// is its key, and one that answers at this address with another is
+/// refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Saved {
+    /// As [`canonical`] writes it.
     pub address: String,
     pub server_id: String,
     #[serde(default)]
     pub name: String,
+}
+
+/// `server.json`: every server ever reached with its key, and which one
+/// to go to at the next start.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Servers {
+    #[serde(default)]
+    last: Option<String>,
+    #[serde(default)]
+    known: Vec<Saved>,
+}
+
+/// Servers whose keys are kept. Beyond that the one not used longest goes.
+const MAX_KNOWN: usize = 64;
+
+/// One spelling per server address, so that `https://Chat.example.org/`
+/// and `chat.example.org:443` find the same key.
+pub fn canonical(address: &str) -> Result<String, String> {
+    let parsed = schatter_core::Address::parse(address).map_err(|e| e.to_string())?;
+    let scheme = if parsed.tls { "https" } else { "http" };
+    Ok(format!("{scheme}://{}", parsed.host_header()))
 }
 
 pub struct Store {
@@ -72,18 +95,55 @@ impl Store {
         write(&self.dir.join("identity.json"), &identity.export())
     }
 
-    pub fn server(&self) -> Option<Saved> {
-        let text = read(&self.dir.join("server.json")).ok()??;
-        serde_json::from_str(&text).ok()
+    fn servers(&self) -> Result<Servers, String> {
+        let path = self.dir.join("server.json");
+        match read(&path)? {
+            None => Ok(Servers::default()),
+            // A file that cannot be read is not the same as no file: the
+            // keys in it are what a server is known by, and going on
+            // without them would take any key for any server.
+            Some(text) => serde_json::from_str(&text)
+                .map_err(|_| format!("{}: not readable; remove it to start over", path.display())),
+        }
     }
 
+    /// The server to go to at the next start.
+    pub fn last(&self) -> Option<Saved> {
+        let servers = self.servers().ok()?;
+        let last = servers.last?;
+        servers.known.into_iter().find(|s| s.address == last)
+    }
+
+    /// The key the server at `address` (canonical) had, if it was ever
+    /// reached. An error if what is kept cannot be read.
+    pub fn pin(&self, address: &str) -> Result<Option<String>, String> {
+        Ok(self
+            .servers()?
+            .known
+            .into_iter()
+            .find(|s| s.address == address)
+            .map(|s| s.server_id))
+    }
+
+    /// Keeps a server that was reached, and makes it the one to go to.
     pub fn save_server(&self, saved: &Saved) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(saved).map_err(|e| e.to_string())?;
+        let mut servers = self.servers()?;
+        servers.known.retain(|s| s.address != saved.address);
+        servers.known.push(saved.clone());
+        let over = servers.known.len().saturating_sub(MAX_KNOWN);
+        servers.known.drain(..over);
+        servers.last = Some(saved.address.clone());
+        let text = serde_json::to_string_pretty(&servers).map_err(|e| e.to_string())?;
         write(&self.dir.join("server.json"), &text)
     }
 
-    pub fn forget_server(&self) {
-        let _ = std::fs::remove_file(self.dir.join("server.json"));
+    /// No server to go to at the next start. The keys are kept: going
+    /// back to a server later still has to find the same one.
+    pub fn forget_last(&self) -> Result<(), String> {
+        let mut servers = self.servers()?;
+        servers.last = None;
+        let text = serde_json::to_string_pretty(&servers).map_err(|e| e.to_string())?;
+        write(&self.dir.join("server.json"), &text)
     }
 }
 
@@ -173,21 +233,84 @@ mod tests {
     }
 
     #[test]
-    fn the_server_is_kept_with_its_key() {
+    fn servers_are_kept_with_their_keys() {
         let dir = scratch("server");
         let store = Store::at(&dir).unwrap();
-        assert_eq!(store.server(), None);
-        let saved = Saved {
-            address: "https://chat.example.org".into(),
+        assert_eq!(store.last(), None);
+        let a = Saved {
+            address: canonical("https://Chat.Example.org:443/").unwrap(),
             server_id: "ab".repeat(32),
             name: "Harbour".into(),
         };
-        store.save_server(&saved).unwrap();
-        assert_eq!(store.server(), Some(saved));
+        assert_eq!(a.address, "https://chat.example.org");
+        store.save_server(&a).unwrap();
+        assert_eq!(store.last(), Some(a.clone()));
+        // However the address is spelled, it is the same server.
+        for spelling in [
+            "chat.example.org",
+            "https://chat.example.org/x",
+            "HTTPS://CHAT.EXAMPLE.ORG",
+        ] {
+            let address = canonical(spelling).unwrap();
+            assert_eq!(
+                store.pin(&address).unwrap(),
+                Some(a.server_id.clone()),
+                "{spelling}"
+            );
+        }
+        // Another port or scheme is another server.
+        assert_eq!(
+            store
+                .pin(&canonical("http://chat.example.org").unwrap())
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .pin(&canonical("https://chat.example.org:4747").unwrap())
+                .unwrap(),
+            None
+        );
+
+        // Going elsewhere does not forget the first one's key.
+        let b = Saved {
+            address: canonical("http://127.0.0.1:4747").unwrap(),
+            server_id: "cd".repeat(32),
+            name: "Home".into(),
+        };
+        store.save_server(&b).unwrap();
+        assert_eq!(store.last(), Some(b));
+        assert_eq!(store.pin(&a.address).unwrap(), Some(a.server_id.clone()));
+        store.forget_last().unwrap();
+        assert_eq!(store.last(), None);
+        assert_eq!(store.pin(&a.address).unwrap(), Some(a.server_id.clone()));
+
+        // What cannot be read is an error, not "no key known".
         std::fs::write(dir.join("server.json"), "{").unwrap();
-        assert_eq!(store.server(), None);
-        store.forget_server();
-        assert!(!dir.join("server.json").exists());
+        assert!(store.pin(&a.address).is_err());
+        assert!(store.save_server(&a).is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("server.json")).unwrap(),
+            "{"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_so_many_servers_are_kept() {
+        let dir = scratch("many");
+        let store = Store::at(&dir).unwrap();
+        for n in 0..MAX_KNOWN + 5 {
+            store
+                .save_server(&Saved {
+                    address: format!("https://s{n}.example.org"),
+                    server_id: "ab".repeat(32),
+                    name: String::new(),
+                })
+                .unwrap();
+        }
+        assert_eq!(store.pin("https://s0.example.org").unwrap(), None);
+        assert!(store.pin("https://s5.example.org").unwrap().is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

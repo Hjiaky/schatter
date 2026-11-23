@@ -106,15 +106,23 @@ const SHARE_FPS: u32 = 10;
 /// Video tracks decoded at once: one share is watched at a time, and a
 /// server that sends more gets no more threads for it.
 const MAX_DECODERS: usize = 4;
+/// Updates the window has not taken yet.
+const UPDATES: usize = 1024;
+/// How often a voice connection that broke is made again before the
+/// person is asked.
+const VOICE_TRIES: u32 = 5;
 
 pub fn start(
     identity: Identity,
     store: Arc<Store>,
     stage: Stage,
     trace: bool,
-) -> (mpsc::UnboundedSender<Cmd>, mpsc::UnboundedReceiver<Update>) {
+) -> (mpsc::UnboundedSender<Cmd>, mpsc::Receiver<Update>) {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-    let (update_tx, update_rx) = mpsc::unbounded_channel();
+    // What the window has not taken yet. When it is full, frames wait
+    // here, the core stops reading, and a server that floods finds that
+    // nobody is listening: the flood stays on its side.
+    let (update_tx, update_rx) = mpsc::channel(UPDATES);
     let spawned = std::thread::Builder::new()
         .name("net".into())
         .spawn(move || {
@@ -124,7 +132,7 @@ pub fn start(
             {
                 Ok(runtime) => runtime,
                 Err(e) => {
-                    let _ = update_tx.send(Update::Status(ConnStatus::Failed(e.to_string())));
+                    let _ = update_tx.try_send(Update::Status(ConnStatus::Failed(e.to_string())));
                     return;
                 }
             };
@@ -152,6 +160,9 @@ struct Track {
     kind: TrackKind,
     /// Frames to a decoder of its own, for a screen's picture.
     decoder: Option<std::sync::mpsc::SyncSender<Arc<[u8]>>>,
+    /// Cleared when the track's pictures are no longer wanted: its
+    /// decoder may still be at work on frames that were on their way.
+    live: Arc<AtomicBool>,
     asked_keyframe: Option<Instant>,
 }
 
@@ -170,11 +181,12 @@ struct InCall {
     call: Call,
     channel: String,
     connected: bool,
+    connected_at: Option<Instant>,
     tracks: HashMap<TrackId, Track>,
     share: Option<Share>,
     /// The sound card, held only while in a call: no microphone is open
-    /// when nobody could hear it.
-    devices: Devices,
+    /// when nobody could hear it. (`None` only while it is being closed.)
+    devices: Option<Devices>,
 }
 
 /// What the threads beside this one have to say.
@@ -193,7 +205,9 @@ struct Worker {
     store: Arc<Store>,
     stage: Stage,
     trace: bool,
-    updates: mpsc::UnboundedSender<Update>,
+    updates: mpsc::Sender<Update>,
+    /// What had to be told while the window was not taking anything.
+    untold: std::cell::RefCell<std::collections::VecDeque<Update>>,
     target: Option<Target>,
     session: Option<Session>,
     retry_at: Option<tokio::time::Instant>,
@@ -204,6 +218,11 @@ struct Worker {
     muted: bool,
     deafened: bool,
     want_share: bool,
+    /// When to join voice again after it broke, and how often that was
+    /// tried in a row.
+    rejoin_at: Option<tokio::time::Instant>,
+    voice_tries: u32,
+    unread: u32,
     mixer: Mixer,
     side_tx: mpsc::Sender<Side>,
     side_rx: mpsc::Receiver<Side>,
@@ -245,7 +264,7 @@ impl Worker {
         store: Arc<Store>,
         stage: Stage,
         trace: bool,
-        updates: mpsc::UnboundedSender<Update>,
+        updates: mpsc::Sender<Update>,
     ) -> Self {
         // Media from the threads beside this one: a few frames may wait,
         // more are dropped where they are made.
@@ -256,6 +275,7 @@ impl Worker {
             stage,
             trace,
             updates,
+            untold: Default::default(),
             target: None,
             session: None,
             retry_at: None,
@@ -265,6 +285,9 @@ impl Worker {
             muted: false,
             deafened: false,
             want_share: false,
+            rejoin_at: None,
+            voice_tries: 0,
+            unread: 0,
             mixer: Mixer::new(),
             side_tx,
             side_rx,
@@ -274,8 +297,32 @@ impl Worker {
         }
     }
 
+    /// Tells the window something of this side's own making. If the
+    /// window takes nothing right now it is kept for later, except how
+    /// loud the voices are, which is old news by then.
     fn tell(&self, update: Update) {
-        let _ = self.updates.send(update);
+        use mpsc::error::TrySendError;
+        let mut untold = self.untold.borrow_mut();
+        if !untold.is_empty() {
+            untold.push_back(update);
+        } else if let Err(TrySendError::Full(update)) = self.updates.try_send(update) {
+            untold.push_back(update);
+        }
+        untold.retain(|u| !matches!(u, Update::Levels(_)));
+        // These are statuses and notices, a handful per thing that
+        // happens; should they pile up all the same, the oldest go.
+        let over = untold.len().saturating_sub(256);
+        untold.drain(..over);
+    }
+
+    /// Passes on a frame of the server, waiting for the window to have
+    /// room: this is where a flood is made to wait.
+    async fn pass(&mut self, frame: Frame) {
+        let untold: Vec<Update> = self.untold.borrow_mut().drain(..).collect();
+        for update in untold {
+            let _ = self.updates.send(update).await;
+        }
+        let _ = self.updates.send(Update::Frame(Box::new(frame))).await;
     }
 
     fn trace(&self, line: impl FnOnce() -> String) {
@@ -298,10 +345,14 @@ impl Worker {
                 event = next_voice(&mut self.call) => self.voice_event(event).await,
                 Some(side) = self.side_rx.recv() => self.side(side),
                 _ = until(self.retry_at) => self.connect().await,
+                _ = until(self.rejoin_at) => {
+                    self.rejoin_at = None;
+                    self.join().await;
+                }
                 _ = levels.tick() => self.levels(),
             }
         }
-        self.end_call(None).await;
+        self.end_call().await;
     }
 
     async fn command(&mut self, cmd: Cmd) {
@@ -319,13 +370,23 @@ impl Worker {
                         self.tell(Update::Notice(e));
                     }
                 }
-                self.end_call(None).await;
+                self.forget_voice();
+                self.end_call().await;
                 self.session = None;
-                let pin = self
-                    .store
-                    .server()
-                    .filter(|s| s.address == address)
-                    .map(|s| s.server_id);
+                self.retry_at = None;
+                // The key this server had before, under one spelling of
+                // its address. If what is kept cannot be read, no server
+                // is taken on trust instead.
+                let known = crate::store::canonical(&address)
+                    .and_then(|address| Ok((self.store.pin(&address)?, address)));
+                let (pin, address) = match known {
+                    Ok(known) => known,
+                    Err(why) => {
+                        self.target = None;
+                        self.tell(Update::Status(ConnStatus::Failed(why)));
+                        return;
+                    }
+                };
                 self.target = Some(Target {
                     address,
                     invite: invite.filter(|s| !s.trim().is_empty()),
@@ -337,12 +398,14 @@ impl Worker {
                 self.connect().await;
             }
             Cmd::Forget => {
-                self.end_call(None).await;
+                self.forget_voice();
+                self.end_call().await;
                 self.session = None;
                 self.target = None;
                 self.retry_at = None;
-                self.want_voice = None;
-                self.store.forget_server();
+                if let Err(e) = self.store.forget_last() {
+                    self.tell(Update::Notice(e));
+                }
                 self.tell(Update::Status(ConnStatus::Idle));
             }
             Cmd::Say { channel, text } => {
@@ -364,14 +427,15 @@ impl Worker {
             }
             Cmd::Read { channel, seq } => self.request(Request::Read { channel, seq }).await,
             Cmd::JoinVoice { channel } => {
-                self.end_call(None).await;
+                self.forget_voice();
+                self.end_call().await;
                 self.want_voice = Some(channel);
                 self.join().await;
             }
             Cmd::LeaveVoice => {
-                self.want_voice = None;
-                self.want_share = false;
-                self.end_call(None).await;
+                self.forget_voice();
+                self.end_call().await;
+                self.voice_status();
             }
             Cmd::SetMuted(muted) => {
                 self.muted = muted;
@@ -383,7 +447,11 @@ impl Worker {
             }
             Cmd::Share(on) => {
                 self.want_share = on;
-                if let Some(call) = &mut self.call {
+                // Before the call is up there is nothing to ask of it yet;
+                // it is asked when it is (see `Connected`).
+                if let Some(call) = &mut self.call
+                    && call.connected
+                {
                     let asked = if on {
                         // Sound of the screen is not captured yet.
                         call.call.start_screen(false).await
@@ -400,6 +468,15 @@ impl Worker {
             Cmd::Watch { user, on } => {
                 if let Some(call) = &self.call {
                     let _ = call.call.watch(&user, on).await;
+                    if !on {
+                        // Frames still on their way must not put the
+                        // picture back.
+                        for track in call.tracks.values() {
+                            if track.source == Source::Screen(user.clone()) {
+                                track.live.store(false, Ordering::Relaxed);
+                            }
+                        }
+                    }
                 }
                 if !on {
                     self.stage.remove(&user);
@@ -454,6 +531,7 @@ impl Worker {
                 if self.want_voice.is_some() {
                     self.join().await;
                 }
+                self.voice_status();
             }
             Err(e) => {
                 let lost = matches!(e, Error::Network(_) | Error::Timeout(_) | Error::Closed);
@@ -465,6 +543,7 @@ impl Worker {
                 } else {
                     self.trace(|| format!("failed {e}"));
                     self.target = None;
+                    self.forget_voice();
                     self.tell(Update::Status(ConnStatus::Failed(e.to_string())));
                 }
             }
@@ -479,15 +558,40 @@ impl Worker {
                 {
                     return;
                 }
-                if let Frame::Ready(ready) = &frame {
-                    self.screen_mbit = ready.server.limits.screen_mbit.max(1);
+                match &frame {
+                    Frame::Ready(ready) => {
+                        self.screen_mbit = ready.server.limits.screen_mbit.max(1);
+                    }
+                    // A join the server refuses is said like this, not
+                    // with `voice_closed`: nothing is coming, and asking
+                    // again would be refused again.
+                    Frame::Error { reference, .. }
+                        if reference.as_deref() == Some("voice_join") =>
+                    {
+                        self.forget_voice();
+                        self.end_call().await;
+                        self.voice_status();
+                    }
+                    Frame::Error { reference, .. }
+                        if reference.as_deref() == Some("screen_start") =>
+                    {
+                        self.want_share = false;
+                        self.voice_status();
+                    }
+                    _ => {}
                 }
-                self.tell(Update::Frame(Box::new(frame)));
+                self.pass(frame).await;
             }
             Some(Event::Forged { what, user }) => {
-                log::warn!("the server passed on a {what} that {user} did not sign");
+                if self.grumble() {
+                    log::warn!("the server passed on a {what} that {user} did not sign");
+                }
             }
-            Some(Event::Unreadable(why)) => log::warn!("a frame was not read: {why}"),
+            Some(Event::Unreadable(why)) => {
+                if self.grumble() {
+                    log::warn!("a frame was not read: {why}");
+                }
+            }
             Some(Event::Closed(why)) => self.lost(why).await,
             None => self.lost(Closed::Local).await,
         }
@@ -498,9 +602,10 @@ impl Worker {
     async fn lost(&mut self, why: Closed) {
         self.trace(|| format!("closed {why:?}"));
         self.session = None;
-        let rejoin = self.want_voice.clone();
-        self.end_call(None).await;
-        self.want_voice = rejoin;
+        // What was asked for stays asked for: voice, and the share in it.
+        self.rejoin_at = None;
+        self.end_call().await;
+        self.voice_status();
         if self.target.is_some() {
             self.retry_at = Some(tokio::time::Instant::now() + self.retry_wait);
             self.retry_wait = (self.retry_wait * 2).min(Duration::from_secs(30));
@@ -520,7 +625,7 @@ impl Worker {
         let call = match joined {
             Ok(call) => call,
             Err(e) => {
-                self.want_voice = None;
+                self.forget_voice();
                 self.tell(Update::Notice(format!("Voice: {e}")));
                 self.voice_status();
                 return;
@@ -529,6 +634,10 @@ impl Worker {
         // The microphone: encoded where it is captured, handed over here.
         let side = self.side_tx.clone();
         let mut encoder = VoiceEncoder::new();
+        // Nothing of the microphone is taken before this side has said
+        // whether it is muted.
+        let armed = Arc::new(AtomicBool::new(false));
+        let is_armed = armed.clone();
         // A sound system that does not answer can take seconds to say so;
         // the connection must not stand still for it.
         let mixer = self.mixer.clone();
@@ -536,7 +645,8 @@ impl Worker {
             Devices::open(
                 mixer,
                 Box::new(move |pcm: &[f32]| {
-                    if let Ok(encoder) = &mut encoder
+                    if is_armed.load(Ordering::Relaxed)
+                        && let Ok(encoder) = &mut encoder
                         && let Ok(frame) = encoder.encode(pcm)
                     {
                         // Late sound is worth nothing: full means dropped.
@@ -548,20 +658,23 @@ impl Worker {
         })
         .await;
         let Ok(devices) = opened else {
-            self.want_voice = None;
+            self.forget_voice();
             call.leave().await;
             self.tell(Update::Notice("Voice: the sound system failed.".into()));
+            self.voice_status();
             return;
         };
-        devices.set_capture(!self.muted);
+        devices.set_capture(!self.muted && !self.deafened);
+        armed.store(true, Ordering::Relaxed);
         self.mixer.set_silent(self.deafened);
         self.call = Some(InCall {
             call,
             channel,
             connected: false,
+            connected_at: None,
             tracks: HashMap::new(),
             share: None,
-            devices,
+            devices: Some(devices),
         });
         self.voice_state().await;
         self.voice_status();
@@ -570,7 +683,9 @@ impl Worker {
     async fn voice_state(&mut self) {
         self.mixer.set_silent(self.deafened);
         if let Some(call) = &self.call {
-            call.devices.set_capture(!self.muted && !self.deafened);
+            if let Some(devices) = &call.devices {
+                devices.set_capture(!self.muted && !self.deafened);
+            }
             let _ = call.call.set_state(self.muted, self.deafened).await;
         }
     }
@@ -586,38 +701,55 @@ impl Worker {
                     channel: Some(call.channel.clone()),
                     connected: call.connected,
                     sharing: call.share.is_some(),
-                    no_input: missing(call.devices.input()),
-                    no_output: missing(call.devices.output()),
+                    no_input: call.devices.as_ref().and_then(|d| missing(d.input())),
+                    no_output: call.devices.as_ref().and_then(|d| missing(d.output())),
                 }
             }
-            None => VoiceStatus::default(),
+            // Not in a call but meaning to be (the connection is being
+            // made again): the window shows that, and offers to leave.
+            None => VoiceStatus {
+                channel: self.want_voice.clone(),
+                ..Default::default()
+            },
         };
         self.tell(Update::Voice(status));
     }
 
-    /// Ends the call, if there is one. `why`: what the server said, if it
-    /// was the server that ended it.
-    async fn end_call(&mut self, why: Option<String>) {
-        if let Some(call) = self.call.take() {
+    /// Voice is no longer wanted: not now, and not again by itself.
+    fn forget_voice(&mut self) {
+        self.want_voice = None;
+        self.want_share = false;
+        self.rejoin_at = None;
+        self.voice_tries = 0;
+    }
+
+    /// Whether to write this complaint about the server to the log: the
+    /// first few, then one in a hundred. A server can make as many as it
+    /// likes; the log is not the place they pile up.
+    fn grumble(&mut self) -> bool {
+        self.unread = self.unread.saturating_add(1);
+        self.unread <= 5 || self.unread.is_multiple_of(100)
+    }
+
+    /// Ends the call, if there is one, and tells the server. What is
+    /// wanted (`want_voice`) is the caller's to decide.
+    async fn end_call(&mut self) {
+        if let Some(mut call) = self.call.take() {
             for track in call.tracks.values() {
+                track.live.store(false, Ordering::Relaxed);
                 if let Source::Screen(user) = &track.source {
                     self.stage.remove(user);
                 }
             }
             self.mixer.clear();
-            call.call.leave().await;
-            self.trace(|| format!("voice left {}", why.as_deref().unwrap_or("")));
-            if let Some(why) = why {
-                // Thrown out, or the channel is gone: not to be joined
-                // again by itself. A connection that broke is.
-                if matches!(
-                    why.as_str(),
-                    "kicked" | "channel_deleted" | "forbidden" | "full"
-                ) {
-                    self.want_voice = None;
-                }
+            call.share = None;
+            // Closing a sound card can take its time, and a driver that
+            // hangs must not hang the connection with it.
+            if let Some(devices) = call.devices.take() {
+                tokio::task::spawn_blocking(move || drop(devices));
             }
-            self.voice_status();
+            call.call.leave().await;
+            self.trace(|| "voice left".into());
         }
     }
 
@@ -626,6 +758,7 @@ impl Worker {
         match event {
             Some(VoiceEvent::Connected) => {
                 call.connected = true;
+                call.connected_at = Some(Instant::now());
                 if self.want_share {
                     let _ = call.call.start_screen(false).await;
                 }
@@ -637,6 +770,7 @@ impl Worker {
                 kind,
                 source,
             }) => {
+                let live = Arc::new(AtomicBool::new(true));
                 let mut decoder = None;
                 if kind == TrackKind::Video
                     && let Source::Screen(user) = &source
@@ -647,6 +781,7 @@ impl Worker {
                         user.clone(),
                         self.stage.clone(),
                         self.side_tx.clone(),
+                        live.clone(),
                         self.trace,
                     );
                 }
@@ -656,12 +791,14 @@ impl Worker {
                         source,
                         kind,
                         decoder,
+                        live,
                         asked_keyframe: None,
                     },
                 );
             }
             Some(VoiceEvent::TrackEnded { track }) => {
                 if let Some(ended) = call.tracks.remove(&track) {
+                    ended.live.store(false, Ordering::Relaxed);
                     self.mixer.remove(track_key(track));
                     if ended.kind == TrackKind::Video
                         && let Source::Screen(user) = &ended.source
@@ -679,16 +816,32 @@ impl Worker {
                     self.mixer.push(track_key(track), &data, contiguous);
                 }
             }
-            Some(VoiceEvent::Video { track, data, .. }) => {
-                if let Some(Track {
-                    decoder: Some(decoder),
-                    ..
-                }) = call.tracks.get(&track)
-                {
-                    // A decoder that cannot keep up loses pictures here
-                    // and asks for a whole one when it notices.
-                    let _ = decoder.try_send(data);
+            Some(VoiceEvent::Video {
+                track,
+                data,
+                contiguous,
+                ..
+            }) => {
+                // A decoder that cannot keep up loses pictures here. What
+                // follows a lost picture builds on something that is not
+                // there, so a whole one is asked for.
+                let lost = match call.tracks.get(&track) {
+                    Some(Track {
+                        decoder: Some(decoder),
+                        ..
+                    }) => decoder.try_send(data).is_err() || !contiguous,
+                    _ => false,
+                };
+                if lost {
+                    ask_keyframe(call, track);
                 }
+            }
+            Some(VoiceEvent::ScreenReady { .. }) if !self.want_share => {
+                // Slots for this screen that nobody here asked for: the
+                // screen is the person's to show, not the server's to
+                // take. Nothing is captured, and the server is told to
+                // take the slots back.
+                let _ = call.call.stop_screen().await;
             }
             Some(VoiceEvent::ScreenReady { .. }) => {
                 let bitrate = (self.screen_mbit.saturating_mul(800_000)).min(1_500_000);
@@ -708,17 +861,53 @@ impl Worker {
                 }
             }
             Some(VoiceEvent::Closed(why)) => {
-                let by_us = why == "left";
-                self.end_call((!by_us).then_some(why.clone())).await;
-                if !by_us && self.want_voice.is_some() && self.session.is_some() {
-                    // The server starts a connection over now and then
-                    // (`renegotiate`), and connections break: join again.
-                    self.join().await;
-                } else if !by_us {
-                    self.tell(Update::Notice(format!("Voice ended: {why}")));
+                let was_up = call.connected;
+                let held = call
+                    .connected_at
+                    .is_some_and(|at| at.elapsed() > Duration::from_secs(30));
+                self.end_call().await;
+                if why == "left" {
+                    self.voice_status();
+                    return;
                 }
+                self.trace(|| format!("voice closed {why}"));
+                // Made again by itself only when it was a connection that
+                // worked and then broke, or that the server starts over
+                // now and then. Everything else is someone's decision
+                // (thrown out, joined from another device, the channel
+                // gone) or would only fail the same way again.
+                let broke = matches!(
+                    why.as_str(),
+                    "renegotiate"
+                        | "connection_lost"
+                        | "protocol_error"
+                        | "negotiation_failed"
+                        | "server_error"
+                ) || why.starts_with("the connection")
+                    || why.starts_with("the server's");
+                if held {
+                    self.voice_tries = 0;
+                }
+                if was_up && broke && self.want_voice.is_some() && self.voice_tries < VOICE_TRIES {
+                    // Not at once every time: a server that ends every
+                    // call it is asked for is not asked in a loop.
+                    let wait = Duration::from_millis(250) * 2u32.saturating_pow(self.voice_tries);
+                    self.voice_tries += 1;
+                    self.rejoin_at = Some(tokio::time::Instant::now() + wait);
+                } else {
+                    self.forget_voice();
+                    self.tell(Update::Notice(match why.as_str() {
+                        "moved" => "You joined voice from another device.".into(),
+                        "timeout" => "Voice could not be connected.".into(),
+                        _ => format!("Voice ended: {why}"),
+                    }));
+                }
+                self.voice_status();
             }
-            None => self.end_call(None).await,
+            None => {
+                self.end_call().await;
+                self.voice_status();
+            }
         }
     }
 
@@ -740,18 +929,7 @@ impl Worker {
                 )));
                 self.voice_status();
             }
-            Side::NeedKeyframe(track) => {
-                if let Some(known) = call.tracks.get_mut(&track) {
-                    // Once a second at most: the server rations them too.
-                    let due = known
-                        .asked_keyframe
-                        .is_none_or(|at| at.elapsed() > Duration::from_secs(1));
-                    if due {
-                        known.asked_keyframe = Some(Instant::now());
-                        call.call.request_keyframe(track);
-                    }
-                }
-            }
+            Side::NeedKeyframe(track) => ask_keyframe(call, track),
         }
     }
 
@@ -771,12 +949,28 @@ impl Worker {
             for (user, level) in &levels {
                 println!("TRACE heard {} {level:.3}", &user[..user.len().min(8)]);
             }
-            println!("TRACE playback {:.3}", call.devices.output_level());
+            if let Some(devices) = &call.devices {
+                println!("TRACE playback {:.3}", devices.output_level());
+            }
             if call.share.is_some() {
                 println!("TRACE shared {}", self.pictures_sent);
             }
         }
         self.tell(Update::Levels(levels));
+    }
+}
+
+/// Asks the sender of a screen for a whole picture, once a second at
+/// most: the server rations them too.
+fn ask_keyframe(call: &mut InCall, track: TrackId) {
+    if let Some(known) = call.tracks.get_mut(&track) {
+        let due = known
+            .asked_keyframe
+            .is_none_or(|at| at.elapsed() > Duration::from_secs(1));
+        if due {
+            known.asked_keyframe = Some(Instant::now());
+            call.call.request_keyframe(track);
+        }
     }
 }
 
@@ -786,6 +980,7 @@ fn decode_on_a_thread(
     user: String,
     stage: Stage,
     side: mpsc::Sender<Side>,
+    live: Arc<AtomicBool>,
     trace: bool,
 ) -> Option<std::sync::mpsc::SyncSender<Arc<[u8]>>> {
     let (tx, rx) = std::sync::mpsc::sync_channel::<Arc<[u8]>>(8);
@@ -800,7 +995,7 @@ fn decode_on_a_thread(
                 match decoder.decode(&frame) {
                     Ok(Some(picture)) => {
                         let (w, h) = (picture.width, picture.height);
-                        if stage.show(&user, picture) {
+                        if stage.show(&user, picture, &live) {
                             shown += 1;
                         }
                         if trace && traced.elapsed() >= Duration::from_secs(1) {
@@ -811,6 +1006,11 @@ fn decode_on_a_thread(
                                 &user[..user.len().min(8)]
                             );
                         }
+                    }
+                    // Nothing to show yet: the stream was joined in the
+                    // middle, or its first whole picture was lost.
+                    Ok(None) if shown == 0 => {
+                        let _ = side.try_send(Side::NeedKeyframe(track));
                     }
                     Ok(None) => {}
                     Err(_) => {

@@ -2,8 +2,10 @@
 
 Self-hosted voice and text chat: a Rust server (`server/`), a Svelte client
 (`client/`) and an Electron shell around it (`desktop/`). `core/` is the
-core of a client in Rust (identity, session, voice), and `proto/` the
-strings that get signed, which server and core both take from there. How it works and
+core of a client in Rust (identity, session, state, voice), `proto/` the
+strings that get signed, which server and core both take from there, and
+`native/` a desktop client on the core (its own workspace: see
+`native/README.md`, and never run `cargo update` there). How it works and
 why is in `docs/ARCHITECTURE.md`; read it before changing the protocol.
 
 ## The server trusts no client
@@ -41,6 +43,10 @@ checked; nothing a server, a network or a file sends may panic, hang or
 grow without end; what goes wrong is an `Error` or a closed session. Each
 new frame or rule gets a test in `core/tests/hostile.rs` where a server
 misbehaves, and a line in the frames of `core/tests/damaged.rs`.
+`native/` is held to the same: what arrives from a server, as a frame or
+as media, ends a call or a connection at worst, and starts no more
+threads, queues or pictures than `docs/ARCHITECTURE.md` → "The native
+client" names.
 
 ## Checks
 
@@ -50,4 +56,7 @@ cargo clippy --workspace --all-targets
 cargo test --workspace
 pnpm --dir client check
 node e2e/smoke.mjs   # needs `pnpm --dir client build` and `cargo build`
+
+# after a change under native/, core/ or proto/ (needs the libraries in native/README.md):
+(cd native && cargo fmt --all && cargo clippy --workspace --all-targets && cargo test --workspace && ./e2e.sh)
 ```

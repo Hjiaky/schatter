@@ -445,3 +445,29 @@ Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm ins
 No notification sound, no list of who reacted, no button to hand over ownership, channels are
 reordered with buttons instead of dragging, a listen-only member shows the "muted by moderator"
 icon, the share button is shown to someone who may not share (the server refuses).
+
+## The native client (`native/`)
+
+Automated: `native/e2e.sh` (the program on a virtual display against a real server and a second
+participant: text, voice, mute, watching and sharing a screen, a server restart, a second start)
+and `native/interop.sh` (the same with the web client in a browser). Neither has a sound card, a
+graphics card or a person. By hand, on a real desktop:
+
+- [ ] **It starts.** `cargo run --release` in `native/`: the form appears; name, address and invite
+  can be typed, pasted and corrected; Connect goes to the server, a wrong address says why.
+- [ ] **Sound.** With B in the browser in the same voice channel: each hears the other without
+  echo, crackling or a delay that grows. Mute: B hears nothing and sees it. Deafen: nothing is
+  heard. Ten minutes: the delay is what it was at the start.
+- [ ] **No microphone, no speakers.** Unplugged or denied: the call works one way and the window
+  says what is missing.
+- [ ] **Watching.** B shares a screen from the browser (text, then a video): the picture is sharp
+  after a second, follows without tearing, and the colours are B's. B stops: the picture goes.
+- [ ] **Sharing.** Share from the native client: B sees the whole screen, readable, at about ten
+  pictures a second. On a second monitor, and under Wayland (expected: not captured; say what
+  is shown).
+- [ ] **Speed.** With a graphics card, a channel of a few thousand messages scrolls without
+  stutter while a screen is watched.
+- [ ] **Coming back.** Network off for a minute, then on: "Connection lost" shows, then it is
+  back, in voice, with the messages written meanwhile.
+- [ ] **A second start** goes to the same server as the same person; the identity file imports
+  into the web client and the other way round.
