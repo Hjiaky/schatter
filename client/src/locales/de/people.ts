@@ -5,7 +5,7 @@ const de: Record<keyof typeof en, string> = {
   'people.group.offline': 'Offline',
   'people.role.owner': 'Besitzer',
   'people.role.admin': 'Admin',
-  'people.role.mod': 'Mod',
+  'people.role.mod': 'Moderator',
   'people.role.member': 'Mitglied',
   'people.timedOut': 'Auszeit',
   'people.nameYou': '{name} (du)',

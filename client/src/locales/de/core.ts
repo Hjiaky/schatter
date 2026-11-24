@@ -5,7 +5,6 @@ const de: Record<keyof typeof en, string> = {
   'core.conn.httpsOnly': 'Diese Seite wird über HTTPS ausgeliefert und kann sich ohne HTTPS nicht mit einem Server verbinden.',
   'core.conn.badAddress': 'Die Serveradresse ist ungültig.',
   'core.conn.lostMessage': 'Die Verbindung ist abgebrochen, bevor der Server diese Nachricht bestätigt hat.',
-  'core.conn.unreachable': 'Server nicht erreichbar. Neuer Verbindungsversuch …',
   'core.conn.inviteInvalid': 'Diese Einladung ist nicht (mehr) gültig.',
   'core.conn.inviteOnly': 'Dieser Server ist nur mit Einladung zugänglich.',
   'core.conn.rejectedLogin': 'Der Server hat die Anmeldung abgelehnt.',

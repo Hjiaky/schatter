@@ -1,7 +1,28 @@
+<script module lang="ts">
+  import type { Perm } from '../lib/protocol';
+  import type { Key } from '../lib/i18n.svelte';
+
+  /**
+   * Everything a list can be kept for: what it is called, the kinds of channel it applies to,
+   * and whether everyone may where no list says otherwise (else moderators and up). The audit
+   * log names a changed list by the same words.
+   */
+  export const PERMS: { perm: Perm; label: Key; kinds: string[]; everyone: boolean }[] = [
+    { perm: 'view', label: 'dialogs.perm.view', kinds: ['text', 'voice'], everyone: true },
+    { perm: 'send', label: 'dialogs.perm.send', kinds: ['text'], everyone: true },
+    { perm: 'react', label: 'dialogs.perm.react', kinds: ['text'], everyone: true },
+    { perm: 'mention_everyone', label: 'dialogs.perm.mentionEveryone', kinds: ['text'], everyone: false },
+    { perm: 'manage_messages', label: 'dialogs.perm.manageMessages', kinds: ['text'], everyone: false },
+    { perm: 'attach', label: 'dialogs.perm.attach', kinds: ['text'], everyone: true },
+    { perm: 'speak', label: 'dialogs.perm.speak', kinds: ['voice'], everyone: true },
+    { perm: 'share', label: 'dialogs.perm.share', kinds: ['voice'], everyone: true },
+  ];
+</script>
+
 <script lang="ts">
-  import { limitOf, type Perm } from '../lib/protocol';
+  import { limitOf } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
-  import { t, type Key } from '../lib/i18n.svelte';
+  import { t } from '../lib/i18n.svelte';
   import { cleanName, nameError } from '../lib/util';
   import Modal from './Modal.svelte';
 
@@ -25,16 +46,6 @@
     topic = ch?.topic ?? '';
   });
 
-  const PERMS: { perm: Perm; label: Key; kinds: string[]; everyone: boolean }[] = [
-    { perm: 'view', label: 'dialogs.perm.view', kinds: ['text', 'voice'], everyone: true },
-    { perm: 'send', label: 'dialogs.perm.send', kinds: ['text'], everyone: true },
-    { perm: 'react', label: 'dialogs.perm.react', kinds: ['text'], everyone: true },
-    { perm: 'mention_everyone', label: 'dialogs.perm.mentionEveryone', kinds: ['text'], everyone: false },
-    { perm: 'manage_messages', label: 'dialogs.perm.manageMessages', kinds: ['text'], everyone: false },
-    { perm: 'attach', label: 'dialogs.perm.attach', kinds: ['text'], everyone: true },
-    { perm: 'speak', label: 'dialogs.perm.speak', kinds: ['voice'], everyone: true },
-    { perm: 'share', label: 'dialogs.perm.share', kinds: ['voice'], everyone: true },
-  ];
   const perms = $derived(PERMS.filter((p) => !ch || p.kinds.includes(ch.kind)));
 
   function summary(p: (typeof PERMS)[number]): string {
@@ -201,11 +212,5 @@
     max-height: 220px;
     display: grid;
     gap: var(--s1);
-  }
-
-  .check {
-    display: flex;
-    align-items: center;
-    gap: var(--s2);
   }
 </style>

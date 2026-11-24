@@ -939,28 +939,6 @@
     overflow-wrap: anywhere;
   }
 
-  .pair {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: var(--s4);
-  }
-
-  .check {
-    display: flex;
-    align-items: center;
-    gap: var(--s3);
-    min-height: var(--h-icon);
-    color: var(--text-2);
-    cursor: pointer;
-  }
-
-  .check input {
-    width: 16px;
-    height: 16px;
-    margin: 0;
-    accent-color: var(--accent);
-  }
-
   .themes {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));

@@ -33,6 +33,10 @@
 
   // While someone's card is open, how they are connected is asked for anew
   // every few seconds, and the clock the durations are counted from ticks.
+  // ponytail: asked, not told. A request every four seconds for as long as the card stays
+  // open, whether or not anything changed; one card is open at a time, so that is what one
+  // window costs the server. The way up is for the server to send `presence` again to
+  // whoever asked, when it changes, and for this to ask once.
   let now = $state(Date.now());
   $effect(() => {
     const user = openFor;
@@ -165,7 +169,7 @@
                     {t('people.message')}
                   </button>
                 {/if}
-                <button class="menu-item" role="menuitem" onclick={() => copyId(m.id)}>
+                <button class="menu-item" role="menuitem" data-testid="member-copy-id" onclick={() => copyId(m.id)}>
                   {copied ? t('common.copied') : t('people.copyIdentity')}
                 </button>
                 {#if conn.has('dm') && m.id !== conn.me?.id}
@@ -188,13 +192,13 @@
                     {t('people.removeAdmin')}
                   </button>
                 {/if}
-                {#if conn.has('mod') && myRank >= 2 && m.id !== conn.me?.id && rankOf(m.role) < myRank}
+                {#if conn.has('mod') && conn.canManage && m.id !== conn.me?.id && rankOf(m.role) < myRank}
                   {#if m.role === 'member'}
                     <button class="menu-item" role="menuitem" data-testid="make-mod" onclick={() => setRole(m, 'mod')}>
                       {t('people.makeMod')}
                     </button>
                   {:else if m.role === 'mod'}
-                    <button class="menu-item" role="menuitem" onclick={() => setRole(m, 'member')}>
+                    <button class="menu-item" role="menuitem" data-testid="remove-mod" onclick={() => setRole(m, 'member')}>
                       {t('people.removeMod')}
                     </button>
                   {/if}
@@ -222,6 +226,7 @@
                     <button
                       class="menu-item"
                       role="menuitem"
+                      data-testid="mod-voice-mute"
                       onclick={() => act(() => conn.voiceMute(m.id, !inVoice.gagged))}
                     >
                       {inVoice.gagged ? t('people.voiceUnmute') : t('people.voiceMute')}
@@ -236,7 +241,7 @@
                     </button>
                   {/if}
                   {#if timedOut(m)}
-                    <button class="menu-item" role="menuitem" onclick={() => act(() => conn.timeout(m.id, null))}>
+                    <button class="menu-item" role="menuitem" data-testid="mod-end-timeout" onclick={() => act(() => conn.timeout(m.id, null))}>
                       {t('people.endTimeout')}
                     </button>
                   {:else}
@@ -320,12 +325,6 @@
 
   .groups-head {
     padding: var(--s2) var(--s3) 0;
-  }
-
-  .check {
-    display: flex;
-    align-items: center;
-    gap: var(--s2);
   }
 
   .role {

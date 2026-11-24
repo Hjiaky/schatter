@@ -2,7 +2,7 @@
   import { dismissable } from '../lib/actions';
   import { app } from '../lib/app.svelte';
   import { t } from '../lib/i18n.svelte';
-  import { limitOf, rankOf, type Role, type Sound } from '../lib/protocol';
+  import { limitOf, type Role, type Sound } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
   import type { LocalSound } from '../lib/sounds.svelte';
   import { cleanName, nameError } from '../lib/util';
@@ -20,7 +20,6 @@
   const mine = $derived(app.sounds.list);
   const slots = $derived(conn.soundSlots);
   const board = $derived(conn.soundboard);
-  const isAdmin = $derived(rankOf(conn.me?.role ?? 'member') >= 2);
   const canPlay = $derived(voice.canPlay && voice.conn === conn);
   /** Characters the name of a server sound may have, as the server says. */
   const nameLimit = $derived(limitOf(conn.info, 'name'));
@@ -224,24 +223,24 @@
             style:--c={s.color ?? COLORS[7]}
             data-testid="sound-server"
             aria-pressed={voice.playing === key}
-            disabled={editing ? !isAdmin : !canPlay}
+            disabled={editing ? !conn.canManage : !canPlay}
             title={s.name}
             onclick={() => press(key, fetchSound(s))}
           >
             <span class="truncate">{s.name}</span>
           </button>
         {/each}
-        {#if isAdmin}
+        {#if conn.canManage}
           <button class="pad add" data-testid="sound-add-server" aria-label={t('people.sound.addServer')} onclick={() => serverFile?.click()}>
             <Icon name="plus" />
           </button>
         {/if}
       </div>
-      {#if board.sounds.length === 0 && !isAdmin}
+      {#if board.sounds.length === 0 && !conn.canManage}
         <p class="hint">{t('people.sound.noneForRole')}</p>
       {/if}
       {#each board.sounds as s (s.id)}
-        {#if open === serverKey(s) && isAdmin}
+        {#if open === serverKey(s) && conn.canManage}
           <div class="editor">
             <input
               class="input"

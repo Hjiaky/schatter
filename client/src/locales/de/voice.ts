@@ -36,13 +36,16 @@ const de: Record<keyof typeof en, string> = {
   'voice.media.denied': 'Der Zugriff auf das Mikrofon wurde verweigert. Erlaube ihn in deinem Browser, um zu sprechen.',
   'voice.media.noDevice': 'Kein Mikrofon gefunden.',
   'voice.media.inUse': 'Das Mikrofon wird gerade von einer anderen Anwendung benutzt.',
-  'voice.media.other': 'Der Sprachchat konnte nicht gestartet werden.',
+  'voice.media.other': 'Der Sprachchat konnte nicht gestartet werden. Versuche es noch einmal oder lade die Seite neu.',
 
-  'voice.err.notConnected': 'Keine Verbindung zum Server.',
-  'voice.err.connectFailed': 'Die Sprachverbindung konnte nicht aufgebaut werden. Der Server ist über UDP womöglich nicht erreichbar.',
-  'voice.err.negotiation': 'Die Sprachverbindung konnte nicht ausgehandelt werden.',
-  'voice.err.lost': 'Die Sprachverbindung ist abgebrochen.',
-  'voice.err.closed': 'Die Sprachverbindung wurde geschlossen ({reason}).',
+  'voice.err.notConnected': 'Der Server ist nicht verbunden. Tritt noch einmal bei, sobald er wieder da ist.',
+  'voice.err.connectFailed':
+    'Die Sprachverbindung kam nicht zustande, obwohl Text funktioniert. Etwas zwischen dir und dem Server blockiert sie: Versuche es in einem anderen Netzwerk oder wende dich an die Person, die den Server betreibt.',
+  'voice.err.setup': 'Die Sprachverbindung konnte nicht aufgebaut werden. Tritt noch einmal bei oder lade die Seite neu.',
+  'voice.err.lost': 'Die Sprachverbindung ist abgebrochen. Prüfe dein Netzwerk und tritt noch einmal bei.',
+  'voice.err.afresh': 'Die Sprachverbindung musste neu beginnen und kam nicht wieder. Tritt noch einmal bei.',
+  'voice.err.server': 'Ein Fehler auf dem Server hat den Sprachchat beendet. Tritt noch einmal bei.',
+  'voice.err.ended': 'Der Server hat die Sprachverbindung beendet. Tritt noch einmal bei.',
 
   'voice.unsupported.browser': 'Dieser Browser unterstützt keinen Sprachchat.',
   'voice.unsupported.secure': 'Der Sprachchat braucht eine sichere Verbindung. Öffne diesen Server über HTTPS (oder über localhost), um das Mikrofon zu nutzen.',

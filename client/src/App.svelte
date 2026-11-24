@@ -50,7 +50,7 @@
     class="shell"
     class:nav-open={app.drawer === 'nav'}
     class:members-open={app.drawer === 'members'}
-    class:members-hidden={!app.membersOpen || !conn || conn.status !== 'ready'}
+    class:members-hidden={app.settings.data.membersFolded || !conn || conn.status !== 'ready'}
   >
     <div class="nav">
       <ServerRail />

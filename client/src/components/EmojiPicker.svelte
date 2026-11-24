@@ -3,7 +3,12 @@
   import { loadJson, saveJson } from '../lib/util';
   import { t, type Key } from '../lib/i18n.svelte';
 
-  let { onpick, onclose }: { onpick: (emoji: string) => void; onclose: () => void } = $props();
+  // `opener` is the button that opened the picker: a press on it is left to that button.
+  let {
+    onpick,
+    onclose,
+    opener,
+  }: { onpick: (emoji: string) => void; onclose: () => void; opener?: Element | null } = $props();
 
   type Group = { name: string; items: [string, string][] };
   const RECENT_KEY = 'schatter.emoji';
@@ -53,7 +58,7 @@
   </div>
 {/snippet}
 
-<div class="picker float ground" role="dialog" aria-label={t('chat.emoji.choose')} data-testid="emoji-picker" use:dismissable={onclose}>
+<div class="picker float ground" role="dialog" aria-label={t('chat.emoji.choose')} data-testid="emoji-picker" use:dismissable={{ close: onclose, opener }}>
   <input
     class="input"
     type="search"

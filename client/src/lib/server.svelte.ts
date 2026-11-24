@@ -207,7 +207,7 @@ export class ServerConn {
   readonly host: string;
 
   status = $state<ConnStatus>('offline');
-  /** Human readable reason for `error` / `needs_invite` / `offline`. */
+  /** Why the status is `error` or `needs_invite`, for the person. `offline` has no reason: it is being tried again. */
   error = $state<string | null>(null);
   errorCode = $state<string | null>(null);
   /** Transient, non-fatal error from the server (shown as a toast). */
@@ -380,6 +380,7 @@ export class ServerConn {
     return this.channels.filter((c) => c.kind === 'voice');
   }
 
+  /** We are an admin or the owner. Whatever asks "admin or above" asks this. */
   get canManage(): boolean {
     return this.me?.role === 'owner' || this.me?.role === 'admin';
   }
@@ -514,8 +515,6 @@ export class ServerConn {
     return features.includes('msg2') || !['reply', 'mention', 'files'].includes(feature);
   }
 
-  // ---------------------------------------------------------------- lifecycle
-
   connect(): void {
     if (this.disposed) return;
     this.clearTimer();
@@ -622,7 +621,6 @@ export class ServerConn {
     if (wasReady) this.hooks.onDisconnected(this);
     if (this.disposed || this.status === 'needs_invite' || this.status === 'error') return;
     this.status = 'offline';
-    this.error = t('core.conn.unreachable');
     const delay = Math.min(30000, 1000 * 2 ** this.retry) * (0.75 + Math.random() * 0.5);
     this.retry = Math.min(this.retry + 1, 6);
     this.timer = setTimeout(() => this.connect(), delay);
@@ -637,8 +635,6 @@ export class ServerConn {
     // Also when this ends an attempt to come back: whoever waits for that has to hear of it.
     this.hooks.onDisconnected(this);
   }
-
-  // ------------------------------------------------------------------ sending
 
   get connected(): boolean {
     return this.phase === 'ready' && this.ws?.readyState === WebSocket.OPEN;
@@ -661,8 +657,6 @@ export class ServerConn {
     }
   }
 
-  // ----------------------------------------------------------------- receiving
-
   private handle(msg: ServerMsg): void {
     if (this.phase === 'hello') {
       if (msg.t === 'challenge') this.onChallenge(msg);
@@ -682,7 +676,6 @@ export class ServerConn {
           );
         } else if (msg.code === 'rate_limited') {
           // Not final: stay quiet and let the usual reconnect try again.
-          this.error = msg.message;
         } else if (this.claim) {
           // A claim link works once and for a day. Trying again with it
           // would be refused again; without it, whoever already is a
@@ -1164,8 +1157,6 @@ export class ServerConn {
     if (!resync) this.hooks.onReady(this);
   }
 
-  // ------------------------------------------------------------------ messages
-
   private toUi(m: Message, verified: boolean | null = null): UiMessage {
     this.wantName(m.author);
     const meta = decodeMeta(m.meta);
@@ -1340,6 +1331,10 @@ export class ServerConn {
 
   /** Load one more page of older messages. */
   loadOlder(channelId: string): void {
+    // ponytail: a page that was loaded stays loaded, and on the page: reading far back in a
+    // channel holds every message passed on the way, fifty a page, until the channel is left
+    // by a jump or the connection is made anew. The way up is to let go of the newest pages
+    // while old ones are read and to set `moreAfter`, which `loadNewer` already fills again.
     const log = this.logs[channelId];
     if (!log || !log.loaded || log.loading || !log.more) return;
     const first = log.items.find((x) => !x.pending && !x.failed);
@@ -1442,8 +1437,6 @@ export class ServerConn {
     );
   }
 
-  // ------------------------------------------------------------------- files
-
   /** Address of a file; `name` is only for the browser's "save as". */
   fileUrl(hash: string, name: string): string {
     return `${this.base}/f/${hash}/${encodeURIComponent(name)}?k=${this.fileKey}`;
@@ -1462,8 +1455,12 @@ export class ServerConn {
     return new Blob([bytes], { type: pictureType(bytes) });
   }
 
-  /** A checked `blob:` address of a thumbnail, kept while connected: thumbnails are small and shown again and again. */
+  /** A checked `blob:` address of a thumbnail, fetched and checked once: thumbnails are small and shown again and again. */
   checkedUrl(hash: string, name: string): Promise<string> {
+    // ponytail: never let go of. Every thumbnail seen stays in memory until the page is closed,
+    // also after the connection ended: up to 64 KB each as this app makes them, and whatever
+    // another client chose to call a thumbnail. The way up is to revoke the address when the
+    // last message that shows it is no longer loaded, and to refuse a thumbnail above a size.
     let p = this.checked.get(hash);
     if (!p) {
       p = this.checkedBlob(hash, name).then((blob) => URL.createObjectURL(blob));
@@ -1722,8 +1719,6 @@ export class ServerConn {
     this.sendTimers.clear();
   }
 
-  // ----------------------------------------------------------- who reacted
-
   /**
    * The view says which messages with unchecked reaction counts are on screen, the most
    * important first. Their signed reactions are fetched one message after the other and counted
@@ -1846,8 +1841,6 @@ export class ServerConn {
     }
   }
 
-  // ------------------------------------------------------- signature checking
-
   private queueVerify(channel: string, id: string): void {
     this.verifyQueue.push({ channel, id });
     this.scheduleVerify();
@@ -1894,8 +1887,6 @@ export class ServerConn {
     }
   }
 
-  // --------------------------------------------------------------- read state
-
   private get readKey(): string {
     return `schatter.read.${this.info?.id ?? this.base}`;
   }
@@ -1933,8 +1924,6 @@ export class ServerConn {
     this.ensureHistory(channelId);
     if (this.hooks.isViewing(this, channelId)) this.markRead(channelId);
   }
-
-  // ------------------------------------------------------------------ actions
 
   setName(name: string): void {
     this.send({ t: 'set_name', name });
@@ -2052,8 +2041,6 @@ export class ServerConn {
     this.act({ k: 'role', user, role }, { t: 'set_role', user, role });
   }
 
-  // --------------------------------------------------------------- moderation
-
   /** Whether the actor really signed this entry; null if it carries no signature. */
   private verifyAudit(serverId: string, e: AuditEntry): boolean | null {
     if (e.sig !== null) return verify(e.actor, actPayload(serverId, e.id, e.ts, e.act), e.sig);
@@ -2138,8 +2125,6 @@ export class ServerConn {
     this.send({ t: 'member_info', user });
   }
 
-  // ---------------------------------------------------------- direct messages
-
   /** Show the conversation with a member, starting it if there is none. */
   openDm(user: string): void {
     const existing = this.channels.find((c) => c.kind === 'dm' && c.peer === user);
@@ -2168,8 +2153,6 @@ export class ServerConn {
   setDmOpen(open: boolean): void {
     this.send({ t: 'dm_policy', allow: open ? 'everyone' : 'nobody' });
   }
-
-  // ------------------------------------------------- channels, lists, groups
 
   updateChannel(id: string, change: { name?: string; topic?: string; position?: number }): void {
     this.act({ k: 'channel_update', id, ...change });

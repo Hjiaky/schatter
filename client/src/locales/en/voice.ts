@@ -35,13 +35,17 @@ export default {
   'voice.media.denied': 'Microphone access was denied. Allow it in your browser to talk.',
   'voice.media.noDevice': 'No microphone was found.',
   'voice.media.inUse': 'The microphone is in use by another application.',
-  'voice.media.other': 'Could not start voice.',
+  'voice.media.other': 'Voice could not be started. Try again, or reload the page.',
 
-  'voice.err.notConnected': 'Not connected to the server.',
-  'voice.err.connectFailed': 'Voice could not connect. The server may be unreachable over UDP.',
-  'voice.err.negotiation': 'Voice negotiation failed.',
-  'voice.err.lost': 'Voice connection lost.',
-  'voice.err.closed': 'Voice connection closed ({reason}).',
+  // Why voice is not there, each with what to do about it. "Join again" is a click on the channel.
+  'voice.err.notConnected': 'The server is not connected. Join again once it is back.',
+  'voice.err.connectFailed':
+    'Voice could not connect, though text does. Something between you and the server blocks it: try another network, or tell whoever runs the server.',
+  'voice.err.setup': 'The voice connection could not be set up. Join again, or reload the page.',
+  'voice.err.lost': 'The voice connection was lost. Check your network and join again.',
+  'voice.err.afresh': 'The voice connection had to start over and did not come back. Join again.',
+  'voice.err.server': 'Voice stopped because of a fault on the server. Join again.',
+  'voice.err.ended': 'The server ended the voice connection. Join again.',
 
   'voice.unsupported.browser': 'This browser does not support voice.',
   'voice.unsupported.secure': 'Voice needs a secure connection. Open this server over HTTPS (or via localhost) to use the microphone.',
