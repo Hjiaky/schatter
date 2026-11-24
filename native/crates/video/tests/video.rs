@@ -76,7 +76,13 @@ fn psnr(a: &Picture, b: &Picture) -> f64 {
     assert_eq!((a.width, a.height), (b.width, b.height));
     assert_eq!(a.bgra.len(), b.bgra.len());
     let mut sum = 0f64;
-    for (p, q) in a.bgra.chunks_exact(4).zip(b.bgra.chunks_exact(4)) {
+    for (p, q) in a
+        .bgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.bgra.as_chunks::<4>().0.iter())
+    {
         for c in 0..3 {
             let d = p[c] as f64 - q[c] as f64;
             sum += d * d;
@@ -128,7 +134,7 @@ fn colours_survive_the_round_trip() {
         .max()
         .unwrap();
     assert!(worst <= 12, "worst error {worst}");
-    assert!(back.bgra.chunks_exact(4).all(|p| p[3] == 255));
+    assert!(back.bgra.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     let original = Picture {
         width: w,
         height: h,
@@ -150,7 +156,7 @@ fn colours_survive_the_round_trip() {
             .collect();
         let i420 = bgra_to_i420(&flat, 4, 4).unwrap();
         let back = i420_to_bgra(&i420[..16], &i420[16..20], &i420[20..], (4, 2, 2), 4, 4).unwrap();
-        for p in back.bgra.chunks_exact(4) {
+        for p in back.bgra.as_chunks::<4>().0 {
             for c in 0..3 {
                 assert!(
                     p[c].abs_diff(colour[c]) <= 3,
@@ -214,7 +220,7 @@ fn fit_makes_smaller_even_pictures() {
         let fitted = fit(&source, max.0, max.1);
         assert_eq!((fitted.width, fitted.height), want, "limit {max:?}");
         assert_eq!(fitted.bgra.len(), (want.0 * want.1 * 4) as usize);
-        assert!(fitted.bgra.chunks_exact(4).all(|p| p[3] == 255));
+        assert!(fitted.bgra.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     }
     assert!(fit(&source, 1280, 720) == source);
     assert!(fit(&source, u32::MAX, u32::MAX) == source);
@@ -274,7 +280,9 @@ fn fit_makes_smaller_even_pictures() {
     let grey = fit(&board, 32, 32);
     assert!(
         grey.bgra
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|p| p[0] == 128 && p[1] == 128 && p[2] == 128)
     );
 
@@ -380,7 +388,7 @@ fn pictures_survive_the_codec() {
         assert_eq!(i == 0, is_keyframe(frame) && keyframes == 1, "frame {i}");
         let decoded = decoder.decode(frame).unwrap().expect("a picture per frame");
         assert_eq!((decoded.width, decoded.height), (640, 360));
-        assert!(decoded.bgra.chunks_exact(4).all(|p| p[3] == 255));
+        assert!(decoded.bgra.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
         worst = worst.min(psnr(picture, &decoded));
     }
     assert_eq!(keyframes, 2, "the first frame and the one asked for");
@@ -694,7 +702,9 @@ fn the_screen_is_captured() {
         // anyway, has the colour of the root window.
         let wrong = picture
             .bgra
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| p[..3] != bgr || p[3] != 255)
             .count();
         assert_eq!(

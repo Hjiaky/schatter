@@ -81,7 +81,9 @@ fn two_monitors_and_twice_the_scale() {
         assert_eq!((picture.width, picture.height), (1600, 2000));
         let painted = picture
             .bgra
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| (p[2], p[1], p[0]) == (0x33, 0x66, 0x99))
             .count();
         assert!(painted * 10 >= (1600 * 2000) * 9);

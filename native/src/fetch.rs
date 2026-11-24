@@ -201,7 +201,7 @@ pub fn decode(bytes: &[u8], side: u32) -> Option<Picture> {
     };
     let mut rgba = image.into_rgba8();
     // GPUI draws BGRA out of what the image crate calls RGBA.
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
     let (width, height) = rgba.dimensions();

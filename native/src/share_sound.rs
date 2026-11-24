@@ -127,7 +127,7 @@ impl ShareSound {
                         if out.read_exact(&mut bytes).is_err() {
                             break;
                         }
-                        for (s, b) in samples.iter_mut().zip(bytes.chunks_exact(4)) {
+                        for (s, b) in samples.iter_mut().zip(bytes.as_chunks::<4>().0.iter()) {
                             let v = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
                             *s = if v.is_finite() {
                                 v.clamp(-1.0, 1.0)
@@ -306,7 +306,7 @@ mod tests {
         drop(sound);
         let got = frames.lock().unwrap().clone();
         // The left channel: loud, and crossing zero about 2000 times a second.
-        let left: Vec<f32> = got.chunks_exact(2).map(|f| f[0]).collect();
+        let left: Vec<f32> = got.as_chunks::<2>().0.iter().map(|f| f[0]).collect();
         let loud: Vec<f32> = left.iter().copied().filter(|s| s.abs() > 0.05).collect();
         assert!(
             loud.len() > 24_000,

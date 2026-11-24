@@ -42,7 +42,7 @@ fn feed(gate: &mut Gate, frame: &[f32]) -> bool {
 fn still_hears(gate: &mut Gate) -> bool {
     let s = sentence(-26.0, 1.0, 1.0, 9);
     let mut opened = false;
-    for f in s.samples.chunks_exact(FRAME) {
+    for f in s.samples.as_chunks::<FRAME>().0 {
         feed(gate, f);
         opened |= gate.speaking();
     }
@@ -72,7 +72,7 @@ fn numbers_that_are_not_numbers() {
         }
         // Mixed into speech, every few samples.
         let s = sentence(-20.0, 1.0, 1.0, 3);
-        for (n, f) in s.samples.chunks_exact(FRAME).enumerate() {
+        for (n, f) in s.samples.as_chunks::<FRAME>().0.iter().enumerate() {
             let mut f = f.to_vec();
             for i in (n % 7..FRAME).step_by(7) {
                 f[i] = bad[(i + n) % bad.len()];
@@ -134,7 +134,7 @@ fn frames_of_the_wrong_length_change_nothing() {
     let mut honest = Gate::new(Settings::default());
     let mut pestered = Gate::new(Settings::default());
     let lengths = [0, 1, 2, 479, 480, 959, 961, 1920, 100_000];
-    for (n, f) in s.samples.chunks_exact(FRAME).enumerate() {
+    for (n, f) in s.samples.as_chunks::<FRAME>().0.iter().enumerate() {
         let wrong = vec![0.5f32; lengths[n % lengths.len()]];
         assert!(pestered.process(&wrong).is_none());
         let a = honest.process(f).map(|o| o.to_vec());
@@ -149,7 +149,7 @@ fn ten_minutes_of_silence_stay_cheap() {
     // into subnormal numbers would get slower and slower; nothing here may.
     let mut gate = Gate::new(Settings::default());
     let s = sentence(-10.0, 1.0, 1.0, 2);
-    for f in s.samples.chunks_exact(FRAME) {
+    for f in s.samples.as_chunks::<FRAME>().0 {
         feed(&mut gate, f);
     }
     let zeros = [0f32; FRAME];
@@ -178,7 +178,7 @@ fn settings_change_at_any_moment() {
     let s = sentence(-26.0, 1.0, 1.0, 1);
     let mut gate = Gate::new(Settings::default());
     let mut rnd = Random::new(3);
-    for f in s.samples.chunks_exact(FRAME) {
+    for f in s.samples.as_chunks::<FRAME>().0 {
         let packed = (rnd.float() * 2f64.powi(31)) as i64 as u32;
         gate.set(Settings::unpack(packed));
         feed(&mut gate, f);
@@ -197,7 +197,7 @@ fn the_gain_never_jumps() {
     let mut gate = Gate::new(Settings::default());
     let mut last = 0f32;
     let mut worst = 0f32;
-    for f in s.samples.chunks_exact(FRAME) {
+    for f in s.samples.as_chunks::<FRAME>().0 {
         gate.process(f);
         for g in gate.gains() {
             worst = worst.max((g - last).abs());
@@ -220,7 +220,7 @@ fn after_a_reset_nothing_of_before_is_sent() {
         ..Settings::default()
     });
     let s = sentence(-10.0, 1.0, 1.0, 1);
-    for f in s.samples.chunks_exact(FRAME).take(60) {
+    for f in s.samples.as_chunks::<FRAME>().0.iter().take(60) {
         feed(&mut gate, f);
     }
     gate.reset();
@@ -234,7 +234,7 @@ fn after_a_reset_nothing_of_before_is_sent() {
         }
     }
     let mut gate = Gate::new(Settings::default());
-    for f in s.samples.chunks_exact(FRAME).take(60) {
+    for f in s.samples.as_chunks::<FRAME>().0.iter().take(60) {
         feed(&mut gate, f);
     }
     gate.reset();

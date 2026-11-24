@@ -51,7 +51,7 @@ impl EchoCanceller {
         if frame.len() != FRAME {
             return self.pipeline.is_some();
         }
-        for part in frame.chunks_exact_mut(TEN_MS) {
+        for part in frame.as_chunks_mut::<TEN_MS>().0 {
             mixer.reference(&mut self.render);
             let Some(pipeline) = self.pipeline.as_mut() else {
                 continue;
@@ -184,7 +184,7 @@ mod tests {
             mixer.play_local(&far);
             let mut stereo = vec![0f32; FRAME * 2];
             mixer.mix(&mut stereo);
-            played.extend(stereo.chunks_exact(2).map(|p| p[0]));
+            played.extend(stereo.as_chunks::<2>().0.iter().map(|p| p[0]));
             let mut mic: Vec<f32> = played.drain(..FRAME).map(|s| s * 0.5).collect();
             let near = noise(&mut near_seed, FRAME);
             if speaking {

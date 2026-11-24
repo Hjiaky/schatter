@@ -336,7 +336,7 @@ fn picture(
     let mut bgra = Vec::with_capacity(row * height as usize);
     for y in 0..height as usize {
         let line = &frame[y * stride..y * stride + row];
-        for px in line.chunks_exact(4) {
+        for px in line.as_chunks::<4>().0 {
             if swap {
                 bgra.extend_from_slice(&[px[2], px[1], px[0], 255]);
             } else {

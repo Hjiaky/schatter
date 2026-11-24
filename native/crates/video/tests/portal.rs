@@ -146,7 +146,9 @@ fn the_portal_hands_over_the_screen_it_was_given() {
     let picture = last.unwrap();
     let painted = picture
         .bgra
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|p| {
             let near = |a: u8, b: u8| (i32::from(a) - i32::from(b)).abs() <= 3;
             near(p[2], r) && near(p[1], g) && near(p[0], b)

@@ -371,7 +371,7 @@ impl Capturer {
                 self.height
             ));
         }
-        for pixel in bgra.chunks_exact_mut(4) {
+        for pixel in bgra.as_chunks_mut::<4>().0 {
             pixel[3] = 255;
         }
         if self.pointer {

@@ -56,7 +56,7 @@ pub fn run(input: &[f32], settings: Settings) -> Run {
     let mut output = Vec::with_capacity(padded.len());
     let (mut frames, mut sent, mut openings) = (0, 0, 0);
     let mut was = false;
-    for frame in padded.chunks_exact(FRAME) {
+    for frame in padded.as_chunks::<FRAME>().0 {
         frames += 1;
         match gate.process(frame) {
             Some(out) => {

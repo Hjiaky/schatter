@@ -352,7 +352,7 @@ impl Gate {
         self.high_pass.run(&mut sound);
 
         let mut sent = false;
-        for (tick, part) in sound.chunks_exact(TICK).enumerate() {
+        for (tick, part) in sound.as_chunks::<TICK>().0.iter().enumerate() {
             let at = tick * TICK;
             let voice = self.listen(part);
             self.voice[tick] = voice;

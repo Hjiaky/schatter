@@ -370,7 +370,7 @@ fn noise_suppression_and_level() {
     let quiet = talk((0..6).map(|i| sentence(-45.0, 1.0, 1.0, i)).collect(), 0.3);
     let mut gate = Gate::new(default());
     let mut levels = Vec::new();
-    for f in quiet.samples.chunks_exact(FRAME) {
+    for f in quiet.samples.as_chunks::<FRAME>().0 {
         gate.process(f);
         levels.push(gate.level_db());
     }
@@ -385,7 +385,7 @@ fn noise_suppression_and_level() {
     }
     // Noise alone never moves it.
     let mut gate = Gate::new(default());
-    for f in bus(20.0, -20.0, 3).chunks_exact(FRAME) {
+    for f in bus(20.0, -20.0, 3).as_chunks::<FRAME>().0 {
         gate.process(f);
     }
     assert_eq!(gate.level_db(), 0.0);
@@ -507,7 +507,7 @@ fn what_it_costs() {
     let mut worst = std::time::Duration::ZERO;
     let started = std::time::Instant::now();
     let mut frames = 0u32;
-    for f in input.chunks_exact(FRAME) {
+    for f in input.as_chunks::<FRAME>().0 {
         let t = std::time::Instant::now();
         std::hint::black_box(gate.process(std::hint::black_box(f)));
         worst = worst.max(t.elapsed());

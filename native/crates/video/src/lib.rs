@@ -99,7 +99,7 @@ pub fn bgra_to_i420(bgra: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Str
     let (y_plane, chroma) = out.split_at_mut(w * h);
     let (u_plane, v_plane) = chroma.split_at_mut(cw * ch);
 
-    for (src, dst) in bgra.chunks_exact(4).zip(y_plane.iter_mut()) {
+    for (src, dst) in bgra.as_chunks::<4>().0.iter().zip(y_plane.iter_mut()) {
         let (b, g, r) = (src[0] as i32, src[1] as i32, src[2] as i32);
         *dst = (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8;
     }
@@ -109,7 +109,11 @@ pub fn bgra_to_i420(bgra: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Str
         .zip(v_plane.chunks_exact_mut(cw));
     for (pair, (u_row, v_row)) in rows.zip(out_rows) {
         let (top, bottom) = pair.split_at(w * 4);
-        let blocks = top.chunks_exact(8).zip(bottom.chunks_exact(8));
+        let blocks = top
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(bottom.as_chunks::<8>().0.iter());
         for ((t, bt), (u, v)) in blocks.zip(u_row.iter_mut().zip(v_row.iter_mut())) {
             let b = (t[0] as i32 + t[4] as i32 + bt[0] as i32 + bt[4] as i32 + 2) >> 2;
             let g = (t[1] as i32 + t[5] as i32 + bt[1] as i32 + bt[5] as i32 + 2) >> 2;
@@ -196,7 +200,7 @@ pub fn i420_to_bgra_as(
             let r_add = rv * e + 128;
             let g_add = gu * d + gv * e + 128;
             let b_add = bu * d + 128;
-            for (&luma, p) in ys.iter().zip(px.chunks_exact_mut(4)) {
+            for (&luma, p) in ys.iter().zip(px.as_chunks_mut::<4>().0.iter_mut()) {
                 let c = scale * (luma as i32 - offset);
                 p[0] = clamp_u8((c + b_add) >> 8);
                 p[1] = clamp_u8((c + g_add) >> 8);
@@ -264,14 +268,18 @@ pub fn fit(picture: &Picture, max_width: u32, max_height: u32) -> Picture {
         sums.fill([0; 3]);
         for row in picture.bgra[y0 * w * 4..y1 * w * 4].chunks_exact(w * 4) {
             for (&(x0, x1), sum) in columns.iter().zip(sums.iter_mut()) {
-                for px in row[x0 * 4..x1 * 4].chunks_exact(4) {
+                for px in row[x0 * 4..x1 * 4].as_chunks::<4>().0 {
                     sum[0] += px[0] as u32;
                     sum[1] += px[1] as u32;
                     sum[2] += px[2] as u32;
                 }
             }
         }
-        for ((&(x0, x1), sum), px) in columns.iter().zip(&sums).zip(out.chunks_exact_mut(4)) {
+        for ((&(x0, x1), sum), px) in columns
+            .iter()
+            .zip(&sums)
+            .zip(out.as_chunks_mut::<4>().0.iter_mut())
+        {
             let count = ((x1 - x0) * (y1 - y0)) as u32;
             px[0] = ((sum[0] + count / 2) / count) as u8;
             px[1] = ((sum[1] + count / 2) / count) as u8;

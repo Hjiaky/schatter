@@ -205,7 +205,7 @@ impl Mixer {
         }
         if self.inner.reference_on.load(Ordering::Relaxed) {
             let mut reference = lock(&self.inner.reference);
-            for pair in out.chunks_exact(2) {
+            for pair in out.as_chunks::<2>().0 {
                 reference.push_back((pair[0] + pair[1]) * 0.5);
             }
             let over = reference.len().saturating_sub(REFERENCE_MAX);

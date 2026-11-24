@@ -45,7 +45,7 @@ fn nothing_is_allocated_per_frame() {
     // The first frame may: RNNoise's FFT keeps its plans per thread.
     gate.process(&input[..FRAME]);
     let before = count();
-    for (n, f) in input.chunks_exact(FRAME).enumerate() {
+    for (n, f) in input.as_chunks::<FRAME>().0.iter().enumerate() {
         if n % 50 == 0 {
             gate.set(Settings {
                 mode: if n % 100 == 0 {

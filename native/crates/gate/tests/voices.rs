@@ -39,7 +39,9 @@ fn say(text: &str, voice: &str) -> Option<Vec<f32>> {
     }
     Some(
         out.stdout
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
             .collect(),
     )
@@ -54,7 +56,9 @@ fn phrases(voice: &str, start: f64) -> Option<Sentence> {
     for text in PHRASES {
         let s = say(text, voice)?;
         let frames: Vec<f64> = s
-            .chunks_exact(480)
+            .as_chunks::<480>()
+            .0
+            .iter()
             .map(|f| f.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / 480.0)
             .collect();
         let top = frames.iter().cloned().fold(0.0, f64::max);

@@ -119,7 +119,9 @@ pub fn at_level(mut a: Vec<f32>, db: f64) -> Vec<f32> {
 /// loudest) averages `db` dBFS: the active level of speech.
 pub fn at_active_level(mut a: Vec<f32>, db: f64) -> Vec<f32> {
     let frames: Vec<f64> = a
-        .chunks_exact(480)
+        .as_chunks::<480>()
+        .0
+        .iter()
         .map(|f| f.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / 480.0)
         .collect();
     let top = frames.iter().cloned().fold(0.0, f64::max);
@@ -135,7 +137,9 @@ pub fn at_active_level(mut a: Vec<f32>, db: f64) -> Vec<f32> {
 /// Scales `a` so that its loudest 128-sample block is at `db` dBFS.
 fn loudest_block_at(mut a: Vec<f32>, db: f64) -> Vec<f32> {
     let max = a
-        .chunks_exact(128)
+        .as_chunks::<128>()
+        .0
+        .iter()
         .map(|b| b.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / 128.0)
         .fold(0.0, f64::max);
     let g = gain(db) / max.sqrt().max(1e-12);
