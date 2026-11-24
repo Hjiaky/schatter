@@ -140,6 +140,12 @@ pub enum Cmd {
         input: String,
         output: String,
     },
+    /// How loud the sound of someone's screen is played, 0 to 2; 0 is
+    /// muted.
+    SetScreenVolume {
+        user: String,
+        volume: f32,
+    },
     /// The microphone tested outside a call: its level, and whether the
     /// gate hears a voice, without anything sent.
     MicTest(bool),
@@ -327,6 +333,11 @@ pub enum Update {
     Voice(VoiceStatus),
     /// How loud each voice is right now (user, 0..1).
     Levels(Vec<(String, f32)>),
+    /// Whether the screen of `user` that is watched comes with sound.
+    ScreenSound {
+        user: String,
+        on: bool,
+    },
     /// The microphone, while a call or a test takes it: its level in
     /// dBFS, and whether the gate lets it through. `None` once neither does.
     Mic(Option<(f32, bool)>),
@@ -598,8 +609,9 @@ struct Worker {
     sending: BTreeMap<u64, Sending>,
     /// The picture of this person, as it goes to servers (base64).
     avatar: Option<String>,
-    /// How loud each voice is played.
+    /// How loud each voice is played, and the sound of each screen.
     volumes: BTreeMap<String, f32>,
+    screen_volumes: BTreeMap<String, f32>,
     /// Whether the microphone is meant to be open; read by the capture.
     mic_on: Arc<AtomicBool>,
     /// The sound of the soundboard still to be sent, mono at 48 kHz.
@@ -712,6 +724,7 @@ impl Worker {
             sending: BTreeMap::new(),
             avatar,
             volumes: prefs.volumes,
+            screen_volumes: prefs.screen_volumes,
             mic_on: Arc::new(AtomicBool::new(false)),
             board: Default::default(),
             decoded: Vec::new(),
@@ -1389,6 +1402,26 @@ impl Worker {
                 }
             }
             Cmd::ShareOptions(options) => self.share_options = options,
+            Cmd::SetScreenVolume { user, volume } => {
+                let volume = if volume.is_finite() {
+                    volume.clamp(0.0, 2.0)
+                } else {
+                    1.0
+                };
+                self.trace(|| format!("screen-volume {} {volume:.1}", &user[..user.len().min(8)]));
+                if self.screen_volumes.len() < 512 || self.screen_volumes.contains_key(&user) {
+                    self.screen_volumes.insert(user.clone(), volume);
+                }
+                if let Some(call) = &self.call {
+                    for (id, track) in &call.tracks {
+                        if track.kind == TrackKind::Audio
+                            && track.source == Source::Screen(user.clone())
+                        {
+                            self.mixer.set_gain(track_key(*id), volume);
+                        }
+                    }
+                }
+            }
             Cmd::SetVolume { user, volume } => {
                 let volume = if volume.is_finite() {
                     volume.clamp(0.0, 2.0)
@@ -2168,6 +2201,15 @@ impl Worker {
                 {
                     self.mixer.set_gain(track_key(track), *volume);
                 }
+                let screen_sound = match (&source, kind) {
+                    (Source::Screen(user), TrackKind::Audio) => {
+                        if let Some(volume) = self.screen_volumes.get(user) {
+                            self.mixer.set_gain(track_key(track), *volume);
+                        }
+                        Some(user.clone())
+                    }
+                    _ => None,
+                };
                 call.tracks.insert(
                     track,
                     Track {
@@ -2178,6 +2220,9 @@ impl Worker {
                         asked_keyframe: None,
                     },
                 );
+                if let Some(user) = screen_sound {
+                    self.tell(Update::ScreenSound { user, on: true });
+                }
             }
             Some(VoiceEvent::TrackEnded { track }) => {
                 if let Some(ended) = call.tracks.remove(&track) {
@@ -2187,6 +2232,14 @@ impl Worker {
                         && let Source::Screen(user) = &ended.source
                     {
                         self.stage.remove(user);
+                    }
+                    if ended.kind == TrackKind::Audio
+                        && let Source::Screen(user) = &ended.source
+                    {
+                        self.tell(Update::ScreenSound {
+                            user: user.clone(),
+                            on: false,
+                        });
                     }
                 }
             }

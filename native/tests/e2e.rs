@@ -286,7 +286,12 @@ impl Bot {
                     s
                 })
                 .collect();
-            call.send_voice(&self.encoder.encode(&pcm).unwrap(), FRAME as u32);
+            let frame = self.encoder.encode(&pcm).unwrap();
+            call.send_voice(&frame, FRAME as u32);
+            // The same, as the sound of the screen while it is shared.
+            if self.screen_ready && self.screen.is_some() {
+                call.send_screen_audio(&frame, FRAME as u32);
+            }
         }
         // Ten pictures a second, each all of one colour.
         if self.screen_ready
@@ -591,12 +596,7 @@ async fn the_program_from_the_outside() {
         Encoder::new(SHARE.0, SHARE.1, 10.0, 600_000).unwrap(),
         [220, 40, 40],
     ));
-    bot.call
-        .as_ref()
-        .unwrap()
-        .start_screen(false)
-        .await
-        .unwrap();
+    bot.call.as_ref().unwrap().start_screen(true).await.unwrap();
     bot.until("the slots for its screen", |bot| bot.screen_ready)
         .await;
     app.expect(&mut bot, "Olivia sharing", |l| {
@@ -612,7 +612,23 @@ async fn the_program_from_the_outside() {
         })
         .await;
     println!("  red arrived: {line}");
+    // It comes with sound: the tile has a volume, and it can be muted.
+    app.expect(&mut bot, "the sound of her screen", |l| {
+        l == format!("TRACE screen-sound {olivia8} true")
+    })
+    .await;
+    std::thread::sleep(Duration::from_millis(500));
     screenshot("4-watching-red");
+    click(1130, 516);
+    app.expect(&mut bot, "her screen muted", |l| {
+        l == format!("TRACE screen-volume {olivia8} 0.0")
+    })
+    .await;
+    click(1163, 516);
+    app.expect(&mut bot, "her screen softer, and heard again", |l| {
+        l == format!("TRACE screen-volume {olivia8} 0.9")
+    })
+    .await;
     // The picture changes: what is on screen follows.
     bot.screen.as_mut().unwrap().1 = [40, 60, 220];
     app.expect(&mut bot, "the picture turning blue", |l| {

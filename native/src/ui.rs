@@ -402,6 +402,10 @@ pub struct Client {
     /// is clicked: the newest few.
     notes: std::collections::VecDeque<(u32, Key, String)>,
     next_note: u32,
+    /// The watched screens that come with sound, and those muted here (for
+    /// now, as on the web: the volume is what is kept).
+    screen_sound: std::collections::BTreeSet<String>,
+    screen_muted: std::collections::BTreeSet<String>,
 }
 
 impl Client {
@@ -594,6 +598,8 @@ impl Client {
             window_active: true,
             board_open: false,
             title_count: 0,
+            screen_sound: Default::default(),
+            screen_muted: Default::default(),
             notes: std::collections::VecDeque::new(),
             next_note: 0,
             mic: None,
@@ -842,6 +848,8 @@ impl Client {
                 }
                 if voice.channel.is_none() {
                     self.want_share = false;
+                    self.screen_sound.clear();
+                    self.screen_muted.clear();
                     self.unwatch();
                 }
                 // A call that was made again knows nothing of what was
@@ -875,6 +883,15 @@ impl Client {
                 self.voice = voice;
             }
             Update::Levels(levels) => self.levels = levels.into_iter().collect(),
+            Update::ScreenSound { user, on } => {
+                self.trace(|| format!("screen-sound {} {on}", &user[..user.len().min(8)]));
+                if !on {
+                    self.screen_sound.remove(&user);
+                    self.screen_muted.remove(&user);
+                } else if self.screen_sound.len() < 64 {
+                    self.screen_sound.insert(user);
+                }
+            }
             Update::Mic(mic) => {
                 // Only the settings show it: nothing else is drawn again.
                 let shown = matches!(self.dialog, Some(Dialog::Settings(_)));

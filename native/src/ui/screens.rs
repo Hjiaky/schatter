@@ -14,6 +14,7 @@ use super::icons::icon;
 use super::parts::{self, tip};
 use super::theme::*;
 use super::{Client, cut};
+use crate::net::Cmd;
 
 impl Client {
     /// Before a frame is drawn: the newest picture of each watched screen,
@@ -133,6 +134,10 @@ impl Client {
                 .into_any_element(),
         };
         let focused = self.stage_focus.as_deref() == Some(user);
+        let sound = self
+            .screen_sound
+            .contains(user)
+            .then(|| self.sound_controls(user, &name, cx));
         let (u1, u2) = (user.to_owned(), user.to_owned());
         let (scrim, on_media) = (th.media_scrim, th.on_media);
         let badge = move |id: String| {
@@ -164,6 +169,7 @@ impl Client {
                     .bottom(S3)
                     .child(badge(format!("name-{user}")).child(SharedString::from(name.clone()))),
             )
+            .children(sound.map(|s| div().absolute().right(S3).bottom(S3).child(s)))
             .child(
                 div().absolute().left(S3).top(S3).child(
                     badge(format!("viewers-{user}"))
@@ -236,6 +242,83 @@ impl Client {
                     ),
             )
             .into_any_element()
+    }
+
+    /// The volume of a screen's sound, and muting it (`ScreenTile.svelte`).
+    fn sound_controls(&mut self, user: &str, name: &str, cx: &mut Context<Self>) -> AnyElement {
+        let th = theme(cx).clone();
+        let volume = self.prefs.screen_volumes.get(user).copied().unwrap_or(1.0);
+        let muted = self.screen_muted.contains(user);
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap(S1)
+            .px(S1)
+            .rounded(RADIUS_S)
+            .bg(th.media_scrim)
+            .text_color(th.on_media)
+            .text_size(FS_S);
+        let u = user.to_owned();
+        row = row.child(
+            parts::icon_btn_c(
+                SharedString::from(format!("smute-{user}")),
+                "speaker",
+                if muted { th.danger } else { th.on_media },
+                cx,
+            )
+            .tooltip(tip(if muted {
+                tp("voice.tile.unmuteLabel", &[("name", name)])
+            } else {
+                tp("voice.tile.muteLabel", &[("name", name)])
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let muted = !this.screen_muted.remove(&u);
+                if muted {
+                    this.screen_muted.insert(u.clone());
+                }
+                let volume = this.prefs.screen_volumes.get(&u).copied().unwrap_or(1.0);
+                this.send(Cmd::SetScreenVolume {
+                    user: u.clone(),
+                    volume: if muted { 0.0 } else { volume },
+                });
+                cx.notify();
+            })),
+        );
+        for (label, delta) in [("−", -0.1f32), ("+", 0.1)] {
+            let u = user.to_owned();
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!("svol{label}-{user}")))
+                    .px(S2)
+                    .cursor_pointer()
+                    .tooltip(tip(tp("voice.tile.volume", &[("name", name)])))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let v = (this.prefs.screen_volumes.get(&u).copied().unwrap_or(1.0) + delta)
+                            .clamp(0.0, 1.0);
+                        let v = (v * 10.0).round() / 10.0;
+                        if this.prefs.screen_volumes.len() < 512
+                            || this.prefs.screen_volumes.contains_key(&u)
+                        {
+                            this.prefs.screen_volumes.insert(u.clone(), v);
+                        }
+                        this.save_prefs();
+                        this.screen_muted.remove(&u);
+                        this.send(Cmd::SetScreenVolume {
+                            user: u.clone(),
+                            volume: v,
+                        });
+                        cx.notify();
+                    })),
+            );
+            if delta < 0.0 {
+                row = row.child(SharedString::from(format!(
+                    "{} %",
+                    (volume * 100.0).round() as i32
+                )));
+            }
+        }
+        row.into_any_element()
     }
 
     /// One's own share, small, in the voice panel.
