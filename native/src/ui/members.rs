@@ -204,7 +204,6 @@ impl Client {
     ) -> Vec<AnyElement> {
         let th = theme(cx).clone();
         let mut out = Vec::new();
-        let face = self.face(key, user);
         let Some(s) = self.server(key) else {
             return out;
         };
@@ -231,7 +230,6 @@ impl Client {
             m.id.chars().skip(4).take(4).collect::<String>()
         );
         // `.who`: the name, and the short form of the key.
-        let _ = face;
         out.push(
             div()
                 .pt(S1)
