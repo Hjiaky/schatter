@@ -176,8 +176,13 @@ impl State {
         let mut changed = Changed::default();
         match frame {
             Frame::Ready(ready) => {
-                self.ready((**ready).clone());
-                changed.all = true;
+                // Again the same server, for the same person: one that is
+                // another would make what was signed for one verify for
+                // the other.
+                if ready.server.id == self.server.id && ready.me.id == self.me.id {
+                    self.ready((**ready).clone());
+                    changed.all = true;
+                }
             }
             Frame::Server { server } => {
                 // A server is its key; one that changes it in passing is

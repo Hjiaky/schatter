@@ -663,3 +663,42 @@ async fn paging_back_and_forth_keeps_the_log_within_its_bound() {
         }
     }
 }
+
+/// A server that sends `ready` again as another server, or for someone
+/// else: it is dropped, and what was signed for another server does not
+/// come to verify here.
+#[tokio::test]
+async fn a_server_cannot_become_another_by_a_later_ready() {
+    let other = me();
+    let other_id = other.id().to_owned();
+    let options = server(move |mut ws| async move {
+        let key = me();
+        let user = handshake(&mut ws, &key).await;
+        say(&mut ws, ready(&other_id, &user)).await;
+        say(&mut ws, ready(key.id(), me().id())).await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, first) = connect(&options).await.unwrap();
+    let user = first.me.id.clone();
+    for _ in 0..2 {
+        match next(&mut session).await {
+            Event::Forged { what: "ready", .. } => {}
+            other => panic!("{other:?}"),
+        }
+    }
+
+    // Applied as it is, without the session, it changes nothing either.
+    let mut state = schatter_core::State::new(first);
+    let server = state.server.id.clone();
+    for (s, u) in [
+        (other.id().to_owned(), user.clone()),
+        (server.clone(), me().id().to_owned()),
+    ] {
+        let Ok(frame) = Frame::parse(&ready(&s, &u).to_string()) else {
+            panic!()
+        };
+        assert!(!state.apply(&frame).any());
+        assert_eq!((&state.server.id, &state.me.id), (&server, &user));
+    }
+}
