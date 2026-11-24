@@ -1290,7 +1290,6 @@ impl Client {
         };
         let rows = self.rows.clone();
         let this = cx.entity().downgrade();
-        let members_open = self.prefs.members_open;
         let header = div()
             .h(px(56.))
             .flex_none()
@@ -1299,16 +1298,19 @@ impl Client {
             .gap(S2)
             .pl(S5)
             .pr(S4)
-            .child(div().text_color(th.text_3).child(icon(
-                if dm_peer.is_some() { "users" } else { "hash" },
-                px(18.),
-                th.text_3,
-            )))
+            // `h1`: "#general" (or "@name"), the sign quiet and close.
             .child(
                 div()
+                    .flex()
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .whitespace_nowrap()
-                    .child(SharedString::from(name.clone())),
+                    .child(
+                        div()
+                            .mr(S1)
+                            .text_color(th.text_3)
+                            .child(if dm_peer.is_some() { "@" } else { "#" }),
+                    )
+                    .child(SharedString::from(name.trim_start_matches('@').to_owned())),
             )
             .child(
                 div()
@@ -1323,18 +1325,13 @@ impl Client {
                     .child(SharedString::from(topic)),
             )
             .child(
-                parts::icon_btn_c(
-                    "members-toggle",
-                    "users",
-                    if members_open { th.text } else { th.text_3 },
-                    cx,
-                )
-                .tooltip(tip(t("chat.members.toggle")))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.prefs.members_open = !this.prefs.members_open;
-                    this.save_prefs();
-                    cx.notify();
-                })),
+                parts::icon_btn("members-toggle", "users", false, cx)
+                    .tooltip(tip(t("chat.members.toggle")))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.prefs.members_open = !this.prefs.members_open;
+                        this.save_prefs();
+                        cx.notify();
+                    })),
             );
         let messages = list(self.list.clone(), move |ix, window, cx| {
             match rows.get(ix) {

@@ -8,9 +8,6 @@ purpose, and what still differs.
 
 ## Brought into line with the web client
 
-- **Rail**: a server is a round 40 px button, on the fill only while it is
-  open or pointed at (it was a 44 px tile in the accent); the unread dot
-  sits at its top right, as on the web.
 - **Sidebar**: the server's name is a button with the chevron shown only
   while pointed at or open; its menu opens below it, as wide as the column,
   in words without icons. Section heads are 32 px with 16 px between
@@ -27,6 +24,9 @@ purpose, and what still differs.
   space is now padding around the row); a mention has the 3 px accent bar;
   the hover toolbar is the web's `.toolbar` with 32 px buttons.
 - **Composer**: says "Message #general", as the web does.
+- **Channel header**: "#general" with the sign quiet and close, not an icon;
+  the members button quiet, as on the web. Code blocks in 14 px with the
+  web's 23 px lines.
 - **Members**: "Online" without the count; the role at the end of the name's
   line, not under it; 40 px rows. The card opens under the row, as wide as
   the column: name and short key, then "Connected for" and "Idle for" as a
@@ -67,6 +67,10 @@ or does something the web client cannot:
 - **Screen sharing** offers what is shown (screen, monitor, window), the
   pointer and the screen's sound, which a browser decides for itself; the
   bitrate is chosen from a row (the unit is in its label, so the row fits).
+- **Rail**: the server in view is a 44 px rounded square in the accent, the
+  others round on the fill, the unread dot to their left. The web client
+  has round 40 px buttons, on the fill only while open or pointed at; the
+  square was preferred.
 - **Language** is a segmented row instead of a select: there are three
   choices, all in view.
 - **About** names the program and what it is, where the web shows a build.
@@ -82,6 +86,9 @@ or does something the web client cannot:
   emoji where Chromium takes Noto Color Emoji; naming that font explicitly
   draws them in one colour. A fix belongs in the font fallback.
 - **Poke** is not in a member's card yet.
+- **Small offsets**: the start of a channel ("This is where #general
+  begins", "Today") stands about 9 px higher; the voice panel is 4 px
+  taller; hints have about 1 px more between lines.
 - **A term's explanation** (the dotted words of the web client, such as
   "key" in Settings → Profile) is plain text here.
 - The emoji picker takes some seconds to appear the first time in a debug

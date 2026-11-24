@@ -183,7 +183,7 @@ const scenes = [
     await gus.getByTestId('add-server').click();
   }, async () => {
     await nkey('Escape');
-    await nclick(...(N.add ?? [32, 76]));
+    await nclick(...(N.add ?? [32, 86]));
   }],
   ['voice', async () => {
     await gus.keyboard.press('Escape');

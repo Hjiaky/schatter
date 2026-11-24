@@ -25,7 +25,7 @@ impl Client {
             .flex_col()
             .items_center()
             .gap(S2)
-            .py(S2)
+            .py(S3)
             .overflow_y_scroll();
         let keys: Vec<String> = self.servers.iter().map(|s| s.key.clone()).collect();
         for key in keys {
@@ -44,34 +44,26 @@ impl Client {
             });
             let go = key.clone();
             let menu_key = key.clone();
-            // `.server`: a round button, on the fill while it is the one
-            // in view or pointed at.
-            let (fill, text) = (th.fill, th.text);
+            // Kept from before the web client's look (LOOK.md): the server
+            // in view is a rounded square in the accent, the others round.
             let tile = div()
-                .size(H_CONTROL)
-                .rounded_full()
+                .size(px(44.))
+                .rounded(if active { RADIUS_L } else { px(22.) })
                 .overflow_hidden()
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(active, |d| d.bg(fill))
-                .text_color(if active { th.text } else { th.text_2 })
-                .group_hover(SharedString::from(format!("server-{key}")), move |s| {
-                    s.bg(fill).text_color(text)
-                })
+                .bg(if active { th.accent } else { th.fill })
+                .text_color(if active { th.on_accent } else { th.text_2 })
                 .text_size(FS_S)
-                .font_weight(gpui::FontWeight::MEDIUM)
+                .when(!ready, |d| d.opacity(0.55))
                 .child(match picture {
                     Some(p) => img(p).size_full().into_any_element(),
-                    None => div()
-                        .when(!ready, |d| d.opacity(0.45))
-                        .child(SharedString::from(initials(&name)))
-                        .into_any_element(),
+                    None => SharedString::from(initials(&name)).into_any_element(),
                 });
             column = column.child(
                 div()
                     .id(SharedString::from(format!("server-{key}")))
-                    .group(SharedString::from(format!("server-{key}")))
                     .relative()
                     .cursor_pointer()
                     .tooltip(tip(name.clone()))
@@ -80,8 +72,8 @@ impl Client {
                         d.child(
                             div()
                                 .absolute()
-                                .right(px(-5.))
-                                .bottom(px(-5.))
+                                .right(px(-4.))
+                                .bottom(px(-4.))
                                 .rounded_full()
                                 .border_2()
                                 .border_color(th.surface_rail)
@@ -92,8 +84,8 @@ impl Client {
                         d.child(
                             div()
                                 .absolute()
-                                .right(px(4.))
-                                .top(px(4.))
+                                .left(px(-10.))
+                                .top(px(19.))
                                 .child(parts::dot(cx)),
                         )
                     })
@@ -115,7 +107,7 @@ impl Client {
             div()
                 .id("add-server")
                 .group("add-server")
-                .size(H_CONTROL)
+                .size(px(44.))
                 .rounded_full()
                 .flex()
                 .items_center()

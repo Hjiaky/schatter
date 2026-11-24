@@ -284,7 +284,9 @@ pub fn blocks(m: &MsgRow, this: WeakEntity<Client>, window: &mut Window, cx: &Ap
                         .rounded(RADIUS_S)
                         .bg(th.fill)
                         .font_family(theme(cx).mono.clone())
-                        .text_size(FS_S)
+                        // `0.92em` of the text, with its line height.
+                        .text_size(px(14.))
+                        .line_height(px(23.))
                         .child(SharedString::from(text.clone()))
                         .child(
                             div()
