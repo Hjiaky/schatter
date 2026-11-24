@@ -230,11 +230,14 @@ impl Client {
                     cx,
                 )
                 .flex_none()
-                .flex_none()
                 .justify_start()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(Dialog::Settings(d)) = &mut this.dialog {
                         d.tab = tab;
+                    }
+                    // The test is seen on the voice page only.
+                    if tab != Tab::Voice && this.mic_testing {
+                        this.end_mic_test();
                     }
                     cx.notify();
                 })),
@@ -533,10 +536,11 @@ impl Client {
                     cx,
                 ))
             })
-            .child(self.global_keys(d, cx))
             .when(!ptt && gate.mode == Mode::Voice, |d| {
                 d.child(parts::field(t("native.gate.sensitivity"), sensitivity, cx))
             })
+            .child(self.mic_test(cx))
+            .child(self.global_keys(d, cx))
             .child(
                 parts::check("clean", t("settings.sound.noise"), gate.clean, cx).on_click(
                     cx.listener(|this, _, _, cx| {
@@ -578,6 +582,82 @@ impl Client {
                 cx,
             ))
             .into_any_element()
+    }
+
+    /// The microphone's level as the gate hears it, a test outside a call,
+    /// and hearing oneself (`SettingsDialog.svelte`).
+    fn mic_test(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let th = theme(cx).clone();
+        let in_call = self.voice.connected;
+        let live = self.mic.filter(|_| self.mic_testing || in_call);
+        // -70 dB is the left end, -10 dB the right, as on the web.
+        let fill = live.map_or(0.0, |(db, _)| ((db + 70.0) / 60.0).clamp(0.0, 1.0));
+        let open = live.is_some_and(|(_, o)| o);
+        let meter = div()
+            .id("mic-meter")
+            .h(px(8.))
+            .w_full()
+            .rounded(px(4.))
+            .bg(th.fill)
+            .overflow_hidden()
+            .child(div().h_full().w(gpui::relative(fill)).bg(if open {
+                th.accent
+            } else {
+                th.text_3
+            }));
+        let gated = !self.prefs.push_to_talk && self.gate.mode == schatter_gate::Mode::Voice;
+        let hint = if live.is_some() && gated {
+            t("native.mic.level")
+        } else if live.is_some() {
+            t("native.mic.levelOpen")
+        } else {
+            t("settings.voice.levelIdle")
+        };
+        let mut row = div().flex().flex_wrap().items_center().gap(S3);
+        if self.mic_testing {
+            row = row.child(
+                parts::btn("mic-test", t("settings.voice.stopTest"), Kind::Plain, cx).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.end_mic_test();
+                        cx.notify();
+                    }),
+                ),
+            );
+        } else if !in_call {
+            row = row.child(
+                parts::btn("mic-test", t("settings.voice.test"), Kind::Plain, cx).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.mic_testing = true;
+                        this.send(Cmd::MicTest(true));
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
+        let can_monitor = self.mic_testing || in_call;
+        row = row.child(
+            parts::check(
+                "mic-monitor",
+                t("settings.voice.monitor"),
+                self.monitoring,
+                cx,
+            )
+            .when(!can_monitor, |c| c.opacity(0.5).cursor_default())
+            .when(can_monitor, |c| {
+                c.on_click(cx.listener(|this, _, _, cx| {
+                    this.monitoring = !this.monitoring;
+                    this.send(Cmd::Monitor(this.monitoring));
+                    cx.notify();
+                }))
+            }),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(S2)
+            .child(meter)
+            .child(parts::hint(hint, cx))
+            .child(row)
     }
 
     /// Keys that work while another program has the focus: mute, deafen.

@@ -140,6 +140,11 @@ pub enum Cmd {
         input: String,
         output: String,
     },
+    /// The microphone tested outside a call: its level, and whether the
+    /// gate hears a voice, without anything sent.
+    MicTest(bool),
+    /// Hear what the others hear (in a call or a test).
+    Monitor(bool),
     /// A tone, at a volume of 0 to 1.
     Cue {
         tone: Tone,
@@ -322,6 +327,9 @@ pub enum Update {
     Voice(VoiceStatus),
     /// How loud each voice is right now (user, 0..1).
     Levels(Vec<(String, f32)>),
+    /// The microphone, while a call or a test takes it: its level in
+    /// dBFS, and whether the gate lets it through. `None` once neither does.
+    Mic(Option<(f32, bool)>),
     /// Something the person should read.
     Notice(String),
     /// A message could not be sent.
@@ -604,6 +612,28 @@ struct Worker {
     share_options: ShareOptions,
     /// Playback for tones outside a call, and since when it is quiet.
     playback: Option<(Devices, Option<Instant>)>,
+    /// The microphone's level now (dBFS, as the bits of an f32), written
+    /// by the capture; whether what is captured is played here too; the
+    /// devices of a test of the microphone; whether the window was told
+    /// of a level.
+    mic_db: Arc<AtomicU32>,
+    mic_open: Arc<AtomicBool>,
+    monitor: Arc<AtomicBool>,
+    test: Option<Devices>,
+    told_mic: bool,
+}
+
+/// The level of a frame in dBFS (RMS), at least -100.
+fn frame_db(pcm: &[f32]) -> f32 {
+    if pcm.is_empty() {
+        return -100.0;
+    }
+    let power = pcm
+        .iter()
+        .map(|s| if s.is_finite() { s * s } else { 0.0 })
+        .sum::<f32>()
+        / pcm.len() as f32;
+    (10.0 * power.max(1e-10).log10()).max(-100.0)
 }
 
 async fn next_voice(call: &mut Option<InCall>) -> Option<VoiceEvent> {
@@ -689,6 +719,11 @@ impl Worker {
             playing: None,
             share_options: ShareOptions::default(),
             playback: None,
+            mic_db: Arc::new(AtomicU32::new((-100f32).to_bits())),
+            mic_open: Arc::new(AtomicBool::new(false)),
+            monitor: Arc::new(AtomicBool::new(false)),
+            test: None,
+            told_mic: false,
         }
     }
 
@@ -703,7 +738,7 @@ impl Worker {
         } else if let Err(TrySendError::Full(update)) = self.updates.try_send(update) {
             untold.push_back(update);
         }
-        untold.retain(|u| !matches!(u, Update::Levels(_)));
+        untold.retain(|u| !matches!(u, Update::Levels(_) | Update::Mic(Some(_))));
         // These are statuses and notices, a handful per thing that
         // happens; should they pile up all the same, the oldest go.
         let over = untold.len().saturating_sub(256);
@@ -1394,6 +1429,19 @@ impl Worker {
                 }
             }
             Cmd::PlaySound { sound, volume } => self.play_sound(sound, volume),
+            Cmd::MicTest(on) => {
+                if !on {
+                    self.end_test();
+                } else if self.test.is_none() && self.call.is_none() {
+                    self.start_test().await;
+                }
+            }
+            Cmd::Monitor(on) => {
+                self.monitor.store(on, Ordering::Relaxed);
+                if !on {
+                    self.mixer.stop_local();
+                }
+            }
             Cmd::Watch { user, on } => {
                 if let Some(call) = &self.call {
                     let _ = call.call.watch(&user, on).await;
@@ -1755,6 +1803,8 @@ impl Worker {
         let Some((server, channel)) = self.want_voice.clone() else {
             return;
         };
+        // A call takes the microphone from a test.
+        self.end_test();
         let Some(handle) = self.handle(&server) else {
             // Not connected yet: joined when it is.
             self.voice_status();
@@ -1783,6 +1833,12 @@ impl Worker {
         let mic_on = self.mic_on.clone();
         let board_queue = self.board.clone();
         let mut gate = Gate::new(Settings::unpack(settings.load(Ordering::Relaxed)));
+        let (mic_db, mic_open, monitor, monitor_mixer) = (
+            self.mic_db.clone(),
+            self.mic_open.clone(),
+            self.monitor.clone(),
+            self.mixer.clone(),
+        );
         let mut last: Option<Instant> = None;
         // Where in the microphone's time each frame lies, in samples: the
         // frames it delivered, and the time it was silent (muted, a device
@@ -1830,7 +1886,17 @@ impl Worker {
                     let open = mic_on.load(Ordering::Relaxed);
                     let sent = open && gate.process(pcm).is_some();
                     speaking.store(open && gate.speaking(), Ordering::Relaxed);
+                    mic_db.store(
+                        if open { frame_db(pcm) } else { -100.0 }.to_bits(),
+                        Ordering::Relaxed,
+                    );
+                    mic_open.store(sent, Ordering::Relaxed);
                     let voice = if sent { gate.sent() } else { None };
+                    if let Some(voice) = voice
+                        && monitor.load(Ordering::Relaxed)
+                    {
+                        monitor_mixer.play_local(voice);
+                    }
                     // A sound of the soundboard, mixed in.
                     let mut sound = [0f32; schatter_audio::FRAME];
                     let playing = {
@@ -1907,6 +1973,67 @@ impl Worker {
             && let Some(devices) = &call.devices
         {
             devices.set_capture(on);
+        }
+    }
+
+    /// The microphone, through the gate, measured and not sent; heard
+    /// here while monitored.
+    async fn start_test(&mut self) {
+        if let Some((devices, _)) = self.playback.take() {
+            tokio::task::spawn_blocking(move || drop(devices));
+        }
+        let settings = self.gate.clone();
+        let speaking = self.speaking.clone();
+        let (mic_db, mic_open, monitor, monitor_mixer) = (
+            self.mic_db.clone(),
+            self.mic_open.clone(),
+            self.monitor.clone(),
+            self.mixer.clone(),
+        );
+        let mut gate = Gate::new(Settings::unpack(settings.load(Ordering::Relaxed)));
+        let mixer = self.mixer.clone();
+        let opened = tokio::task::spawn_blocking(move || {
+            Devices::open(
+                mixer,
+                Box::new(move |pcm: &[f32]| {
+                    let wanted = Settings::unpack(settings.load(Ordering::Relaxed));
+                    if wanted != gate.settings() {
+                        gate.set(wanted);
+                    }
+                    let open = gate.process(pcm).is_some();
+                    speaking.store(gate.speaking(), Ordering::Relaxed);
+                    mic_db.store(frame_db(pcm).to_bits(), Ordering::Relaxed);
+                    mic_open.store(open, Ordering::Relaxed);
+                    if open
+                        && monitor.load(Ordering::Relaxed)
+                        && let Some(voice) = gate.sent()
+                    {
+                        monitor_mixer.play_local(voice);
+                    }
+                }),
+                Backend::from_env(),
+            )
+        })
+        .await;
+        match opened {
+            Ok(devices) => {
+                if let Status::Missing(why) = devices.input() {
+                    self.tell(Update::Notice(format!("Voice: {why}")));
+                }
+                devices.set_capture(true);
+                self.test = Some(devices);
+            }
+            Err(_) => self.tell(Update::Notice("Voice: the sound system failed.".into())),
+        }
+    }
+
+    fn end_test(&mut self) {
+        if let Some(devices) = self.test.take() {
+            self.speaking.store(false, Ordering::Relaxed);
+            self.mic_db.store((-100f32).to_bits(), Ordering::Relaxed);
+            self.mic_open.store(false, Ordering::Relaxed);
+            self.mixer.stop_local();
+            tokio::task::spawn_blocking(move || drop(devices));
         }
     }
 
@@ -2256,6 +2383,25 @@ impl Worker {
             self.capture();
         }
         self.board_was_playing = playing;
+        let mic_live = self.test.is_some()
+            || self
+                .call
+                .as_ref()
+                .is_some_and(|c| c.devices.is_some() && c.connected);
+        if mic_live {
+            let db = f32::from_bits(self.mic_db.load(Ordering::Relaxed));
+            let open = self.mic_open.load(Ordering::Relaxed);
+            self.tell(Update::Mic(Some((db, open))));
+            self.told_mic = true;
+            if self.trace && self.test.is_some() && self.traced.elapsed() >= Duration::from_secs(1)
+            {
+                self.traced = Instant::now();
+                println!("TRACE mic {db:.0} open={open}");
+            }
+        } else if self.told_mic {
+            self.told_mic = false;
+            self.tell(Update::Mic(None));
+        }
         let Some(call) = &self.call else { return };
         let mut levels: Vec<(String, f32)> = call
             .tracks

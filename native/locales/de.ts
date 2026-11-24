@@ -6,6 +6,9 @@ export default {
   'native.gate.cleanOn': 'Rauschfilter an',
   'native.gate.cleanOff': 'Rauschfilter aus',
   'native.gate.sensitivity': 'Wie leicht das Mikrofon aufgeht',
+  'native.mic.levelOpen': 'Sprich: Der Balken sollte sich bewegen. Alles geht an die anderen, auch wenn du still bist.',
+  'native.mic.level':
+    'Sprich: Der Balken sollte sich bewegen und die Akzentfarbe annehmen. Bleib still oder tippe: Er sollte grau bleiben, denn nur eine Stimme öffnet das Mikrofon.',
   'native.saved': '{name} ist gespeichert.',
   'native.identity.file':
     'Deine Identität liegt in {path}. Es ist die Datei, die der Web-Client exportiert und importiert: So bist du in beiden dieselbe Person.',

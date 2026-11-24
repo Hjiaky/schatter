@@ -152,6 +152,12 @@ impl Drop for App {
     }
 }
 
+fn click(x: u32, y: u32) {
+    xdotool(&["mousemove", &x.to_string(), &y.to_string()]);
+    std::thread::sleep(Duration::from_millis(150));
+    xdotool(&["click", "1"]);
+}
+
 fn xdotool(args: &[&str]) {
     let status = Command::new("xdotool")
         .args(args)
@@ -469,6 +475,28 @@ async fn the_program_from_the_outside() {
     })
     .await;
     screenshot("2-text");
+
+    // ---- the microphone tested in the settings, outside a call
+    xdotool(&["key", "ctrl+comma"]);
+    app.expect(&mut bot, "the settings", |l| l == "TRACE dialog settings")
+        .await;
+    std::thread::sleep(Duration::from_millis(500));
+    screenshot("2b-settings");
+    click(495, 288);
+    std::thread::sleep(Duration::from_millis(500));
+    screenshot("2c-voice");
+    click(723, 563);
+    let heard = app
+        .expect(&mut bot, "the microphone's level", |l| {
+            l.starts_with("TRACE mic ")
+        })
+        .await;
+    // The test's tone is loud, and the gate is off: all of it goes through.
+    let db: f32 = heard.split(' ').nth(2).unwrap().parse().unwrap();
+    assert!(db > -30.0 && heard.ends_with("open=true"), "{heard}");
+    std::thread::sleep(Duration::from_millis(500));
+    screenshot("2d-mic-test");
+    xdotool(&["key", "Escape"]);
 
     // ---- voice, both ways
     bot.call = Some(Call::join(&bot.session.handle(), &lounge).await.unwrap());

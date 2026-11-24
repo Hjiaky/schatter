@@ -393,6 +393,11 @@ pub struct Client {
     focused: bool,
     welcome: Entity<TextInput>,
     _subscriptions: Vec<Subscription>,
+    /// The microphone's level and whether the gate lets it through, while a
+    /// call or a test takes it; whether a test runs; whether it is heard.
+    mic: Option<(f32, bool)>,
+    mic_testing: bool,
+    monitoring: bool,
 }
 
 impl Client {
@@ -585,6 +590,9 @@ impl Client {
             window_active: true,
             board_open: false,
             title_count: 0,
+            mic: None,
+            mic_testing: false,
+            monitoring: false,
             desk,
             keep_in_tray: keep_in_tray.clone(),
             board_edit: false,
@@ -850,6 +858,17 @@ impl Client {
                 self.voice = voice;
             }
             Update::Levels(levels) => self.levels = levels.into_iter().collect(),
+            Update::Mic(mic) => {
+                // Only the settings show it: nothing else is drawn again.
+                let shown = matches!(self.dialog, Some(Dialog::Settings(_)));
+                if mic.is_none() {
+                    self.mic_testing = false;
+                }
+                self.mic = mic;
+                if !shown {
+                    return;
+                }
+            }
             Update::Notice(text) => self.say_notice(text),
             Update::NotSent { server, id, why } => {
                 if let Some(s) = self.server_mut(&server)
@@ -1507,6 +1526,7 @@ impl Client {
 
     pub fn open(&mut self, dialog: Dialog, cx: &mut Context<Self>) {
         self.trace(|| format!("dialog {}", dialog.name()));
+        self.end_mic_test();
         self.menu = None;
         self.dialog = Some(dialog);
         self.style_dialog_fields(cx);
@@ -1527,7 +1547,20 @@ impl Client {
         }
     }
 
+    /// The test of the microphone ends with the settings; a call goes on.
+    pub(super) fn end_mic_test(&mut self) {
+        if self.mic_testing {
+            self.mic_testing = false;
+            self.send(Cmd::MicTest(false));
+        }
+        if self.monitoring {
+            self.monitoring = false;
+            self.send(Cmd::Monitor(false));
+        }
+    }
+
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.end_mic_test();
         self.dialog = None;
         self.focused = false;
         cx.notify();
