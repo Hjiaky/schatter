@@ -16,6 +16,7 @@ fn all_settings() -> Vec<Settings> {
                     mode,
                     sensitivity,
                     clean,
+                    level: clean,
                 });
             }
         }

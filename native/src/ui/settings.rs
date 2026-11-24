@@ -541,16 +541,43 @@ impl Client {
             })
             .child(self.mic_test(cx))
             .child(self.global_keys(d, cx))
+            .child(parts::section(t("settings.sound.title"), cx))
             .child(
-                parts::check("clean", t("settings.sound.noise"), gate.clean, cx).on_click(
-                    cx.listener(|this, _, _, cx| {
+                parts::check(
+                    "echo",
+                    t("settings.sound.echo"),
+                    self.prefs.echo_cancellation,
+                    cx,
+                )
+                .tooltip(tip(t("settings.sound.echoTip")))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.prefs.echo_cancellation = !this.prefs.echo_cancellation;
+                    this.save_prefs();
+                    this.send(Cmd::EchoCancellation(this.prefs.echo_cancellation));
+                    cx.notify();
+                })),
+            )
+            .child(
+                parts::check("clean", t("settings.sound.noise"), gate.clean, cx)
+                    .tooltip(tip(t("settings.sound.noiseTip")))
+                    .on_click(cx.listener(|this, _, _, cx| {
                         this.set_gate(schatter_gate::Settings {
                             clean: !this.gate.clean,
                             ..this.gate
                         });
                         cx.notify();
-                    }),
-                ),
+                    })),
+            )
+            .child(
+                parts::check("gain", t("settings.sound.gain"), gate.level, cx)
+                    .tooltip(tip(t("settings.sound.gainTip")))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_gate(schatter_gate::Settings {
+                            level: !this.gate.level,
+                            ..this.gate
+                        });
+                        cx.notify();
+                    })),
             )
             .child(
                 parts::check(

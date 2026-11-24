@@ -46,7 +46,15 @@ struct Inner {
     /// Sound of this side's own (tones, the soundboard), interleaved
     /// stereo: at most [`LOCAL_MAX`].
     local: Mutex<VecDeque<f32>>,
+    /// What was played, mono, for the echo canceller: kept only while it
+    /// is wanted, at most [`REFERENCE_MAX`].
+    reference_on: AtomicBool,
+    reference: Mutex<VecDeque<f32>>,
 }
+
+/// The most of what was played kept for the echo canceller: 300 ms. More
+/// is a delay it would not find again.
+const REFERENCE_MAX: usize = RATE as usize * 3 / 10;
 
 /// The most sound of this side's own held, in samples: ten seconds of
 /// stereo.
@@ -84,6 +92,8 @@ impl Mixer {
                 silent: AtomicBool::new(false),
                 gains: Mutex::new(HashMap::new()),
                 local: Mutex::new(VecDeque::new()),
+                reference_on: AtomicBool::new(false),
+                reference: Mutex::new(VecDeque::new()),
             }),
         }
     }
@@ -193,6 +203,33 @@ impl Mixer {
                 *sample = soften(*sample);
             }
         }
+        if self.inner.reference_on.load(Ordering::Relaxed) {
+            let mut reference = lock(&self.inner.reference);
+            for pair in out.chunks_exact(2) {
+                reference.push_back((pair[0] + pair[1]) * 0.5);
+            }
+            let over = reference.len().saturating_sub(REFERENCE_MAX);
+            reference.drain(..over);
+        }
+    }
+
+    /// Keeps what is played for the echo canceller, or stops and forgets it.
+    pub fn keep_reference(&self, on: bool) {
+        self.inner.reference_on.store(on, Ordering::Relaxed);
+        if !on {
+            lock(&self.inner.reference).clear();
+        }
+    }
+
+    /// The oldest `into.len()` samples of what was played (mono), taken
+    /// out; silence where less was played.
+    pub fn reference(&self, into: &mut [f32]) {
+        let mut reference = lock(&self.inner.reference);
+        let take = reference.len().min(into.len());
+        for (to, from) in into.iter_mut().zip(reference.drain(..take)) {
+            *to = from;
+        }
+        into[take..].fill(0.0);
     }
 
     /// How loud `source` is played: 0 to 2, 1 as it came.

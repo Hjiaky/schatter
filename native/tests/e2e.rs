@@ -501,6 +501,29 @@ async fn the_program_from_the_outside() {
     assert!(db > -30.0 && heard.ends_with("open=true"), "{heard}");
     std::thread::sleep(Duration::from_millis(500));
     screenshot("2d-mic-test");
+    // Further down: how the sound is cleaned up.
+    xdotool(&["mousemove", "890", "600"]);
+    for _ in 0..10 {
+        xdotool(&["click", "5"]);
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    screenshot("2e-clean-up");
+    // Echo cancellation off and on again, as the web client's settings
+    // have it; the automatic level on and off again.
+    for on in [false, true] {
+        click(657, 511);
+        app.expect(&mut bot, "echo cancellation switched", |l| {
+            l == format!("TRACE echo-cancellation {on}")
+        })
+        .await;
+    }
+    for on in [true, false] {
+        click(657, 608);
+        app.expect(&mut bot, "the automatic level switched", |l| {
+            l.starts_with("TRACE gate ") && l.contains(&format!("level: {on}"))
+        })
+        .await;
+    }
     xdotool(&["key", "Escape"]);
 
     // ---- voice, both ways

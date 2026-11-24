@@ -151,6 +151,8 @@ pub enum Cmd {
     MicTest(bool),
     /// Hear what the others hear (in a call or a test).
     Monitor(bool),
+    /// Take what the speakers play out of the microphone.
+    EchoCancellation(bool),
     /// A tone, at a volume of 0 to 1.
     Cue {
         tone: Tone,
@@ -511,7 +513,7 @@ struct Share {
     stop: Arc<AtomicBool>,
     keyframe: Arc<AtomicBool>,
     /// The screen's sound, while it is shared with it.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     sound: Option<crate::share_sound::ShareSound>,
 }
 
@@ -542,7 +544,7 @@ enum Side {
     /// An encoded picture of this screen.
     Picture(Vec<u8>),
     /// An encoded frame of the screen's sound (20 ms, stereo).
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
     ScreenSound(Vec<u8>),
     ShareFailed(String),
     /// A picture of this track did not decode.
@@ -630,6 +632,7 @@ struct Worker {
     /// of a level.
     mic_db: Arc<AtomicU32>,
     mic_open: Arc<AtomicBool>,
+    echo: bool,
     monitor: Arc<AtomicBool>,
     test: Option<Devices>,
     told_mic: bool,
@@ -723,6 +726,7 @@ impl Worker {
             picture_rx,
             sending: BTreeMap::new(),
             avatar,
+            echo: prefs.echo_cancellation,
             volumes: prefs.volumes,
             screen_volumes: prefs.screen_volumes,
             mic_on: Arc::new(AtomicBool::new(false)),
@@ -1469,6 +1473,18 @@ impl Worker {
                     self.start_test().await;
                 }
             }
+            Cmd::EchoCancellation(on) => {
+                self.echo = on;
+                self.trace(|| format!("echo-cancellation {on}"));
+                let devices = self
+                    .call
+                    .as_ref()
+                    .and_then(|c| c.devices.as_ref())
+                    .or(self.test.as_ref());
+                if let Some(devices) = devices {
+                    devices.set_echo_cancellation(on, &self.mixer);
+                }
+            }
             Cmd::Monitor(on) => {
                 self.monitor.store(on, Ordering::Relaxed);
                 if !on {
@@ -1970,6 +1986,7 @@ impl Worker {
             self.voice_status();
             return;
         };
+        devices.set_echo_cancellation(self.echo, &self.mixer);
         armed.store(true, Ordering::Relaxed);
         self.mixer.set_silent(self.deafened);
         self.call = Some(InCall {
@@ -2053,6 +2070,7 @@ impl Worker {
                 if let Status::Missing(why) = devices.input() {
                     self.tell(Update::Notice(format!("Voice: {why}")));
                 }
+                devices.set_echo_cancellation(self.echo, &self.mixer);
                 devices.set_capture(true);
                 self.test = Some(devices);
             }
@@ -2603,11 +2621,11 @@ fn share_on_a_thread(
     let mut share = Share {
         stop: stop.clone(),
         keyframe: keyframe.clone(),
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         sound: None,
     };
     // The sound of the screen, encoded where it is read: stereo Opus.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if options.sound {
         let to = side.clone();
         let encoder = opus::Encoder::new(48_000, opus::Channels::Stereo, opus::Application::Audio);

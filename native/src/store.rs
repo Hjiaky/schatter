@@ -72,6 +72,8 @@ pub struct Prefs {
     pub notifications: bool,
     pub notify_preview: bool,
     pub join_muted: bool,
+    /// What the speakers play is taken out of the microphone.
+    pub echo_cancellation: bool,
     /// How loud each voice is played, 0..2, by user.
     pub volumes: BTreeMap<String, f32>,
     pub screen_volumes: BTreeMap<String, f32>,
@@ -125,6 +127,7 @@ impl Default for Prefs {
             notifications: false,
             notify_preview: true,
             join_muted: false,
+            echo_cancellation: true,
             volumes: BTreeMap::new(),
             screen_volumes: BTreeMap::new(),
             push_to_talk: false,
@@ -229,13 +232,20 @@ impl Prefs {
 }
 
 /// `voice.json`: when the microphone is sent, how sensitive the gate is,
-/// whether noise is taken out.
+/// whether noise is taken out, whether a quiet voice is raised.
 #[derive(Debug, Serialize, Deserialize)]
 struct Voice {
     /// `voice` (when I speak) or `always`.
     send: String,
     sensitivity: u8,
     clean: bool,
+    /// Missing in what an older version kept: on, as it was then.
+    #[serde(default = "yes")]
+    level: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Servers whose keys are kept. Beyond that the one not used longest goes.
@@ -563,6 +573,7 @@ impl Store {
             },
             sensitivity: voice.sensitivity,
             clean: voice.clean,
+            level: voice.level,
         };
         // Held to the range.
         Settings::unpack(settings.pack())
@@ -577,6 +588,7 @@ impl Store {
             .into(),
             sensitivity: settings.sensitivity,
             clean: settings.clean,
+            level: settings.level,
         };
         let text = serde_json::to_string_pretty(&voice).map_err(|e| e.to_string())?;
         write(&self.dir.join("voice.json"), &text)
@@ -753,6 +765,7 @@ mod tests {
             mode: Mode::Always,
             sensitivity: 9,
             clean: false,
+            level: false,
         };
         store.save_gate(chosen).unwrap();
         assert_eq!(Store::at(&dir).unwrap().gate(), chosen);

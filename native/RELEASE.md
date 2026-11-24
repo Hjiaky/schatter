@@ -2,7 +2,7 @@
 
 The second release candidate of the native client. Since rc.1 it looks
 and works like the web client. It has the web client's themes, its layout
-and its words in English and German, and nearly all of its features. It
+and its words in English and German, and what the web client can do. It
 runs on Linux (X11 and Wayland) and is built for Windows. It is here to be
 tried on real desktops. What the tests could not reach is under "Not
 tried", and that list is what stands between this and 0.1.0.
@@ -48,10 +48,15 @@ tried", and that list is what stands between this and 0.1.0.
   invite.
 - **Voice.** Joining and leaving, mute, deafen, who is in which channel
   and who speaks. A volume per person. The microphone and speakers of
-  one's choice. Push to talk on a key of one's choice. Tones for joining,
+  one's choice. Push to talk on a key of one's choice, while the window is
+  in front, as in the web client. Tones for joining,
   leaving, muting. A test of the microphone in the settings: its level,
   whether the gate lets it through, and hearing oneself. A call that the
   server closes says why.
+- **Echo cancellation**, as a browser does it: WebRTC's AEC3 (the `aec3`
+  crate) takes what the speakers play out of the microphone. Echo
+  cancellation, noise suppression and the automatic level are switches in
+  the settings, on by default, as on the web.
 - **A voice gate.** By default the microphone is sent only while a voice
   is heard (RNNoise, a small neural network compiled in, together with how
   far the sound stands out of the noise floor), 30 ms late so that words
@@ -65,10 +70,11 @@ tried", and that list is what stands between this and 0.1.0.
 - **Screen sharing.** The whole screen, a monitor or a window, with or
   without the pointer, at the resolution, rate and bit rate of the web
   client's settings ("text and code" or "games and video"). Under Wayland
-  the desktop's own dialog chooses. On Linux the screen's sound goes with
-  it, without one's own. One's own share is shown small in the voice
-  panel. Up to four screens are watched at once, one large or side by
-  side, full screen. Each shows who watches. A screen's sound has a volume
+  the desktop's own dialog chooses. The screen's sound goes with it: on
+  Linux without one's own (PipeWire), on Windows all that is played
+  (WASAPI's loopback), as the desktop app does on each. One's own share
+  is shown small in the voice panel. Up to four screens are watched at
+  once, one large or side by side, full screen. Each shows who watches. A screen's sound has a volume
   and can be muted. H.264 in both directions.
 - **The desktop.** A tray icon (show, mute, deafen, leave, quit) that the
   window can be closed into. Keys that mute and deafen while another
@@ -82,18 +88,12 @@ tried", and that list is what stands between this and 0.1.0.
 
 ## What it does not do yet
 
-Compared with the web client:
+Nothing the web client does is missing. Where they differ:
 
-- **No echo cancellation**, and the level control cannot be turned off.
-  The web client leaves both to the browser. Here, with speakers, the
-  others will hear themselves. Headphones are the answer until then.
-- **Push to talk works while the window is in front** only. Mute and
-  deafen have keys that work everywhere.
-- **The sound of a shared screen** is sent from Linux only (PipeWire). On
-  Windows a screen is shared without sound.
 - At most the newest 2000 messages of a channel can be scrolled back to
-  (the core's log).
-- It does not update itself.
+  (the core's log); the web client pages back to the first.
+- It does not update itself, as the desktop app does: a new version is a
+  new AppImage or installer.
 
 ## Known to be wrong
 
@@ -134,7 +134,13 @@ is a drawing, not a screen. So:
   a file moved and a folder made from the window.
 - **A real sound card.** Capture, playback, a device with another sample
   rate, a device that goes away. The code is there and none of it has run.
-  Echo is to be expected with speakers, since nothing cancels it.
+- **Echo cancellation in a room.** On made-up sound (noise played and
+  coming back 60 ms later at half the level) it takes the echo out by
+  65 dB and leaves the near side's sound within 1.3 dB; a call between two
+  sides (`e2e.sh`, `interop.sh`) runs with it on. Nobody has spoken into
+  it with speakers on.
+- **The screen's sound on Windows** (WASAPI's loopback): its rate and
+  frames are tested, the loopback never ran.
 - **A real voice, and a real bus.** The voice gate was measured on made-up
   speech and noise and on Flite's machine voices (`crates/gate/tests`). On
   those it keeps fans, hiss, typing and a modelled bus out and lets speech

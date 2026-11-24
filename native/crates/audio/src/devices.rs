@@ -106,6 +106,8 @@ pub struct Devices {
 struct Shared {
     stop: AtomicBool,
     capture: AtomicBool,
+    /// Whether what was played is taken out of what is captured.
+    echo: AtomicBool,
     input: Mutex<Status>,
     output: Mutex<Status>,
     meter: Meter,
@@ -137,6 +139,7 @@ impl Devices {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             capture: AtomicBool::new(true),
+            echo: AtomicBool::new(false),
             input: Mutex::new(Status::Missing("not open".into())),
             output: Mutex::new(Status::Missing("not open".into())),
             meter: Meter::new(),
@@ -148,6 +151,29 @@ impl Devices {
             card: None,
             card_stop: None,
         };
+        // Echo cancellation, where it is wanted, before anyone sees a frame.
+        let on_frame = on_frame.map(|mut on_frame| {
+            let (shared, mixer) = (shared.clone(), mixer.clone());
+            let mut was_on = false;
+            let mut frame = [0f32; FRAME];
+            let forget = crate::echo::ForgetHere;
+            Box::new(move |pcm: &[f32]| {
+                let _ = &forget;
+                let on = shared.echo.load(Ordering::Relaxed) && pcm.len() == FRAME;
+                if !on {
+                    if was_on {
+                        crate::echo::forget_here();
+                    }
+                    was_on = false;
+                    on_frame(pcm);
+                    return;
+                }
+                was_on = true;
+                frame.copy_from_slice(pcm);
+                crate::echo::process_here(&mixer, &mut frame);
+                on_frame(&frame);
+            }) as OnFrame
+        });
         let watch = backend == Backend::System;
         let drains = {
             let shared = shared.clone();
@@ -253,6 +279,13 @@ impl Devices {
     /// later, when the device fails or is taken away.
     pub fn output(&self) -> Status {
         lock(&self.shared.output).clone()
+    }
+
+    /// Takes what is played out of what is captured (WebRTC's AEC3), or
+    /// stops. Starts off.
+    pub fn set_echo_cancellation(&self, on: bool, mixer: &Mixer) {
+        self.shared.echo.store(on, Ordering::Relaxed);
+        mixer.keep_reference(on);
     }
 
     /// While false, `on_frame` is not called (muted). Starts true.

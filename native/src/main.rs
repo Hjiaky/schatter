@@ -16,8 +16,13 @@ mod fetch;
 mod net;
 #[cfg(target_os = "linux")]
 mod share_sound;
+#[cfg(windows)]
+#[path = "share_sound_windows.rs"]
+mod share_sound;
 mod sounds;
 mod stage;
+#[cfg(any(windows, test))]
+mod stereo48;
 mod store;
 mod ui;
 
@@ -97,11 +102,13 @@ fn gate_from_env(saved: schatter_gate::Settings, value: Option<&str>) -> schatte
         Some("off") => Settings {
             mode: Mode::Always,
             clean: false,
+            level: false,
             ..saved
         },
         Some("always") => Settings {
             mode: Mode::Always,
             clean: true,
+            level: true,
             ..saved
         },
         Some("voice") => Settings {

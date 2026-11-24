@@ -18,7 +18,7 @@ emoji list.
 | | |
 |---|---|
 | `src/` | the program: `ui.rs` and `ui/` the window (one file per part of the web client: rail, sidebar, chat, members, screens, dialogs, settings, soundboard, emoji), `net.rs` the thread with the connections, the call and the media, `fetch.rs` pictures, files and uploads, `sounds.rs` the soundboard's sounds, `store.rs` what is kept between runs, `stage.rs` the pictures of watched screens, `desktop.rs` notifications, tray and keys outside the window, `share_sound.rs` the sound of a shared screen (Linux) |
-| `crates/audio` | Opus, a mixer with a queue per voice and sound of its own, the sound card (or none) and the choice of device |
+| `crates/audio` | Opus, a mixer with a queue per voice and sound of its own, echo cancellation (WebRTC's AEC3), the sound card (or none) and the choice of device |
 | `crates/video` | H.264 in and out (OpenH264), a decoder guarded against hostile streams, screen capture: X11 (screen, monitor, window, pointer), Wayland (the desktop's portal and PipeWire), Windows (GDI) |
 | `crates/input` | a text field for GPUI, after GPUI's own example; one line or several |
 | `crates/gate` | what of the microphone is sent: a high-pass, noise suppression (RNNoise, compiled in), a voice gate and a level control; and the made-up sounds it is measured with |
@@ -47,11 +47,12 @@ elsewhere):
 | `identity.json` | the key; the file the web client exports and imports, so the same person can be used from both (Settings → Profile exports and imports it too) |
 | `server.json` | the servers in the rail, in their order, each with the key it had on the first visit |
 | `settings.json` | the settings: theme, accent, language, sounds, notifications, devices, keys, screen sharing, volumes |
-| `voice.json` | the voice gate: when the microphone is sent (`voice`, only while a voice is heard, the default; or `always`), its sensitivity (0 to 10, default 6), whether noise is taken out (`clean`) |
+| `voice.json` | the voice gate: when the microphone is sent (`voice`, only while a voice is heard, the default; or `always`), its sensitivity (0 to 10, default 6), whether noise is taken out (`clean`), whether a quiet voice is raised (`level`) |
 | `sounds.json`, `sounds/` | one's own sounds of the soundboard |
 | `avatar` | one's picture, as it is sent to servers |
 
-On Linux, sharing the screen's sound needs PipeWire with `pactl`,
+On Windows the screen's sound is what the output device plays (WASAPI's
+loopback). On Linux, sharing the screen's sound needs PipeWire with `pactl`,
 `pw-link`, `pw-dump` and `parec` (`pipewire-pulse`, `pulseaudio-utils`);
 without them the screen is shared without sound. Under Wayland the screen
 is chosen in the desktop's own dialog (the portal).

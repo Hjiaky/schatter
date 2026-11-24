@@ -497,6 +497,9 @@ a real desktop:
 
   Cost 0.15 ms a frame of 20 ms (0.75 % of one core, release), nothing allocated per frame;
   delay 30 ms.
+- [ ] **Echo, with speakers.** A and B in a call, A without headphones, speakers loud: B does
+  not hear themselves back from A. A and B talk at once: both are heard. Echo cancellation off
+  in A's settings: B hears the echo; on again: it is gone within a few seconds.
 - [ ] **No microphone, no speakers.** Unplugged or denied: the call works one way and the window
   says what is missing.
 - [ ] **Watching.** B shares a screen from the browser (text, then a video): the picture is sharp
@@ -513,7 +516,7 @@ a real desktop:
 - [ ] **Files.** Attach a photo from a phone by the desktop's file dialog: it shows upright,
   without where it was taken. Upload into a folder from the file browser.
 - [ ] **Windows.** Install with the installer from `native.yml`, start it, and go through this
-  list there: sound, sharing (no sound of the screen there), keys outside the window. What is
+  list there: sound, sharing with the screen's sound, keys outside the window. What is
   kept lands in `%APPDATA%\Schatter\native`. Uninstall.
 - [ ] **The AppImage** starts on another distribution than the one it was built on.
 - [ ] **Speed.** With a graphics card, a channel of a few thousand messages scrolls without

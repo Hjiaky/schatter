@@ -7,6 +7,8 @@
 //! - [`VoiceEncoder`] turns [`FRAME`] mono samples into one Opus frame.
 //! - [`Mixer`] takes the Opus frames of everyone else, keeps a short jitter
 //!   queue per source and mixes them to interleaved stereo on demand.
+//! - [`EchoCanceller`] takes out of the microphone what the speakers
+//!   played ([`Mixer::reference`]), as a browser does (WebRTC's AEC3).
 //! - [`Devices`] is the sound card: it delivers capture in [`FRAME`]-sized
 //!   chunks and plays what the [`Mixer`] gives. A machine without a sound
 //!   card is an ordinary case: nothing panics or blocks, [`Devices::input`]
@@ -19,10 +21,12 @@
 
 mod codec;
 mod devices;
+mod echo;
 mod mixer;
 
 pub use codec::{MonoDecoder, VoiceEncoder, decode_mono, purity};
 pub use devices::{Backend, Devices, OnFrame, Status, choose, names};
+pub use echo::EchoCanceller;
 pub use mixer::Mixer;
 
 /// Sample rate of everything in this crate, in Hz.

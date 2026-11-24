@@ -441,6 +441,15 @@ exact versions the server does not (`native/README.md`). It runs on Linux
   sound (tones, the soundboard, hearing oneself: at most 10 s). Without a
   sound card the call works all the same, and the window says what is
   missing.
+- **Echo cancellation.** While it is on, the mixer keeps a mono copy of
+  what it played, at most 300 ms, and the capture thread hands it and each
+  10 ms of the microphone to WebRTC's AEC3 (the `aec3` crate), which finds
+  the delay between them and takes the one out of the other, before the
+  voice gate. Only the canceller runs (its own high-pass, noise
+  suppression and gain are the gate's). Its graph cannot move between
+  threads, so it is made on the capture thread and let go of there before
+  that thread ends. Should it fail or panic, the microphone goes on as
+  captured for the rest of the call.
 - **The voice gate** (`native/crates/gate`) sits between capture and the
   encoder, on the capture thread: a high-pass at 100 Hz, then RNNoise
   (nnnoiseless, its weights compiled in) on every 10 ms, which says how
@@ -453,13 +462,14 @@ exact versions the server does not (`native/README.md`). It runs on Linux
   on trial for 150 ms (the hiss before a vowel). The sound is delayed 30 ms
   so that the gate is open before a word arrives. While it is closed nothing
   is encoded or sent. A level control raises a quiet voice by up to 20 dB,
-  6 dB a second, only while it is surely a voice, and a limiter keeps peaks
-  at -1 dBFS. A gap of more than 200 ms in capture (muting) makes it forget
+  6 dB a second, only while it is surely a voice (it can be switched off,
+  as the web client's "automatic microphone level"), and a limiter keeps
+  peaks at -1 dBFS. A gap of more than 200 ms in capture (muting) makes it forget
   the sound it held. Whatever comes in — numbers that are not numbers,
   values out of range, frames of the wrong length — is made silence or
   refused; after the first frame nothing is allocated or locked. It costs
-  about 0.2 ms a frame of 20 ms on one core (release build). There is no
-  echo cancellation.
+  about 0.2 ms a frame of 20 ms on one core (release build); the echo
+  canceller about 0.3 ms more.
 - **Screens.** Video is H.264 only, both ways, with OpenH264: the client
   says so when it joins, and the server tells whoever shares in another
   codec to change (`screen_codecs`). Up to four screens are watched at
@@ -477,7 +487,8 @@ exact versions the server does not (`native/README.md`). It runs on Linux
   settings give, the web client's table; a viewer's request makes the next
   picture a whole one. On Linux the screen's sound comes from a sink of its
   own that every other program is linked into (`pactl`, `pw-link`,
-  `parec`), as the desktop app does it, and goes as stereo Opus.
+  `parec`), on Windows from WASAPI's loopback of the output device, as the
+  desktop app does on each, made 48 kHz stereo and sent as stereo Opus.
 - **Pictures and files** (`fetch.rs`, over the core's HTTP). At most four
   requests run and 256 wait; what finds the queue full is not fetched. A
   file named in a message is checked against the SHA-256 its author signed
@@ -519,7 +530,8 @@ It holds to the rules of the core, with these ends of its own:
 
 - **Threads:** the window's; `net`; a `decode` thread per watched screen (4
   at most); `share` while sharing, with `share-links` and `share-sound` on
-  Linux and `portal` and `pipewire` under Wayland; the sound card's;
+  Linux, `share-sound` on Windows, and `portal` and `pipewire` under
+  Wayland; the sound card's;
   `notify`, `notify-clicks` and `keys`, and the tray's (ksni); and tokio's
   blocking pool, for decoding pictures and sounds and opening the sound
   card.
@@ -531,7 +543,9 @@ It holds to the rules of the core, with these ends of its own:
   the window and asks from the desktop are not bounded, and only the
   person makes them.
 - **Pictures and media:** 8 screens on the stage, 400 pictures in the
-  window, 64 voices in the mixer, 10 s of sound of its own.
+  window, 64 voices in the mixer, 10 s of sound of its own, 300 ms of
+  what was played for the echo canceller, 1 s of a screen's sound waiting
+  to be framed on Windows.
 - The voice gate holds 30 ms of sound and a fixed state of a few kilobytes
   per call, starts no thread, and reads nothing from the server.
 
@@ -862,8 +876,8 @@ Roughly in order. Each step is usable on its own.
 3. **Desktop and mobile apps.** A program that loads no code from
    servers. Begun as `native/` (Rust, GPUI; 0.1.0-rc.2 does what the web
    client does, in its design, on Linux and built for Windows). Still to
-   come there: echo cancellation, push to talk while another program is in
-   front, the OS keychain for the identity key, server keys verified
+   come there: push to talk while another program is in front, the OS
+   keychain for the identity key, server keys verified
    directly instead of via certificate authorities (Known gap 17), and
    macOS.
 4. **End-to-end encryption.** MLS (RFC 9420) group keys per channel with a
