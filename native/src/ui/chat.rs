@@ -1222,6 +1222,13 @@ impl Client {
             .pb(S5)
             .flex()
             .flex_col();
+        // Where the line to write in is not drawn, it does not keep the
+        // keys: the window takes them, so that its own keys still work.
+        if (timed_out.is_some() || !can_send)
+            && self.composer.read(cx).focus_handle(cx).is_focused(_window)
+        {
+            _window.focus(&self.focus);
+        }
         if let Some(until) = timed_out {
             return footer.child(parts::hint(
                 tp("chat.timedOut", &[("until", &time::full(until))]),

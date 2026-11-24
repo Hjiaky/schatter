@@ -56,6 +56,9 @@ pub enum Cmd {
     },
     /// What to be called, on every server.
     SetName(String),
+    /// Another identity (imported): kept, and every server connected to
+    /// again as it.
+    SetIdentity(Identity),
     /// The picture of oneself (a PNG, JPEG or GIF), or none, on every
     /// server.
     SetAvatar(Option<Vec<u8>>),
@@ -1100,6 +1103,25 @@ impl Worker {
                             .request(Request::SetName { name: name.clone() })
                             .await;
                     }
+                }
+            }
+            Cmd::SetIdentity(identity) => {
+                if let Err(e) = self.store.save_identity(&identity) {
+                    self.tell(Update::Notice(e));
+                    return;
+                }
+                self.identity = identity;
+                self.forget_voice();
+                self.end_call().await;
+                self.voice_status();
+                let servers: Vec<Key> = self.conns.keys().cloned().collect();
+                for server in servers {
+                    if let Some(conn) = self.conns.get_mut(&server) {
+                        conn.close();
+                        conn.reached = false;
+                        conn.retry_wait = Duration::from_secs(1);
+                    }
+                    self.connect(&server);
                 }
             }
             Cmd::SetAvatar(data) => {
@@ -2194,4 +2216,202 @@ fn rand_unit() -> f64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos());
     f64::from(nanos % 1000) / 1000.0
+}
+
+#[cfg(test)]
+mod tests {
+    //! The thread against a real server: what the window asks for and what
+    //! it is told, without a window.
+
+    use super::*;
+    use clap::Parser;
+    use schatter_server::config::Config;
+    use std::time::Duration;
+
+    async fn server(dir: &std::path::Path) -> (String, Option<String>) {
+        let args = [
+            "schatter".to_owned(),
+            "--listen=127.0.0.1:0".to_owned(),
+            "--voice-port=0".to_owned(),
+            "--voice-ip=127.0.0.1".to_owned(),
+            format!("--data-dir={}", dir.join("server").display()),
+        ];
+        let server = schatter_server::Server::bind(Config::parse_from(args))
+            .await
+            .unwrap();
+        let url = format!("http://{}", server.addr);
+        let claim = server.claim_token.clone();
+        tokio::spawn(async move {
+            let _ = server.serve(std::future::pending::<()>()).await;
+        });
+        (url, claim)
+    }
+
+    async fn until<T>(
+        updates: &mut mpsc::Receiver<Update>,
+        what: &str,
+        mut pick: impl FnMut(Update) -> Option<T>,
+    ) -> T {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match tokio::time::timeout(left, updates.recv()).await {
+                Ok(Some(update)) => {
+                    if let Some(found) = pick(update) {
+                        return found;
+                    }
+                }
+                _ => panic!("never came: {what}"),
+            }
+        }
+    }
+
+    /// A PNG of 64 × 48 with a text chunk saying where it was made.
+    fn photo() -> Vec<u8> {
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            64,
+            48,
+            image::Rgba([10, 200, 30, 255]),
+        ))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+        // A tEXt chunk after IHDR (8 + 25 bytes in).
+        let mut chunk = Vec::new();
+        let body = b"Location\0Harbour Street 1";
+        chunk.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        chunk.extend_from_slice(b"tEXt");
+        chunk.extend_from_slice(body);
+        chunk.extend_from_slice(&[0, 0, 0, 0]);
+        png.splice(33..33, chunk);
+        png
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_goes_up_with_a_message_and_comes_back_as_it_was_signed() {
+        let dir = std::env::temp_dir().join(format!("schatter-net-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (url, claim) = server(&dir).await;
+        let store = Arc::new(Store::at(&dir.join("me")).unwrap());
+        let identity = store.identity("Mo").unwrap();
+        // No sound card: none is needed for files.
+        // SAFETY: tests of this module set it to the same value.
+        unsafe { std::env::set_var("SCHATTER_AUDIO", "null") };
+        let (cmds, mut updates) = start(
+            identity,
+            store,
+            Stage::default(),
+            Settings::default(),
+            false,
+        );
+        cmds.send(Cmd::Connect {
+            address: url.clone(),
+            invite: None,
+            claim,
+        })
+        .unwrap();
+        let (server_key, channel) = until(&mut updates, "online", |u| match u {
+            Update::Online { server, ready } => Some((
+                server,
+                ready
+                    .channels
+                    .iter()
+                    .find(|c| c.kind == schatter_core::wire::ChannelKind::Text)
+                    .unwrap()
+                    .id
+                    .clone(),
+            )),
+            _ => None,
+        })
+        .await;
+
+        let path = dir.join("photo.png");
+        std::fs::write(&path, photo()).unwrap();
+        cmds.send(Cmd::Upload(Upload {
+            local: 7,
+            server: server_key.clone(),
+            channel: channel.clone(),
+            path,
+            strip_location: true,
+        }))
+        .unwrap();
+        let meta = until(&mut updates, "the upload", |u| match u {
+            Update::Upload {
+                local: 7,
+                progress: Progress::Done(meta),
+            } => Some(meta),
+            Update::Upload {
+                progress: Progress::Failed(why),
+                ..
+            } => panic!("the upload failed: {why}"),
+            _ => None,
+        })
+        .await;
+        assert_eq!(
+            (meta.m.as_str(), meta.w, meta.ht),
+            ("image/png", Some(64), Some(48))
+        );
+        assert!(meta.t.is_some(), "a picture has a thumbnail");
+
+        let id = schatter_core::new_id().unwrap();
+        let files = serde_json::json!({ "files": [meta] }).to_string();
+        cmds.send(Cmd::Say {
+            server: server_key.clone(),
+            channel: channel.clone(),
+            id: id.clone(),
+            text: "the harbour".into(),
+            meta: Some(files),
+        })
+        .unwrap();
+        let message = until(&mut updates, "the message", |u| match u {
+            Update::Frame { frame, .. } => match *frame {
+                Frame::Message { m } if m.id == id => Some(m),
+                _ => None,
+            },
+            _ => None,
+        })
+        .await;
+        assert!(message.verified);
+        assert_eq!(message.files.len(), 1);
+        assert_eq!(message.files[0].h, meta.h);
+
+        // The thumbnail comes back, checked against the signed hash.
+        let thumb = meta.t.clone().unwrap();
+        cmds.send(Cmd::Fetch(Wanted::Thumb {
+            server: server_key.clone(),
+            hash: thumb,
+        }))
+        .unwrap();
+        let picture = until(&mut updates, "the thumbnail", |u| match u {
+            Update::Picture { picture, .. } => Some(picture),
+            _ => None,
+        })
+        .await;
+        assert!(picture.is_some(), "the thumbnail is a picture");
+
+        // The file itself, saved: without where it was made.
+        let saved = dir.join("saved.png");
+        cmds.send(Cmd::Download {
+            server: server_key,
+            hash: meta.h.clone(),
+            name: meta.n.clone(),
+            to: saved.clone(),
+        })
+        .unwrap();
+        let error = until(&mut updates, "the download", |u| match u {
+            Update::Saved { error, .. } => Some(error),
+            _ => None,
+        })
+        .await;
+        assert_eq!(error, None);
+        let back = std::fs::read(&saved).unwrap();
+        assert_eq!(fetch::sha256_hex(&back), meta.h);
+        assert!(
+            !back.windows(8).any(|w| w == b"Location"),
+            "where it was made is gone"
+        );
+        assert!(image::load_from_memory(&back).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -412,6 +412,10 @@ async fn the_program_from_the_outside() {
 
     // Mo is the program.
     let app_dir = scratch.join("app");
+    // The theme the colours below are measured in, whatever the display
+    // says of light and dark.
+    std::fs::create_dir_all(&app_dir).unwrap();
+    std::fs::write(app_dir.join("settings.json"), r#"{"theme":"moss-dark"}"#).unwrap();
     let mut app = App::start(
         &[
             "--address",
@@ -627,17 +631,18 @@ async fn the_program_from_the_outside() {
         bot.video[&track].len()
     );
     let last = pictures.last().unwrap();
-    // The screen is 1600 × 1000 and is sent no larger than 1280 × 720.
-    assert_eq!((last.width, last.height), (1152, 720));
+    // The screen is 1600 × 1000 and is sent as it is: the web client's
+    // default is no larger than 1920 × 1080.
+    assert_eq!((last.width, last.height), (1600, 1000));
     // What is on it is the program's own window: the left column has the
     // colour of its panel.
     let at = |x: u32, y: u32| {
         let i = ((y * last.width + x) * 4) as usize;
         (last.bgra[i + 2], last.bgra[i + 1], last.bgra[i])
     };
-    let panel = at(200 * 1152 / 1600, 600 * 720 / 1000);
+    let panel = at(200, 600);
     assert!(
-        close(panel, (0x16, 0x18, 0x1c), 14),
+        close(panel, (0x20, 0x1f, 0x1c), 14),
         "the panel came out as {panel:?}"
     );
     screenshot("6-sharing");

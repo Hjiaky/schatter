@@ -12,9 +12,10 @@ if [ -n "${1:-}" ]; then
   export E2E_SHOTS=$(cd "$1" && pwd)
 fi
 cargo build
-cargo test --test e2e --no-run
+cargo test --test e2e --test look --no-run
 xvfb-run -a -s "-screen 0 1600x1000x24" bash -c '
   openbox >/dev/null 2>&1 &
   sleep 1
-  cargo test --test e2e -- --ignored --nocapture
+  cargo test --test e2e -- --ignored --nocapture &&
+  cargo test --test look -- --ignored --nocapture
 '

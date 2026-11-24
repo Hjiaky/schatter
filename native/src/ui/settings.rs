@@ -126,6 +126,80 @@ impl Client {
         .detach();
     }
 
+    /// Writes the identity to a file the web client can import.
+    fn export_identity(&mut self, cx: &mut Context<Self>) {
+        let Ok(identity) = self.store.identity("") else {
+            return;
+        };
+        let name = format!("schatter-identity-{}.json", &identity.id()[..8]);
+        let dir = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let picked = cx.prompt_for_new_path(&dir, Some(&name));
+        let text = identity.export();
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = picked.await else {
+                return;
+            };
+            let written = std::fs::write(&path, text).map_err(|e| e.to_string());
+            let _ = this.update(cx, |this, cx| {
+                if let Err(e) = written {
+                    this.say_notice(e);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Takes an identity from a file (the web client's), and is that
+    /// person from now on, on every server.
+    fn import_identity(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        let name = self.my_name.clone();
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let read = std::fs::metadata(&path)
+                .ok()
+                .filter(|m| m.len() <= 64 * 1024)
+                .and_then(|_| std::fs::read_to_string(&path).ok());
+            let _ = this.update(cx, |this, cx| {
+                let Some(text) = read else {
+                    this.say_notice(t("core.identity.notFile"));
+                    return;
+                };
+                match schatter_core::Identity::import(&text) {
+                    Ok(mut identity) => {
+                        // The name stays the one in use if the file has none.
+                        if identity.name.trim().is_empty() {
+                            identity.name = name.clone();
+                        }
+                        this.me = identity.id().to_owned();
+                        this.my_name = identity.name.clone();
+                        this.say_notice(tp(
+                            "settings.identity.imported",
+                            &[("name", &identity.name)],
+                        ));
+                        this.send(Cmd::SetIdentity(identity));
+                    }
+                    Err(_) => this.say_notice(t("core.identity.damaged")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn settings_view(
         &mut self,
         d: &SettingsDialog,
@@ -290,6 +364,19 @@ impl Client {
                     ),
                 cx,
             ))
+            .child(
+                div()
+                    .flex()
+                    .gap(S2)
+                    .child(
+                        parts::btn("id-export", t("settings.identity.export"), Kind::Plain, cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.export_identity(cx))),
+                    )
+                    .child(
+                        parts::btn("id-import", t("settings.identity.import"), Kind::Plain, cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.import_identity(cx))),
+                    ),
+            )
             .child(parts::hint(
                 tp(
                     "native.identity.file",
@@ -877,10 +964,10 @@ impl Client {
             })
             .child(
                 parts::check("faces", t("settings.look.faces"), p.faces, cx).on_click(cx.listener(
-                    |this, _, _, cx| {
+                    |this, _, window, cx| {
                         this.prefs.faces = !this.prefs.faces;
                         this.save_prefs();
-                        cx.notify();
+                        this.restyle(window, cx);
                     },
                 )),
             )

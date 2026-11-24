@@ -632,7 +632,8 @@ impl Client {
             let th = theme(cx);
             (th.font.clone(), th.mono.clone())
         };
-        let th = Theme::new(&self.look, window.appearance(), &fonts);
+        let mut th = Theme::new(&self.look, window.appearance(), &fonts);
+        th.faces = self.prefs.faces;
         cx.set_global(th.clone());
         let style = schatter_input::InputStyle {
             text: th.text,
@@ -1050,6 +1051,17 @@ impl Client {
                 crate::desktop::notify(&title, &body);
             }
         }
+        if changed.all
+            && let Some(state) = self.server(&key).and_then(|s| s.state.as_ref())
+        {
+            self.trace(|| {
+                format!(
+                    "ready members={} channels={}",
+                    state.members.len(),
+                    state.channels.len()
+                )
+            });
+        }
         if active {
             if changed.all {
                 self.after_ready();
@@ -1273,6 +1285,7 @@ impl Client {
     }
 
     fn join_voice(&mut self, server: Key, channel: String) {
+        self.trace(|| format!("join {channel}"));
         if self.voice.channel.is_none() && self.prefs.join_muted && !self.muted {
             self.muted = true;
             self.send(Cmd::SetMuted(true));
@@ -1496,6 +1509,11 @@ pub fn cut(text: &str, max: usize) -> String {
 impl Render for Client {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.screens_frame(window);
+        // What had the focus may be gone (the line to write in, when one
+        // may no longer write): the window takes it, so that its keys work.
+        if window.focused(cx).is_none() {
+            window.focus(&self.focus);
+        }
         let th = theme(cx).clone();
         let root = div()
             .id("schatter")

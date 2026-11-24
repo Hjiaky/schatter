@@ -276,6 +276,9 @@ pub struct Theme {
     pub media: Hsla,
     pub on_media: Hsla,
     pub media_scrim: Hsla,
+    /// Faces for people without a picture, else their initials (a
+    /// setting, kept here because every picture of a person reads it).
+    pub faces: bool,
     /// The interface's font and the one for code (`--font`, `--mono`).
     pub font: gpui::SharedString,
     pub mono: gpui::SharedString,
@@ -404,6 +407,7 @@ impl Theme {
             media: rgb(0x000000).into(),
             on_media: rgb(0xffffff).into(),
             media_scrim: rgba(0x000000b3).into(),
+            faces: true,
             font: fonts.0.clone(),
             mono: fonts.1.clone(),
         }
@@ -476,13 +480,52 @@ pub fn oklch(l: f32, c: f32, h: f32) -> Rgba {
 /// theme: the hue varies, saturation and lightness do not (as
 /// `Avatar.svelte` does it). Writing on it is [`Theme::on_media`].
 pub fn person(user: &str) -> Hsla {
-    // FNV-1a over the whole key.
+    // Earth, moss and water tones (hue 20 to 200), so that pictures sit in
+    // the palette.
+    let hue = 20 + hue_of(user) / 2;
+    gpui::hsla(hue as f32 / 360.0, 0.16, 0.42, 1.0)
+}
+
+/// A hue for a person's key: FNV-1a over it, as `hueOf` in the web
+/// client, so that a person has the same colour and face in both.
+pub fn hue_of(user: &str) -> u32 {
     let mut n: u32 = 0x811c_9dc5;
-    for b in user.bytes() {
-        n ^= u32::from(b);
-        n = n.wrapping_mul(0x0100_0193);
+    for unit in user.encode_utf16() {
+        n ^= u32::from(unit);
+        n = n.wrapping_mul(16_777_619);
     }
-    gpui::hsla((n % 360) as f32 / 360.0, 0.34, 0.42, 1.0)
+    n % 360
+}
+
+/// Eyes for the faces of people without a picture.
+const EYES: [(&str, &str); 10] = [
+    ("*", "*"),
+    ("^", "^"),
+    ("•", "•"),
+    ("o", "o"),
+    ("°", "°"),
+    ("-", "-"),
+    (">", "<"),
+    ("=", "="),
+    ("'", "'"),
+    ("¬", "¬"),
+];
+/// Mouths in the order a talking face goes through them.
+const TALKING: [&str; 8] = ["o", "O", "u", "o", ".", "O", "u", "_"];
+
+/// A face like `*_*` for a person; while they speak its mouth moves, a
+/// mouth every 130 ms.
+pub fn face_of(user: &str, speaking: bool) -> String {
+    let (left, right) = EYES[hue_of(user) as usize % EYES.len()];
+    let mouth = if speaking {
+        let tick = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() / 130);
+        TALKING[(tick % TALKING.len() as u128) as usize]
+    } else {
+        "_"
+    };
+    format!("{left}{mouth}{right}")
 }
 
 /// A colour somebody chose (`#rrggbb`), if it is one.
@@ -553,6 +596,20 @@ mod tests {
             ..Look::default()
         };
         let _ = Theme::new(&look, WindowAppearance::Dark, &fonts());
+    }
+
+    #[test]
+    fn faces_and_colours_are_the_web_clients() {
+        // hueOf("abc") in the web client.
+        let mut n: u32 = 0x811c_9dc5;
+        for c in "abc".bytes() {
+            n ^= u32::from(c);
+            n = n.wrapping_mul(16_777_619);
+        }
+        assert_eq!(hue_of("abc"), n % 360);
+        let face = face_of(&"ab".repeat(32), false);
+        assert!(face.ends_with(EYES[hue_of(&"ab".repeat(32)) as usize % 10].1));
+        assert_eq!(face.chars().nth(1), Some('_'));
     }
 
     #[test]

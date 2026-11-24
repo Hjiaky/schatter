@@ -359,9 +359,14 @@ pub fn avatar(face: Face<'_>, cx: &App) -> AnyElement {
             .items_center()
             .justify_center()
             .text_color(th.on_media)
-            .text_size(if size < px(30.) { px(11.) } else { FS_S })
+            .text_size((size * 0.38).max(px(10.)))
             .font_weight(FontWeight::MEDIUM)
-            .child(SharedString::from(initials(face.name)))
+            .whitespace_nowrap()
+            .child(SharedString::from(if th.faces {
+                face_of(face.user, face.speaking)
+            } else {
+                initials(face.name)
+            }))
             .into_any_element(),
     }
 }
