@@ -6,12 +6,17 @@
 # compositor needs a GPU's render node to hand the portal a screen. The
 # stream is a GStreamer pipeline of one colour.
 #
+# Then the program's window, drawn as a Wayland client into a headless Sway
+# (no X, no GPU) and read back with grim.
+#
 #   apt install xdg-desktop-portal pipewire wireplumber dbus \
-#     gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-tools
+#     gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-tools \
+#     sway grim imagemagick
 #   ./wayland.sh
 set -euo pipefail
 cd "$(dirname "$0")"
 cargo test -p schatter-video --test portal --no-run
+cargo build
 work=$(mktemp -d)
 export XDG_RUNTIME_DIR=$work/run XDG_CONFIG_HOME=$work/config
 # Where the portal looks for its backends: only the stand-in.
@@ -50,3 +55,25 @@ dbus-run-session -- bash -c '
       exit 1
     }
 '
+
+# The window under Wayland.
+mkdir -p "$work/app"
+echo "output HEADLESS-1 mode 1600x1000 bg #222222 solid_color" > "$work/sway"
+WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
+  sway -c "$work/sway" >"$work/sway.log" 2>&1 &
+sway=$!
+trap 'kill $sway 2>/dev/null || true' EXIT
+for _ in $(seq 50); do
+  socket=$(ls "$XDG_RUNTIME_DIR" | grep -m1 "^wayland-[0-9]*$" || true)
+  [ -n "$socket" ] && break
+  sleep 0.2
+done
+env -u DISPLAY WAYLAND_DISPLAY="$socket" SCHATTER_NATIVE_DIR="$work/app" SCHATTER_AUDIO=null \
+  timeout 20 target/debug/schatter-native --trace >"$work/app.log" 2>&1 &
+sleep 12
+WAYLAND_DISPLAY="$socket" grim "$work/window.png"
+colours=$(convert "$work/window.png" -format %k info:)
+echo "the window under Wayland: $colours colours"
+cp "$work/window.png" "${1:-$work}/wayland-window.png" 2>/dev/null || true
+grep -q "^TRACE identity" "$work/app.log"
+[ "$colours" -gt 50 ]
