@@ -55,7 +55,9 @@ cargo fmt --all
 cargo clippy --workspace --all-targets
 cargo test --workspace
 pnpm --dir client check
+pnpm --dir client test
 node e2e/smoke.mjs   # needs `pnpm --dir client build` and `cargo build`
+node e2e/older.mjs   # the client against a server that lists fewer features; same needs
 
 # after a change under native/, core/ or proto/ (needs the libraries in native/README.md):
 (cd native && cargo fmt --all && cargo clippy --workspace --all-targets && cargo test --workspace && ./e2e.sh && ./interop.sh)

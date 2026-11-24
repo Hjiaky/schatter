@@ -1,15 +1,17 @@
 import { i18n, t, type Key } from './i18n.svelte';
 import { type Accent, THEMES } from './themes';
-import { loadJson, saveJson } from './util';
+import { forgetJson, loadJson, saveJson } from './util';
 
 const KEY = 'schatter.settings';
+/** Where the member list kept whether it is open, before every fold was kept in the settings. */
+const OLD_MEMBERS_KEY = 'schatter.members';
 
 /** `vad`: only while speaking. `open`: always. `ptt`: only while the key is held. */
 export type VoiceMode = 'vad' | 'open' | 'ptt';
 /** Range of the gate threshold in dBFS; the level meter uses the same scale. */
 export const GATE_MIN_DB = -70;
 export const GATE_MAX_DB = -10;
-/** A voice can be turned up to twice its level. */
+/** A voice, and the sound of a shared screen, can be turned up to twice its level. */
 export const MAX_VOLUME = 2;
 export type ScreenRes = '720' | '1080' | '1440' | 'source';
 export type ScreenFps = 15 | 30 | 60;
@@ -42,8 +44,13 @@ export interface SettingsData {
   cueVolume: number;
   /** People without a picture get a small face that talks, instead of their initials. */
   faces: boolean;
+  /** The member list beside the chat is folded away (on a wide screen; a narrow one opens it as a drawer). */
+  membersFolded: boolean;
   /** The server's picture above the channel list is folded away. */
   bannerFolded: boolean;
+  /** The list of direct messages is folded away, and the list of archived ones. */
+  dmsFolded: boolean;
+  archiveFolded: boolean;
   /** Loudness 0..1 of what the soundboard plays, for us and for the others. */
   soundVolume: number;
   /** Show system notifications for new messages while the window is away. */
@@ -52,7 +59,7 @@ export interface SettingsData {
   notifyPreview: boolean;
   /** The microphone is muted on joining a voice channel. */
   joinMuted: boolean;
-  /** Per-user playback volume 0..1, keyed by user id. */
+  /** Per-user playback volume 0..`MAX_VOLUME`, keyed by user id. */
   volumes: Record<string, number>;
   screenRes: ScreenRes;
   /** Frame rate for text and code. */
@@ -68,7 +75,7 @@ export interface SettingsData {
    * program, none for a silent share.
    */
   shareSound: string[] | null;
-  /** Playback volume 0..1 of each user's screen audio. */
+  /** Playback volume 0..`MAX_VOLUME` of each user's screen audio. */
   screenVolumes: Record<string, number>;
   /** Photos lose the places they remember (GPS, camera) before they are uploaded. */
   stripLocation: boolean;
@@ -95,7 +102,10 @@ const defaults: SettingsData = {
   sounds: true,
   cueVolume: 0.6,
   faces: true,
+  membersFolded: false,
   bannerFolded: false,
+  dmsFolded: false,
+  archiveFolded: true,
   soundVolume: 0.6,
   notifications: false,
   notifyPreview: true,
@@ -145,6 +155,9 @@ export interface ScreenProfile {
 function load(): SettingsData {
   const stored = loadJson<Partial<SettingsData>>(KEY, {});
   const data = { ...defaults, ...stored };
+  // Whoever folded the member list while that was kept under its own key keeps it folded. The
+  // old key goes once the settings are stored with what it said (`save`).
+  if (stored.membersFolded === undefined && loadJson<unknown>(OLD_MEMBERS_KEY, true) === false) data.membersFolded = true;
   // Before games had a frame rate of their own, a share that stays smooth used the one there was:
   // whoever picked it keeps it.
   if (stored.screenGameFps === undefined && stored.screenHint === 'motion' && stored.screenFps) {
@@ -179,7 +192,7 @@ export class Settings {
 
   save(): void {
     i18n.use(this.data.language);
-    saveJson(KEY, $state.snapshot(this.data));
+    if (saveJson(KEY, $state.snapshot(this.data))) forgetJson(OLD_MEMBERS_KEY);
   }
 
   volumeOf(user: string): number {
@@ -189,7 +202,7 @@ export class Settings {
 
   screenVolumeOf(user: string): number {
     const v = this.data.screenVolumes[user];
-    return typeof v === 'number' ? Math.min(1, Math.max(0, v)) : 1;
+    return typeof v === 'number' ? Math.min(MAX_VOLUME, Math.max(0, v)) : 1;
   }
 
   /**

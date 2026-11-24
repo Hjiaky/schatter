@@ -1,8 +1,23 @@
+<script module lang="ts">
+  /** Someone chosen from the list while typing `@`. */
+  interface Pick {
+    label: string;
+    /** A member id, or everyone / everyone online. */
+    id?: string;
+    group?: 'all' | 'here';
+  }
+
+  // Unsent text by server and channel, each with the people picked in it: a name in a draft
+  // means nobody without its pick. Kept outside the view, which is built anew for every server
+  // looked at, and gone with the page.
+  const drafts = new Map<string, { text: string; picks: Pick[] }>();
+</script>
+
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import { app } from '../lib/app.svelte';
-  import { MAX_CONTENT_LEN, type Channel, type MetaFile } from '../lib/protocol';
-  import type { ServerConn, UiMessage } from '../lib/server.svelte';
+  import { limitOf, type Channel, type MetaFile } from '../lib/protocol';
+  import { REACT_NAMES, type ServerConn, type ShownReaction, type UiMessage } from '../lib/server.svelte';
   import { plainText } from '../lib/markup';
   import { t, tn } from '../lib/i18n.svelte';
   import { filesLabel } from '../lib/files';
@@ -44,12 +59,13 @@
   let scroller = $state<HTMLDivElement>();
   let input = $state<HTMLTextAreaElement>();
   let draft = $state('');
-  let drafts: Record<string, string> = {};
 
   // Plain (non-reactive) scroll bookkeeping.
   let stick = true;
   let lastChannel = '';
   let lastFirst: string | undefined;
+  // The view was scrolled away from the newest message: the way back is offered.
+  let away = $state(false);
 
   function onScroll() {
     const el = scroller;
@@ -57,27 +73,70 @@
     const fromEnd = el.scrollHeight - el.scrollTop - el.clientHeight;
     // After a jump the view shows an older place and does not follow.
     stick = fromEnd < 64 && !log?.moreAfter;
+    away = fromEnd >= 64;
     if (el.scrollTop < 160) conn.loadOlder(channel.id);
     if (fromEnd < 160) conn.loadNewer(channel.id);
+    lookForReactions();
+  }
+
+  // Reaction counts that come with history are the server's word. The connection fetches the
+  // signed reactions and counts them itself, for the messages on screen only: each one is a
+  // request, a page can hold fifty, and the server gives every member a budget.
+  let looking = false;
+  function lookForReactions() {
+    if (looking) return;
+    looking = true;
+    requestAnimationFrame(() => {
+      looking = false;
+      const el = scroller;
+      if (!el) return;
+      const view = el.getBoundingClientRect();
+      const ids: string[] = [];
+      for (const row of el.querySelectorAll<HTMLElement>('.msg[data-reactions="unchecked"]')) {
+        const r = row.getBoundingClientRect();
+        if (r.bottom > view.top && r.top < view.bottom && row.dataset.id) ids.push(row.dataset.id);
+      }
+      // The newest first: that is where a reader of a chat looks.
+      conn.watchReactions(channel.id, ids.reverse());
+    });
+  }
+
+  // Messages came or went, or a count was checked: what is on screen may be another set now.
+  $effect(() => {
+    void items.length;
+    void items[0]?.id;
+    if (items.some((m) => m.reactions?.length && !m.reactionsChecked)) lookForReactions();
+  });
+
+  // Nothing is on screen once the channel is left.
+  $effect(() => {
+    const [from, id] = [conn, channel.id];
+    return () => from.watchReactions(id, []);
+  });
+
+  /** For the tooltip of a reaction: who gave it, or that the count is still the server's word. */
+  function reactedBy(r: ShownReaction): string {
+    if (!r.by) return t('chat.reactionUnchecked');
+    const names = r.by.slice(0, REACT_NAMES).map(nameOf).join(', ');
+    const more = r.by.length - REACT_NAMES;
+    return more > 0 ? tn('chat.reactionMore', more, { names }) : names;
   }
 
   // What the composer is doing besides writing a new message.
   let replyTo = $state<UiMessage | null>(null);
   let editing = $state<UiMessage | null>(null);
   let pickerFor = $state<UiMessage | null>(null);
+  /** The button the emoji picker was opened with. */
+  let pickerOpener = $state<HTMLElement | null>(null);
   let marked = $state<string | null>(null);
   let beforeEdit = '';
   /** Whether a reply also pings the person it answers. */
   let replyPing = $state(true);
 
-  // Mentions. The textarea shows `@Name`; what is sent says who is meant.
-  interface Pick {
-    label: string;
-    /** A member id, or everyone / everyone online. */
-    id?: string;
-    group?: 'all' | 'here';
-  }
+  // Mentions. The textarea shows `@Name`; what is sent says who is meant. The picks belong to
+  // the text in the composer and are put aside and brought back with it.
   let picks: Pick[] = [];
+  let picksBeforeEdit: Pick[] = [];
   let suggest = $state<{ start: number; end: number; query: string } | null>(null);
   let suggestAt = $state(0);
 
@@ -155,7 +214,9 @@
   const nameOf = (id: string) => conn.memberName(id);
 
   const dm = $derived(channel.kind === 'dm');
-  const label = $derived(dm ? conn.channelLabel(channel) : `#${channel.name}`);
+  /** How long a message may be here, as the server says. */
+  const maxContent = $derived(limitOf(conn.info, 'content'));
+  const label =$derived(dm ? conn.channelLabel(channel) : `#${channel.name}`);
   /** Messages of blocked people the reader chose to look at anyway. */
   let unfolded = $state<Record<string, boolean>>({});
   let expanded = $state<Record<string, boolean>>({});
@@ -175,8 +236,12 @@
 
   function startEdit(m: UiMessage) {
     replyTo = null;
-    if (!editing) beforeEdit = draft;
+    if (!editing) {
+      beforeEdit = draft;
+      picksBeforeEdit = picks;
+    }
     editing = m;
+    picks = [];
     draft = showMentions(m.content);
     input?.focus();
   }
@@ -185,6 +250,14 @@
     if (!editing) return;
     editing = null;
     draft = beforeEdit;
+    picks = picksBeforeEdit;
+  }
+
+  /** Opens the emoji picker for a message; the button that opened it puts it away again. */
+  function togglePicker(m: UiMessage, button: HTMLElement) {
+    const again = pickerFor?.id === m.id && pickerOpener === button;
+    pickerFor = again ? null : m;
+    pickerOpener = again ? null : button;
   }
 
   // An edit the server refused comes back into the composer, with what was typed.
@@ -204,6 +277,7 @@
     const p = conn.preview(channel.id, id);
     if (p === undefined) return '…';
     if (p === null) return t('chat.preview.deleted');
+    if (p === 'unsigned') return t('chat.preview.unsigned');
     return `${conn.memberName(p.author)}: ${p.content ? plainText(p.content, nameOf).slice(0, 140) : filesLabel(p.meta)}`;
   }
 
@@ -246,6 +320,8 @@
     void tick().then(() => {
       if (switched) {
         stick = true;
+        // Said here too: a channel too short to scroll sends no scroll event.
+        away = false;
         el.scrollTop = el.scrollHeight;
       } else if (prepended && !wasStick) {
         el.scrollTop = oldTop + (el.scrollHeight - oldHeight);
@@ -257,6 +333,17 @@
     });
   });
 
+  // Back to the newest message: fetched where a jump left it unloaded, a scroll away otherwise.
+  function toPresent() {
+    if (log?.moreAfter) {
+      conn.present(channel.id);
+      return;
+    }
+    stick = true;
+    away = false;
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+  }
+
   // When the list itself changes size (a screen opens above it, the window
   // resizes), someone following the conversation stays at its end.
   $effect(() => {
@@ -264,17 +351,23 @@
     if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
       if (stick) el.scrollTop = el.scrollHeight;
+      lookForReactions();
     });
     ro.observe(el);
     return () => ro.disconnect();
   });
 
-  // Remember unsent text per channel.
+  // Remember unsent text per channel, with its picks.
   $effect.pre(() => {
-    const id = channel.id;
-    draft = drafts[id] ?? '';
+    const key = `${conn.base}\n${channel.id}`;
+    const kept = drafts.get(key);
+    draft = kept?.text ?? '';
+    picks = kept?.picks ?? [];
     return () => {
-      drafts[id] = draft;
+      // An edit under way is not the draft: what was there before it is.
+      const left = editing ? { text: beforeEdit, picks: picksBeforeEdit } : { text: draft, picks };
+      if (left.text) drafts.set(key, left);
+      else drafts.delete(key);
     };
   });
 
@@ -307,7 +400,7 @@
   }
   let chips = $state<Chip[]>([]);
   let fileInput = $state<HTMLInputElement>();
-  const canAttach = $derived(!dm && !editing && !!conn.info?.limits?.upload && conn.can(channel.id, 'attach'));
+  const canAttach = $derived(!dm && !editing && conn.has('files') && !!conn.info?.limits?.upload && conn.can(channel.id, 'attach'));
   const waiting = $derived(chips.some((c) => !c.done));
 
   // What was waiting for another channel is dropped.
@@ -378,7 +471,7 @@
     const text = draft.trim();
     if ((!text && !(chips.length && !editing)) || !conn.connected || waiting) return;
     const { content, at, all, here } = resolveMentions(text);
-    if (content.length > MAX_CONTENT_LEN) {
+    if (content.length > maxContent) {
       conn.notice = t('chat.message.tooLong');
       return;
     }
@@ -386,7 +479,6 @@
     if (editing) {
       conn.editMessage(editing, content);
       cancelEdit();
-      picks = [];
       return;
     }
     // Writing something means being back in the present.
@@ -528,6 +620,7 @@
         class:reacted={!!m.reactions?.length && m.verified !== false && !m.failed}
         data-author={m.author}
         data-verified={m.verified === null ? 'pending' : String(m.verified)}
+        data-reactions={m.reactions?.length ? (m.reactionsChecked ? 'checked' : 'unchecked') : undefined}
       >
         <div class="gutter">
           {#if head}
@@ -574,6 +667,8 @@
               {#each m.reactions as r (r.e)}
                 <button
                   class="chip rides"
+                  class:unchecked={!m.reactionsChecked}
+                  title={reactedBy(r)}
                   aria-pressed={r.me}
                   aria-label={tn('chat.reactionCount', r.n, { emoji: r.e })}
                   data-testid="reaction"
@@ -585,7 +680,7 @@
                 </button>
               {/each}
               {#if canReact && conn.has('react')}
-                <button class="chip rides add" aria-label={t('chat.reactionAdd')} data-testid="reaction-add" onclick={() => (pickerFor = m)}>
+                <button class="chip rides add" aria-label={t('chat.reactionAdd')} data-testid="reaction-add" onclick={(e) => togglePicker(m, e.currentTarget)}>
                   <Icon name="smile" size={14} />
                 </button>
               {/if}
@@ -599,7 +694,7 @@
           {#if !m.pending && !m.failed}
             <div class="tools toolbar rides" class:open={pickerFor?.id === m.id}>
               {#if canReact && conn.has('react')}
-                <button class="icon-btn" aria-label={t('chat.reactionAdd')} data-testid="message-react" onclick={() => (pickerFor = m)}>
+                <button class="icon-btn" aria-label={t('chat.reactionAdd')} data-testid="message-react" onclick={(e) => togglePicker(m, e.currentTarget)}>
                   <Icon name="smile" size={16} />
                 </button>
               {/if}
@@ -641,6 +736,7 @@
 {#if pickerFor}
   {@const target = pickerFor}
   <EmojiPicker
+    opener={pickerOpener}
     onclose={() => (pickerFor = null)}
     onpick={(emoji) => {
       // Picking one that is already ours does nothing rather than removing it.
@@ -651,8 +747,8 @@
 {/if}
 
 <footer>
-  {#if log?.moreAfter}
-    <button class="present" data-testid="jump-present" onclick={() => conn.present(channel.id)}>
+  {#if log?.moreAfter || away}
+    <button class="present" data-testid="jump-present" onclick={toPresent}>
       <T k="chat.jumpPresent">{#snippet link(words: string)}<span class="link">{words}</span>{/snippet}</T>
     </button>
   {/if}
@@ -758,13 +854,13 @@
       bind:value={draft}
       data-testid="composer"
       rows="1"
-      maxlength={MAX_CONTENT_LEN}
+      maxlength={maxContent}
       placeholder={t('chat.composer.placeholder', { label })}
       aria-label={t('chat.composer.placeholder', { label })}
       onkeydown={onKey}
     ></textarea>
-    {#if draft.length > MAX_CONTENT_LEN - 400}
-      <span class="remaining hint">{MAX_CONTENT_LEN - draft.length}</span>
+    {#if draft.length > maxContent - 400}
+      <span class="remaining hint">{maxContent - draft.length}</span>
     {/if}
     {#if draft.trim() || chips.length}
       <button
@@ -947,6 +1043,16 @@
     margin-top: var(--s1);
     margin-bottom: calc(var(--h-chip) / -2);
     padding: 0;
+  }
+
+  /* A count that is still the server's word: fainter, with a broken edge, until it is checked. */
+  .chip.unchecked {
+    outline-style: dashed;
+    outline-color: var(--text-3);
+  }
+
+  .chip.unchecked .n {
+    color: var(--text-3);
   }
 
   .chip.add {

@@ -1,7 +1,7 @@
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { fromHex, loadJson, randomBytes, saveJson, toHex, utf8Bytes, cleanName } from './util';
 import { t } from './i18n.svelte';
-import { MAX_NAME_LEN } from './protocol';
+import { MAX_NAME_LEN, nameProblem } from './protocol';
 
 const KEY = 'schatter.identity';
 
@@ -76,6 +76,7 @@ export function importIdentity(text: string): Identity {
   const secret = data.secret.toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(secret)) throw new Error(t('core.identity.damaged'));
   const pub = toHex(ed25519.getPublicKey(fromHex(secret)));
-  const name = typeof data.name === 'string' ? cleanName(data.name, MAX_NAME_LEN) : '';
-  return { secret, pub, name };
+  // A name no server would take is left out: the one in use here stays.
+  const name = typeof data.name === 'string' ? cleanName(data.name) : '';
+  return { secret, pub, name: nameProblem(name, MAX_NAME_LEN) ? '' : name };
 }

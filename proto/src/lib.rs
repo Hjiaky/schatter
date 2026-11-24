@@ -93,13 +93,16 @@ pub fn game_payload(
     format!("schatter-game-v1\n{server_id}\n{table_id}\n{module_sha256}\n{n}\n{data_sha256}")
 }
 
+/// Hex digits in the id of a direct-message channel.
+pub const DM_CHANNEL_ID_LEN: usize = 24;
+
 /// The id of the direct-message channel of two members: the same for both,
 /// and nothing has to be created or looked up to know it.
 pub fn dm_channel_id(server_id: &str, a: &str, b: &str) -> String {
     use sha2::Digest;
     let (low, high) = if a <= b { (a, b) } else { (b, a) };
     let digest = sha2::Sha256::digest(format!("schatter-dm-v1\n{server_id}\n{low}\n{high}"));
-    hex::encode(&digest[..12])
+    hex::encode(&digest[..DM_CHANNEL_ID_LEN / 2])
 }
 
 /// Exactly `len` lowercase hex digits.

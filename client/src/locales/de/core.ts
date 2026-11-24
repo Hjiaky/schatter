@@ -5,7 +5,6 @@ const de: Record<keyof typeof en, string> = {
   'core.conn.httpsOnly': 'Diese Seite wird über HTTPS ausgeliefert und kann sich ohne HTTPS nicht mit einem Server verbinden.',
   'core.conn.badAddress': 'Die Serveradresse ist ungültig.',
   'core.conn.lostMessage': 'Die Verbindung ist abgebrochen, bevor der Server diese Nachricht bestätigt hat.',
-  'core.conn.unreachable': 'Server nicht erreichbar. Neuer Verbindungsversuch …',
   'core.conn.inviteInvalid': 'Diese Einladung ist nicht (mehr) gültig.',
   'core.conn.inviteOnly': 'Dieser Server ist nur mit Einladung zugänglich.',
   'core.conn.rejectedLogin': 'Der Server hat die Anmeldung abgelehnt.',
@@ -13,6 +12,8 @@ const de: Record<keyof typeof en, string> = {
   'core.conn.serverProof': 'Der Server konnte seine Identität nicht nachweisen. Es wird keine Verbindung hergestellt.',
   'core.conn.identityChanged':
     'Die Identität dieses Servers hat sich seit deiner letzten Verbindung geändert. Das passiert, wenn ein Server neu installiert wird, kann aber auch bedeuten, dass sich jemand als dieser Server ausgibt.',
+  'core.conn.identityMismatch':
+    'Dieser Server hat sich als ein Server ausgewiesen und sich danach als ein anderer bezeichnet. Kein ehrlicher Server tut das, deshalb wurde die Verbindung beendet.',
   'core.conn.notConnected': 'Keine Verbindung zum Server.',
   'core.conn.noResponse': 'Der Server hat nicht geantwortet.',
   'core.conn.brokeOff': 'Die Verbindung zum Server ist abgebrochen.',
@@ -46,6 +47,12 @@ const de: Record<keyof typeof en, string> = {
   // Identity files
   'core.identity.notFile': 'Das ist keine Schatter-Identitätsdatei.',
   'core.identity.damaged': 'Die Identitätsdatei ist beschädigt.',
+
+  // Names of people, channels, groups, sounds and the server
+  'core.name.empty': 'Ein Name braucht mindestens ein Zeichen.',
+  'core.name.long': 'Dieser Name ist zu lang: höchstens {max} Zeichen.',
+  'core.name.invisible':
+    'Dieser Name enthält ein Zeichen, das man nicht sieht, und das dürfen Namen nicht. Manche Emoji sind mehrere, die ein solches verbindet (eine Familie, ein Mensch bei der Arbeit), und manche Schriften verwenden sie.',
 
   // Days
   'core.day.today': 'Heute',

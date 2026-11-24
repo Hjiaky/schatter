@@ -205,6 +205,12 @@ impl VoicePresence {
         self.gagged || self.listen_only
     }
 
+    /// Ends their screen share. Returns whether one was running.
+    fn end_share(&mut self) -> bool {
+        self.viewers.clear();
+        std::mem::take(&mut self.screen)
+    }
+
     fn state(&self, user: &str) -> VoiceState {
         VoiceState {
             user: user.to_owned(),
@@ -212,7 +218,8 @@ impl VoicePresence {
             muted: self.muted,
             deafened: self.deafened,
             screen: self.screen,
-            gagged: self.silenced(),
+            gagged: self.gagged,
+            listen_only: self.listen_only,
             viewers: self.viewers.iter().cloned().collect(),
         }
     }
@@ -260,6 +267,9 @@ struct Hub {
     /// Keyed by user id: a user is in at most one voice channel.
     voice: HashMap<String, VoicePresence>,
     /// Users a moderator muted in voice. Lasts until lifted or a restart.
+    // ponytail: in memory only, so restarting the server (every update
+    // does) lifts all of these mutes. The way up is a column beside
+    // `muted_until`, read when someone joins voice.
     gagged: HashSet<String>,
     member_invites: bool,
     /// Hash of the server's picture.
@@ -430,6 +440,7 @@ impl App {
                 .iter()
                 .copied()
                 .chain(self.desktop.is_some().then_some("desktop"))
+                .filter(|f| self.cfg.lists(f))
                 .collect(),
             limits: proto::limits(&self.cfg),
             icon: hub.icon.clone(),
@@ -495,8 +506,6 @@ impl App {
         });
     }
 
-    // ---- addresses ----
-
     pub fn is_blocked(&self, ip: IpAddr) -> bool {
         let mut blocked = self.blocked.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
@@ -539,8 +548,6 @@ impl App {
         joins.push_back((now, ip));
         true
     }
-
-    // ---- sessions ----
 
     /// Registers a connection. Returns its id and whether the user just came
     /// online (had no other session), or `None` if the user already has too
@@ -683,6 +690,14 @@ impl App {
     }
 
     /// Who may view a channel; `None` if everyone may.
+    ///
+    /// This is the rule of [`App::allowed`] for viewing, written a second
+    /// time: `allowed` asked of each member in turn would read the channel's
+    /// list again for every one of them, at every frame. Here it is read
+    /// once and held against all members. Whoever changes one changes the
+    /// other; the test
+    /// `what_is_said_in_a_channel_goes_to_exactly_those_who_may_view_it`
+    /// in `tests/protocol.rs` fails if they come apart.
     // ponytail: two queries over all members per frame of a restricted
     // channel; cache per channel, dropped on resync, if a server has
     // thousands of members.
@@ -732,6 +747,12 @@ impl App {
     ///
     /// A direct-message conversation belongs to its two members and nobody
     /// else, whatever their role, and there is nothing to moderate in it.
+    // ponytail: every call reads the lists again: one query for an admin,
+    // two to six for anyone else. `ready` asks about every permission in
+    // every channel, thirty to fifty queries a channel for a plain member:
+    // with the 500 channels a server may have, some 20 000 for one `ready`.
+    // The way up is to read a channel's lists once and decide all of its
+    // permissions from them.
     pub fn allowed(&self, user: &Member, perm: Perm, channel: &str) -> bool {
         match self.db.dm_members(channel) {
             Ok(two) if !two.is_empty() => {
@@ -803,8 +824,6 @@ impl App {
         }
     }
 
-    // ---- voice ----
-
     /// Who is in which voice channel, as far as `reader` may see them.
     pub fn voice_states(&self, reader: &Member) -> Vec<VoiceState> {
         let states: Vec<VoiceState> = self
@@ -828,6 +847,15 @@ impl App {
         self.hub().gagged.contains(user)
     }
 
+    /// Whether nothing `user` sends in voice is passed on: muted by a
+    /// moderator, or in a channel that lets them only listen.
+    pub fn voice_silenced(&self, user: &str) -> bool {
+        self.hub()
+            .voice
+            .get(user)
+            .is_some_and(VoicePresence::silenced)
+    }
+
     /// How many people other than `user` are in a voice channel.
     pub fn voice_others(&self, channel: &str, user: &str) -> usize {
         self.hub()
@@ -844,7 +872,7 @@ impl App {
 
     /// After access lists, groups or roles changed: whoever sits in a voice
     /// channel they may no longer see is taken out, and who may speak and
-    /// share is brought up to date.
+    /// share is brought up to date. Whoever loses either stops sharing.
     pub fn voice_reconcile(&self) {
         let present: Vec<(String, SessionId, String, bool, bool)> = self
             .hub()
@@ -877,10 +905,16 @@ impl App {
                 let mut hub = self.hub();
                 hub.voice.get_mut(&user).map(|p| {
                     p.listen_only = listen_only;
-                    (p.silenced(), p.state(&user))
+                    // Nothing of theirs is passed on from here, their screen
+                    // included: the share ends for all to see.
+                    let ended = listen_only && p.end_share();
+                    (p.silenced(), ended, p.state(&user))
                 })
             };
-            if let Some((gagged, state)) = state {
+            if let Some((gagged, ended, state)) = state {
+                if ended {
+                    self.voice.send(voice::Cmd::ScreenStop { session });
+                }
                 self.voice.send(voice::Cmd::SetGagged { session, gagged });
                 self.broadcast_channel(&channel, &ServerMsg::VoiceState { state });
             }
@@ -896,7 +930,7 @@ impl App {
         offer: String,
         listen_only: bool,
     ) {
-        let (previous, gagged, lost) = {
+        let (previous, by_moderator, lost) = {
             let mut hub = self.hub();
             let by_moderator = hub.gagged.contains(user);
             let gagged = by_moderator || listen_only;
@@ -937,7 +971,7 @@ impl App {
                     gagged: true,
                 });
             }
-            (previous, gagged, hub.unwatch_all(user))
+            (previous, by_moderator, hub.unwatch_all(user))
         };
         self.broadcast_states(lost);
         if let Some(prev) = previous
@@ -960,7 +994,8 @@ impl App {
                     muted: false,
                     deafened: false,
                     screen: false,
-                    gagged,
+                    gagged: by_moderator,
+                    listen_only,
                     viewers: Vec::new(),
                 },
             },
@@ -978,10 +1013,16 @@ impl App {
             }
             hub.voice.get_mut(user).map(|p| {
                 p.gagged = on;
-                (p.session, p.silenced(), p.state(user))
+                // Nothing of theirs is passed on from here, their screen
+                // included: the share ends for all to see.
+                let ended = on && p.end_share();
+                (p.session, p.silenced(), ended, p.state(user))
             })
         };
-        if let Some((session, gagged, state)) = state {
+        if let Some((session, gagged, ended, state)) = state {
+            if ended {
+                self.voice.send(voice::Cmd::ScreenStop { session });
+            }
             self.voice.send(voice::Cmd::SetGagged { session, gagged });
             if let Some(channel) = state.channel.clone() {
                 self.broadcast_channel(&channel, &ServerMsg::VoiceState { state });
@@ -1034,6 +1075,7 @@ impl App {
                     deafened: false,
                     screen: false,
                     gagged: false,
+                    listen_only: false,
                     viewers: Vec::new(),
                 },
             },

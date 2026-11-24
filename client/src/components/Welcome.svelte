@@ -1,10 +1,12 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
   import { t } from '../lib/i18n.svelte';
-  import { MAX_NAME_LEN } from '../lib/protocol';
   import { autofocus } from '../lib/actions';
+  import { cleanName, nameError } from '../lib/util';
 
   let name = $state('');
+  // What a server would refuse is said here, while it can still be changed.
+  const problem = $derived(name.trim() ? nameError(cleanName(name), app.nameLimit) : null);
 
   function submit(e: SubmitEvent) {
     e.preventDefault();
@@ -21,13 +23,14 @@
         class="input"
         data-testid="name-input"
         bind:value={name}
-        maxlength={MAX_NAME_LEN}
+        maxlength={app.nameLimit}
         autocomplete="nickname"
         spellcheck="false"
         use:autofocus
       />
     </label>
-    <button class="btn primary" data-testid="name-submit" disabled={!name.trim()}>{t('sidebar.welcome.continue')}</button>
+    {#if problem}<p class="error-text" role="alert" data-testid="name-error">{problem}</p>{/if}
+    <button class="btn primary" data-testid="name-submit" disabled={!name.trim() || !!problem}>{t('sidebar.welcome.continue')}</button>
     <p class="hint">{t('sidebar.welcome.hint')}</p>
   </form>
 </div>
