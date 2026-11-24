@@ -1,0 +1,599 @@
+//! What of the microphone is sent. Every 20 ms of capture passes through
+//! here on its way to the encoder, and comes out cleaned and delayed by
+//! [`DELAY`], or not at all.
+//!
+//! ```text
+//!   microphone ─ high-pass ─┬─ RNNoise ── voice? ──── gate ──┐
+//!   (20 ms)     (100 Hz)    │     └ noise taken out ─┐       │
+//!                           └─ the sound as it was ──┴ mix ─ delay ─ × gate ─ level ─ encoder
+//! ```
+//!
+//! - **High-pass** at 100 Hz, 24 dB per octave. Below it there is no
+//!   voice, and in a bus or a car most of the noise: a loudness measured
+//!   with the rumble in it says nothing about the voice.
+//! - **RNNoise** (a small neural network, compiled in) does two things
+//!   at once for every 10 ms: it says how likely they are a voice, and it
+//!   takes noise out of them. What it takes out is limited to
+//!   [`SUPPRESSION_DB`]: of the original sound that much always stays, so
+//!   that a soft consonant it took for noise is quieter, not gone.
+//! - **The gate** opens on a voice that is also louder than the floor the
+//!   sensitivity sets, and stays open through the short pauses between
+//!   words ([`HOLD_MS`]). The sound is delayed by [`DELAY`] so that the
+//!   gate is open before the first sound of a word arrives: the detector
+//!   needs to have heard some of it to decide.
+//! - **Level**: while someone speaks, the gain moves slowly towards a
+//!   conversational level, so a quiet voice is not lost on the other side;
+//!   between words it stays where it is, so noise is never pumped up. A
+//!   limiter keeps the peaks under full scale.
+//!
+//! Everything here is meant for the thread that delivers captured sound:
+//! after the first frame nothing is allocated, nothing is locked, and
+//! nothing that comes in, however broken, can make it panic or stop.
+
+mod filter;
+
+pub mod corpus;
+
+use filter::{Contrast, HighPass};
+use nnnoiseless::DenoiseState;
+
+/// Sample rate, in Hz: the capture's and RNNoise's.
+pub const RATE: u32 = 48_000;
+/// Samples in one frame: 20 ms, mono.
+pub const FRAME: usize = 960;
+/// What the gate delays the sound by, in samples: 30 ms. RNNoise itself
+/// delays by 10 ms (it works on overlapping windows of 20 ms); the rest
+/// is the look-ahead, so that the gate is open when the first sound of a
+/// word arrives.
+pub const DELAY: usize = 1440;
+/// Below this, sound is filtered out, in Hz.
+pub const HIGH_PASS_HZ: f64 = 100.0;
+/// The most that noise suppression takes away, in dB.
+pub const SUPPRESSION_DB: f32 = 20.0;
+/// How long the gate stays open after the voice stopped, in ms.
+pub const HOLD_MS: usize = 300;
+/// The highest sensitivity; the lowest is 0.
+pub const MAX_SENSITIVITY: u8 = 10;
+/// The sensitivity a gate has unless the person chose another.
+pub const DEFAULT_SENSITIVITY: u8 = 6;
+
+/// RNNoise works on 10 ms at a time.
+const TICK: usize = nnnoiseless::DenoiseState::FRAME_SIZE;
+const TICKS: usize = FRAME / TICK;
+/// The look-ahead beyond RNNoise's own delay.
+const AHEAD: usize = DELAY - TICK;
+const HOLD_TICKS: usize = HOLD_MS * RATE as usize / 1000 / TICK;
+/// Time for the gate to open and to close, in samples: 5 and 100 ms.
+const ATTACK: f32 = 0.005 * RATE as f32;
+const RELEASE: f32 = 0.100 * RATE as f32;
+/// An open gate stays open for sound this much quieter than the floor.
+const HYSTERESIS_DB: f32 = 6.0;
+/// Ticks in a row that may be a voice, one of them surely, before a
+/// closed gate opens. One frame of a click can look like a voice.
+const OPEN_RUN: u32 = 2;
+/// An opening on trial: after this many ticks of quiet, a sound that
+/// stands out this much more than a voice has to, for this many ticks,
+/// without falling by this much from one to the next, opens the gate for
+/// this many ticks; a voice has to come within them.
+const TRIAL_QUIET: u32 = 20;
+const TRIAL_STANDS_DB: f32 = 0.0;
+const TRIAL_STEADY: u32 = 3;
+const TRIAL_FALL_DB: f32 = 6.0;
+const TRIAL_TICKS: u32 = 15;
+/// Ticks after the start in which nothing opens the gate: 200 ms.
+const WARM_UP: u32 = 20;
+/// Level of what is nothing at all, in dBFS.
+const SILENT_DB: f32 = -120.0;
+/// RNNoise takes samples in the range of 16 bits.
+const SCALE: f32 = 32_768.0;
+/// A sound 130 dB under full scale, alternating, laid over what RNNoise
+/// hears: pure zeros (a microphone muted by its own switch) would run its
+/// arithmetic into subnormal numbers, ten times as slow.
+const DITHER: f32 = 0.01;
+/// Level control: the level of 10 ms of speech it aims for (dBFS), the
+/// least and most gain (dB), how fast the gain may move (dB per tick:
+/// 6 dB/s up, 10 dB/s down), and how sure the detector has to be.
+const LEVEL_TARGET_DB: f32 = -24.0;
+const LEVEL_MIN_DB: f32 = -10.0;
+const LEVEL_MAX_DB: f32 = 20.0;
+const LEVEL_UP_DB: f32 = 0.06;
+const LEVEL_DOWN_DB: f32 = 0.10;
+const LEVEL_SURE: f32 = 0.7;
+/// The highest peak let out: -1 dBFS.
+const PEAK: f32 = 0.891;
+
+/// When sound is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Always, whatever it is.
+    Always,
+    /// Only while a voice is heard.
+    Voice,
+}
+
+/// What the person chose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Settings {
+    pub mode: Mode,
+    /// 0 to [`MAX_SENSITIVITY`]: how quiet and how unsure a voice may be
+    /// and still open the gate. More is more sensitive.
+    pub sensitivity: u8,
+    /// Noise suppression and level control. Off, the sound is sent as it
+    /// was captured, filtered only below 100 Hz.
+    pub clean: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            mode: Mode::Voice,
+            sensitivity: DEFAULT_SENSITIVITY,
+            clean: true,
+        }
+    }
+}
+
+impl Settings {
+    /// The settings in one number, for an atomic between threads.
+    pub fn pack(self) -> u32 {
+        let mode = match self.mode {
+            Mode::Always => 0,
+            Mode::Voice => 1,
+        };
+        mode | (u32::from(self.clean) << 1) | (u32::from(self.sensitivity) << 8)
+    }
+
+    /// The settings packed in `value`. Any number makes valid settings.
+    pub fn unpack(value: u32) -> Self {
+        Settings {
+            mode: if value & 1 == 0 {
+                Mode::Always
+            } else {
+                Mode::Voice
+            },
+            clean: value & 2 != 0,
+            sensitivity: ((value >> 8) & 0xff).min(u32::from(MAX_SENSITIVITY)) as u8,
+        }
+    }
+
+    /// What a closed gate needs to open, and an open one to stay open.
+    fn thresholds(self) -> Thresholds {
+        let s = self.sensitivity.min(MAX_SENSITIVITY) as f32;
+        let voice = 0.85 - 0.06 * s;
+        let stands = 8.5 - 0.5 * s;
+        Thresholds {
+            floor_db: -30.0 - 4.0 * s,
+            voice_open: voice,
+            voice_keep: voice / 2.0,
+            stands_open: stands,
+            stands_keep: stands / 2.0,
+            kept_db: -6.0 - 0.8 * s,
+        }
+    }
+}
+
+/// What a tick has to show to count as a voice. At the default
+/// sensitivity (6): louder than -54 dBFS; RNNoise about 50 % sure it is a
+/// voice (25 % to stay open); standing 5.5 dB out of the noise floor
+/// (2.75 dB to stay open); and RNNoise keeping at least a twelfth of it
+/// (-10.8 dB) when it takes out the noise. Each of these alone lets something through: RNNoise takes a
+/// loud steady hiss for a voice and the harmonics of an engine for one,
+/// the noise floor is beaten by every bump of the road and every key, a
+/// level by everything. All four together, measured on the sounds in
+/// [`corpus`], keep the bus, fans, hiss and typing out and let speech
+/// through down to about 4 dB under the noise (A-weighted).
+#[derive(Debug, Clone, Copy)]
+struct Thresholds {
+    floor_db: f32,
+    voice_open: f32,
+    voice_keep: f32,
+    stands_open: f32,
+    stands_keep: f32,
+    kept_db: f32,
+}
+
+/// What is known of one tick.
+struct Evidence {
+    /// How likely RNNoise thinks it is a voice, 0 to 1.
+    voice: f32,
+    /// Its level, dBFS.
+    db: f32,
+    /// How far it stands out of the noise floor, dB.
+    stands: f32,
+    /// How much of the tick before it RNNoise kept when it took out the
+    /// noise, dB (0 is all of it). One tick late: RNNoise gives back what
+    /// it heard 10 ms ago.
+    kept: f32,
+}
+
+/// The capture pipeline of one call.
+pub struct Gate {
+    settings: Settings,
+    high_pass: HighPass,
+    contrast: Contrast,
+    denoise: Box<DenoiseState<'static>>,
+    /// The last tick as it went into RNNoise (high-passed), to mix back
+    /// in at RNNoise's delay.
+    dry: [f32; TICK],
+    /// Scratch for RNNoise's input and output.
+    heard: [f32; TICK],
+    denoised: [f32; TICK],
+    /// What RNNoise gives back next is from before a reset.
+    stale: bool,
+    /// The look-ahead: mixed sound waiting to be let out.
+    ahead: Box<[f32; AHEAD]>,
+    at: usize,
+    /// The gate: open or not, ticks that may be a voice in a row and
+    /// whether one surely was, ticks since the last voice.
+    open: bool,
+    run: u32,
+    sure: bool,
+    quiet: usize,
+    /// For an opening on trial: ticks left of it, ticks in a row that
+    /// stood out and whether they began out of quiet and held their level,
+    /// ticks in a row that did not, and the level of the last tick.
+    trial: u32,
+    /// Ticks left before anything can open the gate.
+    warming: u32,
+    sounding: u32,
+    steady: bool,
+    still: u32,
+    last_db: f32,
+    /// The gate's gain now, 0 to 1, before shaping.
+    gain: f32,
+    /// The level control's gain, in dB, and the gain last applied with
+    /// the limiter, as a factor.
+    level_db: f32,
+    applied: f32,
+    /// The frame that goes out, the gate's gain at each of its samples,
+    /// and the detector's verdicts on its two ticks.
+    out: [f32; FRAME],
+    /// Whether `out` is to be sent.
+    sent: bool,
+    gains: [f32; FRAME],
+    voice: [f32; TICKS],
+    evidence: [[f32; 4]; TICKS],
+}
+
+impl Gate {
+    pub fn new(settings: Settings) -> Self {
+        Gate {
+            settings,
+            high_pass: HighPass::new(HIGH_PASS_HZ, RATE as f64),
+            contrast: Contrast::new(RATE as f64),
+            denoise: DenoiseState::new(),
+            dry: [0.0; TICK],
+            heard: [0.0; TICK],
+            denoised: [0.0; TICK],
+            stale: false,
+            ahead: Box::new([0.0; AHEAD]),
+            at: 0,
+            open: false,
+            run: 0,
+            sure: false,
+            quiet: 0,
+            trial: 0,
+            warming: WARM_UP,
+            sounding: 0,
+            steady: false,
+            still: 0,
+            last_db: SILENT_DB,
+            gain: 0.0,
+            level_db: 0.0,
+            applied: 1.0,
+            out: [0.0; FRAME],
+            sent: false,
+            gains: [0.0; FRAME],
+            voice: [0.0; TICKS],
+            evidence: [[0.0; 4]; TICKS],
+        }
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings
+    }
+
+    /// Takes effect with the next frame, smoothly.
+    pub fn set(&mut self, settings: Settings) {
+        self.settings = Settings::unpack(settings.pack());
+    }
+
+    /// Forgets the sound it holds and closes the gate, for after a gap in
+    /// capture (muted, or a device that stalled): what it held is from
+    /// before the gap and is not sent after it. What it learnt of the
+    /// noise and of the level stays.
+    pub fn reset(&mut self) {
+        self.ahead.fill(0.0);
+        self.dry = [0.0; TICK];
+        self.stale = true;
+        self.open = false;
+        self.run = 0;
+        self.sure = false;
+        self.quiet = 0;
+        self.trial = 0;
+        self.sounding = 0;
+        self.steady = false;
+        self.gain = 0.0;
+    }
+
+    /// Whether a voice is heard now (in either mode).
+    pub fn speaking(&self) -> bool {
+        self.open
+    }
+
+    /// Takes one frame of exactly [`FRAME`] samples and gives back what is
+    /// to be sent for it, [`DELAY`] later; or `None`: send nothing. A frame
+    /// of another length is refused (`None`) and changes nothing. Samples
+    /// that are not numbers count as silence; the rest is held to -1..1.
+    pub fn process(&mut self, frame: &[f32]) -> Option<&[f32]> {
+        if frame.len() != FRAME {
+            return None;
+        }
+        let mut sound = [0f32; FRAME];
+        for (to, from) in sound.iter_mut().zip(frame) {
+            *to = if from.is_finite() {
+                from.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
+        }
+        self.high_pass.run(&mut sound);
+
+        let mut sent = false;
+        for (tick, part) in sound.chunks_exact(TICK).enumerate() {
+            let at = tick * TICK;
+            let voice = self.listen(part);
+            self.voice[tick] = voice;
+            let evidence = Evidence {
+                voice,
+                db: level_db(part),
+                stands: self.contrast.run(part),
+                kept: level_db(&self.denoised) - level_db(&self.dry),
+            };
+            self.decide(&evidence);
+            self.evidence[tick] = [evidence.voice, evidence.db, evidence.stands, evidence.kept];
+            let mixed = self.mix(part);
+            sent |= self.let_out(&mixed, at, voice);
+        }
+        self.sent = sent;
+        sent.then_some(&self.out[..])
+    }
+
+    /// RNNoise on one tick: how likely it is a voice. Its output (the
+    /// tick before, without noise) is left in `denoised`.
+    fn listen(&mut self, part: &[f32]) -> f32 {
+        for (i, (to, from)) in self.heard.iter_mut().zip(part).enumerate() {
+            let dither = if i % 2 == 0 { DITHER } else { -DITHER };
+            *to = from * SCALE + dither;
+        }
+        let voice = self.denoise.process_frame(&mut self.denoised, &self.heard);
+        let mut broken = !voice.is_finite();
+        for sample in self.denoised.iter_mut() {
+            if sample.is_finite() {
+                *sample /= SCALE;
+            } else {
+                *sample = 0.0;
+                broken = true;
+            }
+        }
+        if broken {
+            // Cannot happen with finite input, which is all it gets; if it
+            // does all the same, RNNoise's memory holds something that
+            // would stay there, and it starts over.
+            self.denoise = DenoiseState::new();
+            self.denoised = [0.0; TICK];
+            return 0.0;
+        }
+        voice.clamp(0.0, 1.0)
+    }
+
+    /// The gate's state after a tick.
+    fn decide(&mut self, tick: &Evidence) {
+        let t = self.settings.thresholds();
+        let loud = tick.db >= t.floor_db - if self.open { HYSTERESIS_DB } else { 0.0 };
+        let kept = tick.kept >= t.kept_db;
+        let sure = loud && kept && tick.voice >= t.voice_open && tick.stands >= t.stands_open;
+        let maybe = loud && kept && tick.voice >= t.voice_keep && tick.stands >= t.stands_keep;
+
+        // A sound that starts out of quiet and holds its level could be the
+        // hiss that begins a word ("s", "f", "sh"): no voice to RNNoise,
+        // and by the time the vowel convinces it, the hiss has passed the
+        // look-ahead. A key click does not hold its level; typing that
+        // goes on does not start out of quiet.
+        let standing = tick.db >= t.floor_db && tick.stands >= t.stands_open + TRIAL_STANDS_DB;
+        if standing {
+            if self.sounding == 0 {
+                self.steady = self.still >= TRIAL_QUIET;
+            } else if tick.db < self.last_db - TRIAL_FALL_DB {
+                self.steady = false;
+            }
+            self.sounding = self.sounding.saturating_add(1);
+        } else {
+            self.sounding = 0;
+        }
+        if tick.db < t.floor_db {
+            self.still = self.still.saturating_add(1);
+        } else {
+            self.still = 0;
+        }
+        self.last_db = tick.db;
+
+        if self.warming > 0 {
+            // RNNoise's first verdicts come from a memory of nothing, and
+            // the noise floor has no past yet: a key pressed at once would
+            // look like a voice.
+            self.warming -= 1;
+            return;
+        }
+        if self.trial > 0 && !sure {
+            // On trial: a voice has to follow, or the gate shuts again at
+            // once, without the hold.
+            self.trial -= 1;
+            if self.trial == 0 || !standing {
+                self.trial = 0;
+                self.open = false;
+            }
+            return;
+        }
+        self.trial = 0;
+        if self.open {
+            if maybe {
+                self.quiet = 0;
+            } else {
+                self.quiet += 1;
+                if self.quiet > HOLD_TICKS {
+                    self.open = false;
+                    self.run = 0;
+                    self.sure = false;
+                }
+            }
+        } else {
+            if maybe {
+                self.run = self.run.saturating_add(1);
+                self.sure |= sure;
+                if self.run >= OPEN_RUN && self.sure {
+                    self.open = true;
+                    self.quiet = 0;
+                }
+            } else {
+                self.run = 0;
+                self.sure = false;
+            }
+            if !self.open && self.steady && self.sounding == TRIAL_STEADY {
+                self.open = true;
+                self.trial = TRIAL_TICKS;
+            }
+        }
+    }
+
+    /// The tick before `part`, which RNNoise just gave back: without noise
+    /// down to the limit, or as it was.
+    fn mix(&mut self, part: &[f32]) -> [f32; TICK] {
+        let mut mixed = self.dry;
+        if self.stale {
+            // RNNoise's output is from before a reset.
+            self.stale = false;
+            self.denoised = [0.0; TICK];
+        }
+        if self.settings.clean {
+            let keep = 10f32.powf(-SUPPRESSION_DB / 20.0);
+            for (m, d) in mixed.iter_mut().zip(&self.denoised) {
+                *m = keep * *m + (1.0 - keep) * d;
+            }
+        }
+        self.dry.copy_from_slice(part);
+        mixed
+    }
+
+    /// Puts a tick into the look-ahead and takes the oldest out, through
+    /// the gate and the level control, into `out` at `at`. Whether any of
+    /// it is sound to send.
+    fn let_out(&mut self, mixed: &[f32; TICK], at: usize, voice: f32) -> bool {
+        let target = match self.settings.mode {
+            Mode::Always => 1.0,
+            Mode::Voice => {
+                if self.open {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+        };
+
+        // The level control learns only from what is surely a voice.
+        if self.settings.clean && self.open && self.trial == 0 && voice >= LEVEL_SURE {
+            let db = level_db(mixed) + self.level_db;
+            if db > SILENT_DB / 2.0 {
+                let step = (LEVEL_TARGET_DB - db).clamp(-LEVEL_DOWN_DB, LEVEL_UP_DB);
+                self.level_db = (self.level_db + step).clamp(LEVEL_MIN_DB, LEVEL_MAX_DB);
+            }
+        }
+        let level = if self.settings.clean {
+            10f32.powf(self.level_db / 20.0)
+        } else {
+            1.0
+        };
+
+        // What comes out now went in 30 ms ago; the look-ahead also holds
+        // the next 20 ms, so the limiter sees a peak coming and is down
+        // by the time it arrives.
+        let mut peak = 0f32;
+        for s in self.ahead.iter().chain(mixed.iter()) {
+            peak = peak.max(s.abs());
+        }
+        let wanted = if peak * level > PEAK {
+            PEAK / peak
+        } else {
+            level
+        };
+        let from = self.applied;
+        let step = (wanted - from) / TICK as f32;
+
+        let mut sent = false;
+        for i in 0..TICK {
+            let oldest = self.ahead[self.at];
+            self.ahead[self.at] = mixed[i];
+            self.at = (self.at + 1) % AHEAD;
+            if self.gain < target {
+                self.gain = (self.gain + 1.0 / ATTACK).min(target);
+            } else if self.gain > target {
+                self.gain = (self.gain - 1.0 / RELEASE).max(target);
+            }
+            // Smoothstep: no corner where the gain starts or stops moving.
+            let g = self.gain * self.gain * (3.0 - 2.0 * self.gain);
+            let gain = from + step * (i + 1) as f32;
+            self.out[at + i] = (oldest * g * gain).clamp(-1.0, 1.0);
+            self.gains[at + i] = g;
+            sent |= g > 0.0;
+        }
+        self.applied = wanted;
+        sent
+    }
+
+    /// What [`process`](Self::process) gave back for the last frame it
+    /// took (a refused frame is not taken), again.
+    pub fn sent(&self) -> Option<&[f32]> {
+        self.sent.then_some(&self.out[..])
+    }
+
+    /// The gate's gain at each sample of the last frame given out, 0 to 1,
+    /// without the level control. For measuring.
+    #[doc(hidden)]
+    pub fn gains(&self) -> &[f32] {
+        &self.gains
+    }
+
+    /// The detector's verdict on each 10 ms of the last frame, 0 to 1.
+    #[doc(hidden)]
+    pub fn voice(&self) -> &[f32] {
+        &self.voice
+    }
+
+    /// What was known of each 10 ms of the last frame: RNNoise's verdict,
+    /// the level (dBFS), how far it stood out of the noise floor (dB), how
+    /// much of the tick before RNNoise kept (dB). For measuring.
+    #[doc(hidden)]
+    pub fn evidence(&self) -> &[[f32; 4]] {
+        &self.evidence
+    }
+
+    /// The level control's gain now, in dB.
+    #[doc(hidden)]
+    pub fn level_db(&self) -> f32 {
+        self.level_db
+    }
+}
+
+/// The level of some samples, in dBFS (RMS).
+fn level_db(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return SILENT_DB;
+    }
+    let power = samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32;
+    if power > 0.0 {
+        (10.0 * power.log10()).max(SILENT_DB)
+    } else {
+        SILENT_DB
+    }
+}
+

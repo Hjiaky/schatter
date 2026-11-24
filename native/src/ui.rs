@@ -29,6 +29,7 @@ actions!(
         ToggleVoice,
         ToggleMute,
         ToggleDeafen,
+        ToggleGate,
         ToggleShare,
         ToggleWatch,
         NextChannel,
@@ -46,6 +47,8 @@ pub struct Start {
     pub invite: String,
     /// Connect at once, without waiting for the button.
     pub go: bool,
+    /// The voice gate as it was left.
+    pub gate: schatter_gate::Settings,
 }
 
 /// A line of the message list, ready to draw.
@@ -84,6 +87,7 @@ pub struct Client {
     voice: VoiceStatus,
     muted: bool,
     deafened: bool,
+    gate: schatter_gate::Settings,
     want_share: bool,
     levels: HashMap<String, f32>,
     watching: Option<String>,
@@ -181,6 +185,7 @@ impl Client {
             voice: VoiceStatus::default(),
             muted: false,
             deafened: false,
+            gate: start.gate,
             want_share: false,
             levels: HashMap::new(),
             watching: None,
@@ -660,6 +665,15 @@ impl Render for Client {
                 this.send(Cmd::SetDeafened(this.deafened));
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &ToggleGate, _, cx| {
+                use schatter_gate::Mode;
+                let mode = match this.gate.mode {
+                    Mode::Voice => Mode::Always,
+                    Mode::Always => Mode::Voice,
+                };
+                this.set_gate(schatter_gate::Settings { mode, ..this.gate });
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &ToggleShare, _, cx| {
                 if this.voice.channel.is_some() {
                     this.want_share = !this.voice.sharing;
@@ -744,6 +758,90 @@ fn button(id: &'static str, label: impl Into<SharedString>, on: bool) -> gpui::S
 }
 
 impl Client {
+    fn set_gate(&mut self, gate: schatter_gate::Settings) {
+        let gate = schatter_gate::Settings::unpack(gate.pack());
+        if gate != self.gate {
+            self.gate = gate;
+            self.send(Cmd::SetGate(gate));
+        }
+    }
+
+    /// When the microphone is sent, how sensitive the gate is, and whether
+    /// noise is taken out.
+    fn gate_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        use schatter_gate::{MAX_SENSITIVITY, Mode, Settings};
+        let gate = self.gate;
+        let voice = gate.mode == Mode::Voice;
+        let small = |id: &'static str, label: &'static str| {
+            button(id, label, false).px_2().text_size(px(12.))
+        };
+        let mut row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .text_size(px(12.))
+            .child(
+                button(
+                    "gate",
+                    if voice {
+                        "Sends when I speak"
+                    } else {
+                        "Sends always"
+                    },
+                    false,
+                )
+                .text_size(px(12.))
+                .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
+                    window.dispatch_action(Box::new(ToggleGate), cx)
+                })),
+            );
+        if voice {
+            let sensitivity = gate.sensitivity;
+            row = row
+                .child(small("less-sensitive", "−").on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        let sensitivity = sensitivity.saturating_sub(1);
+                        this.set_gate(Settings { sensitivity, ..this.gate });
+                        cx.notify();
+                    },
+                )))
+                .child(
+                    div()
+                        .text_color(rgb(DIM))
+                        .child(SharedString::from(format!(
+                            "sensitivity {sensitivity} of {MAX_SENSITIVITY}"
+                        ))),
+                )
+                .child(small("more-sensitive", "+").on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        let sensitivity = (sensitivity + 1).min(MAX_SENSITIVITY);
+                        this.set_gate(Settings { sensitivity, ..this.gate });
+                        cx.notify();
+                    },
+                )));
+        }
+        row.child(
+            button(
+                "clean",
+                if gate.clean {
+                    "Noise filter on"
+                } else {
+                    "Noise filter off"
+                },
+                gate.clean,
+            )
+            .text_size(px(12.))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.set_gate(Settings {
+                    clean: !this.gate.clean,
+                    ..this.gate
+                });
+                cx.notify();
+            })),
+        )
+    }
+
     fn form(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.status == ConnStatus::Connecting;
         div()
@@ -994,7 +1092,8 @@ impl Client {
                                 cx.notify();
                             },
                         ))),
-                );
+                )
+                .child(self.gate_bar(cx));
             for missing in [&self.voice.no_input, &self.voice.no_output]
                 .into_iter()
                 .flatten()
@@ -1226,6 +1325,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-j", NextVoice, None),
         KeyBinding::new("ctrl-m", ToggleMute, None),
         KeyBinding::new("ctrl-d", ToggleDeafen, None),
+        KeyBinding::new("ctrl-g", ToggleGate, None),
         KeyBinding::new("ctrl-shift-s", ToggleShare, None),
         KeyBinding::new("ctrl-shift-w", ToggleWatch, None),
         KeyBinding::new("ctrl-tab", NextChannel, None),

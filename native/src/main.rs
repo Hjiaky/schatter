@@ -79,6 +79,31 @@ fn args() -> Result<Args, String> {
     Ok(args)
 }
 
+/// The voice gate as `SCHATTER_GATE` would have it for this run, for
+/// tests: `off` sends the microphone as it is captured (always, not
+/// cleaned), `always` sends it always and cleaned, `voice` only while a
+/// voice is heard. Anything else leaves `saved` as it is.
+fn gate_from_env(saved: schatter_gate::Settings, value: Option<&str>) -> schatter_gate::Settings {
+    use schatter_gate::{Mode, Settings};
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("off") => Settings {
+            mode: Mode::Always,
+            clean: false,
+            ..saved
+        },
+        Some("always") => Settings {
+            mode: Mode::Always,
+            clean: true,
+            ..saved
+        },
+        Some("voice") => Settings {
+            mode: Mode::Voice,
+            ..saved
+        },
+        _ => saved,
+    }
+}
+
 fn main() {
     log::set_logger(&Stderr).ok();
     log::set_max_level(log::LevelFilter::Warn);
@@ -108,7 +133,9 @@ fn main() {
         (None, Some(invite)) => invite.clone(),
         (None, None) => String::new(),
     };
+    let gate = gate_from_env(store.gate(), std::env::var("SCHATTER_GATE").ok().as_deref());
     let start = ui::Start {
+        gate,
         name: args.name.clone().unwrap_or_else(|| identity.name.clone()),
         address: args
             .address
@@ -124,7 +151,7 @@ fn main() {
     }
 
     let stage = stage::Stage::default();
-    let (cmds, updates) = net::start(identity, store, stage.clone(), trace);
+    let (cmds, updates) = net::start(identity, store, stage.clone(), gate, trace);
 
     Application::new().run(move |cx: &mut App| {
         schatter_input::bind_keys(cx);

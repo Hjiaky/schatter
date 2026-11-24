@@ -10,13 +10,14 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use schatter_audio::{Backend, Devices, Mixer, Status, VoiceEncoder};
 use schatter_core::voice::{Call, Source, TrackId, TrackKind, VideoCodec, VoiceEvent};
 use schatter_core::wire::{Frame, Ready, Request};
 use schatter_core::{Closed, Error, Event, Identity, Options, Session};
+use schatter_gate::{Gate, Settings};
 use schatter_video::capture::Capturer;
 use schatter_video::{Decoder, Encoder};
 use tokio::sync::mpsc;
@@ -53,6 +54,8 @@ pub enum Cmd {
     LeaveVoice,
     SetMuted(bool),
     SetDeafened(bool),
+    /// What of the microphone is sent; kept for the next start.
+    SetGate(Settings),
     Share(bool),
     Watch {
         user: String,
@@ -111,11 +114,15 @@ const UPDATES: usize = 1024;
 /// How often a voice connection that broke is made again before the
 /// person is asked.
 const VOICE_TRIES: u32 = 5;
+/// A pause in capture longer than this (muted, or a device that stalled)
+/// makes the voice gate forget what it held: it is from before.
+const CAPTURE_GAP: Duration = Duration::from_millis(200);
 
 pub fn start(
     identity: Identity,
     store: Arc<Store>,
     stage: Stage,
+    gate: Settings,
     trace: bool,
 ) -> (mpsc::UnboundedSender<Cmd>, mpsc::Receiver<Update>) {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
@@ -136,7 +143,9 @@ pub fn start(
                     return;
                 }
             };
-            runtime.block_on(Worker::new(identity, store, stage, trace, update_tx).run(cmd_rx));
+            runtime.block_on(
+                Worker::new(identity, store, stage, gate, trace, update_tx).run(cmd_rx),
+            );
         });
     if let Err(e) = spawned {
         log::error!("no thread for the network: {e}");
@@ -229,6 +238,12 @@ struct Worker {
     screen_mbit: u32,
     traced: Instant,
     pictures_sent: u64,
+    /// The voice gate's settings, read by the thread that captures with
+    /// every frame; and whether it hears this person speak, as it last
+    /// said, and as the window was last told.
+    gate: Arc<AtomicU32>,
+    speaking: Arc<AtomicBool>,
+    told_speaking: bool,
 }
 
 async fn next_event(session: &mut Option<Session>) -> Option<Event> {
@@ -263,6 +278,7 @@ impl Worker {
         identity: Identity,
         store: Arc<Store>,
         stage: Stage,
+        gate: Settings,
         trace: bool,
         updates: mpsc::Sender<Update>,
     ) -> Self {
@@ -294,6 +310,9 @@ impl Worker {
             screen_mbit: 1,
             traced: Instant::now(),
             pictures_sent: 0,
+            gate: Arc::new(AtomicU32::new(gate.pack())),
+            speaking: Arc::new(AtomicBool::new(false)),
+            told_speaking: false,
         }
     }
 
@@ -444,6 +463,15 @@ impl Worker {
             Cmd::SetDeafened(deafened) => {
                 self.deafened = deafened;
                 self.voice_state().await;
+            }
+            Cmd::SetGate(settings) => {
+                let before = Settings::unpack(self.gate.swap(settings.pack(), Ordering::Relaxed));
+                if before != settings {
+                    self.trace(|| format!("gate {settings:?}"));
+                    if let Err(e) = self.store.save_gate(settings) {
+                        self.tell(Update::Notice(e));
+                    }
+                }
             }
             Cmd::Share(on) => {
                 self.want_share = on;
@@ -631,9 +659,16 @@ impl Worker {
                 return;
             }
         };
-        // The microphone: encoded where it is captured, handed over here.
+        // The microphone: through the voice gate and encoded where it is
+        // captured, handed over here. What the gate does not let through
+        // is not sent at all: the others hear silence, and the server
+        // forwards nothing.
         let side = self.side_tx.clone();
         let mut encoder = VoiceEncoder::new();
+        let settings = self.gate.clone();
+        let speaking = self.speaking.clone();
+        let mut gate = Gate::new(Settings::unpack(settings.load(Ordering::Relaxed)));
+        let mut last: Option<Instant> = None;
         // Nothing of the microphone is taken before this side has said
         // whether it is muted.
         let armed = Arc::new(AtomicBool::new(false));
@@ -645,9 +680,24 @@ impl Worker {
             Devices::open(
                 mixer,
                 Box::new(move |pcm: &[f32]| {
-                    if is_armed.load(Ordering::Relaxed)
+                    if !is_armed.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let now = Instant::now();
+                    if last.is_some_and(|last| now.duration_since(last) > CAPTURE_GAP) {
+                        gate.reset();
+                    }
+                    last = Some(now);
+                    let wanted = Settings::unpack(settings.load(Ordering::Relaxed));
+                    if wanted != gate.settings() {
+                        gate.set(wanted);
+                    }
+                    let sent = gate.process(pcm).is_some();
+                    speaking.store(gate.speaking(), Ordering::Relaxed);
+                    if sent
+                        && let Some(sound) = gate.sent()
                         && let Ok(encoder) = &mut encoder
-                        && let Ok(frame) = encoder.encode(pcm)
+                        && let Ok(frame) = encoder.encode(sound)
                     {
                         // Late sound is worth nothing: full means dropped.
                         let _ = side.try_send(Side::Voice(frame));
@@ -742,6 +792,7 @@ impl Worker {
                 }
             }
             self.mixer.clear();
+            self.speaking.store(false, Ordering::Relaxed);
             call.share = None;
             // Closing a sound card can take its time, and a driver that
             // hangs must not hang the connection with it.
@@ -936,7 +987,7 @@ impl Worker {
     /// Who is how loud, for the window; and once a second for the trace.
     fn levels(&mut self) {
         let Some(call) = &self.call else { return };
-        let levels: Vec<(String, f32)> = call
+        let mut levels: Vec<(String, f32)> = call
             .tracks
             .iter()
             .filter_map(|(id, track)| match &track.source {
@@ -944,6 +995,14 @@ impl Worker {
                 Source::Screen(_) => None,
             })
             .collect();
+        // This person: whether the gate hears them, as the others would
+        // if it is open.
+        let speaking =
+            self.speaking.load(Ordering::Relaxed) && !self.muted && !self.deafened && call.connected;
+        if speaking != self.told_speaking {
+            self.told_speaking = speaking;
+            self.trace(|| format!("speaking {speaking}"));
+        }
         if self.trace && self.traced.elapsed() >= Duration::from_secs(1) {
             self.traced = Instant::now();
             for (user, level) in &levels {
@@ -956,6 +1015,10 @@ impl Worker {
                 println!("TRACE shared {}", self.pictures_sent);
             }
         }
+        levels.push((
+            self.identity.id().to_owned(),
+            if speaking { 1.0 } else { 0.0 },
+        ));
         self.tell(Update::Levels(levels));
     }
 }

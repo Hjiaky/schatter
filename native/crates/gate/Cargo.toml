@@ -1,0 +1,13 @@
+[package]
+name = "schatter-gate"
+description = "What of the microphone is sent: a high-pass, noise suppression and a voice gate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# RNNoise in Rust, with its weights compiled in (BSD-3-Clause). The default
+# features add a command-line program and `dasp`, neither of which is used.
+nnnoiseless = { version = "0.5.2", default-features = false }

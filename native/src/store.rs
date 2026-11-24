@@ -1,10 +1,12 @@
-//! What is kept between runs: who the user is and which server they use.
-//! Two small files in a directory of the user's own, written so that
-//! nobody else on the machine can read the key.
+//! What is kept between runs: who the user is, which server they use and
+//! what of their microphone is sent. Three small files in a directory of
+//! the user's own, written so that nobody else on the machine can read
+//! the key.
 
 use std::path::{Path, PathBuf};
 
 use schatter_core::Identity;
+use schatter_gate::{Mode, Settings};
 use serde::{Deserialize, Serialize};
 
 /// A server this client has been to, and the key it had there: a server
@@ -27,6 +29,16 @@ struct Servers {
     last: Option<String>,
     #[serde(default)]
     known: Vec<Saved>,
+}
+
+/// `voice.json`: when the microphone is sent, how sensitive the gate is,
+/// whether noise is taken out.
+#[derive(Debug, Serialize, Deserialize)]
+struct Voice {
+    /// `voice` (when I speak) or `always`.
+    send: String,
+    sensitivity: u8,
+    clean: bool,
 }
 
 /// Servers whose keys are kept. Beyond that the one not used longest goes.
@@ -135,6 +147,44 @@ impl Store {
         servers.last = Some(saved.address.clone());
         let text = serde_json::to_string_pretty(&servers).map_err(|e| e.to_string())?;
         write(&self.dir.join("server.json"), &text)
+    }
+
+    /// The voice gate as it was left, or as it comes. A file that cannot
+    /// be read gives the defaults: nothing is at stake in it.
+    pub fn gate(&self) -> Settings {
+        let path = self.dir.join("voice.json");
+        let Some(voice) = read(&path)
+            .ok()
+            .flatten()
+            .and_then(|text| serde_json::from_str::<Voice>(&text).ok())
+        else {
+            return Settings::default();
+        };
+        let settings = Settings {
+            mode: if voice.send == "always" {
+                Mode::Always
+            } else {
+                Mode::Voice
+            },
+            sensitivity: voice.sensitivity,
+            clean: voice.clean,
+        };
+        // Held to the range.
+        Settings::unpack(settings.pack())
+    }
+
+    pub fn save_gate(&self, settings: Settings) -> Result<(), String> {
+        let voice = Voice {
+            send: match settings.mode {
+                Mode::Always => "always",
+                Mode::Voice => "voice",
+            }
+            .into(),
+            sensitivity: settings.sensitivity,
+            clean: settings.clean,
+        };
+        let text = serde_json::to_string_pretty(&voice).map_err(|e| e.to_string())?;
+        write(&self.dir.join("voice.json"), &text)
     }
 
     /// No server to go to at the next start. The keys are kept: going
@@ -293,6 +343,39 @@ mod tests {
             std::fs::read_to_string(dir.join("server.json")).unwrap(),
             "{"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_voice_gate_is_kept() {
+        let dir = scratch("gate");
+        let store = Store::at(&dir).unwrap();
+        assert_eq!(store.gate(), Settings::default());
+        let chosen = Settings {
+            mode: Mode::Always,
+            sensitivity: 9,
+            clean: false,
+        };
+        store.save_gate(chosen).unwrap();
+        assert_eq!(Store::at(&dir).unwrap().gate(), chosen);
+        // Whatever is in the file, the settings are valid ones.
+        for text in [
+            "{",
+            "[]",
+            r#"{"send":"always","sensitivity":250,"clean":true}"#,
+            r#"{"send":"loud","sensitivity":3,"clean":false}"#,
+            r#"{"send":1}"#,
+        ] {
+            std::fs::write(dir.join("voice.json"), text).unwrap();
+            let read = store.gate();
+            assert!(read.sensitivity <= schatter_gate::MAX_SENSITIVITY, "{text}");
+        }
+        std::fs::write(
+            dir.join("voice.json"),
+            r#"{"send":"loud","sensitivity":3,"clean":false}"#,
+        )
+        .unwrap();
+        assert_eq!(store.gate().mode, Mode::Voice);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
