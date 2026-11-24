@@ -460,8 +460,6 @@ impl Db {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    // ---- files ----
-
     /// Bytes of all complete files, for the storage quota.
     pub fn storage_used(&self) -> Result<i64> {
         Ok(self
@@ -579,8 +577,6 @@ impl Db {
             .collect::<Result<_, _>>()?)
     }
 
-    // ---- meta ----
-
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn()
@@ -597,8 +593,6 @@ impl Db {
             .execute("DELETE FROM meta WHERE key = ?1", [key])?;
         Ok(())
     }
-
-    // ---- users ----
 
     /// A current member. People who left are not members;
     /// [`Db::member_info`] says what became of them.
@@ -836,8 +830,6 @@ impl Db {
             .optional()?)
     }
 
-    // ---- bans ----
-
     /// The ban on `id` that is in force. One that has run out is removed.
     pub fn active_ban(&self, id: &str) -> Result<Option<Ban>> {
         let conn = self.conn();
@@ -876,8 +868,6 @@ impl Db {
         let rows = stmt.query_map(params![now_ms(), crate::proto::MAX_LIST as i64], row_to_ban)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
-
-    // ---- audit log ----
 
     /// Up to `limit` entries older than `before`, newest first, and whether
     /// older ones exist.
@@ -969,8 +959,6 @@ impl Db {
             .optional()?)
     }
 
-    // ---- channels ----
-
     /// The channels as `user` sees them: with how far they have read and
     /// how many unread messages ping them.
     pub fn channels(&self, user: &str) -> Result<Vec<Channel>> {
@@ -999,8 +987,6 @@ impl Db {
             .query_row([id], row_to_channel)
             .optional()?)
     }
-
-    // ---- direct messages ----
 
     /// The two members of a direct-message channel; empty for any other.
     pub fn dm_members(&self, channel: &str) -> Result<Vec<String>> {
@@ -1134,8 +1120,6 @@ impl Db {
         Ok(())
     }
 
-    // ---- access lists and groups ----
-
     /// The subjects that may do `perm` in `channel`: the channel's own
     /// list, else the server's default list (channel `""`). Empty: neither
     /// is set, the built-in default applies.
@@ -1211,8 +1195,6 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    // ---- read state and notification settings ----
-
     /// Remembers how far `user` has read `channel`. It only moves forward,
     /// and not past what exists in that channel: the newest message of the
     /// whole server is nothing a member is told. Returns where it stands.
@@ -1259,8 +1241,6 @@ impl Db {
     pub fn insert_channel(&self, id: &str, name: &str, kind: ChannelKind) -> Result<Channel> {
         insert_channel(&self.conn(), id, name, kind)
     }
-
-    // ---- messages ----
 
     pub fn insert_message(&self, new: &NewMessage<'_>) -> Result<InsertMessage> {
         let at = now_ms();
@@ -1468,8 +1448,6 @@ impl Db {
         Ok(gone)
     }
 
-    // ---- reactions ----
-
     /// Adds or removes a reaction. `Ok(None)`: the message already has as
     /// many different emoji as it may. Otherwise whether anything changed.
     #[allow(clippy::too_many_arguments)]
@@ -1532,8 +1510,6 @@ impl Db {
         tx.commit()?;
         Ok(gone)
     }
-
-    // ---- invites ----
 
     /// Whether there is an invite with this code, used up or not.
     pub fn invite_exists(&self, code: &str) -> Result<bool> {

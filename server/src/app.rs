@@ -502,8 +502,6 @@ impl App {
         });
     }
 
-    // ---- addresses ----
-
     pub fn is_blocked(&self, ip: IpAddr) -> bool {
         let mut blocked = self.blocked.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
@@ -546,8 +544,6 @@ impl App {
         joins.push_back((now, ip));
         true
     }
-
-    // ---- sessions ----
 
     /// Registers a connection. Returns its id and whether the user just came
     /// online (had no other session), or `None` if the user already has too
@@ -817,8 +813,6 @@ impl App {
             s.out.push(frame(msg));
         }
     }
-
-    // ---- voice ----
 
     /// Who is in which voice channel, as far as `reader` may see them.
     pub fn voice_states(&self, reader: &Member) -> Vec<VoiceState> {

@@ -3861,7 +3861,7 @@ async fn desktop_download_refuses_a_replaced_file() {
     assert!(head.starts_with("http/1.1 404"), "{head}");
 }
 
-// ---- Clients are not trusted ----
+// Clients are not trusted.
 //
 // Anyone can write a client. What follows is what a client that does not
 // behave gets from the server.
@@ -4293,7 +4293,7 @@ async fn frames_that_say_nothing_still_count() {
     assert!(waited >= Duration::from_millis(1500), "{waited:?}");
 }
 
-// ---- What whoever runs the server sets, and no client can change ----
+// What whoever runs the server sets, and no client can change.
 
 impl Client {
     /// Sends `content` as message `id` and returns the server's answer.
@@ -4458,7 +4458,7 @@ async fn an_address_connects_only_so_often() {
     }
 }
 
-// ---- A crowd of clients that send whatever comes to mind ----
+// A crowd of clients that send whatever comes to mind.
 
 /// Small deterministic generator: a failing run can be run again.
 struct Rng(u64);
@@ -5002,7 +5002,7 @@ async fn a_crowd_of_broken_clients_breaks_nothing() {
     );
 }
 
-// ---- What a second reading of the server found ----
+// What a second reading of the server found.
 
 impl Client {
     async fn react_to(&mut self, channel: &str, id: &str, emoji: &str, on: bool, ts: i64) {
@@ -5983,7 +5983,7 @@ async fn the_voice_port_answers_no_stranger() {
     owner.recv_t("voice_answer").await;
 }
 
-// ---- What a third reading found ----
+// What a third reading found.
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn what_was_checked_still_holds_when_it_is_done() {
@@ -6293,7 +6293,7 @@ async fn what_lies_next_to_the_database_is_private_too() {
     assert!(dir.join("schatter.db-wal").exists(), "the journal is there");
 }
 
-// ---- What a fourth reading found ----
+// What a fourth reading found.
 
 #[tokio::test]
 async fn those_who_run_the_server_can_always_act_and_anyone_can_leave() {
