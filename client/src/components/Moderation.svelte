@@ -195,7 +195,7 @@
 
 <Modal title={t('dialogs.moderation.title')} {onclose} wide>
   <div class="seg" role="tablist">
-    <button role="tab" aria-selected={tab === 'bans'} onclick={() => (tab = 'bans')}>{t('dialogs.moderation.tabBans')}</button>
+    <button role="tab" aria-selected={tab === 'bans'} data-testid="mod-tab-bans" onclick={() => (tab = 'bans')}>{t('dialogs.moderation.tabBans')}</button>
     <button role="tab" aria-selected={tab === 'invites'} data-testid="mod-tab-invites" onclick={() => (tab = 'invites')}>
       {t('dialogs.moderation.tabInvites')}
     </button>

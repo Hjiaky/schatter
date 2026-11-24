@@ -155,7 +155,9 @@
               <Avatar id={c.peer ?? ''} {name} size={20} src={on.avatarOf(c.peer ?? '')} />
               <span class="truncate">{name}</span>
               {#if on.mentions[c.id]}
-                <span class="count" data-testid="dm-badge">{on.mentions[c.id]}</span>
+                <span class="count" data-testid="dm-badge" aria-label={tn('sidebar.mentions', on.mentions[c.id])}>
+                  {on.mentions[c.id]}
+                </span>
               {:else if on.isUnread(c)}<span class="dot" aria-label={t('sidebar.unread')}></span>{/if}
             </button>
             {#if on.has('archive')}
@@ -270,7 +272,7 @@
               {t('sidebar.menu.serverSettings')}
             </button>
           {/if}
-          <button class="menu-item" role="menuitem" onclick={() => menu(() => void copyText(conn.base))}>
+          <button class="menu-item" role="menuitem" data-testid="menu-copy-address" onclick={() => menu(() => void copyText(conn.base))}>
             {t('sidebar.menu.copyAddress')}
           </button>
           {#if conn.canLeave}
@@ -278,7 +280,7 @@
               {t('sidebar.menu.leaveServer')}
             </button>
           {/if}
-          <button class="menu-item danger" role="menuitem" onclick={() => menu(confirmRemove)}>
+          <button class="menu-item danger" role="menuitem" data-testid="menu-remove" onclick={() => menu(confirmRemove)}>
             {t('sidebar.menu.removeFromList')}
           </button>
         </div>
