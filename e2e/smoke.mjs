@@ -1031,6 +1031,26 @@ try {
     const label = await badge.getAttribute('aria-label');
     if (!/^Watching: .+, .+$/.test(label)) throw new Error(`the viewers are not named: ${label}`);
   }
+  // On hover the names show whole, however long: Mei takes a name as long as a name may be.
+  const longName = 'Mei of the Long and Winding Name';
+  await mei.evaluate((name) => window.__schatter.setName(name), longName);
+  const viewerNames = gus.getByTestId(`viewer-names-${oliviaId}`);
+  await gus.getByTestId(`viewers-${oliviaId}`).hover();
+  await viewerNames.getByText(longName).waitFor();
+  const cutOff = await viewerNames.evaluate((el) => {
+    const cut = [...el.children].filter((name) => name.scrollWidth > name.clientWidth).map((name) => name.textContent);
+    const box = el.getBoundingClientRect();
+    const around = el.closest('figure').getBoundingClientRect();
+    if (cut.length) return `cut off: ${cut.join(', ')}`;
+    return box.left < around.left || box.right > around.right || box.bottom > around.bottom ? 'they run out of the tile' : '';
+  });
+  if (cutOff) throw new Error(`the names of the viewers are ${cutOff}`);
+  await shot(gus, 'screen-viewers');
+  await gus.mouse.move(2, 2);
+  await viewerNames.waitFor({ state: 'hidden' });
+  await mei.evaluate(() => window.__schatter.setName('Mei'));
+  await gus.waitForFunction((id) => window.__schatter.active.memberName(id) === 'Mei', meiId);
+  step('the names of the viewers show whole on hover, however long');
   await olivia.waitForFunction(() => {
     const c = document.querySelector('[data-testid="share-preview"] canvas');
     return c && c.width > 16 && c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 !== 3 && v > 0);
