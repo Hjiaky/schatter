@@ -40,6 +40,9 @@ sha2 = "0.10"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tokio = { version = "1", features = ["rt", "macros", "net", "sync", "time"] }
+# Sounds of the soundboard, in what the server takes (Opus goes to libopus).
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "wav", "flac", "vorbis", "ogg", "mkv", "isomp4", "aac", "pcm"] }
+opus = "0.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }

@@ -33,6 +33,7 @@ impl Client {
         let Some(key) = self.active.clone() else {
             return column
                 .child(div().flex_1())
+                .children(self.soundboard(cx))
                 .children(self.voice_panel(window, cx))
                 .child(self.me_bar(cx));
         };
@@ -43,6 +44,7 @@ impl Client {
             .child(header)
             .children(banner)
             .child(list)
+            .children(self.soundboard(cx))
             .children(self.voice_panel(window, cx))
             .child(self.me_bar(cx))
     }
@@ -571,6 +573,8 @@ impl Client {
             .unwrap_or_default();
         let muted = self.muted;
         let deafened = self.deafened;
+        let board = self.server(&server).is_some_and(|s| s.has("sound"));
+        let board_open = self.board_open;
         let sharing = self.voice.sharing;
         let mut panel = div()
             .flex_none()
@@ -654,6 +658,21 @@ impl Client {
                             window.dispatch_action(Box::new(super::ToggleShare), cx)
                         })),
                     )
+                    .when(board, |d| {
+                        d.child(
+                            parts::icon_btn_c(
+                                "soundboard",
+                                "music",
+                                if board_open { th.text } else { th.text_2 },
+                                cx,
+                            )
+                            .tooltip(tip(t("sidebar.voice.soundboard")))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.board_open = !this.board_open;
+                                cx.notify();
+                            })),
+                        )
+                    })
                     .child(div().flex_1())
                     .child(
                         parts::icon_btn_c("leave", "hangup", th.danger, cx)

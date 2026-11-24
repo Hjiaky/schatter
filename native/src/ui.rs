@@ -20,6 +20,7 @@ pub mod rich;
 pub mod screens;
 pub mod settings;
 pub mod sidebar;
+pub mod soundboard;
 pub mod theme;
 pub mod time;
 
@@ -366,6 +367,11 @@ pub struct Client {
     dialog: Option<Dialog>,
     menu: Option<Menu>,
     notice: Option<(SharedString, Instant)>,
+    /// The mentions the window's title counts.
+    title_count: u32,
+    /// Whether the soundboard is open, and in edit mode.
+    board_open: bool,
+    board_edit: bool,
     /// Whether the window is in front: only then is what it shows read.
     window_active: bool,
     /// Whether the line to write in was given the focus since a channel
@@ -536,6 +542,9 @@ impl Client {
             notice: None,
             focused: false,
             window_active: true,
+            board_open: false,
+            title_count: 0,
+            board_edit: false,
             welcome,
             _subscriptions: subscriptions,
         };
@@ -856,6 +865,14 @@ impl Client {
         };
         let Some(state) = &mut s.state else { return };
         let changed = state.apply(&frame);
+        // What `ready` says that the state does not keep.
+        if let Frame::Ready(ready) = &frame {
+            s.prefs = ready.prefs.clone();
+            s.blocked = ready.blocked.clone();
+            s.dm_open = ready.dm_open;
+            s.soundboard = ready.soundboard.clone();
+            s.storage = ready.storage;
+        }
         let mut notify: Option<(String, String, String)> = None;
         match &frame {
             Frame::Message { m } => {
@@ -1509,6 +1526,16 @@ pub fn cut(text: &str, max: usize) -> String {
 impl Render for Client {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.screens_frame(window);
+        // The title says how many mentions wait, as the web client's tab.
+        let waiting: u32 = self.servers.iter().map(Server::mentions).sum();
+        if waiting != self.title_count {
+            self.title_count = waiting;
+            window.set_window_title(&if waiting > 0 {
+                format!("({waiting}) Schatter")
+            } else {
+                "Schatter".to_owned()
+            });
+        }
         // What had the focus may be gone (the line to write in, when one
         // may no longer write): the window takes it, so that its keys work.
         if window.focused(cx).is_none() {

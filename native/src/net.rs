@@ -145,7 +145,34 @@ pub enum Cmd {
         tone: Tone,
         volume: f32,
     },
+    /// A sound of the soundboard, from the server's files or from one's
+    /// own, at a volume of 0 to 1.
+    PlaySound {
+        sound: SoundFrom,
+        volume: f32,
+    },
 }
+
+/// Where a sound of the soundboard is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SoundFrom {
+    /// A server's sound, by its file's hash (`/api/file/{hash}`).
+    Server { server: Key, file: String },
+    /// One of this person's own, kept on this device.
+    Own(std::path::PathBuf),
+}
+
+impl SoundFrom {
+    fn key(&self) -> String {
+        match self {
+            SoundFrom::Server { server, file } => format!("{server} {file}"),
+            SoundFrom::Own(path) => path.display().to_string(),
+        }
+    }
+}
+
+/// Sounds kept decoded at once.
+const DECODED: usize = 16;
 
 /// The tones of voice, as the web client plays them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -493,6 +520,8 @@ enum Side {
     Prepared(u64, Box<Result<fetch::Prepared, String>>),
     /// Uploading one part (thumbnail or file) ended.
     PartDone(u64, Result<(), String>),
+    /// A sound of the soundboard, decoded (or not), and how loud to play it.
+    Sound(String, Result<Arc<Vec<f32>>, String>, f32),
 }
 
 /// An upload, from the file chosen to its place in a message.
@@ -551,6 +580,15 @@ struct Worker {
     avatar: Option<String>,
     /// How loud each voice is played.
     volumes: BTreeMap<String, f32>,
+    /// Whether the microphone is meant to be open; read by the capture.
+    mic_on: Arc<AtomicBool>,
+    /// The sound of the soundboard still to be sent, mono at 48 kHz.
+    board: Arc<std::sync::Mutex<std::collections::VecDeque<f32>>>,
+    /// Sounds of the soundboard decoded already, by file, newest last.
+    decoded: Vec<(String, Arc<Vec<f32>>)>,
+    board_was_playing: bool,
+    /// Which sound plays, to stop it when it is asked for again.
+    playing: Option<String>,
     share_options: ShareOptions,
     /// Playback for tones outside a call, and since when it is quiet.
     playback: Option<(Devices, Option<Instant>)>,
@@ -632,6 +670,11 @@ impl Worker {
             sending: BTreeMap::new(),
             avatar,
             volumes: prefs.volumes,
+            mic_on: Arc::new(AtomicBool::new(false)),
+            board: Default::default(),
+            decoded: Vec::new(),
+            board_was_playing: false,
+            playing: None,
             share_options: ShareOptions::default(),
             playback: None,
         }
@@ -1339,6 +1382,7 @@ impl Worker {
                     }
                 }
             }
+            Cmd::PlaySound { sound, volume } => self.play_sound(sound, volume),
             Cmd::Watch { user, on } => {
                 if let Some(call) = &self.call {
                     let _ = call.call.watch(&user, on).await;
@@ -1375,6 +1419,71 @@ impl Worker {
         {
             tokio::task::spawn_blocking(move || drop(devices));
         }
+    }
+
+    /// A sound of the soundboard: decoded once, then played from there.
+    fn play_sound(&mut self, sound: SoundFrom, volume: f32) {
+        if self.call.as_ref().is_none_or(|c| !c.connected) {
+            self.tell(Update::Notice(crate::ui::i18n::t("people.sound.join")));
+            return;
+        }
+        let key = sound.key();
+        // The same pad again stops it.
+        if self.board_playing() && self.playing.as_deref() == Some(key.as_str()) {
+            self.board.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            self.mixer.stop_local();
+            self.playing = None;
+            self.capture();
+            return;
+        }
+        self.playing = Some(key.clone());
+        if let Some((_, samples)) = self.decoded.iter().find(|(k, _)| *k == key) {
+            let samples = samples.clone();
+            self.play(samples, volume);
+            return;
+        }
+        let side = self.side_tx.clone();
+        tokio::spawn(async move {
+            let data = match &sound {
+                SoundFrom::Server { server, file } => {
+                    let ok = file.len() == 64 && file.bytes().all(|b| b.is_ascii_hexdigit());
+                    let limits = schatter_core::http::Limits::new(
+                        crate::sounds::MAX_BYTES,
+                        Duration::from_secs(30),
+                    );
+                    if ok {
+                        schatter_core::http::get(server, &format!("/api/file/{file}"), &limits)
+                            .await
+                            .ok()
+                            .filter(|r| r.ok())
+                            .map(|r| r.body)
+                    } else {
+                        None
+                    }
+                }
+                SoundFrom::Own(path) => {
+                    let path = path.clone();
+                    tokio::task::spawn_blocking(move || {
+                        std::fs::metadata(&path)
+                            .ok()
+                            .filter(|m| m.len() <= crate::sounds::MAX_BYTES as u64)
+                            .and_then(|_| std::fs::read(&path).ok())
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                }
+            };
+            let decoded = match data {
+                Some(data) => tokio::task::spawn_blocking(move || crate::sounds::decode(&data))
+                    .await
+                    .unwrap_or_else(|_| Err("not a sound".into())),
+                None => Err("not there".into()),
+            };
+            let _ = side
+                .send(Side::Sound(key, decoded.map(Arc::new), volume))
+                .await;
+        });
     }
 
     // ---------------------------------------------------------- files
@@ -1660,6 +1769,8 @@ impl Worker {
         let mut encoder = VoiceEncoder::new();
         let settings = self.gate.clone();
         let speaking = self.speaking.clone();
+        let mic_on = self.mic_on.clone();
+        let board_queue = self.board.clone();
         let mut gate = Gate::new(Settings::unpack(settings.load(Ordering::Relaxed)));
         let mut last: Option<Instant> = None;
         // Where in the microphone's time each frame lies, in samples: the
@@ -1703,12 +1814,36 @@ impl Worker {
                     if wanted != gate.settings() {
                         gate.set(wanted);
                     }
-                    let sent = gate.process(pcm).is_some();
-                    speaking.store(gate.speaking(), Ordering::Relaxed);
-                    if sent
-                        && let Some(sound) = gate.sent()
+                    // The microphone only while it is meant to be open: it
+                    // may be taken for a sound of the soundboard alone.
+                    let open = mic_on.load(Ordering::Relaxed);
+                    let sent = open && gate.process(pcm).is_some();
+                    speaking.store(open && gate.speaking(), Ordering::Relaxed);
+                    let voice = if sent { gate.sent() } else { None };
+                    // A sound of the soundboard, mixed in.
+                    let mut sound = [0f32; schatter_audio::FRAME];
+                    let playing = {
+                        let mut queue = board_queue.lock().unwrap_or_else(|e| e.into_inner());
+                        let n = queue.len().min(schatter_audio::FRAME);
+                        for (to, from) in sound.iter_mut().zip(queue.drain(..n)) {
+                            *to = from;
+                        }
+                        n > 0
+                    };
+                    let frame = match (voice, playing) {
+                        (Some(voice), true) => {
+                            for (to, v) in sound.iter_mut().zip(voice) {
+                                *to = (*to + v).clamp(-1.0, 1.0);
+                            }
+                            Some(&sound[..])
+                        }
+                        (Some(voice), false) => Some(voice),
+                        (None, true) => Some(&sound[..]),
+                        (None, false) => None,
+                    };
+                    if let Some(out) = frame
                         && let Ok(encoder) = &mut encoder
-                        && let Ok(frame) = encoder.encode(sound)
+                        && let Ok(frame) = encoder.encode(out)
                     {
                         // Late sound is worth nothing: full means dropped.
                         let _ = side.try_send(Side::Voice(frame, this));
@@ -1752,12 +1887,43 @@ impl Worker {
     /// Whether the microphone is taken: not while muted or deafened, and
     /// with push to talk only while its key is held.
     fn capture(&self) {
-        let on = !self.muted && !self.deafened && (!self.push_to_talk || self.talk_held);
+        let mic = !self.muted && !self.deafened && (!self.push_to_talk || self.talk_held);
+        self.mic_on.store(mic, Ordering::Relaxed);
+        // A sound of the soundboard keeps capture going: it is sent with
+        // what is captured, and the microphone itself is left out.
+        let on = mic || self.board_playing();
         if let Some(call) = &self.call
             && let Some(devices) = &call.devices
         {
             devices.set_capture(on);
         }
+    }
+
+    fn board_playing(&self) -> bool {
+        !self
+            .board
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    }
+
+    /// Plays a sound of the soundboard: into what is sent and here.
+    fn play(&mut self, samples: Arc<Vec<f32>>, volume: f32) {
+        let volume = if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let scaled: Vec<f32> = samples.iter().map(|s| s * volume).collect();
+        {
+            let mut queue = self.board.lock().unwrap_or_else(|e| e.into_inner());
+            // Another sound replaces the one playing.
+            queue.clear();
+            queue.extend(scaled.iter().copied());
+        }
+        self.mixer.stop_local();
+        self.mixer.play_local(&scaled);
+        self.capture();
     }
 
     fn voice_status(&self) {
@@ -2015,6 +2181,23 @@ impl Worker {
                 return;
             }
             Side::PartDone(local, done) => return self.part_done(local, done),
+            Side::Sound(key, decoded, volume) => {
+                match decoded {
+                    Ok(samples) => {
+                        self.decoded.retain(|(k, _)| *k != key);
+                        self.decoded.push((key, samples.clone()));
+                        let over = self.decoded.len().saturating_sub(DECODED);
+                        self.decoded.drain(..over);
+                        if self.call.is_some() {
+                            self.play(samples, volume);
+                        }
+                    }
+                    Err(_) => self.tell(Update::Notice(crate::ui::i18n::t(
+                        "voice.soundboard.failed",
+                    ))),
+                }
+                return;
+            }
             _ => {}
         }
         let Some(call) = &mut self.call else { return };
@@ -2038,12 +2221,17 @@ impl Worker {
                 self.voice_status();
             }
             Side::NeedKeyframe(track) => ask_keyframe(call, track),
-            Side::Prepared(..) | Side::PartDone(..) => {}
+            Side::Prepared(..) | Side::PartDone(..) | Side::Sound(..) => {}
         }
     }
 
     /// Who is how loud, for the window; and once a second for the trace.
     fn levels(&mut self) {
+        let playing = self.board_playing();
+        if self.board_was_playing && !playing {
+            self.capture();
+        }
+        self.board_was_playing = playing;
         let Some(call) = &self.call else { return };
         let mut levels: Vec<(String, f32)> = call
             .tracks

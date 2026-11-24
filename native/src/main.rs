@@ -11,6 +11,7 @@
 mod desktop;
 mod fetch;
 mod net;
+mod sounds;
 mod stage;
 mod store;
 mod ui;

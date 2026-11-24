@@ -151,6 +151,20 @@ impl Default for Prefs {
     }
 }
 
+/// One of this person's own sounds for the soundboard, kept on this
+/// device as the web client keeps them in the browser.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OwnSound {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    /// The file's name in `sounds/`.
+    pub file: String,
+}
+
+/// Sounds of one's own kept, at most.
+pub const MAX_OWN_SOUNDS: usize = 64;
+
 /// Voices whose volume is kept, at most.
 const MAX_VOLUMES: usize = 512;
 
@@ -433,6 +447,76 @@ impl Store {
         write(&self.dir.join("settings.json"), &text)
     }
 
+    /// This person's own sounds, in the order they were added.
+    pub fn own_sounds(&self) -> Vec<OwnSound> {
+        let mut sounds: Vec<OwnSound> = read(&self.dir.join("sounds.json"))
+            .ok()
+            .flatten()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        sounds.retain(|s| safe_file(&s.file) && s.name.chars().count() <= 32);
+        sounds.truncate(MAX_OWN_SOUNDS);
+        sounds
+    }
+
+    fn save_own_sounds(&self, sounds: &[OwnSound]) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(sounds).map_err(|e| e.to_string())?;
+        write(&self.dir.join("sounds.json"), &text)
+    }
+
+    /// Keeps a copy of a sound file among one's own. At most 5 MB, and it
+    /// has to be a sound the server would take.
+    pub fn add_own_sound(&self, from: &Path, name: &str, color: &str) -> Result<OwnSound, String> {
+        let mut sounds = self.own_sounds();
+        if sounds.len() >= MAX_OWN_SOUNDS {
+            return Err("too many sounds".into());
+        }
+        let meta = std::fs::metadata(from).map_err(|e| e.to_string())?;
+        if meta.len() > crate::sounds::MAX_BYTES as u64 {
+            return Err("too large".into());
+        }
+        let data = std::fs::read(from).map_err(|e| e.to_string())?;
+        crate::sounds::decode(&data)?;
+        let id = schatter_core::new_id().map_err(|e| e.to_string())?;
+        let dir = self.dir.join("sounds");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        private(&dir, 0o700);
+        let file = format!("{id}.sound");
+        write_bytes(&dir.join(&file), &data)?;
+        let sound = OwnSound {
+            id,
+            name: name.chars().filter(|c| !c.is_control()).take(32).collect(),
+            color: color.chars().take(7).collect(),
+            file,
+        };
+        sounds.push(sound.clone());
+        self.save_own_sounds(&sounds)?;
+        Ok(sound)
+    }
+
+    pub fn update_own_sound(&self, id: &str, name: &str, color: &str) -> Result<(), String> {
+        let mut sounds = self.own_sounds();
+        if let Some(s) = sounds.iter_mut().find(|s| s.id == id) {
+            s.name = name.chars().filter(|c| !c.is_control()).take(32).collect();
+            s.color = color.chars().take(7).collect();
+        }
+        self.save_own_sounds(&sounds)
+    }
+
+    pub fn remove_own_sound(&self, id: &str) -> Result<(), String> {
+        let mut sounds = self.own_sounds();
+        if let Some(at) = sounds.iter().position(|s| s.id == id) {
+            let gone = sounds.remove(at);
+            let _ = std::fs::remove_file(self.dir.join("sounds").join(gone.file));
+        }
+        self.save_own_sounds(&sounds)
+    }
+
+    /// Where an own sound's file is.
+    pub fn own_sound_path(&self, sound: &OwnSound) -> PathBuf {
+        self.dir.join("sounds").join(&sound.file)
+    }
+
     /// The picture of this person, as it is sent to servers.
     pub fn avatar(&self) -> Option<Vec<u8>> {
         let path = self.dir.join("avatar");
@@ -536,6 +620,14 @@ fn write_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
     }
     private(&tmp, 0o600);
     std::fs::rename(&tmp, path).map_err(fail)
+}
+
+/// A file name of ours: no path, nothing that is not plain.
+fn safe_file(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.')
+        && !name.starts_with('.')
 }
 
 fn private(path: &Path, mode: u32) {

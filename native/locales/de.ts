@@ -18,4 +18,6 @@ export default {
   'native.about.lead': 'Das Desktop-Programm in Rust. Dieselben Server, dieselbe Identität wie im Web-Client.',
   'native.share.screen': 'Der ganze Bildschirm',
   'native.share.monitor': 'Monitor {n} ({size})',
+  'native.sound.ownHere': 'Deine eigenen Klänge bleiben auf diesem Gerät.',
+  'native.sound.editHint': 'Ein Klick gibt einem Klang die nächste Farbe; nach der letzten wird er entfernt. Ein Server-Klang geht an Moderatoren, dann an Admins, dann wird er entfernt.',
 };
