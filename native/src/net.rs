@@ -387,6 +387,9 @@ const CAPTURE_GAP: Duration = Duration::from_millis(200);
 const UPLOADS_AT_ONCE: usize = 2;
 /// Uploads known at once, running or waiting.
 const MAX_UPLOADS: usize = 64;
+/// The most a download may be, whatever the server says it takes: the
+/// file is held in memory until its hash is checked.
+const MAX_DOWNLOAD: u64 = 2 << 30;
 /// How long the server has to hand out a ticket for an upload.
 const TICKET_WITHIN: Duration = Duration::from_secs(15);
 
@@ -546,7 +549,9 @@ enum Side {
     /// An encoded frame of the screen's sound (20 ms, stereo).
     #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
     ScreenSound(Vec<u8>),
-    ShareFailed(String),
+    /// A share ended with an error; which one is told by its `stop`, so
+    /// that one stopped before does not end the next.
+    ShareFailed(Arc<AtomicBool>, String),
     /// A picture of this track did not decode.
     NeedKeyframe(TrackId),
     /// An upload is ready to be begun: its file read and hashed.
@@ -1826,7 +1831,7 @@ impl Worker {
             schatter_core::http::encode(&fetch::safe_name(&name)),
             schatter_core::http::encode(&conn.file_key)
         );
-        let max = usize::try_from(conn.limits.upload.max(64 << 20)).unwrap_or(usize::MAX);
+        let max = download_cap(conn.limits.upload);
         let updates = self.updates.clone();
         tokio::spawn(async move {
             let limits = schatter_core::http::Limits::new(max, Duration::from_secs(600));
@@ -2450,7 +2455,14 @@ impl Worker {
                     call.call.send_screen_audio(&frame, 960);
                 }
             }
-            Side::ShareFailed(why) => {
+            Side::ShareFailed(of, why) => {
+                if !call
+                    .share
+                    .as_ref()
+                    .is_some_and(|s| Arc::ptr_eq(&s.stop, &of))
+                {
+                    return;
+                }
                 call.share = None;
                 self.stage.remove(OWN_SCREEN);
                 self.want_share = false;
@@ -2650,7 +2662,7 @@ fn share_on_a_thread(
         let side = side.clone();
         move || {
             let fail = |why: String| {
-                let _ = side.blocking_send(Side::ShareFailed(why));
+                let _ = side.blocking_send(Side::ShareFailed(stop.clone(), why));
             };
             // Under Wayland (or when asked for) the desktop's portal lets
             // the person choose; elsewhere the X11 screen, a monitor or a
@@ -2720,9 +2732,15 @@ fn share_on_a_thread(
         }
     });
     if let Err(e) = spawned {
-        let _ = side.try_send(Side::ShareFailed(e.to_string()));
+        let _ = side.try_send(Side::ShareFailed(share.stop.clone(), e.to_string()));
     }
     share
+}
+
+/// How much of a file is read: what the server takes in an upload, at
+/// least 64 MiB and at most [`MAX_DOWNLOAD`].
+fn download_cap(upload: u64) -> usize {
+    usize::try_from(upload.clamp(64 << 20, MAX_DOWNLOAD)).unwrap_or(usize::MAX)
 }
 
 /// A number in 0..1 that differs from call to call, for spreading out
@@ -2743,6 +2761,13 @@ mod tests {
     use clap::Parser;
     use schatter_server::config::Config;
     use std::time::Duration;
+
+    #[test]
+    fn a_server_cannot_make_a_download_endless() {
+        assert_eq!(download_cap(0), 64 << 20);
+        assert_eq!(download_cap(100 << 20), 100 << 20);
+        assert_eq!(download_cap(u64::MAX), (2usize << 30));
+    }
 
     async fn server(dir: &std::path::Path) -> (String, Option<String>) {
         let args = [
