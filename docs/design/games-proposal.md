@@ -28,6 +28,15 @@ statement about a library names where it was checked; what could not be checked 
 >   tables are off; hot-seat at one window (Ctrl+Shift+P) stays. `native/tests/e2e.rs` plays
 >   the program against the core with the same host and module over a real server, with the
 >   same hash after every shot, and switches tables off mid-game.
+> - In the web client (step 2 of §8.2): the same module, copied into `client/src/lib/game` by
+>   `games/pool/build.sh` (whose `--check` compares the copies), run in a dedicated worker on the
+>   browser's engine with the six imports in TypeScript; the shape list on a 2D canvas, the
+>   sounds made as the native host makes them, the table frames in `protocol.ts`, the identity
+>   kept on the page (the worker never has it). A browser has no fuel: a worker not heard from
+>   for 3 s is ended. Owners and admins switch tables from the server settings or the games bar.
+>   `client/scripts/game.check.mjs` holds Node's hashes to wasmi's, `e2e/smoke.mjs` plays three
+>   browsers at one table, and `native/interop.mjs` the browser against the program, with the
+>   same hash after every shot.
 >
 > Measured: wasmi takes about 130 000 units of fuel for the dearest millisecond of a break
 > (about 28 µs in a release build here); a call may take 20 million (about 4 ms). The native
@@ -35,7 +44,7 @@ statement about a library names where it was checked; what could not be checked 
 >
 > Not there: watchers who come late and catching up from a log (§7.4: a gap in a sender's
 > numbers stops the game, and so does a lost connection), a clock per turn, the
-> commit-and-reveal helper, posting the result (§7.5), the web client.
+> commit-and-reveal helper, posting the result (§7.5); in the native client, a switch for tables.
 
 ## 0. In short
 
@@ -687,7 +696,7 @@ also edit it to say the game is over, with the edit that exists (`schatter-edit-
 They see the invitation's text and the result if someone posts it, nothing else: table frames go
 only to clients at a table, and both the core and the web client skip frame types they do not
 know (`core/src/wire.rs:873-876`, `client/src/lib/server.svelte.ts:860`). A server without the
-`table` feature: the native client does not offer games there and says why on an invitation card.
+`table` feature: neither client offers games there, and both say why on an invitation card.
 
 ## 8. A first step that is small
 

@@ -235,7 +235,7 @@ impl Invitation {
     /// The text of that message, for clients without games.
     pub fn text(&self, from: &str) -> String {
         format!(
-            "{from} invites you to a game of pool ({} players). Join it from the Schatter desktop program.",
+            "{from} invites you to a game of pool ({} players). Join it from Schatter, on the web or the desktop program.",
             self.seats
         )
     }

@@ -7,5 +7,6 @@ import dialogs from './dialogs';
 import people from './people';
 import files from './files';
 import voice from './voice';
+import games from './games';
 
-export default { ...common, ...core, ...chat, ...settings, ...sidebar, ...dialogs, ...people, ...files, ...voice };
+export default { ...common, ...core, ...chat, ...settings, ...sidebar, ...dialogs, ...people, ...files, ...voice, ...games };

@@ -1,0 +1,37 @@
+import type en from '../en/games';
+
+const de: Record<keyof typeof en, string> = {
+  'games.playHere': 'Pool spielen (zu zweit an diesem Fenster)',
+  'games.invite': 'Diesen Kanal zu Pool einladen',
+  'games.close': 'Spiel schließen',
+  'games.waitingJoin': 'An deinem Tisch: warten, bis jemand beitritt …',
+  'games.leave': 'Tisch verlassen',
+  'games.off': 'Spiele mit anderen sind auf diesem Server abgeschaltet.',
+  'games.switchOn': 'Tische einschalten',
+  'games.join': 'Mitspielen',
+  'games.note.off': 'Spiele sind auf diesem Server abgeschaltet.',
+  'games.note.missing': 'Diese Version von Schatter hat dieses Spiel nicht.',
+  'games.note.mine': 'Deine Einladung.',
+  'games.note.here': 'Du sitzt an diesem Tisch.',
+  'games.invitationText': '{name} lädt dich zu einer Partie Pool ein ({seats} Spieler). Mitspielen kannst du in Schatter, im Browser oder im Desktop-Programm.',
+  'games.hotSeat': 'Pool: zu zweit an diesem Fenster',
+  'games.with': 'Pool mit {names}',
+  'games.watching': 'Pool zuschauen: {names}',
+  'games.aim': 'Mit dem Zeiger zielen, dann drücken und zurückziehen; oder ← → zum Zielen, ↑ ↓ oder das Mausrad für die Kraft, Leertaste zum Stoßen.',
+  'games.seatTurn': 'Spieler {n} ist am Stoß: {aim}',
+  'games.yourShot': 'Dein Stoß: {aim}',
+  'games.rolling': 'Die Kugeln rollen …',
+  'games.waiting': 'Warte auf den anderen Spieler …',
+  'games.starting': 'Das Spiel beginnt …',
+  'games.soundOn': 'Ton an',
+  'games.soundOff': 'Ton aus',
+  'games.table': 'Der Pooltisch',
+  'games.ended.lost': 'Die Verbindung ist abgerissen und mit ihr das Spiel.',
+  'games.ended.off': 'Spiele wurden auf diesem Server abgeschaltet. Das Spiel ist zu Ende.',
+  'games.ended.closed': 'Der Tisch ist aufgelöst.',
+  'games.ended.removed': 'Der Server wurde aus der Liste genommen.',
+  'games.ended.failed': 'Das Spiel wurde angehalten: Es ist fehlgeschlagen.',
+  'games.ended.stuck': 'Das Spiel wurde angehalten: Es hat zu lange gerechnet, ohne zu antworten.',
+};
+
+export default de;

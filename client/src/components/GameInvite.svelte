@@ -1,0 +1,51 @@
+<script lang="ts">
+  // Under a message that carries an invitation to a game: a button to join,
+  // or why there is none. Only one its author signed is an invitation: the
+  // server could otherwise invite in anyone's name.
+  import { app } from '../lib/app.svelte';
+  import { t } from '../lib/i18n.svelte';
+  import { playable, readInvitation } from '../lib/game/invitation';
+  import type { ServerConn, UiMessage } from '../lib/server.svelte';
+
+  let { conn, m }: { conn: ServerConn; m: UiMessage } = $props();
+
+  const invitation = $derived(m.verified === true && !m.pending ? readInvitation(m.meta) : null);
+
+  // Which game this client has is known once the module is loaded.
+  $effect(() => {
+    if (invitation && app.poolHash === null) void app.loadGame();
+  });
+
+  const note = $derived.by(() => {
+    if (!invitation) return null;
+    if (!conn.has('table')) return t('games.note.off');
+    if (app.poolHash !== null && !playable(invitation, app.poolHash)) return t('games.note.missing');
+    if (m.author === conn.me?.id) return t('games.note.mine');
+    if (app.atTableOf(conn, invitation.table)) return t('games.note.here');
+    return null;
+  });
+</script>
+
+{#if invitation}
+  <div class="invite" data-testid="game-invitation" data-table={invitation.table}>
+    {#if note}
+      <span class="hint">{note}</span>
+    {:else}
+      <button
+        class="btn primary"
+        data-testid="game-join"
+        disabled={app.poolHash === null}
+        onclick={() => app.joinTable(conn, invitation.table, invitation.channel)}
+      >
+        {t('games.join')}
+      </button>
+    {/if}
+  </div>
+{/if}
+
+<style>
+  .invite {
+    display: flex;
+    padding-top: var(--s1);
+  }
+</style>

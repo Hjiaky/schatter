@@ -27,6 +27,7 @@
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import Attachments from './Attachments.svelte';
+  import GameInvite from './GameInvite.svelte';
   import Ephemeral from './Ephemeral.svelte';
   import ScreenStage from './ScreenStage.svelte';
   import T from './T.svelte';
@@ -752,6 +753,7 @@
             </button>
           {/if}
           <Attachments {conn} message={m} />
+          <GameInvite {conn} {m} />
           {#if m.reactions?.length}
             <div class="reactions">
               {#each m.reactions as r (r.e)}

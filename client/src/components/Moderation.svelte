@@ -179,6 +179,8 @@
         if (!given(a.name) && a.invites_by === 'member') return t('dialogs.audit.invitesByMember');
         if (!given(a.name) && a.invites_by === 'mod') return t('dialogs.audit.invitesByMod');
         return t('dialogs.audit.serverChange');
+      case 'tables':
+        return a.on ? t('dialogs.audit.tablesOn') : t('dialogs.audit.tablesOff');
       case 'file_move':
         return t('dialogs.audit.fileMove', {
           from: String(a.from),
