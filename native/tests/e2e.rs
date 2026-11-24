@@ -754,6 +754,10 @@ async fn the_program_from_the_outside() {
         l == "TRACE voice closed moved"
     })
     .await;
+    app.expect(&mut bot, "being told why", |l| {
+        l == "TRACE notice Voice was taken over by another of your devices."
+    })
+    .await;
     // It must not take the call back: for three seconds the other device
     // keeps it, and this one stays out.
     let kept = tokio::time::timeout(Duration::from_secs(3), async {

@@ -2344,11 +2344,25 @@ impl Worker {
                     self.rejoin_at = Some(tokio::time::Instant::now() + wait);
                 } else {
                     self.forget_voice();
-                    self.tell(Update::Notice(match why.as_str() {
-                        "moved" => "You joined voice from another device.".into(),
-                        "timeout" => "Voice could not be connected.".into(),
-                        _ => format!("Voice ended: {why}"),
-                    }));
+                    // As the web client says it (`CLOSED_ON_PURPOSE`); a ban
+                    // ends the whole connection, which says so itself.
+                    use crate::ui::i18n::{t, tp};
+                    let notice = match why.as_str() {
+                        "moved" => Some(t("voice.closed.moved")),
+                        "channel_deleted" => Some(t("voice.closed.channelDeleted")),
+                        "kicked" => Some(t("voice.closed.kicked")),
+                        "timed_out" => Some(t("voice.closed.timedOut")),
+                        "no_access" => Some(t("voice.closed.noAccess")),
+                        "banned" => None,
+                        "timeout" => Some(t("voice.err.connectFailed")),
+                        _ => {
+                            let reason: String = why.chars().take(80).collect();
+                            Some(tp("voice.err.closed", &[("reason", &reason)]))
+                        }
+                    };
+                    if let Some(notice) = notice {
+                        self.tell(Update::Notice(notice));
+                    }
                 }
                 self.voice_status();
             }

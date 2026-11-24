@@ -386,6 +386,8 @@ pub struct Client {
     /// Whether the soundboard is open, and in edit mode.
     board_open: bool,
     board_edit: bool,
+    /// The sound being changed in the soundboard, and the field for its name.
+    board_pad: Option<(soundboard::Pad, Entity<TextInput>)>,
     /// Whether the window is in front: only then is what it shows read.
     window_active: bool,
     /// Whether the line to write in was given the focus since a channel
@@ -608,6 +610,7 @@ impl Client {
             desk,
             keep_in_tray: keep_in_tray.clone(),
             board_edit: false,
+            board_pad: None,
             welcome,
             _subscriptions: subscriptions,
         };
@@ -754,6 +757,7 @@ impl Client {
             selection: th.accent_soft,
         };
         let mut fields = vec![self.composer.clone(), self.welcome.clone()];
+        fields.extend(self.board_pad.iter().map(|(_, f)| f.clone()));
         fields.extend(self.dialog_fields());
         for field in fields {
             field.update(cx, |f, cx| f.set_style(style.clone(), cx));
@@ -1008,6 +1012,23 @@ impl Client {
             s.dm_open = ready.dm_open;
             s.soundboard = ready.soundboard.clone();
             s.storage = ready.storage;
+            if trace {
+                let sounds: Vec<String> = ready
+                    .soundboard
+                    .sounds
+                    .iter()
+                    .take(20)
+                    .map(|s| {
+                        format!(
+                            "{}:{:?}:{}",
+                            s.name,
+                            s.role,
+                            s.color.as_deref().unwrap_or("-")
+                        )
+                    })
+                    .collect();
+                println!("TRACE sounds {}", sounds.join(" "));
+            }
         }
         let mut notify: Option<(String, String, String)> = None;
         match &frame {

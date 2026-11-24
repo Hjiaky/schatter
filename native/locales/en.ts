@@ -23,6 +23,6 @@ export default {
   'native.share.screen': 'The whole screen',
   'native.share.monitor': 'Monitor {n} ({size})',
   'native.sound.ownHere': 'Your own sounds stay on this device.',
-  'native.sound.editHint': 'A click gives a sound the next colour; after the last one it is taken away. A server sound is given to moderators, then admins, then taken away.',
+  'native.sound.editHint': 'Click a sound to rename it, give it a colour or take it away.',
   'native.share.portal': 'What you choose when you start sharing (your desktop asks)',
 };

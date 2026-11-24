@@ -11,6 +11,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
+use base64::Engine;
 use clap::Parser;
 use schatter_core::wire::{Action, ChannelKind, Frame, Request, Role};
 use schatter_core::{Event, Identity, Options, Session};
@@ -382,6 +383,86 @@ async fn the_window_with_something_in_it() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-15-moved");
     xdotool(&["key", "Escape"]);
+
+    // The soundboard: Olivia puts a sound on the server, makes Mo an
+    // admin, and Mo joins voice and changes it.
+    session
+        .act(&Action::Role {
+            user: mo_id.clone(),
+            role: Role::Admin,
+        })
+        .await
+        .unwrap();
+    session
+        .request(Request::SoundAdd {
+            name: "Bell".into(),
+            color: None,
+            role: Role::Member,
+            data: base64::engine::general_purpose::STANDARD.encode(wav()),
+        })
+        .await
+        .unwrap();
+    xdotool(&["key", "ctrl+j"]);
+    app.expect("voice", |l| l == "TRACE voice connected").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    screenshot("look-16-voice");
+    click(307, 777);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("look-17-board");
+    click(339, 299);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    click(220, 570);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-17b-pad");
+    xdotool(&["key", "End"]);
+    xdotool(&["type", "--delay", "10", " ring"]);
+    xdotool(&["key", "Return"]);
+    app.expect("the sound renamed", |l| {
+        l == "TRACE sounds Bell ring:Member:-"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-18-sound-editor");
+    click(323, 292);
+    app.expect("the sound in blue", |l| {
+        l == "TRACE sounds Bell ring:Member:#44689c"
+    })
+    .await;
+    click(200, 411);
+    app.expect("the sound for moderators", |l| {
+        l == "TRACE sounds Bell ring:Mod:#44689c"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    screenshot("look-19-sound-changed");
+    click(367, 465);
+    app.expect("the sound gone", |l| l.trim_end() == "TRACE sounds")
+        .await;
+}
+
+/// Half a second of a tone, as a WAV: a sound for the soundboard.
+fn wav() -> Vec<u8> {
+    let rate = 48_000u32;
+    let pcm: Vec<u8> = (0..rate / 2)
+        .flat_map(|i| {
+            (((i as f32 * 880.0 * std::f32::consts::TAU / rate as f32).sin() * 8000.0) as i16)
+                .to_le_bytes()
+        })
+        .collect();
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
+    out.extend_from_slice(&pcm);
+    out
 }
 
 fn click(x: u32, y: u32) {

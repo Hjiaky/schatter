@@ -708,15 +708,19 @@ impl Client {
         } else {
             t("native.gate.always")
         };
+        // The mode and how readily it opens on one line, the noise filter
+        // on the next.
         let mut row = div()
             .flex()
-            .flex_wrap()
             .items_center()
+            .justify_between()
             .gap(S1)
             .text_size(FS_S)
             .child(
-                parts::small_btn("gate", mode, parts::Kind::Quiet, cx).on_click(cx.listener(
-                    |this, _, window, cx| {
+                parts::small_btn("gate", mode, parts::Kind::Quiet, cx)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .on_click(cx.listener(|this, _, window, cx| {
                         if this.prefs.push_to_talk {
                             this.prefs.push_to_talk = false;
                             this.save_prefs();
@@ -728,23 +732,26 @@ impl Client {
                         } else {
                             window.dispatch_action(Box::new(super::ToggleGate), cx)
                         }
-                    },
-                )),
+                    })),
             );
         if gate.mode == Mode::Voice && !ptt {
             let sensitivity = gate.sensitivity;
-            row = row
+            let steps = div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(S1)
                 .child(
-                    parts::small_btn("less-sensitive", "−", parts::Kind::Quiet, cx).on_click(
-                        cx.listener(move |this, _, _, cx| {
+                    parts::small_btn("less-sensitive", "−", parts::Kind::Quiet, cx)
+                        .px(S2)
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             let sensitivity = sensitivity.saturating_sub(1);
                             this.set_gate(Settings {
                                 sensitivity,
                                 ..this.gate
                             });
                             cx.notify();
-                        }),
-                    ),
+                        })),
                 )
                 .child(
                     div()
@@ -754,37 +761,43 @@ impl Client {
                         ))),
                 )
                 .child(
-                    parts::small_btn("more-sensitive", "+", parts::Kind::Quiet, cx).on_click(
-                        cx.listener(move |this, _, _, cx| {
+                    parts::small_btn("more-sensitive", "+", parts::Kind::Quiet, cx)
+                        .px(S2)
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             let sensitivity = (sensitivity + 1).min(MAX_SENSITIVITY);
                             this.set_gate(Settings {
                                 sensitivity,
                                 ..this.gate
                             });
                             cx.notify();
-                        }),
-                    ),
+                        })),
                 );
+            row = row.child(steps);
         }
-        row.child(
-            parts::small_btn(
-                "clean",
-                if gate.clean {
-                    t("native.gate.cleanOn")
-                } else {
-                    t("native.gate.cleanOff")
-                },
-                parts::Kind::Quiet,
-                cx,
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .child(row.w_full())
+            .child(
+                parts::small_btn(
+                    "clean",
+                    if gate.clean {
+                        t("native.gate.cleanOn")
+                    } else {
+                        t("native.gate.cleanOff")
+                    },
+                    parts::Kind::Quiet,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_gate(Settings {
+                        clean: !this.gate.clean,
+                        ..this.gate
+                    });
+                    cx.notify();
+                })),
             )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.set_gate(Settings {
-                    clean: !this.gate.clean,
-                    ..this.gate
-                });
-                cx.notify();
-            })),
-        )
     }
 
     /// Oneself, at the foot of the column: opens the settings.
