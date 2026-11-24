@@ -4,7 +4,7 @@ export default {
   'people.group.offline': 'Offline',
   'people.role.owner': 'owner',
   'people.role.admin': 'admin',
-  'people.role.mod': 'mod',
+  'people.role.mod': 'moderator',
   'people.role.member': 'member',
   'people.timedOut': 'timed out',
   'people.nameYou': '{name} (you)',
