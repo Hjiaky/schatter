@@ -6,6 +6,7 @@
   import ConnState from './components/ConnState.svelte';
   import Dialogs from './components/Dialogs.svelte';
   import Members from './components/Members.svelte';
+  import Pokes from './components/Pokes.svelte';
   import ServerRail from './components/ServerRail.svelte';
   import Sidebar from './components/Sidebar.svelte';
   import T from './components/T.svelte';
@@ -98,6 +99,8 @@
     <button class="btn" onclick={() => app.putOffUpdate()}>{t('sidebar.app.later')}</button>
   </p>
 {/if}
+
+<Pokes />
 
 <Dialogs />
 

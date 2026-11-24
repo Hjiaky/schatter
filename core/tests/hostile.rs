@@ -387,6 +387,137 @@ async fn nobody_has_words_put_in_their_mouth() {
 }
 
 #[tokio::test]
+async fn a_poke_is_from_whoever_signed_it_and_for_whom_they_signed_it() {
+    let mia = Identity::generate("Mia").unwrap();
+    let mia_id = mia.id().to_owned();
+    let options = server(move |mut ws| async move {
+        let key = me();
+        let user = handshake(&mut ws, &key).await;
+        let poke = |from: &str, text: &str, sig: &str| {
+            json!({"t": "poke", "from": from, "id": "pok0000000000000001", "ts": 5,
+                   "text": text, "sig": sig})
+        };
+        let signed = |to: &str, text: &str| {
+            mia.sign(&schatter_proto::poke_payload(
+                key.id(),
+                to,
+                "pok0000000000000001",
+                5,
+                text,
+            ))
+        };
+        // In Mia's name, signed by the server; and Mia's, made for someone else.
+        let by_server = key.sign(&schatter_proto::poke_payload(
+            key.id(),
+            &user,
+            "pok0000000000000001",
+            5,
+            "hi",
+        ));
+        say(&mut ws, poke(mia.id(), "hi", &by_server)).await;
+        say(&mut ws, poke(mia.id(), "hi", &signed(key.id(), "hi"))).await;
+        // Mia's own, and for this user, but no line.
+        let long = "x".repeat(101);
+        say(&mut ws, poke(mia.id(), &long, &signed(&user, &long))).await;
+        for text in ["two\nlines", "two\u{2028}lines", "\u{202e}gnp.exe"] {
+            say(&mut ws, poke(mia.id(), text, &signed(&user, text))).await;
+        }
+        // And one as it should be.
+        say(&mut ws, poke(mia.id(), "hi", &signed(&user, "hi"))).await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, _) = connect(&options).await.unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            next(&mut session).await,
+            Event::Forged {
+                what: "poke",
+                user: mia_id.clone()
+            }
+        );
+    }
+    for _ in 0..4 {
+        match next(&mut session).await {
+            Event::Unreadable(_) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    match next(&mut session).await {
+        Event::Frame(Frame::Poke { from, text, .. }) => {
+            assert_eq!((from, text), (mia_id, "hi".into()))
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn ephemeral_messages_are_their_authors_and_of_now() {
+    let victim = me();
+    let author = victim.clone();
+    let options = server(move |mut ws| async move {
+        let key = me();
+        handshake(&mut ws, &key).await;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let eph = |ts: i64, ttl: u32, content: &str, by: &Identity| {
+            let sig = by.sign(&schatter_proto::ephemeral_payload(
+                key.id(),
+                "c",
+                "eph0000000000000001",
+                ts,
+                ttl,
+                "",
+                content,
+            ));
+            json!({"t": "eph", "e": {"id": "eph0000000000000001", "channel": "c",
+                   "author": author.id(), "ts": ts, "ttl": ttl, "content": content,
+                   "sig": sig, "at": now}})
+        };
+        // In the victim's name, signed by the server.
+        say(&mut ws, eph(now, 60, "I never said this", &key)).await;
+        // The victim's own words, but signed for other words.
+        let mut moved = eph(now, 60, "yes", &author);
+        moved["e"]["content"] = json!("no");
+        say(&mut ws, moved).await;
+        // Theirs, but long ago, from far ahead, or to be shown longer than
+        // it was signed for.
+        say(&mut ws, eph(now - 3_600_000, 60, "old", &author)).await;
+        say(&mut ws, eph(now + 3_600_000, 60, "ahead", &author)).await;
+        let mut longer = eph(now, 60, "short", &author);
+        longer["e"]["ttl"] = json!(3600);
+        say(&mut ws, longer).await;
+        // Theirs, of now: passed on.
+        say(&mut ws, eph(now, 60, "the code is 4711", &author)).await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, _) = connect(&options).await.unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            next(&mut session).await,
+            Event::Forged {
+                what: "eph",
+                user: victim.id().to_owned()
+            }
+        );
+    }
+    for _ in 0..2 {
+        assert!(matches!(next(&mut session).await, Event::Unreadable(_)));
+    }
+    assert!(matches!(
+        next(&mut session).await,
+        Event::Forged { what: "eph", .. }
+    ));
+    match next(&mut session).await {
+        Event::Frame(Frame::Eph { e }) => assert_eq!(e.content, "the code is 4711"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn nonsense_after_the_login_is_dropped_until_it_is_all_there_is() {
     let options = server(|mut ws| async move {
         handshake(&mut ws, &me()).await;
@@ -525,6 +656,142 @@ async fn a_voice_connection_a_server_breaks_ends_alone() {
             next(&mut session).await,
             Event::Frame(Frame::Invite { code: "abc".into() })
         );
+    }
+}
+
+#[tokio::test]
+async fn reactions_on_a_message_have_an_end() {
+    let options = server(move |mut ws| async move {
+        let key = me();
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                   "sig": key.sign(&proof)}),
+        )
+        .await;
+        let auth = hear(&mut ws).await;
+        let user = auth["user"].as_str().unwrap().to_owned();
+        let mut ready = ready(key.id(), &user);
+        ready["channels"] = json!([{"id": "c", "name": "c", "kind": "text"}]);
+        say(&mut ws, ready).await;
+        say(
+            &mut ws,
+            json!({"t": "message", "m": {
+                "seq": 1, "id": "msg0000000000000001", "channel": "c", "author": user,
+                "content": "hi", "ts": 5, "at": 5, "sig": ""}}),
+        )
+        .await;
+        // Every reaction signed by someone, each a different one, and one
+        // that is far too long to be an emoji.
+        let long = "x".repeat(1000);
+        for n in 0..201 {
+            let reactor = me();
+            let emoji = if n == 200 {
+                long.clone()
+            } else {
+                format!("e{n}")
+            };
+            let sig = reactor.sign(&schatter_proto::react_payload(
+                key.id(),
+                "c",
+                "msg0000000000000001",
+                5,
+                true,
+                &emoji,
+            ));
+            say(
+                &mut ws,
+                json!({"t": "reaction", "channel": "c", "id": "msg0000000000000001",
+                       "user": reactor.id(), "emoji": emoji, "on": true, "ts": 5, "sig": sig}),
+            )
+            .await;
+        }
+        park(ws).await;
+    })
+    .await;
+    let (mut session, ready) = connect(&options).await.unwrap();
+    let mut state = schatter_core::State::new(ready);
+    for _ in 0..202 {
+        if let Event::Frame(frame) = next(&mut session).await {
+            state.apply(&frame);
+        }
+    }
+    let log = state.log("c").unwrap();
+    let reactions = &log.messages[0].reactions;
+    assert_eq!(reactions.len(), schatter_core::state::MAX_REACTIONS);
+    assert!(
+        reactions
+            .iter()
+            .all(|r| r.e.len() <= schatter_core::state::MAX_EMOJI)
+    );
+}
+
+/// A server that pages back and forth past the bound, claims there is more
+/// after where there is none and none where there is, and sends live
+/// messages in between: the log stays within its bound, and a message that
+/// would sit after a gap is not put in.
+#[tokio::test]
+async fn paging_back_and_forth_keeps_the_log_within_its_bound() {
+    const PAGES: i64 = 60;
+    let options = server(move |mut ws| async move {
+        let key = me();
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                   "sig": key.sign(&proof)}),
+        )
+        .await;
+        let auth = hear(&mut ws).await;
+        let user = auth["user"].as_str().unwrap().to_owned();
+        let mut ready = ready(key.id(), &user);
+        ready["channels"] = json!([{"id": "c", "name": "c", "kind": "text"}]);
+        say(&mut ws, ready).await;
+        let message = |seq: i64| {
+            json!({"seq": seq, "id": format!("msg{seq:016}"), "channel": "c", "author": user,
+                   "content": "x", "ts": 5, "at": 5, "sig": ""})
+        };
+        // Pages of 100: back from 10 000 to far below, then forward, then
+        // back again, with whatever "more" and "more_after" it likes.
+        let mut starts: Vec<i64> = (0..PAGES / 2).map(|n| 10_000 - n * 100).collect();
+        starts.extend((0..PAGES / 2).map(|n| 7_000 + n * 100));
+        for (n, start) in starts.into_iter().enumerate() {
+            let messages: Vec<_> = (start..start + 100).map(message).collect();
+            say(
+                &mut ws,
+                json!({"t": "history", "channel": "c", "messages": messages,
+                       "more": n % 3 != 0, "more_after": n % 2 == 0}),
+            )
+            .await;
+            say(
+                &mut ws,
+                json!({"t": "message", "m": message(20_000 + n as i64)}),
+            )
+            .await;
+        }
+        park(ws).await;
+    })
+    .await;
+    let (mut session, ready) = connect(&options).await.unwrap();
+    let mut state = schatter_core::State::new(ready);
+    for _ in 0..PAGES * 2 {
+        if let Event::Frame(frame) = next(&mut session).await {
+            state.apply(&frame);
+            let log = state.log("c").unwrap();
+            assert!(log.messages.len() <= schatter_core::state::MAX_LOG);
+            assert!(log.messages.windows(2).all(|w| w[0].seq < w[1].seq));
+            if log.more_after {
+                assert!(
+                    log.messages.iter().all(|m| m.seq < 20_000),
+                    "a message after a gap"
+                );
+            }
+        }
     }
 }
 

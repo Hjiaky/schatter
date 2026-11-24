@@ -8,14 +8,18 @@
 //! - [`State`]: what a client knows about a server, kept up from the frames.
 //! - [`wire`]: the frames of the protocol.
 //! - [`verify`]: the signature checks, for whoever keeps messages.
+//! - [`ephemeral`]: messages kept by nobody, and their files on the way in.
 //! - [`voice`]: a voice connection: microphone, the others' voices, screens.
+//! - [`http`]: plain HTTP to a server, for pictures, files and uploads.
 //!
 //! The server is trusted no further than it trusts a client. Nothing a
 //! server, a network or a file hands this crate makes it panic; everything
 //! it keeps has an end; what goes wrong comes back as an [`Error`].
 
 mod address;
+pub mod ephemeral;
 mod error;
+pub mod http;
 mod identity;
 mod session;
 pub mod state;
@@ -27,5 +31,5 @@ pub mod wire;
 pub use address::Address;
 pub use error::{Error, Result};
 pub use identity::Identity;
-pub use session::{Closed, Event, Handle, Options, Session, Timeouts};
+pub use session::{Closed, Event, Handle, Options, Session, Timeouts, new_id};
 pub use state::State;

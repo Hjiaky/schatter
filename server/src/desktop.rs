@@ -1,5 +1,7 @@
 //! The desktop app packages the operator put in `{data_dir}/desktop`, found
-//! once at start. Only what the scan lists is ever served.
+//! once at start: the desktop app's (`Schatter-…`) and the native client's
+//! (`schatter-native-…`, as its release workflow names them). Only what the
+//! scan lists is ever served.
 
 use std::io::Read;
 use std::path::Path;
@@ -54,12 +56,33 @@ fn parse_version(v: &str) -> Option<[u64; 3]> {
     parts.next().is_none().then_some(out)
 }
 
-/// (version, is_windows) of a file name that is a package.
-fn package_name(name: &str) -> Option<(&str, bool)> {
-    let rest = name.strip_prefix("Schatter-")?;
-    let (v, windows) = match rest.strip_suffix(".AppImage") {
-        Some(v) => (v, false),
-        None => (rest.strip_suffix("-setup.exe")?, true),
+/// Which program a package is of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The desktop app around the web client: `Schatter-<v>.AppImage`,
+    /// `Schatter-<v>-setup.exe`.
+    App,
+    /// The native client: `schatter-native-<v>-x86_64.AppImage`,
+    /// `schatter-native-<v>-windows-x86_64-setup.exe`.
+    Native,
+}
+
+/// (version, is_windows) of a file name that is a package of `kind`.
+fn package_name(name: &str, kind: Kind) -> Option<(&str, bool)> {
+    let (prefix, linux, windows) = match kind {
+        Kind::App => ("Schatter-", ".AppImage", "-setup.exe"),
+        Kind::Native => (
+            "schatter-native-",
+            "-x86_64.AppImage",
+            "-windows-x86_64-setup.exe",
+        ),
+    };
+    let rest = name.strip_prefix(prefix)?;
+    // The Windows suffix first: it does not end like the Linux one, but a
+    // version must not swallow part of a suffix either way.
+    let (v, windows) = match rest.strip_suffix(windows) {
+        Some(v) => (v, true),
+        None => (rest.strip_suffix(linux)?, false),
     };
     parse_version(v)?;
     Some((v, windows))
@@ -86,15 +109,20 @@ fn package(dir: &Path, file: &str) -> Option<Package> {
     })
 }
 
-/// Reads `dir` once. `None` when there is no package. Symlinks and
-/// directories are ignored.
+/// Reads `dir` once for the desktop app. `None` when there is no package.
+/// Symlinks and directories are ignored.
 pub fn scan(dir: &Path) -> Option<Desktop> {
+    scan_kind(dir, Kind::App)
+}
+
+/// Reads `dir` once for packages of `kind`.
+pub fn scan_kind(dir: &Path, kind: Kind) -> Option<Desktop> {
     let mut found: Vec<(String, [u64; 3], bool)> = Vec::new();
     for entry in std::fs::read_dir(dir).ok()?.flatten() {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        let Some((v, windows)) = package_name(&name) else {
+        let Some((v, windows)) = package_name(&name, kind) else {
             continue;
         };
         if entry.file_type().is_ok_and(|t| t.is_file()) {
@@ -174,6 +202,31 @@ mod tests {
         std::fs::write(d.join("Schatter-0.1.0.AppImage"), b"x").unwrap();
         std::fs::create_dir(d.join("Schatter-1.0.0.AppImage")).unwrap();
         assert_eq!(scan(&d).unwrap().version, "0.1.0");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_native_client_is_listed_apart() {
+        let d = dir();
+        for n in [
+            "Schatter-0.3.0.AppImage",
+            "schatter-native-0.1.0-x86_64.AppImage",
+            "schatter-native-0.2.0-windows-x86_64-setup.exe",
+            "schatter-native-0.1.0-rc.2-x86_64.AppImage",
+            "schatter-native-9.9.9-windows-x86_64.exe",
+            "schatter-native-9.9.9.AppImage",
+        ] {
+            std::fs::write(d.join(n), b"x").unwrap();
+        }
+        let app = scan(&d).unwrap();
+        assert_eq!(app.version, "0.3.0");
+        let native = scan_kind(&d, Kind::Native).unwrap();
+        assert_eq!(native.version, "0.2.0");
+        assert!(native.linux.is_none());
+        assert_eq!(
+            native.windows.unwrap().file,
+            "schatter-native-0.2.0-windows-x86_64-setup.exe"
+        );
         std::fs::remove_dir_all(d).unwrap();
     }
 

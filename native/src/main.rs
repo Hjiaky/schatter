@@ -8,8 +8,22 @@
 //! Without arguments it goes to the server it used last, or asks. With
 //! `--trace` it prints what happens, one line each, for tests.
 
+// A window and no console on Windows; a debug build keeps the console.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod desktop;
+mod fetch;
 mod net;
+mod offer;
 mod play;
+#[cfg(target_os = "linux")]
+mod share_sound;
+#[cfg(windows)]
+mod share_sound {
+    //! The screen's sound on Windows: WASAPI's loopback, in the audio crate.
+    pub use schatter_audio::ShareSound;
+}
+mod sounds;
 mod stage;
 mod store;
 mod ui;
@@ -90,11 +104,13 @@ fn gate_from_env(saved: schatter_gate::Settings, value: Option<&str>) -> schatte
         Some("off") => Settings {
             mode: Mode::Always,
             clean: false,
+            level: false,
             ..saved
         },
         Some("always") => Settings {
             mode: Mode::Always,
             clean: true,
+            level: true,
             ..saved
         },
         Some("voice") => Settings {
@@ -127,8 +143,8 @@ fn main() {
         }
     };
 
-    // Where to go: what was asked for, else where it went last.
-    let saved = store.last();
+    // A server asked for now; every server of the rail is connected to
+    // in any case.
     let code = match (&args.claim, &args.invite) {
         (Some(claim), _) => format!("claim:{claim}"),
         (None, Some(invite)) => invite.clone(),
@@ -138,51 +154,51 @@ fn main() {
     let start = ui::Start {
         gate,
         name: args.name.clone().unwrap_or_else(|| identity.name.clone()),
-        address: args
-            .address
-            .clone()
-            .or_else(|| saved.as_ref().map(|s| s.address.clone()))
-            .unwrap_or_default(),
+        address: args.address.clone().unwrap_or_default(),
         invite: code,
-        go: args.address.is_some() || saved.is_some(),
     };
+    let me = identity.id().to_owned();
     let trace = args.trace;
     if trace {
         println!("TRACE identity {}", identity.id());
     }
 
     let stage = stage::Stage::default();
-    let (cmds, updates) = net::start(identity, store, stage.clone(), gate, trace);
+    let (cmds, updates) = net::start(identity, store.clone(), stage.clone(), gate, trace);
 
-    Application::new().run(move |cx: &mut App| {
-        schatter_input::bind_keys(cx);
-        ui::bind_keys(cx);
-        let bounds = Bounds::centered(None, size(px(1400.), px(860.)), cx);
-        let opened = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Schatter".into()),
+    Application::new()
+        .with_assets(ui::icons::Assets)
+        .run(move |cx: &mut App| {
+            schatter_input::bind_keys(cx);
+            ui::bind_keys(cx);
+            let bounds = Bounds::centered(None, size(px(1400.), px(860.)), cx);
+            let opened = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Schatter".into()),
+                        ..Default::default()
+                    }),
                     ..Default::default()
-                }),
-                ..Default::default()
-            },
-            |window, cx| {
-                cx.new(|cx| ui::Client::new(cmds, updates, stage, start, trace, window, cx))
-            },
-        );
-        if let Err(e) = opened {
-            eprintln!("no window: {e}");
-            cx.quit();
-            return;
-        }
-        // The last window closed is the program closed.
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
+                },
+                |window, cx| {
+                    cx.new(|cx| {
+                        ui::Client::new(cmds, updates, stage, store, me, start, trace, window, cx)
+                    })
+                },
+            );
+            if let Err(e) = opened {
+                eprintln!("no window: {e}");
                 cx.quit();
+                return;
             }
-        })
-        .detach();
-        cx.activate(true);
-    });
+            // The last window closed is the program closed.
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            cx.activate(true);
+        });
 }

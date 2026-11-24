@@ -1,33 +1,91 @@
-# 0.1.0-rc.1
+# 0.1.0-rc.2
 
-The first release candidate of the native client. It is here to be tried
-on real desktops; what the tests could not reach is listed under "Not
+The second release candidate of the native client. Since rc.1 it looks
+and works like the web client. It has the web client's themes, its layout
+and its words in English and German, and what the web client can do. It
+runs on Linux (X11 and Wayland) and is built for Windows. It is here to be
+tried on real desktops. What the tests could not reach is under "Not
 tried", and that list is what stands between this and 0.1.0.
 
 ## What it does
 
-- **Getting in.** A form for name, server address and invite (or the
-  claim token of a new server, as `claim:TOKEN`); or `--address`,
-  `--invite`, `--claim`, `--name`. The identity is made on first start and
-  kept; it is the web client's identity file, so one person can use both.
-- **The server is its key.** The key a server had on the first visit is
-  kept, and a server that answers at that address with another is refused.
-- **Text.** Channels, their messages (the newest page, older ones on a
-  button), writing. Every message says whether its author signed it; one
-  that was not is marked.
-- **Voice.** Joining and leaving a voice channel, mute, deafen, who is in
-  which channel and who is speaking. Opus, 20 ms frames, in-band error
-  correction; a queue of 60 to 200 ms per voice.
-- **A voice gate.** By default the microphone is sent only while a voice is
-  heard (RNNoise, a small neural network compiled in, together with how far
-  the sound stands out of the noise floor), 30 ms late so that words keep
-  their start; noise is taken out down to 20 dB, rumble below 100 Hz
+- **The web client's design.** Its eight themes and an accent of one's
+  own, its spacing, type and icons. The server rail, the column of
+  channels with voice at its foot, the chat, the members. Tone instead of
+  lines, and controls that show on hover. The words are the web client's,
+  read from `client/src/locales` when it is built. German or English
+  follows the desktop or the setting.
+- **Several servers.** A rail of servers with their icons, unread marks
+  and mentions. Each has a connection of its own, kept and made again by
+  itself. Servers are added by address and invite (or claim), and left
+  or taken off the list. Each server's key is kept from the first visit.
+  One that answers with another key is shown as such, and is trusted
+  again only when asked to.
+- **Text.** Formatting as on the web (bold, italics, code, code blocks,
+  quotes, spoilers, links). Replies, mentions with a list to pick from
+  (`@everyone`, `@here` where allowed), reactions with an emoji picker,
+  editing (Up in an empty line), deleting, several lines (Shift+Enter).
+  Unread marks, days, local times, a draft per channel, and older messages
+  as one scrolls. Jumping to a message, and back to the present. Every
+  message says whether its author signed it.
+- **Files.** Attached to a message (picked or dropped), uploaded in pieces
+  that resume. Pictures shown small and opened large, other files
+  downloaded. Each file is checked against the hash its author signed.
+  Where photos were taken is stripped before they go, if wanted. A file
+  browser per channel sorts by name, size, date and uploader. In it files
+  are uploaded into a folder, renamed, moved into a folder there is or a
+  new one, deleted, and shown in the chat.
+- **Ephemeral messages.** Text and files (8 MB in all) to whoever is
+  connected now and may see the channel, in conversations too; kept by
+  nobody, here only in memory, and gone when the time the sender chose
+  runs out, when dismissed, or when the program ends. Ctrl+E or the timer
+  in the line to write in. Files arrive in pieces and are checked against
+  the hashes their sender signed; they are written to disk only where they
+  are saved. Notifications for them never carry their text.
+- **People.** The members list with roles and who is online, a card for
+  each, direct messages (and who may start one), blocking, a picture of
+  one's own.
+- **Notifications.** On the desktop, per server and channel as on the web
+  (all, mentions, nothing), with or without the text. A click opens the
+  channel. The window's title counts mentions.
+- **Moderation and administration.** Invites (made, listed, revoked),
+  roles, time-outs, kicks and bans with reasons, the audit log. Channels
+  made, renamed, reordered and deleted, with who may see and do what in
+  each (groups and their access). The server's name, icon and who may
+  invite.
+- **Voice.** Joining and leaving, mute, deafen, who is in which channel
+  and who speaks. A volume per person. The microphone and speakers of
+  one's choice. Push to talk on a key of one's choice, while the window is
+  in front, as in the web client. Tones for joining,
+  leaving, muting. A test of the microphone in the settings: its level,
+  whether the gate lets it through, and hearing oneself. A call that the
+  server closes says why.
+- **Echo cancellation**, as a browser does it: WebRTC's AEC3 (the `aec3`
+  crate) takes what the speakers play out of the microphone. Echo
+  cancellation, noise suppression and the automatic level are switches in
+  the settings, on by default, as on the web.
+- **A voice gate.** By default the microphone is sent only while a voice
+  is heard (RNNoise, a small neural network compiled in, together with how
+  far the sound stands out of the noise floor), 30 ms late so that words
+  keep their start. Noise is taken out down to 20 dB, rumble below 100 Hz
   always, and a quiet voice is slowly raised while it speaks. "Sends
-  always", the sensitivity and the noise filter are buttons in the voice
-  bar and are kept.
-- **Screen sharing, both ways.** Watching the screen someone shares, and
-  sharing one's own (the whole screen, at most 1280 × 720, ten pictures a
-  second). H.264 in both directions.
+  always", the sensitivity and the noise filter are in the voice panel and
+  are kept.
+- **The soundboard.** The server's sounds and one's own (kept on this
+  device), played into the call and here. Sounds are added, renamed,
+  coloured, given a role that may play them, and taken away.
+- **Screen sharing.** The whole screen, a monitor or a window, with or
+  without the pointer, at the resolution, rate and bit rate of the web
+  client's settings ("text and code" or "games and video"). Under Wayland
+  the desktop's own dialog chooses. The screen's sound goes with it: on
+  Linux without one's own (PipeWire), on Windows all that is played
+  (WASAPI's loopback), as the desktop app does on each. One's own share
+  is shown small in the voice panel. Up to four screens are watched at
+  once, one large or side by side, full screen. Each shows who watches. A screen's sound has a volume
+  and can be muted. H.264 in both directions.
+- **The desktop.** A tray icon (show, mute, deafen, leave, quit) that the
+  window can be closed into. Keys that mute and deafen while another
+  program is in front.
 - **Coming back.** A lost connection is made again by itself, and the
   voice channel is joined again.
 - **Pool.** Eight-ball for two, in a panel beside everything else: at one
@@ -43,81 +101,114 @@ tried", and that list is what stands between this and 0.1.0.
   on this machine and heard only here (Ctrl+Shift+K or the button switches
   them off; deafened, they are silent too).
 - **With the web client.** Both in one voice channel hear each other and
-  watch each other's screens (`interop.sh`, against Chromium). A browser
-  that shares in VP8 is told by the server to change to H.264, and does.
+  watch each other's screens (`interop.sh`, against Chromium, 20 checks).
+- **Packages.** An AppImage, and a Windows installer for the current user
+  (`native.yml`).
 
 ## What it does not do yet
 
-Compared with the web client, in the order people will miss it:
+Nothing the web client does is missing. Where they differ:
 
-- One server at a time.
-- No formatting, replies, reactions, edits, deletions, mentions, files,
-  pictures of members, direct messages, notifications, unread marks.
-- No moderation or administration (invites, roles, channels, bans).
-- No sound of a shared screen, neither sent nor chosen by program. (The
-  sound of a screen someone else shares is played.)
-- Sharing captures the whole X11 screen: no choice of window or monitor,
-  no mouse pointer in the picture, and nothing under Wayland.
-- No push to talk, no choice of sound device, no echo cancellation.
-  (The voice gate, "when I speak", and noise suppression are there:
-  `crates/gate`. They were measured on made-up sound and a speech
-  synthesiser, never on a person: see "Not tried".)
-- No tray icon and no keys that work in other programs (the GPUI spike has
-  both, `spikes/gpui/`).
-- At most the newest 2000 messages of a channel can be scrolled back to.
+- A channel is held 2000 messages at a time: scrolling back past that
+  lets the newest go and pages them in again on the way down, where the
+  web client keeps all it loaded. Both reach the first message.
+- Neither updates itself. As the desktop app does, it says when a server
+  it is on hands out a newer release of it (servers list the native
+  client's packages beside the desktop app's), and the link opens in the
+  browser.
 - Games: pool only, for two; no switching tables on or off from here; a
   lost connection or a missed message ends the game (nothing catches up
   yet); someone who joins after the two players watches only from what
   arrives after them, and stops at the first gap; no result posted, no
   clock per turn. The web client has no games.
-- Times are shown in UTC.
-- Linux only. Nothing here is known to be Linux-only except screen
-  capture and the names of the sound system; Windows was not built.
-- No package: it is a binary (`native.yml` builds one), not an AppImage or
-  installer, and it does not update itself.
 
 ## Known to be wrong
 
 - **GPUI 0.2.2 can panic** when a picture is taken out of its atlas before
   the frame that uploaded it reached the graphics card (`blade_atlas.rs`,
   an `unwrap`). Watching a screen replaces a picture many times a second.
-  The window now keeps every replaced picture for a few frames before
-  letting it go. Before that, 3 of 16 runs of `interop.sh` with a release
-  build ended in the panic; after it, none of 6 runs that each stopped
-  and started watching 30 times. The cause is in GPUI and is still there.
+  The window keeps every replaced picture for a few frames before letting
+  it go. Before that, 3 of 16 runs of `interop.sh` with a release build
+  ended in the panic; after it, none of 6 runs that each stopped and
+  started watching 30 times. The cause is in GPUI and is still there.
 - **A person who shares a screen from a debug build** sends about half the
   pictures and makes the other side's encoder work harder. Use `--release`.
 - **Real Main or High profile H.264 with CABAC** (a hardware encoder) was
   never decoded here: Chromium announces Main and sends constrained
   baseline.
 
+## How it was tried
+
+On Linux, with the real system services and no person:
+
+- `e2e.sh`: the program on a virtual X display against a real server and a
+  second participant. It covers text, voice both ways, the microphone test,
+  echo and gain switches, mute from a key while another program is in
+  front, screens watched (with their sound's volume) and shared, the
+  server going away, and a second start. `look.rs` goes through the
+  window: formatting, replies, reactions, settings, a second server, an
+  update offered, the file browser and the soundboard. The tray is
+  registered with a stand-in StatusNotifierWatcher on D-Bus, its menu read
+  and clicked. A notification is clicked through a stand-in daemon.
+- `interop.sh`: the same with the web client in Chromium (20 checks).
+- A long call on a bad network (`SCHATTER_E2E_ROUGH_MINUTES`). The other
+  side loses one frame in ten and sends the rest up to 100 ms late, in
+  bursts. Over ten minutes the program played her at every one of 541
+  reports of her level, and sent its own voice every second.
+- `screens.sh`: Xorg on its dummy driver, with real RandR.
+  - Cut into two monitors, sharing offers both and captures each at its
+    size and place.
+  - At twice the scale the program's form is drawn twice as large (its
+    button covers 4.02 times the pixels).
+- `share-sound.sh`, in a real PipeWire session:
+  - another program's tone comes out of the share's sink;
+  - the whole program shares its screen with that sound, and the other
+    participant hears it as a clean tone;
+  - in a "room" whose speakers play into the microphone, through ALSA as a
+    sound card is, echo cancellation brings the echo from -22 to -48 dBFS
+    and keeps a voice in the room at -9 dBFS.
+- `wayland.sh`:
+  - the program asks the real `xdg-desktop-portal` for a screen and reads
+    the PipeWire stream it is handed, every pixel as sent. A stand-in takes
+    the compositor's place, since a compositor needs a GPU to hand the
+    portal a screen.
+  - its window is drawn as a native Wayland client (no X) into a headless
+    Sway, read back with grim.
+- `windows.sh`: the Windows build under Wine.
+  - Every crate's tests and the program's own pass.
+  - GDI captures a painted window as the whole screen and as that window.
+  - The sound devices through WASAPI, in the PipeWire room, have the echo
+    taken out.
+
 ## Not tried
 
-The tests ran where there is no sound card, no graphics card and no
-person (`e2e.sh`, `interop.sh`), and the browser's screen in them is a
-drawing, not a screen. So:
-
-- **A real sound card.** Capture, playback, a device with another sample
-  rate, a device that goes away: the code is there and none of it has run.
-  Echo is to be expected with speakers, since nothing cancels it.
-- **A real voice, and a real bus.** The voice gate was measured on made-up
-  speech and noise and on Flite's machine voices (`crates/gate/tests`). On
-  those it keeps fans, hiss, typing and a modelled bus out and lets speech
-  through down to about 3 dB under the bus (A-weighted); the hiss that
-  begins a word after a pause ("s", "f") is often lost in noise, and in the
-  bus a phrase's first 70 to 170 ms. Music opens it a quarter of the time,
-  a crowd of voices nearly always. Nobody has listened to it.
+- **On a real desktop, by a person:** a GPU (everything was drawn by
+  Vulkan on the CPU), a compositor's own screen-cast backend (it needs a
+  GPU), input methods, and keyboards other than the one `xdotool` types.
+- **Windows itself.** Under Wine, the window is not drawn, because GPUI
+  draws through a DirectComposition swap chain, which Wine 9 stubs. The
+  screen's sound (WASAPI's loopback) is refused by Wine; `tests/loopback.rs`
+  is for a real Windows. The Windows CI job is written to do the rest on a
+  real Windows: start the program and read its window back, then install
+  with the installer, start the installed program and uninstall.
+- **A real room and a real voice.** The echo canceller and the voice gate
+  ran on sound played by programs, not on a person with speakers and a
+  microphone. The gate was measured on made-up speech and noise and on
+  Flite's machine voices (`crates/gate/tests`). On those it keeps fans,
+  hiss, typing and a modelled bus out, and lets speech through down to
+  about 3 dB under the bus (A-weighted). The hiss that begins a word after
+  a pause ("s", "f") is often lost in noise, and in the bus a phrase's
+  first 70 to 170 ms. Music opens it a quarter of the time, a crowd of
+  voices nearly always.
 - **Silence between words in a long call.** While the gate is closed
-  nothing is sent; the frame after a pause is stamped with when it was
-  spoken, so the other side sees a pause and not late sound (a test in
-  `core/tests/voice.rs` shows it arriving so). How a browser's jitter
-  buffer takes many such pauses in an hour's call was not measured.
-- **A real graphics card.** Everything was drawn by Vulkan on the CPU.
-- **A real desktop.** A compositor, several monitors, a HiDPI screen,
-  Wayland (the window should work; sharing will not).
-- **Input methods**, and keyboards other than the one `xdotool` types.
-- **Long calls.** The longest call in a test is under a minute.
-- **A bad network.** Everything ran on one machine without loss.
-- **The workflow** `.github/workflows/native.yml` has never run.
+  nothing is sent. The frame after a pause is stamped with when it was
+  spoken (`core/tests/voice.rs`). How a browser's jitter buffer takes many
+  such pauses in an hour's call was not measured.
+- **A bad network both ways.** The loss and lateness were made on the
+  other side's way in; the program's own sending only ran without loss.
+- **The workflow** `.github/workflows/native.yml` has never run: GitHub
+  starts it by hand only once it is on the default branch, or with a tag
+  `native-v0.1.0-rc.2`. Everything it runs on Linux ran here; its Windows
+  job has not run anywhere.
 
 `docs/testing.md` → "The native client" is the list to go through by hand.

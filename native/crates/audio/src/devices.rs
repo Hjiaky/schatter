@@ -18,8 +18,6 @@ const TICK: Duration = Duration::from_millis(20);
 const TOO_LATE: Duration = Duration::from_secs(1);
 /// How long [`Devices::open`] waits for the sound card to answer.
 const OPEN_WAIT: Duration = Duration::from_secs(3);
-/// What the input says when only playback was opened.
-const NOT_ASKED: &str = "not asked for";
 /// Ticks without a call from the sound card after which the timer drains
 /// the mixer in its place: 100 ms.
 const QUIET_TICKS: u32 = 5;
@@ -108,6 +106,8 @@ pub struct Devices {
 struct Shared {
     stop: AtomicBool,
     capture: AtomicBool,
+    /// Whether what was played is taken out of what is captured.
+    echo: AtomicBool,
     input: Mutex<Status>,
     output: Mutex<Status>,
     meter: Meter,
@@ -129,10 +129,9 @@ impl Devices {
         Self::open_with(mixer, Some(on_frame), backend)
     }
 
-    /// Opens playback only, as [`open`](Self::open) does: the microphone
-    /// is not opened at all (nothing is asked of it, and no light comes
-    /// on). [`input`](Self::input) says "not asked for".
-    pub fn open_output(mixer: Mixer, backend: Backend) -> Devices {
+    /// Opens playback only: what `mixer` holds is played, no microphone
+    /// is opened. For tones outside a call.
+    pub fn open_playback(mixer: Mixer, backend: Backend) -> Devices {
         Self::open_with(mixer, None, backend)
     }
 
@@ -140,6 +139,7 @@ impl Devices {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             capture: AtomicBool::new(true),
+            echo: AtomicBool::new(false),
             input: Mutex::new(Status::Missing("not open".into())),
             output: Mutex::new(Status::Missing("not open".into())),
             meter: Meter::new(),
@@ -151,6 +151,29 @@ impl Devices {
             card: None,
             card_stop: None,
         };
+        // Echo cancellation, where it is wanted, before anyone sees a frame.
+        let on_frame = on_frame.map(|mut on_frame| {
+            let (shared, mixer) = (shared.clone(), mixer.clone());
+            let mut was_on = false;
+            let mut frame = [0f32; FRAME];
+            let forget = crate::echo::ForgetHere;
+            Box::new(move |pcm: &[f32]| {
+                let _ = &forget;
+                let on = shared.echo.load(Ordering::Relaxed) && pcm.len() == FRAME;
+                if !on {
+                    if was_on {
+                        crate::echo::forget_here();
+                    }
+                    was_on = false;
+                    on_frame(pcm);
+                    return;
+                }
+                was_on = true;
+                frame.copy_from_slice(pcm);
+                crate::echo::process_here(&mixer, &mut frame);
+                on_frame(&frame);
+            }) as OnFrame
+        });
         let watch = backend == Backend::System;
         let drains = {
             let shared = shared.clone();
@@ -162,27 +185,22 @@ impl Devices {
         let drained = drains.is_some();
         devices.threads.extend(drains);
         match backend {
-            Backend::Tone(hz) => {
-                *lock(&shared.input) = Status::Missing(NOT_ASKED.into());
-                if let Some(on_frame) = on_frame {
-                    let thread = {
-                        let shared = shared.clone();
-                        spawn("schatter-audio-tone", move || tone(&shared, hz, on_frame))
-                    };
-                    *lock(&shared.input) = match thread {
-                        Some(_) => Status::Ok("test tone".into()),
-                        None => Status::Missing("no thread for the test tone".into()),
-                    };
-                    devices.threads.extend(thread);
-                }
-                *lock(&shared.output) = Status::Ok("test output (no sound)".into());
-            }
-            Backend::Null => {
-                *lock(&shared.input) = match on_frame {
-                    Some(_) => Status::Ok("null".into()),
-                    None => Status::Missing(NOT_ASKED.into()),
+            Backend::Tone(hz) if on_frame.is_some() => {
+                let on_frame = on_frame.unwrap_or_else(|| Box::new(|_: &[f32]| {}));
+                let thread = {
+                    let shared = shared.clone();
+                    spawn("schatter-audio-tone", move || tone(&shared, hz, on_frame))
                 };
+                *lock(&shared.input) = match thread {
+                    Some(_) => Status::Ok("test tone".into()),
+                    None => Status::Missing("no thread for the test tone".into()),
+                };
+                *lock(&shared.output) = Status::Ok("test output (no sound)".into());
+                devices.threads.extend(thread);
+            }
+            Backend::Tone(_) | Backend::Null => {
                 drop(on_frame);
+                *lock(&shared.input) = Status::Ok("null".into());
                 *lock(&shared.output) = Status::Ok("null".into());
             }
             Backend::System => devices.open_card(mixer, on_frame),
@@ -198,36 +216,25 @@ impl Devices {
     /// and a sound server that hangs then holds up that thread only.
     fn open_card(&mut self, mixer: Mixer, on_frame: Option<OnFrame>) {
         let shared = &self.shared;
+        *lock(&shared.input) = Status::Missing("still opening".into());
         *lock(&shared.output) = Status::Missing("still opening".into());
-        let capture = match on_frame {
-            Some(on_frame) => {
-                *lock(&shared.input) = Status::Missing("still opening".into());
-                let (frames, captured) = mpsc::sync_channel::<Vec<f32>>(CAPTURE_QUEUE);
-                let delivers = {
-                    let shared = shared.clone();
-                    spawn("schatter-audio-capture", move || {
-                        deliver(&shared, &captured, on_frame)
-                    })
-                };
-                let capture = match delivers {
-                    Some(_) => Capture::To(frames),
-                    None => Capture::NoThread,
-                };
-                self.threads.extend(delivers);
-                capture
-            }
-            None => {
-                *lock(&shared.input) = Status::Missing(NOT_ASKED.into());
-                Capture::NotAsked
-            }
-        };
+        let (frames, captured) = mpsc::sync_channel::<Vec<f32>>(CAPTURE_QUEUE);
+        let delivers = on_frame.and_then(|on_frame| {
+            let shared = shared.clone();
+            spawn("schatter-audio-capture", move || {
+                deliver(&shared, &captured, on_frame)
+            })
+        });
+        let delivered = delivers.is_some();
+        self.threads.extend(delivers);
 
         let (card_stop, stopped) = mpsc::channel::<()>();
         let (ready, is_ready) = mpsc::channel::<()>();
         let card = {
             let shared = shared.clone();
             spawn("schatter-audio-card", move || {
-                let streams = catch_unwind(AssertUnwindSafe(|| card(&shared, mixer, capture)));
+                let frames = delivered.then_some(frames);
+                let streams = catch_unwind(AssertUnwindSafe(|| card(&shared, mixer, frames)));
                 if streams.is_err() {
                     let why = "the sound card's driver failed";
                     *lock(&shared.input) = Status::Missing(why.into());
@@ -257,6 +264,11 @@ impl Devices {
         }
     }
 
+    /// The names of the sound devices there are: see [`names`].
+    pub fn names() -> (Vec<String>, Vec<String>) {
+        names()
+    }
+
     /// Whether there is a microphone. This can turn to `Missing` later,
     /// when the device fails or is taken away.
     pub fn input(&self) -> Status {
@@ -267,6 +279,13 @@ impl Devices {
     /// later, when the device fails or is taken away.
     pub fn output(&self) -> Status {
         lock(&self.shared.output).clone()
+    }
+
+    /// Takes what is played out of what is captured (WebRTC's AEC3), or
+    /// stops. Starts off.
+    pub fn set_echo_cancellation(&self, on: bool, mixer: &Mixer) {
+        self.shared.echo.store(on, Ordering::Relaxed);
+        mixer.keep_reference(on);
     }
 
     /// While false, `on_frame` is not called (muted). Starts true.
@@ -409,21 +428,12 @@ fn deliver(shared: &Shared, captured: &Receiver<Vec<f32>>, mut on_frame: OnFrame
     }
 }
 
-/// Whether to capture, and where to.
-enum Capture {
-    /// Playback only: the microphone is left alone.
-    NotAsked,
-    /// Asked for, but there was no thread to take what it captures.
-    NoThread,
-    To(SyncSender<Vec<f32>>),
-}
-
 /// Opens the default devices and says in `shared` how that went. The
 /// streams play until they are dropped.
 fn card(
     shared: &Arc<Shared>,
     mixer: Mixer,
-    capture: Capture,
+    frames: Option<SyncSender<Vec<f32>>>,
 ) -> (Option<cpal::Stream>, Option<cpal::Stream>) {
     let host = cpal::default_host();
     let output = match open_output(&host, shared, mixer) {
@@ -437,10 +447,9 @@ fn card(
             None
         }
     };
-    let input = match capture {
-        Capture::To(frames) => open_input(&host, shared, frames),
-        Capture::NoThread => Err("no thread for the capture".into()),
-        Capture::NotAsked => return (output, None),
+    let input = match frames {
+        Some(frames) => open_input(&host, shared, frames),
+        None => Err("no thread for the capture".into()),
     };
     let input = match input {
         Ok((stream, name)) => {
@@ -493,8 +502,8 @@ fn open_output(
     shared: &Arc<Shared>,
     mixer: Mixer,
 ) -> Result<(cpal::Stream, String), String> {
-    let device = host
-        .default_output_device()
+    let device = chosen(host, false)
+        .or_else(|| host.default_output_device())
         .ok_or_else(|| "no output device".to_string())?;
     let name = device.name().unwrap_or_else(|_| "output".into());
     let supported = device
@@ -545,8 +554,8 @@ fn open_input(
     shared: &Arc<Shared>,
     frames: SyncSender<Vec<f32>>,
 ) -> Result<(cpal::Stream, String), String> {
-    let device = host
-        .default_input_device()
+    let device = chosen(host, true)
+        .or_else(|| host.default_input_device())
         .ok_or_else(|| "no input device".to_string())?;
     let name = device.name().unwrap_or_else(|_| "input".into());
     let supported = device
@@ -803,6 +812,91 @@ impl MeterFeed {
     }
 }
 
+/// The devices chosen by name (input, output); empty is the default.
+static WANTED: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
+
+/// The devices to open from now on, by name; an empty name, or one no
+/// device has, is the system's default.
+pub fn choose(input: &str, output: &str) {
+    *lock(&WANTED) = (
+        input.chars().take(200).collect(),
+        output.chars().take(200).collect(),
+    );
+}
+
+fn chosen(host: &cpal::Host, input: bool) -> Option<cpal::Device> {
+    let wanted = {
+        let w = lock(&WANTED);
+        if input { w.0.clone() } else { w.1.clone() }
+    };
+    if wanted.is_empty() {
+        return None;
+    }
+    let devices = if input {
+        host.input_devices().ok()?.collect::<Vec<_>>()
+    } else {
+        host.output_devices().ok()?.collect::<Vec<_>>()
+    };
+    devices
+        .into_iter()
+        .take(64)
+        .find(|d| d.name().is_ok_and(|n| n == wanted))
+}
+
+/// The names of the devices there are (inputs, outputs), as last looked
+/// at. Looking takes a sound system that may be slow, so it happens on a
+/// thread of its own, at most every few seconds, and this returns at once.
+pub fn names() -> (Vec<String>, Vec<String>) {
+    use std::sync::OnceLock;
+    struct Known {
+        names: (Vec<String>, Vec<String>),
+        looked: Option<Instant>,
+        looking: bool,
+    }
+    static KNOWN: OnceLock<Arc<Mutex<Known>>> = OnceLock::new();
+    let known = KNOWN
+        .get_or_init(|| {
+            Arc::new(Mutex::new(Known {
+                names: (Vec::new(), Vec::new()),
+                looked: None,
+                looking: false,
+            }))
+        })
+        .clone();
+    let mut k = lock(&known);
+    let due = k
+        .looked
+        .is_none_or(|at| at.elapsed() > Duration::from_secs(5));
+    if due && !k.looking && Backend::from_env() == Backend::System {
+        k.looking = true;
+        let known = known.clone();
+        spawn("schatter-audio-names", move || {
+            let host = cpal::default_host();
+            let list = |devices: Option<Vec<cpal::Device>>| -> Vec<String> {
+                devices
+                    .unwrap_or_default()
+                    .into_iter()
+                    .take(64)
+                    .filter_map(|d| d.name().ok())
+                    .map(|n| n.chars().take(200).collect())
+                    .collect()
+            };
+            let found = catch_unwind(AssertUnwindSafe(|| {
+                (
+                    list(host.input_devices().ok().map(|d| d.collect())),
+                    list(host.output_devices().ok().map(|d| d.collect())),
+                )
+            }))
+            .unwrap_or_default();
+            let mut k = lock(&known);
+            k.names = found;
+            k.looked = Some(Instant::now());
+            k.looking = false;
+        });
+    }
+    k.names.clone()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1010,26 +1104,6 @@ mod tests {
         eventually("drained", || mixer.queued_ms(1) == 0);
         devices.set_capture(true);
         assert_eq!(lock(&heard).frames, 0);
-    }
-
-    #[test]
-    fn playback_alone_leaves_the_microphone_be() {
-        for backend in [Backend::Null, Backend::Tone(440.0), Backend::System] {
-            let mixer = Mixer::new();
-            let devices = Devices::open_output(mixer.clone(), backend);
-            assert_eq!(
-                devices.input(),
-                Status::Missing(NOT_ASKED.into()),
-                "{backend:?}"
-            );
-            // Played, or drained where there is no device: either way the
-            // mixer is taken from, and what it played is metered.
-            let clip: std::sync::Arc<[f32]> = vec![0.3; RATE as usize / 2].into();
-            mixer.play(clip, 1.0);
-            eventually("played", || devices.output_level() > 0.05);
-            eventually("done", || mixer.clips() == 0);
-            drop(devices);
-        }
     }
 
     #[test]

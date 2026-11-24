@@ -49,6 +49,7 @@ where it is going. Sections marked **planned** are not implemented.
   │ ws.rs     handshake, request dispatch, permissions, every check        │
   │ budget.rs what one member may ask for in a given time                  │
   │ app.rs    sessions, presence, voice membership, broadcast              │
+  │ ephemeral.rs  ephemeral messages on their way through, kept by none    │
   │ voice.rs  SFU: forwards Opus packets between participants (str0m)      │
   │ db.rs     SQLite: members, channels, messages, invites                 │
   │ files.rs  uploaded files on disk, named by the hash of their content   │
@@ -181,8 +182,78 @@ itself: the counts that come with history are the server's word, and the
 client shows them as unchecked until it has fetched the signed reactions of
 the messages on screen (`reactions_get`) and counted those.
 
+A poke asks one person for their attention (feature `poke`): `poke {to, id,
+ts, text, sig}`, signed as
+`schatter-poke-v1\n{server_id}\n{to}\n{id}\n{ts}\n{text}`, where `text` is
+one line of at most 100 characters and may be empty. Naming `to` keeps a
+server from handing one person's poke to another. The server checks it like
+a message, passes it to every connection of `to` as `poke {from, id, ts,
+text, sig}` and answers the sender with `poked {id}`. It is not stored, not
+logged and told to nobody else. Only someone online can be poked; a
+receiver who blocked the sender is not reached, and the sender is told it
+cannot be delivered, as with a message. Whoever takes no new conversations
+(`dm_policy` `nobody`) takes pokes only from people they already have one
+with: a poke carries words like a message. The text keeps what belongs to
+writing (joiners, direction marks) and nothing that turns it around. The client rings twice, shows the
+poke until it is dismissed and, with the window in the background, sends a
+system notification.
+
 Formatting (bold, italic, code, quotes, spoilers) is a matter of display only:
 the client parses the text into a tree and renders elements, never HTML.
+
+### Ephemeral messages
+
+An ephemeral message (feature `eph`) goes to whoever may see the channel and
+is connected at that moment, and is kept by nobody: not in the database, not
+on disk, not in browser storage. It is for what should not lie around: a
+password, a key, a document passed from hand to hand.
+
+```
+sender                     server                          everyone here now
+  eph {channel, id, ts,  ─▶  checks, signature,  ────────▶  eph {e}
+       ttl, content,         who may see it now
+       meta?, sig}       ◀─  eph_sent {id, to, relay}
+  eph_piece {id, file,   ─▶  hashes, passes on   ────────▶  eph_piece {…}
+             at, data}   ◀─  eph_ack {id}        (when they have caught up)
+  …                          eph_end {id, reason} ───────▶  (if it breaks off)
+```
+
+- The author signs
+  `schatter-eph-v1\n{server_id}\n{channel_id}\n{msg_id}\n{ts}\n{ttl}\n{meta}\n{content}`.
+  `meta` is empty or `{"files":[{n, s, h, m, sp?}]}` and nothing else, so
+  each file is signed by its SHA-256 along with the text. `ttl` is how long
+  the author wants it shown, 10 seconds to a day.
+- The server checks it like a message and hands it to the connections that
+  may see the channel now, except those of people who blocked the author.
+  The sending connection is answered with `eph_sent`: how many other people
+  it reached, and whether its files are awaited. Whoever connects later gets
+  nothing; the same id sent again is passed on again, since there is nothing
+  it could be a duplicate of.
+- Files follow in pieces of at most 192 kB, at most 8 MB in all, in order.
+  The server hashes each file as it passes and passes on each piece to those
+  of the recipients who still may see the channel; the next piece waits for
+  `eph_ack`, which comes once every recipient has less than 1 MB unread, or
+  after 15 seconds, when those still behind are left out (`eph_end`
+  `behind`). A transfer ends with its sender's connection, with a cancel
+  (`eph_cancel`), after 30 seconds without a piece, after 15 minutes, when
+  the bytes are not those signed, and when nobody is left to receive it. In
+  a conversation files can be sent this way, which they cannot be as
+  messages, because nothing is stored.
+- The web client checks the signature, the time (an `eph` signed more than
+  ten minutes ago plus its `ttl`, or more than ten minutes ahead, is
+  dropped: a server cannot hand an old one out again later), the files'
+  hashes, and holds at most 64 MB of incoming files. It keeps everything in
+  the tab's memory, counts the time down, and forgets it when the time is up,
+  when it is dismissed, or when the page is reloaded. A notification for one
+  never says what it says: the system keeps notifications longer.
+- The Rust core checks the same before it passes one on: a signature that
+  does not hold is reported as forged, one from another time is dropped
+  (`ephemeral::fresh`). It reads the list of files strictly and puts files
+  together from their pieces, in order, within their signed sizes and 8 MB,
+  checking each against its hash (`ephemeral::Incoming`). The native client
+  holds them in memory like the web client (64 MB on their way in, 128 MB
+  of whole files, 200 messages a server), writes a file only where the
+  person saves it, and is written in with Ctrl+E.
 
 ### Actions
 
@@ -321,13 +392,20 @@ object is shared, so the field also travels in the WebSocket handshake and
 `server` frames. `GET
 /desktop/{file}` streams a listed file as an attachment, without login; any
 other name is a bare 404, so nothing outside the directory is ever opened.
+The native client's packages are listed the same way beside them
+(`schatter-native-<n.n.n>-x86_64.AppImage`,
+`schatter-native-<n.n.n>-windows-x86_64-setup.exe`, as its workflow names
+them) under `native`, with the feature `native`; a pre-release is not
+listed.
 
 Trust: whoever runs a server can hand its visitors any program under that
 name. In the browser a server can only touch its own page; the app holds the
 user's identity key for every server. So the browser client offers the
 download only from the server whose page it was loaded from, the app's notice
 ("Version x of the app is available from <host>") names the host of the
-server that offers the version (never the name the server gives itself), and the app never downloads or installs by itself. A `desktop` field
+server that offers the version (never the name the server gives itself), and the app never downloads or installs by itself.
+The native client does the same with `native`: the link opens in the
+browser. A `desktop` field
 with a foreign or malformed `url`, or a version that is not `n.n.n`, is
 ignored. The Windows installer is unsigned until there is a certificate.
 
@@ -486,8 +564,17 @@ It holds the server to what the server holds clients to:
 
 - **State.** What a client knows about a server, built from `ready` and
   kept up by applying frames: members, channels, who is in voice, and a
-  log of at most 2000 messages per channel. An edit is checked here,
-  against the author of the message it edits.
+  log of at most 2000 messages per channel, each with at most 64 kinds of
+  reaction. The log is a window that moves: a page from further back lets
+  the newest go, and the log says that newer messages are missing (a
+  message that arrives meanwhile is not put in after the gap); a page
+  forward lets the oldest go. An edit is checked here, against the author of the message it
+  edits.
+- **HTTP.** What travels beside the WebSocket (pictures of members, files,
+  thumbnails, sounds, the pieces of an upload) goes over a plain HTTP/1.1
+  client of its own: one request per connection, no redirects, a head of
+  at most 16 kB, a body of at most what the caller allows, all of it
+  within the time the caller gives.
 - **Tables.** The session keeps the tables it asked to sit at (16 at
   most) and who the server last said sits there. A frame about any other
   table is dropped; data from someone the server did not seat is reported
@@ -495,7 +582,13 @@ It holds the server to what the server holds clients to:
   more than 16 people, of something that is no key or of someone twice,
   as unreadable. What is passed on is decoded.
 
-Not in it: reconnecting, files, and everything that makes or plays media.
+- **Ephemeral messages.** Sent and signed (`Handle::ephemeral`), checked
+  as they come (signature and time), their files read and put together
+  (`ephemeral::files`, `ephemeral::Incoming`); see
+  [Ephemeral messages](#ephemeral-messages).
+
+Not in it: reconnecting, checking a file against its signed hash, and
+everything that makes or plays media.
 Those are the program's around it (see [The native client](#the-native-client)). A core that trusts the server's key in place of its
 certificate needs the login bound to the TLS connection first; until then
 it checks certificates as a browser does (see Known gaps).
@@ -503,39 +596,63 @@ it checks certificates as a browser does (see Known gaps).
 ## The native client
 
 `native/` is Schatter as a desktop program without a browser inside: a
-GPUI window on the core. It is a workspace of its own, because GPUI needs
-system libraries and exact versions the server does not
-(`native/README.md`).
+GPUI window on the core, in the web client's design and with its features.
+It is a workspace of its own, because GPUI needs system libraries and
+exact versions the server does not (`native/README.md`). It runs on Linux
+(X11 and Wayland) and is built for Windows.
 
 ```
-  ui.rs      the window; keeps a State and draws it          (GPUI's thread)
+  ui.rs, ui/  the window; a State per server, drawn       (GPUI's thread)
      ▲ Update            │ Cmd
      │                   ▼
-  net.rs     Session, Call, reconnecting                     (a thread with tokio)
-     │  Opus frames ▲        │ H.264 frames ▲
-     ▼              │        ▼              │
-  audio: Mixer → sound card  decode thread → stage → window
-         sound card → Opus   share thread: capture → H.264
+  net.rs      Sessions, the Call, files, reconnecting      ("net": tokio, one thread)
+     │  Opus frames ▲        │ H.264 frames ▲      │ HTTP
+     ▼              │        ▼              │      ▼
+  audio: Mixer → sound card  "decode" → stage → window   fetch: pictures, files, uploads
+         sound card → gate → Opus   "share": capture → H.264 (+ "share-sound" on Linux)
+  desktop.rs: "notify", "notify-clicks", tray, "keys"
 
   play.rs    a game's panel: input in, newest picture out    (GPUI's thread)
-     │ Input, sealed messages  ▲ shapes, events
+     │ Input, sealed messages  ▲ shapes, events (sounds: to net.rs, played as the tones)
      ▼                         │
   game thread: wasmi, the module in its box, signing and checking
      │ Link: a loopback at one window; over the server, table_send
      ▼ out, table_data in (started by net.rs, which holds the identity)
 ```
 
-- **One thread owns the connection.** The window sends it commands and is
-  sent frames and statuses; it never waits for the network. Media never
-  crosses the window's thread, except the newest picture of a watched
-  screen, which the window takes when it draws.
-- **Sound.** The microphone is opened when a call is joined and closed
-  when it is left. It is encoded where it is captured and dropped there
-  when the connection cannot take it: late sound is worth nothing. Each
-  voice that arrives is decoded into a queue of its own (at most 200 ms;
-  playing starts at 60), and the sound card's thread mixes them. Without a
+- **The web client's design and words.** The themes are the web client's
+  tokens (`client/src/theme/themes.css`), the icons its own
+  (`Icon.svelte`), the words its locale files and the emoji its list, all
+  read when the program is built (`build.rs`). Only what the web client
+  has no words for is in `native/locales`. The same server state gives the
+  same screen.
+- **One thread owns the connections.** The window sends it commands and is
+  sent frames and statuses; it never waits for the network. Each server
+  has a connection of its own, a task that reads it, and a number that
+  goes up when it is made again, so that what an old connection still
+  says is not taken for the new one's. A lost one is tried again after 1,
+  2, 4 … 30 seconds with a little chance in it, to the same server key or
+  not at all. Media never crosses the window's thread, except the newest
+  picture of a watched screen, which the window takes when it draws.
+- **Sound.** The microphone is opened when a call is joined (or the
+  microphone is tested) and closed when it is left. It is encoded where it
+  is captured and dropped there when the connection cannot take it: late
+  sound is worth nothing. A sound of the soundboard is mixed into what is
+  captured. Each voice that arrives is decoded into a queue of its own (at
+  most 200 ms; playing starts at 60), with a gain per person and per
+  screen, and the sound card's thread mixes them and this side's own
+  sound (tones, the soundboard, hearing oneself: at most 10 s). Without a
   sound card the call works all the same, and the window says what is
   missing.
+- **Echo cancellation.** While it is on, the mixer keeps a mono copy of
+  what it played, at most 300 ms, and the capture thread hands it and each
+  10 ms of the microphone to WebRTC's AEC3 (the `aec3` crate), which finds
+  the delay between them and takes the one out of the other, before the
+  voice gate. Only the canceller runs (its own high-pass, noise
+  suppression and gain are the gate's). Its graph cannot move between
+  threads, so it is made on the capture thread and let go of there before
+  that thread ends. Should it fail or panic, the microphone goes on as
+  captured for the rest of the call.
 - **The voice gate** (`native/crates/gate`) sits between capture and the
   encoder, on the capture thread: a high-pass at 100 Hz, then RNNoise
   (nnnoiseless, its weights compiled in) on every 10 ms, which says how
@@ -548,34 +665,52 @@ system libraries and exact versions the server does not
   on trial for 150 ms (the hiss before a vowel). The sound is delayed 30 ms
   so that the gate is open before a word arrives. While it is closed nothing
   is encoded or sent. A level control raises a quiet voice by up to 20 dB,
-  6 dB a second, only while it is surely a voice, and a limiter keeps peaks
-  at -1 dBFS. A gap of more than 200 ms in capture (muting) makes it forget
+  6 dB a second, only while it is surely a voice (it can be switched off,
+  as the web client's "automatic microphone level"), and a limiter keeps
+  peaks at -1 dBFS. A gap of more than 200 ms in capture (muting) makes it forget
   the sound it held. Whatever comes in — numbers that are not numbers,
   values out of range, frames of the wrong length — is made silence or
   refused; after the first frame nothing is allocated or locked. It costs
-  about 0.2 ms a frame of 20 ms on one core (release build).
+  about 0.2 ms a frame of 20 ms on one core (release build); the echo
+  canceller about 0.3 ms more.
 - **Screens.** Video is H.264 only, both ways, with OpenH264: the client
   says so when it joins, and the server tells whoever shares in another
-  codec to change (`screen_codecs`). A watched screen has a decoder thread
-  of its own; frames it cannot keep up with are dropped before it, and a
-  frame that does not decode asks the sharer for a whole picture, once a
-  second at most. Before OpenH264 sees a frame, its NAL units are checked
-  and a stream that announces a picture larger than 4096 × 4096 is
-  refused. Colours are read the way the stream says (a browser sends a
-  screen in full range and BT.709; read otherwise, everything is darker).
-  A picture that was replaced leaves GPUI's atlas a few frames later, not
-  at once: GPUI 0.2.2 panics on a picture removed before its upload was
-  flushed. Sharing looks at the X11 screen ten times a second, scales it
-  to at most 1280 × 720 and encodes it; a viewer's request makes the next
-  picture a whole one.
-- **Coming back.** A lost connection is tried again after 1, 2, 4 … 30
-  seconds, to the same server key or not at all, and the voice channel is
-  joined again. A first connection that fails goes back to the form with
-  the reason. A voice connection that worked and then broke, or that the
-  server starts over (`renegotiate`), is made again, at most five times in
-  a row with growing waits. One that the server refused (an `error` that
-  refers to `voice_join`), took away for another device (`moved`) or never
-  came up is not: that is someone's decision, or would fail the same way.
+  codec to change (`screen_codecs`). Up to four screens are watched at
+  once; each has a decoder thread of its own; frames it cannot keep up
+  with are dropped before it, and a frame that does not decode asks the
+  sharer for a whole picture, once a second at most. Before OpenH264 sees
+  a frame, its NAL units are checked and a stream that announces a picture
+  larger than 4096 × 4096 is refused. Colours are read the way the stream
+  says (a browser sends a screen in full range and BT.709; read otherwise,
+  everything is darker). A picture that was replaced leaves GPUI's atlas a
+  few frames later, not at once: GPUI 0.2.2 panics on a picture removed
+  before its upload was flushed. Sharing captures the screen, a monitor or
+  a window (X11, or GDI on Windows; under Wayland what the desktop's
+  portal hands over through PipeWire), at the size, rate and bit rate the
+  settings give, the web client's table; a viewer's request makes the next
+  picture a whole one. On Linux the screen's sound comes from a sink of its
+  own that every other program is linked into (`pactl`, `pw-link`,
+  `parec`), on Windows from WASAPI's loopback of the output device, as the
+  desktop app does on each, made 48 kHz stereo and sent as stereo Opus.
+- **Pictures and files** (`fetch.rs`, over the core's HTTP). At most four
+  requests run and 256 wait; what finds the queue full is not fetched. A
+  file named in a message is checked against the SHA-256 its author signed
+  before it is shown or saved. A picture is decoded off the window's
+  thread, no larger than 8192 pixels a side and 256 MB while decoding, and
+  made no larger than it is drawn; the window keeps 400 at most. Uploads
+  go in pieces against a ticket, two at a time and 64 at most, and resume
+  where the server says they stopped; a photo loses where it was taken
+  (JPEG APP1/APP13 but its orientation, PNG text) if the setting says so.
+- **Sounds of the soundboard** (`sounds.rs`) are anyone's files: at most
+  5 MB read and 30 s kept, decoded (symphonia; Opus by libopus) to mono at
+  48 kHz inside a guard that turns a decoder's panic into "not a sound".
+  The 16 played last are kept decoded.
+- **The desktop** (`desktop.rs`). Notifications go over D-Bus from a
+  thread of their own, at most 4 waiting; another thread listens for a
+  click and knows the last 32. A tray (StatusNotifierItem) and keys that
+  work in other programs (global-hotkey, on a thread of its own) ask the
+  window for things through one channel; only the person and the local
+  desktop write to it, never a server.
 - **The screen is the person's.** Slots for a screen share that the server
   offers without having been asked are handed back, and nothing is
   captured.
@@ -593,50 +728,80 @@ system libraries and exact versions the server does not
   second, 60 frames a second. A game does not send sound: it names one of
   the host's few sounds (a ball on a ball, a cushion, a pocket, a cue; made
   on this machine, from tones and noise) and how loud; at one window, where
-  both seats' games compute the same table, one is heard. They play on the speakers only, never into a
-  call, through a sound card opened for playback alone (never the
-  microphone) while a game is open, by a thread that ends once it is open;
+  both seats' games compute the same table, one is heard. They are played
+  as the tones are, on this machine only and never sent: into the call's
+  mixer while there is a call (so that the echo canceller takes them out
+  of the microphone), else on the sound card opened for playback alone;
   silent while deafened, or switched off (Ctrl+Shift+K). Whatever
   the module returns is checked before it is used: a pointer and a length
   outside its memory, a list of shapes that does not read, more than its
   share, a trap or a loop stops the game with a line saying why; the
-  window, the connection and the call go on. What a game sends is numbered
-  and signed by the host (`schatter-game-v1`, `proto::game_payload`), never
-  by the game, with the player's identity at a table, or with identities
-  made for the game when two play at one window; what arrives is checked
-  (a seat, its signature, the next number) before the game sees it, and a
-  gap in the numbers stops the game. Messages reach the table through one
-  trait, `Link`: a loopback for two at one window (Ctrl+Shift+P), or the
-  server's relay ([Tables](#tables)). A game at a table is started by the
-  connection's thread, which holds the identity: when two sit at the
-  table it starts the game thread with the first two the server named as
-  the seats and the person's identity for their own seat, hands
-  `table_data` straight to the game's queue (never through the window),
-  and sends what the game sealed with `table_send`. An invitation is a
-  message carrying `meta.game`; only one its author signed is offered, and
-  every field is held to what it can be. With tables off, the window says
-  so instead of offering a game, and a game under way ends saying why.
-  A lost connection ends a game at a table: what was missed meanwhile
-  cannot be caught up yet.
+  window, the connections and the call go on. What a game sends is
+  numbered and signed by the host (`schatter-game-v1`,
+  `proto::game_payload`), never by the game, with the player's identity at
+  a table, or with identities made for the game when two play at one
+  window; what arrives is checked (a seat, its signature, the next number)
+  before the game sees it, and a gap in the numbers stops the game.
+  Messages reach the table through one trait, `Link`: a loopback for two
+  at one window (Ctrl+Shift+P), or a server's relay ([Tables](#tables)). A
+  game at a table (one, on one server, at a time) is started by `net`,
+  which holds the identity: when two sit at the table it starts the game
+  thread with the first two the server named as the seats and the
+  person's identity for their own seat, hands `table_data` straight to the
+  game's queue (never through the window), and sends what the game sealed
+  with `table_send`. An invitation is a message carrying `meta.game`; only
+  one its author signed is offered, and every field is held to what it can
+  be. Where a server has tables off, the window says so instead of
+  offering a game there, and a game under way there ends saying why. A
+  lost connection ends a game at a table on that server: what was missed
+  meanwhile cannot be caught up yet.
+- **Coming back.** The voice channel is joined again with the connection.
+  A voice connection that worked and then broke, or that the server starts
+  over (`renegotiate`), is made again, at most five times in a row with
+  growing waits. One that the server refused (an `error` that refers to
+  `voice_join`), closed on purpose (`moved`, `kicked`, `timed_out`,
+  `no_access`, `channel_deleted`, said in the web client's words) or that
+  never came up is not: that is someone's decision, or would fail the same
+  way.
 - **What is kept.** `identity.json` (the web client's format, readable by
-  its owner only) and `server.json`: the key of every server that was
-  reached (64 at most), under one spelling of its address, and which one
-  to go to. If that file cannot be read, no server is taken on trust.
+  its owner only); `server.json`: the servers in the rail and the key of
+  every server that was reached (64 at most), under one spelling of its
+  address — if that file cannot be read, no server is taken on trust;
+  `settings.json`, held to its ranges when read; `voice.json`; one's own
+  sounds and picture.
 
-It holds to the rules of the core, with these ends of its own: 4 decoder
-threads, 8 screens on the stage, 64 voices in the mixer, 16 frames waiting
-between a media thread and the connection, 1024 updates between the
-connection and the window (when they are not taken, frames wait and the
-core stops reading: a flood stays at the server's end), one game thread
-with a queue of 256 in and 64 events out (dropped when full; the line
-that says a game finished, and the one that says it stopped, are kept
-aside and never dropped), while a game is open the sound card for its
-sounds (playback only, with the threads a call's has for it) and 16
-sounds playing at once, 64 sealed
-messages between the game thread and the connection (dropped when full),
-and one table at a time. The voice gate holds
-30 ms of sound and a fixed state of a few kilobytes per call, starts no
-thread, and reads nothing from the server.
+It holds to the rules of the core, with these ends of its own:
+
+- **Threads:** the window's; `net`; a `decode` thread per watched screen (4
+  at most); `share` while sharing, with `share-links` and `share-sound` on
+  Linux, `share-sound` on Windows, and `portal` and `pipewire` under
+  Wayland; the sound card's;
+  `notify`, `notify-clicks` and `keys`, and the tray's (ksni); `game`
+  while a game is open; and tokio's
+  blocking pool, for decoding pictures and sounds and opening the sound
+  card.
+- **Queues:** 1024 updates between the connection and the window (when
+  they are not taken, frames wait and the core stops reading: a flood stays
+  at the server's end; levels are dropped first); 16 frames from the media
+  threads, 64 from the network tasks; 8 frames before each decoder; 4
+  notifications; requests for pictures and files as above; 256 inputs and
+  messages into the game thread and 64 events out of it (dropped when full;
+  the line that says a game finished, and the one that says it stopped, are
+  kept aside and never dropped), 64 sealed messages between the game thread
+  and the connection (dropped when full). Commands from
+  the window and asks from the desktop are not bounded, and only the
+  person makes them.
+- **Pictures and media:** 8 screens on the stage, 400 pictures in the
+  window, 64 voices in the mixer, 10 s of sound of its own and 16 of a
+  game's sounds playing at once, 300 ms of
+  what was played for the echo canceller, 1 s of a screen's sound waiting
+  to be framed on Windows.
+- The voice gate holds 30 ms of sound and a fixed state of a few kilobytes
+  per call, starts no thread, and reads nothing from the server.
+- **Ephemeral messages:** 32 transfers and 64 MB of files on their way in,
+  128 MB of whole files and 200 messages a server in the window; a file
+  that does not fit is said not to have arrived.
+- **Games:** one at a time, at one table on one server at most.
 
 ## Roles
 
@@ -753,7 +918,7 @@ What the rules above amount to today:
   the server stops reading from them, so a flood backs up into the sender's
   own buffers. Stricter budgets apply to what is stored or fans out to
   everyone: messages, reactions, renames, voice joins, muting, actions, new
-  conversations; and to what is large to put together: pages of history,
+  conversations, pokes (three, then one every twenty seconds); and to what is large to put together: pages of history,
   lists, the audit log. The budgets are the member's (`budget.rs`): their
   connections, at most 8, share them, and a new connection starts with what
   the last one left. Connecting has a budget too, because every arrival is
@@ -843,6 +1008,13 @@ What the rules above amount to today:
   overflow checks on, a number running over does), that participant is
   disconnected and joins again, and nobody else notices. A refusal to join
   or to share names what it refuses, so a client stops waiting.
+- **Ephemeral messages.** They cost what a message costs from the budget
+  for messages. What they send out is paid for besides, from a budget of
+  bytes counted once for each connection they go to (512 MB at once, then
+  256 kB a second): nothing is stored, but every copy goes out. A member
+  has two transfers of files going at most, the server 256. Nothing of a
+  transfer is written anywhere; what is held is who it goes to and how far
+  each file got.
 - **Files.** A piece of an upload is read only for a ticket that exists,
   one piece per ticket at a time, and dealt with to the end even if its
   sender goes away, so nothing lies on disk that the quota does not count
@@ -968,7 +1140,22 @@ and are smaller, or would need a change of design:
     `--domain`, the handshake by which the certificate authority checks the
     domain is answered by the ACME library, which also takes TLS 1.2 there;
     it carries a certificate made for the check and nothing else.
-19. Tables (see [Tables](#tables)), checked against the rules above, leave
+19. Ephemeral messages are kept by nobody, which is not the same as being
+    secret. They pass through the server in plain text (TLS on the way, no
+    end-to-end encryption), so a server operator who changes the code can
+    read and keep them; a recipient can save the file or copy the text.
+    `eph_sent` counts people whose connections were handed the message,
+    not people who saw it: web clients older than `eph`, and native clients
+    and cores from before it, drop the frames unread.
+    A recipient too slow for the sender is dropped rather than waited for
+    beyond 15 seconds, and the server holds up to 1 MB per recipient before
+    it waits; with 8 MB files that is a lot of bandwidth that can go to
+    waste on one who then falls behind.
+20. A poke is signed but not bound to a time: a server can pass one on
+    again later. The web client rings once for an id while the page is
+    open; after a reload it would ring again. The native client receives
+    pokes (the core checks them) but does not show them or send any yet.
+21. Tables (see [Tables](#tables)), checked against the rules above, leave
     these open. Every relayed frame waits for the server's one turn like
     any request, so a full table adds to gap 12 (10 frames a second per
     member at most). The 1024 tables of a server are shared: 256 members
@@ -990,6 +1177,7 @@ What protects what today, and against whom:
 |---|---|---|---|
 | Text, login, presence | TLS 1.3 | no — stored in plain text | yes, for recorded traffic: hybrid X25519MLKEM768 key exchange |
 | Voice and screen shares | DTLS-SRTP, always | no — the SFU could decrypt | no — classical key exchange |
+| Ephemeral messages | TLS 1.3 | no — passed on in plain text, though not stored | as text |
 | Who said what | Ed25519 signatures | yes — cannot be forged | no — signatures could be forged once such a computer exists |
 
 Notes:
@@ -1037,10 +1225,10 @@ Roughly in order. Each step is usable on its own.
    key, server keys verified directly instead of via certificate
    authorities, a macOS package, mobile apps. A program that loads no
    code from servers and has no browser inside is begun as `native/` (Rust,
-   GPUI; 0.1.0-rc.1 has text, voice and screen sharing on Linux); still to
-   come there: global push-to-talk keys, the OS keychain, server keys
-   verified directly (Known gap 17), and everything else the web client
-   can do.
+   GPUI; 0.1.0-rc.2 does what the web client does, in its design, on Linux
+   and built for Windows); still to come there: push to talk while another
+   program is in front, the OS keychain, server keys verified directly
+   (Known gap 17), and macOS.
 4. **End-to-end encryption.** MLS (RFC 9420) group keys per channel with a
    hybrid post-quantum ciphersuite; SFrame for voice so the SFU forwards
    ciphertext. Opt-in per channel, because it

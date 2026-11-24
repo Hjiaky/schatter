@@ -32,7 +32,7 @@ fn frames() -> Vec<String> {
     let user = "ab".repeat(32);
     let sig = "cd".repeat(64);
     let server = format!(
-        r##"{{"id":"{user}","name":"S","open":false,"version":"0.1.0","build":"abc","features":["act","msg2"],"limits":{{"content":4000,"meta":4096,"name":32,"channel_name":48,"avatar":262144,"avatar_side":1024,"upload":100000000,"upload_chunk":524288,"files_per_msg":10,"screen_mbit":8}},"member_invites":false,"icon":"aa","desktop":{{"version":"1.0.0"}}}}"##
+        r##"{{"id":"{user}","name":"S","open":false,"version":"0.1.0","build":"abc","features":["act","msg2"],"limits":{{"content":4000,"meta":4096,"name":32,"channel_name":48,"avatar":262144,"avatar_side":1024,"upload":100000000,"upload_chunk":524288,"files_per_msg":10,"screen_mbit":8}},"member_invites":false,"icon":"aa","desktop":{{"version":"1.0.0"}},"native":{{"version":"0.2.0","linux":{{"url":"/desktop/schatter-native-0.2.0-x86_64.AppImage","sha256":"ab","size":3}}}}}}"##
     );
     let member = format!(
         r##"{{"id":"{user}","name":"Mo","role":"mod","online":true,"muted_until":5,"groups":["g1"],"avatar":"aa"}}"##
@@ -74,6 +74,10 @@ fn frames() -> Vec<String> {
             r##"{{"t":"dm","dm":{{"channel":"d","peer":"{user}","last_seq":1,"read_seq":1}}}}"##
         ),
         format!(r##"{{"t":"dm_settings","blocked":["{user}"],"dm_open":false}}"##),
+        format!(
+            r##"{{"t":"poke","from":"{user}","id":"pok0000000000000001","ts":5,"text":"over here","sig":"{sig}"}}"##
+        ),
+        r##"{"t":"poked","id":"pok0000000000000001"}"##.into(),
         r##"{"t":"acl","channel":"c1","lists":{"view":["r:mod","u:x"]}}"##.into(),
         r##"{"t":"read","channel":"c1","seq":4}"##.into(),
         r##"{"t":"notify","scope":"server","level":null}"##.into(),
@@ -112,6 +116,13 @@ fn frames() -> Vec<String> {
         format!(
             r##"{{"t":"table_data","id":"table000000000001","from":"{user}","data":"aGVsbG8="}}"##
         ),
+        format!(
+            r##"{{"t":"eph","e":{{"id":"eph0000000000000001","channel":"c1","author":"{user}","ts":5,"ttl":60,"content":"hi\nthere","meta":"{{\"files\":[{{\"n\":\"a\",\"s\":3,\"h\":\"{sig}\",\"m\":\"x\"}}]}}","sig":"{sig}","at":6}}}}"##
+        ),
+        r##"{"t":"eph_sent","id":"eph0000000000000001","to":2,"relay":true}"##.into(),
+        r##"{"t":"eph_piece","id":"eph0000000000000001","file":0,"at":0,"data":"YWJj"}"##.into(),
+        r##"{"t":"eph_ack","id":"eph0000000000000001"}"##.into(),
+        r##"{"t":"eph_end","id":"eph0000000000000001","reason":"stalled"}"##.into(),
     ]
 }
 

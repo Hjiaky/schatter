@@ -53,6 +53,8 @@ pub const FEATURES: &[&str] = &[
     "files",
     "codecs",
     "archive",
+    "eph",
+    "poke",
     "table",
     "table_switch",
 ];
@@ -100,6 +102,8 @@ pub const MAX_TIMEOUT_MS: i64 = 28 * 24 * 3600 * 1000;
 /// moderator's clock, which may run ahead of the server's.
 pub const TIMEOUT_SLACK_MS: i64 = 3600 * 1000;
 pub const MAX_REASON_LEN: usize = 200;
+/// Characters of the line a poke may carry.
+pub const MAX_POKE_LEN: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -179,6 +183,9 @@ pub struct ServerInfo {
     /// Desktop app packages this server hands out (`desktop.rs`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub desktop: Option<serde_json::Value>,
+    /// The native client's packages, the same way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native: Option<serde_json::Value>,
 }
 
 /// Limits a client has to respect, sent instead of compiled into it.
@@ -209,6 +216,10 @@ pub struct Limits {
     /// Mbit/s the server passes on of one screen share; what is sent beyond
     /// that is dropped.
     pub screen_mbit: u32,
+    /// Bytes all files of one ephemeral message may have together.
+    pub eph_files: u64,
+    /// Bytes of one piece of such a file, before base64.
+    pub eph_piece: usize,
 }
 
 /// Small enough to pass a proxy that limits bodies to 1 MB.
@@ -234,7 +245,27 @@ pub fn limits(cfg: &Config) -> Limits {
         upload_chunk: UPLOAD_CHUNK,
         files_per_msg: FILES_PER_MSG,
         screen_mbit: cfg.screen_max_mbit.max(1),
+        eph_files: crate::ephemeral::MAX_BYTES,
+        eph_piece: crate::ephemeral::PIECE,
     }
+}
+
+/// An ephemeral message on its way through.
+#[derive(Debug, Clone, Serialize)]
+pub struct Ephemeral {
+    pub id: String,
+    pub channel: String,
+    pub author: String,
+    /// Author's clock (unix ms) and how many seconds they want it shown.
+    pub ts: i64,
+    pub ttl: u32,
+    pub content: String,
+    /// Its files, as compact JSON; see [`crate::auth::ephemeral_payload`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meta: Option<String>,
+    pub sig: String,
+    /// Server receive time (unix ms).
+    pub at: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -720,6 +751,17 @@ pub enum ClientMsg {
         user: String,
         on: bool,
     },
+    /// Ask `to`, who is online, for their attention, with a line of text
+    /// that may be empty. Nothing is kept. `sig` is over
+    /// [`crate::auth::poke_payload`]. Answered with `poked`.
+    Poke {
+        to: String,
+        id: String,
+        ts: i64,
+        #[serde(default)]
+        text: String,
+        sig: String,
+    },
     /// Who may start a conversation with me: `everyone` or `nobody`.
     DmPolicy {
         allow: String,
@@ -760,6 +802,32 @@ pub enum ClientMsg {
     },
     /// The upload begun as `id` was given up; its ticket can go.
     FileCancel {
+        id: String,
+    },
+    /// An ephemeral message: passed on to whoever is connected and may see
+    /// the channel, and stored nowhere. `sig` is over
+    /// [`crate::auth::ephemeral_payload`]. `meta` lists its files, which
+    /// follow as `eph_piece`s once the server answers with `eph_sent`.
+    Eph {
+        channel: String,
+        id: String,
+        ts: i64,
+        ttl: u32,
+        content: String,
+        #[serde(default)]
+        meta: Option<String>,
+        sig: String,
+    },
+    /// The piece of file `file` (its place in `meta`) that starts at byte
+    /// `at`; `data` is base64. The next waits for `eph_ack`.
+    EphPiece {
+        id: String,
+        file: u32,
+        at: u64,
+        data: String,
+    },
+    /// The sender gives up passing on the files of `id`.
+    EphCancel {
         id: String,
     },
     /// The files of a channel, for those who manage its messages.
@@ -968,6 +1036,38 @@ pub enum Action {
 // Built, written to the socket and dropped: boxing the large ones would buy nothing.
 #[allow(clippy::large_enum_variant)]
 pub enum ServerMsg {
+    /// An ephemeral message, as the author signed it.
+    Eph {
+        e: Ephemeral,
+    },
+    /// To the connection that sent the ephemeral message `id`: it went to
+    /// `to` other people. With `relay`, its files are awaited in pieces.
+    EphSent {
+        id: String,
+        to: usize,
+        relay: bool,
+    },
+    /// A piece of a file of an ephemeral message, as the sender sent it.
+    EphPiece {
+        id: String,
+        file: u32,
+        at: u64,
+        data: String,
+    },
+    /// To the sender: the last piece was passed on, send the next.
+    EphAck {
+        id: String,
+    },
+    /// The files of `id` will not arrive (to this connection): the sender
+    /// went away or gave up (`gone`), nothing moved for too long
+    /// (`stalled`), this connection fell behind (`behind`), the channel is
+    /// no longer to be seen or written in (`access`), the bytes were not
+    /// what was signed (`damaged`), or nobody is left to receive them
+    /// (`nobody`, to the sender).
+    EphEnd {
+        id: String,
+        reason: &'static str,
+    },
     /// Where to PUT the pieces of the file `id` asked for.
     FileTicket {
         id: String,
@@ -1062,6 +1162,19 @@ pub enum ServerMsg {
     /// side is told with the first message.
     Dm {
         dm: Dm,
+    },
+    /// Someone asks for the receiving user's attention. `sig` is by
+    /// `from` over [`crate::auth::poke_payload`], naming the receiver.
+    Poke {
+        from: String,
+        id: String,
+        ts: i64,
+        text: String,
+        sig: String,
+    },
+    /// The poke with this id was passed on to every device of its receiver.
+    Poked {
+        id: String,
     },
     /// The user's own block list or conversation setting changed.
     DmSettings {

@@ -468,9 +468,12 @@ yourself still shows the "muted by moderator" icon.
 ## The native client (`native/`)
 
 Automated: `native/e2e.sh` (the program on a virtual display against a real server and a second
-participant: text, voice, mute, watching and sharing a screen, a server restart, a second start)
-and `native/interop.sh` (the same with the web client in a browser). Neither has a sound card, a
-graphics card or a person. By hand, on a real desktop:
+participant: text, voice, mute, the microphone test, watching and sharing a screen and its
+sound's volume, a server restart, a second start; then `tests/look.rs`: formatting, replies,
+mentions, reactions, editing, settings, a second server, the file browser and the soundboard;
+and a click on a notification against a stand-in daemon) and `native/interop.sh` (the same with
+the web client in a browser). Neither has a sound card, a graphics card or a person. By hand, on
+a real desktop:
 
 - [ ] **It starts.** `cargo run --release` in `native/`: the form appears; name, address and invite
   can be typed, pasted and corrected; Connect goes to the server, a wrong address says why.
@@ -512,13 +515,28 @@ graphics card or a person. By hand, on a real desktop:
 
   Cost 0.15 ms a frame of 20 ms (0.75 % of one core, release), nothing allocated per frame;
   delay 30 ms.
+- [ ] **Echo, with speakers.** A and B in a call, A without headphones, speakers loud: B does
+  not hear themselves back from A. A and B talk at once: both are heard. Echo cancellation off
+  in A's settings: B hears the echo; on again: it is gone within a few seconds.
 - [ ] **No microphone, no speakers.** Unplugged or denied: the call works one way and the window
   says what is missing.
 - [ ] **Watching.** B shares a screen from the browser (text, then a video): the picture is sharp
   after a second, follows without tearing, and the colours are B's. B stops: the picture goes.
-- [ ] **Sharing.** Share from the native client: B sees the whole screen, readable, at about ten
-  pictures a second. On a second monitor, and under Wayland (expected: not captured; say what
-  is shown).
+- [ ] **Sharing.** Share from the native client: B sees the whole screen, readable, at the
+  rate chosen in the settings. Then one monitor of two, then one window, with and without the
+  pointer. Under Wayland the desktop's dialog asks what to share, and B sees that.
+- [ ] **The screen's sound.** On Linux with PipeWire, share with sound while a video plays: B
+  hears the video and not A's voice twice; A's own soundboard is not in it. Then
+  `native/share-sound.sh` on that machine.
+- [ ] **The desktop.** The tray icon shows mute and deafen; closing the window keeps it in the
+  tray when that is chosen; the keys for mute and deafen work while a game is in front; a
+  notification of a mention opens its channel when clicked.
+- [ ] **Files.** Attach a photo from a phone by the desktop's file dialog: it shows upright,
+  without where it was taken. Upload into a folder from the file browser.
+- [ ] **Windows.** Install with the installer from `native.yml`, start it, and go through this
+  list there: sound, sharing with the screen's sound, keys outside the window. What is
+  kept lands in `%APPDATA%\Schatter\native`. Uninstall.
+- [ ] **The AppImage** starts on another distribution than the one it was built on.
 - [ ] **Speed.** With a graphics card, a channel of a few thousand messages scrolls without
   stutter while a screen is watched.
 - [ ] **Coming back.** Network off for a minute, then on: "Connection lost" shows, then it is

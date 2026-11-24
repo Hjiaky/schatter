@@ -1,0 +1,289 @@
+//! Ephemeral messages: handed to whoever is connected and may see the
+//! channel at that moment, and kept by nobody. The text travels in one
+//! frame. Files follow in pieces, each passed on as it arrives and then
+//! forgotten; what the server holds of a transfer is who it goes to and how
+//! far each file got. Nothing of it is written to the database or to disk.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use sha2::{Digest, Sha256};
+
+use crate::voice::SessionId;
+
+/// Bytes all files of one ephemeral message may have together.
+pub const MAX_BYTES: u64 = 8 * 1024 * 1024;
+/// Bytes of one piece before base64. Its frame stays well below
+/// `MAX_FRAME_LEN`, coming in and going out.
+pub const PIECE: usize = 192 * 1024;
+/// Seconds an author may ask the message to be shown.
+pub const MIN_TTL: u32 = 10;
+pub const MAX_TTL: u32 = 86_400;
+/// How far the author's clock may be from the server's. An ephemeral
+/// message is about now; one signed long ago or far ahead is refused, so a
+/// signed one cannot be handed out again much later.
+pub const CLOCK_SLACK_MS: i64 = 10 * 60 * 1000;
+/// Transfers one member may have going at once, and all members together.
+pub const OPEN_PER_MEMBER: usize = 2;
+pub const MAX_OPEN: usize = 256;
+/// A transfer that has not moved for this long, or is this old, is ended.
+const IDLE: Duration = Duration::from_secs(30);
+const LIFETIME: Duration = Duration::from_secs(15 * 60);
+/// A recipient with more than this unread is waited for before the sender
+/// is told to go on ...
+pub const BEHIND: usize = 1024 * 1024;
+/// ... for at most this long; then the transfer goes on without them.
+pub const WAIT: Duration = Duration::from_secs(15);
+
+struct File {
+    size: u64,
+    got: u64,
+    hash: [u8; 32],
+    hasher: Sha256,
+}
+
+/// One message's files on their way through.
+pub struct Transfer {
+    /// Who sends it, from which connection.
+    pub user: String,
+    pub session: SessionId,
+    pub channel: String,
+    /// The connections it goes to, with whose they are.
+    pub to: HashMap<SessionId, String>,
+    files: Vec<File>,
+    touched: Instant,
+    started: Instant,
+    /// The sender has not been told to go on after its last piece.
+    pub waiting: bool,
+}
+
+/// What a piece did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Took {
+    More,
+    /// It was the last piece of the last file still open.
+    Done,
+}
+
+/// Why a piece was not taken.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    NoFile,
+    /// The file is elsewhere; this is where.
+    WrongOffset(u64),
+    /// More than the file has, or not the bytes that were signed. The
+    /// transfer cannot end well and is over.
+    Damaged,
+}
+
+impl Transfer {
+    pub fn new(
+        user: &str,
+        session: SessionId,
+        channel: &str,
+        to: HashMap<SessionId, String>,
+        files: &[(u64, [u8; 32])],
+    ) -> Self {
+        let now = Instant::now();
+        Transfer {
+            user: user.to_owned(),
+            session,
+            channel: channel.to_owned(),
+            to,
+            files: files
+                .iter()
+                .map(|&(size, hash)| File {
+                    size,
+                    got: 0,
+                    hash,
+                    hasher: Sha256::new(),
+                })
+                .collect(),
+            touched: now,
+            started: now,
+            waiting: false,
+        }
+    }
+
+    /// Takes the piece `data` of file `file` at `at`. `data` is not empty
+    /// and at most [`PIECE`] long; the caller checked.
+    pub fn take(&mut self, file: usize, at: u64, data: &[u8]) -> Result<Took, Refused> {
+        let f = self.files.get_mut(file).ok_or(Refused::NoFile)?;
+        if at != f.got || f.got == f.size {
+            return Err(Refused::WrongOffset(f.got));
+        }
+        let len = u64::try_from(data.len()).map_err(|_| Refused::Damaged)?;
+        let got = f.got.checked_add(len).ok_or(Refused::Damaged)?;
+        if got > f.size {
+            return Err(Refused::Damaged);
+        }
+        f.hasher.update(data);
+        f.got = got;
+        if got == f.size && f.hasher.clone().finalize().as_slice() != f.hash {
+            return Err(Refused::Damaged);
+        }
+        self.touched = Instant::now();
+        Ok(if self.files.iter().all(|f| f.got == f.size) {
+            Took::Done
+        } else {
+            Took::More
+        })
+    }
+
+    /// The sender was told to go on.
+    pub fn go_on(&mut self) {
+        self.waiting = false;
+        self.touched = Instant::now();
+    }
+
+    fn stale(&self, now: Instant) -> bool {
+        (!self.waiting && now.duration_since(self.touched) >= IDLE)
+            || now.duration_since(self.started) >= LIFETIME
+    }
+}
+
+/// The transfers going on, by message id.
+#[derive(Default)]
+pub struct Relays {
+    map: Mutex<HashMap<String, Transfer>>,
+}
+
+impl Relays {
+    fn map(&self) -> MutexGuard<'_, HashMap<String, Transfer>> {
+        self.map.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether `user` may start the transfer `id` now; the reason if not.
+    pub fn can_open(&self, user: &str, id: &str) -> Result<(), &'static str> {
+        let map = self.map();
+        if map.contains_key(id) {
+            return Err("Duplicate message id.");
+        }
+        if map.values().filter(|t| t.user == user).count() >= OPEN_PER_MEMBER {
+            return Err("Wait until your other files have arrived.");
+        }
+        if map.len() >= MAX_OPEN {
+            return Err("The server is passing on too many files right now. Try again soon.");
+        }
+        Ok(())
+    }
+
+    /// Call after [`Relays::can_open`] within the same turn.
+    pub fn open(&self, id: &str, transfer: Transfer) {
+        self.map().insert(id.to_owned(), transfer);
+    }
+
+    /// Runs `f` on the transfer `id`, if there is one.
+    pub fn with<R>(&self, id: &str, f: impl FnOnce(&mut Transfer) -> R) -> Option<R> {
+        self.map().get_mut(id).map(f)
+    }
+
+    pub fn remove(&self, id: &str) -> Option<Transfer> {
+        self.map().remove(id)
+    }
+
+    /// Ends what `session` was sending.
+    pub fn sent_by(&self, session: SessionId) -> Vec<(String, Transfer)> {
+        let mut map = self.map();
+        let ids: Vec<String> = map
+            .iter()
+            .filter(|(_, t)| t.session == session)
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| map.remove(&id).map(|t| (id, t)))
+            .collect()
+    }
+
+    /// `session` is gone and receives nothing more. Returns, ended, the
+    /// transfers that were left with nobody to go to.
+    pub fn forget_recipient(&self, session: SessionId) -> Vec<(String, Transfer)> {
+        let mut map = self.map();
+        let mut empty = Vec::new();
+        for (id, t) in map.iter_mut() {
+            if t.to.remove(&session).is_some() && t.to.is_empty() {
+                empty.push(id.clone());
+            }
+        }
+        empty
+            .into_iter()
+            .filter_map(|id| map.remove(&id).map(|t| (id, t)))
+            .collect()
+    }
+
+    /// Ends and returns the transfers that stopped moving or took too long.
+    pub fn stale(&self) -> Vec<(String, Transfer)> {
+        let now = Instant::now();
+        let mut map = self.map();
+        let ids: Vec<String> = map
+            .iter()
+            .filter(|(_, t)| t.stale(now))
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| map.remove(&id).map(|t| (id, t)))
+            .collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.map().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn transfer(files: &[&[u8]]) -> Transfer {
+        let files: Vec<(u64, [u8; 32])> = files
+            .iter()
+            .map(|f| (f.len() as u64, Sha256::digest(f).into()))
+            .collect();
+        Transfer::new("u", 1, "c", HashMap::from([(2, "v".to_owned())]), &files)
+    }
+
+    #[test]
+    fn pieces_in_order_complete_the_files() {
+        let mut t = transfer(&[b"hello world", b"x"]);
+        assert_eq!(t.take(0, 0, b"hello "), Ok(Took::More));
+        assert_eq!(t.take(0, 0, b"hello "), Err(Refused::WrongOffset(6)));
+        assert_eq!(t.take(0, 6, b"world"), Ok(Took::More));
+        assert_eq!(t.take(0, 11, b"!"), Err(Refused::WrongOffset(11)));
+        assert_eq!(t.take(2, 0, b"x"), Err(Refused::NoFile));
+        assert_eq!(t.take(1, 0, b"x"), Ok(Took::Done));
+    }
+
+    #[test]
+    fn too_much_or_other_bytes_are_damage() {
+        let mut t = transfer(&[b"abc"]);
+        assert_eq!(t.take(0, 0, b"abcd"), Err(Refused::Damaged));
+        let mut t = transfer(&[b"abc"]);
+        assert_eq!(t.take(0, 0, b"abd"), Err(Refused::Damaged));
+    }
+
+    #[test]
+    fn a_member_has_two_transfers_at_most() {
+        let relays = Relays::default();
+        relays.open("a", transfer(&[b"1"]));
+        assert_eq!(relays.can_open("u", "a"), Err("Duplicate message id."));
+        relays.open("b", transfer(&[b"1"]));
+        assert!(relays.can_open("u", "c").is_err());
+        assert!(relays.can_open("w", "c").is_ok());
+        assert_eq!(relays.sent_by(1).len(), 2);
+        assert!(relays.is_empty());
+    }
+
+    #[test]
+    fn a_transfer_without_recipients_ends() {
+        let relays = Relays::default();
+        relays.open("a", transfer(&[b"1"]));
+        let ended = relays.forget_recipient(2);
+        assert_eq!(ended.len(), 1);
+        assert!(relays.is_empty());
+    }
+}

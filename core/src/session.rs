@@ -25,7 +25,7 @@ use crate::address::Address;
 use crate::error::{Error, Result, brief};
 use crate::identity::{Identity, random_hex};
 use crate::verify;
-use crate::wire::{Action, Frame, MAX_TABLE_DATA, MAX_TABLE_USERS, Ready, Request};
+use crate::wire::{Action, Frame, MAX_POKE_TEXT, MAX_TABLE_DATA, MAX_TABLE_USERS, Ready, Request};
 
 /// How to connect.
 #[derive(Debug, Clone)]
@@ -292,6 +292,21 @@ impl Handle {
     /// JSON next to the text (what it replies to, its files), signed with it.
     pub async fn say(&self, channel: &str, content: &str, meta: Option<&str>) -> Result<String> {
         let id = new_id()?;
+        self.say_as(&id, channel, content, meta).await?;
+        Ok(id)
+    }
+
+    /// [`Handle::say`] under an id the caller made with [`new_id`], so that
+    /// it can show the message before the server has it.
+    pub async fn say_as(
+        &self,
+        id: &str,
+        channel: &str,
+        content: &str,
+        meta: Option<&str>,
+    ) -> Result<()> {
+        let id = id.to_owned();
+        check_id(&id)?;
         let ts = now_ms();
         check_line(channel)?;
         if let Some(meta) = meta {
@@ -310,8 +325,7 @@ impl Handle {
             meta: meta.map(str::to_owned),
             sig: self.shared.identity.sign(&payload),
         })
-        .await?;
-        Ok(id)
+        .await
     }
 
     /// Replaces the text of one's own message.
@@ -365,6 +379,28 @@ impl Handle {
         .await
     }
 
+    /// Asks `to` for their attention, with a line of text that may be
+    /// empty; returns the poke's id, which the server confirms with
+    /// `poked` or refuses with an `error` that refers to it.
+    pub async fn poke(&self, to: &str, text: &str) -> Result<String> {
+        check_line(to)?;
+        if !poke_text_ok(text) {
+            return Err(Error::Invalid("a poke longer than a line"));
+        }
+        let id = new_id()?;
+        let ts = now_ms();
+        let payload = proto::poke_payload(self.server_id(), to, &id, ts, text);
+        self.request(Request::Poke {
+            to: to.to_owned(),
+            id: id.clone(),
+            ts,
+            text: text.to_owned(),
+            sig: self.shared.identity.sign(&payload),
+        })
+        .await?;
+        Ok(id)
+    }
+
     /// Deletes a message: one's own, or as a moderator.
     pub async fn delete(&self, channel: &str, id: &str) -> Result<()> {
         check_line(channel)?;
@@ -380,11 +416,101 @@ impl Handle {
         .await
     }
 
+    /// Sends an ephemeral message to whoever may see `channel` and is
+    /// connected now; returns its id. `files` are listed and signed with
+    /// the text; their bytes follow with [`Handle::eph_piece`] once the
+    /// server answers with [`crate::wire::Frame::EphSent`], one piece per
+    /// [`crate::wire::Frame::EphAck`]. `ttl`: seconds it is to be shown.
+    pub async fn ephemeral(
+        &self,
+        channel: &str,
+        content: &str,
+        files: &[crate::ephemeral::File],
+        ttl: u32,
+    ) -> Result<String> {
+        let id = new_id()?;
+        self.ephemeral_as(&id, channel, content, files, ttl).await?;
+        Ok(id)
+    }
+
+    /// [`Handle::ephemeral`] under an id the caller made with [`new_id`],
+    /// so that it can show the message before the server answers.
+    pub async fn ephemeral_as(
+        &self,
+        id: &str,
+        channel: &str,
+        content: &str,
+        files: &[crate::ephemeral::File],
+        ttl: u32,
+    ) -> Result<()> {
+        use crate::ephemeral as eph;
+        check_id(id)?;
+        check_line(channel)?;
+        if !(eph::MIN_TTL..=eph::MAX_TTL).contains(&ttl) {
+            return Err(Error::Invalid("how long it is shown"));
+        }
+        let meta = (!files.is_empty()).then(|| eph::meta(files));
+        // What the server would refuse, and what others would not read.
+        if let Some(meta) = &meta
+            && eph::files(Some(meta)).is_none()
+        {
+            return Err(Error::Invalid("the files"));
+        }
+        let ts = now_ms();
+        let payload = proto::ephemeral_payload(
+            self.server_id(),
+            channel,
+            id,
+            ts,
+            ttl,
+            meta.as_deref().unwrap_or(""),
+            content,
+        );
+        self.request(Request::Eph {
+            channel: channel.to_owned(),
+            id: id.to_owned(),
+            ts,
+            ttl,
+            content: content.to_owned(),
+            meta,
+            sig: self.shared.identity.sign(&payload),
+        })
+        .await
+    }
+
+    /// The piece of file `file` of the ephemeral message `id` that starts
+    /// at `at`; at most [`crate::ephemeral::MAX_PIECE`] bytes.
+    pub async fn eph_piece(&self, id: &str, file: u32, at: u64, piece: &[u8]) -> Result<()> {
+        if piece.is_empty() || piece.len() > crate::ephemeral::MAX_PIECE {
+            return Err(Error::Invalid("a piece"));
+        }
+        self.request(Request::EphPiece {
+            id: id.to_owned(),
+            file,
+            at,
+            data: crate::ephemeral::encode(piece),
+        })
+        .await
+    }
+
+    /// Stops sending the files of the ephemeral message `id`.
+    pub async fn eph_cancel(&self, id: &str) -> Result<()> {
+        self.request(Request::EphCancel { id: id.to_owned() }).await
+    }
+
     /// States an action that changes the server; returns its id, which the
     /// server confirms with `acted` or refuses with an `error` that refers
     /// to it.
     pub async fn act(&self, action: &Action) -> Result<String> {
         let id = new_id()?;
+        self.act_as(&id, action).await?;
+        Ok(id)
+    }
+
+    /// [`Handle::act`] under an id the caller made with [`new_id`].
+    pub async fn act_as(&self, id: &str, action: &Action) -> Result<()> {
+        let id = id.to_owned();
+        check_id(&id)?;
         let ts = now_ms();
         let act = serde_json::to_string(action).map_err(|_| Error::Invalid("the action"))?;
         check_line(&act)?;
@@ -395,8 +521,7 @@ impl Handle {
             act,
             sig: self.shared.identity.sign(&payload),
         })
-        .await?;
-        Ok(id)
+        .await
     }
 }
 
@@ -518,8 +643,17 @@ impl Tables {
 }
 
 /// An id for a message or an action: 20 hex digits nobody else will pick.
-fn new_id() -> Result<String> {
+pub fn new_id() -> Result<String> {
     random_hex::<10>()
+}
+
+/// An id a caller hands in: what the server takes as one, and nothing that
+/// ends a line of what is signed.
+fn check_id(id: &str) -> Result<()> {
+    if !proto::valid_id(id) {
+        return Err(Error::Invalid("not an id"));
+    }
+    Ok(())
 }
 
 /// The clock, held to what a server takes.
@@ -541,6 +675,16 @@ fn check_line(field: &str) -> Result<()> {
         return Err(Error::Invalid("a line break where none may be"));
     }
     Ok(())
+}
+
+/// What a poke may say, as the server holds senders to it: one line of at
+/// most [`MAX_POKE_TEXT`] characters, with nothing that turns it around.
+fn poke_text_ok(text: &str) -> bool {
+    text.chars().count() <= MAX_POKE_TEXT
+        && !text.chars().any(|c| {
+            c.is_control()
+                || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+        })
 }
 
 fn refused(code: String, message: String) -> Error {
@@ -645,7 +789,7 @@ async fn run(
                     }
                     Ok(frame) => {
                         unreadable = 0;
-                        check(&shared.server_id, frame)
+                        check(&shared.server_id, shared.identity.id(), frame, now_ms())
                     }
                     Err(why) => {
                         unreadable += 1;
@@ -695,8 +839,41 @@ async fn write(
 
 /// Checks the signatures a frame carries and says so in it; what is passed
 /// on as someone's without their signature is not passed on.
-fn check(server_id: &str, mut frame: Frame) -> Event {
+fn check(server_id: &str, me: &str, mut frame: Frame, now: i64) -> Event {
     match &mut frame {
+        Frame::Poke {
+            from,
+            id,
+            ts,
+            text,
+            sig,
+        } => {
+            if !verify::poke(server_id, me, from, id, *ts, text, sig) {
+                return Event::Forged {
+                    what: "poke",
+                    user: brief(from, 64),
+                };
+            }
+            // Signed, and still not what a sender may say: a poke is shown
+            // on its own, as one short line.
+            if !poke_text_ok(text) {
+                return Event::Unreadable("a poke longer than a line".into());
+            }
+        }
+        // An ephemeral message is only someone's words, so one they did not
+        // sign is dropped; and only of now, so one from another time is
+        // too: a server must not be able to hand out an old one again.
+        Frame::Eph { e } => {
+            if !verify::ephemeral(server_id, e) {
+                return Event::Forged {
+                    what: "eph",
+                    user: brief(&e.author, 64),
+                };
+            }
+            if !crate::ephemeral::fresh(e, now) {
+                return Event::Unreadable("an ephemeral message from another time".into());
+            }
+        }
         Frame::Message { m } => m.verified = verify::message(server_id, m),
         Frame::History { messages, .. } | Frame::Messages { messages, .. } => {
             for m in messages {

@@ -4,10 +4,14 @@ import {
   authPayload,
   deletePayload,
   editPayload,
+  ephemeralPayload,
   HISTORY_PAGE,
+  MAX_CONTENT_LEN,
+  MAX_POKE_LEN,
   messagePayload,
   messagePayloadV2,
   PROTOCOL_VERSION,
+  pokePayload,
   rankOf,
   reactPayload,
   serverProofPayload,
@@ -27,6 +31,7 @@ import {
   type ChannelKind,
   type ClientMsg,
   type Dm,
+  type Ephemeral,
   type FileEntry,
   type Group,
   type Member,
@@ -40,7 +45,7 @@ import {
   type VoiceState,
 } from './protocol';
 import { parseMetaFiles, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
-import { loadJson, randomHex, saveJson, ulid } from './util';
+import { formatBytes, loadJson, randomHex, saveJson, ulid } from './util';
 import { t, tn } from './i18n.svelte';
 
 export interface UiMessage extends Message {
@@ -89,6 +94,83 @@ export interface ShownFile extends MetaFile {
   name: string;
   /** The server no longer has it (deleted or moved away from this message). */
   gone: boolean;
+}
+
+/** A file of an ephemeral message as it is shown. */
+export interface EphFile extends MetaFile {
+  /** Bytes that arrived; of our own, that were sent. */
+  got: number;
+  /** A `blob:` address once the file is whole and is what its sender signed. */
+  url?: string;
+  /** Why it will not arrive. */
+  error?: string;
+}
+
+/**
+ * An ephemeral message: held in this tab's memory only, and gone at the time its author chose,
+ * when the page is reloaded, or when dismissed. Nothing of it is written to browser storage.
+ */
+export interface EphItem {
+  id: string;
+  channel: string;
+  author: string;
+  content: string;
+  /** For its place among messages: when the server passed it on (our own: when we sent it). */
+  at: number;
+  /** When it goes, on this device's clock. */
+  until: number;
+  files: EphFile[];
+  /** This tab sent it. */
+  mine: boolean;
+  /** Ours: how many other people the server handed it to. */
+  to?: number;
+  /** Ours: its files are still going out. */
+  sending?: boolean;
+  /** Ours: why it was not (wholly) sent. */
+  failed?: string;
+}
+
+/** Bytes of other people's ephemeral files this connection holds at once, whatever the server says. */
+const EPH_HELD_MAX = 64 * 1024 * 1024;
+const EPH_ITEMS_MAX = 200;
+/** How far an author's clock may be from ours before an ephemeral message counts as old. */
+const EPH_SLACK_MS = 10 * 60 * 1000;
+const EPH_PIECE_MAX = 192 * 1024;
+const EPH_ACK_MS = 30000;
+
+function toBase64(bytes: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+/** Throws on what is not base64. */
+function fromBase64(text: string): Uint8Array {
+  const s = atob(text);
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+
+/** The files an ephemeral message's `meta` lists; null when it is anything but `{"files":[…]}` of valid files. */
+function parseEphFiles(meta: string | undefined): MetaFile[] | null {
+  if (meta === undefined) return [];
+  try {
+    const m = JSON.parse(meta) as unknown;
+    if (typeof m !== 'object' || m === null || Array.isArray(m)) return null;
+    const raw = (m as Record<string, unknown>).files;
+    if (Object.keys(m).some((k) => k !== 'files') || !Array.isArray(raw)) return null;
+    const files = parseMetaFiles(raw);
+    return files.length > 0 && files.length === raw.length ? files : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The id of the conversation of two members, as the server derives it. */
+async function dmChannelId(serverId: string, a: string, b: string): Promise<string> {
+  const [low, high] = a <= b ? [a, b] : [b, a];
+  return (await sha256Hex(new TextEncoder().encode(`schatter-dm-v1\n${serverId}\n${low}\n${high}`))).slice(0, 24);
 }
 
 /** Where a file is, as the server states it: folder and name as one string. */
@@ -156,6 +238,8 @@ export interface ConnHooks {
    */
   onDisconnected(conn: ServerConn): void;
   onInfo(conn: ServerConn): void;
+  /** An ephemeral message arrived in a channel we are not looking at. */
+  onEphemeral(conn: ServerConn, e: Ephemeral): void;
   /** A message arrived that we are not looking at. `ping`: it mentions us. */
   onUnseen(conn: ServerConn, m: Message, ping: boolean): void;
   /** We left the server: it is to be forgotten, not reconnected to. */
@@ -167,9 +251,28 @@ export interface ConnHooks {
   /** The server would not let us into voice (`join`) or share a screen. */
   onVoiceRefused(conn: ServerConn, what: 'join' | 'share', message: string): void;
   onVoiceState(conn: ServerConn, state: VoiceState, prev: VoiceState | undefined): void;
+  /** Someone asks for our attention. */
+  onPoke(conn: ServerConn, poke: Poke): void;
   /** Whether photos lose their location data before an upload. */
   stripLocation(): boolean;
 }
+
+/** A poke that reached us, signed by `from` for us. */
+export interface Poke {
+  id: string;
+  from: string;
+  text: string;
+  /** When it arrived here. */
+  at: number;
+}
+
+/** Pokes shown at once; an older one gives way to a newer. */
+const MAX_POKES_SHOWN = 4;
+/** Poke ids remembered, so that one passed on again rings once. */
+const MAX_POKES_SEEN = 200;
+
+/** One line someone else wrote, to be shown on its own: no control characters, no turning around. */
+const POKE_TEXT_OK = /^[^\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]*$/u;
 
 const PINS_KEY = 'schatter.pins';
 const PENDING_SEQ = Number.MAX_SAFE_INTEGER;
@@ -224,6 +327,10 @@ export class ServerConn {
   /** Voice occupancy by user id (only users currently in a channel). */
   voice = $state<Record<string, VoiceState>>({});
   logs = $state<Record<string, ChannelLog>>({});
+  /** Ephemeral messages by channel, in the order they came. */
+  ephemeral = $state<Record<string, EphItem[]>>({});
+  /** Ephemeral messages that came while we looked elsewhere, by channel. */
+  ephUnseen = $state<Record<string, number>>({});
   lastRead = $state<Record<string, number>>({});
   groups = $state<Group[]>([]);
   soundboard = $state<Soundboard>({ slots: { member: 0, mod: 0, admin: 0 }, sounds: [] });
@@ -285,6 +392,13 @@ export class ServerConn {
   private retry = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
+  /** Pieces of ephemeral files on their way in, by message and file. Not reactive: they can be megabytes. */
+  private ephParts = new Map<string, Uint8Array[][]>();
+  /** Bytes of incoming ephemeral files being held. */
+  private ephHeld = 0;
+  private ephTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** The answer an ephemeral message of ours waits for: `eph_sent`, then an `eph_ack` per piece. */
+  private ephWaits = new Map<string, { ok: (v: { to: number; relay: boolean } | null) => void; fail: (e: Error) => void }>();
   /** Live messages that arrived while the first history page was loading. */
   private buffered = new Map<string, Message[]>();
   /** Which page the history request in flight asked for, per channel. */
@@ -461,7 +575,7 @@ export class ServerConn {
   }
 
   isUnread(c: Channel): boolean {
-    return c.kind !== 'voice' && c.last_seq > (this.lastRead[c.id] ?? 0);
+    return c.kind !== 'voice' && (c.last_seq > (this.lastRead[c.id] ?? 0) || !!this.ephUnseen[c.id]);
   }
 
   channel(id: string | null): Channel | undefined {
@@ -588,6 +702,7 @@ export class ServerConn {
     this.closeSocket();
     for (const t of this.sendTimers.values()) clearTimeout(t);
     this.sendTimers.clear();
+    for (const list of Object.values(this.ephemeral)) for (const e of [...list]) this.dismissEphemeral(e.id);
     this.status = 'offline';
   }
 
@@ -618,6 +733,7 @@ export class ServerConn {
     for (const m of this.members ? Object.values(this.members) : []) m.online = false;
     this.voice = {};
     this.failPending(t('core.conn.lostMessage'));
+    this.ephBrokeOff();
     if (wasReady) this.hooks.onDisconnected(this);
     if (this.disposed || this.status === 'needs_invite' || this.status === 'error') return;
     this.status = 'offline';
@@ -713,8 +829,32 @@ export class ServerConn {
         this.blocked = msg.blocked;
         this.dmOpen = msg.dm_open;
         break;
+      case 'poke':
+        this.onPoke(msg);
+        break;
+      case 'poked': {
+        const to = this.pokesSent.get(msg.id);
+        this.pokesSent.delete(msg.id);
+        if (to !== undefined) this.notice = t('people.poke.sent', { name: this.memberName(to) });
+        break;
+      }
       case 'message':
         this.onMessage(msg.m);
+        break;
+      case 'eph':
+        this.onEph(msg.e);
+        break;
+      case 'eph_sent':
+        this.ephWaits.get(msg.id)?.ok({ to: msg.to, relay: msg.relay });
+        break;
+      case 'eph_ack':
+        this.ephWaits.get(msg.id)?.ok(null);
+        break;
+      case 'eph_piece':
+        this.onEphPiece(msg);
+        break;
+      case 'eph_end':
+        this.onEphEnd(msg.id, msg.reason);
         break;
       case 'file_ticket':
         this.tickets.get(msg.id)?.ok(msg.url);
@@ -936,11 +1076,21 @@ export class ServerConn {
         this.hooks.onVoiceClosed(this, msg.reason);
         break;
       case 'error':
+        if (msg.ref && this.ephWaits.has(msg.ref)) {
+          this.ephWaits.get(msg.ref)!.fail(new Error(msg.message || msg.code));
+          break;
+        }
         if (msg.ref && this.tickets.has(msg.ref)) {
           this.tickets.get(msg.ref)!.fail(new Error(msg.message || msg.code));
           break;
         }
         if (msg.ref && msg.ref === this.leaveId) this.leaveId = null;
+        if (msg.ref && this.pokesSent.has(msg.ref)) {
+          const to = this.pokesSent.get(msg.ref)!;
+          this.pokesSent.delete(msg.ref);
+          this.notice = t('people.poke.failed', { name: this.memberName(to), reason: msg.message || msg.code });
+          break;
+        }
         // The server refuses a fetch of reactions with an error that names nothing. While one is
         // unanswered: "not found" after the message went away is that fetch, and nobody needs
         // telling; "slow down" may be meant for it, so it steps back and comes again later.
@@ -1437,6 +1587,276 @@ export class ServerConn {
     );
   }
 
+  // --------------------------------------------------------------- ephemeral
+
+  private ephFind(id: string): EphItem | undefined {
+    for (const list of Object.values(this.ephemeral)) {
+      const e = list.find((x) => x.id === id);
+      if (e) return e;
+    }
+    return undefined;
+  }
+
+  private ephAdd(item: EphItem): void {
+    // Through the state, not around it: `??=` would hand back the plain array, not its proxy.
+    const list = this.ephemeral[item.channel];
+    if (list) list.push(item);
+    else this.ephemeral[item.channel] = [item];
+    this.ephTimers.set(
+      item.id,
+      setTimeout(() => this.dismissEphemeral(item.id), Math.max(0, item.until - Date.now())),
+    );
+  }
+
+  /**
+   * Sends an ephemeral message: to whoever may see the channel and is connected now, stored by
+   * nobody. Files go after it in pieces, each when the server says the last was passed on.
+   */
+  async sendEphemeral(channelId: string, content: string, files: { file: File; spoiler: boolean }[], ttl: number): Promise<void> {
+    const text = content.trim();
+    if ((!text && !files.length) || !this.info || !this.me) return;
+    const lim = this.info.limits;
+    const most = lim?.eph_files ?? 0;
+    const total = files.reduce((a, f) => a + f.file.size, 0);
+    if (files.length && total > most) throw new Error(t('chat.eph.tooLarge', { size: formatBytes(most) }));
+    if (lim?.files_per_msg && files.length > lim.files_per_msg) throw new Error(tn('core.msg.filesPerMsg', lim.files_per_msg));
+    if (files.some((f) => f.file.size === 0)) throw new Error(t('core.file.empty'));
+    const bytes = await Promise.all(files.map(async (f) => new Uint8Array(await f.file.arrayBuffer())));
+    const listed: MetaFile[] = await Promise.all(
+      files.map(async ({ file, spoiler }, i) => ({
+        n: safeFileName(file.name),
+        s: file.size,
+        h: await sha256Hex(bytes[i]),
+        m: (file.type || 'application/octet-stream').slice(0, 100),
+        ...(spoiler ? { sp: true as const } : {}),
+      })),
+    );
+    if (new Set(listed.map((f) => f.h)).size < listed.length) throw new Error(t('chat.file.duplicate'));
+    const meta = listed.length ? JSON.stringify({ files: listed }) : undefined;
+    if (lim && meta !== undefined && new TextEncoder().encode(meta).length > lim.meta) throw new Error(t('core.msg.metaTooBig'));
+    if (!this.connected) throw new Error(t('core.conn.notConnected'));
+
+    const id = ulid();
+    const ts = Date.now();
+    const sig = sign(this.hooks.identity(), ephemeralPayload(this.info.id, channelId, id, ts, ttl, meta ?? '', text));
+    this.ephAdd({
+      id,
+      channel: channelId,
+      author: this.me.id,
+      content: text,
+      at: ts,
+      until: ts + ttl * 1000,
+      // What we send, we can see: the type comes from the bytes, as for every file shown.
+      files: listed.map((f, i) => ({ ...f, got: 0, url: URL.createObjectURL(new Blob([bytes[i]], { type: pictureType(bytes[i]) })) })),
+      mine: true,
+      sending: true,
+    });
+    const item = this.ephFind(id)!;
+    try {
+      const frame: ClientMsg = { t: 'eph', channel: channelId, id, ts, ttl, content: text, sig };
+      if (meta !== undefined) frame.meta = meta;
+      const sent = this.send(frame) ? await this.ephWait(id, SEND_TIMEOUT_MS) : null;
+      if (!sent) throw new Error(t('core.conn.notConnected'));
+      item.to = sent.to;
+      if (!sent.relay) return;
+      const piece = Math.min(lim?.eph_piece || EPH_PIECE_MAX, EPH_PIECE_MAX);
+      for (const [i, data] of bytes.entries()) {
+        for (let at = 0; at < data.length; at += piece) {
+          if (!item.sending) return;
+          const chunk = data.subarray(at, at + piece);
+          if (!this.send({ t: 'eph_piece', id, file: i, at, data: toBase64(chunk) })) throw new Error(t('core.conn.brokeOff'));
+          await this.ephWait(id, EPH_ACK_MS);
+          item.files[i].got = at + chunk.length;
+        }
+      }
+    } catch (e) {
+      if (item.sending) item.failed = e instanceof Error ? e.message : t('core.msg.sendingFailed');
+    } finally {
+      item.sending = false;
+      this.ephWaits.delete(id);
+    }
+  }
+
+  private ephWait(id: string, ms: number): Promise<{ to: number; relay: boolean } | null> {
+    return new Promise((ok, fail) => {
+      const timer = setTimeout(() => done(() => fail(new Error(t('core.conn.noResponse')))), ms);
+      const done = (f: () => void) => {
+        clearTimeout(timer);
+        this.ephWaits.delete(id);
+        f();
+      };
+      this.ephWaits.set(id, { ok: (v) => done(() => ok(v)), fail: (e) => done(() => fail(e)) });
+    });
+  }
+
+  /** Stops sending the files of an ephemeral message of ours. */
+  cancelEphemeral(id: string): void {
+    const item = this.ephFind(id);
+    if (!item?.mine || !item.sending) return;
+    item.sending = false;
+    item.failed = t('chat.eph.stopped');
+    this.send({ t: 'eph_cancel', id });
+    this.ephWaits.get(id)?.fail(new Error(item.failed));
+  }
+
+  /** Forgets an ephemeral message here and now. */
+  dismissEphemeral(id: string): void {
+    const item = this.ephFind(id);
+    if (!item) return;
+    this.cancelEphemeral(id);
+    this.ephDrop(item);
+    const timer = this.ephTimers.get(id);
+    if (timer) clearTimeout(timer);
+    this.ephTimers.delete(id);
+    for (const f of item.files) if (f.url) URL.revokeObjectURL(f.url);
+    const list = this.ephemeral[item.channel]?.filter((x) => x.id !== id) ?? [];
+    if (list.length) this.ephemeral[item.channel] = list;
+    else delete this.ephemeral[item.channel];
+  }
+
+  /** Lets go of the pieces of an incoming message's files that are not whole. */
+  private ephDrop(item: EphItem, reason?: string): void {
+    if (!this.ephParts.delete(item.id)) return;
+    for (const f of item.files) {
+      if (f.url || f.error) continue;
+      this.ephHeld -= f.s;
+      if (reason) f.error = reason;
+    }
+  }
+
+  /** The connection is gone: nothing more arrives, and nothing more of ours goes out. */
+  private ephBrokeOff(): void {
+    for (const list of Object.values(this.ephemeral)) {
+      for (const item of list) {
+        if (item.mine && item.sending) {
+          item.sending = false;
+          item.failed = t('core.conn.brokeOff');
+        }
+        this.ephDrop(item, t('core.conn.brokeOff'));
+      }
+    }
+    for (const w of [...this.ephWaits.values()]) w.fail(new Error(t('core.conn.brokeOff')));
+  }
+
+  private onEph(e: Ephemeral): void {
+    const info = this.info;
+    if (!info || !this.me || typeof e !== 'object' || e === null) return;
+    const now = Date.now();
+    // Checked as if no server had looked: it may hand on anything, or something old again.
+    if (typeof e.id !== 'string' || this.ephFind(e.id) || typeof e.content !== 'string') return;
+    if (!Number.isSafeInteger(e.ttl) || e.ttl < 10 || e.ttl > 86400) return;
+    if (!Number.isSafeInteger(e.ts) || e.ts > now + EPH_SLACK_MS || e.ts + e.ttl * 1000 + EPH_SLACK_MS < now) return;
+    if (e.content.length > MAX_CONTENT_LEN * 2 || (e.meta !== undefined && typeof e.meta !== 'string')) return;
+    const files = parseEphFiles(e.meta);
+    if (!files || (!e.content.trim() && !files.length)) return;
+    if (typeof e.author !== 'string' || typeof e.channel !== 'string' || typeof e.sig !== 'string') return;
+    if (!verify(e.author, ephemeralPayload(info.id, e.channel, e.id, e.ts, e.ttl, e.meta ?? '', e.content), e.sig)) return;
+    if (this.blocked.includes(e.author) || Object.values(this.ephemeral).flat().length >= EPH_ITEMS_MAX) return;
+
+    const total = files.reduce((a, f) => a + f.s, 0);
+    const room = total <= Math.min(info.limits?.eph_files ?? 0, EPH_HELD_MAX) && this.ephHeld + total <= EPH_HELD_MAX;
+    const mine = e.author === this.me.id;
+    this.ephAdd({
+      id: e.id,
+      channel: e.channel,
+      author: e.author,
+      content: e.content,
+      at: Number.isSafeInteger(e.at) ? e.at : now,
+      until: now + e.ttl * 1000,
+      files: files.map((f) => ({ ...f, got: 0, ...(room ? {} : { error: t('chat.eph.tooMuch') }) })),
+      // Even from another device of ours it arrived here; this tab sent nothing.
+      mine: false,
+    });
+    if (files.length && room) {
+      this.ephParts.set(e.id, files.map(() => []));
+      this.ephHeld += total;
+    }
+    if (this.channel(e.channel)) return this.ephArrived(e);
+    // From someone we have no conversation with yet: it is ours if its id says so.
+    void dmChannelId(info.id, this.me.id, e.author).then((id) => {
+      if (id !== e.channel || mine) return this.dismissEphemeral(e.id);
+      if (!this.channel(id)) this.channels.push(dmChannel({ channel: id, peer: e.author, last_seq: 0, read_seq: 0 }));
+      this.ephArrived(e);
+    });
+  }
+
+  private ephArrived(e: Ephemeral): void {
+    if (e.author === this.me?.id || this.hooks.isViewing(this, e.channel)) return;
+    this.ephUnseen[e.channel] = (this.ephUnseen[e.channel] ?? 0) + 1;
+    this.hooks.onEphemeral(this, e);
+  }
+
+  private onEphPiece(msg: { id: string; file: number; at: number; data: string }): void {
+    const item = this.ephFind(msg.id);
+    const parts = this.ephParts.get(msg.id)?.[msg.file];
+    const f = item?.files[msg.file];
+    if (!item || !parts || !f || f.url || f.error) return;
+    let bytes: Uint8Array;
+    try {
+      bytes = fromBase64(msg.data);
+    } catch {
+      bytes = new Uint8Array();
+    }
+    if (msg.at !== f.got || bytes.length === 0 || f.got + bytes.length > f.s) {
+      return this.ephBroken(item, msg.file, t('chat.eph.damaged'));
+    }
+    parts.push(bytes);
+    f.got += bytes.length;
+    if (f.got === f.s) void this.ephWhole(item, msg.file);
+  }
+
+  /** A file that will not arrive whole: its pieces go. */
+  private ephBroken(item: EphItem, file: number, reason: string): void {
+    const f = item.files[file];
+    const parts = this.ephParts.get(item.id);
+    if (!f || !parts || f.url || f.error) return;
+    parts[file] = [];
+    this.ephHeld -= f.s;
+    f.error = reason;
+  }
+
+  private async ephWhole(item: EphItem, file: number): Promise<void> {
+    const parts = this.ephParts.get(item.id);
+    const f = item.files[file];
+    if (!parts || !f) return;
+    const bytes = new Uint8Array(await new Blob(parts[file] as BlobPart[]).arrayBuffer());
+    const hash = await sha256Hex(bytes);
+    // Dismissed or gone meanwhile: nothing to show it in.
+    if (this.ephParts.get(item.id) !== parts || f.url || f.error) return;
+    parts[file] = [];
+    this.ephHeld -= f.s;
+    if (hash !== f.h) {
+      f.error = t('core.file.notSigned');
+      return;
+    }
+    f.url = URL.createObjectURL(new Blob([bytes], { type: pictureType(bytes) }));
+    if (item.files.every((x) => x.url || x.error)) this.ephParts.delete(item.id);
+  }
+
+  private onEphEnd(id: string, reason: string): void {
+    const item = this.ephFind(id);
+    if (!item) return;
+    const why =
+      ({
+        gone: item.mine ? t('chat.eph.stopped') : t('chat.eph.senderGone'),
+        stalled: t('chat.eph.stalled'),
+        behind: t('chat.eph.behind'),
+        access: item.mine ? t('chat.eph.nobody') : t('chat.eph.access'),
+        damaged: t('chat.eph.damaged'),
+        nobody: t('chat.eph.nobody'),
+      } as Record<string, string>)[reason] ?? t('chat.eph.stalled');
+    if (item.mine) {
+      if (!item.sending) return;
+      item.sending = false;
+      item.failed = why;
+      this.ephWaits.get(id)?.fail(new Error(why));
+      return;
+    }
+    this.ephDrop(item, why);
+  }
+
+  // ------------------------------------------------------------------- files
+
   /** Address of a file; `name` is only for the browser's "save as". */
   fileUrl(hash: string, name: string): string {
     return `${this.base}/f/${hash}/${encodeURIComponent(name)}?k=${this.fileKey}`;
@@ -1899,6 +2319,7 @@ export class ServerConn {
     const ch = this.channel(channelId);
     if (!ch) return;
     this.mentions[channelId] = 0;
+    if (this.ephUnseen[channelId]) delete this.ephUnseen[channelId];
     if ((this.lastRead[channelId] ?? -1) >= ch.last_seq) return;
     this.lastRead[channelId] = ch.last_seq;
     if (!this.has('read')) {
@@ -2134,6 +2555,49 @@ export class ServerConn {
     }
     this.pendingDm = user;
     this.send({ t: 'dm_open', user });
+  }
+
+  /** Pokes that reached us and are not dismissed yet, newest last. */
+  pokes = $state<Poke[]>([]);
+  private pokesSeen = new Set<string>();
+  /** Pokes on their way, by id: whom they are for. */
+  private pokesSent = new Map<string, string>();
+
+  /** Asks `user` for their attention, with a line that may be empty. */
+  poke(user: string, text: string): void {
+    if (!this.info || !this.has('poke')) return;
+    const line = [...text.trim()].slice(0, MAX_POKE_LEN).join('');
+    // What the server would refuse is said here, in the reader's language.
+    if (!POKE_TEXT_OK.test(line)) {
+      this.notice = t('people.poke.badText');
+      return;
+    }
+    const id = ulid();
+    const ts = Date.now();
+    const sig = sign(this.hooks.identity(), pokePayload(this.info.id, user, id, ts, line));
+    if (!this.send({ t: 'poke', to: user, id, ts, text: line, sig })) return;
+    // Answered with `poked` or an error; a connection that drops takes the rest along.
+    if (this.pokesSent.size >= 16) this.pokesSent.delete(this.pokesSent.keys().next().value!);
+    this.pokesSent.set(id, user);
+  }
+
+  dismissPoke(id: string): void {
+    this.pokes = this.pokes.filter((p) => p.id !== id);
+  }
+
+  private onPoke(msg: Extract<ServerMsg, { t: 'poke' }>): void {
+    const me = this.me?.id;
+    const serverId = this.info?.id;
+    if (!me || !serverId) return;
+    if (typeof msg.text !== 'string' || [...msg.text].length > MAX_POKE_LEN || !POKE_TEXT_OK.test(msg.text)) return;
+    // Signed by whoever it says, for us: the server cannot make one up or pass one on to someone else.
+    if (!verify(msg.from, pokePayload(serverId, me, msg.id, msg.ts, msg.text), msg.sig)) return;
+    if (this.blocked.includes(msg.from) || this.pokesSeen.has(msg.id)) return;
+    if (this.pokesSeen.size >= MAX_POKES_SEEN) this.pokesSeen.clear();
+    this.pokesSeen.add(msg.id);
+    const poke: Poke = { id: msg.id, from: msg.from, text: msg.text, at: Date.now() };
+    this.pokes = [...this.pokes, poke].slice(-MAX_POKES_SHOWN);
+    this.hooks.onPoke(this, poke);
   }
 
   /**

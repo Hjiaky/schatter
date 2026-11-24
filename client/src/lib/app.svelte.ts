@@ -2,8 +2,8 @@ import { importIdentity, loadIdentity, saveIdentity, type Identity } from './ide
 import { filesLabel } from './files';
 import { t, tn } from './i18n.svelte';
 import { plainText } from './markup';
-import { MAX_NAME_LEN, desktopOffer, limitOf, nameProblem, shouldNotice, type ChannelKind, type DesktopKey, type DesktopWord, type Message } from './protocol';
-import { ServerConn, type ConnHooks } from './server.svelte';
+import { MAX_NAME_LEN, desktopOffer, limitOf, nameProblem, shouldNotice, type ChannelKind, type DesktopKey, type DesktopWord, type Ephemeral, type Message } from './protocol';
+import { ServerConn, type ConnHooks, type Poke } from './server.svelte';
 import { LocalSounds } from './sounds.svelte';
 import { Settings } from './settings.svelte';
 import { cleanName, loadJson, parseHashParams, parseServerAddress, saveJson, preparePicture } from './util';
@@ -65,6 +65,7 @@ export class App {
     onDisconnected: (conn) => this.voice.onConnDisconnected(conn),
     onInfo: () => this.persistServers(),
     onUnseen: (conn, m, ping) => this.notify(conn, m, ping),
+    onEphemeral: (conn, e) => this.notifyEphemeral(conn, e),
     onLeft: (conn) => this.removeServer(conn.base),
     onVoiceAnswer: (conn, sdp) => this.voice.onAnswer(conn, sdp),
     onVoiceOffer: (conn, sdp, screen) => this.voice.onOffer(conn, sdp, screen),
@@ -72,6 +73,7 @@ export class App {
     onVoiceClosed: (conn, reason) => this.voice.onClosed(conn, reason),
     onVoiceRefused: (conn, what, message) => this.voice.onRefused(conn, what, message),
     onVoiceState: (conn, state, prev) => this.voice.onState(conn, state, prev),
+    onPoke: (conn, poke) => this.poked(conn, poke),
   };
 
   constructor() {
@@ -262,6 +264,50 @@ export class App {
       window.focus();
       this.selectServer(conn.base);
       this.selectChannel(conn, m.channel);
+      n.close();
+    };
+  }
+
+  /** Someone wants our attention: a sound, and a notification if the window is not in front. */
+  private poked(conn: ServerConn, poke: Poke): void {
+    this.voice.cue('poke');
+    if (!this.settings.data.notifications || this.focused) return;
+    const desktop = window.schatterDesktop;
+    if (!desktop && (typeof Notification === 'undefined' || Notification.permission !== 'granted')) return;
+    const title = t('people.poke.title', { name: conn.memberName(poke.from), server: conn.name });
+    const body = poke.text || t('people.poke.noText');
+    if (desktop) return desktop.notify({ title, body, tag: poke.id, server: conn.base, channel: conn.activeChannel ?? '' });
+    const n = new Notification(title, { body, tag: poke.id });
+    n.onclick = () => {
+      window.focus();
+      this.selectServer(conn.base);
+      n.close();
+    };
+  }
+
+  /**
+   * Never with what it says: a notification outlives the message in the system's list of them,
+   * which is what an ephemeral message must not do.
+   */
+  private notifyEphemeral(conn: ServerConn, e: Ephemeral): void {
+    const level = conn.notifyLevel(e.channel);
+    const dm = conn.channel(e.channel)?.kind === 'dm';
+    if (level === 'none' || (level === 'mentions' && !dm)) return;
+    if (!this.settings.data.notifications || this.focused) return;
+    const desktop = window.schatterDesktop;
+    if (!desktop && (typeof Notification === 'undefined' || Notification.permission !== 'granted')) return;
+    const ch = conn.channel(e.channel);
+    const where = dm
+      ? t('core.notify.inDm', { server: conn.name })
+      : t('core.notify.inChannel', { channel: ch?.name ?? '…', server: conn.name });
+    const title = t('core.notify.title', { author: conn.memberName(e.author), where });
+    const body = t('core.notify.ephemeral');
+    if (desktop) return desktop.notify({ title, body, tag: e.id, server: conn.base, channel: e.channel });
+    const n = new Notification(title, { body, tag: e.id });
+    n.onclick = () => {
+      window.focus();
+      this.selectServer(conn.base);
+      this.selectChannel(conn, e.channel);
       n.close();
     };
   }

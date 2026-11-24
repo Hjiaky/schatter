@@ -43,6 +43,9 @@ export interface Limits {
   upload_chunk?: number;
   files_per_msg?: number;
   screen_mbit?: number;
+  /** Bytes all files of one ephemeral message may have together, and of one piece of them. */
+  eph_files?: number;
+  eph_piece?: number;
 }
 
 export interface DesktopPackage {
@@ -280,6 +283,22 @@ export interface MetaFile {
   sp?: true;
 }
 
+/** An ephemeral message: passed on to whoever was connected, stored by nobody. */
+export interface Ephemeral {
+  id: string;
+  channel: string;
+  author: string;
+  /** Author's clock (unix ms) and how many seconds they want it shown; both signed. */
+  ts: number;
+  ttl: number;
+  content: string;
+  /** `{"files":[...]}`, signed with the rest. */
+  meta?: string;
+  sig: string;
+  /** Server receive time (unix ms). */
+  at: number;
+}
+
 /** A file as the server holds it. */
 export interface FileRef {
   id: string;
@@ -383,11 +402,15 @@ export type ClientMsg =
   | { t: 'files_list'; channel: string }
   | { t: 'file_begin'; id: string; channel: string; size: number; sha256: string }
   | { t: 'file_cancel'; id: string }
+  | { t: 'eph'; channel: string; id: string; ts: number; ttl: number; content: string; meta?: string; sig: string }
+  | { t: 'eph_piece'; id: string; file: number; at: number; data: string }
+  | { t: 'eph_cancel'; id: string }
   | { t: 'read'; channel: string; seq: number }
   | { t: 'acl_get'; channel: string }
   | { t: 'dm_open'; user: string }
   | { t: 'block'; user: string; on: boolean }
   | { t: 'dm_policy'; allow: 'everyone' | 'nobody' }
+  | { t: 'poke'; to: string; id: string; ts: number; text: string; sig: string }
   | { t: 'dm_archive'; channel: string; on: boolean; seq?: number }
   | { t: 'notify_set'; scope: string; level: NotifyLevel | null }
   | { t: 'set_name'; name: string }
@@ -432,6 +455,11 @@ export type ServerMsg =
     }
   | { t: 'error'; code: string; message: string; ref?: string }
   | { t: 'message'; m: Message }
+  | { t: 'eph'; e: Ephemeral }
+  | { t: 'eph_sent'; id: string; to: number; relay: boolean }
+  | { t: 'eph_piece'; id: string; file: number; at: number; data: string }
+  | { t: 'eph_ack'; id: string }
+  | { t: 'eph_end'; id: string; reason: string }
   | { t: 'file_ticket'; id: string; url: string }
   | { t: 'files'; channel: string; entries: FileEntry[] }
   | { t: 'file_changed'; channel: string; msg: string; files: FileRef[] }
@@ -445,6 +473,8 @@ export type ServerMsg =
   | { t: 'acl'; channel: string; lists: Partial<Record<Perm, string[]>> }
   | { t: 'dm'; dm: Dm }
   | { t: 'dm_settings'; blocked: string[]; dm_open: boolean }
+  | { t: 'poke'; from: string; id: string; ts: number; text: string; sig: string }
+  | { t: 'poked'; id: string }
   | { t: 'member'; member: Member }
   | { t: 'channel'; channel: Channel }
   | { t: 'channel_deleted'; id: string }
@@ -470,6 +500,8 @@ export const MAX_NAME_LEN = 32;
 export const MAX_CHANNEL_NAME_LEN = 48;
 export const MAX_CONTENT_LEN = 4000;
 export const HISTORY_PAGE = 50;
+/** Characters of the line a poke carries; the server holds everyone to it. */
+export const MAX_POKE_LEN = 100;
 
 /** The lengths, in characters, that a server allows where it does not say: those of the servers from before they said. */
 const LENGTHS = {
@@ -574,6 +606,17 @@ export const messagePayloadV2 = (
   content: string,
 ) => `schatter-msg-v2\n${serverId}\n${channelId}\n${msgId}\n${ts}\n${meta}\n${content}`;
 
+/** An ephemeral message; `meta` is empty when it carries no files. */
+export const ephemeralPayload = (
+  serverId: string,
+  channelId: string,
+  msgId: string,
+  ts: number,
+  ttl: number,
+  meta: string,
+  content: string,
+) => `schatter-eph-v1\n${serverId}\n${channelId}\n${msgId}\n${ts}\n${ttl}\n${meta}\n${content}`;
+
 export const actPayload = (serverId: string, actId: string, ts: number, act: string) =>
   `schatter-act-v1\n${serverId}\n${actId}\n${ts}\n${act}`;
 
@@ -598,6 +641,10 @@ export const reactPayload = (
   on: boolean,
   emoji: string,
 ) => `schatter-react-v1\n${serverId}\n${channelId}\n${msgId}\n${ts}\n${on ? '+' : '-'}\n${emoji}`;
+
+/** A poke names who it is for, so a server cannot hand it to someone else. */
+export const pokePayload = (serverId: string, to: string, pokeId: string, ts: number, text: string) =>
+  `schatter-poke-v1\n${serverId}\n${to}\n${pokeId}\n${ts}\n${text}`;
 
 /** The bridge the Electron shell (`desktop/preload.js`) puts on `window`; absent in a browser. */
 export type DesktopKey = 'mute' | 'deafen';

@@ -7,6 +7,7 @@ pub mod budget;
 pub mod config;
 pub mod db;
 pub mod desktop;
+pub mod ephemeral;
 pub mod files;
 pub mod limits;
 pub mod media;
@@ -233,6 +234,22 @@ impl Server {
                 }));
                 if dealt.is_err() {
                     tracing::error!("a voice event could not be passed on");
+                }
+            }
+        });
+
+        // Files of ephemeral messages that stopped moving are let go, so
+        // their recipients stop waiting and their senders' places free up.
+        let relays = app.clone();
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(Duration::from_secs(5));
+            loop {
+                every.tick().await;
+                let swept = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    relays.eph_sweep();
+                }));
+                if swept.is_err() {
+                    tracing::error!("the sweep of ephemeral transfers did not finish");
                 }
             }
         });

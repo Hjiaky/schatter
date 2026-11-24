@@ -1,0 +1,241 @@
+<script lang="ts">
+  import { SvelteSet } from 'svelte/reactivity';
+  import type { EphItem, ServerConn } from '../lib/server.svelte';
+  import { formatBytes } from '../lib/util';
+  import { t, tn } from '../lib/i18n.svelte';
+  import Avatar from './Avatar.svelte';
+  import Icon from './Icon.svelte';
+  import Rich from './Rich.svelte';
+
+  let { conn, e, now, nameOf }: { conn: ServerConn; e: EphItem; now: number; nameOf: (id: string) => string } = $props();
+
+  const revealed = new SvelteSet<number>();
+  const two = (n: number) => String(n).padStart(2, '0');
+  const left = $derived.by(() => {
+    const s = Math.max(0, Math.ceil((e.until - now) / 1000));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    return h ? `${h}:${two(m)}:${two(s % 60)}` : `${m}:${two(s % 60)}`;
+  });
+  const total = $derived(e.files.reduce((a, f) => a + f.s, 0));
+  const sent = $derived(e.files.reduce((a, f) => a + f.got, 0));
+</script>
+
+<article class="eph" class:mine={e.mine} data-testid="eph" data-id={e.id} data-author={e.author}>
+  <div class="gutter">
+    <Avatar id={e.author} name={conn.memberName(e.author)} size={36} src={conn.avatarOf(e.author)} />
+  </div>
+  <div class="body">
+    <div class="meta">
+      <span class="author truncate">{conn.memberName(e.author)}</span>
+      <span class="tag" title={t('chat.eph.explain')}>
+        <Icon name="timer" size={14} />
+        <span>{t('chat.eph.label')}</span>
+        <time data-testid="eph-left" aria-label={t('chat.eph.left', { time: left })}>{left}</time>
+      </span>
+      {#if e.mine && e.sending}
+        <button class="link" data-testid="eph-stop" onclick={() => conn.cancelEphemeral(e.id)}>{t('chat.eph.stop')}</button>
+      {/if}
+      <button class="icon-btn" aria-label={t('chat.eph.dismiss')} title={t('chat.eph.dismiss')} data-testid="eph-dismiss" onclick={() => conn.dismissEphemeral(e.id)}>
+        <Icon name="x" size={14} />
+      </button>
+    </div>
+    {#if e.content}
+      <div class="text" data-testid="eph-text"><Rich content={e.content} {nameOf} me={conn.me?.id} /></div>
+    {/if}
+    {#if e.files.length}
+      <div class="files">
+        {#each e.files as f, i (i)}
+          {@const covered = f.sp && !revealed.has(i) && !!f.url}
+          <div class="item" data-testid="eph-file" data-state={f.url ? 'done' : f.error ? 'failed' : 'arriving'}>
+            <div class="content" inert={covered}>
+              {#if f.url && f.m.startsWith('image/')}
+                <a class="picture" href={f.url} download={f.n} aria-label={t('chat.file.download', { name: f.n })}>
+                  <img src={f.url} alt={f.n} />
+                </a>
+              {/if}
+              <div class="tile">
+                <Icon name="file" size={24} />
+                <span class="name truncate">{f.n}</span>
+                {#if f.error}
+                  <span class="error-text">{f.error}</span>
+                {:else if !f.url || (e.mine && e.sending)}
+                  <progress value={f.got} max={f.s}></progress>
+                {:else}
+                  <span class="hint">{formatBytes(f.s)}</span>
+                {/if}
+                {#if f.url}
+                  <a class="icon-btn" data-testid="eph-download" aria-label={t('chat.file.download', { name: f.n })} href={f.url} download={f.n}>
+                    <Icon name="download" />
+                  </a>
+                {/if}
+              </div>
+            </div>
+            {#if covered}
+              <button class="cover" onclick={() => revealed.add(i)}>{t('chat.spoiler.reveal')}</button>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    {/if}
+    {#if e.failed}
+      <p class="flag" data-testid="eph-failed"><Icon name="warning" size={14} /> {e.failed}</p>
+    {:else if e.mine}
+      <p class="status" data-testid="eph-status">
+        {#if e.to === undefined}
+          {t('chat.eph.sending')}
+        {:else if e.sending}
+          {tn('chat.eph.sendingFiles', e.to, { done: formatBytes(sent), size: formatBytes(total) })}
+        {:else if e.to === 0}
+          {t('chat.eph.reachedNobody')}
+        {:else}
+          {tn('chat.eph.reached', e.to)}
+        {/if}
+      </p>
+    {/if}
+  </div>
+</article>
+
+<style>
+  .eph {
+    position: relative;
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr);
+    column-gap: var(--s4);
+    margin-top: var(--s4);
+    padding: var(--s1) var(--s5);
+    background: var(--surface-side);
+    box-shadow: inset 3px 0 0 var(--text-3);
+  }
+
+  .gutter {
+    display: flex;
+    justify-content: center;
+    padding-top: 2px;
+  }
+
+  .meta {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    min-height: var(--h-icon);
+  }
+
+  .author {
+    font-weight: var(--w-strong);
+  }
+
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s1);
+    font-size: var(--fs-s);
+    color: var(--text-3);
+    flex: none;
+  }
+
+  .tag time {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .meta .link {
+    font-size: var(--fs-s);
+  }
+
+  .meta .icon-btn {
+    margin-left: auto;
+  }
+
+  .link {
+    color: var(--text-2);
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+  }
+
+  .text {
+    overflow-wrap: anywhere;
+  }
+
+  .files {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s2);
+    margin-top: var(--s1);
+  }
+
+  .item {
+    position: relative;
+    display: grid;
+    gap: var(--s1);
+    max-width: 100%;
+    overflow: hidden;
+    border-radius: var(--radius-s);
+  }
+
+  .content {
+    display: contents;
+  }
+
+  .picture {
+    display: block;
+    max-width: min(100%, 400px);
+  }
+
+  .picture img {
+    display: block;
+    max-width: 100%;
+    max-height: 300px;
+    border-radius: var(--radius-s);
+  }
+
+  .tile {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    padding: var(--s2) var(--s3);
+    background: var(--surface);
+    border-radius: var(--radius-s);
+    max-width: 360px;
+    font-size: var(--fs-s);
+  }
+
+  .tile progress {
+    width: 100px;
+  }
+
+  .name {
+    min-width: 0;
+  }
+
+  .cover {
+    position: absolute;
+    inset: 0;
+    border: 0;
+    color: var(--text);
+    background: var(--surface);
+    font-size: var(--fs-s);
+    cursor: pointer;
+  }
+
+  .status {
+    font-size: var(--fs-s);
+    color: var(--text-3);
+  }
+
+  .flag {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    font-size: var(--fs-s);
+    color: var(--danger);
+  }
+
+  @media (max-width: 760px) {
+    .eph {
+      padding-left: var(--s4);
+      padding-right: var(--s4);
+      column-gap: var(--s3);
+    }
+  }
+</style>

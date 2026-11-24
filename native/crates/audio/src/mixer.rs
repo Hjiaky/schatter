@@ -1,5 +1,4 @@
-//! Everyone else's sound: a jitter queue per source and their mix; and
-//! short clips made on this machine (a game's sounds), mixed in once each.
+//! Everyone else's sound: a jitter queue per source and their mix.
 
 use crate::codec::{MAX_PACKET_SAMPLES, packet_samples};
 use crate::{RATE, lock};
@@ -30,15 +29,6 @@ const START_WAIT: usize = RATE as usize * 120 / 1000;
 const LEVEL_HOLD: Duration = Duration::from_millis(300);
 /// Above this the mix is bent towards 1 instead of cut off.
 const KNEE: f32 = 0.8;
-/// The most clips played at once. A new one beyond these takes the place
-/// of the one with the least left to play.
-const MAX_CLIPS: usize = 16;
-/// The longest clip taken: 2 s.
-const MAX_CLIP: usize = RATE as usize * 2;
-/// A clip not begun this long after it was given is not played: late, it
-/// would belong to something long past (the sound card was still being
-/// opened, or nothing drains the mixer).
-const CLIP_LATE: Duration = Duration::from_millis(150);
 
 /// Everyone else's sound. Frames go in with [`push`](Self::push), sound
 /// comes out with [`mix`](Self::mix). Cloning is cheap and gives another
@@ -50,9 +40,38 @@ pub struct Mixer {
 
 struct Inner {
     sources: Mutex<HashMap<u64, Arc<Source>>>,
-    clips: Mutex<Vec<Clip>>,
     silent: AtomicBool,
+    /// How loud each source is played, 0 to 2, where it is not 1.
+    gains: Mutex<HashMap<u64, f32>>,
+    /// Sound of this side's own (tones, the soundboard), interleaved
+    /// stereo: at most [`LOCAL_MAX`].
+    local: Mutex<VecDeque<f32>>,
+    /// What was played, mono, for the echo canceller: kept only while it
+    /// is wanted, at most [`REFERENCE_MAX`].
+    reference_on: AtomicBool,
+    reference: Mutex<VecDeque<f32>>,
+    /// Short sounds of this side's own that may overlap (a game's), unlike
+    /// `local`, which plays one after another.
+    clips: Mutex<Vec<Clip>>,
 }
+
+/// The most of what was played kept for the echo canceller: 300 ms. More
+/// is a delay it would not find again.
+const REFERENCE_MAX: usize = RATE as usize * 3 / 10;
+
+/// The most sound of this side's own held, in samples: ten seconds of
+/// stereo.
+const LOCAL_MAX: usize = RATE as usize * 2 * 10;
+
+/// The most clips played at once (a game's sounds). A new one beyond these
+/// takes the place of the one with the least left to play.
+const MAX_CLIPS: usize = 16;
+/// The longest clip taken: 2 s.
+const MAX_CLIP: usize = RATE as usize * 2;
+/// A clip not begun this long after it was given is not played: late, it
+/// would belong to something long past (the sound card was still being
+/// opened, or nothing drains the mixer).
+const CLIP_LATE: Duration = Duration::from_millis(150);
 
 /// A clip being played: mono samples, how far it is, how loud.
 struct Clip {
@@ -91,8 +110,12 @@ impl Mixer {
         Mixer {
             inner: Arc::new(Inner {
                 sources: Mutex::new(HashMap::new()),
-                clips: Mutex::new(Vec::with_capacity(MAX_CLIPS)),
                 silent: AtomicBool::new(false),
+                gains: Mutex::new(HashMap::new()),
+                local: Mutex::new(VecDeque::new()),
+                reference_on: AtomicBool::new(false),
+                clips: Mutex::new(Vec::with_capacity(MAX_CLIPS)),
+                reference: Mutex::new(VecDeque::new()),
             }),
         }
     }
@@ -130,8 +153,169 @@ impl Mixer {
         }
     }
 
+    /// Forgets `source` and what is queued for it.
+    pub fn remove(&self, source: u64) {
+        let removed = lock(&self.inner.sources).remove(&source);
+        drop(removed);
+    }
+
+    /// Forgets all sources.
+    pub fn clear(&self) {
+        let removed = std::mem::take(&mut *lock(&self.inner.sources));
+        drop(removed);
+    }
+
+    /// Fills `out` (interleaved stereo, 48 kHz) with the mix of all
+    /// sources, overwriting it. Made for the sound card's thread: it
+    /// allocates nothing and holds locks only for as long as copying
+    /// takes. The result stays within [-1, 1]: loud mixes are bent, not cut.
+    ///
+    /// A source plays once 60 ms of it are queued. When its queue runs dry
+    /// it is silent and fills up again first.
+    pub fn mix(&self, out: &mut [f32]) {
+        out.fill(0.0);
+        let frames = out.len() / 2;
+        let silent = self.inner.silent.load(Ordering::Relaxed);
+        {
+            let sources = lock(&self.inner.sources);
+            let gains = lock(&self.inner.gains);
+            for (id, source) in sources.iter() {
+                let gain = gains.get(id).copied().unwrap_or(1.0);
+                let mut queue = lock(&source.queue);
+                let have = queue.pcm.len() / 2;
+                if !queue.playing {
+                    if have >= QUEUE_START || (have > 0 && queue.waited >= START_WAIT) {
+                        queue.playing = true;
+                        queue.waited = 0;
+                    } else {
+                        if have > 0 {
+                            queue.waited = queue.waited.saturating_add(frames);
+                        }
+                        continue;
+                    }
+                }
+                let take = have.min(frames);
+                let taken = queue.pcm.drain(..take * 2);
+                if silent {
+                    drop(taken);
+                } else {
+                    for (to, from) in out.iter_mut().zip(taken) {
+                        *to += from * gain;
+                    }
+                }
+                if take < frames {
+                    queue.playing = false;
+                }
+            }
+        }
+        {
+            let mut local = lock(&self.inner.local);
+            let take = local.len().min(out.len());
+            let taken = local.drain(..take);
+            if silent {
+                drop(taken);
+            } else {
+                for (to, from) in out.iter_mut().zip(taken) {
+                    *to += from;
+                }
+            }
+        }
+        lock(&self.inner.clips).retain_mut(|clip| {
+            if clip.at == 0 && clip.given.elapsed() > CLIP_LATE {
+                return false;
+            }
+            let left = clip.pcm.get(clip.at..).unwrap_or_default();
+            let take = left.len().min(frames);
+            if !silent {
+                for (frame, sample) in out.chunks_exact_mut(2).zip(&left[..take]) {
+                    let sample = sample * clip.gain;
+                    frame[0] += sample;
+                    frame[1] += sample;
+                }
+            }
+            clip.at += take;
+            clip.at < clip.pcm.len()
+        });
+        if !silent {
+            for sample in out.iter_mut() {
+                *sample = soften(*sample);
+            }
+        }
+        if self.inner.reference_on.load(Ordering::Relaxed) {
+            let mut reference = lock(&self.inner.reference);
+            for pair in out.chunks_exact(2) {
+                reference.push_back((pair[0] + pair[1]) * 0.5);
+            }
+            let over = reference.len().saturating_sub(REFERENCE_MAX);
+            reference.drain(..over);
+        }
+    }
+
+    /// Keeps what is played for the echo canceller, or stops and forgets it.
+    pub fn keep_reference(&self, on: bool) {
+        self.inner.reference_on.store(on, Ordering::Relaxed);
+        if !on {
+            lock(&self.inner.reference).clear();
+        }
+    }
+
+    /// The oldest `into.len()` samples of what was played (mono), taken
+    /// out; silence where less was played.
+    pub fn reference(&self, into: &mut [f32]) {
+        let mut reference = lock(&self.inner.reference);
+        let take = reference.len().min(into.len());
+        for (to, from) in into.iter_mut().zip(reference.drain(..take)) {
+            *to = from;
+        }
+        into[take..].fill(0.0);
+    }
+
+    /// How loud `source` is played: 0 to 2, 1 as it came.
+    pub fn set_gain(&self, source: u64, gain: f32) {
+        let gain = if gain.is_finite() {
+            gain.clamp(0.0, 2.0)
+        } else {
+            1.0
+        };
+        let mut gains = lock(&self.inner.gains);
+        if (gain - 1.0).abs() < f32::EPSILON {
+            gains.remove(&source);
+        } else if gains.len() < MAX_SOURCES * 4 || gains.contains_key(&source) {
+            gains.insert(source, gain);
+        }
+    }
+
+    /// Plays sound of this side's own (mono, 48 kHz) after what is queued
+    /// of it; beyond ten seconds the rest is left off.
+    pub fn play_local(&self, mono: &[f32]) {
+        let mut local = lock(&self.inner.local);
+        for &sample in mono {
+            if local.len() + 2 > LOCAL_MAX {
+                break;
+            }
+            let sample = if sample.is_finite() {
+                sample.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
+            local.push_back(sample);
+            local.push_back(sample);
+        }
+    }
+
+    /// Stops sound of this side's own.
+    pub fn stop_local(&self) {
+        lock(&self.inner.local).clear();
+    }
+
+    /// Whether sound of this side's own is still to be played.
+    pub fn local_left(&self) -> bool {
+        !lock(&self.inner.local).is_empty() || !lock(&self.inner.clips).is_empty()
+    }
+
     /// Plays `pcm` (mono, 48 kHz, at most 2 s) once, at `gain` (0 to 1),
-    /// on both channels, from the next mix on. Made for sounds of this
+    /// on both channels, from the next mix on, over whatever else plays:
+    /// a game's sounds, which come close together. Made for sounds of this
     /// machine's own: a clip with a sample that is not a number is not
     /// played. At most 16 play at once; one that has not begun 150 ms
     /// after it was given is dropped.
@@ -162,8 +346,8 @@ impl Mixer {
                 .min_by_key(|(_, c)| c.pcm.len().saturating_sub(c.at))
                 .map(|(at, _)| at);
             if let Some(at) = nearest_end {
-                // Its samples are freed by whoever holds the clip too, not
-                // here under the lock: this only lets go of one reference.
+                // Only a reference is let go of here: the samples are held
+                // by whoever made the clip.
                 clips.swap_remove(at);
             }
         }
@@ -173,82 +357,6 @@ impl Mixer {
     /// Clips playing or waiting to.
     pub fn clips(&self) -> usize {
         lock(&self.inner.clips).len()
-    }
-
-    /// Forgets `source` and what is queued for it.
-    pub fn remove(&self, source: u64) {
-        let removed = lock(&self.inner.sources).remove(&source);
-        drop(removed);
-    }
-
-    /// Forgets all sources.
-    pub fn clear(&self) {
-        let removed = std::mem::take(&mut *lock(&self.inner.sources));
-        drop(removed);
-    }
-
-    /// Fills `out` (interleaved stereo, 48 kHz) with the mix of all
-    /// sources, overwriting it. Made for the sound card's thread: it
-    /// allocates nothing and holds locks only for as long as copying
-    /// takes. The result stays within [-1, 1]: loud mixes are bent, not cut.
-    ///
-    /// A source plays once 60 ms of it are queued. When its queue runs dry
-    /// it is silent and fills up again first.
-    pub fn mix(&self, out: &mut [f32]) {
-        out.fill(0.0);
-        let frames = out.len() / 2;
-        let silent = self.inner.silent.load(Ordering::Relaxed);
-        {
-            let sources = lock(&self.inner.sources);
-            for source in sources.values() {
-                let mut queue = lock(&source.queue);
-                let have = queue.pcm.len() / 2;
-                if !queue.playing {
-                    if have >= QUEUE_START || (have > 0 && queue.waited >= START_WAIT) {
-                        queue.playing = true;
-                        queue.waited = 0;
-                    } else {
-                        if have > 0 {
-                            queue.waited = queue.waited.saturating_add(frames);
-                        }
-                        continue;
-                    }
-                }
-                let take = have.min(frames);
-                let taken = queue.pcm.drain(..take * 2);
-                if silent {
-                    drop(taken);
-                } else {
-                    for (to, from) in out.iter_mut().zip(taken) {
-                        *to += from;
-                    }
-                }
-                if take < frames {
-                    queue.playing = false;
-                }
-            }
-        }
-        lock(&self.inner.clips).retain_mut(|clip| {
-            if clip.at == 0 && clip.given.elapsed() > CLIP_LATE {
-                return false;
-            }
-            let left = clip.pcm.get(clip.at..).unwrap_or_default();
-            let take = left.len().min(frames);
-            if !silent {
-                for (frame, sample) in out.chunks_exact_mut(2).zip(&left[..take]) {
-                    let sample = sample * clip.gain;
-                    frame[0] += sample;
-                    frame[1] += sample;
-                }
-            }
-            clip.at += take;
-            clip.at < clip.pcm.len()
-        });
-        if !silent {
-            for sample in out.iter_mut() {
-                *sample = soften(*sample);
-            }
-        }
     }
 
     /// Recent loudness (RMS, 0 to 1) of one source as it arrived, for a

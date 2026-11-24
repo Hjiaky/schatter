@@ -123,9 +123,12 @@ pub struct Settings {
     /// 0 to [`MAX_SENSITIVITY`]: how quiet and how unsure a voice may be
     /// and still open the gate. More is more sensitive.
     pub sensitivity: u8,
-    /// Noise suppression and level control. Off, the sound is sent as it
-    /// was captured, filtered only below 100 Hz.
+    /// Noise suppression. Off, the sound is sent as it was captured,
+    /// filtered only below 100 Hz.
     pub clean: bool,
+    /// The level control: a quiet voice is raised (the web client's
+    /// "automatic gain").
+    pub level: bool,
 }
 
 impl Default for Settings {
@@ -134,6 +137,7 @@ impl Default for Settings {
             mode: Mode::Voice,
             sensitivity: DEFAULT_SENSITIVITY,
             clean: true,
+            level: true,
         }
     }
 }
@@ -145,7 +149,9 @@ impl Settings {
             Mode::Always => 0,
             Mode::Voice => 1,
         };
-        mode | (u32::from(self.clean) << 1) | (u32::from(self.sensitivity) << 8)
+        mode | (u32::from(self.clean) << 1)
+            | (u32::from(self.level) << 2)
+            | (u32::from(self.sensitivity) << 8)
     }
 
     /// The settings packed in `value`. Any number makes valid settings.
@@ -157,6 +163,7 @@ impl Settings {
                 Mode::Voice
             },
             clean: value & 2 != 0,
+            level: value & 4 != 0,
             sensitivity: ((value >> 8) & 0xff).min(u32::from(MAX_SENSITIVITY)) as u8,
         }
     }
@@ -506,14 +513,14 @@ impl Gate {
         };
 
         // The level control learns only from what is surely a voice.
-        if self.settings.clean && self.open && self.trial == 0 && voice >= LEVEL_SURE {
+        if self.settings.level && self.open && self.trial == 0 && voice >= LEVEL_SURE {
             let db = level_db(mixed) + self.level_db;
             if db > SILENT_DB / 2.0 {
                 let step = (LEVEL_TARGET_DB - db).clamp(-LEVEL_DOWN_DB, LEVEL_UP_DB);
                 self.level_db = (self.level_db + step).clamp(LEVEL_MIN_DB, LEVEL_MAX_DB);
             }
         }
-        let level = if self.settings.clean {
+        let level = if self.settings.level {
             10f32.powf(self.level_db / 20.0)
         } else {
             1.0

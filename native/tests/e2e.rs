@@ -147,6 +147,14 @@ impl App {
         Some(self.seen.remove(at))
     }
 
+    /// What was printed since the last call, kept from `expect` too.
+    fn take(&mut self) -> Vec<String> {
+        while let Ok(line) = self.lines.try_recv() {
+            self.seen.push(line);
+        }
+        std::mem::take(&mut self.seen)
+    }
+
     /// Forgets what was printed so far, so that the next `expect` is
     /// about what happens from now on.
     fn forget(&mut self) {
@@ -162,6 +170,12 @@ impl Drop for App {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+fn click(x: u32, y: u32) {
+    xdotool(&["mousemove", &x.to_string(), &y.to_string()]);
+    std::thread::sleep(Duration::from_millis(150));
+    xdotool(&["click", "1"]);
 }
 
 fn xdotool(args: &[&str]) {
@@ -201,6 +215,12 @@ struct Bot {
     screen_ready: bool,
     keyframe: bool,
     ticks: u32,
+    /// A bad network on the way from this bot: frames lost, the rest held
+    /// back and let go in bursts. Each frame keeps its place in time.
+    rough: bool,
+    seed: u32,
+    held: std::collections::VecDeque<(Vec<u8>, u64)>,
+    spoken: u64,
     /// The table it sits at, and the game there once two sit at it.
     table: Option<String>,
     game: Option<BotGame>,
@@ -255,6 +275,10 @@ impl Bot {
             ticks: 0,
             table: None,
             game: None,
+            rough: false,
+            seed: 12_345,
+            held: std::collections::VecDeque::new(),
+            spoken: 0,
         }
     }
 
@@ -404,7 +428,32 @@ impl Bot {
                     s
                 })
                 .collect();
-            call.send_voice(&self.encoder.encode(&pcm).unwrap(), FRAME as u32);
+            let frame = self.encoder.encode(&pcm).unwrap();
+            let at = self.spoken;
+            self.spoken += FRAME as u64;
+            if self.rough {
+                self.seed = self
+                    .seed
+                    .wrapping_mul(1_664_525)
+                    .wrapping_add(1_013_904_223);
+                let roll = self.seed >> 24;
+                // One frame in ten lost; the rest let go one to five at a
+                // time, up to 100 ms late.
+                if roll >= 26 {
+                    self.held.push_back((frame.clone(), at));
+                }
+                if self.held.len() > (roll % 5) as usize {
+                    for (frame, at) in self.held.drain(..) {
+                        call.send_voice_at(&frame, FRAME as u32, at);
+                    }
+                }
+            } else {
+                call.send_voice_at(&frame, FRAME as u32, at);
+            }
+            // The same, as the sound of the screen while it is shared.
+            if self.screen_ready && self.screen.is_some() {
+                call.send_screen_audio(&frame, FRAME as u32);
+            }
         }
         // Ten pictures a second, each all of one colour.
         if self.screen_ready
@@ -461,6 +510,30 @@ async fn next_voice(call: &mut Option<Call>) -> Option<VoiceEvent> {
         Some(call) => call.next().await,
         None => std::future::pending().await,
     }
+}
+
+/// `seconds` of a tone of `hz` as a WAV: 48 kHz, mono, 16 bits.
+fn wav_of(hz: f32, seconds: u32) -> Vec<u8> {
+    let pcm: Vec<u8> = (0..48_000 * seconds)
+        .flat_map(|i| {
+            (((i as f32 * hz * std::f32::consts::TAU / 48_000.0).sin() * 16_000.0) as i16)
+                .to_le_bytes()
+        })
+        .collect();
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&48_000u32.to_le_bytes());
+    out.extend_from_slice(&96_000u32.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
+    out.extend_from_slice(&pcm);
+    out
 }
 
 /// How many of these Opus frames decode to a clean tone of `hz`.
@@ -536,6 +609,19 @@ async fn the_program_from_the_outside() {
 
     // Mo is the program.
     let app_dir = scratch.join("app");
+    // The theme the colours below are measured in, whatever the display
+    // says of light and dark.
+    std::fs::create_dir_all(&app_dir).unwrap();
+    // In a PipeWire session (`share-sound.sh`), the screen is shared with
+    // its sound.
+    let with_sound = std::env::var_os("SCHATTER_E2E_SOUND").is_some();
+    std::fs::write(
+        app_dir.join("settings.json"),
+        format!(
+            r#"{{"theme":"moss-dark","global_mute":"ctrl+alt+KeyM","share_sound":{with_sound}}}"#
+        ),
+    )
+    .unwrap();
     let mut app = App::start(
         &[
             "--address",
@@ -665,6 +751,131 @@ async fn the_program_from_the_outside() {
 
     // ---- pool over the server
     pool_at_a_table(&mut app, &mut bot, &olivia, &mo, &general).await;
+    // ---- an ephemeral message both ways, with a file in pieces, kept by
+    // nobody
+    let data: Vec<u8> = (0..300 * 1024u32).map(|i| (i * 7 % 251) as u8).collect();
+    let file = schatter_core::ephemeral::File {
+        name: "key.bin".into(),
+        size: data.len() as u64,
+        hash: schatter_core::ephemeral::hash(&data),
+        mime: "application/octet-stream".into(),
+        spoiler: false,
+    };
+    let eph = bot
+        .session
+        .ephemeral(&general, "the door code is 4711", &[file], 60)
+        .await
+        .unwrap();
+    let relay = bot
+        .wait("the ephemeral message sent", |f| match f {
+            Frame::EphSent { id, to, relay } if *id == eph => Some(*relay && *to == 1),
+            _ => None,
+        })
+        .await;
+    assert!(relay, "it went to Mo, and its file is awaited");
+    for (at, piece) in data.chunks(192 * 1024).enumerate() {
+        bot.session
+            .eph_piece(&eph, 0, (at * 192 * 1024) as u64, piece)
+            .await
+            .unwrap();
+        bot.wait("the piece passed on", |f| {
+            matches!(f, Frame::EphAck { id } if *id == eph).then_some(())
+        })
+        .await;
+    }
+    app.expect(&mut bot, "Olivia's ephemeral message", |l| {
+        l == "TRACE eph Olivia the door code is 4711 files=true"
+    })
+    .await;
+    app.expect(&mut bot, "its file, whole and as signed", |l| {
+        l == format!("TRACE eph-file key.bin {}", data.len())
+    })
+    .await;
+    xdotool(&["key", "ctrl+e"]);
+    app.expect(&mut bot, "writing ephemerally", |l| {
+        l == "TRACE ephemeral true"
+    })
+    .await;
+    xdotool(&["type", "--delay", "20", "a secret from the window"]);
+    xdotool(&["key", "Return"]);
+    let back = bot
+        .wait("Mo's ephemeral message", |f| match f {
+            Frame::Eph { e } if e.author == mo => Some(e.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(back.content, "a secret from the window");
+    app.expect(&mut bot, "it reached Olivia", |l| {
+        l == "TRACE eph-sent 1 relay=false"
+    })
+    .await;
+    std::thread::sleep(Duration::from_millis(500));
+    screenshot("2a-ephemeral");
+    xdotool(&["key", "ctrl+e"]);
+    app.expect(&mut bot, "writing as usual again", |l| {
+        l == "TRACE ephemeral false"
+    })
+    .await;
+    // Neither lies anywhere in the server's data directory.
+    fn holds(dir: &std::path::Path, needle: &[u8]) -> bool {
+        std::fs::read_dir(dir).unwrap().flatten().any(|e| {
+            let path = e.path();
+            if path.is_dir() {
+                holds(&path, needle)
+            } else {
+                std::fs::read(&path).is_ok_and(|b| b.windows(needle.len()).any(|w| w == needle))
+            }
+        })
+    }
+    assert!(!holds(&server.dir, b"door code is 4711"));
+    assert!(!holds(&server.dir, b"a secret from the window"));
+    assert!(!holds(&server.dir, &data[1000..1064]));
+
+    // ---- the microphone tested in the settings, outside a call
+    xdotool(&["key", "ctrl+comma"]);
+    app.expect(&mut bot, "the settings", |l| l == "TRACE dialog settings")
+        .await;
+    std::thread::sleep(Duration::from_millis(500));
+    screenshot("2b-settings");
+    click(495, 288);
+    std::thread::sleep(Duration::from_millis(500));
+    screenshot("2c-voice");
+    click(723, 563);
+    let heard = app
+        .expect(&mut bot, "the microphone's level", |l| {
+            // The first may come before any sound has.
+            l.starts_with("TRACE mic ") && !l.starts_with("TRACE mic -100 ")
+        })
+        .await;
+    // The test's tone is loud, and the gate is off: all of it goes through.
+    let db: f32 = heard.split(' ').nth(2).unwrap().parse().unwrap();
+    assert!(db > -30.0 && heard.ends_with("open=true"), "{heard}");
+    std::thread::sleep(Duration::from_millis(500));
+    screenshot("2d-mic-test");
+    // Further down: how the sound is cleaned up.
+    xdotool(&["mousemove", "890", "600"]);
+    for _ in 0..10 {
+        xdotool(&["click", "5"]);
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    screenshot("2e-clean-up");
+    // Echo cancellation off and on again, as the web client's settings
+    // have it; the automatic level on and off again.
+    for on in [false, true] {
+        click(657, 511);
+        app.expect(&mut bot, "echo cancellation switched", |l| {
+            l == format!("TRACE echo-cancellation {on}")
+        })
+        .await;
+    }
+    for on in [true, false] {
+        click(657, 608);
+        app.expect(&mut bot, "the automatic level switched", |l| {
+            l.starts_with("TRACE gate ") && l.contains(&format!("level: {on}"))
+        })
+        .await;
+    }
+    xdotool(&["key", "Escape"]);
 
     // ---- voice, both ways
     bot.call = Some(Call::join(&bot.session.handle(), &lounge).await.unwrap());
@@ -728,6 +939,110 @@ async fn the_program_from_the_outside() {
     })
     .await;
 
+    // The key for muting works while another program is in front.
+    let mut other = std::process::Command::new("xterm")
+        .args(["-title", "another program"])
+        .spawn()
+        .expect("xterm");
+    std::thread::sleep(Duration::from_secs(2));
+    xdotool(&[
+        "search",
+        "--sync",
+        "--class",
+        "xterm",
+        "windowactivate",
+        "--sync",
+    ]);
+    let front = std::process::Command::new("xdotool")
+        .args(["getactivewindow", "getwindowname"])
+        .output()
+        .unwrap();
+    let front = String::from_utf8_lossy(&front.stdout).trim().to_owned();
+    assert!(
+        !front.is_empty() && !front.contains("Schatter"),
+        "another program is in front, not {front:?}"
+    );
+    xdotool(&["key", "ctrl+alt+m"]);
+    bot.wait("Mo muted from another program", |f| match f {
+        Frame::VoiceState { state } if state.user == mo && state.muted => Some(()),
+        _ => None,
+    })
+    .await;
+    xdotool(&["key", "ctrl+alt+m"]);
+    bot.wait("Mo unmuted from another program", |f| match f {
+        Frame::VoiceState { state } if state.user == mo && !state.muted => Some(()),
+        _ => None,
+    })
+    .await;
+    let _ = other.kill();
+    let _ = other.wait();
+    xdotool(&["search", "--name", "^Schatter$", "windowactivate", "--sync"]);
+    std::thread::sleep(Duration::from_millis(500));
+    let before = bot.audio[&track].len();
+    bot.until("Mo's voice after the other program", |bot| {
+        bot.audio[&track].len() > before + 25
+    })
+    .await;
+
+    // A long call over a bad network: Olivia's voice comes to the program
+    // with a frame in ten lost and the rest up to 100 ms late, in bursts.
+    // Every second the program has to play her, and send its own.
+    if let Some(minutes) = std::env::var("SCHATTER_E2E_ROUGH_MINUTES")
+        .ok()
+        .and_then(|m| m.parse::<u64>().ok())
+    {
+        bot.rough = true;
+        app.take();
+        // `seconds` counts what the program said of her level.
+        let (mut seconds, mut heard_in) = (0u32, 0u32);
+        let (mut quiet_out, mut each) = (0u32, 0u32);
+        for second in 0..minutes * 60 {
+            let before = bot.audio[&track].len();
+            bot.run(Duration::from_secs(1)).await;
+            let sent = bot.audio[&track].len() - before;
+            let lines = app.take();
+            // The program says how loud she is about once a second: each
+            // time, she has to be there.
+            for level in lines
+                .iter()
+                .filter_map(|l| l.strip_prefix(&format!("TRACE heard {olivia8} ")))
+                .filter_map(|v| v.parse::<f32>().ok())
+            {
+                seconds += 1;
+                if level > 0.02 {
+                    heard_in += 1;
+                }
+            }
+            assert!(
+                !lines.iter().any(|l| l.starts_with("TRACE voice closed")),
+                "the call ended at {second} s"
+            );
+            each += 1;
+            if sent < 40 {
+                quiet_out += 1;
+            }
+            if second % 60 == 59 {
+                println!(
+                    "  {} min: Olivia heard {heard_in} of {seconds} times; Mo short in {quiet_out} s",
+                    (second + 1) / 60
+                );
+            }
+        }
+        bot.rough = false;
+        assert!(
+            heard_in * 100 >= seconds * 95,
+            "Olivia heard {heard_in} of {seconds} times"
+        );
+        assert!(
+            seconds as u64 >= minutes * 50,
+            "the program said her level {seconds} times"
+        );
+        assert!(
+            quiet_out * 100 <= each * 2,
+            "Mo's voice short in {quiet_out} of {each} s"
+        );
+    }
+
     // The voice gate "when I speak": a steady tone is not a voice, and
     // nothing of it is sent. Back to "always", it is sent again.
     app.forget();
@@ -759,12 +1074,7 @@ async fn the_program_from_the_outside() {
         Encoder::new(SHARE.0, SHARE.1, 10.0, 600_000).unwrap(),
         [220, 40, 40],
     ));
-    bot.call
-        .as_ref()
-        .unwrap()
-        .start_screen(false)
-        .await
-        .unwrap();
+    bot.call.as_ref().unwrap().start_screen(true).await.unwrap();
     bot.until("the slots for its screen", |bot| bot.screen_ready)
         .await;
     app.expect(&mut bot, "Olivia sharing", |l| {
@@ -780,7 +1090,23 @@ async fn the_program_from_the_outside() {
         })
         .await;
     println!("  red arrived: {line}");
+    // It comes with sound: the tile has a volume, and it can be muted.
+    app.expect(&mut bot, "the sound of her screen", |l| {
+        l == format!("TRACE screen-sound {olivia8} true")
+    })
+    .await;
+    std::thread::sleep(Duration::from_millis(500));
     screenshot("4-watching-red");
+    click(1130, 516);
+    app.expect(&mut bot, "her screen muted", |l| {
+        l == format!("TRACE screen-volume {olivia8} 0.0")
+    })
+    .await;
+    click(1163, 516);
+    app.expect(&mut bot, "her screen softer, and heard again", |l| {
+        l == format!("TRACE screen-volume {olivia8} 0.9")
+    })
+    .await;
     // The picture changes: what is on screen follows.
     bot.screen.as_mut().unwrap().1 = [40, 60, 220];
     app.expect(&mut bot, "the picture turning blue", |l| {
@@ -814,6 +1140,22 @@ async fn the_program_from_the_outside() {
             .is_some_and(|frames| frames.len() >= 15)
     })
     .await;
+    if with_sound {
+        // Another program plays 700 Hz: the other side hears it as the
+        // sound of Mo's screen.
+        let wav = app_dir.join("tone.wav");
+        std::fs::write(&wav, wav_of(700.0, 6)).unwrap();
+        let mut player = Command::new("pw-play").arg(&wav).spawn().expect("pw-play");
+        bot.until("the sound of Mo's screen, a clean 700 Hz", |bot| {
+            bot.track(TrackKind::Audio, &mo_screen)
+                .and_then(|t| bot.audio.get(&t))
+                .is_some_and(|frames| clean_frames(frames, 700.0) >= 25)
+        })
+        .await;
+        let _ = player.kill();
+        let _ = player.wait();
+        println!("  the screen's sound arrived as a clean 700 Hz");
+    }
     let track = bot.track(TrackKind::Video, &mo_screen).unwrap();
     let mut decoder = Decoder::new().unwrap();
     let pictures: Vec<Picture> = bot.video[&track]
@@ -827,17 +1169,18 @@ async fn the_program_from_the_outside() {
         bot.video[&track].len()
     );
     let last = pictures.last().unwrap();
-    // The screen is 1600 × 1000 and is sent no larger than 1280 × 720.
-    assert_eq!((last.width, last.height), (1152, 720));
+    // The screen is 1600 × 1000 and is sent as it is: the web client's
+    // default is no larger than 1920 × 1080.
+    assert_eq!((last.width, last.height), (1600, 1000));
     // What is on it is the program's own window: the left column has the
-    // colour of its panel.
+    // colour of its panel, above the voice panel at its foot.
     let at = |x: u32, y: u32| {
         let i = ((y * last.width + x) * 4) as usize;
         (last.bgra[i + 2], last.bgra[i + 1], last.bgra[i])
     };
-    let panel = at(200 * 1152 / 1600, 600 * 720 / 1000);
+    let panel = at(200, 400);
     assert!(
-        close(panel, (0x16, 0x18, 0x1c), 14),
+        close(panel, (0x20, 0x1f, 0x1c), 14),
         "the panel came out as {panel:?}"
     );
     screenshot("6-sharing");
@@ -903,6 +1246,10 @@ async fn the_program_from_the_outside() {
     app.forget();
     app.expect(&mut bot, "being moved out", |l| {
         l == "TRACE voice closed moved"
+    })
+    .await;
+    app.expect(&mut bot, "being told why", |l| {
+        l == "TRACE notice Voice was taken over by another of your devices."
     })
     .await;
     // It must not take the call back: for three seconds the other device
