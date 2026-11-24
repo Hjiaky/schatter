@@ -23,7 +23,8 @@ talking to the server, and four small crates of its own:
 ```bash
 # Debian/Ubuntu
 sudo apt install build-essential cmake pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
-    libwayland-dev libvulkan-dev libfontconfig-dev libxcb1-dev libasound2-dev
+    libwayland-dev libvulkan-dev libfontconfig-dev libxcb1-dev libasound2-dev \
+    libpipewire-0.3-dev clang
 
 cd native
 cargo run --release                                   # asks which server, or goes where it went last

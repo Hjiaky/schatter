@@ -8,6 +8,9 @@
 //! Without arguments it goes to the server it used last, or asks. With
 //! `--trace` it prints what happens, one line each, for tests.
 
+// A window and no console on Windows; a debug build keeps the console.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod desktop;
 mod fetch;
 mod net;
