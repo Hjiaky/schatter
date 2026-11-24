@@ -3,7 +3,7 @@
 # window manager (GPUI draws only once it is told its window is shown),
 # Vulkan on the CPU. Screenshots go to the directory given, if one is.
 #
-#   apt install xvfb openbox xdotool imagemagick mesa-vulkan-drivers
+#   apt install xvfb openbox xdotool imagemagick mesa-vulkan-drivers dbus
 #   ./e2e.sh [/tmp/shots]
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -13,6 +13,8 @@ if [ -n "${1:-}" ]; then
 fi
 cargo build
 cargo test --test e2e --test look --no-run
+# A click on a notification, with a stand-in for what shows them.
+dbus-run-session -- cargo test --bin schatter-native -- --ignored a_clicked_notification
 xvfb-run -a -s "-screen 0 1600x1000x24" bash -c '
   openbox >/dev/null 2>&1 &
   sleep 1

@@ -398,6 +398,10 @@ pub struct Client {
     mic: Option<(f32, bool)>,
     mic_testing: bool,
     monitoring: bool,
+    /// Notifications shown, by the number they were given, for when one
+    /// is clicked: the newest few.
+    notes: std::collections::VecDeque<(u32, Key, String)>,
+    next_note: u32,
 }
 
 impl Client {
@@ -590,6 +594,8 @@ impl Client {
             window_active: true,
             board_open: false,
             title_count: 0,
+            notes: std::collections::VecDeque::new(),
+            next_note: 0,
             mic: None,
             mic_testing: false,
             monitoring: false,
@@ -631,6 +637,17 @@ impl Client {
         use crate::desktop::Ask;
         match ask {
             Ask::Show => window.activate_window(),
+            Ask::Open(tag) => {
+                window.activate_window();
+                if let Some((_, server, channel)) =
+                    self.notes.iter().find(|(t, ..)| *t == tag).cloned()
+                    && self.server(&server).is_some()
+                {
+                    self.close(cx);
+                    self.go_to(server, cx);
+                    self.open_channel(channel, window, cx);
+                }
+            }
             Ask::Mute => self.toggle_mute(),
             Ask::Deafen => self.toggle_deafen(),
             Ask::Leave => self.send(Cmd::LeaveVoice),
@@ -1167,7 +1184,13 @@ impl Client {
                 .active_window()
                 .is_some_and(|w| w.downcast::<Self>().is_some());
             if !focused || !viewing || selected.as_deref() != Some(channel.as_str()) {
-                crate::desktop::notify(&title, &body);
+                let tag = self.next_note;
+                self.next_note = self.next_note.wrapping_add(1);
+                if self.notes.len() >= 32 {
+                    self.notes.pop_front();
+                }
+                self.notes.push_back((tag, key.clone(), channel.clone()));
+                crate::desktop::notify(&title, &body, tag);
             }
         }
         if changed.all

@@ -3,7 +3,9 @@
 //! On Linux they go to whatever shows notifications, over D-Bus
 //! (`org.freedesktop.Notifications`), from a thread of their own: a
 //! notification daemon that does not answer holds up nobody. At most a few
-//! wait; more than that while it is slow are left out.
+//! wait; more than that while it is slow are left out. One that is clicked
+//! opens its channel: another thread listens for that, and knows the last
+//! [`REMEMBERED`] notifications by the number the window gave them.
 
 use std::sync::OnceLock;
 use std::sync::mpsc::{SyncSender, sync_channel};
@@ -12,6 +14,18 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 struct Note {
     title: String,
     body: String,
+    tag: u32,
+}
+
+/// How many notifications are known again when clicked.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const REMEMBERED: usize = 32;
+
+/// The notifications shown: the daemon's number, and the window's.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn shown() -> &'static Mutex<std::collections::VecDeque<(u32, u32)>> {
+    static SHOWN: OnceLock<Mutex<std::collections::VecDeque<(u32, u32)>>> = OnceLock::new();
+    SHOWN.get_or_init(Mutex::default)
 }
 
 fn sender() -> Option<&'static SyncSender<Note>> {
@@ -33,8 +47,9 @@ fn sender() -> Option<&'static SyncSender<Note>> {
         .as_ref()
 }
 
-/// Shows a notification, if something on this desktop shows them.
-pub fn notify(title: &str, body: &str) {
+/// Shows a notification, if something on this desktop shows them; when
+/// it is clicked, the window is asked to open `tag` ([`Ask::Open`]).
+pub fn notify(title: &str, body: &str, tag: u32) {
     let cut = |s: &str, n: usize| {
         s.chars()
             .filter(|c| !c.is_control() || *c == '\n')
@@ -45,6 +60,7 @@ pub fn notify(title: &str, body: &str) {
         let _ = tx.try_send(Note {
             title: cut(title, 200),
             body: cut(body, 400),
+            tag,
         });
     }
 }
@@ -68,15 +84,68 @@ fn show(bus: &mut Option<zbus::blocking::Connection>, note: &Note) {
             "",
             note.title.as_str(),
             note.body.as_str(),
-            Vec::<&str>::new(),
+            // A click on the notification itself.
+            vec!["default", ""],
             hints,
             -1i32,
         ),
     );
-    if sent.is_err() {
+    match sent {
+        Ok(reply) => {
+            if let Ok(id) = reply.body().deserialize::<u32>() {
+                let mut shown = shown().lock().unwrap_or_else(|e| e.into_inner());
+                if shown.len() >= REMEMBERED {
+                    shown.pop_front();
+                }
+                shown.push_back((id, note.tag));
+            }
+        }
         // The session's bus went away; it is looked for again next time.
-        *bus = None;
+        Err(_) => *bus = None,
     }
+}
+
+/// Waits for clicks on notifications, for as long as there is a bus.
+#[cfg(target_os = "linux")]
+fn listen_for_clicks(asks: UnboundedSender<Ask>) {
+    let listen = move || -> zbus::Result<()> {
+        let connection = zbus::blocking::Connection::session()?;
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .interface("org.freedesktop.Notifications")?
+            .member("ActionInvoked")?
+            .build();
+        // A few at a time: more clicks than that at once are not real.
+        let signals = zbus::blocking::MessageIterator::for_match_rule(rule, &connection, Some(16))?;
+        for message in signals {
+            let Ok(message) = message else { continue };
+            let Ok((id, action)) = message.body().deserialize::<(u32, String)>() else {
+                continue;
+            };
+            if action != "default" {
+                continue;
+            }
+            let tag = shown()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .find(|(shown, _)| *shown == id)
+                .map(|(_, tag)| *tag);
+            if let Some(tag) = tag
+                && asks.send(Ask::Open(tag)).is_err()
+            {
+                break;
+            }
+        }
+        Ok(())
+    };
+    let _ = std::thread::Builder::new()
+        .name("notify-clicks".into())
+        .spawn(move || {
+            if let Err(e) = listen() {
+                log::info!("clicks on notifications are not heard: {e}");
+            }
+        });
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -98,6 +167,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub enum Ask {
     Show,
+    /// A notification was clicked: the one the window numbered so.
+    Open(u32),
     Mute,
     Deafen,
     Leave,
@@ -247,6 +318,8 @@ impl Desk {
         };
         #[cfg(not(target_os = "linux"))]
         let _ = words;
+        #[cfg(target_os = "linux")]
+        listen_for_clicks(asks.clone());
         let keys = GlobalHotKeyManager::new()
             .map_err(|e| log::info!("no keys outside the window: {e}"))
             .ok();
@@ -376,4 +449,84 @@ pub fn global_name(keystroke: &gpui::Keystroke) -> Option<String> {
     }
     out.push_str(&code);
     Some(out)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    /// What shows notifications, as far as this test needs: it numbers
+    /// each, and the test says one of them was clicked.
+    struct Daemon;
+
+    #[zbus::interface(name = "org.freedesktop.Notifications")]
+    impl Daemon {
+        #[allow(clippy::too_many_arguments)]
+        fn notify(
+            &self,
+            _app: String,
+            _replaces: u32,
+            _icon: String,
+            _summary: String,
+            _body: String,
+            actions: Vec<String>,
+            _hints: HashMap<String, zbus::zvariant::OwnedValue>,
+            _timeout: i32,
+        ) -> u32 {
+            assert_eq!(actions.first().map(String::as_str), Some("default"));
+            7
+        }
+    }
+
+    /// Needs a session bus of its own: `dbus-run-session -- cargo test
+    /// --bin schatter-native -- --ignored a_clicked`, as `e2e.sh` does.
+    #[test]
+    #[ignore]
+    fn a_clicked_notification_asks_for_its_channel() {
+        let daemon = zbus::blocking::connection::Builder::session()
+            .unwrap()
+            .name("org.freedesktop.Notifications")
+            .unwrap()
+            .serve_at("/org/freedesktop/Notifications", Daemon)
+            .unwrap()
+            .build()
+            .unwrap();
+        let (_desk, mut asks) = Desk::start(Words::default());
+        // The listener is up once it has said what it listens for.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        notify("Olivia in #general", "hello", 42);
+        let numbered = std::time::Instant::now();
+        while !shown().lock().unwrap().iter().any(|(id, _)| *id == 7) {
+            assert!(numbered.elapsed().as_secs() < 5, "never shown");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // A click on something else, and on a notification not known, ask
+        // for nothing.
+        for (id, action) in [(7u32, "other"), (8, "default"), (7, "default")] {
+            daemon
+                .emit_signal(
+                    None::<()>,
+                    "/org/freedesktop/Notifications",
+                    "org.freedesktop.Notifications",
+                    "ActionInvoked",
+                    &(id, action),
+                )
+                .unwrap();
+        }
+        let asked = std::time::Instant::now();
+        loop {
+            match asks.try_recv() {
+                Ok(ask) => {
+                    assert_eq!(ask, Ask::Open(42));
+                    break;
+                }
+                Err(_) => {
+                    assert!(asked.elapsed().as_secs() < 5, "the click was not heard");
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(asks.try_recv().is_err(), "only the one click asks");
+    }
 }
