@@ -535,7 +535,10 @@ impl Game {
                         }
                     }
                     if on_eight {
-                        draw_ball(s, 8, bx + 19 * 7 + 6, cy, 8, false);
+                        // Ringed, to be seen on the dark.
+                        let x = bx + 19 * 7 + 6;
+                        s.circle(x, cy, 10, DIM, 0);
+                        draw_ball(s, 8, x, cy, 8, false);
                     }
                 }
                 (None, _, _) => s.text(bx - 8, cy - 9, 15, DIM, "open table"),
