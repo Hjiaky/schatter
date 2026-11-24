@@ -33,6 +33,7 @@ impl Client {
         let Some(key) = self.active.clone() else {
             return column
                 .child(div().flex_1())
+                .children(self.games_bar(cx))
                 .children(self.soundboard(cx))
                 .children(self.voice_panel(window, cx))
                 .child(self.me_bar(cx));
@@ -44,6 +45,7 @@ impl Client {
             .child(header)
             .children(banner)
             .child(list)
+            .children(self.games_bar(cx))
             .children(self.soundboard(cx))
             .children(self.voice_panel(window, cx))
             .child(self.me_bar(cx))
@@ -170,7 +172,8 @@ impl Client {
                 (
                     d.channel.clone(),
                     d.peer.clone(),
-                    d.read_seq.is_none_or(|r| r < d.last_seq),
+                    d.read_seq.is_none_or(|r| r < d.last_seq)
+                        || s.eph_unseen.contains_key(&d.channel),
                 )
             })
             .collect();
@@ -183,7 +186,8 @@ impl Client {
                     cut(&c.name, 64),
                     c.restricted,
                     c.mentions,
-                    c.read_seq.is_none_or(|r| r < c.last_seq) && c.last_seq > 0,
+                    (c.read_seq.is_none_or(|r| r < c.last_seq) && c.last_seq > 0)
+                        || s.eph_unseen.contains_key(&c.id),
                     c.can("manage_messages"),
                 )
             })

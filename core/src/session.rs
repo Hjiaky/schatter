@@ -7,6 +7,7 @@
 //! this ends at worst in [`Event::Closed`], never in a panic, and never
 //! holds more than its queues allow.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -24,7 +25,7 @@ use crate::address::Address;
 use crate::error::{Error, Result, brief};
 use crate::identity::{Identity, random_hex};
 use crate::verify;
-use crate::wire::{Action, Frame, Ready, Request};
+use crate::wire::{Action, Frame, MAX_POKE_TEXT, MAX_TABLE_DATA, MAX_TABLE_USERS, Ready, Request};
 
 /// How to connect.
 #[derive(Debug, Clone)]
@@ -378,6 +379,28 @@ impl Handle {
         .await
     }
 
+    /// Asks `to` for their attention, with a line of text that may be
+    /// empty; returns the poke's id, which the server confirms with
+    /// `poked` or refuses with an `error` that refers to it.
+    pub async fn poke(&self, to: &str, text: &str) -> Result<String> {
+        check_line(to)?;
+        if !poke_text_ok(text) {
+            return Err(Error::Invalid("a poke longer than a line"));
+        }
+        let id = new_id()?;
+        let ts = now_ms();
+        let payload = proto::poke_payload(self.server_id(), to, &id, ts, text);
+        self.request(Request::Poke {
+            to: to.to_owned(),
+            id: id.clone(),
+            ts,
+            text: text.to_owned(),
+            sig: self.shared.identity.sign(&payload),
+        })
+        .await?;
+        Ok(id)
+    }
+
     /// Deletes a message: one's own, or as a moderator.
     pub async fn delete(&self, channel: &str, id: &str) -> Result<()> {
         check_line(channel)?;
@@ -391,6 +414,88 @@ impl Handle {
             sig: self.shared.identity.sign(&payload),
         })
         .await
+    }
+
+    /// Sends an ephemeral message to whoever may see `channel` and is
+    /// connected now; returns its id. `files` are listed and signed with
+    /// the text; their bytes follow with [`Handle::eph_piece`] once the
+    /// server answers with [`crate::wire::Frame::EphSent`], one piece per
+    /// [`crate::wire::Frame::EphAck`]. `ttl`: seconds it is to be shown.
+    pub async fn ephemeral(
+        &self,
+        channel: &str,
+        content: &str,
+        files: &[crate::ephemeral::File],
+        ttl: u32,
+    ) -> Result<String> {
+        let id = new_id()?;
+        self.ephemeral_as(&id, channel, content, files, ttl).await?;
+        Ok(id)
+    }
+
+    /// [`Handle::ephemeral`] under an id the caller made with [`new_id`],
+    /// so that it can show the message before the server answers.
+    pub async fn ephemeral_as(
+        &self,
+        id: &str,
+        channel: &str,
+        content: &str,
+        files: &[crate::ephemeral::File],
+        ttl: u32,
+    ) -> Result<()> {
+        use crate::ephemeral as eph;
+        check_id(id)?;
+        check_line(channel)?;
+        if !(eph::MIN_TTL..=eph::MAX_TTL).contains(&ttl) {
+            return Err(Error::Invalid("how long it is shown"));
+        }
+        let meta = (!files.is_empty()).then(|| eph::meta(files));
+        // What the server would refuse, and what others would not read.
+        if let Some(meta) = &meta
+            && eph::files(Some(meta)).is_none()
+        {
+            return Err(Error::Invalid("the files"));
+        }
+        let ts = now_ms();
+        let payload = proto::ephemeral_payload(
+            self.server_id(),
+            channel,
+            id,
+            ts,
+            ttl,
+            meta.as_deref().unwrap_or(""),
+            content,
+        );
+        self.request(Request::Eph {
+            channel: channel.to_owned(),
+            id: id.to_owned(),
+            ts,
+            ttl,
+            content: content.to_owned(),
+            meta,
+            sig: self.shared.identity.sign(&payload),
+        })
+        .await
+    }
+
+    /// The piece of file `file` of the ephemeral message `id` that starts
+    /// at `at`; at most [`crate::ephemeral::MAX_PIECE`] bytes.
+    pub async fn eph_piece(&self, id: &str, file: u32, at: u64, piece: &[u8]) -> Result<()> {
+        if piece.is_empty() || piece.len() > crate::ephemeral::MAX_PIECE {
+            return Err(Error::Invalid("a piece"));
+        }
+        self.request(Request::EphPiece {
+            id: id.to_owned(),
+            file,
+            at,
+            data: crate::ephemeral::encode(piece),
+        })
+        .await
+    }
+
+    /// Stops sending the files of the ephemeral message `id`.
+    pub async fn eph_cancel(&self, id: &str) -> Result<()> {
+        self.request(Request::EphCancel { id: id.to_owned() }).await
     }
 
     /// States an action that changes the server; returns its id, which the
@@ -417,6 +522,123 @@ impl Handle {
             sig: self.shared.identity.sign(&payload),
         })
         .await
+    }
+}
+
+impl Handle {
+    /// Sits down at table `id` (made if there is none), bound to
+    /// `channel`. The server answers with `table`; from then on, until a
+    /// `table` with nobody in it, this session takes the table's frames.
+    pub async fn table_join(&self, id: &str, channel: &str) -> Result<()> {
+        if !proto::valid_id(id) {
+            return Err(Error::Invalid("a table id"));
+        }
+        self.request(Request::TableJoin {
+            id: id.to_owned(),
+            channel: channel.to_owned(),
+        })
+        .await
+    }
+
+    /// Gets up from table `id`. Nothing more of it is passed on.
+    pub async fn table_leave(&self, id: &str) -> Result<()> {
+        self.request(Request::TableLeave { id: id.to_owned() })
+            .await
+    }
+
+    /// Sends `data` to everyone at table `id`, this session included.
+    pub async fn table_send(&self, id: &str, data: &[u8]) -> Result<()> {
+        if data.is_empty() || data.len() > MAX_TABLE_DATA {
+            return Err(Error::Invalid("table data of 1 to 4096 bytes"));
+        }
+        use base64::Engine as _;
+        self.request(Request::TableSend {
+            id: id.to_owned(),
+            data: base64::engine::general_purpose::STANDARD.encode(data),
+        })
+        .await
+    }
+}
+
+/// Tables a session may hear of at once. A server seats a member at four.
+const MAX_TABLES: usize = 16;
+/// The longest base64 that decodes to [`MAX_TABLE_DATA`] bytes.
+const MAX_TABLE_BASE64: usize = MAX_TABLE_DATA.div_ceil(3) * 4;
+
+/// The tables this session asked to sit at, and who the server last said
+/// sits there. Of any other table nothing is passed on, and data is
+/// passed on only from someone the server said sits at it.
+#[derive(Debug, Default)]
+struct Tables {
+    seats: HashMap<String, Vec<String>>,
+}
+
+impl Tables {
+    /// What this side asks for, before it goes out.
+    fn asked(&mut self, request: &Request) {
+        match request {
+            Request::TableJoin { id, .. } => {
+                if self.seats.len() < MAX_TABLES || self.seats.contains_key(id) {
+                    self.seats.entry(id.clone()).or_default();
+                }
+            }
+            Request::TableLeave { id } => {
+                self.seats.remove(id);
+            }
+            _ => {}
+        }
+    }
+
+    /// A table frame from the server: passed on, reported, or (`None`)
+    /// dropped without a word, for a table this session is not at.
+    fn heard(&mut self, frame: Frame) -> Option<Event> {
+        match frame {
+            Frame::Table { id, channel, users } => {
+                let seats = self.seats.get_mut(&id)?;
+                let mut seen = std::collections::HashSet::new();
+                let sound = users.len() <= MAX_TABLE_USERS
+                    && users
+                        .iter()
+                        .all(|u| proto::is_hex(u, 64) && seen.insert(u.as_str()));
+                if !sound {
+                    return Some(Event::Unreadable("a table that cannot be".into()));
+                }
+                if users.is_empty() {
+                    self.seats.remove(&id);
+                } else {
+                    seats.clone_from(&users);
+                }
+                Some(Event::Frame(Frame::Table { id, channel, users }))
+            }
+            Frame::TableData { id, from, data, .. } => {
+                let seats = self.seats.get(&id)?;
+                if !seats.contains(&from) {
+                    return Some(Event::Forged {
+                        what: "table_data",
+                        user: brief(&from, 64),
+                    });
+                }
+                use base64::Engine as _;
+                let bytes = (data.len() <= MAX_TABLE_BASE64)
+                    .then(|| {
+                        base64::engine::general_purpose::STANDARD
+                            .decode(data.as_bytes())
+                            .ok()
+                    })
+                    .flatten()
+                    .filter(|b| !b.is_empty() && b.len() <= MAX_TABLE_DATA);
+                match bytes {
+                    Some(bytes) => Some(Event::Frame(Frame::TableData {
+                        id,
+                        from,
+                        data: String::new(),
+                        bytes,
+                    })),
+                    None => Some(Event::Unreadable("table data that does not read".into())),
+                }
+            }
+            other => Some(Event::Frame(other)),
+        }
     }
 }
 
@@ -453,6 +675,16 @@ fn check_line(field: &str) -> Result<()> {
         return Err(Error::Invalid("a line break where none may be"));
     }
     Ok(())
+}
+
+/// What a poke may say, as the server holds senders to it: one line of at
+/// most [`MAX_POKE_TEXT`] characters, with nothing that turns it around.
+fn poke_text_ok(text: &str) -> bool {
+    text.chars().count() <= MAX_POKE_TEXT
+        && !text.chars().any(|c| {
+            c.is_control()
+                || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+        })
 }
 
 fn refused(code: String, message: String) -> Error {
@@ -526,6 +758,7 @@ async fn run(
     let mut ping = tokio::time::interval(t.ping);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut unreadable = 0u32;
+    let mut tables = Tables::default();
     // When the server was last heard from: anything counts, a pong too.
     let mut heard = tokio::time::Instant::now();
     let closed = loop {
@@ -547,9 +780,16 @@ async fn run(
                 };
                 let event = match Frame::parse(text.as_str()) {
                     Ok(Frame::Unknown) => continue,
+                    Ok(frame @ (Frame::Table { .. } | Frame::TableData { .. })) => {
+                        unreadable = 0;
+                        match tables.heard(frame) {
+                            Some(event) => event,
+                            None => continue,
+                        }
+                    }
                     Ok(frame) => {
                         unreadable = 0;
-                        check(&shared.server_id, shared.identity.id(), frame)
+                        check(&shared.server_id, shared.identity.id(), frame, now_ms())
                     }
                     Err(why) => {
                         unreadable += 1;
@@ -566,6 +806,7 @@ async fn run(
             request = requests.recv() => {
                 // Every handle is gone: nobody is left to speak or listen.
                 let Some(request) = request else { break Closed::Local };
+                tables.asked(&request);
                 let Ok(text) = serde_json::to_string(&request) else { continue };
                 if let Err(closed) = write(&mut ws, WsMessage::Text(text.into()), t.idle).await {
                     break closed;
@@ -598,16 +839,49 @@ async fn write(
 
 /// Checks the signatures a frame carries and says so in it; what is passed
 /// on as someone's without their signature is not passed on.
-fn check(server_id: &str, user_id: &str, mut frame: Frame) -> Event {
+fn check(server_id: &str, me: &str, mut frame: Frame, now: i64) -> Event {
     match &mut frame {
         // The server and the login were proven at the handshake; a ready
         // that names others would make what was signed for one pass for
         // the other.
-        Frame::Ready(ready) if ready.server.id != server_id || ready.me.id != user_id => {
+        Frame::Ready(ready) if ready.server.id != server_id || ready.me.id != me => {
             return Event::Forged {
                 what: "ready",
                 user: brief(&ready.me.id, 64),
             };
+        }
+        Frame::Poke {
+            from,
+            id,
+            ts,
+            text,
+            sig,
+        } => {
+            if !verify::poke(server_id, me, from, id, *ts, text, sig) {
+                return Event::Forged {
+                    what: "poke",
+                    user: brief(from, 64),
+                };
+            }
+            // Signed, and still not what a sender may say: a poke is shown
+            // on its own, as one short line.
+            if !poke_text_ok(text) {
+                return Event::Unreadable("a poke longer than a line".into());
+            }
+        }
+        // An ephemeral message is only someone's words, so one they did not
+        // sign is dropped; and only of now, so one from another time is
+        // too: a server must not be able to hand out an old one again.
+        Frame::Eph { e } => {
+            if !verify::ephemeral(server_id, e) {
+                return Event::Forged {
+                    what: "eph",
+                    user: brief(&e.author, 64),
+                };
+            }
+            if !crate::ephemeral::fresh(e, now) {
+                return Event::Unreadable("an ephemeral message from another time".into());
+            }
         }
         Frame::Message { m } => m.verified = verify::message(server_id, m),
         Frame::History { messages, .. } | Frame::Messages { messages, .. } => {

@@ -28,6 +28,10 @@ pub enum Role {
     Owner,
 }
 
+/// Characters of the line a poke may carry; the server holds senders to
+/// the same.
+pub const MAX_POKE_TEXT: usize = 100;
+
 // ------------------------------------------------------------------ sent
 
 /// A frame from the client. The signed ones are easier made with the
@@ -122,6 +126,14 @@ pub enum Request {
     DmPolicy {
         allow: String,
     },
+    /// Asks `to` for their attention; made with [`crate::Handle::poke`].
+    Poke {
+        to: String,
+        id: String,
+        ts: i64,
+        text: String,
+        sig: String,
+    },
     SetName {
         name: String,
     },
@@ -160,6 +172,28 @@ pub enum Request {
         sha256: String,
     },
     FileCancel {
+        id: String,
+    },
+    /// An ephemeral message; made and signed by [`crate::Handle::ephemeral`].
+    Eph {
+        channel: String,
+        id: String,
+        ts: i64,
+        ttl: u32,
+        content: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        meta: Option<String>,
+        sig: String,
+    },
+    /// A piece of file `file` of the ephemeral message `id`, from byte `at`;
+    /// `data` is base64. The next waits for [`Frame::EphAck`].
+    EphPiece {
+        id: String,
+        file: u32,
+        at: u64,
+        data: String,
+    },
+    EphCancel {
         id: String,
     },
     FilesList {
@@ -208,7 +242,26 @@ pub enum Request {
         user: String,
         watch: bool,
     },
+    /// Sit down at a table (feature `table`); easier made with
+    /// [`crate::Handle::table_join`], which the session then keeps track of.
+    TableJoin {
+        id: String,
+        channel: String,
+    },
+    TableLeave {
+        id: String,
+    },
+    /// `data` is base64 of at most [`MAX_TABLE_DATA`] bytes.
+    TableSend {
+        id: String,
+        data: String,
+    },
 }
+
+/// Bytes of what is sent to a table at once, and of what is taken from one.
+pub const MAX_TABLE_DATA: usize = 4096;
+/// People at a table, as many as a server may seat.
+pub const MAX_TABLE_USERS: usize = 16;
 
 /// What an `act` frame can state. Signed by whoever takes the action; see
 /// [`crate::Handle::act`].
@@ -320,6 +373,10 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         invites_by: Option<String>,
     },
+    /// Switches tables on or off (feature `table_switch`; owner and admins).
+    Tables {
+        on: bool,
+    },
 }
 
 // -------------------------------------------------------------- received
@@ -372,6 +429,11 @@ pub struct Limits {
     pub upload_chunk: usize,
     pub files_per_msg: usize,
     pub screen_mbit: u32,
+    /// Bytes all files of one ephemeral message may have together; 0 where
+    /// the server takes ephemeral messages without files, or none.
+    pub eph_files: u64,
+    /// Bytes of one piece of such a file.
+    pub eph_piece: usize,
 }
 
 impl Default for Limits {
@@ -387,6 +449,8 @@ impl Default for Limits {
             upload_chunk: 512 * 1024,
             files_per_msg: 10,
             screen_mbit: 1,
+            eph_files: 0,
+            eph_piece: 192 * 1024,
         }
     }
 }
@@ -626,6 +690,28 @@ pub struct Message {
     pub verified: bool,
 }
 
+/// An ephemeral message: passed on to whoever was connected, kept by
+/// nobody. A [`crate::Session`] passes on only those its author signed and
+/// that are of now; see [`crate::ephemeral`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Ephemeral {
+    pub id: String,
+    pub channel: String,
+    pub author: String,
+    /// The author's clock (unix ms), and how many seconds they want it
+    /// shown. Both signed.
+    pub ts: i64,
+    pub ttl: u32,
+    pub content: String,
+    /// `{"files":[…]}`, signed; read it with [`crate::ephemeral::files`].
+    #[serde(default)]
+    pub meta: Option<String>,
+    pub sig: String,
+    /// When the server passed it on (unix ms). Not signed.
+    #[serde(default)]
+    pub at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Edit {
     pub ts: i64,
@@ -760,6 +846,36 @@ pub enum Frame {
         id: String,
         url: String,
     },
+    /// An ephemeral message. Only ever passed on when its author signed it
+    /// and it is of now.
+    Eph {
+        e: Ephemeral,
+    },
+    /// The ephemeral message `id` went to `to` other people; with `relay`,
+    /// its files are awaited.
+    EphSent {
+        id: String,
+        to: u64,
+        relay: bool,
+    },
+    /// A piece of a file of an ephemeral message. Put together and checked
+    /// with [`crate::ephemeral::Incoming`].
+    EphPiece {
+        id: String,
+        file: u32,
+        at: u64,
+        data: String,
+    },
+    /// To the sender: the last piece was passed on.
+    EphAck {
+        id: String,
+    },
+    /// The files of `id` will not (all) arrive, or go out; `reason` in a word.
+    EphEnd {
+        id: String,
+        #[serde(default)]
+        reason: String,
+    },
     Files {
         channel: String,
         entries: Vec<FileEntry>,
@@ -792,6 +908,21 @@ pub enum Frame {
     DmSettings {
         blocked: Vec<String>,
         dm_open: bool,
+    },
+    /// Someone asks for this user's attention. Only ever passed on with a
+    /// signature by `from` that names this user, and with a text of one
+    /// line and at most [`MAX_POKE_TEXT`] characters.
+    Poke {
+        from: String,
+        id: String,
+        ts: i64,
+        #[serde(default)]
+        text: String,
+        sig: String,
+    },
+    /// The poke with this id reached its receiver's devices.
+    Poked {
+        id: String,
     },
     Acl {
         channel: String,
@@ -877,6 +1008,27 @@ pub enum Frame {
     VoiceClosed {
         #[serde(default)]
         reason: String,
+    },
+    /// Who sits at a table this session joined, in the order they sat
+    /// down. Empty: the table is over for this connection (it left, was
+    /// taken off, or tables were switched off). Frames about tables this
+    /// session never asked to join are not passed on.
+    Table {
+        id: String,
+        channel: String,
+        users: Vec<String>,
+    },
+    /// What someone at the table sent. Only passed on for a table this
+    /// session sits at, from someone the last `table` named, with `data`
+    /// decoded into `bytes` (at most [`MAX_TABLE_DATA`]).
+    TableData {
+        id: String,
+        from: String,
+        /// Base64 as the server sent it; emptied once it is decoded.
+        data: String,
+        /// `data`, decoded. Not from the server: filled in here.
+        #[serde(skip)]
+        bytes: Vec<u8>,
     },
     /// A frame of a type this version does not know. Skipped, not an
     /// error: the protocol grows.

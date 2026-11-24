@@ -11,6 +11,15 @@
 //! this side adds that nothing it sends starts more threads, queues or
 //! decoders than a call can have tracks, and that whatever fails ends the
 //! call or the connection, which are then made again, and nothing else.
+//!
+//! A game over a server is started here too, because the identity that
+//! signs what the game sends is here: this side sits at the table (one, on
+//! one server, at a time), starts the game thread with the seats the
+//! server named and the person's identity (which only the host on that
+//! thread uses, never the module), hands what arrives from the table
+//! straight to the game, and passes the window a handle to draw from. A
+//! game's sounds are played here, with the tones: through the call while
+//! there is one, so that the echo canceller knows them.
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
@@ -19,9 +28,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use schatter_audio::{Backend, Devices, Mixer, Status, VoiceEncoder};
+use schatter_core::ephemeral::{self, Broken, Incoming, Piece};
 use schatter_core::voice::{Call, Source, TrackId, TrackKind, VideoCodec, VoiceEvent};
 use schatter_core::wire::{Action, Frame, Limits, Ready, Request};
 use schatter_core::{Closed, Error, Event, Handle, Identity, Options, Session};
+use schatter_game::sound::{Bank, Sound};
+use schatter_game::{GameHandle, Inlet, Link, Setup};
 use schatter_gate::{Gate, Settings};
 use schatter_video::capture::Capturer;
 use schatter_video::{Decoder, Encoder};
@@ -99,6 +111,28 @@ pub enum Cmd {
         id: String,
         action: Action,
     },
+    /// An ephemeral message, under the id the window chose. Its files are
+    /// read from where they are and go after it in pieces, each when the
+    /// server has passed on the last.
+    Ephemeral {
+        server: Key,
+        channel: String,
+        id: String,
+        text: String,
+        files: Vec<EphPick>,
+        ttl: u32,
+    },
+    /// Stops sending the files of one of ours.
+    EphCancel {
+        server: Key,
+        id: String,
+    },
+    /// Writes a file held in memory (of an ephemeral message) to `to`.
+    SaveBytes {
+        name: String,
+        data: Arc<Vec<u8>>,
+        to: std::path::PathBuf,
+    },
     Fetch(Wanted),
     Upload(Upload),
     CancelUpload(u64),
@@ -164,6 +198,42 @@ pub enum Cmd {
         sound: SoundFrom,
         volume: f32,
     },
+    /// Make a table in this channel, sit down at it and post an invitation
+    /// there.
+    Invite {
+        server: Key,
+        channel: String,
+    },
+    /// Sit down at a table someone invited to.
+    JoinTable {
+        server: Key,
+        table: String,
+        channel: String,
+    },
+    /// Get up from the table, if this client sits at one.
+    LeaveTable,
+    /// One of the sounds a game may ask for, heard here only.
+    GameSound(Sound),
+}
+
+/// A file picked for an ephemeral message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EphPick {
+    pub path: std::path::PathBuf,
+    pub name: String,
+    pub spoiler: bool,
+}
+
+/// Why a file of an ephemeral message will not arrive, as a word the
+/// window says in its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EphWhy {
+    /// A piece did not fit.
+    Damaged,
+    /// Whole, but not what its author signed.
+    NotSigned,
+    /// More than is held here at once.
+    TooMuch,
 }
 
 /// Where a sound of the soundboard is.
@@ -315,6 +385,51 @@ pub struct VoiceStatus {
     pub no_output: Option<String>,
 }
 
+/// A game at a table, as the window gets it.
+pub struct Started {
+    pub server: Key,
+    pub handle: GameHandle,
+    pub table: String,
+    pub seat: Option<u32>,
+    pub seats: Vec<String>,
+}
+
+impl std::fmt::Debug for Started {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Started({}, seat {:?})", self.table, self.seat)
+    }
+}
+
+/// The table this client sits at: one at a time, on one server.
+struct AtTable {
+    server: Key,
+    id: String,
+    /// Who the server last said sits there.
+    users: Vec<String>,
+    /// Where what arrives goes, once the game runs.
+    inlet: Option<Inlet>,
+}
+
+/// What a game sends on its way to the table: handed from the game thread
+/// to this one, never waited for. A full queue drops it, and the others'
+/// games stop at the gap rather than go on without it.
+struct TableLink {
+    table: String,
+    out: mpsc::Sender<(String, Vec<u8>)>,
+}
+
+impl Link for TableLink {
+    fn send(&mut self, _from: &str, sealed: Vec<u8>) {
+        let _ = self.out.try_send((self.table.clone(), sealed));
+    }
+}
+
+/// Sealed messages waiting between the game thread and the connection.
+const SEALED: usize = 64;
+
+/// Why a game at a table ended when the server stopped listing tables.
+pub const GAMES_OFF: &str = "Games were switched off on this server. The game ended.";
+
 /// What the window is told.
 #[derive(Debug)]
 pub enum Update {
@@ -359,10 +474,51 @@ pub enum Update {
         local: u64,
         progress: Progress,
     },
+    /// A file of an ephemeral message is whole and is what its author
+    /// signed. Held in memory only.
+    EphFile {
+        server: Key,
+        id: String,
+        file: usize,
+        data: Arc<Vec<u8>>,
+    },
+    /// How much of a file of an ephemeral message arrived, or of one of
+    /// ours went out.
+    EphGot {
+        server: Key,
+        id: String,
+        file: usize,
+        got: u64,
+    },
+    /// A file of an ephemeral message will not arrive.
+    EphBroken {
+        server: Key,
+        id: String,
+        file: usize,
+        why: EphWhy,
+    },
+    /// One of ours was not (wholly) sent.
+    EphFailed {
+        server: Key,
+        id: String,
+        why: String,
+    },
+    /// The connection to `server` ended: what was on its way is not coming.
+    EphLost {
+        server: Key,
+    },
     /// A download ended; `None`: it is where it was asked to be.
     Saved {
         name: String,
         error: Option<String>,
+    },
+    /// A game at a table started: the window draws it.
+    Game(Box<Started>),
+    /// The game at the table ended from outside, and why.
+    GameOver {
+        server: Key,
+        table: String,
+        why: String,
     },
 }
 
@@ -392,6 +548,21 @@ const MAX_UPLOADS: usize = 64;
 const MAX_DOWNLOAD: u64 = 2 << 30;
 /// How long the server has to hand out a ticket for an upload.
 const TICKET_WITHIN: Duration = Duration::from_secs(15);
+/// Bytes of other people's ephemeral files held here while they arrive,
+/// and transfers at once, whatever servers send.
+const EPH_HELD: u64 = 64 * 1024 * 1024;
+const EPH_TRANSFERS: usize = 32;
+
+/// One of our ephemeral messages, its files going out.
+struct EphOut {
+    files: Vec<Vec<u8>>,
+    /// Where the next piece starts.
+    file: usize,
+    at: usize,
+    /// The piece last sent: its file, and where it ends.
+    last: Option<(usize, u64)>,
+    piece: usize,
+}
 
 pub fn start(
     identity: Identity,
@@ -614,6 +785,10 @@ struct Worker {
     picture_tx: mpsc::UnboundedSender<(Wanted, Option<fetch::Picture>)>,
     picture_rx: mpsc::UnboundedReceiver<(Wanted, Option<fetch::Picture>)>,
     sending: BTreeMap<u64, Sending>,
+    /// Ephemeral files on their way in (with what they will hold), and out.
+    eph_in: HashMap<(Key, String), (Incoming, u64)>,
+    eph_held: u64,
+    eph_out: HashMap<(Key, String), EphOut>,
     /// The picture of this person, as it goes to servers (base64).
     avatar: Option<String>,
     /// How loud each voice is played, and the sound of each screen.
@@ -641,6 +816,13 @@ struct Worker {
     monitor: Arc<AtomicBool>,
     test: Option<Devices>,
     told_mic: bool,
+    table: Option<AtTable>,
+    sealed_tx: mpsc::Sender<(String, Vec<u8>)>,
+    sealed_rx: mpsc::Receiver<(String, Vec<u8>)>,
+    /// A game's sounds, made the first time one is asked for, and how many
+    /// were played (each the next variant of its kind).
+    bank: Option<Bank>,
+    game_sounds: usize,
 }
 
 /// The level of a frame in dBFS (RMS), at least -100.
@@ -693,6 +875,7 @@ impl Worker {
         // Media from the threads beside this one: a few frames may wait,
         // more are dropped where they are made.
         let (side_tx, side_rx) = mpsc::channel(16);
+        let (sealed_tx, sealed_rx) = mpsc::channel(SEALED);
         let (net_tx, net_rx) = mpsc::channel(64);
         let (picture_tx, picture_rx) = mpsc::unbounded_channel();
         let avatar = store.avatar().map(|data| base64(&data));
@@ -730,6 +913,9 @@ impl Worker {
             picture_tx,
             picture_rx,
             sending: BTreeMap::new(),
+            eph_in: HashMap::new(),
+            eph_held: 0,
+            eph_out: HashMap::new(),
             avatar,
             echo: prefs.echo_cancellation,
             volumes: prefs.volumes,
@@ -746,6 +932,11 @@ impl Worker {
             monitor: Arc::new(AtomicBool::new(false)),
             test: None,
             told_mic: false,
+            table: None,
+            sealed_tx,
+            sealed_rx,
+            bank: None,
+            game_sounds: 0,
         }
     }
 
@@ -822,6 +1013,7 @@ impl Worker {
                 }
                 event = next_voice(&mut self.call) => self.voice_event(event).await,
                 Some(side) = self.side_rx.recv() => self.side(side).await,
+                Some((table, sealed)) = self.sealed_rx.recv() => self.sealed(table, sealed).await,
                 Some((wanted, picture)) = self.picture_rx.recv() => {
                     self.tell(Update::Picture { wanted, picture });
                 }
@@ -1080,6 +1272,9 @@ impl Worker {
                             conn.file_key = ready.file_key.clone();
                             conn.features = ready.server.features.clone();
                         }
+                        if !ready.server.has("table") {
+                            self.table_gone(&server, GAMES_OFF);
+                        }
                     }
                     Frame::Server { server: info } => {
                         if let Some(conn) = self.conns.get_mut(&server)
@@ -1087,7 +1282,52 @@ impl Worker {
                         {
                             conn.limits = info.limits;
                             conn.features = info.features.clone();
+                            if !info.has("table") {
+                                self.table_gone(&server, GAMES_OFF);
+                            }
                         }
+                    }
+                    // What arrives at the table goes to the game, not
+                    // through the window.
+                    Frame::TableData {
+                        id, from, bytes, ..
+                    } => {
+                        if let Some(table) = &self.table
+                            && table.server == server
+                            && table.id == *id
+                            && let Some(inlet) = &table.inlet
+                        {
+                            inlet.deliver(from, bytes.clone());
+                        }
+                        return;
+                    }
+                    Frame::Table { id, users, .. } => {
+                        if self
+                            .table
+                            .as_ref()
+                            .is_some_and(|t| t.server == server && t.id == *id)
+                        {
+                            if users.is_empty() {
+                                self.table_gone(&server, "The table is closed.");
+                            } else {
+                                if let Some(table) = &mut self.table {
+                                    table.users.clone_from(users);
+                                }
+                                self.start_game();
+                            }
+                        }
+                    }
+                    Frame::Error {
+                        reference: Some(reference),
+                        message,
+                        ..
+                    } if self
+                        .table
+                        .as_ref()
+                        .is_some_and(|t| t.server == server && t.id == *reference) =>
+                    {
+                        let why = message.clone();
+                        self.table_gone(&server, &why);
                     }
                     // A join the server refuses is said like this, not
                     // with `voice_closed`: nothing is coming, and asking
@@ -1109,6 +1349,41 @@ impl Worker {
                     Frame::FileTicket { id, url } => {
                         self.ticket(id.clone(), Ok(url.clone()));
                         return;
+                    }
+                    Frame::Eph { e } => {
+                        // A list of files nobody can read is no message.
+                        let Some(files) = ephemeral::files(e.meta.as_deref()) else {
+                            return;
+                        };
+                        self.eph_arrived(&server, &e.id, &e.author, &files);
+                    }
+                    Frame::EphPiece { id, file, at, data } => {
+                        self.eph_piece(&server, id, *file, *at, data);
+                        return;
+                    }
+                    Frame::EphSent { id, relay, .. } => {
+                        if *relay {
+                            self.eph_next(&server, id).await;
+                        } else {
+                            self.eph_out.remove(&(server.clone(), id.clone()));
+                        }
+                    }
+                    Frame::EphAck { id } => {
+                        self.eph_next(&server, id).await;
+                        return;
+                    }
+                    Frame::EphEnd { id, .. } => {
+                        let k = (server.clone(), id.clone());
+                        self.eph_out.remove(&k);
+                        if let Some((_, total)) = self.eph_in.remove(&k) {
+                            self.eph_held = self.eph_held.saturating_sub(total);
+                        }
+                    }
+                    Frame::Error {
+                        reference: Some(id),
+                        ..
+                    } if self.eph_out.contains_key(&(server.clone(), id.clone())) => {
+                        self.eph_out.remove(&(server.clone(), id.clone()));
                     }
                     Frame::Error {
                         reference: Some(id),
@@ -1139,6 +1414,10 @@ impl Worker {
     /// channel is remembered and joined again.
     async fn lost(&mut self, server: Key, why: Closed) {
         self.trace(|| format!("closed {why:?}"));
+        self.eph_forget(&server);
+        // A table is forgotten with the connection: messages missed while
+        // away cannot be caught up yet, and the game would stop at the gap.
+        self.table_gone(&server, "The connection was lost, and the game with it.");
         if let Some(conn) = self.conns.get_mut(&server) {
             conn.close();
         }
@@ -1190,6 +1469,7 @@ impl Worker {
                 self.connect(&server);
             }
             Cmd::Remove { server } => {
+                self.table_gone(&server, "The server was taken out of the list.");
                 if self.want_voice.as_ref().is_some_and(|(s, _)| *s == server) {
                     self.forget_voice();
                     self.end_call().await;
@@ -1341,6 +1621,39 @@ impl Worker {
                     });
                 }
             }
+            Cmd::Ephemeral {
+                server,
+                channel,
+                id,
+                text,
+                files,
+                ttl,
+            } => {
+                if let Err(why) = self
+                    .ephemeral(&server, &channel, &id, &text, files, ttl)
+                    .await
+                {
+                    self.tell(Update::EphFailed { server, id, why });
+                }
+            }
+            Cmd::EphCancel { server, id } => {
+                if self.eph_out.remove(&(server.clone(), id.clone())).is_some()
+                    && let Some(handle) = self.handle(&server)
+                {
+                    let _ = handle.eph_cancel(&id).await;
+                }
+            }
+            Cmd::SaveBytes { name, data, to } => {
+                let updates = self.updates.clone();
+                tokio::spawn(async move {
+                    let error = tokio::task::spawn_blocking(move || std::fs::write(&to, &*data))
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|w| w.map_err(|e| e.to_string()))
+                        .err();
+                    let _ = updates.send(Update::Saved { name, error }).await;
+                });
+            }
             Cmd::Upload(upload) => self.upload(upload),
             Cmd::CancelUpload(local) => {
                 if let Some(sending) = self.sending.remove(&local) {
@@ -1458,19 +1771,39 @@ impl Worker {
             }
             Cmd::Cue { tone, volume } => {
                 self.mixer.play_local(&tone.samples(volume));
-                let in_call = self.call.as_ref().is_some_and(|c| c.devices.is_some());
-                if !in_call && self.playback.is_none() {
-                    let mixer = self.mixer.clone();
-                    let opened = tokio::task::spawn_blocking(move || {
-                        Devices::open_playback(mixer, Backend::from_env())
-                    })
-                    .await;
-                    if let Ok(devices) = opened {
-                        self.playback = Some((devices, None));
-                    }
-                }
+                self.open_playback().await;
             }
             Cmd::PlaySound { sound, volume } => self.play_sound(sound, volume),
+            Cmd::Invite { server, channel } => self.invite(server, channel).await,
+            Cmd::JoinTable {
+                server,
+                table,
+                channel,
+            } => {
+                self.leave_table().await;
+                let Some(handle) = self.handle(&server) else {
+                    return;
+                };
+                if let Err(e) = handle.table_join(&table, &channel).await {
+                    self.tell(Update::Notice(format!("Not joined: {e}")));
+                    return;
+                }
+                self.trace(|| format!("table join {table}"));
+                self.table = Some(AtTable {
+                    server,
+                    id: table,
+                    users: Vec::new(),
+                    inlet: None,
+                });
+            }
+            Cmd::LeaveTable => self.leave_table().await,
+            Cmd::GameSound(sound) => {
+                let n = self.game_sounds.wrapping_add(1);
+                self.game_sounds = n;
+                let clip = self.bank.get_or_insert_with(Bank::new).clip(sound.kind, n);
+                self.mixer.play(clip, sound.gain());
+                self.open_playback().await;
+            }
             Cmd::MicTest(on) => {
                 if !on {
                     self.end_test();
@@ -1513,6 +1846,145 @@ impl Worker {
                     self.stage.remove(&user);
                 }
             }
+        }
+    }
+
+    /// Outside a call, opens the sound card for playback (no microphone)
+    /// for a tone or a game's sound, if it is not open.
+    async fn open_playback(&mut self) {
+        let in_call = self.call.as_ref().is_some_and(|c| c.devices.is_some());
+        if !in_call && self.playback.is_none() {
+            let mixer = self.mixer.clone();
+            let opened = tokio::task::spawn_blocking(move || {
+                Devices::open_playback(mixer, Backend::from_env())
+            })
+            .await;
+            if let Ok(devices) = opened {
+                self.playback = Some((devices, None));
+            }
+        }
+    }
+
+    // ----------------------------------------------------------- tables
+
+    /// Makes a table in `channel` of `server`, sits down and invites the
+    /// channel.
+    async fn invite(&mut self, server: Key, channel: String) {
+        self.leave_table().await;
+        let Some(handle) = self.handle(&server) else {
+            return;
+        };
+        let Some(id) = crate::play::new_table_id() else {
+            self.tell(Update::Notice("This system has no random numbers.".into()));
+            return;
+        };
+        let invitation = crate::play::Invitation::pool(&id, &channel);
+        // Seated before the invitation goes out: the one who invites
+        // breaks.
+        let said = match handle.table_join(&id, &channel).await {
+            Ok(()) => handle
+                .say(
+                    &channel,
+                    &invitation.text(&self.identity.name),
+                    Some(&invitation.meta()),
+                )
+                .await
+                .map(|_| ()),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = said {
+            self.tell(Update::Notice(format!("No game: {e}")));
+            return;
+        }
+        self.trace(|| format!("table invite {id}"));
+        self.table = Some(AtTable {
+            server,
+            id,
+            users: Vec::new(),
+            inlet: None,
+        });
+    }
+
+    async fn leave_table(&mut self) {
+        if let Some(table) = self.table.take()
+            && let Some(handle) = self.handle(&table.server)
+        {
+            let _ = handle.table_leave(&table.id).await;
+            self.trace(|| format!("table left {}", table.id));
+        }
+    }
+
+    /// The table on `server` is over for this client, from outside.
+    fn table_gone(&mut self, server: &str, why: &str) {
+        if self.table.as_ref().is_some_and(|t| t.server == server)
+            && let Some(table) = self.table.take()
+        {
+            self.trace(|| format!("table gone {}", table.id));
+            self.tell(Update::GameOver {
+                server: table.server,
+                table: table.id,
+                why: why.to_owned(),
+            });
+        }
+    }
+
+    /// Starts the game once two sit at the table: the first two the server
+    /// named, in the order they sat down, are the seats; anyone after them
+    /// watches.
+    fn start_game(&mut self) {
+        let Some(table) = &self.table else { return };
+        let Some(handle) = self.handle(&table.server) else {
+            return;
+        };
+        let seats = crate::play::POOL_SEATS as usize;
+        if table.inlet.is_some() || table.users.len() < seats {
+            return;
+        }
+        let players: Vec<String> = table.users.iter().take(seats).cloned().collect();
+        let seat = players
+            .iter()
+            .position(|p| p == self.identity.id())
+            .map(|s| s as u32);
+        let setup = Setup {
+            wasm: Arc::from(schatter_game::POOL),
+            server: handle.server_id().to_owned(),
+            table: table.id.clone(),
+            seats: players.clone(),
+            locals: seat
+                .map(|s| vec![(s, self.identity.clone())])
+                .unwrap_or_default(),
+        };
+        let link = TableLink {
+            table: table.id.clone(),
+            out: self.sealed_tx.clone(),
+        };
+        let game = GameHandle::spawn(setup, move |_| Box::new(link));
+        let inlet = game.inlet();
+        let started = Started {
+            server: table.server.clone(),
+            handle: game,
+            table: table.id.clone(),
+            seat,
+            seats: players,
+        };
+        if let Some(table) = &mut self.table {
+            table.inlet = Some(inlet);
+        }
+        self.trace(|| format!("table game {} seat={seat:?}", started.table));
+        self.tell(Update::Game(Box::new(started)));
+    }
+
+    /// What the game sent, to the table it was sent at, if this client
+    /// still sits there.
+    async fn sealed(&mut self, table: String, sealed: Vec<u8>) {
+        let Some(at) = &self.table else { return };
+        if at.id != table {
+            return;
+        }
+        if let Some(handle) = self.handle(&at.server)
+            && handle.table_send(&table, &sealed).await.is_err()
+        {
+            self.tell(Update::Notice("The connection is gone.".into()));
         }
     }
 
@@ -1816,6 +2288,216 @@ impl Worker {
             progress: Progress::Failed(why),
         });
         self.uploads_due();
+    }
+
+    // -------------------------------------------------------- ephemeral
+
+    /// Reads the files, sends the message, and keeps the files to go out
+    /// once the server says it passed the message on.
+    async fn ephemeral(
+        &mut self,
+        server: &Key,
+        channel: &str,
+        id: &str,
+        text: &str,
+        picks: Vec<EphPick>,
+        ttl: u32,
+    ) -> Result<(), String> {
+        let (Some(handle), Some(conn)) = (self.handle(server), self.conns.get(server)) else {
+            return Err("Not connected.".into());
+        };
+        let most = conn.limits.eph_files.min(ephemeral::MAX_BYTES);
+        let piece = conn.limits.eph_piece.clamp(1024, ephemeral::MAX_PIECE);
+        let mut files = Vec::with_capacity(picks.len());
+        let mut datas = Vec::with_capacity(picks.len());
+        let mut total: u64 = 0;
+        for pick in picks.into_iter().take(ephemeral::MAX_FILES) {
+            // Its size before its bytes: what is too large is not read.
+            let path = pick.path.clone();
+            let size =
+                tokio::task::spawn_blocking(move || std::fs::metadata(&path).map(|m| m.len()))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| format!("{}: {e}", cut_name(&pick.name)))?;
+            total = total.saturating_add(size);
+            if total > most {
+                return Err(crate::ui::i18n::tp(
+                    "chat.eph.tooLarge",
+                    &[("size", &crate::ui::chat::size(most))],
+                ));
+            }
+            let path = pick.path.clone();
+            let data = tokio::task::spawn_blocking(move || std::fs::read(&path))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{}: {e}", cut_name(&pick.name)))?;
+            if data.is_empty() || data.len() as u64 != size {
+                return Err(format!(
+                    "{}: {}",
+                    cut_name(&pick.name),
+                    crate::ui::i18n::t("core.file.empty")
+                ));
+            }
+            files.push(ephemeral::File {
+                name: ephemeral::file_name(&pick.name),
+                size,
+                hash: ephemeral::hash(&data),
+                mime: fetch::mime_of(&data, &pick.name),
+                spoiler: pick.spoiler,
+            });
+            datas.push(data);
+        }
+        handle
+            .ephemeral_as(id, channel, text, &files, ttl)
+            .await
+            .map_err(|e| e.to_string())?;
+        if !datas.is_empty() {
+            self.eph_out.insert(
+                (server.clone(), id.to_owned()),
+                EphOut {
+                    files: datas,
+                    file: 0,
+                    at: 0,
+                    last: None,
+                    piece,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// The last piece of ours went through (or the message did): the next.
+    async fn eph_next(&mut self, server: &Key, id: &str) {
+        let k = (server.clone(), id.to_owned());
+        let Some(out) = self.eph_out.get_mut(&k) else {
+            return;
+        };
+        if let Some((file, got)) = out.last.take() {
+            self.tell(Update::EphGot {
+                server: server.clone(),
+                id: id.to_owned(),
+                file,
+                got,
+            });
+        }
+        let Some(out) = self.eph_out.get_mut(&k) else {
+            return;
+        };
+        while out.file < out.files.len() && out.at >= out.files[out.file].len() {
+            out.file += 1;
+            out.at = 0;
+        }
+        let Some(data) = out.files.get(out.file) else {
+            self.eph_out.remove(&k);
+            return;
+        };
+        let end = (out.at + out.piece).min(data.len());
+        let piece = data[out.at..end].to_vec();
+        let (file, at) = (out.file, out.at);
+        out.at = end;
+        out.last = Some((file, end as u64));
+        let sent = match self.handle(server) {
+            Some(handle) => handle
+                .eph_piece(id, file as u32, at as u64, &piece)
+                .await
+                .map_err(|e| e.to_string()),
+            None => Err("Not connected.".into()),
+        };
+        if let Err(why) = sent {
+            self.eph_out.remove(&k);
+            self.tell(Update::EphFailed {
+                server: server.clone(),
+                id: id.to_owned(),
+                why,
+            });
+        }
+    }
+
+    /// Someone's ephemeral message arrived: room for its files, if there is.
+    fn eph_arrived(&mut self, server: &Key, id: &str, author: &str, files: &[ephemeral::File]) {
+        if files.is_empty() || author == self.identity.id() {
+            return;
+        }
+        let total: u64 = files.iter().map(|f| f.size).sum();
+        let most = self
+            .conns
+            .get(server)
+            .map_or(0, |c| c.limits.eph_files)
+            .min(ephemeral::MAX_BYTES);
+        let k = (server.clone(), id.to_owned());
+        let room = total <= most
+            && self.eph_held.saturating_add(total) <= EPH_HELD
+            && self.eph_in.len() < EPH_TRANSFERS
+            && !self.eph_in.contains_key(&k);
+        if room {
+            self.eph_in.insert(k, (Incoming::new(files), total));
+            self.eph_held += total;
+            return;
+        }
+        for file in 0..files.len() {
+            self.tell(Update::EphBroken {
+                server: server.clone(),
+                id: id.to_owned(),
+                file,
+                why: EphWhy::TooMuch,
+            });
+        }
+    }
+
+    fn eph_piece(&mut self, server: &Key, id: &str, file: u32, at: u64, data: &str) {
+        let k = (server.clone(), id.to_owned());
+        let Some((incoming, total)) = self.eph_in.get_mut(&k) else {
+            return;
+        };
+        let update = match incoming.take(file, at, data) {
+            Ok(Piece::More) => {
+                let file = file as usize;
+                Update::EphGot {
+                    server: server.clone(),
+                    id: id.to_owned(),
+                    file,
+                    got: incoming.got(file),
+                }
+            }
+            Ok(Piece::Whole { file, data }) => Update::EphFile {
+                server: server.clone(),
+                id: id.to_owned(),
+                file,
+                data: Arc::new(data),
+            },
+            Err((file, broken)) => Update::EphBroken {
+                server: server.clone(),
+                id: id.to_owned(),
+                file,
+                why: match broken {
+                    Broken::OutOfOrder => EphWhy::Damaged,
+                    Broken::NotSigned => EphWhy::NotSigned,
+                },
+            },
+        };
+        if incoming.over() {
+            let total = *total;
+            self.eph_in.remove(&k);
+            self.eph_held = self.eph_held.saturating_sub(total);
+        }
+        self.tell(update);
+    }
+
+    /// What was on its way to or from `server` is not coming.
+    fn eph_forget(&mut self, server: &Key) {
+        let mut freed = 0u64;
+        self.eph_in.retain(|(s, _), (_, total)| {
+            let keep = s != server;
+            if !keep {
+                freed += *total;
+            }
+            keep
+        });
+        self.eph_held = self.eph_held.saturating_sub(freed);
+        self.eph_out.retain(|(s, _), _| s != server);
+        self.tell(Update::EphLost {
+            server: server.clone(),
+        });
     }
 
     fn download(&mut self, server: Key, hash: String, name: String, to: std::path::PathBuf) {
@@ -2750,6 +3432,11 @@ fn rand_unit() -> f64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos());
     f64::from(nanos % 1000) / 1000.0
+}
+
+/// A file's name in a message, short.
+fn cut_name(name: &str) -> String {
+    name.chars().take(80).collect()
 }
 
 #[cfg(test)]

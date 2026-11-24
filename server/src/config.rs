@@ -128,6 +128,12 @@ pub struct Config {
     #[arg(long, env = "SCHATTER_NO_UPLOADS")]
     pub no_uploads: bool,
 
+    /// Keep tables (the relay games are played through) off, whatever the
+    /// server's setting says; nobody can switch them on while this is
+    /// given.
+    #[arg(long, env = "SCHATTER_NO_TABLES")]
+    pub no_tables: bool,
+
     /// For testing a client against an older server, and for nothing else:
     /// list only these of the server's features (separated by commas, or
     /// `none`), as a server from before the others would. It changes what

@@ -1,0 +1,27 @@
+[package]
+name = "schatter-game"
+description = "Runs a game module (WebAssembly) in a box: fuel, memory, shapes and messages all have an end"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# An interpreter in pure Rust, without `libc`. Default features off: no
+# memory64, no `wat`; `validate` checks a module before it runs,
+# `deterministic` makes NaNs the same everywhere, and `auto-dispatch` is
+# not to be left out: without it wasmi dispatches by tail calls even where
+# the build does not make them (debug assertions), and a long call
+# overflows the thread's stack and takes the process with it.
+wasmi = { version = "2.0.2", default-features = false, features = ["std", "validate", "deterministic", "auto-dispatch"] }
+schatter-proto = { path = "../../../proto" }
+schatter-core = { path = "../../../core" }
+sha2 = "0.11"
+hex = "0.4"
+getrandom = "0.4"
+log = "0.4"
+
+[dev-dependencies]
+# Hostile modules for the tests are written as text.
+wat = "1.244"

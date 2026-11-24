@@ -2260,6 +2260,7 @@ dependencies = [
  "schatter-server",
  "serde",
  "serde_json",
+ "sha2",
  "str0m",
  "tokio",
  "tokio-rustls",

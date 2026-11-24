@@ -4713,6 +4713,9 @@ fn some_action(rng: &mut Rng, known: &Known) -> Value {
     }
 }
 
+/// Characters of a poke's text, as the server holds it.
+const MAX_POKE: usize = 100;
+
 fn db_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -4747,7 +4750,7 @@ fn some_frame(rng: &mut Rng, known: &Known, who: &Client) -> String {
     let text = |v: &Value, key: &str| v[key].as_str().map(str::to_owned);
     let sid = &known.server_id;
 
-    let mut frame = match rng.below(60) {
+    let mut frame = match rng.below(62) {
         0..=7 => {
             let mut f =
                 json!({"t": "send", "channel": channel, "id": id, "ts": ts, "content": "hello"});
@@ -4829,6 +4832,20 @@ fn some_frame(rng: &mut Rng, known: &Known, who: &Client) -> String {
             if let (Some(i), Some(t), Some(a)) = (text(&f, "id"), f["ts"].as_i64(), text(&f, "act"))
             {
                 f["sig"] = json!(who.sign(&auth::act_payload(sid, &i, t, &a)));
+            }
+            f
+        }
+        59 => {
+            let mut f = json!({"t": "poke", "to": user, "id": id, "ts": ts,
+                               "text": rng.pick(&["", "over here", "\u{202e}x"])});
+            spoiled(&mut f, rng);
+            if let (Some(to), Some(i), Some(t), Some(body)) = (
+                text(&f, "to"),
+                text(&f, "id"),
+                f["ts"].as_i64(),
+                text(&f, "text"),
+            ) {
+                f["sig"] = json!(who.sign(&auth::poke_payload(sid, &to, &i, t, &body)));
             }
             f
         }
@@ -5383,6 +5400,190 @@ async fn a_block_holds_for_edits_and_reactions_too() {
         .await;
     assert_eq!(mia.recv_t("error").await["code"], "blocked");
     max.expect_no("edited").await;
+}
+
+impl Client {
+    /// Pokes `to`, signing for `signed_for`; returns the poke's id.
+    async fn poke_as(&mut self, to: &str, signed_for: &str, text: &str) -> String {
+        let id = auth::random_hex::<10>();
+        let ts = 1_700_000_000_000i64;
+        let sig = self.sign(&auth::poke_payload(
+            &self.server_id,
+            signed_for,
+            &id,
+            ts,
+            text,
+        ));
+        self.send(json!({"t": "poke", "to": to, "id": id, "ts": ts, "text": text, "sig": sig}))
+            .await;
+        id
+    }
+
+    async fn poke(&mut self, to: &str, text: &str) -> String {
+        self.poke_as(to, to, text).await
+    }
+
+    /// The error that refers to `id`.
+    async fn refusal(&mut self, id: &str) -> String {
+        let error = self.recv_t("error").await;
+        assert_eq!(error["ref"], id, "{error}");
+        error["code"].as_str().unwrap().to_owned()
+    }
+}
+
+#[tokio::test]
+async fn a_poke_reaches_one_person_and_is_held_to_its_form() {
+    let (server, mut owner, _, mut others) = server_with(&["Mia", "Max", "Mo", "Ann"]).await;
+    let ann = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let (mut max_too, _) = again(&server, &max.key, "Max").await;
+
+    // It reaches every device of the one it names, signed, and nobody else.
+    let id = mia.poke(&max.id, "over here").await;
+    assert_eq!(mia.recv_t("poked").await["id"], id.as_str());
+    for device in [&mut max, &mut max_too] {
+        let poke = device.recv_t("poke").await;
+        assert_eq!(poke["from"], mia.id.as_str());
+        assert_eq!(poke["id"], id.as_str());
+        assert_eq!(poke["text"], "over here");
+        let payload = auth::poke_payload(
+            &device.server_id,
+            &device.id,
+            &id,
+            poke["ts"].as_i64().unwrap(),
+            "over here",
+        );
+        assert!(auth::verify(
+            &mia.id,
+            &payload,
+            poke["sig"].as_str().unwrap()
+        ));
+    }
+    mo.expect_no("poke").await;
+    owner.expect_no("poke").await;
+
+    // Text is not needed.
+    let id = mia.poke(&max.id, "").await;
+    assert_eq!(mia.recv_t("poked").await["id"], id.as_str());
+    assert_eq!(max.recv_t("poke").await["text"], "");
+
+    // What is not signed by the sender, or signed for someone else, is not
+    // passed on as theirs.
+    let id = mia.poke_as(&max.id, &mo.id, "hi").await;
+    assert_eq!(mia.refusal(&id).await, "bad_signature");
+    mia.send(
+        json!({"t": "poke", "to": max.id, "id": "pokepokepoke0001", "ts": 1_700_000_000_000i64,
+                    "text": "hi", "sig": "0".repeat(128)}),
+    )
+    .await;
+    assert_eq!(mia.refusal("pokepokepoke0001").await, "bad_signature");
+
+    // Nobody, oneself and what is no id are all no member.
+    for to in [
+        "f".repeat(64),
+        mia.id.clone(),
+        "MAX".to_owned(),
+        "a".repeat(10_000),
+    ] {
+        let id = mia.poke(&to, "hi").await;
+        assert_eq!(mia.refusal(&id).await, "not_found");
+    }
+
+    // One line, of an end, that reads as it is.
+    for text in [
+        "x".repeat(MAX_POKE + 1),
+        "two\nlines".to_owned(),
+        "\u{202e}gnp.exe".to_owned(),
+        "one\u{2028}two".to_owned(),
+        "nul\0".to_owned(),
+    ] {
+        let id = mia.poke(&max.id, &text).await;
+        assert_eq!(mia.refusal(&id).await, "bad_request", "{text:?}");
+    }
+    // What belongs to writing stays: a family of emoji, a Persian word.
+    let id = mia
+        .poke(
+            &max.id,
+            &format!(
+                "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} می\u{200C}خواهم {}",
+                "ä".repeat(MAX_POKE - 15)
+            ),
+        )
+        .await;
+    assert_eq!(mia.recv_t("poked").await["id"], id.as_str());
+    max.recv_t("poke").await;
+
+    // Ids and times have the form they have everywhere.
+    let sig = mia.sign(&auth::poke_payload(&mia.server_id, &max.id, "short", 1, ""));
+    mia.send(json!({"t": "poke", "to": max.id, "id": "short", "ts": 1, "sig": sig}))
+        .await;
+    assert_eq!(mia.refusal("short").await, "bad_request");
+    let ts = 9_000_000_000_000_000i64;
+    let sig = mia.sign(&auth::poke_payload(
+        &mia.server_id,
+        &max.id,
+        "pokepokepoke0002",
+        ts,
+        "",
+    ));
+    mia.send(json!({"t": "poke", "to": max.id, "id": "pokepokepoke0002", "ts": ts, "sig": sig}))
+        .await;
+    assert_eq!(mia.refusal("pokepokepoke0002").await, "bad_request");
+
+    // Three were delivered; what was refused for its form cost nothing
+    // but the request. The budget is the member's, on every connection.
+    let (mut mia_too, _) = again(&server, &mia.key, "Mia").await;
+    let id = mia_too.poke(&max.id, "").await;
+    assert_eq!(mia_too.refusal(&id).await, "rate_limited");
+    max.expect_no("poke").await;
+
+    // Someone who is not online is told so; someone who blocked the sender
+    // is not reached.
+    let ann_id = ann.id.clone();
+    drop(ann);
+    loop {
+        let member = mo.recv_t("member").await;
+        if member["member"]["id"] == ann_id.as_str() && member["member"]["online"] == false {
+            break;
+        }
+    }
+    let id = mo.poke(&ann_id, "").await;
+    assert_eq!(mo.refusal(&id).await, "offline");
+    max.send(json!({"t": "block", "user": mo.id, "on": true}))
+        .await;
+    max.recv_t("dm_settings").await;
+    let id = mo.poke(&max.id, "hello?").await;
+    assert_eq!(mo.refusal(&id).await, "blocked");
+    max.expect_no("poke").await;
+
+    // Someone who is timed out does not take part.
+    let until = db_now() + 60_000;
+    owner
+        .acted(json!({"k": "timeout", "user": mo.id, "until": until}))
+        .await;
+    let id = mo.poke(&mia.id, "").await;
+    assert_eq!(mo.refusal(&id).await, "timed_out");
+    mia.expect_no("poke").await;
+
+    // Whoever takes no new conversations takes pokes only from those they
+    // already talk to.
+    max.send(json!({"t": "dm_open", "user": mia.id})).await;
+    max.recv_t("dm").await;
+    mia.send(json!({"t": "dm_policy", "allow": "nobody"})).await;
+    mia.recv_t("dm_settings").await;
+    let id = owner.poke(&mia.id, "").await;
+    assert_eq!(owner.refusal(&id).await, "blocked");
+    mia.expect_no("poke").await;
+    let id = max.poke(&mia.id, "").await;
+    assert_eq!(max.recv_t("poked").await["id"], id.as_str());
+    mia.recv_t("poke").await;
+
+    // Nothing of it is kept: not in the audit log.
+    owner.send(json!({"t": "audit_get"})).await;
+    let audit = owner.recv_t("audit").await;
+    assert!(!audit.to_string().contains("poke"), "{audit}");
 }
 
 #[tokio::test]
@@ -6787,4 +6988,1328 @@ async fn a_connection_that_says_nothing_is_closed_soon() {
         (Duration::from_secs(8)..Duration::from_secs(15)).contains(&after),
         "{after:?}"
     );
+}
+
+// ---- ephemeral messages ----
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+/// `meta` of an ephemeral message that carries these files.
+fn eph_meta(files: &[&[u8]]) -> String {
+    let files: Vec<Value> = files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            json!({"n": format!("f{i}.bin"), "s": f.len(), "h": sha256(f),
+                   "m": "application/octet-stream"})
+        })
+        .collect();
+    json!({ "files": files }).to_string()
+}
+
+const PIECE: usize = 192 * 1024;
+
+impl Client {
+    /// Sends an ephemeral message signed as it should be; returns its id.
+    async fn eph(&mut self, channel: &str, content: &str, meta: Option<&str>) -> String {
+        let id = format!("eph{}", auth::random_hex::<8>());
+        let ts = now_ms();
+        let sig = self.sign(&auth::ephemeral_payload(
+            &self.server_id,
+            channel,
+            &id,
+            ts,
+            60,
+            meta.unwrap_or(""),
+            content,
+        ));
+        self.eph_raw(channel, &id, ts, 60, content, meta, &sig)
+            .await;
+        id
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn eph_raw(
+        &mut self,
+        channel: &str,
+        id: &str,
+        ts: i64,
+        ttl: i64,
+        content: &str,
+        meta: Option<&str>,
+        sig: &str,
+    ) {
+        let mut frame = json!({"t": "eph", "channel": channel, "id": id, "ts": ts, "ttl": ttl,
+                               "content": content, "sig": sig});
+        if let Some(meta) = meta {
+            frame["meta"] = json!(meta);
+        }
+        self.send(frame).await;
+    }
+
+    async fn piece(&mut self, id: &str, file: u32, at: usize, bytes: &[u8]) {
+        use base64::Engine as _;
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+        self.send(json!({"t": "eph_piece", "id": id, "file": file, "at": at, "data": data}))
+            .await;
+    }
+
+    /// Waits until the server confirms the piece, failing on an error.
+    async fn acked(&mut self, id: &str) {
+        loop {
+            let frame = self.recv().await;
+            assert_ne!(frame["t"], "error", "{frame}");
+            assert_ne!(frame["t"], "eph_end", "{frame}");
+            if frame["t"] == "eph_ack" && frame["id"] == id {
+                return;
+            }
+        }
+    }
+
+    async fn error_code(&mut self) -> String {
+        self.recv_t("error").await["code"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    async fn went_offline(&mut self, user: &str) {
+        loop {
+            let update = self.recv_t("member").await;
+            if update["member"]["id"] == user && update["member"]["online"] == false {
+                return;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn ephemeral_messages_reach_who_is_here_and_are_kept_nowhere() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    let text = channel_id(&ready, "text");
+    let max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let (max_key, max_id) = (max.key.clone(), max.id.clone());
+    drop(max);
+    owner.went_offline(&max_id).await;
+
+    let id = owner.eph(&text, "the door code is 4711", None).await;
+    let sent = owner.recv_t("eph_sent").await;
+    assert_eq!(sent["id"], id.as_str());
+    assert_eq!(sent["to"], 1);
+    assert_eq!(sent["relay"], false);
+    let e = mia.recv_t("eph").await["e"].clone();
+    assert_eq!(e["author"], owner.id.as_str());
+    assert_eq!(e["content"], "the door code is 4711");
+    assert_eq!(e["ttl"], 60);
+    assert!(e.get("meta").is_none());
+    assert!(auth::verify(
+        &owner.id,
+        &auth::ephemeral_payload(
+            &owner.server_id,
+            &text,
+            &id,
+            e["ts"].as_i64().unwrap(),
+            60,
+            "",
+            "the door code is 4711",
+        ),
+        e["sig"].as_str().unwrap(),
+    ));
+    // The sending connection is answered, not sent its own message.
+    owner.expect_no("eph").await;
+
+    // Nothing of it is kept: not in history, not in the database, and
+    // whoever comes later is not told.
+    mia.send(json!({"t": "history", "channel": text})).await;
+    let history = mia.recv_t("history").await;
+    assert!(
+        !history.to_string().contains("4711"),
+        "an ephemeral message in the history: {history}"
+    );
+    let db = database(&server);
+    let stored: i64 = db
+        .query_row(
+            "SELECT count(*) FROM messages WHERE content LIKE '%4711%' OR id = ?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, 0);
+    let (mut max, _) = again(&server, &max_key, "Max").await;
+    max.expect_no("eph").await;
+
+    // Sent again with the same id, it is passed on again: it is nowhere to
+    // be a duplicate of.
+    let ts = now_ms();
+    let sig = owner.sign(&auth::ephemeral_payload(
+        &owner.server_id,
+        &text,
+        &id,
+        ts,
+        60,
+        "",
+        "again",
+    ));
+    owner.eph_raw(&text, &id, ts, 60, "again", None, &sig).await;
+    assert_eq!(owner.recv_t("eph_sent").await["to"], 2);
+    assert_eq!(max.recv_t("eph").await["e"]["content"], "again");
+}
+
+#[tokio::test]
+async fn ephemeral_files_pass_through_in_pieces() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mia = others.pop().unwrap();
+
+    let big = blob(PIECE + 1000);
+    let small = b"secret.key".to_vec();
+    let meta = eph_meta(&[&big, &small]);
+    let id = owner.eph(&text, "", Some(&meta)).await;
+    let sent = owner.recv_t("eph_sent").await;
+    assert_eq!(sent["relay"], true);
+    assert_eq!(mia.recv_t("eph").await["e"]["meta"], meta.as_str());
+
+    owner.piece(&id, 0, 0, &big[..PIECE]).await;
+    owner.acked(&id).await;
+    owner.piece(&id, 0, PIECE, &big[PIECE..]).await;
+    owner.acked(&id).await;
+    owner.piece(&id, 1, 0, &small).await;
+    owner.acked(&id).await;
+
+    // Mia gets the pieces in order and has the files the owner signed.
+    let mut got = vec![Vec::new(), Vec::new()];
+    for _ in 0..3 {
+        use base64::Engine as _;
+        let p = mia.recv_t("eph_piece").await;
+        assert_eq!(p["id"], id.as_str());
+        let file = p["file"].as_u64().unwrap() as usize;
+        assert_eq!(p["at"].as_u64().unwrap() as usize, got[file].len());
+        got[file].extend(
+            base64::engine::general_purpose::STANDARD
+                .decode(p["data"].as_str().unwrap())
+                .unwrap(),
+        );
+    }
+    assert_eq!(got, vec![big.clone(), small]);
+
+    // The transfer is over, and nothing of it lies on disk.
+    owner.piece(&id, 1, 0, b"x").await;
+    assert_eq!(owner.error_code().await, "not_found");
+    assert!(!on_disk(&server, &sha256(&big)));
+    let tmp = std::fs::read_dir(server.dir.join("files").join("tmp"))
+        .unwrap()
+        .count();
+    assert_eq!(tmp, 0);
+}
+
+#[tokio::test]
+async fn ephemeral_messages_refuse_what_is_wrong() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mia = others.pop().unwrap();
+    let file = blob(1000);
+    let good = eph_meta(&[&file]);
+    let sign = |c: &Client, id: &str, ts: i64, ttl: u32, meta: &str, content: &str| {
+        c.sign(&auth::ephemeral_payload(
+            &c.server_id,
+            &text,
+            id,
+            ts,
+            ttl,
+            meta,
+            content,
+        ))
+    };
+
+    // A signature over something else.
+    let sig = sign(&owner, "ephbadsig0000001", now_ms(), 60, "", "other");
+    owner
+        .eph_raw(&text, "ephbadsig0000001", now_ms(), 60, "this", None, &sig)
+        .await;
+    let error = owner.recv_t("error").await;
+    assert_eq!(error["code"], "bad_signature");
+    assert_eq!(error["ref"], "ephbadsig0000001");
+    // Shown for too short, too long, or not a number of seconds.
+    for ttl in [-1, 0, 9, 86_401, 1 << 40] {
+        let sig = sign(&owner, "ephttl0000000001", now_ms(), 60, "", "hi");
+        owner
+            .eph_raw(&text, "ephttl0000000001", now_ms(), ttl, "hi", None, &sig)
+            .await;
+        assert_eq!(owner.error_code().await, "bad_request", "ttl {ttl}");
+    }
+    // Signed with a clock far off, or at a time no browser shows.
+    for ts in [now_ms() - 11 * 60_000, now_ms() + 11 * 60_000, -1] {
+        let sig = sign(&owner, "ephclock00000001", ts, 60, "", "hi");
+        owner
+            .eph_raw(&text, "ephclock00000001", ts, 60, "hi", None, &sig)
+            .await;
+        assert_eq!(owner.error_code().await, "bad_request", "ts {ts}");
+    }
+    // Nothing to say, an id that is not one, a channel that is not there.
+    let sig = sign(&owner, "ephempty00000001", now_ms(), 60, "", " ");
+    owner
+        .eph_raw(&text, "ephempty00000001", now_ms(), 60, " ", None, &sig)
+        .await;
+    assert_eq!(owner.error_code().await, "bad_request");
+    let sig = sign(&owner, "eph-1", now_ms(), 60, "", "hi");
+    owner
+        .eph_raw(&text, "eph-1", now_ms(), 60, "hi", None, &sig)
+        .await;
+    assert_eq!(owner.error_code().await, "bad_request");
+    owner
+        .eph_raw(
+            "00112233445566778899aabb",
+            "ephnochan0000001",
+            now_ms(),
+            60,
+            "hi",
+            None,
+            &sig,
+        )
+        .await;
+    assert_eq!(owner.error_code().await, "not_found");
+
+    // `meta` lists files and nothing else, each with what it must have.
+    let h = sha256(&file);
+    let too_big = json!({"files": [{"n": "a", "s": 5_000_000, "h": h, "m": "x"},
+                                   {"n": "b", "s": 5_000_000, "h": h, "m": "x"}]});
+    for meta in [
+        json!({"files": [{"n": "a", "s": 1000, "h": h, "m": "x"}], "re": "ephreply00000001"}),
+        json!({"files": []}),
+        json!({"files": [{"n": "a", "s": 1000, "h": h, "m": "x", "t": h}]}),
+        json!({"files": [{"n": "a", "s": 0, "h": h, "m": "x"}]}),
+        json!({"files": [{"n": "../a", "s": 1000, "h": h, "m": "x"}]}),
+        json!({"files": [{"n": "a\u{202e}gpj.exe", "s": 1000, "h": h, "m": "x"}]}),
+        json!({"files": [{"n": "a", "s": 1000, "h": "AB", "m": "x"}]}),
+        json!({"files": [{"n": "a", "s": 1000, "h": h}]}),
+        json!({"files": [{"n": "a", "s": 1000, "h": h, "m": "x", "sp": false}]}),
+        json!({"files": [{"n": "a", "s": u64::MAX, "h": h, "m": "x"},
+                         {"n": "b", "s": u64::MAX, "h": h, "m": "x"}]}),
+        too_big,
+        json!({"files": [{"n": "a", "s": 1000, "h": h, "m": "x"},
+                         {"n": "b", "s": 1000, "h": h, "m": "x"}]}),
+        json!([1]),
+    ] {
+        let meta = meta.to_string();
+        let sig = sign(&owner, "ephmeta000000001", now_ms(), 60, &meta, "");
+        owner
+            .eph_raw(
+                &text,
+                "ephmeta000000001",
+                now_ms(),
+                60,
+                "",
+                Some(&meta),
+                &sig,
+            )
+            .await;
+        assert_eq!(owner.error_code().await, "bad_request", "{meta}");
+    }
+    owner.expect_no("eph_sent").await;
+    mia.expect_no("eph").await;
+
+    // A transfer is only its sender's to feed, in order, with what fits.
+    let id = owner.eph(&text, "", Some(&good)).await;
+    assert_eq!(owner.recv_t("eph_sent").await["relay"], true);
+    mia.piece(&id, 0, 0, &file).await;
+    assert_eq!(mia.error_code().await, "not_found");
+    mia.send(json!({"t": "eph_cancel", "id": id})).await;
+    owner.piece(&id, 0, 10, &file[..10]).await;
+    assert_eq!(owner.error_code().await, "bad_request");
+    owner.piece(&id, 1, 0, &file).await;
+    assert_eq!(owner.error_code().await, "bad_request");
+    owner
+        .send(json!({"t": "eph_piece", "id": id, "file": 0, "at": 0, "data": "*not base64*"}))
+        .await;
+    assert_eq!(owner.error_code().await, "bad_request");
+    owner
+        .send(json!({"t": "eph_piece", "id": id, "file": 0, "at": 0, "data": ""}))
+        .await;
+    assert_eq!(owner.error_code().await, "bad_request");
+    owner.piece(&id, 0, 0, &blob(PIECE + 1)).await;
+    assert_eq!(owner.error_code().await, "bad_request");
+    owner
+        .send(json!({"t": "eph_piece", "id": id, "file": -1, "at": 0, "data": "AA=="}))
+        .await;
+    assert_eq!(owner.error_code().await, "bad_request");
+    // Mia's cancel did nothing; the transfer is still there, and bytes
+    // other than the signed ones end it for everyone.
+    let mut other = file.clone();
+    other[999] ^= 1;
+    owner.piece(&id, 0, 0, &other).await;
+    let end = mia.recv_t("eph_end").await;
+    assert_eq!(end["id"], id.as_str());
+    assert_eq!(end["reason"], "damaged");
+    assert_eq!(owner.recv_t("eph_end").await["reason"], "damaged");
+    owner.piece(&id, 0, 0, &file).await;
+    assert_eq!(owner.error_code().await, "not_found");
+
+    // A member has two transfers going at most.
+    let a = owner.eph(&text, "", Some(&good)).await;
+    owner.recv_t("eph_sent").await;
+    owner.eph(&text, "", Some(&good)).await;
+    owner.recv_t("eph_sent").await;
+    owner.eph(&text, "", Some(&good)).await;
+    assert_eq!(owner.error_code().await, "bad_request");
+    // A cancel frees a place, and tells those who wait.
+    owner.send(json!({"t": "eph_cancel", "id": a})).await;
+    let end = mia.recv_t("eph_end").await;
+    assert_eq!(
+        (end["id"].as_str(), end["reason"].as_str()),
+        (Some(a.as_str()), Some("gone"))
+    );
+    owner.eph(&text, "", Some(&good)).await;
+    assert_eq!(owner.recv_t("eph_sent").await["relay"], true);
+}
+
+#[tokio::test]
+async fn ephemeral_transfers_end_with_whoever_leaves() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mia = others.pop().unwrap();
+    let file = blob(PIECE + 10);
+    let meta = eph_meta(&[&file]);
+
+    // The sender goes: those who wait are told.
+    let id = owner.eph(&text, "", Some(&meta)).await;
+    owner.recv_t("eph_sent").await;
+    owner.piece(&id, 0, 0, &file[..PIECE]).await;
+    owner.acked(&id).await;
+    let owner_key = owner.key.clone();
+    drop(owner);
+    let end = mia.recv_t("eph_end").await;
+    assert_eq!(
+        (end["id"].as_str(), end["reason"].as_str()),
+        (Some(id.as_str()), Some("gone"))
+    );
+
+    // The only one it goes to leaves: the sender is told nobody is left.
+    let (mut owner, _) = again(&server, &owner_key, "Olivia").await;
+    let id = mia.eph(&text, "", Some(&meta)).await;
+    assert_eq!(mia.recv_t("eph_sent").await["to"], 1);
+    owner.recv_t("eph").await;
+    drop(owner);
+    let end = mia.recv_t("eph_end").await;
+    assert_eq!(
+        (end["id"].as_str(), end["reason"].as_str()),
+        (Some(id.as_str()), Some("nobody"))
+    );
+    mia.piece(&id, 0, 0, &file[..PIECE]).await;
+    assert_eq!(mia.error_code().await, "not_found");
+
+    // Nobody there: the message goes to nobody and no transfer starts.
+    // (Mia was told that the owner went before she was told `nobody`.)
+    mia.eph(&text, "", Some(&meta)).await;
+    let sent = mia.recv_t("eph_sent").await;
+    assert_eq!(
+        (sent["to"].as_u64(), sent["relay"].as_bool()),
+        (Some(0), Some(false))
+    );
+}
+
+#[tokio::test]
+async fn ephemeral_messages_keep_to_blocks_and_conversations() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    let text = channel_id(&ready, "text");
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+
+    // Whoever blocked the author is sent nothing.
+    mia.send(json!({"t": "block", "user": owner.id, "on": true}))
+        .await;
+    mia.recv_t("dm_settings").await;
+    owner.eph(&text, "hello all", None).await;
+    assert_eq!(owner.recv_t("eph_sent").await["to"], 1);
+    assert_eq!(max.recv_t("eph").await["e"]["content"], "hello all");
+    mia.expect_no("eph").await;
+
+    // In a conversation, files go through, which are refused there when
+    // they would be stored; nobody else gets anything.
+    mia.send(json!({"t": "dm_open", "user": max.id})).await;
+    let dm = mia.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let file = blob(100);
+    let id = mia.eph(&dm, "the key", Some(&eph_meta(&[&file]))).await;
+    let sent = mia.recv_t("eph_sent").await;
+    assert_eq!(
+        (sent["to"].as_u64(), sent["relay"].as_bool()),
+        (Some(1), Some(true))
+    );
+    assert_eq!(max.recv_t("eph").await["e"]["channel"], dm.as_str());
+    mia.piece(&id, 0, 0, &file).await;
+    mia.acked(&id).await;
+    assert_eq!(max.recv_t("eph_piece").await["id"], id.as_str());
+    owner.expect_no("eph").await;
+    owner.eph(&dm, "let me in", None).await;
+    assert_eq!(owner.error_code().await, "not_found");
+
+    // Blocked in a conversation, it is not delivered.
+    max.send(json!({"t": "block", "user": mia.id, "on": true}))
+        .await;
+    max.recv_t("dm_settings").await;
+    mia.eph(&dm, "still there?", None).await;
+    assert_eq!(mia.error_code().await, "blocked");
+    max.expect_no("eph").await;
+}
+
+#[tokio::test]
+async fn ephemeral_files_stop_for_whoever_may_no_longer_see() {
+    let (_server, mut owner, _, mut others) = server_with(&["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "channel_create", "name": "temp", "kind": "text"}))
+        .await;
+    let ready = owner.resynced(|r| channel_named(r, "temp").is_some()).await;
+    let temp = channel_named(&ready, "temp").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let file = blob(PIECE + 10);
+    let id = owner.eph(&temp, "", Some(&eph_meta(&[&file]))).await;
+    owner.recv_t("eph_sent").await;
+    mia.recv_t("eph").await;
+
+    owner
+        .acted(json!({"k": "acl_set", "channel": temp, "perm": "view", "subjects": ["r:admin"]}))
+        .await;
+    owner.piece(&id, 0, 0, &file[..PIECE]).await;
+    let end = mia.recv_t("eph_end").await;
+    assert_eq!(
+        (end["id"].as_str(), end["reason"].as_str()),
+        (Some(id.as_str()), Some("access"))
+    );
+    assert_eq!(owner.recv_t("eph_end").await["reason"], "nobody");
+    mia.expect_no("eph_piece").await;
+}
+
+#[tokio::test]
+async fn what_ephemeral_messages_send_out_is_paid_for() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mia = others.pop().unwrap();
+    // Mia is here eight times over, so each message goes out eight times.
+    let mut tabs = vec![mia];
+    for _ in 0..7 {
+        tabs.push(again(&server, &tabs[0].key.clone(), "Mia").await.0);
+    }
+    let meta = json!({"files": [{"n": "a", "s": 8 * 1024 * 1024, "h": sha256(b""), "m": "x"}]})
+        .to_string();
+    // 8 MB to eight connections is 64 MB; the budget holds 512 MB at once.
+    for _ in 0..7 {
+        let id = owner.eph(&text, "", Some(&meta)).await;
+        let sent = owner.recv_t("eph_sent").await;
+        assert_eq!(
+            (sent["to"].as_u64(), sent["relay"].as_bool()),
+            (Some(1), Some(true))
+        );
+        owner.send(json!({"t": "eph_cancel", "id": id})).await;
+    }
+    owner.eph(&text, "", Some(&meta)).await;
+    assert_eq!(owner.error_code().await, "rate_limited");
+    // Text to the same people is still cheap enough (once the budget for
+    // messages, eight at once, has a place again).
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    owner.eph(&text, "but this", None).await;
+    assert_eq!(owner.recv_t("eph_sent").await["to"], 1);
+    for tab in &mut tabs {
+        while tab.recv_t("eph").await["e"]["content"] != "but this" {}
+    }
+}
+
+// ------------------------------------------------------------------ tables
+
+/// Ids of tables, as a client would choose them.
+const T1: &str = "table000000000001";
+const T2: &str = "table000000000002";
+
+fn b64(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn unb64(text: &Value) -> Vec<u8> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD
+        .decode(text.as_str().unwrap())
+        .unwrap()
+}
+
+fn lists(info: &Value, feature: &str) -> bool {
+    info["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f == feature)
+}
+
+impl Client {
+    async fn table_join(&mut self, id: &str, channel: &str) {
+        self.send(json!({"t": "table_join", "id": id, "channel": channel}))
+            .await;
+    }
+
+    async fn table_leave(&mut self, id: &str) {
+        self.send(json!({"t": "table_leave", "id": id})).await;
+    }
+
+    async fn table_send(&mut self, id: &str, bytes: &[u8]) {
+        self.send(json!({"t": "table_send", "id": id, "data": b64(bytes)}))
+            .await;
+    }
+
+    /// Who sits at `id`, from the next `table` frame about it.
+    async fn table(&mut self, id: &str) -> Vec<String> {
+        loop {
+            let frame = self.recv_t("table").await;
+            if frame["id"] == id {
+                return frame["users"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|u| u.as_str().unwrap().to_owned())
+                    .collect();
+            }
+        }
+    }
+
+    /// Waits until this connection is told that exactly `users` sit at
+    /// `id` (none: the table is over for it).
+    async fn seated(&mut self, id: &str, users: &[&str]) {
+        while self.table(id).await != users {}
+    }
+
+    /// The next `table_data` of `id`: who sent it, and what.
+    async fn table_data(&mut self, id: &str) -> (String, Vec<u8>) {
+        loop {
+            let frame = self.recv_t("table_data").await;
+            if frame["id"] == id {
+                return (
+                    frame["from"].as_str().unwrap().to_owned(),
+                    unb64(&frame["data"]),
+                );
+            }
+        }
+    }
+
+    /// The next `table_data` of `id` from `from`.
+    async fn table_data_from(&mut self, id: &str, from: &str) -> Vec<u8> {
+        loop {
+            let (sender, data) = self.table_data(id).await;
+            if sender == from {
+                return data;
+            }
+        }
+    }
+
+    /// The next error: code and message.
+    async fn error(&mut self) -> (String, String) {
+        let e = self.recv_t("error").await;
+        (
+            e["code"].as_str().unwrap().to_owned(),
+            e["message"].as_str().unwrap().to_owned(),
+        )
+    }
+}
+
+/// A server with tables switched on by its owner, and `names` let in, who
+/// have all been told.
+async fn server_with_tables(names: &[&str]) -> (TestServer, Client, Value, Vec<Client>) {
+    let (server, mut owner, ready, mut others) = server_with(names).await;
+    owner.acted(json!({"k": "tables", "on": true})).await;
+    for client in &mut others {
+        assert!(lists(&client.recv_t("server").await["server"], "table"));
+    }
+    (server, owner, ready, others)
+}
+
+#[tokio::test]
+async fn tables_are_off_until_an_admin_switches_them_on_by_a_signed_action() {
+    let (server, mut owner, ready, mut others) = server_with(&["Ada", "Mo", "Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mia = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    let mut ada = others.pop().unwrap();
+
+    // A new server has them off, and says it can switch them.
+    assert!(!lists(&ready["server"], "table"));
+    assert!(lists(&ready["server"], "table_switch"));
+    mo.table_join(T1, &text).await;
+    let refused = mo.recv_t("error").await;
+    assert_eq!(
+        (refused["code"].clone(), refused["ref"].clone()),
+        (json!("tables_off"), json!(T1))
+    );
+    mo.table_send(T1, b"hi").await;
+    assert_eq!(mo.error().await.0, "tables_off");
+
+    // A member cannot switch them on, nor a moderator: nothing changes,
+    // nobody is told, nothing is logged.
+    assert_eq!(
+        mo.refused(json!({"k": "tables", "on": true})).await,
+        "forbidden"
+    );
+    owner
+        .acted(json!({"k": "role", "user": mia.id, "role": "mod"}))
+        .await;
+    assert_eq!(
+        mia.refused(json!({"k": "tables", "on": true})).await,
+        "forbidden"
+    );
+    ada.expect_no("server").await;
+    let (_, body) = http_get(&server, "/api/info").await;
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    assert!(!lists(&info, "table"));
+    assert_eq!(audited(&mut owner, "\"tables\"").await, 0);
+    // Signed by someone else than who sends it, it is no action at all.
+    let act = json!({"k": "tables", "on": true}).to_string();
+    let id = auth::random_hex::<10>();
+    let ts = 1_700_000_000_000i64;
+    let sig = owner.sign(&auth::act_payload(&mo.server_id, &id, ts, &act));
+    mo.send(json!({"t": "act", "id": id, "ts": ts, "act": act, "sig": sig}))
+        .await;
+    assert_eq!(mo.error().await.0, "bad_signature");
+
+    // The owner switches them on: everyone is told at once, and the
+    // server's description says so.
+    owner.acted(json!({"k": "tables", "on": true})).await;
+    for client in [&mut ada, &mut mo, &mut mia] {
+        let told = client.recv_t("server").await;
+        assert!(lists(&told["server"], "table"), "{told}");
+    }
+    let (_, body) = http_get(&server, "/api/info").await;
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    assert!(lists(&info, "table"));
+    assert_eq!(audited(&mut owner, "\"tables\"").await, 1);
+    mo.table_join(T1, &text).await;
+    mo.seated(T1, &[&mo.id.clone()]).await;
+
+    // Saying it again changes nothing: refused in a few words, nobody
+    // told, not logged again.
+    owner.act(json!({"k": "tables", "on": true})).await;
+    assert_eq!(
+        owner.error().await,
+        ("bad_request".into(), "Tables are on already.".into())
+    );
+    mo.expect_no("server").await;
+    assert_eq!(audited(&mut owner, "\"tables\"").await, 1);
+
+    // An admin may switch them as well as the owner.
+    owner
+        .acted(json!({"k": "role", "user": ada.id, "role": "admin"}))
+        .await;
+    ada.acted(json!({"k": "tables", "on": false})).await;
+    assert!(!lists(&mo.recv_t("server").await["server"], "table"));
+    assert_eq!(audited(&mut owner, "\"tables\"").await, 2);
+    // A timed-out admin decides nothing.
+    let until = db_now() + 3_600_000;
+    owner
+        .acted(json!({"k": "timeout", "user": ada.id, "until": until}))
+        .await;
+    assert_eq!(
+        ada.refused(json!({"k": "tables", "on": true})).await,
+        "timed_out"
+    );
+    // Authority is read at every request: no longer an admin, Ada switches
+    // nothing.
+    owner
+        .acted(json!({"k": "timeout", "user": ada.id, "until": null}))
+        .await;
+    owner
+        .acted(json!({"k": "role", "user": ada.id, "role": "member"}))
+        .await;
+    assert_eq!(
+        ada.refused(json!({"k": "tables", "on": true})).await,
+        "forbidden"
+    );
+    // An action that does not read is not taken.
+    assert_eq!(
+        owner.refused(json!({"k": "tables", "on": "yes"})).await,
+        "unsupported"
+    );
+    assert_eq!(owner.refused(json!({"k": "tables"})).await, "unsupported");
+    assert_eq!(audited(&mut owner, "\"tables\"").await, 2);
+}
+
+#[tokio::test]
+async fn switching_tables_off_ends_every_table_at_once() {
+    let (_server, mut owner, ready, mut others) = server_with_tables(&["Mo", "Mia", "Max"]).await;
+    let text = channel_id(&ready, "text");
+    let voice = channel_id(&ready, "voice");
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    let (o, m) = (owner.id.clone(), mo.id.clone());
+
+    // Two games under way.
+    owner.table_join(T1, &text).await;
+    owner.seated(T1, &[&o]).await;
+    mo.table_join(T1, &text).await;
+    owner.seated(T1, &[&o, &m]).await;
+    mo.seated(T1, &[&o, &m]).await;
+    let (ia, ax) = (mia.id.clone(), max.id.clone());
+    mia.table_join(T2, &voice).await;
+    mia.seated(T2, &[&ia]).await;
+    max.table_join(T2, &voice).await;
+    mia.seated(T2, &[&ia, &ax]).await;
+    max.seated(T2, &[&ia, &ax]).await;
+    owner.table_send(T1, b"shot 1").await;
+    assert_eq!(mo.table_data(T1).await.1, b"shot 1");
+
+    // Mid-game, off: everyone at every table is told the table is over,
+    // then that the server has no tables.
+    owner.acted(json!({"k": "tables", "on": false})).await;
+    owner.seated(T1, &[]).await;
+    for (client, id) in [(&mut mo, T1), (&mut mia, T2), (&mut max, T2)] {
+        client.seated(id, &[]).await;
+        assert!(!lists(&client.recv_t("server").await["server"], "table"));
+    }
+    // Nothing more is passed on, and nothing can be started.
+    owner.table_send(T1, b"shot 2").await;
+    assert_eq!(owner.error().await.0, "tables_off");
+    mo.expect_no("table_data").await;
+    mo.table_join(T1, &text).await;
+    assert_eq!(
+        mo.error().await,
+        ("tables_off".into(), "Tables are off on this server.".into())
+    );
+    // Getting up is no error: there is nothing to get up from, and nobody
+    // is told.
+    mia.table_leave(T2).await;
+    max.expect_no("table").await;
+    mia.expect_no("error").await;
+
+    // Off again: changes nothing, tells nobody.
+    owner.act(json!({"k": "tables", "on": false})).await;
+    assert_eq!(owner.error().await.0, "bad_request");
+    for client in [&mut mo, &mut mia, &mut max] {
+        client.expect_no("server").await;
+    }
+    assert_eq!(audited(&mut owner, "\"tables\"").await, 2);
+
+    // On again, from no tables: the old one is not there to send to.
+    owner.acted(json!({"k": "tables", "on": true})).await;
+    assert!(lists(&mo.recv_t("server").await["server"], "table"));
+    mo.table_send(T1, b"still here?").await;
+    assert_eq!(mo.error().await.0, "not_found");
+    mo.table_join(T1, &text).await;
+    mo.seated(T1, &[&m]).await;
+}
+
+/// Starts a server in `dir` that is already there, as after a restart.
+async fn restart_in(dir: &std::path::Path, extra_args: &[&str]) -> TestServer {
+    let mut args = vec![
+        "schatter".to_owned(),
+        "--listen=127.0.0.1:0".to_owned(),
+        "--voice-port=0".to_owned(),
+        "--voice-ip=127.0.0.1".to_owned(),
+        format!("--data-dir={}", dir.display()),
+    ];
+    args.extend(extra_args.iter().map(|s| (*s).to_owned()));
+    let server = Server::bind(Config::parse_from(args)).await.unwrap();
+    let addr = server.addr;
+    tokio::spawn(server.serve(std::future::pending()));
+    TestServer {
+        addr,
+        claim: String::new(),
+        dir: dir.to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn the_setting_survives_a_restart_and_the_operator_s_flag_wins() {
+    let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    let server = start_in(dir.clone(), &[]).await;
+    let key = new_key();
+    let join = Join {
+        name: "Olivia",
+        claim: Some(&server.claim),
+        ..Default::default()
+    };
+    let (mut owner, ready) = Client::connect(&server, key.clone(), join).await;
+    let text = channel_id(&ready, "text");
+    owner.acted(json!({"k": "tables", "on": true})).await;
+    owner.table_join(T1, &text).await;
+    owner.table(T1).await;
+
+    // The next start has them on, and no tables.
+    let again = restart_in(&dir, &[]).await;
+    let (mut owner, ready) = Client::connect(&again, key.clone(), Join::default()).await;
+    assert!(lists(&ready["server"], "table"), "{}", ready["server"]);
+    owner.table_send(T1, b"x").await;
+    assert_eq!(owner.error().await.0, "not_found");
+
+    // With --no-tables they are off whatever the setting says, the server
+    // does not offer to switch them, and nothing in the protocol does.
+    let kept_off = restart_in(&dir, &["--no-tables"]).await;
+    let (mut owner, ready) = Client::connect(&kept_off, key.clone(), Join::default()).await;
+    assert!(!lists(&ready["server"], "table"));
+    assert!(!lists(&ready["server"], "table_switch"));
+    owner.table_join(T1, &text).await;
+    assert_eq!(owner.error().await.0, "tables_off");
+    assert_eq!(
+        owner.refused(json!({"k": "tables", "on": true})).await,
+        "tables_off"
+    );
+    assert_eq!(
+        owner.refused(json!({"k": "tables", "on": false})).await,
+        "tables_off"
+    );
+    owner.table_join(T1, &text).await;
+    assert_eq!(owner.error().await.0, "tables_off");
+    // The setting itself is as the owner left it, for when the flag goes.
+    let setting: String = database(&kept_off)
+        .query_row("SELECT value FROM meta WHERE key = 'tables'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(setting, "on");
+}
+
+#[tokio::test]
+async fn a_table_passes_bytes_on_to_everyone_at_it_and_nobody_else() {
+    let (_server, mut owner, ready, mut others) = server_with_tables(&["Mo", "Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mia = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    let (o, m) = (owner.id.clone(), mo.id.clone());
+
+    owner.table_join(T1, &text).await;
+    owner.seated(T1, &[&o]).await;
+    mo.table_join(T1, &text).await;
+    owner.seated(T1, &[&o, &m]).await;
+    mo.seated(T1, &[&o, &m]).await;
+    // Joining again from the same connection changes nothing and tells
+    // nobody.
+    mo.table_join(T1, &text).await;
+    owner.expect_no("table").await;
+    mo.expect_no("table").await;
+
+    // What is sent reaches everyone at the table, the sender too, in one
+    // order; `from` is the server's word, whatever the client wrote.
+    owner
+        .send(json!({"t": "table_send", "id": T1, "data": b64(b"one"), "from": mia.id}))
+        .await;
+    mo.table_send(T1, b"two").await;
+    for client in [&mut owner, &mut mo] {
+        assert_eq!(client.table_data(T1).await, (o.clone(), b"one".to_vec()));
+        assert_eq!(client.table_data(T1).await, (m.clone(), b"two".to_vec()));
+    }
+    // Not to Mia, who does not sit there; and she cannot send to it, in
+    // the same words as to a table there is not.
+    mia.expect_no("table_data").await;
+    mia.table_send(T1, b"let me in").await;
+    let not_there = mia.error().await;
+    assert_eq!(not_there.0, "not_found");
+    mia.table_send("table000000000099", b"x").await;
+    assert_eq!(mia.error().await, not_there);
+    owner.expect_no("table_data").await;
+    // Base64 is taken in its one spelling only, so that every client
+    // reads the same bytes from it: no stray bits, no missing padding.
+    for spelling in ["dGhyZWV=", "dGhyZWU"] {
+        mo.send(json!({"t": "table_send", "id": T1, "data": spelling}))
+            .await;
+        assert_eq!(mo.error().await.0, "bad_request");
+    }
+    owner.expect_no("table_data").await;
+
+    // Getting up from a table one is not at tells nobody.
+    mia.table_leave(T1).await;
+    owner.expect_no("table").await;
+    // Getting up: the one who leaves is told it is over for them, the
+    // others who is left. The last one out ends the table.
+    mo.table_leave(T1).await;
+    mo.seated(T1, &[]).await;
+    owner.seated(T1, &[&o]).await;
+    owner.table_leave(T1).await;
+    owner.seated(T1, &[]).await;
+    // A table made again with the same id may be bound elsewhere now.
+    let voice = channel_id(&ready, "voice");
+    mia.table_join(T1, &voice).await;
+    mia.seated(T1, &[&mia.id.clone()]).await;
+}
+
+#[tokio::test]
+async fn what_a_table_takes_is_checked() {
+    let (_server, mut owner, ready, mut others) = server_with_tables(&["Mo"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mo = others.pop().unwrap();
+    let (o, m) = (owner.id.clone(), mo.id.clone());
+    owner.table_join(T1, &text).await;
+    owner.seated(T1, &[&o]).await;
+
+    // An id that is no id; a channel that is not there.
+    for id in [
+        "",
+        "short",
+        &"x".repeat(41),
+        "table-00000000001",
+        "table\n0000000001",
+    ] {
+        mo.table_join(id, &text).await;
+        assert_eq!(mo.error().await.0, "bad_request", "{id:?}");
+    }
+    mo.table_join(T2, "000000000000000000000000").await;
+    let nowhere = mo.error().await;
+    assert_eq!(nowhere.0, "not_found");
+    // A table bound to another channel is refused in the same words.
+    let voice = channel_id(&ready, "voice");
+    mo.table_join(T1, &voice).await;
+    assert_eq!(mo.error().await, nowhere);
+    owner.expect_no("table").await;
+    // A field of the wrong type is a frame that does not read.
+    mo.send(json!({"t": "table_join", "id": 5, "channel": text}))
+        .await;
+    assert_eq!(mo.error().await.0, "bad_request");
+
+    mo.table_join(T1, &text).await;
+    mo.seated(T1, &[&o, &m]).await;
+    // Data: empty, not base64, decoding to more than 4096 bytes, far too
+    // long to be decoded at all.
+    for data in [
+        String::new(),
+        "!!!!".to_owned(),
+        "a b=".to_owned(),
+        b64(&[7u8; 4097]),
+        "A".repeat(300_000),
+    ] {
+        mo.send(json!({"t": "table_send", "id": T1, "data": data}))
+            .await;
+        let refused = mo.recv_t("error").await;
+        assert_eq!(refused["code"], "bad_request");
+        assert_eq!(refused["ref"], T1);
+        assert!(refused["message"].as_str().unwrap().len() < 100);
+    }
+    mo.send(json!({"t": "table_send", "id": T1})).await;
+    assert_eq!(mo.error().await.0, "bad_request");
+    owner.expect_no("table_data").await;
+    // Exactly 4096 bytes is fine.
+    mo.table_send(T1, &[7u8; 4096]).await;
+    assert_eq!(owner.table_data(T1).await.1.len(), 4096);
+}
+
+#[tokio::test]
+async fn refusals_about_tables_say_little_and_alike() {
+    let (_server, mut owner, ready, mut others) = server_with_tables(&["Mo"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mo = others.pop().unwrap();
+    // A channel Mo may not see, with a table at it.
+    owner
+        .acted(json!({"k": "channel_create", "name": "staff", "kind": "text", "view": ["r:mod"]}))
+        .await;
+    let staff = owner
+        .resynced(|r| channel_named(r, "staff").is_some())
+        .await;
+    let staff = channel_named(&staff, "staff").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    owner.table_join(T1, &staff).await;
+    owner.table(T1).await;
+
+    mo.table_join(T1, &staff).await;
+    let hidden = mo.error().await;
+    mo.table_join(T2, "000000000000000000000000").await;
+    let absent = mo.error().await;
+    mo.table_join(T1, &text).await;
+    let elsewhere = mo.error().await;
+    assert_eq!(hidden, absent);
+    assert_eq!(hidden, elsewhere);
+    assert_eq!(
+        hidden,
+        ("not_found".to_owned(), "Table not found.".to_owned())
+    );
+    mo.table_send(T1, b"x").await;
+    assert_eq!(mo.error().await, hidden);
+    owner.expect_no("table").await;
+}
+
+#[tokio::test]
+async fn a_table_has_sixteen_seats_and_a_member_four_tables() {
+    let names: Vec<String> = (0..16).map(|n| format!("P{n}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (_server, mut owner, ready, mut others) = server_with_tables(&names).await;
+    let text = channel_id(&ready, "text");
+    owner.table_join(T1, &text).await;
+    owner.table(T1).await;
+    for client in others.iter_mut().take(15) {
+        client.table_join(T1, &text).await;
+        client.table(T1).await;
+    }
+    // The seventeenth.
+    let late = others.last_mut().unwrap();
+    late.table_join(T1, &text).await;
+    let refused = late.recv_t("error").await;
+    assert_eq!(
+        (refused["code"].clone(), refused["ref"].clone()),
+        (json!("full"), json!(T1))
+    );
+
+    // A fifth table.
+    let ids: Vec<String> = (1..=5).map(|n| format!("table00000000010{n}")).collect();
+    for id in &ids[..4] {
+        late.table_join(id, &text).await;
+        late.table(id).await;
+    }
+    late.table_join(&ids[4], &text).await;
+    assert_eq!(late.error().await.0, "full");
+    // Getting up from one makes room.
+    late.table_leave(&ids[0]).await;
+    late.seated(&ids[0], &[]).await;
+    late.table_join(&ids[4], &text).await;
+    assert_eq!(late.table(&ids[4]).await.len(), 1);
+}
+
+/// How many of the next `n` answers to table frames `client` sent went
+/// through, and how many were refused for the budget.
+async fn passed_and_limited(client: &mut Client, n: usize) -> (usize, usize) {
+    let (mut passed, mut limited) = (0, 0);
+    while passed + limited < n {
+        let frame = client.recv().await;
+        match frame["t"].as_str() {
+            Some("table_data") if frame["from"] == client.id.as_str() => passed += 1,
+            Some("error") => {
+                assert_eq!(frame["code"], "rate_limited", "{frame}");
+                limited += 1;
+            }
+            _ => {}
+        }
+    }
+    (passed, limited)
+}
+
+#[tokio::test]
+async fn a_member_s_table_budget_is_theirs_across_connections() {
+    let (server, mut owner, ready, mut others) = server_with_tables(&["Mo", "Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mia = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    owner.table_join(T1, &text).await;
+    owner.table(T1).await;
+    for client in [&mut mo, &mut mia] {
+        client.table_join(T1, &text).await;
+        client.table(T1).await;
+    }
+
+    // Frames: twenty at once (the join was one of them), then ten a second.
+    for n in 0..30u8 {
+        mo.table_send(T1, &[n]).await;
+    }
+    let (passed, _) = passed_and_limited(&mut mo, 30).await;
+    assert!((19..=21).contains(&passed), "{passed} passed");
+
+    // Bytes: 32 kB at once, then 8 kB a second.
+    for _ in 0..9 {
+        mia.table_send(T1, &[1u8; 4096]).await;
+    }
+    assert_eq!(passed_and_limited(&mut mia, 9).await, (8, 1));
+    // Another connection of hers starts with what the first one left.
+    let (mut again, _) = Client::connect(&server, mia.key.clone(), Join::default()).await;
+    again.table_join(T1, &text).await;
+    assert_eq!(again.table(T1).await.len(), 3);
+    again.table_send(T1, &[1u8; 4096]).await;
+    assert_eq!(again.error().await.0, "rate_limited");
+}
+
+#[tokio::test]
+async fn a_seat_follows_the_member_to_their_newest_connection() {
+    let (server, mut owner, ready, mut others) = server_with_tables(&["Mo"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mo = others.pop().unwrap();
+    let (o, m) = (owner.id.clone(), mo.id.clone());
+    owner.table_join(T1, &text).await;
+    owner.seated(T1, &[&o]).await;
+    mo.table_join(T1, &text).await;
+    mo.seated(T1, &[&o, &m]).await;
+    owner.seated(T1, &[&o, &m]).await;
+
+    let (mut phone, _) = Client::connect(&server, mo.key.clone(), Join::default()).await;
+    phone.table_join(T1, &text).await;
+    // The new connection sits there; the old one is told it does not; the
+    // others are told nothing, since who sits there did not change.
+    phone.seated(T1, &[&o, &m]).await;
+    mo.seated(T1, &[]).await;
+    owner.expect_no("table").await;
+    owner.table_send(T1, b"to the phone").await;
+    assert_eq!(phone.table_data(T1).await.1, b"to the phone");
+    mo.expect_no("table_data").await;
+    // The old connection still speaks for the member: the seat and the
+    // budget are theirs, not a connection's.
+    mo.table_send(T1, b"from the laptop").await;
+    assert_eq!(owner.table_data_from(T1, &m).await, b"from the laptop");
+    // Closing the old connection takes nobody off; closing the one that
+    // sits there does.
+    drop(mo);
+    owner.expect_no("table").await;
+    drop(phone);
+    owner.seated(T1, &[&o]).await;
+}
+
+#[tokio::test]
+async fn who_may_no_longer_see_the_channel_is_taken_off_its_tables() {
+    let (_server, mut owner, ready, mut others) = server_with_tables(&["Mo", "Mia", "Max"]).await;
+    let text = channel_id(&ready, "text");
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    let (o, m, ia) = (owner.id.clone(), mo.id.clone(), mia.id.clone());
+    owner
+        .acted(json!({"k": "channel_create", "name": "games", "kind": "text"}))
+        .await;
+    let games = owner
+        .resynced(|r| channel_named(r, "games").is_some())
+        .await;
+    let games = channel_named(&games, "games").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    owner.table_join(T1, &games).await;
+    owner.seated(T1, &[&o]).await;
+    mo.table_join(T1, &games).await;
+    mo.seated(T1, &[&o, &m]).await;
+    mia.table_join(T1, &games).await;
+    for client in [&mut owner, &mut mo, &mut mia] {
+        client.seated(T1, &[&o, &m, &ia]).await;
+    }
+    max.table_join(T2, &text).await;
+    max.table(T2).await;
+
+    // The channel's list changes: Mo, a member, may no longer see it. He
+    // is taken off and told so; the others are told who is left.
+    owner
+        .acted(json!({"k": "acl_set", "channel": games, "perm": "view", "subjects": [format!("u:{ia}")]}))
+        .await;
+    mo.seated(T1, &[]).await;
+    owner.seated(T1, &[&o, &ia]).await;
+    mia.seated(T1, &[&o, &ia]).await;
+    mo.table_send(T1, b"x").await;
+    assert_eq!(mo.error().await.0, "not_found");
+    mo.table_join(T1, &games).await;
+    assert_eq!(mo.error().await.0, "not_found");
+    // A table elsewhere is untouched.
+    max.expect_no("table").await;
+
+    // Someone who is timed out may watch, not take part.
+    let until = db_now() + 3_600_000;
+    owner
+        .acted(json!({"k": "timeout", "user": ia, "until": until}))
+        .await;
+    mia.table_send(T1, b"x").await;
+    assert_eq!(mia.error().await.0, "timed_out");
+    owner.table_send(T1, b"seen by the watcher").await;
+    assert_eq!(mia.table_data_from(T1, &o).await, b"seen by the watcher");
+    owner
+        .acted(json!({"k": "timeout", "user": ia, "until": null}))
+        .await;
+    mia.table_send(T1, b"back").await;
+    assert_eq!(owner.table_data_from(T1, &ia).await, b"back");
+
+    // Removed from the server: off every table at once.
+    owner.acted(json!({"k": "kick", "user": ia})).await;
+    owner.seated(T1, &[&o]).await;
+
+    // The channel is deleted: its tables are gone.
+    owner
+        .acted(json!({"k": "channel_delete", "id": games}))
+        .await;
+    owner.seated(T1, &[]).await;
+    owner.table_send(T1, b"x").await;
+    assert_eq!(owner.error().await.0, "not_found");
+}
+
+#[tokio::test]
+async fn a_connection_that_does_not_read_misses_table_data_and_stays() {
+    use schatter_server::app::{Out, Outbox};
+    use schatter_server::proto::ServerMsg;
+
+    // A server whose state the test reaches into, for a connection as the
+    // server sees one: a queue nobody takes from.
+    let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    let server = Server::bind(Config::parse_from([
+        "schatter".to_owned(),
+        "--listen=127.0.0.1:0".to_owned(),
+        "--voice-port=0".to_owned(),
+        "--voice-ip=127.0.0.1".to_owned(),
+        format!("--data-dir={}", dir.display()),
+    ]))
+    .await
+    .unwrap();
+    let app = server.app.clone();
+    let addr = server.addr;
+    let claim = server.claim_token.clone().unwrap();
+    tokio::spawn(server.serve(std::future::pending()));
+    let server = TestServer { addr, claim, dir };
+    let join = Join {
+        name: "Olivia",
+        claim: Some(&server.claim),
+        ..Default::default()
+    };
+    let (mut owner, ready) = Client::connect(&server, new_key(), join).await;
+    let text = channel_id(&ready, "text");
+    let code = owner.invite().await;
+    let join = Join {
+        name: "Mo",
+        invite: Some(&code),
+        ..Default::default()
+    };
+    let (mo, _) = Client::connect(&server, new_key(), join).await;
+    owner.acted(json!({"k": "tables", "on": true})).await;
+    owner.table_join(T1, &text).await;
+    owner.table(T1).await;
+
+    // Another connection of Mo's, from a client that takes nothing.
+    let (outbox, mut unread) = Outbox::new();
+    let (session, _) = app.register(&mo.id, outbox.clone(), None).unwrap();
+    app.table_join(T1, &text, &mo.id, session).unwrap();
+    // What it is sent, read off its queue: table frames, and bytes.
+    let take = |unread: &mut tokio::sync::mpsc::UnboundedReceiver<Out>| {
+        let (mut data, mut bytes) = (0, 0);
+        while let Ok(Out::Frame(f)) = unread.try_recv() {
+            bytes += f.len();
+            if f.contains("\"table_data\"") {
+                data += 1;
+            }
+        }
+        (data, bytes)
+    };
+    owner.table_send(T1, b"first").await;
+    owner.table_data(T1).await;
+    let (data, bytes) = take(&mut unread);
+    assert_eq!(data, 1);
+    outbox.written(bytes);
+
+    // Past a megabyte waiting for it, nothing of a table is queued for it.
+    app.send_to(
+        session,
+        &ServerMsg::Error {
+            code: "filler",
+            message: "x".repeat(1_100_000),
+            r#ref: None,
+        },
+    );
+    let before = outbox.backlog();
+    assert!(before > 1024 * 1024);
+    owner.table_send(T1, b"second").await;
+    assert_eq!(owner.table_data(T1).await.1, b"second");
+    assert_eq!(
+        outbox.backlog(),
+        before,
+        "a table frame was queued past 1 MB"
+    );
+    // It is not cut off for that: once it has read, it gets frames again,
+    // and the game finds a gap in its numbers.
+    let (data, bytes) = take(&mut unread);
+    assert_eq!(data, 0);
+    outbox.written(bytes);
+    owner.table_send(T1, b"third").await;
+    assert_eq!(owner.table_data(T1).await.1, b"third");
+    assert_eq!(take(&mut unread).0, 1);
+    drop(mo);
 }

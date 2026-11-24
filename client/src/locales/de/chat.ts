@@ -76,6 +76,40 @@ const de: Record<keyof typeof en, string> = {
   'chat.emoji.group.objects': 'Objekte',
   'chat.emoji.group.symbols': 'Symbole',
   'chat.emoji.group.flags': 'Flaggen',
+
+  // Flüchtige Nachrichten
+  'chat.eph.toggle': 'Flüchtige Nachricht: nur für alle, die gerade da sind, nirgends gespeichert',
+  'chat.eph.mode':
+    'Flüchtig: Nur wer gerade online ist, bekommt sie, und nichts wird gespeichert. Der Server reicht sie weiter und könnte sie lesen.',
+  'chat.eph.modeDm':
+    'Flüchtig: Sie kommt nur an, wenn die andere Person gerade online ist, und nichts wird gespeichert. Der Server reicht sie weiter und könnte sie lesen.',
+  'chat.eph.ttl': 'Sichtbar für',
+  'chat.eph.ttl.minute': '1 Minute',
+  'chat.eph.ttl.tenMinutes': '10 Minuten',
+  'chat.eph.ttl.hour': '1 Stunde',
+  'chat.eph.ttl.day': '1 Tag',
+  'chat.eph.placeholder': 'Flüchtige Nachricht an {label}',
+  'chat.eph.label': 'Flüchtig',
+  'chat.eph.explain':
+    'Nur für alle, die beim Senden online waren. Der Server speichert sie nicht; hier verschwindet sie, wenn die Zeit abläuft oder die Seite neu geladen wird.',
+  'chat.eph.left': 'noch {time}',
+  'chat.eph.stop': 'Senden abbrechen',
+  'chat.eph.dismiss': 'Jetzt entfernen',
+  'chat.eph.sending': 'Wird gesendet …',
+  'chat.eph.sendingFiles_one': 'Wird an {count} Person gesendet: {done} von {size}',
+  'chat.eph.sendingFiles_other': 'Wird an {count} Personen gesendet: {done} von {size}',
+  'chat.eph.reached_one': 'Hat {count} andere Person erreicht',
+  'chat.eph.reached_other': 'Hat {count} andere Personen erreicht',
+  'chat.eph.reachedNobody': 'Niemand sonst war da, um sie zu bekommen.',
+  'chat.eph.tooLarge': 'Die Dateien einer flüchtigen Nachricht sind zusammen höchstens {size} groß.',
+  'chat.eph.tooMuch': 'Zu viele Dateien auf einmal, um sie hier zu halten.',
+  'chat.eph.damaged': 'Diese Datei wurde unterwegs beschädigt.',
+  'chat.eph.stopped': 'Senden abgebrochen.',
+  'chat.eph.senderGone': 'Die sendende Person hat das Senden beendet.',
+  'chat.eph.stalled': 'Die Übertragung ist ins Stocken geraten.',
+  'chat.eph.behind': 'Deine Verbindung kam nicht hinterher.',
+  'chat.eph.access': 'Du kannst diesen Kanal nicht mehr sehen.',
+  'chat.eph.nobody': 'Niemand ist mehr da, um sie zu bekommen.',
 };
 
 export default de;

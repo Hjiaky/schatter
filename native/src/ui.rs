@@ -10,6 +10,7 @@
 pub mod chat;
 pub mod dialogs;
 pub mod emoji;
+pub mod game;
 pub mod i18n;
 pub mod icons;
 pub mod markup;
@@ -53,6 +54,7 @@ actions!(
         ToggleMute,
         ToggleDeafen,
         ToggleGate,
+        ToggleEphemeral,
         ToggleShare,
         ToggleWatch,
         NextChannel,
@@ -62,6 +64,10 @@ actions!(
         Cancel,
         EditLast,
         OpenSettings,
+        TogglePool,
+        InvitePool,
+        JoinGame,
+        ToggleGameSound,
         Quit
     ]
 );
@@ -91,6 +97,59 @@ pub struct Pending {
 /// How long the server has to confirm a message before it is shown as not
 /// sent.
 const SEND_WITHIN: Duration = Duration::from_secs(15);
+
+/// An ephemeral message: held in memory only, and gone at the time its
+/// author chose, when dismissed, or when the program ends. Nothing of it is
+/// written anywhere unless a file of it is saved by hand.
+pub struct EphItem {
+    pub id: String,
+    pub channel: String,
+    pub author: String,
+    pub content: String,
+    /// When the server passed it on, for its place among messages (ours:
+    /// when we sent it, by this clock).
+    pub at: i64,
+    pub until: Instant,
+    pub files: Vec<EphFile>,
+    /// This program sent it.
+    pub mine: bool,
+    /// Ours: how many other people the server handed it to.
+    pub to: Option<u64>,
+    /// Ours: its files are still going out.
+    pub sending: bool,
+    /// Ours: why it was not (wholly) sent.
+    pub failed: Option<String>,
+}
+
+pub struct EphFile {
+    pub name: String,
+    pub size: u64,
+    pub spoiler: bool,
+    /// Bytes that arrived (ours: went out).
+    pub got: u64,
+    /// The file, whole and as signed. Ours are not kept: they are on disk.
+    pub data: Option<Arc<Vec<u8>>>,
+    pub error: Option<String>,
+}
+
+/// Ephemeral messages one server's are held to, and bytes of their files
+/// the window holds over all servers.
+const EPH_ITEMS: usize = 200;
+const EPH_BYTES: usize = 128 * 1024 * 1024;
+
+/// What an ephemeral transfer ended with, in words.
+fn eph_reason(reason: &str, mine: bool) -> String {
+    t(match reason {
+        "gone" if mine => "chat.eph.stopped",
+        "gone" => "chat.eph.senderGone",
+        "behind" => "chat.eph.behind",
+        "access" if mine => "chat.eph.nobody",
+        "access" => "chat.eph.access",
+        "damaged" => "chat.eph.damaged",
+        "nobody" => "chat.eph.nobody",
+        _ => "chat.eph.stalled",
+    })
+}
 
 /// What is known of one server.
 pub struct Server {
@@ -122,6 +181,10 @@ pub struct Server {
     pub acting: HashMap<String, Acting>,
     /// A message to mark when it comes into view, and until when.
     pub marked: Option<(String, Instant)>,
+    /// Ephemeral messages, in the order they came.
+    pub ephemeral: Vec<EphItem>,
+    /// Ephemeral messages that came while another channel was looked at.
+    pub eph_unseen: HashMap<String, u32>,
 }
 
 /// What an action was for, to know what to do with its answer.
@@ -163,6 +226,8 @@ impl Server {
             asked_names: HashSet::new(),
             acting: HashMap::new(),
             marked: None,
+            ephemeral: Vec::new(),
+            eph_unseen: HashMap::new(),
         }
     }
 
@@ -239,11 +304,16 @@ impl Server {
         let Some(state) = &self.state else {
             return false;
         };
-        state.channels.iter().any(|c| {
-            c.kind == ChannelKind::Text
-                && c.read_seq.is_none_or(|r| r < c.last_seq)
-                && c.last_seq > 0
-        })
+        !self.eph_unseen.is_empty()
+            || state.channels.iter().any(|c| {
+                c.kind == ChannelKind::Text
+                    && c.read_seq.is_none_or(|r| r < c.last_seq)
+                    && c.last_seq > 0
+            })
+    }
+
+    pub fn eph_mut(&mut self, id: &str) -> Option<&mut EphItem> {
+        self.ephemeral.iter_mut().find(|e| e.id == id)
     }
 
     /// The peer of a conversation between two, if `channel` is one.
@@ -358,6 +428,11 @@ pub struct Client {
     editing: Option<String>,
     attachments: Vec<Attachment>,
     next_local: u64,
+    /// Writing an ephemeral message; how long it is to be shown; and the
+    /// files picked for it (with their sizes), read only when it is sent.
+    eph: bool,
+    eph_ttl: u32,
+    eph_picks: Vec<(crate::net::EphPick, u64)>,
     mention: Option<chat::Mention>,
     revealed: HashSet<String>,
     expanded: HashSet<String>,
@@ -420,6 +495,18 @@ pub struct Client {
     screen_muted: std::collections::BTreeSet<String>,
     /// The offer last traced, so that it is traced once.
     offer_traced: Option<String>,
+    /// A game, and which one it is (a new game ends the look at the one
+    /// before); whether one that came from the network wants the focus.
+    play: Option<crate::play::Play>,
+    focus_game: bool,
+    play_focus: FocusHandle,
+    play_count: u64,
+    /// Whose turn the window last said it was, for `--trace`.
+    play_turn: Option<(Option<u32>, bool)>,
+    /// Whether each server had tables when the window last looked.
+    tables: HashMap<Key, bool>,
+    /// Whether games are heard (for this run of the program).
+    game_sound: bool,
 }
 
 impl Client {
@@ -588,6 +675,9 @@ impl Client {
             editing: None,
             attachments: Vec::new(),
             next_local: 1,
+            eph: false,
+            eph_ttl: 600,
+            eph_picks: Vec::new(),
             mention: None,
             revealed: HashSet::new(),
             expanded: HashSet::new(),
@@ -614,6 +704,13 @@ impl Client {
             title_count: 0,
             screen_sound: Default::default(),
             offer_traced: None,
+            play: None,
+            focus_game: false,
+            play_focus: cx.focus_handle(),
+            play_count: 0,
+            play_turn: None,
+            tables: HashMap::new(),
+            game_sound: true,
             screen_muted: Default::default(),
             notes: std::collections::VecDeque::new(),
             next_note: 0,
@@ -857,8 +954,18 @@ impl Client {
                 if self.active.as_deref() == Some(server.as_str()) {
                     self.after_ready();
                 }
+                self.tables_now(&server);
             }
-            Update::Frame { server, frame } => self.frame(server, *frame, cx),
+            Update::Frame { server, frame } => {
+                // Whether the server has tables shows in these.
+                let tables = matches!(*frame, Frame::Server { .. } | Frame::Ready(_));
+                self.frame(server.clone(), *frame, cx);
+                if tables {
+                    self.tables_now(&server);
+                }
+            }
+            Update::Game(started) => self.game_started(*started, cx),
+            Update::GameOver { server, table, why } => self.game_over(&server, &table, &why),
             Update::Voice(voice) => {
                 if !voice.connected {
                     self.levels.clear();
@@ -943,6 +1050,94 @@ impl Client {
                     a.progress = progress;
                 }
                 self.folder_uploads_done();
+            }
+            Update::EphFile {
+                server,
+                id,
+                file,
+                data,
+            } => {
+                let held: usize = self
+                    .servers
+                    .iter()
+                    .flat_map(|s| &s.ephemeral)
+                    .flat_map(|e| &e.files)
+                    .filter_map(|f| f.data.as_ref().map(|d| d.len()))
+                    .sum();
+                let trace = self.trace;
+                if let Some(f) = self
+                    .server_mut(&server)
+                    .and_then(|s| s.eph_mut(&id))
+                    .and_then(|e| e.files.get_mut(file))
+                {
+                    f.got = f.size;
+                    if held.saturating_add(data.len()) > EPH_BYTES {
+                        f.error = Some(t("chat.eph.tooMuch"));
+                    } else {
+                        if trace {
+                            println!("TRACE eph-file {} {}", f.name, data.len());
+                        }
+                        f.data = Some(data);
+                    }
+                }
+                self.rebuild();
+            }
+            Update::EphGot {
+                server,
+                id,
+                file,
+                got,
+            } => {
+                if let Some(f) = self
+                    .server_mut(&server)
+                    .and_then(|s| s.eph_mut(&id))
+                    .and_then(|e| e.files.get_mut(file))
+                {
+                    f.got = got.min(f.size);
+                }
+                self.rebuild();
+            }
+            Update::EphBroken {
+                server,
+                id,
+                file,
+                why,
+            } => {
+                if let Some(f) = self
+                    .server_mut(&server)
+                    .and_then(|s| s.eph_mut(&id))
+                    .and_then(|e| e.files.get_mut(file))
+                {
+                    f.error = Some(t(match why {
+                        crate::net::EphWhy::Damaged => "chat.eph.damaged",
+                        crate::net::EphWhy::NotSigned => "core.file.notSigned",
+                        crate::net::EphWhy::TooMuch => "chat.eph.tooMuch",
+                    }));
+                }
+                self.rebuild();
+            }
+            Update::EphFailed { server, id, why } => {
+                if let Some(e) = self.server_mut(&server).and_then(|s| s.eph_mut(&id)) {
+                    e.sending = false;
+                    e.failed = Some(cut(&why, 200));
+                }
+                self.rebuild();
+            }
+            Update::EphLost { server } => {
+                if let Some(s) = self.server_mut(&server) {
+                    for e in &mut s.ephemeral {
+                        if e.mine && (e.sending || e.to.is_none()) && e.failed.is_none() {
+                            e.sending = false;
+                            e.failed = Some(t("core.conn.brokeOff"));
+                        }
+                        if !e.mine {
+                            for f in e.files.iter_mut().filter(|f| f.data.is_none()) {
+                                f.error.get_or_insert_with(|| t("core.conn.brokeOff"));
+                            }
+                        }
+                    }
+                }
+                self.rebuild();
             }
             Update::Saved { name, error } => match error {
                 None => self.say_notice(tp("native.saved", &[("name", &cut(&name, 100))])),
@@ -1105,11 +1300,143 @@ impl Client {
                         if m.verified { "signed" } else { "UNSIGNED" },
                         m.content.replace('\n', " ")
                     );
+                    if let Some(invitation) =
+                        m.meta.as_deref().and_then(crate::play::Invitation::read)
+                    {
+                        println!(
+                            "TRACE invitation {} from {} table={}",
+                            invitation.name.to_lowercase(),
+                            state.name_of(&m.author),
+                            invitation.table
+                        );
+                    }
                 }
             }
             Frame::Read { channel, seq } => {
                 if let Some(dm) = state.dms.iter_mut().find(|d| d.channel == *channel) {
                     dm.read_seq = Some(*seq);
+                }
+            }
+            // Signed by its author and of now, or the core would not have
+            // passed it on.
+            Frame::Eph { e } => {
+                let Some(files) = schatter_core::ephemeral::files(e.meta.as_deref()) else {
+                    return;
+                };
+                if s.blocked.contains(&e.author) || s.ephemeral.iter().any(|x| x.id == e.id) {
+                    return;
+                }
+                // From someone we have no conversation with yet: it is
+                // ours with them if its id says so; else no place of ours.
+                let known = state.channel(&e.channel).is_some()
+                    || state.dms.iter().any(|d| d.channel == e.channel);
+                if !known {
+                    let ours = e.author != me
+                        && schatter_proto::dm_channel_id(&state.server.id, &me, &e.author)
+                            == e.channel;
+                    if !ours || state.dms.len() >= 1000 {
+                        return;
+                    }
+                    state.dms.push(schatter_core::wire::Dm {
+                        channel: e.channel.clone(),
+                        peer: e.author.clone(),
+                        last_seq: 0,
+                        read_seq: Some(0),
+                    });
+                }
+                if s.ephemeral.len() >= EPH_ITEMS {
+                    s.ephemeral.remove(0);
+                }
+                s.ephemeral.push(EphItem {
+                    id: cut(&e.id, 64),
+                    channel: e.channel.clone(),
+                    author: e.author.clone(),
+                    content: cut(&e.content, markup::MAX_TEXT),
+                    at: e.at,
+                    until: Instant::now() + Duration::from_secs(u64::from(e.ttl)),
+                    files: files
+                        .into_iter()
+                        .map(|f| EphFile {
+                            name: cut(&f.name, 200),
+                            size: f.size,
+                            spoiler: f.spoiler,
+                            got: 0,
+                            data: None,
+                            error: None,
+                        })
+                        .collect(),
+                    mine: false,
+                    to: None,
+                    sending: false,
+                    failed: None,
+                });
+                let seen = viewing && selected.as_deref() == Some(e.channel.as_str());
+                if e.author != me && !seen {
+                    *s.eph_unseen.entry(e.channel.clone()).or_default() += 1;
+                }
+                let dm = state.dms.iter().any(|d| d.channel == e.channel);
+                let wanted = match s.level(&e.channel).as_str() {
+                    "all" => true,
+                    "mentions" => dm,
+                    _ => false,
+                };
+                let Some(state) = &s.state else { return };
+                if e.author != me && wanted {
+                    let author = state.name_of(&e.author);
+                    let place = match state.channel(&e.channel) {
+                        Some(c) => tp(
+                            "core.notify.inChannel",
+                            &[
+                                ("channel", &cut(&c.name, 48)),
+                                ("server", &cut(&state.server.name, 48)),
+                            ],
+                        ),
+                        None => tp(
+                            "core.notify.inDm",
+                            &[("server", &cut(&state.server.name, 48))],
+                        ),
+                    };
+                    // Never what it says: a notification outlives it.
+                    notify = Some((
+                        tp(
+                            "core.notify.title",
+                            &[("author", &author), ("where", &place)],
+                        ),
+                        t("core.notify.ephemeral"),
+                        e.channel.clone(),
+                    ));
+                }
+                if trace {
+                    println!(
+                        "TRACE eph {} {} files={}",
+                        state.name_of(&e.author),
+                        e.content.replace('\n', " "),
+                        e.meta.is_some()
+                    );
+                }
+            }
+            Frame::EphSent { id, to, relay } => {
+                if let Some(e) = s.eph_mut(id).filter(|e| e.mine) {
+                    e.to = Some(*to);
+                    e.sending = *relay && e.failed.is_none();
+                }
+                if trace {
+                    println!("TRACE eph-sent {to} relay={relay}");
+                }
+            }
+            Frame::EphEnd { id, reason } => {
+                if let Some(e) = s.eph_mut(id) {
+                    let why = eph_reason(reason, e.mine);
+                    if e.mine {
+                        if e.sending {
+                            e.sending = false;
+                            e.failed = Some(why);
+                        }
+                    } else {
+                        for f in e.files.iter_mut().filter(|f| f.data.is_none()) {
+                            f.error.get_or_insert_with(|| why.clone());
+                        }
+                    }
                 }
             }
             Frame::History { channel, .. }
@@ -1201,14 +1528,23 @@ impl Client {
             } => {
                 self.trace(|| format!("error {code} {message}"));
                 let known = reference.as_deref().is_some_and(|r| {
-                    self.server(&key)
-                        .is_some_and(|s| s.pending.iter().any(|p| p.id == r))
+                    self.server(&key).is_some_and(|s| {
+                        s.pending.iter().any(|p| p.id == r)
+                            || s.ephemeral.iter().any(|e| e.mine && e.id == r)
+                    })
                 });
                 if let Some(r) = reference.as_deref()
                     && let Some(s) = self.server_mut(&key)
                 {
                     if let Some(p) = s.pending.iter_mut().find(|p| p.id == r) {
                         p.failed = Some(cut(message, 200));
+                    }
+                    if let Some(e) = s
+                        .eph_mut(r)
+                        .filter(|e| e.mine && e.to.is_none() || e.sending)
+                    {
+                        e.sending = false;
+                        e.failed = Some(cut(message, 200));
                     }
                     s.acting.remove(r);
                 }
@@ -1256,7 +1592,14 @@ impl Client {
                 self.after_ready();
             } else if (changed.messages
                 || changed.members
-                || matches!(frame, Frame::Messages { .. } | Frame::Error { .. }))
+                || matches!(
+                    frame,
+                    Frame::Messages { .. }
+                        | Frame::Error { .. }
+                        | Frame::Eph { .. }
+                        | Frame::EphSent { .. }
+                        | Frame::EphEnd { .. }
+                ))
                 && touches(&frame, selected.as_deref())
             {
                 self.rebuild();
@@ -1351,7 +1694,24 @@ impl Client {
     /// that were read, marks that faded.
     fn second(&mut self, cx: &mut Context<Self>) {
         let mut changed = false;
+        let now = Instant::now();
+        let looking = self.rows_for.clone();
         for s in &mut self.servers {
+            // What has had its time goes; where some are shown, their time
+            // left is counted down.
+            let before = s.ephemeral.len();
+            s.ephemeral.retain(|e| e.until > now);
+            let gone = s.ephemeral.len() != before;
+            let ephemeral = &s.ephemeral;
+            s.eph_unseen
+                .retain(|c, _| ephemeral.iter().any(|e| e.channel == *c && !e.mine));
+            if gone
+                || looking.as_ref().is_some_and(|(k, c)| {
+                    *k == s.key && s.ephemeral.iter().any(|e| e.channel == *c)
+                })
+            {
+                changed = true;
+            }
             for p in &mut s.pending {
                 if p.failed.is_none() && p.at.elapsed() > SEND_WITHIN {
                     p.failed = Some(t("core.msg.sendingFailed"));
@@ -1720,6 +2080,7 @@ pub fn split_code(code: &str) -> (Option<String>, Option<String>) {
 fn touches(frame: &Frame, selected: Option<&str>) -> bool {
     let channel = match frame {
         Frame::Message { m } => &m.channel,
+        Frame::Eph { e } => &e.channel,
         Frame::History { channel, .. }
         | Frame::Edited { channel, .. }
         | Frame::Deleted { channel, .. }
@@ -1800,6 +2161,18 @@ impl Render for Client {
                 this.set_gate(schatter_gate::Settings { mode, ..this.gate });
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &ToggleEphemeral, _, cx| {
+                let can = this.editing.is_none()
+                    && this.active_server().is_some_and(|s| s.has("eph"))
+                    && this.rows_for.is_some();
+                if can || this.eph {
+                    this.eph = !this.eph;
+                    this.eph_picks.clear();
+                    this.replying = None;
+                    this.trace(|| format!("ephemeral {}", this.eph));
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|this, _: &ToggleShare, _, cx| {
                 if this.voice.channel.is_some() {
                     this.want_share = !this.voice.sharing;
@@ -1822,6 +2195,22 @@ impl Render for Client {
             .on_action(cx.listener(|this, _: &NextServer, _, cx| this.next_server(cx)))
             .on_action(cx.listener(|this, _: &Cancel, window, cx| this.cancel(window, cx)))
             .on_action(cx.listener(|this, _: &EditLast, window, cx| this.edit_last(window, cx)))
+            .on_action(cx.listener(|this, _: &TogglePool, window, cx| {
+                this.toggle_pool(window, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &InvitePool, window, cx| {
+                this.invite_pool(window, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &JoinGame, _, cx| {
+                this.join_newest_game();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleGameSound, _, cx| {
+                this.toggle_game_sound();
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 let dialog = settings::SettingsDialog::new(this, window, cx);
                 this.open(Dialog::Settings(dialog), cx);
@@ -1871,18 +2260,24 @@ impl Render for Client {
             && self
                 .active_server()
                 .is_some_and(|s| s.state.is_some() && s.status == ConnStatus::Online);
+        if std::mem::take(&mut self.focus_game) && self.play.is_some() {
+            window.focus(&self.play_focus);
+        }
         if self.dialog.is_none()
             && !self.focused
             && self.active_server().is_some_and(|s| s.state.is_some())
         {
             self.focused = true;
-            let composer = self.composer.read(cx).focus_handle(cx);
-            window.focus(&composer);
+            if self.play.is_none() {
+                let composer = self.composer.read(cx).focus_handle(cx);
+                window.focus(&composer);
+            }
         }
         let main = self.main_view(window, cx);
         root.child(self.rail(cx))
             .child(self.sidebar(window, cx))
             .child(main)
+            .children(self.game_panel(window, cx))
             .when(show_members, |d| d.child(self.members(cx)))
             .children(self.menu_view(window, cx))
             .children(self.dialog_view(window, cx))
@@ -2091,11 +2486,16 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-m", ToggleMute, None),
         KeyBinding::new("ctrl-d", ToggleDeafen, None),
         KeyBinding::new("ctrl-g", ToggleGate, None),
+        KeyBinding::new("ctrl-e", ToggleEphemeral, None),
         KeyBinding::new("ctrl-shift-s", ToggleShare, None),
         KeyBinding::new("ctrl-shift-w", ToggleWatch, None),
         KeyBinding::new("ctrl-tab", NextChannel, None),
         KeyBinding::new("ctrl-pagedown", NextServer, None),
         KeyBinding::new("ctrl-,", OpenSettings, None),
+        KeyBinding::new("ctrl-shift-p", TogglePool, None),
+        KeyBinding::new("ctrl-shift-o", InvitePool, None),
+        KeyBinding::new("ctrl-shift-g", JoinGame, None),
+        KeyBinding::new("ctrl-shift-k", ToggleGameSound, None),
         KeyBinding::new("tab", NextField, None),
         KeyBinding::new("escape", Cancel, None),
         KeyBinding::new("ctrl-q", Quit, None),
