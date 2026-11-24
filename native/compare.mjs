@@ -200,6 +200,14 @@ const scenes = [
     await sleep(1500);
     await nmove(W - 2, H - 2);
   }],
+  // Every game and everything about one, behind the Games button.
+  ['games-menu', async () => {
+    await gus.keyboard.press('Escape');
+    await gus.getByTestId('games-menu').click();
+  }, async () => {
+    await nkey('Escape');
+    await nclick(1104, 28);
+  }],
   // A game stands where a watched screen does: above the messages.
   ['game', async () => {
     await gus.keyboard.press('Escape');
