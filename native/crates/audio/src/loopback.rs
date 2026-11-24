@@ -4,8 +4,7 @@
 //! on in frames of 20 ms, stereo, at 48 kHz. As there, it is everything the
 //! device plays, this program's own sound included.
 //!
-//! Never run by its author: written against cpal and checked by the
-//! compiler only (see `native/RELEASE.md`).
+//! Tested by `tests/loopback.rs`, under Wine (`native/windows.sh`).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -79,6 +79,10 @@ jobs:
         working-directory: native
         env:
           SCHATTER_AUDIO_EXPECT_NONE: 1
+      # The screen captured with GDI: a window painted one colour, the
+      # whole screen and that window alone.
+      - run: cargo test -p schatter-video --test video --locked -- --ignored a_painted_window
+        working-directory: native
       - run: cargo build --release --locked
         working-directory: native
       - name: Installer

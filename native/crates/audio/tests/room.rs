@@ -68,16 +68,21 @@ fn what_the_speakers_play_is_not_sent_back() {
     std::thread::sleep(Duration::from_secs(4));
     devices.set_echo_cancellation(true, &mixer);
     std::thread::sleep(Duration::from_secs_f32(4.5));
-    let wav = std::env::temp_dir().join(format!("schatter-room-{}.wav", std::process::id()));
-    std::fs::write(&wav, wav_of(700.0, 3)).unwrap();
-    let mut voice = std::process::Command::new("pw-play")
-        .arg(&wav)
-        .spawn()
-        .expect("pw-play");
-    std::thread::sleep(Duration::from_secs_f32(3.5));
-    let _ = voice.kill();
-    let _ = voice.wait();
-    let _ = std::fs::remove_file(&wav);
+    // The voice in the room is played by PipeWire's own player, which a
+    // Windows program under Wine cannot start.
+    let near_voice = cfg!(not(windows));
+    if near_voice {
+        let wav = std::env::temp_dir().join(format!("schatter-room-{}.wav", std::process::id()));
+        std::fs::write(&wav, wav_of(700.0, 3)).unwrap();
+        let mut voice = std::process::Command::new("pw-play")
+            .arg(&wav)
+            .spawn()
+            .expect("pw-play");
+        std::thread::sleep(Duration::from_secs_f32(3.5));
+        let _ = voice.kill();
+        let _ = voice.wait();
+        let _ = std::fs::remove_file(&wav);
+    }
     drop(devices);
     let frames = captured.lock().unwrap();
     assert!(frames.iter().all(|(_, f)| f.len() == FRAME));
@@ -86,13 +91,16 @@ fn what_the_speakers_play_is_not_sent_back() {
     let near = power(&frames, start, 9.5, 11.5);
     let db = |p: f32| 10.0 * p.max(1e-12).log10();
     println!(
-        "the room: {:.1} dBFS without echo cancellation, {:.1} dBFS with it; \
-         someone in the room with it: {:.1} dBFS",
+        "the room: {:.1} dBFS without echo cancellation, {:.1} dBFS with it",
         db(without),
-        db(with),
-        db(near)
+        db(with)
     );
-    assert!(db(near) > -20.0, "the voice in the room was taken out too");
+    if near_voice {
+        println!("someone in the room, with it: {:.1} dBFS", db(near));
+    }
+    if near_voice {
+        assert!(db(near) > -20.0, "the voice in the room was taken out too");
+    }
     assert!(
         db(without) > -30.0,
         "the speakers did not reach the microphone"
