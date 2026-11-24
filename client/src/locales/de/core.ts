@@ -63,6 +63,7 @@ const de: Record<keyof typeof en, string> = {
   'core.notify.inDm': 'einer Direktnachricht · {server}',
   'core.notify.inChannel': '#{channel} · {server}',
   'core.notify.newMessage': 'Neue Nachricht',
+  'core.notify.ephemeral': 'Eine flüchtige Nachricht: Öffne die App, um sie zu sehen, bevor sie verschwindet.',
 
   // Adding a server
   'core.add.notAddress': 'Das sieht weder nach einer Serveradresse noch nach einem Einladungslink aus.',

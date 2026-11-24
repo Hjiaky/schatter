@@ -6989,3 +6989,537 @@ async fn a_connection_that_says_nothing_is_closed_soon() {
         "{after:?}"
     );
 }
+
+// ---- ephemeral messages ----
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+/// `meta` of an ephemeral message that carries these files.
+fn eph_meta(files: &[&[u8]]) -> String {
+    let files: Vec<Value> = files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            json!({"n": format!("f{i}.bin"), "s": f.len(), "h": sha256(f),
+                   "m": "application/octet-stream"})
+        })
+        .collect();
+    json!({ "files": files }).to_string()
+}
+
+const PIECE: usize = 192 * 1024;
+
+impl Client {
+    /// Sends an ephemeral message signed as it should be; returns its id.
+    async fn eph(&mut self, channel: &str, content: &str, meta: Option<&str>) -> String {
+        let id = format!("eph{}", auth::random_hex::<8>());
+        let ts = now_ms();
+        let sig = self.sign(&auth::ephemeral_payload(
+            &self.server_id,
+            channel,
+            &id,
+            ts,
+            60,
+            meta.unwrap_or(""),
+            content,
+        ));
+        self.eph_raw(channel, &id, ts, 60, content, meta, &sig)
+            .await;
+        id
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn eph_raw(
+        &mut self,
+        channel: &str,
+        id: &str,
+        ts: i64,
+        ttl: i64,
+        content: &str,
+        meta: Option<&str>,
+        sig: &str,
+    ) {
+        let mut frame = json!({"t": "eph", "channel": channel, "id": id, "ts": ts, "ttl": ttl,
+                               "content": content, "sig": sig});
+        if let Some(meta) = meta {
+            frame["meta"] = json!(meta);
+        }
+        self.send(frame).await;
+    }
+
+    async fn piece(&mut self, id: &str, file: u32, at: usize, bytes: &[u8]) {
+        use base64::Engine as _;
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+        self.send(json!({"t": "eph_piece", "id": id, "file": file, "at": at, "data": data}))
+            .await;
+    }
+
+    /// Waits until the server confirms the piece, failing on an error.
+    async fn acked(&mut self, id: &str) {
+        loop {
+            let frame = self.recv().await;
+            assert_ne!(frame["t"], "error", "{frame}");
+            assert_ne!(frame["t"], "eph_end", "{frame}");
+            if frame["t"] == "eph_ack" && frame["id"] == id {
+                return;
+            }
+        }
+    }
+
+    async fn error_code(&mut self) -> String {
+        self.recv_t("error").await["code"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    async fn went_offline(&mut self, user: &str) {
+        loop {
+            let update = self.recv_t("member").await;
+            if update["member"]["id"] == user && update["member"]["online"] == false {
+                return;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn ephemeral_messages_reach_who_is_here_and_are_kept_nowhere() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    let text = channel_id(&ready, "text");
+    let max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let (max_key, max_id) = (max.key.clone(), max.id.clone());
+    drop(max);
+    owner.went_offline(&max_id).await;
+
+    let id = owner.eph(&text, "the door code is 4711", None).await;
+    let sent = owner.recv_t("eph_sent").await;
+    assert_eq!(sent["id"], id.as_str());
+    assert_eq!(sent["to"], 1);
+    assert_eq!(sent["relay"], false);
+    let e = mia.recv_t("eph").await["e"].clone();
+    assert_eq!(e["author"], owner.id.as_str());
+    assert_eq!(e["content"], "the door code is 4711");
+    assert_eq!(e["ttl"], 60);
+    assert!(e.get("meta").is_none());
+    assert!(auth::verify(
+        &owner.id,
+        &auth::ephemeral_payload(
+            &owner.server_id,
+            &text,
+            &id,
+            e["ts"].as_i64().unwrap(),
+            60,
+            "",
+            "the door code is 4711",
+        ),
+        e["sig"].as_str().unwrap(),
+    ));
+    // The sending connection is answered, not sent its own message.
+    owner.expect_no("eph").await;
+
+    // Nothing of it is kept: not in history, not in the database, and
+    // whoever comes later is not told.
+    mia.send(json!({"t": "history", "channel": text})).await;
+    let history = mia.recv_t("history").await;
+    assert!(
+        !history.to_string().contains("4711"),
+        "an ephemeral message in the history: {history}"
+    );
+    let db = database(&server);
+    let stored: i64 = db
+        .query_row(
+            "SELECT count(*) FROM messages WHERE content LIKE '%4711%' OR id = ?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, 0);
+    let (mut max, _) = again(&server, &max_key, "Max").await;
+    max.expect_no("eph").await;
+
+    // Sent again with the same id, it is passed on again: it is nowhere to
+    // be a duplicate of.
+    let ts = now_ms();
+    let sig = owner.sign(&auth::ephemeral_payload(
+        &owner.server_id,
+        &text,
+        &id,
+        ts,
+        60,
+        "",
+        "again",
+    ));
+    owner.eph_raw(&text, &id, ts, 60, "again", None, &sig).await;
+    assert_eq!(owner.recv_t("eph_sent").await["to"], 2);
+    assert_eq!(max.recv_t("eph").await["e"]["content"], "again");
+}
+
+#[tokio::test]
+async fn ephemeral_files_pass_through_in_pieces() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mia = others.pop().unwrap();
+
+    let big = blob(PIECE + 1000);
+    let small = b"secret.key".to_vec();
+    let meta = eph_meta(&[&big, &small]);
+    let id = owner.eph(&text, "", Some(&meta)).await;
+    let sent = owner.recv_t("eph_sent").await;
+    assert_eq!(sent["relay"], true);
+    assert_eq!(mia.recv_t("eph").await["e"]["meta"], meta.as_str());
+
+    owner.piece(&id, 0, 0, &big[..PIECE]).await;
+    owner.acked(&id).await;
+    owner.piece(&id, 0, PIECE, &big[PIECE..]).await;
+    owner.acked(&id).await;
+    owner.piece(&id, 1, 0, &small).await;
+    owner.acked(&id).await;
+
+    // Mia gets the pieces in order and has the files the owner signed.
+    let mut got = vec![Vec::new(), Vec::new()];
+    for _ in 0..3 {
+        use base64::Engine as _;
+        let p = mia.recv_t("eph_piece").await;
+        assert_eq!(p["id"], id.as_str());
+        let file = p["file"].as_u64().unwrap() as usize;
+        assert_eq!(p["at"].as_u64().unwrap() as usize, got[file].len());
+        got[file].extend(
+            base64::engine::general_purpose::STANDARD
+                .decode(p["data"].as_str().unwrap())
+                .unwrap(),
+        );
+    }
+    assert_eq!(got, vec![big.clone(), small]);
+
+    // The transfer is over, and nothing of it lies on disk.
+    owner.piece(&id, 1, 0, b"x").await;
+    assert_eq!(owner.error_code().await, "not_found");
+    assert!(!on_disk(&server, &sha256(&big)));
+    let tmp = std::fs::read_dir(server.dir.join("files").join("tmp"))
+        .unwrap()
+        .count();
+    assert_eq!(tmp, 0);
+}
+
+#[tokio::test]
+async fn ephemeral_messages_refuse_what_is_wrong() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mia = others.pop().unwrap();
+    let file = blob(1000);
+    let good = eph_meta(&[&file]);
+    let sign = |c: &Client, id: &str, ts: i64, ttl: u32, meta: &str, content: &str| {
+        c.sign(&auth::ephemeral_payload(
+            &c.server_id,
+            &text,
+            id,
+            ts,
+            ttl,
+            meta,
+            content,
+        ))
+    };
+
+    // A signature over something else.
+    let sig = sign(&owner, "ephbadsig0000001", now_ms(), 60, "", "other");
+    owner
+        .eph_raw(&text, "ephbadsig0000001", now_ms(), 60, "this", None, &sig)
+        .await;
+    let error = owner.recv_t("error").await;
+    assert_eq!(error["code"], "bad_signature");
+    assert_eq!(error["ref"], "ephbadsig0000001");
+    // Shown for too short, too long, or not a number of seconds.
+    for ttl in [-1, 0, 9, 86_401, 1 << 40] {
+        let sig = sign(&owner, "ephttl0000000001", now_ms(), 60, "", "hi");
+        owner
+            .eph_raw(&text, "ephttl0000000001", now_ms(), ttl, "hi", None, &sig)
+            .await;
+        assert_eq!(owner.error_code().await, "bad_request", "ttl {ttl}");
+    }
+    // Signed with a clock far off, or at a time no browser shows.
+    for ts in [now_ms() - 11 * 60_000, now_ms() + 11 * 60_000, -1] {
+        let sig = sign(&owner, "ephclock00000001", ts, 60, "", "hi");
+        owner
+            .eph_raw(&text, "ephclock00000001", ts, 60, "hi", None, &sig)
+            .await;
+        assert_eq!(owner.error_code().await, "bad_request", "ts {ts}");
+    }
+    // Nothing to say, an id that is not one, a channel that is not there.
+    let sig = sign(&owner, "ephempty00000001", now_ms(), 60, "", " ");
+    owner
+        .eph_raw(&text, "ephempty00000001", now_ms(), 60, " ", None, &sig)
+        .await;
+    assert_eq!(owner.error_code().await, "bad_request");
+    let sig = sign(&owner, "eph-1", now_ms(), 60, "", "hi");
+    owner
+        .eph_raw(&text, "eph-1", now_ms(), 60, "hi", None, &sig)
+        .await;
+    assert_eq!(owner.error_code().await, "bad_request");
+    owner
+        .eph_raw(
+            "00112233445566778899aabb",
+            "ephnochan0000001",
+            now_ms(),
+            60,
+            "hi",
+            None,
+            &sig,
+        )
+        .await;
+    assert_eq!(owner.error_code().await, "not_found");
+
+    // `meta` lists files and nothing else, each with what it must have.
+    let h = sha256(&file);
+    let too_big = json!({"files": [{"n": "a", "s": 5_000_000, "h": h, "m": "x"},
+                                   {"n": "b", "s": 5_000_000, "h": h, "m": "x"}]});
+    for meta in [
+        json!({"files": [{"n": "a", "s": 1000, "h": h, "m": "x"}], "re": "ephreply00000001"}),
+        json!({"files": []}),
+        json!({"files": [{"n": "a", "s": 1000, "h": h, "m": "x", "t": h}]}),
+        json!({"files": [{"n": "a", "s": 0, "h": h, "m": "x"}]}),
+        json!({"files": [{"n": "../a", "s": 1000, "h": h, "m": "x"}]}),
+        json!({"files": [{"n": "a\u{202e}gpj.exe", "s": 1000, "h": h, "m": "x"}]}),
+        json!({"files": [{"n": "a", "s": 1000, "h": "AB", "m": "x"}]}),
+        json!({"files": [{"n": "a", "s": 1000, "h": h}]}),
+        json!({"files": [{"n": "a", "s": 1000, "h": h, "m": "x", "sp": false}]}),
+        json!({"files": [{"n": "a", "s": u64::MAX, "h": h, "m": "x"},
+                         {"n": "b", "s": u64::MAX, "h": h, "m": "x"}]}),
+        too_big,
+        json!({"files": [{"n": "a", "s": 1000, "h": h, "m": "x"},
+                         {"n": "b", "s": 1000, "h": h, "m": "x"}]}),
+        json!([1]),
+    ] {
+        let meta = meta.to_string();
+        let sig = sign(&owner, "ephmeta000000001", now_ms(), 60, &meta, "");
+        owner
+            .eph_raw(
+                &text,
+                "ephmeta000000001",
+                now_ms(),
+                60,
+                "",
+                Some(&meta),
+                &sig,
+            )
+            .await;
+        assert_eq!(owner.error_code().await, "bad_request", "{meta}");
+    }
+    owner.expect_no("eph_sent").await;
+    mia.expect_no("eph").await;
+
+    // A transfer is only its sender's to feed, in order, with what fits.
+    let id = owner.eph(&text, "", Some(&good)).await;
+    assert_eq!(owner.recv_t("eph_sent").await["relay"], true);
+    mia.piece(&id, 0, 0, &file).await;
+    assert_eq!(mia.error_code().await, "not_found");
+    mia.send(json!({"t": "eph_cancel", "id": id})).await;
+    owner.piece(&id, 0, 10, &file[..10]).await;
+    assert_eq!(owner.error_code().await, "bad_request");
+    owner.piece(&id, 1, 0, &file).await;
+    assert_eq!(owner.error_code().await, "bad_request");
+    owner
+        .send(json!({"t": "eph_piece", "id": id, "file": 0, "at": 0, "data": "*not base64*"}))
+        .await;
+    assert_eq!(owner.error_code().await, "bad_request");
+    owner
+        .send(json!({"t": "eph_piece", "id": id, "file": 0, "at": 0, "data": ""}))
+        .await;
+    assert_eq!(owner.error_code().await, "bad_request");
+    owner.piece(&id, 0, 0, &blob(PIECE + 1)).await;
+    assert_eq!(owner.error_code().await, "bad_request");
+    owner
+        .send(json!({"t": "eph_piece", "id": id, "file": -1, "at": 0, "data": "AA=="}))
+        .await;
+    assert_eq!(owner.error_code().await, "bad_request");
+    // Mia's cancel did nothing; the transfer is still there, and bytes
+    // other than the signed ones end it for everyone.
+    let mut other = file.clone();
+    other[999] ^= 1;
+    owner.piece(&id, 0, 0, &other).await;
+    let end = mia.recv_t("eph_end").await;
+    assert_eq!(end["id"], id.as_str());
+    assert_eq!(end["reason"], "damaged");
+    assert_eq!(owner.recv_t("eph_end").await["reason"], "damaged");
+    owner.piece(&id, 0, 0, &file).await;
+    assert_eq!(owner.error_code().await, "not_found");
+
+    // A member has two transfers going at most.
+    let a = owner.eph(&text, "", Some(&good)).await;
+    owner.recv_t("eph_sent").await;
+    owner.eph(&text, "", Some(&good)).await;
+    owner.recv_t("eph_sent").await;
+    owner.eph(&text, "", Some(&good)).await;
+    assert_eq!(owner.error_code().await, "bad_request");
+    // A cancel frees a place, and tells those who wait.
+    owner.send(json!({"t": "eph_cancel", "id": a})).await;
+    let end = mia.recv_t("eph_end").await;
+    assert_eq!(
+        (end["id"].as_str(), end["reason"].as_str()),
+        (Some(a.as_str()), Some("gone"))
+    );
+    owner.eph(&text, "", Some(&good)).await;
+    assert_eq!(owner.recv_t("eph_sent").await["relay"], true);
+}
+
+#[tokio::test]
+async fn ephemeral_transfers_end_with_whoever_leaves() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mia = others.pop().unwrap();
+    let file = blob(PIECE + 10);
+    let meta = eph_meta(&[&file]);
+
+    // The sender goes: those who wait are told.
+    let id = owner.eph(&text, "", Some(&meta)).await;
+    owner.recv_t("eph_sent").await;
+    owner.piece(&id, 0, 0, &file[..PIECE]).await;
+    owner.acked(&id).await;
+    let owner_key = owner.key.clone();
+    drop(owner);
+    let end = mia.recv_t("eph_end").await;
+    assert_eq!(
+        (end["id"].as_str(), end["reason"].as_str()),
+        (Some(id.as_str()), Some("gone"))
+    );
+
+    // The only one it goes to leaves: the sender is told nobody is left.
+    let (mut owner, _) = again(&server, &owner_key, "Olivia").await;
+    let id = mia.eph(&text, "", Some(&meta)).await;
+    assert_eq!(mia.recv_t("eph_sent").await["to"], 1);
+    owner.recv_t("eph").await;
+    drop(owner);
+    let end = mia.recv_t("eph_end").await;
+    assert_eq!(
+        (end["id"].as_str(), end["reason"].as_str()),
+        (Some(id.as_str()), Some("nobody"))
+    );
+    mia.piece(&id, 0, 0, &file[..PIECE]).await;
+    assert_eq!(mia.error_code().await, "not_found");
+
+    // Nobody there: the message goes to nobody and no transfer starts.
+    // (Mia was told that the owner went before she was told `nobody`.)
+    mia.eph(&text, "", Some(&meta)).await;
+    let sent = mia.recv_t("eph_sent").await;
+    assert_eq!(
+        (sent["to"].as_u64(), sent["relay"].as_bool()),
+        (Some(0), Some(false))
+    );
+}
+
+#[tokio::test]
+async fn ephemeral_messages_keep_to_blocks_and_conversations() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    let text = channel_id(&ready, "text");
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+
+    // Whoever blocked the author is sent nothing.
+    mia.send(json!({"t": "block", "user": owner.id, "on": true}))
+        .await;
+    mia.recv_t("dm_settings").await;
+    owner.eph(&text, "hello all", None).await;
+    assert_eq!(owner.recv_t("eph_sent").await["to"], 1);
+    assert_eq!(max.recv_t("eph").await["e"]["content"], "hello all");
+    mia.expect_no("eph").await;
+
+    // In a conversation, files go through, which are refused there when
+    // they would be stored; nobody else gets anything.
+    mia.send(json!({"t": "dm_open", "user": max.id})).await;
+    let dm = mia.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let file = blob(100);
+    let id = mia.eph(&dm, "the key", Some(&eph_meta(&[&file]))).await;
+    let sent = mia.recv_t("eph_sent").await;
+    assert_eq!(
+        (sent["to"].as_u64(), sent["relay"].as_bool()),
+        (Some(1), Some(true))
+    );
+    assert_eq!(max.recv_t("eph").await["e"]["channel"], dm.as_str());
+    mia.piece(&id, 0, 0, &file).await;
+    mia.acked(&id).await;
+    assert_eq!(max.recv_t("eph_piece").await["id"], id.as_str());
+    owner.expect_no("eph").await;
+    owner.eph(&dm, "let me in", None).await;
+    assert_eq!(owner.error_code().await, "not_found");
+
+    // Blocked in a conversation, it is not delivered.
+    max.send(json!({"t": "block", "user": mia.id, "on": true}))
+        .await;
+    max.recv_t("dm_settings").await;
+    mia.eph(&dm, "still there?", None).await;
+    assert_eq!(mia.error_code().await, "blocked");
+    max.expect_no("eph").await;
+}
+
+#[tokio::test]
+async fn ephemeral_files_stop_for_whoever_may_no_longer_see() {
+    let (_server, mut owner, _, mut others) = server_with(&["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "channel_create", "name": "temp", "kind": "text"}))
+        .await;
+    let ready = owner.resynced(|r| channel_named(r, "temp").is_some()).await;
+    let temp = channel_named(&ready, "temp").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let file = blob(PIECE + 10);
+    let id = owner.eph(&temp, "", Some(&eph_meta(&[&file]))).await;
+    owner.recv_t("eph_sent").await;
+    mia.recv_t("eph").await;
+
+    owner
+        .acted(json!({"k": "acl_set", "channel": temp, "perm": "view", "subjects": ["r:admin"]}))
+        .await;
+    owner.piece(&id, 0, 0, &file[..PIECE]).await;
+    let end = mia.recv_t("eph_end").await;
+    assert_eq!(
+        (end["id"].as_str(), end["reason"].as_str()),
+        (Some(id.as_str()), Some("access"))
+    );
+    assert_eq!(owner.recv_t("eph_end").await["reason"], "nobody");
+    mia.expect_no("eph_piece").await;
+}
+
+#[tokio::test]
+async fn what_ephemeral_messages_send_out_is_paid_for() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mia = others.pop().unwrap();
+    // Mia is here eight times over, so each message goes out eight times.
+    let mut tabs = vec![mia];
+    for _ in 0..7 {
+        tabs.push(again(&server, &tabs[0].key.clone(), "Mia").await.0);
+    }
+    let meta = json!({"files": [{"n": "a", "s": 8 * 1024 * 1024, "h": sha256(b""), "m": "x"}]})
+        .to_string();
+    // 8 MB to eight connections is 64 MB; the budget holds 512 MB at once.
+    for _ in 0..7 {
+        let id = owner.eph(&text, "", Some(&meta)).await;
+        let sent = owner.recv_t("eph_sent").await;
+        assert_eq!(
+            (sent["to"].as_u64(), sent["relay"].as_bool()),
+            (Some(1), Some(true))
+        );
+        owner.send(json!({"t": "eph_cancel", "id": id})).await;
+    }
+    owner.eph(&text, "", Some(&meta)).await;
+    assert_eq!(owner.error_code().await, "rate_limited");
+    // Text to the same people is still cheap enough (once the budget for
+    // messages, eight at once, has a place again).
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    owner.eph(&text, "but this", None).await;
+    assert_eq!(owner.recv_t("eph_sent").await["to"], 1);
+    for tab in &mut tabs {
+        while tab.recv_t("eph").await["e"]["content"] != "but this" {}
+    }
+}

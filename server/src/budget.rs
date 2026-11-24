@@ -27,6 +27,18 @@ impl TokenBucket {
         self.try_take().is_ok()
     }
 
+    /// Takes `n` tokens at once, or none.
+    pub fn take_n(&self, n: f64) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let tokens = self.refilled(&mut state, Instant::now());
+        if n <= tokens {
+            state.0 -= n.max(0.0);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Brings the bucket up to `now` and returns what is in it.
     fn refilled(&self, state: &mut (f64, Instant), now: Instant) -> f64 {
         let refill = now.duration_since(state.1).as_secs_f64() * self.per_second;
@@ -90,6 +102,10 @@ pub struct Budgets {
     pub new_dms: TokenBucket,
     /// Pokes: each one rings on someone else's devices.
     pub pokes: TokenBucket,
+    /// Bytes of ephemeral messages handed on, counted once for every
+    /// connection they go to: nothing of them is stored, but each costs
+    /// the server what it sends out.
+    pub relay: TokenBucket,
     /// Asking for what is large to put together and to send: a page of
     /// history, the files of a channel, the audit log, who reacted.
     pub reads: TokenBucket,
@@ -127,6 +143,9 @@ impl Budgets {
             // a noise of it. Whoever is poked by someone they do not want
             // to hear from blocks them.
             pokes: TokenBucket::new(3.0, 1.0 / 20.0),
+            // 512 MB at once (8 MB of files to 64 connections), then
+            // 256 kB a second, which is about 900 MB an hour.
+            relay: TokenBucket::new(512.0 * 1024.0 * 1024.0, 256.0 * 1024.0),
             // Opening a few channels in a row and scrolling back in one.
             reads: TokenBucket::new(20.0, 8.0),
             // A browser restoring its tabs, or a bad link: twenty at once,
@@ -151,6 +170,7 @@ impl Budgets {
             &self.reactions,
             &self.new_dms,
             &self.pokes,
+            &self.relay,
             &self.reads,
             &self.logins,
         ]
@@ -178,6 +198,15 @@ mod tests {
         assert!(bucket.take());
         assert!(bucket.take());
         assert!(!bucket.take());
+    }
+
+    #[test]
+    fn taking_many_takes_all_or_none() {
+        let bucket = TokenBucket::new(10.0, 0.0);
+        assert!(!bucket.take_n(11.0));
+        assert!(bucket.take_n(10.0));
+        assert!(!bucket.take_n(1.0));
+        assert!(bucket.take_n(0.0));
     }
 
     #[test]

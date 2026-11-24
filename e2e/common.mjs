@@ -39,6 +39,7 @@ export function startServer(args) {
   server.stderr.on('data', (d) => (serverLog += d));
   return {
     port,
+    dataDir,
     get log() {
       return serverLog;
     },

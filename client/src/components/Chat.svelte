@@ -17,7 +17,7 @@
   import { tick, untrack } from 'svelte';
   import { app } from '../lib/app.svelte';
   import { limitOf, type Channel, type MetaFile } from '../lib/protocol';
-  import { REACT_NAMES, type ServerConn, type ShownReaction, type UiMessage } from '../lib/server.svelte';
+  import { REACT_NAMES, type EphItem, type ServerConn, type ShownReaction, type UiMessage } from '../lib/server.svelte';
   import { plainText } from '../lib/markup';
   import { t, tn } from '../lib/i18n.svelte';
   import { filesLabel } from '../lib/files';
@@ -27,6 +27,7 @@
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import Attachments from './Attachments.svelte';
+  import Ephemeral from './Ephemeral.svelte';
   import ScreenStage from './ScreenStage.svelte';
   import T from './T.svelte';
 
@@ -40,20 +41,37 @@
     head: boolean;
     /** Day label shown above, or null. */
     day: string | null;
+    /** Ephemeral messages that came before this message. */
+    before: EphItem[];
   }
 
   const log = $derived(conn.logs[channel.id]);
   const items = $derived(log?.items ?? []);
-  const rows = $derived.by(() => {
-    const out: Row[] = [];
+  const ephs = $derived(conn.ephemeral[channel.id] ?? []);
+  // Ephemeral messages stand among the messages where they came, by the server's clock.
+  const shown = $derived.by(() => {
+    const rows: Row[] = [];
     let prev: UiMessage | undefined;
+    let k = 0;
     for (const m of items) {
       const newDay = !prev || dayKey(prev.at) !== dayKey(m.at);
       const head = newDay || prev!.author !== m.author || m.at - prev!.at > GROUP_MS;
-      out.push({ m, head, day: newDay ? formatDay(m.at) : null });
+      const before: EphItem[] = [];
+      while (k < ephs.length && ephs[k].at <= m.at && !m.pending) before.push(ephs[k++]);
+      rows.push({ m, head: head || before.length > 0, day: newDay ? formatDay(m.at) : null, before });
       prev = m;
     }
-    return out;
+    return { rows, tail: ephs.slice(k) };
+  });
+  const rows = $derived(shown.rows);
+
+  // The time an ephemeral message has left, counted down while there are any.
+  let clock = $state(Date.now());
+  $effect(() => {
+    if (!ephs.length) return;
+    clock = Date.now();
+    const timer = setInterval(() => (clock = Date.now()), 1000);
+    return () => clearInterval(timer);
   });
 
   let scroller = $state<HTMLDivElement>();
@@ -229,12 +247,14 @@
 
   function startReply(m: UiMessage) {
     cancelEdit();
+    if (eph) toggleEph();
     replyTo = m;
     replyPing = true;
     input?.focus();
   }
 
   function startEdit(m: UiMessage) {
+    if (eph) toggleEph();
     replyTo = null;
     if (!editing) {
       beforeEdit = draft;
@@ -400,8 +420,33 @@
   }
   let chips = $state<Chip[]>([]);
   let fileInput = $state<HTMLInputElement>();
-  const canAttach = $derived(!dm && !editing && conn.has('files') && !!conn.info?.limits?.upload && conn.can(channel.id, 'attach'));
-  const waiting = $derived(chips.some((c) => !c.done));
+
+  // Ephemeral: to whoever is here now, kept by nobody. Its files stay here until it is sent.
+  let eph = $state(false);
+  let ttl = $state(600);
+  const TTLS = [
+    [60, 'chat.eph.ttl.minute'],
+    [600, 'chat.eph.ttl.tenMinutes'],
+    [3600, 'chat.eph.ttl.hour'],
+    [86400, 'chat.eph.ttl.day'],
+  ] as const;
+  let ephChips = $state<{ file: File; spoiler: boolean }[]>([]);
+  const canEph = $derived(conn.has('eph') && !editing);
+  const canAttach = $derived(
+    eph
+      ? !!conn.info?.limits?.eph_files && (dm || conn.can(channel.id, 'attach'))
+      : !dm && !editing && conn.has('files') && !!conn.info?.limits?.upload && conn.can(channel.id, 'attach'),
+  );
+  const waiting = $derived(!eph && chips.some((c) => !c.done));
+
+  function toggleEph() {
+    eph = !eph;
+    for (const c of chips) c.stop.abort();
+    chips = [];
+    ephChips = [];
+    replyTo = null;
+    input?.focus();
+  }
 
   // What was waiting for another channel is dropped.
   $effect(() => {
@@ -409,10 +454,33 @@
     return () => {
       for (const c of chips) c.stop.abort();
       chips = [];
+      ephChips = [];
+      eph = false;
     };
   });
 
+  function addEphFiles(list: Iterable<File>) {
+    const max = conn.info?.limits?.eph_files ?? 0;
+    const most = conn.info?.limits?.files_per_msg ?? 10;
+    for (const file of list) {
+      if (ephChips.length >= most) {
+        conn.notice = tn('chat.filesMost', most);
+        break;
+      }
+      if (file.size === 0) {
+        conn.notice = t('chat.file.empty', { name: file.name });
+        continue;
+      }
+      if (ephChips.reduce((a, c) => a + c.file.size, file.size) > max) {
+        conn.notice = t('chat.eph.tooLarge', { size: formatBytes(max) });
+        continue;
+      }
+      ephChips.push({ file, spoiler: false });
+    }
+  }
+
   function addFiles(list: Iterable<File>) {
+    if (eph) return addEphFiles(list);
     const max = conn.info?.limits?.upload ?? 0;
     const most = conn.info?.limits?.files_per_msg ?? 10;
     for (const file of list) {
@@ -469,13 +537,28 @@
 
   function send() {
     const text = draft.trim();
-    if ((!text && !(chips.length && !editing)) || !conn.connected || waiting) return;
+    const attached = eph ? ephChips.length : chips.length;
+    if ((!text && !(attached && !editing)) || !conn.connected || waiting) return;
     const { content, at, all, here } = resolveMentions(text);
     if (content.length > maxContent) {
       conn.notice = t('chat.message.tooLong');
       return;
     }
     suggest = null;
+    if (eph && !editing) {
+      // Nobody is pinged: it is only for whoever is here anyway.
+      const kept = { draft, ephChips, picks };
+      conn.sendEphemeral(channel.id, content, ephChips, ttl).catch((e) => {
+        // Refused before it went anywhere: what was typed comes back.
+        if (!draft && !ephChips.length) ({ draft, ephChips, picks } = kept);
+        conn.notice = e instanceof Error ? e.message : t('chat.message.notSent');
+      });
+      ephChips = [];
+      picks = [];
+      draft = '';
+      stick = true;
+      return;
+    }
     if (editing) {
       conn.editMessage(editing, content);
       cancelEdit();
@@ -604,7 +687,10 @@
       <p class="edge"><span class="breath" aria-label={t('chat.loading')}></span></p>
     {/if}
 
-    {#each rows as { m, head, day } (m.id)}
+    {#each rows as { m, head, day, before } (m.id)}
+      {#each before as e (e.id)}
+        <Ephemeral {conn} {e} now={clock} {nameOf} />
+      {/each}
       {#if day}
         <p class="day">{day}</p>
       {/if}
@@ -730,6 +816,9 @@
         </div>
       </article>
     {/each}
+    {#each shown.tail as e (e.id)}
+      <Ephemeral {conn} {e} now={clock} {nameOf} />
+    {/each}
   </div>
 </div>
 
@@ -752,7 +841,21 @@
       <T k="chat.jumpPresent">{#snippet link(words: string)}<span class="link">{words}</span>{/snippet}</T>
     </button>
   {/if}
-  {#if editing}
+  {#if eph}
+    <p class="mode eph-mode" data-testid="eph-mode">
+      <Icon name="timer" size={14} />
+      <span>{t(dm ? 'chat.eph.modeDm' : 'chat.eph.mode')}</span>
+      <label class="notify">
+        {t('chat.eph.ttl')}
+        <select class="select" bind:value={ttl} data-testid="eph-ttl">
+          {#each TTLS as [seconds, key] (seconds)}
+            <option value={seconds}>{t(key)}</option>
+          {/each}
+        </select>
+      </label>
+      <button class="link" onclick={toggleEph}>{t('common.cancel')}</button>
+    </p>
+  {:else if editing}
     <p class="mode">
       <span class="truncate">{t('chat.editing')}</span>
       <button class="link" onclick={cancelEdit}>{t('common.cancel')}</button>
@@ -799,6 +902,25 @@
   {#if !timedOutUntil && !conn.can(channel.id, 'send')}
     <p class="notice quiet" role="status" data-testid="read-only">{t('chat.readOnly')}</p>
   {/if}
+  {#if eph && ephChips.length}
+    <ul class="pending">
+      {#each ephChips as c (c.file)}
+        <li data-testid="chip" data-state="done">
+          <span class="name truncate">{c.file.name}</span>
+          <span class="hint">{formatBytes(c.file.size)}</span>
+          <label class="hint"><input type="checkbox" bind:checked={c.spoiler} /> {t('chat.spoiler')}</label>
+          <button
+            class="icon-btn"
+            aria-label={t('chat.file.remove', { name: c.file.name })}
+            data-testid="chip-remove"
+            onclick={() => (ephChips = ephChips.filter((x) => x !== c))}
+          >
+            <Icon name="x" size={14} />
+          </button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
   {#if chips.length}
     <ul class="pending">
       {#each chips as c (c.stop)}
@@ -821,6 +943,7 @@
   {/if}
   <div
     class="composer"
+    class:eph
     hidden={!!timedOutUntil || !conn.can(channel.id, 'send')}
     role="presentation"
     ondragover={(e) => canAttach && e.preventDefault()}
@@ -842,6 +965,19 @@
         }}
       />
     {/if}
+    {#if canEph}
+      <button
+        class="icon-btn"
+        class:active={eph}
+        aria-pressed={eph}
+        aria-label={t('chat.eph.toggle')}
+        title={t('chat.eph.toggle')}
+        data-testid="eph-toggle"
+        onclick={toggleEph}
+      >
+        <Icon name="timer" />
+      </button>
+    {/if}
     <textarea
       onpaste={onPaste}
       oninput={findSuggest}
@@ -855,14 +991,14 @@
       data-testid="composer"
       rows="1"
       maxlength={maxContent}
-      placeholder={t('chat.composer.placeholder', { label })}
-      aria-label={t('chat.composer.placeholder', { label })}
+      placeholder={t(eph ? 'chat.eph.placeholder' : 'chat.composer.placeholder', { label })}
+      aria-label={t(eph ? 'chat.eph.placeholder' : 'chat.composer.placeholder', { label })}
       onkeydown={onKey}
     ></textarea>
     {#if draft.length > maxContent - 400}
       <span class="remaining hint">{maxContent - draft.length}</span>
     {/if}
-    {#if draft.trim() || chips.length}
+    {#if draft.trim() || chips.length || (eph && ephChips.length)}
       <button
         class="icon-btn send"
         aria-label={t('chat.send')}
@@ -1231,6 +1367,22 @@
 
   .composer:focus-within {
     outline-color: var(--accent-soft);
+  }
+
+  /* Writing that will not stay looks unlike writing that will. */
+  .composer.eph {
+    outline: 1px dashed var(--text-3);
+  }
+
+  .icon-btn.active {
+    color: var(--accent);
+  }
+
+  .eph-mode .select {
+    width: auto;
+    min-height: var(--h-small);
+    padding: 0 var(--s2);
+    font-size: var(--fs-s);
   }
 
   textarea {

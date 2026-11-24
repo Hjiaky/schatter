@@ -1109,6 +1109,14 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Whether `user` has blocked `other`.
+    pub fn blocks(&self, user: &str, other: &str) -> Result<bool> {
+        let conn = self.conn();
+        let mut stmt =
+            conn.prepare_cached("SELECT 1 FROM blocks WHERE user = ?1 AND blocked = ?2")?;
+        Ok(stmt.exists([user, other])?)
+    }
+
     /// Whether anyone may start a conversation with `user`.
     pub fn dm_open(&self, user: &str) -> Result<bool> {
         let policy: Option<String> = self
