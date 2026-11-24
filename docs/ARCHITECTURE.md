@@ -53,6 +53,11 @@ where it is going. Sections marked **planned** are not implemented.
   └────────────────────────────────────────────────────────────────────────┘
 ```
 
+Beside them, in Rust: `proto/` (`schatter-proto`) holds what both sides must
+agree on byte for byte, the strings that get signed, and the server takes
+them from there; `core/` (`schatter-core`) is the core of a client that is
+not a browser. See [The Rust core](#the-rust-core).
+
 The client holds the user's key, a list of servers, and one connection per
 server. All servers are connected at once; one identity spans them. How it
 looks (the mark, the design rules, tokens, themes, and the checks that hold
@@ -332,6 +337,144 @@ it works through the one UDP port that is already open. The price is server
 bandwidth and that the server could see the stream until end-to-end
 encryption exists. A direct mode for small audiences is **planned**.
 
+## The Rust core
+
+`core/` is what a client needs below its interface, for a desktop app, a
+bot or a command line: no window, no microphone, no codec.
+
+- **Identity.** The key, made on the device, and the file the web client
+  exports and imports, so one identity serves both.
+- **Session.** One connection to one server. It makes the server prove its
+  key over a number the server could not know, refuses a server whose key
+  is not the one that was at this address before (the caller keeps the id
+  between visits), signs the login for this server at this address, signs
+  what is sent, and checks every signature that comes back: a message or
+  an entry of the audit log says whether its author signed it, a reaction
+  nobody signed is dropped, a deletion says whether whoever is named
+  deleted. An edit and the list of who reacted do not name what the check
+  needs (the author, the channel); whoever keeps the messages checks those
+  with the same functions.
+- **Voice.** The WebRTC connection (str0m, the library the server uses),
+  as a state machine without a socket, and a task that runs it on one:
+  microphone up, voices and watched screens down, as encoded frames.
+
+It holds the server to what the server holds clients to:
+
+1. **Nothing a server sends ends the program.** Not a frame, not a session
+   description, not a datagram. A frame that cannot be read is dropped and
+   reported; a server that sends nothing else is left. Should the voice
+   engine fail on what it is fed, that ends the call, which can be joined
+   again, and nothing else.
+2. **Everything has an end.** A frame is at most 16 MB, a session
+   description 512 kB, a connection 512 tracks; the queues between the
+   core and its user are bounded, and media that finds one full is dropped.
+   What a server says in an error is quoted in a few hundred bytes.
+3. **Nothing waits for ever.** Connecting, each step of the handshake and
+   every write have a time; a server that says nothing for 70 seconds (it
+   pings every 25) is left.
+4. **What would break a signature is not sent.** A line break in a field
+   that is signed as one line is refused here, before it is signed.
+5. **Each of these is tested by breaking it**: against a server that lies,
+   stalls, floods and forges (`core/tests/hostile.rs`), with 150 000
+   damaged frames and 1500 damaged session descriptions from a fixed seed
+   (`core/tests/damaged.rs`), and against the real server for every request
+   and every answer there is (`core/tests/session.rs`, `voice.rs`).
+
+- **State.** What a client knows about a server, built from `ready` and
+  kept up by applying frames: members, channels, who is in voice, and a
+  log of at most 2000 messages per channel. An edit is checked here,
+  against the author of the message it edits.
+
+Not in it: reconnecting, files, and everything that makes or plays media.
+Those are the program's around it (see [The native client](#the-native-client)). A core that trusts the server's key in place of its
+certificate needs the login bound to the TLS connection first; until then
+it checks certificates as a browser does (see Known gaps).
+
+## The native client
+
+`native/` is Schatter as a desktop program without a browser inside: a
+GPUI window on the core. It is a workspace of its own, because GPUI needs
+system libraries and exact versions the server does not
+(`native/README.md`).
+
+```
+  ui.rs      the window; keeps a State and draws it          (GPUI's thread)
+     ▲ Update            │ Cmd
+     │                   ▼
+  net.rs     Session, Call, reconnecting                     (a thread with tokio)
+     │  Opus frames ▲        │ H.264 frames ▲
+     ▼              │        ▼              │
+  audio: Mixer → sound card  decode thread → stage → window
+         sound card → Opus   share thread: capture → H.264
+```
+
+- **One thread owns the connection.** The window sends it commands and is
+  sent frames and statuses; it never waits for the network. Media never
+  crosses the window's thread, except the newest picture of a watched
+  screen, which the window takes when it draws.
+- **Sound.** The microphone is opened when a call is joined and closed
+  when it is left. It is encoded where it is captured and dropped there
+  when the connection cannot take it: late sound is worth nothing. Each
+  voice that arrives is decoded into a queue of its own (at most 200 ms;
+  playing starts at 60), and the sound card's thread mixes them. Without a
+  sound card the call works all the same, and the window says what is
+  missing.
+- **The voice gate** (`native/crates/gate`) sits between capture and the
+  encoder, on the capture thread: a high-pass at 100 Hz, then RNNoise
+  (nnnoiseless, its weights compiled in) on every 10 ms, which says how
+  likely the sound is a voice and takes noise out of it, at most 20 dB of
+  it. The gate opens only on a tick that RNNoise takes for a voice, that
+  stands out of the noise floor of four speech bands (the lowest each was
+  in the last 1.6 s), that RNNoise keeps most of when it takes out noise,
+  and that is louder than the floor the sensitivity sets; it stays open
+  300 ms after the voice, and a steady sound starting out of quiet opens it
+  on trial for 150 ms (the hiss before a vowel). The sound is delayed 30 ms
+  so that the gate is open before a word arrives. While it is closed nothing
+  is encoded or sent. A level control raises a quiet voice by up to 20 dB,
+  6 dB a second, only while it is surely a voice, and a limiter keeps peaks
+  at -1 dBFS. A gap of more than 200 ms in capture (muting) makes it forget
+  the sound it held. Whatever comes in — numbers that are not numbers,
+  values out of range, frames of the wrong length — is made silence or
+  refused; after the first frame nothing is allocated or locked. It costs
+  about 0.2 ms a frame of 20 ms on one core (release build).
+- **Screens.** Video is H.264 only, both ways, with OpenH264: the client
+  says so when it joins, and the server tells whoever shares in another
+  codec to change (`screen_codecs`). A watched screen has a decoder thread
+  of its own; frames it cannot keep up with are dropped before it, and a
+  frame that does not decode asks the sharer for a whole picture, once a
+  second at most. Before OpenH264 sees a frame, its NAL units are checked
+  and a stream that announces a picture larger than 4096 × 4096 is
+  refused. Colours are read the way the stream says (a browser sends a
+  screen in full range and BT.709; read otherwise, everything is darker).
+  A picture that was replaced leaves GPUI's atlas a few frames later, not
+  at once: GPUI 0.2.2 panics on a picture removed before its upload was
+  flushed. Sharing looks at the X11 screen ten times a second, scales it
+  to at most 1280 × 720 and encodes it; a viewer's request makes the next
+  picture a whole one.
+- **Coming back.** A lost connection is tried again after 1, 2, 4 … 30
+  seconds, to the same server key or not at all, and the voice channel is
+  joined again. A first connection that fails goes back to the form with
+  the reason. A voice connection that worked and then broke, or that the
+  server starts over (`renegotiate`), is made again, at most five times in
+  a row with growing waits. One that the server refused (an `error` that
+  refers to `voice_join`), took away for another device (`moved`) or never
+  came up is not: that is someone's decision, or would fail the same way.
+- **The screen is the person's.** Slots for a screen share that the server
+  offers without having been asked are handed back, and nothing is
+  captured.
+- **What is kept.** `identity.json` (the web client's format, readable by
+  its owner only) and `server.json`: the key of every server that was
+  reached (64 at most), under one spelling of its address, and which one
+  to go to. If that file cannot be read, no server is taken on trust.
+
+It holds to the rules of the core, with these ends of its own: 4 decoder
+threads, 8 screens on the stage, 64 voices in the mixer, 16 frames waiting
+between a media thread and the connection, 1024 updates between the
+connection and the window (when they are not taken, frames wait and the
+core stops reading: a flood stays at the server's end). The voice gate holds
+30 ms of sound and a fixed state of a few kilobytes per call, starts no
+thread, and reads nothing from the server.
+
 ## Roles
 
 `owner` > `admin` > `member`. Admins manage channels and invites; the owner
@@ -602,7 +745,15 @@ and are smaller, or would need a change of design:
 16. Names may still be made of stacked combining marks, the emoji check
     lets through a few sequences that look alike or like nothing, and
     `meta` carries whatever else a client puts in it, up to its 4 kB.
-17. Outside the server itself: the container and the release build take
+17. The login is signed for a server and a host name, not for the TLS
+    connection it travels in. A browser's certificate check makes up for
+    that. A client that trusted the server's key instead of a certificate
+    (roadmap step 3) could have its login passed on by whoever sits in
+    between, as in gap 10 and whatever `--public-url` says. Binding the
+    login to the connection (a TLS exporter in a new signed string, for
+    clients that can read one) closes it; the Rust core checks
+    certificates until then.
+18. Outside the server itself: the container and the release build take
     whatever the base images and the package manager are that day (no
     digests, no pinned pnpm), and releases are not signed; `SHA256SUMS`
     lies next to what it sums, so it shows a broken download and not a
@@ -648,10 +799,12 @@ Roughly in order. Each step is usable on its own.
    image upload, mentions and notifications, direct messages, per-channel
    permissions, moderation (kick/ban), camera video, simulcast for screen
    shares.
-3. **Desktop and mobile apps.** Tauri shell around the same client: global
-   push-to-talk hotkeys, OS keychain for the identity key, no code loaded from
-   servers, server keys verified directly instead of via certificate
-   authorities.
+3. **Desktop and mobile apps.** A program that loads no code from
+   servers. Begun as `native/` (Rust, GPUI; 0.1.0-rc.1 has text, voice and
+   screen sharing on Linux). Still to come there: global push-to-talk
+   keys, the OS keychain for the identity key, server keys verified
+   directly instead of via certificate authorities (Known gap 17), and
+   everything else the web client can do.
 4. **End-to-end encryption.** MLS (RFC 9420) group keys per channel with a
    hybrid post-quantum ciphersuite; SFrame for voice so the SFU forwards
    ciphertext. Opt-in per channel, because it

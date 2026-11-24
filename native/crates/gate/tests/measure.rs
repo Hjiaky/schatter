@@ -1,0 +1,530 @@
+//! The gate measured on made-up sound (`schatter_gate::corpus`): how much
+//! of the speech gets through, how much of each noise, the bus, word
+//! starts, chatter, delay, noise suppression, level, and what it costs.
+//! Every measure is also taken of a gate that goes by loudness alone, on
+//! the same sound, so that the difference is shown and not claimed.
+//!
+//! The speech is a stand-in (see the corpus): it shows that the gate
+//! opens for harmonics under formants and closes for noises, not that it
+//! does so for every real voice. `cargo test --release -p schatter-gate
+//! -- --nocapture` prints the tables; `docs/testing.md` holds what was
+//! printed when the gate was made.
+
+mod common;
+
+use common::*;
+use schatter_gate::corpus::*;
+use schatter_gate::{
+    DEFAULT_SENSITIVITY, DELAY, FRAME, Gate, MAX_SENSITIVITY, Mode, RATE, Settings,
+};
+
+fn default() -> Settings {
+    Settings::default()
+}
+
+/// Speech over noise: a case of the table.
+struct Case {
+    name: &'static str,
+    /// Active level of the speech, dBFS.
+    speech: f64,
+    noise: Vec<f32>,
+    /// When the speech starts, s.
+    start: f64,
+}
+
+fn cases() -> Vec<Case> {
+    let case = |name, speech, noise, start| Case {
+        name,
+        speech,
+        noise,
+        start,
+    };
+    vec![
+        case("quiet room, voice -26 dBFS", -26.0, silence(16.0), 0.5),
+        case("quiet room, soft voice -45", -45.0, silence(16.0), 0.5),
+        case("fan -45, voice -26", -26.0, fan(16.0, -45.0, 3), 0.5),
+        case("fan -35, voice -35", -35.0, fan(16.0, -35.0, 3), 0.5),
+        case(
+            "typing -20, voice -26",
+            -26.0,
+            typing(16.0, 6.0, -20.0, 7),
+            0.5,
+        ),
+        case("hiss -35, voice -30", -30.0, pink(16.0, -35.0, 3), 0.5),
+        case("hiss -30, voice -35", -35.0, pink(16.0, -30.0, 3), 0.5),
+        case("music -35, voice -26", -26.0, music(16.0, -35.0, 1), 0.5),
+        case("bus -20, voice -26", -26.0, bus(18.0, -20.0, 1), 2.0),
+        case(
+            "bus -20, voice -35 (the bus case)",
+            -35.0,
+            bus(18.0, -20.0, 1),
+            2.0,
+        ),
+        case(
+            "bus -20, voice -35, at once",
+            -35.0,
+            bus(16.0, -20.0, 1),
+            0.5,
+        ),
+        case("bus -20, voice -38", -38.0, bus(18.0, -20.0, 1), 2.0),
+        case(
+            "crowd -35, voice -26",
+            -26.0,
+            babble(16.0, 6, -35.0, 1),
+            0.5,
+        ),
+    ]
+}
+
+#[test]
+fn speech_gets_through_and_noise_does_not() {
+    let mut speech_table = Table::new(
+        "Speech over noise, default settings: speech sent (by energy) / vowel starts cut by more than 20 ms",
+        ["", "loudness gate", "this gate"],
+    );
+    let mut pause_table = Table::new(
+        "Same: gate open in the pauses, from 0.45 s / 0.75 s after a syllable",
+        ["", "loudness gate", "this gate"],
+    );
+    let mut hiss_table = Table::new(
+        "Same: of the hiss before a vowel after a pause (50 to 120 ms), cut: median / most",
+        ["", "loudness gate", "this gate"],
+    );
+    for c in cases() {
+        let speech = three_voices(c.speech, c.start);
+        let input = over(&speech, &c.noise);
+        let r = run(&input, default());
+        let h = heard(&r, &speech, input.len());
+        let lr = loudness_gate(&input, -45.0);
+        let l = heard(&lr, &speech, input.len());
+        speech_table.row(
+            c.name,
+            format!("{} / {}", percent(l.speech), l.vowels_cut),
+            format!("{} / {}", percent(h.speech), h.vowels_cut),
+        );
+        pause_table.row(
+            c.name,
+            format!(
+                "{} / {}",
+                percent(l.open_in_pauses),
+                percent(l.open_late_in_pauses)
+            ),
+            format!(
+                "{} / {}",
+                percent(h.open_in_pauses),
+                percent(h.open_late_in_pauses)
+            ),
+        );
+        hiss_table.row(
+            c.name,
+            format!("{:.0} / {:.0} ms", l.hiss_cut_median, l.hiss_cut_max),
+            format!("{:.0} / {:.0} ms", h.hiss_cut_median, h.hiss_cut_max),
+        );
+
+        // What is promised. Where the loudness gate does no worse, the
+        // case is there to show it.
+        let name = c.name;
+        match name {
+            "quiet room, voice -26 dBFS" | "quiet room, soft voice -45" | "fan -45, voice -26" => {
+                assert!(h.speech > 0.99, "{name}: {}", percent(h.speech));
+                assert_eq!(h.vowels_cut, 0, "{name}");
+                assert_eq!(h.open_in_pauses, 0.0, "{name}");
+            }
+            "typing -20, voice -26" | "hiss -35, voice -30" => {
+                assert!(h.speech > 0.98, "{name}: {}", percent(h.speech));
+                assert_eq!(h.vowels_cut, 0, "{name}");
+                assert!(
+                    h.open_in_pauses < 0.03,
+                    "{name}: {}",
+                    percent(h.open_in_pauses)
+                );
+                assert!(
+                    l.open_in_pauses > 0.95,
+                    "{name}: the loudness gate kept out the noise"
+                );
+            }
+            "fan -35, voice -35" => {
+                assert!(h.speech > 0.97, "{name}: {}", percent(h.speech));
+                assert!(h.vowels_cut <= 3, "{name}: {}", h.vowels_cut);
+                assert!(h.open_late_in_pauses < 0.03, "{name}");
+            }
+            "bus -20, voice -26" | "bus -20, voice -35 (the bus case)" => {
+                // The bus: quiet speech far under the roar opens the gate,
+                // and between sentences the roar does not keep it open.
+                assert!(h.speech > 0.95, "{name}: {}", percent(h.speech));
+                assert!(h.vowels_cut <= 5, "{name}: {} vowels cut", h.vowels_cut);
+                assert!(
+                    h.open_late_in_pauses < 0.05,
+                    "{name}: open {} of the pauses",
+                    percent(h.open_late_in_pauses)
+                );
+                assert!(
+                    l.open_in_pauses > 0.99,
+                    "{name}: the loudness gate closed on the bus"
+                );
+            }
+            _ => {}
+        }
+    }
+    speech_table.print();
+    pause_table.print();
+    hiss_table.print();
+}
+
+#[test]
+fn noise_alone_does_not_open_it() {
+    let mut table = Table::new(
+        "Noise alone, default settings: gate open (time) / openings a minute",
+        ["", "loudness gate", "this gate"],
+    );
+    let noises: Vec<(&str, Vec<f32>, f64)> = vec![
+        ("bus -20 dBFS (2 minutes)", bus(120.0, -20.0, 2), 0.01),
+        ("bus -30", bus(60.0, -30.0, 4), 0.01),
+        ("fan -35", fan(60.0, -35.0, 3), 0.01),
+        ("fan -25", fan(60.0, -25.0, 5), 0.01),
+        ("hiss -35", pink(60.0, -35.0, 3), 0.01),
+        ("hiss -25", pink(60.0, -25.0, 6), 0.01),
+        ("typing -15, 6 keys/s", typing(60.0, 6.0, -15.0, 7), 0.02),
+        ("typing -30, 10 keys/s", typing(60.0, 10.0, -30.0, 8), 0.02),
+        // Not promised: music has a pitch and changes, which is what a
+        // voice detector listens for. Printed so that it is known.
+        ("music -30", music(60.0, -30.0, 1), 1.0),
+        // A crowd is voices: the gate is meant to open for it.
+        ("crowd of six -35", babble(30.0, 6, -35.0, 2), 1.0),
+    ];
+    for (name, noise, most) in noises {
+        let r = run(&noise, default());
+        let l = loudness_gate(&noise, -45.0);
+        let minutes = noise.len() as f64 / RATE as f64 / 60.0;
+        table.row(
+            name,
+            format!(
+                "{} / {:.0}",
+                percent(l.open_time()),
+                l.openings as f64 / minutes
+            ),
+            format!(
+                "{} / {:.0}",
+                percent(r.open_time()),
+                r.openings as f64 / minutes
+            ),
+        );
+        assert!(
+            r.open_time() <= most,
+            "{name}: open {} of the time",
+            percent(r.open_time())
+        );
+    }
+    table.print();
+}
+
+#[test]
+fn it_does_not_chatter() {
+    // In a quiet room every group of syllables opens the gate once, and
+    // inside a syllable it never closes.
+    for start_pitch in [1.0, 1.8] {
+        let s = talk(
+            vec![
+                sentence(-26.0, start_pitch, 1.0, 1),
+                sentence(-30.0, start_pitch, 1.5, 2),
+            ],
+            0.5,
+        );
+        let r = run(&s.samples, default());
+        let groups = s.marks.iter().filter(|m| m.after_pause).count() + 1;
+        assert!(
+            r.openings <= groups,
+            "{} openings for {groups} groups of syllables",
+            r.openings
+        );
+        for m in &s.marks {
+            let (a, b) = (samples(m.voiced_at + 0.01), samples(m.end - 0.01));
+            let closed = r.gains[a..b].iter().filter(|g| **g < 0.99).count();
+            assert_eq!(
+                closed, 0,
+                "the gate moved inside a syllable at {:.2} s",
+                m.at
+            );
+        }
+    }
+    // In the bus, the gate does not flicker with the roar either: at most
+    // one opening a group, and none between.
+    let speech = three_voices(-35.0, 2.0);
+    let input = over(&speech, &bus(18.0, -20.0, 1));
+    let r = run(&input, default());
+    let groups = speech.marks.iter().filter(|m| m.after_pause).count() + 1;
+    println!(
+        "\nbus case: {} openings for {groups} groups of syllables",
+        r.openings
+    );
+    assert!(r.openings <= groups, "{} openings in the bus", r.openings);
+}
+
+#[test]
+fn the_delay_is_30_ms_and_the_sound_is_the_sound() {
+    assert_eq!(DELAY, 30 * RATE as usize / 1000);
+    // Sent always, not cleaned: what comes out is what went in, high-passed,
+    // exactly DELAY samples later.
+    let s = sentence(-20.0, 1.0, 1.0, 4);
+    let settings = Settings {
+        mode: Mode::Always,
+        sensitivity: DEFAULT_SENSITIVITY,
+        clean: false,
+    };
+    let r = run(&s.samples, settings);
+    let expected = high_passed(&s.samples);
+    // The gate opens within its first 5 ms.
+    for i in (DELAY + 240)..s.samples.len() {
+        let (got, want) = (r.output[i], expected[i - DELAY]);
+        assert!((got - want).abs() < 1e-4, "sample {i}: {got} for {want}");
+    }
+    // Cleaned, the speech is where it was: the best match with what went
+    // in lies at the same delay.
+    let cleaned = run(
+        &s.samples,
+        Settings {
+            clean: true,
+            ..settings
+        },
+    );
+    let best = (DELAY - 200..DELAY + 200)
+        .max_by(|a, b| {
+            let c = |lag: usize| -> f64 {
+                expected
+                    .iter()
+                    .zip(&cleaned.output[lag..])
+                    .map(|(x, y)| (*x as f64) * (*y as f64))
+                    .sum()
+            };
+            c(*a).total_cmp(&c(*b))
+        })
+        .unwrap();
+    assert_eq!(best, DELAY);
+    println!(
+        "\ndelay: {} samples, {} ms",
+        DELAY,
+        DELAY * 1000 / RATE as usize
+    );
+}
+
+#[test]
+fn noise_suppression_and_level() {
+    let always = |clean| Settings {
+        mode: Mode::Always,
+        sensitivity: DEFAULT_SENSITIVITY,
+        clean,
+    };
+    let db = |x: f64| 20.0 * x.max(1e-12).log10();
+    let mut table = Table::new(
+        "Noise alone, sent always: level sent (dBFS)",
+        ["", "not cleaned", "cleaned"],
+    );
+    for (name, noise) in [
+        ("bus -20", bus(20.0, -20.0, 2)),
+        ("fan -35", fan(20.0, -35.0, 3)),
+        ("hiss -35", pink(20.0, -35.0, 3)),
+    ] {
+        let raw = run(&noise, always(false));
+        let clean = run(&noise, always(true));
+        let (a, b) = (db(rms(&raw.output)), db(rms(&clean.output)));
+        table.row(name, format!("{a:.1}"), format!("{b:.1}"));
+        // Taken out, but never more than the limit (20 dB) plus a little
+        // for what the high-pass alone took.
+        assert!(b < a - 10.0, "{name}: {a:.1} to {b:.1} dB");
+        assert!(
+            b > a - 21.0,
+            "{name}: {a:.1} to {b:.1} dB, more than the limit"
+        );
+    }
+    table.print();
+
+    // Speech in a quiet room comes through cleaning nearly as it was: the
+    // part of it that is not the original (scaled by the level control)
+    // is far below it.
+    let s = sentence(-26.0, 1.0, 1.0, 5);
+    let raw = run(&s.samples, always(false));
+    let clean = run(&s.samples, always(true));
+    let num: f64 = raw
+        .output
+        .iter()
+        .zip(&clean.output)
+        .map(|(a, b)| (*a as f64) * (*b as f64))
+        .sum();
+    let den: f64 = raw.output.iter().map(|a| (*a as f64).powi(2)).sum();
+    let g = num / den;
+    let err: f64 = raw
+        .output
+        .iter()
+        .zip(&clean.output)
+        .map(|(a, b)| (*b as f64 - g * *a as f64).powi(2))
+        .sum();
+    let sdr = 10.0 * (g * g * den / err.max(1e-30)).log10();
+    println!("\nspeech in a quiet room, cleaned: {sdr:.1} dB of it is the original");
+    assert!(sdr > 15.0, "cleaning changed speech: {sdr:.1} dB");
+
+    // The level control brings a quiet voice up, slowly, and only while
+    // someone speaks.
+    let quiet = talk((0..6).map(|i| sentence(-45.0, 1.0, 1.0, i)).collect(), 0.3);
+    let mut gate = Gate::new(default());
+    let mut levels = Vec::new();
+    for f in quiet.samples.chunks_exact(FRAME) {
+        gate.process(f);
+        levels.push(gate.level_db());
+    }
+    let last = *levels.last().unwrap();
+    println!(
+        "level control after {:.0} s of a voice at -45 dBFS: +{last:.1} dB",
+        quiet.samples.len() as f64 / RATE as f64
+    );
+    assert!(last > 8.0, "a quiet voice was raised by only {last:.1} dB");
+    for w in levels.windows(2) {
+        assert!((w[1] - w[0]).abs() <= 0.2 + 1e-4, "the level jumped");
+    }
+    // Noise alone never moves it.
+    let mut gate = Gate::new(default());
+    for f in bus(20.0, -20.0, 3).chunks_exact(FRAME) {
+        gate.process(f);
+    }
+    assert_eq!(gate.level_db(), 0.0);
+
+    // A loud voice is not clipped by the gain: peaks stay at full scale.
+    let loud = sentence(-8.0, 1.0, 1.0, 6);
+    let r = run(&loud.samples, default());
+    let peak = r.output.iter().fold(0f32, |m, x| m.max(x.abs()));
+    let over = r.output.iter().filter(|x| x.abs() > 0.95).count();
+    println!("loud voice: peak {peak:.3}, {over} samples above 0.95");
+    assert!(peak <= 1.0);
+    assert!(over < 20, "{over} samples near full scale");
+}
+
+#[test]
+fn settings_do_what_they_say() {
+    // Always: typing and a fan are sent, all of them, after the first
+    // few milliseconds.
+    let noise = mix(&typing(6.0, 6.0, -20.0, 3), &fan(6.0, -40.0, 3), 0.0);
+    let always = Settings {
+        mode: Mode::Always,
+        ..default()
+    };
+    let r = run(&noise, always);
+    assert_eq!(r.frames_sent, r.frames);
+    assert!(r.gains[480..noise.len()].iter().all(|g| *g == 1.0));
+    // When I speak: almost none of it.
+    let r = run(&noise, default());
+    assert!(
+        r.frames_sent * 20 < r.frames,
+        "{} of {} frames sent",
+        r.frames_sent,
+        r.frames
+    );
+
+    // Sensitivity: a faint voice opens the most sensitive gate and not the
+    // least; a voice at an ordinary level opens every one.
+    let faint = three_voices(-58.0, 0.5);
+    let sent = |s: u8, x: &[f32]| {
+        run(
+            x,
+            Settings {
+                sensitivity: s,
+                ..default()
+            },
+        )
+        .through(x)
+    };
+    assert!(sent(MAX_SENSITIVITY, &faint.samples) > 0.9);
+    assert!(sent(0, &faint.samples) < 0.1);
+    let normal = three_voices(-26.0, 0.5);
+    for s in 0..=MAX_SENSITIVITY {
+        assert!(sent(s, &normal.samples) > 0.97, "sensitivity {s}");
+    }
+    // In the bus, more sensitivity lets more of a quiet voice through.
+    let speech = three_voices(-38.0, 2.0);
+    let input = over(&speech, &bus(18.0, -20.0, 1));
+    let low = run(
+        &input,
+        Settings {
+            sensitivity: 2,
+            ..default()
+        },
+    )
+    .through(&speech.samples);
+    let high = run(
+        &input,
+        Settings {
+            sensitivity: 10,
+            ..default()
+        },
+    )
+    .through(&speech.samples);
+    println!(
+        "\nbus, voice -38: sent at sensitivity 2: {}, at 10: {}",
+        percent(low),
+        percent(high)
+    );
+    assert!(high > low + 0.2);
+
+    // Settings travel as one number; every number is valid settings.
+    for s in [
+        default(),
+        always,
+        Settings {
+            mode: Mode::Voice,
+            sensitivity: 0,
+            clean: false,
+        },
+        Settings {
+            mode: Mode::Always,
+            sensitivity: MAX_SENSITIVITY,
+            clean: true,
+        },
+    ] {
+        assert_eq!(Settings::unpack(s.pack()), s);
+    }
+    for n in [0, 1, 2, 3, u32::MAX, 0xdead_beef, 0xff00, 255 << 8] {
+        assert!(Settings::unpack(n).sensitivity <= MAX_SENSITIVITY);
+    }
+    // A sensitivity out of range is held to the range.
+    let mut gate = Gate::new(default());
+    gate.set(Settings {
+        sensitivity: 200,
+        ..default()
+    });
+    assert_eq!(gate.settings().sensitivity, MAX_SENSITIVITY);
+}
+
+#[test]
+fn what_it_costs() {
+    let speech = three_voices(-30.0, 1.0);
+    let input = over(&speech, &bus(18.0, -20.0, 1));
+    let mut gate = Gate::new(default());
+    // Once, so that RNNoise and the FFT have made what they keep.
+    gate.process(&input[..FRAME]);
+    let mut worst = std::time::Duration::ZERO;
+    let started = std::time::Instant::now();
+    let mut frames = 0u32;
+    for f in input.chunks_exact(FRAME) {
+        let t = std::time::Instant::now();
+        std::hint::black_box(gate.process(std::hint::black_box(f)));
+        worst = worst.max(t.elapsed());
+        frames += 1;
+    }
+    let mean = started.elapsed() / frames;
+    let build = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    println!(
+        "\ncost ({build} build): {} µs a frame of 20 ms on average, {} µs at worst, {:.2} % of one core",
+        mean.as_micros(),
+        worst.as_micros(),
+        mean.as_secs_f64() / 0.02 * 100.0
+    );
+    // Real time with a wide margin, also in a debug build.
+    let limit = if cfg!(debug_assertions) {
+        10_000
+    } else {
+        2_000
+    };
+    assert!(mean.as_micros() < limit, "{} µs a frame", mean.as_micros());
+}

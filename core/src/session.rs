@@ -1,0 +1,611 @@
+//! One connection to one server: the handshake, then frames both ways.
+//!
+//! The server is not trusted any more than the server trusts a client. It
+//! has to prove its key before it is told anything; if an earlier visit
+//! found another key at this address the connection is refused; and every
+//! signature that passes through is checked. Whatever the server sends,
+//! this ends at worst in [`Event::Closed`], never in a panic, and never
+//! holds more than its queues allow.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use futures_util::{SinkExt, StreamExt};
+use schatter_proto as proto;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+
+use crate::address::Address;
+use crate::error::{Error, Result, brief};
+use crate::identity::{Identity, random_hex};
+use crate::verify;
+use crate::wire::{Action, Frame, Ready, Request};
+
+/// How to connect.
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// `https://host[:port]`, or `http://` for a server without TLS.
+    pub address: String,
+    /// An invite code, for a server this identity is not a member of.
+    pub invite: Option<String>,
+    /// The claim token a server prints at its first start.
+    pub claim: Option<String>,
+    /// The id this server had on an earlier visit. A server is its key: if
+    /// another one answers at this address, the connection is refused with
+    /// [`Error::ServerChanged`]. Keep [`Session::server_id`] after the
+    /// first visit and pass it here from then on.
+    pub expect_server: Option<String>,
+    /// Certificates to trust besides the usual authorities (DER), for a
+    /// server with a certificate of its own making.
+    pub extra_roots: Vec<Vec<u8>>,
+    pub timeouts: Timeouts,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Timeouts {
+    /// For the connection to come up: TCP, TLS and the WebSocket upgrade.
+    pub connect: Duration,
+    /// For each answer of the handshake.
+    pub handshake: Duration,
+    /// How long the server may say nothing at all. It pings every 25
+    /// seconds, so silence means the connection is dead.
+    pub idle: Duration,
+    /// How often this side pings.
+    pub ping: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            connect: Duration::from_secs(15),
+            handshake: Duration::from_secs(15),
+            idle: Duration::from_secs(70),
+            ping: Duration::from_secs(20),
+        }
+    }
+}
+
+impl Options {
+    pub fn new(address: &str) -> Self {
+        Self {
+            address: address.to_owned(),
+            invite: None,
+            claim: None,
+            expect_server: None,
+            extra_roots: Vec::new(),
+            timeouts: Timeouts::default(),
+        }
+    }
+}
+
+/// What a session tells whoever runs it.
+#[derive(Debug, Clone, PartialEq)]
+// Nearly every event is a frame, taken out and matched on at once: a box
+// would cost an allocation each and buy nothing.
+#[allow(clippy::large_enum_variant)]
+pub enum Event {
+    /// A frame from the server, signatures checked: see the `verified`
+    /// fields of [`crate::wire::Message`] and [`Frame::Deleted`].
+    Frame(Frame),
+    /// The server passed on something as someone's that they did not sign
+    /// (`what` is the frame type). It was dropped.
+    Forged { what: &'static str, user: String },
+    /// A frame that could not be read. It was dropped.
+    Unreadable(String),
+    /// The session is over; nothing follows.
+    Closed(Closed),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Closed {
+    /// This side closed it.
+    Local,
+    /// The server closed it, or the network did.
+    Remote(String),
+    /// The server said nothing for too long.
+    Silent,
+}
+
+/// The largest frame taken from a server. `ready` lists every member and
+/// is by far the largest; the server's own bound on what it queues for one
+/// connection is 8 MB.
+const MAX_FRAME: usize = 16 * 1024 * 1024;
+/// Frames waiting to be sent, and events waiting to be taken.
+const QUEUE: usize = 256;
+/// Frames a server may send during the handshake that are not the answer.
+const HANDSHAKE_NOISE: usize = 8;
+/// Unreadable frames in a row before the server is given up on.
+const MAX_UNREADABLE: u32 = 64;
+
+trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+type Ws = WebSocketStream<Box<dyn Io>>;
+
+/// What a session is known by after the handshake.
+#[derive(Debug)]
+struct Shared {
+    identity: Identity,
+    server_id: String,
+    peer: SocketAddr,
+}
+
+/// A connected, logged-in session. Dropping it (and every [`Handle`] made
+/// from it) closes the connection.
+#[derive(Debug)]
+pub struct Session {
+    handle: Handle,
+    events: mpsc::Receiver<Event>,
+}
+
+/// The sending half of a session: cheap to clone, usable from any task.
+#[derive(Debug, Clone)]
+pub struct Handle {
+    shared: Arc<Shared>,
+    requests: mpsc::Sender<Request>,
+}
+
+impl Session {
+    /// Connects, checks the server, logs in. Returns the session and what
+    /// the server says is there.
+    pub async fn connect(identity: &Identity, options: &Options) -> Result<(Session, Ready)> {
+        let address = Address::parse(&options.address)?;
+        let t = options.timeouts;
+        let (mut ws, peer) = tokio::time::timeout(t.connect, open(&address, options))
+            .await
+            .map_err(|_| Error::Timeout("connecting"))??;
+
+        // The server proves its key over a number it could not have known.
+        let nonce = random_hex::<32>()?;
+        send(
+            &mut ws,
+            &Request::Hello {
+                nonce: nonce.clone(),
+            },
+        )
+        .await?;
+        let (info, server_nonce) = match next_frame(&mut ws, t.handshake).await? {
+            Frame::Challenge { v, .. } if v != proto::PROTOCOL_VERSION => {
+                return Err(Error::Version(v));
+            }
+            Frame::Challenge {
+                server,
+                nonce: n,
+                sig,
+                ..
+            } => {
+                let proof = proto::server_proof_payload(&nonce, &n);
+                if !proto::is_hex(&server.id, 64) || !proto::verify(&server.id, &proof, &sig) {
+                    return Err(Error::ServerProof);
+                }
+                (server, n)
+            }
+            Frame::Error { code, message, .. } => return Err(refused(code, message)),
+            _ => return Err(Error::Protocol("no challenge".into())),
+        };
+        if let Some(expected) = &options.expect_server
+            && *expected != info.id
+        {
+            return Err(Error::ServerChanged {
+                expected: brief(expected, 64),
+                found: info.id,
+            });
+        }
+        // The nonce goes into what is signed and must not be able to end a
+        // line there.
+        if !proto::is_hex(&server_nonce, server_nonce.len()) || server_nonce.len() > 128 {
+            return Err(Error::Protocol("the challenge is not a nonce".into()));
+        }
+
+        // The login is signed for this server at this address, so it is
+        // worth nothing to any other.
+        let host = address.host_header();
+        let sig = identity.sign(&proto::auth_payload(&info.id, &host, &server_nonce));
+        let auth = Request::Auth {
+            user: identity.id().to_owned(),
+            sig,
+            name: identity.name.clone(),
+            host,
+            invite: options.invite.clone(),
+            claim: options.claim.clone(),
+        };
+        send(&mut ws, &auth).await?;
+        let ready = match next_frame(&mut ws, t.handshake).await? {
+            Frame::Ready(ready) => *ready,
+            Frame::Error { code, message, .. } => return Err(refused(code, message)),
+            _ => return Err(Error::Protocol("no answer to the login".into())),
+        };
+        if ready.server.id != info.id {
+            return Err(Error::Protocol("the server changed its id".into()));
+        }
+        if ready.me.id != identity.id() {
+            return Err(Error::Protocol("logged in as someone else".into()));
+        }
+
+        let shared = Arc::new(Shared {
+            identity: identity.clone(),
+            server_id: info.id,
+            peer,
+        });
+        let (requests, request_rx) = mpsc::channel(QUEUE);
+        let (event_tx, events) = mpsc::channel(QUEUE);
+        tokio::spawn(run(ws, shared.clone(), request_rx, event_tx, t));
+        Ok((
+            Session {
+                handle: Handle { shared, requests },
+                events,
+            },
+            ready,
+        ))
+    }
+
+    /// The next event. After [`Event::Closed`], and only then, `None`.
+    ///
+    /// Events have to be taken: while they are not, nothing more is read
+    /// from the server, which in the end closes a connection that takes
+    /// nothing.
+    pub async fn next(&mut self) -> Option<Event> {
+        self.events.recv().await
+    }
+
+    pub fn handle(&self) -> Handle {
+        self.handle.clone()
+    }
+}
+
+impl std::ops::Deref for Session {
+    type Target = Handle;
+    fn deref(&self) -> &Handle {
+        &self.handle
+    }
+}
+
+impl Handle {
+    /// The server's id: its public key. Keep it, and pass it as
+    /// [`Options::expect_server`] the next time.
+    pub fn server_id(&self) -> &str {
+        &self.shared.server_id
+    }
+
+    /// The id this session is logged in as.
+    pub fn user_id(&self) -> &str {
+        self.shared.identity.id()
+    }
+
+    /// The network address the server was reached at.
+    pub fn peer_addr(&self) -> SocketAddr {
+        self.shared.peer
+    }
+
+    /// Sends a frame as it is. Waits while the queue is full; fails once
+    /// the session is closed.
+    pub async fn request(&self, request: Request) -> Result<()> {
+        self.requests.send(request).await.map_err(|_| Error::Closed)
+    }
+
+    /// Writes a message into a channel; returns its id. `meta` is compact
+    /// JSON next to the text (what it replies to, its files), signed with it.
+    pub async fn say(&self, channel: &str, content: &str, meta: Option<&str>) -> Result<String> {
+        let id = new_id()?;
+        let ts = now_ms();
+        check_line(channel)?;
+        if let Some(meta) = meta {
+            check_line(meta)?;
+        }
+        let server = self.server_id();
+        let payload = match meta {
+            None => proto::message_payload(server, channel, &id, ts, content),
+            Some(meta) => proto::message_payload_v2(server, channel, &id, ts, meta, content),
+        };
+        self.request(Request::Send {
+            channel: channel.to_owned(),
+            id: id.clone(),
+            ts,
+            content: content.to_owned(),
+            meta: meta.map(str::to_owned),
+            sig: self.shared.identity.sign(&payload),
+        })
+        .await?;
+        Ok(id)
+    }
+
+    /// Replaces the text of one's own message.
+    pub async fn edit(
+        &self,
+        channel: &str,
+        id: &str,
+        content: &str,
+        meta: Option<&str>,
+    ) -> Result<()> {
+        check_line(channel)?;
+        check_line(id)?;
+        if let Some(meta) = meta {
+            check_line(meta)?;
+        }
+        let ts = now_ms();
+        let payload = proto::edit_payload(
+            self.server_id(),
+            channel,
+            id,
+            ts,
+            meta.unwrap_or(""),
+            content,
+        );
+        self.request(Request::Edit {
+            channel: channel.to_owned(),
+            id: id.to_owned(),
+            ts,
+            content: content.to_owned(),
+            meta: meta.map(str::to_owned),
+            sig: self.shared.identity.sign(&payload),
+        })
+        .await
+    }
+
+    /// Adds (`on`) or takes back a reaction.
+    pub async fn react(&self, channel: &str, id: &str, emoji: &str, on: bool) -> Result<()> {
+        check_line(channel)?;
+        check_line(id)?;
+        check_line(emoji)?;
+        let ts = now_ms();
+        let payload = proto::react_payload(self.server_id(), channel, id, ts, on, emoji);
+        self.request(Request::React {
+            channel: channel.to_owned(),
+            id: id.to_owned(),
+            emoji: emoji.to_owned(),
+            on,
+            ts,
+            sig: self.shared.identity.sign(&payload),
+        })
+        .await
+    }
+
+    /// Deletes a message: one's own, or as a moderator.
+    pub async fn delete(&self, channel: &str, id: &str) -> Result<()> {
+        check_line(channel)?;
+        check_line(id)?;
+        let ts = now_ms();
+        let payload = proto::delete_payload(self.server_id(), channel, id, ts);
+        self.request(Request::Delete {
+            channel: channel.to_owned(),
+            id: id.to_owned(),
+            ts,
+            sig: self.shared.identity.sign(&payload),
+        })
+        .await
+    }
+
+    /// States an action that changes the server; returns its id, which the
+    /// server confirms with `acted` or refuses with an `error` that refers
+    /// to it.
+    pub async fn act(&self, action: &Action) -> Result<String> {
+        let id = new_id()?;
+        let ts = now_ms();
+        let act = serde_json::to_string(action).map_err(|_| Error::Invalid("the action"))?;
+        check_line(&act)?;
+        let payload = proto::act_payload(self.server_id(), &id, ts, &act);
+        self.request(Request::Act {
+            id: id.clone(),
+            ts,
+            act,
+            sig: self.shared.identity.sign(&payload),
+        })
+        .await?;
+        Ok(id)
+    }
+}
+
+/// An id for a message or an action: 20 hex digits nobody else will pick.
+fn new_id() -> Result<String> {
+    random_hex::<10>()
+}
+
+/// The clock, held to what a server takes.
+fn now_ms() -> i64 {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    i64::try_from(ms)
+        .unwrap_or(proto::MAX_TIME_MS)
+        .min(proto::MAX_TIME_MS)
+}
+
+/// Every signed string is lines; only the text of a message, which comes
+/// last, may hold one. A field with a newline would say something else to
+/// whoever checks the signature.
+fn check_line(field: &str) -> Result<()> {
+    if field.contains(['\n', '\r']) {
+        return Err(Error::Invalid("a line break where none may be"));
+    }
+    Ok(())
+}
+
+fn refused(code: String, message: String) -> Error {
+    Error::Refused {
+        code: brief(&code, 64),
+        message: brief(&message, 300),
+    }
+}
+
+/// TCP, then TLS where the address says so, then the WebSocket upgrade.
+async fn open(address: &Address, options: &Options) -> Result<(Ws, SocketAddr)> {
+    let net = |e: std::io::Error| Error::Network(brief(&e.to_string(), 200));
+    let tcp = TcpStream::connect((address.host.as_str(), address.port))
+        .await
+        .map_err(net)?;
+    let peer = tcp.peer_addr().map_err(net)?;
+    // Small frames should not wait for more to come.
+    let _ = tcp.set_nodelay(true);
+    let io: Box<dyn Io> = if address.tls {
+        Box::new(crate::tls::connect(tcp, &address.host, &options.extra_roots).await?)
+    } else {
+        Box::new(tcp)
+    };
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_FRAME))
+        .max_frame_size(Some(MAX_FRAME));
+    let (ws, _) = tokio_tungstenite::client_async_with_config(address.ws_url(), io, Some(config))
+        .await
+        .map_err(|e| Error::Network(brief(&e.to_string(), 200)))?;
+    Ok((ws, peer))
+}
+
+async fn send(ws: &mut Ws, request: &Request) -> Result<()> {
+    let text = serde_json::to_string(request).map_err(|_| Error::Invalid("the frame"))?;
+    ws.send(WsMessage::Text(text.into()))
+        .await
+        .map_err(|e| Error::Network(brief(&e.to_string(), 200)))
+}
+
+/// The next frame of the handshake that says something.
+async fn next_frame(ws: &mut Ws, within: Duration) -> Result<Frame> {
+    let read = async {
+        for _ in 0..HANDSHAKE_NOISE {
+            match ws.next().await {
+                None => return Err(Error::Closed),
+                Some(Err(e)) => return Err(Error::Network(brief(&e.to_string(), 200))),
+                Some(Ok(WsMessage::Text(text))) => match Frame::parse(text.as_str()) {
+                    Ok(Frame::Unknown) => {}
+                    Ok(frame) => return Ok(frame),
+                    Err(why) => return Err(Error::Protocol(why)),
+                },
+                Some(Ok(WsMessage::Close(_))) => return Err(Error::Closed),
+                Some(Ok(_)) => {}
+            }
+        }
+        Err(Error::Protocol("no answer".into()))
+    };
+    tokio::time::timeout(within, read)
+        .await
+        .map_err(|_| Error::Timeout("the handshake"))?
+}
+
+/// The life of a session after the handshake.
+async fn run(
+    mut ws: Ws,
+    shared: Arc<Shared>,
+    mut requests: mpsc::Receiver<Request>,
+    events: mpsc::Sender<Event>,
+    t: Timeouts,
+) {
+    let mut ping = tokio::time::interval(t.ping);
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut unreadable = 0u32;
+    // When the server was last heard from: anything counts, a pong too.
+    let mut heard = tokio::time::Instant::now();
+    let closed = loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(heard + t.idle) => break Closed::Silent,
+            received = ws.next() => {
+                let message = match received {
+                    None => break Closed::Remote("the connection ended".into()),
+                    Some(Err(e)) => break Closed::Remote(brief(&e.to_string(), 200)),
+                    Some(Ok(message)) => message,
+                };
+                heard = tokio::time::Instant::now();
+                let text = match message {
+                    WsMessage::Text(text) => text,
+                    WsMessage::Close(_) => break Closed::Remote("closed by the server".into()),
+                    // Pings are answered by the library; nothing else is
+                    // part of the protocol.
+                    _ => continue,
+                };
+                let event = match Frame::parse(text.as_str()) {
+                    Ok(Frame::Unknown) => continue,
+                    Ok(frame) => {
+                        unreadable = 0;
+                        check(&shared.server_id, frame)
+                    }
+                    Err(why) => {
+                        unreadable += 1;
+                        if unreadable > MAX_UNREADABLE {
+                            break Closed::Remote("nothing the server says can be read".into());
+                        }
+                        Event::Unreadable(why)
+                    }
+                };
+                if events.send(event).await.is_err() {
+                    break Closed::Local;
+                }
+            }
+            request = requests.recv() => {
+                // Every handle is gone: nobody is left to speak or listen.
+                let Some(request) = request else { break Closed::Local };
+                let Ok(text) = serde_json::to_string(&request) else { continue };
+                if let Err(closed) = write(&mut ws, WsMessage::Text(text.into()), t.idle).await {
+                    break closed;
+                }
+            }
+            _ = ping.tick() => {
+                if let Err(closed) = write(&mut ws, WsMessage::Ping(Default::default()), t.idle).await {
+                    break closed;
+                }
+            }
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(1), ws.close(None)).await;
+    let _ = events.send(Event::Closed(closed)).await;
+}
+
+/// Writes one message. A server that takes nothing makes a write wait; it
+/// may not wait longer than the server may be silent.
+async fn write(
+    ws: &mut Ws,
+    message: WsMessage,
+    within: Duration,
+) -> std::result::Result<(), Closed> {
+    match tokio::time::timeout(within, ws.send(message)).await {
+        Err(_) => Err(Closed::Silent),
+        Ok(Err(e)) => Err(Closed::Remote(brief(&e.to_string(), 200))),
+        Ok(Ok(())) => Ok(()),
+    }
+}
+
+/// Checks the signatures a frame carries and says so in it; what is passed
+/// on as someone's without their signature is not passed on.
+fn check(server_id: &str, mut frame: Frame) -> Event {
+    match &mut frame {
+        Frame::Message { m } => m.verified = verify::message(server_id, m),
+        Frame::History { messages, .. } | Frame::Messages { messages, .. } => {
+            for m in messages {
+                m.verified = verify::message(server_id, m);
+            }
+        }
+        Frame::Reaction {
+            channel,
+            id,
+            user,
+            emoji,
+            on,
+            ts,
+            sig,
+        } => {
+            if !verify::reaction(server_id, channel, id, user, emoji, *on, *ts, sig) {
+                return Event::Forged {
+                    what: "reaction",
+                    user: brief(user, 64),
+                };
+            }
+        }
+        Frame::Deleted {
+            channel,
+            id,
+            by,
+            ts,
+            sig,
+            verified,
+        } => *verified = verify::deleted(server_id, channel, id, by, *ts, sig),
+        Frame::Audit { entries, .. } => {
+            for e in entries {
+                e.verified = verify::audit(server_id, e);
+            }
+        }
+        _ => {}
+    }
+    Event::Frame(frame)
+}
