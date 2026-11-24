@@ -986,7 +986,7 @@ Roughly in order. Each step is usable on its own.
    key, server keys verified directly instead of via certificate
    authorities, a macOS package, mobile apps. A program that loads no
    code from servers and has no browser inside is begun as `native/` (Rust,
-   GPUI; 0.1.0-rc.2 does what the web client does, in its design, on Linux
+   GPUI; 0.1.0 does what the web client does, in its design, on Linux
    and built for Windows); still to come there: push to talk while another
    program is in front, the OS keychain, server keys verified directly
    (Known gap 17), and macOS.

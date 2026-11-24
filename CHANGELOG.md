@@ -3,6 +3,39 @@
 The version number belongs to the desktop app. The web client is served by
 the server and gets the same changes as soon as the server is updated.
 
+## 0.1.3 (2026-11-24)
+
+**Native client 0.1.0**
+- Schatter as a program written in Rust, without a browser inside: text,
+  voice and screen sharing, in the web client's design, for Linux (X11 and
+  Wayland). The server offers it for download next to the desktop app and
+  it says when a newer release is there.
+
+**Direct messages**
+- Archived conversations are kept by the server, so the archive is the
+  same on every device. What was archived in the browser before carries
+  over by itself.
+
+**Language**
+- The web client and the desktop app speak English and German.
+
+**Voice and screen sharing**
+- The sound of a shared screen can be turned up to 200 %.
+- A voice fault says what happened and what to do.
+- Listening only and a moderator's mute are two different things.
+- Someone who was deafened for a long time hears the others again at once.
+
+**Chat**
+- Scrolling back reaches the first message.
+- Reply previews and reaction counts are checked against what was signed.
+- Every entry of the audit log reads as a sentence, and moderators can page
+  through all of it.
+
+**Server**
+- HTTPS is TLS 1.3 only.
+- A refused name says why.
+- Two moderators revoking one invite at once are logged once.
+
 ## 0.1.2 (2026-11-19)
 
 **Direct messages**

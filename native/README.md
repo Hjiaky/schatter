@@ -3,9 +3,8 @@
 Schatter as a desktop program written in Rust: text, voice and screen
 sharing, without a browser inside. It looks and works like the web client
 (the same themes, layout, words in English and German, and features) and
-talks to the same servers. Version **0.1.0-rc.2**: a release candidate, to
-be tried by people on real desktops before it is called 0.1. What it does
-and does not do yet is in [RELEASE.md](RELEASE.md).
+talks to the same servers. Version **0.1.0**. What it does and does not do yet is in
+[RELEASE.md](RELEASE.md).
 
 ![The native client watching a screen shared from a browser](screenshot.png)
 

@@ -1,4 +1,14 @@
-# 0.1.0-rc.2
+# 0.1.0
+
+The first release of the native client: 0.1.0-rc.2, below, with what a
+review of the whole repository found fixed (PipeWire 0.9, so it builds
+against PipeWire 1.5 and later; an exported identity readable only by its
+owner; notifications that show text and never markup; a ceiling of its own
+for downloads; an imported name checked; a late failure of an old share
+ending no newer one; its Start menu entry apart from the Electron app's).
+The list under "Not tried" still holds.
+
+## 0.1.0-rc.2
 
 The second release candidate of the native client. Since rc.1 it looks
 and works like the web client. It has the web client's themes, its layout
