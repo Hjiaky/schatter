@@ -4,6 +4,7 @@
   import { applyTheme, followTheme } from './lib/themes';
   import Chat from './components/Chat.svelte';
   import ConnState from './components/ConnState.svelte';
+  import GamePanel from './components/GamePanel.svelte';
   import Dialogs from './components/Dialogs.svelte';
   import Members from './components/Members.svelte';
   import Pokes from './components/Pokes.svelte';
@@ -52,6 +53,7 @@
     class:nav-open={app.drawer === 'nav'}
     class:members-open={app.drawer === 'members'}
     class:members-hidden={app.settings.data.membersFolded || !conn || conn.status !== 'ready'}
+    class:gaming={app.game !== null}
   >
     <div class="nav">
       <ServerRail />
@@ -68,6 +70,13 @@
       {/if}
     </main>
 
+    {#if app.game}
+      <aside class="game-panel">
+        {#key app.game}
+          <GamePanel game={app.game} />
+        {/key}
+      </aside>
+    {/if}
     {#if conn && conn.status === 'ready'}
       <aside class="members">
         <Members {conn} />
@@ -155,11 +164,47 @@
     display: none;
   }
 
+  /* A game takes the place of the members, who lie over the channel when asked for. */
+  .gaming {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .game-panel {
+    /* What the window spares after the sidebar and a channel still worth reading, within reason. */
+    width: clamp(480px, calc(100vw - 700px), 1100px);
+    min-height: 0;
+    overflow: auto;
+  }
+  .gaming .members {
+    display: none;
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: var(--z-drawer);
+    animation: slide-left var(--dur) var(--ease);
+  }
+  .gaming.members-open .members {
+    display: block;
+  }
+  .gaming.members-open .veil {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-scrim);
+    background: var(--veil);
+    border-radius: 0;
+  }
+
   .veil {
     display: none;
   }
 
   @media (max-width: 1040px) {
+    /* No room beside the channel: the game lies over it, closed with its button. */
+    .game-panel {
+      position: absolute;
+      inset: 0 0 0 auto;
+      width: min(100%, 720px);
+      z-index: var(--z-drawer);
+    }
     .members {
       display: none;
       position: absolute;

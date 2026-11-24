@@ -8,6 +8,8 @@ import {
   HISTORY_PAGE,
   MAX_CONTENT_LEN,
   MAX_POKE_LEN,
+  MAX_TABLE_DATA,
+  MAX_TABLE_USERS,
   messagePayload,
   messagePayloadV2,
   PROTOCOL_VERSION,
@@ -189,6 +191,7 @@ function encodeMeta(fields: MetaFields): string | undefined {
   if (fields.here) out.here = true;
   if (fields.files?.length) out.files = fields.files;
   if (fields.dir && fields.dir !== '/') out.dir = fields.dir;
+  if (fields.game) out.game = fields.game;
   return Object.keys(out).length > 0 ? JSON.stringify(out) : undefined;
 }
 
@@ -257,6 +260,12 @@ export interface ConnHooks {
   onVoiceState(conn: ServerConn, state: VoiceState, prev: VoiceState | undefined): void;
   /** Someone asks for our attention. */
   onPoke(conn: ServerConn, poke: Poke): void;
+  /** Who sits at a table we asked to sit at; none: it is over for us. */
+  onTable(conn: ServerConn, id: string, channel: string, users: string[]): void;
+  /** What someone seated at a table of ours sent there. */
+  onTableData(conn: ServerConn, id: string, from: string, data: Uint8Array): void;
+  /** The server refused something about a table of ours. */
+  onTableError(conn: ServerConn, id: string, message: string): void;
   /** Whether photos lose their location data before an upload. */
   stripLocation(): boolean;
 }
@@ -272,6 +281,8 @@ export interface Poke {
 
 /** Pokes shown at once; an older one gives way to a newer. */
 const MAX_POKES_SHOWN = 4;
+/** Tables a connection may hear of at once, as the core keeps; a server seats a member at four. */
+const MAX_TABLES = 16;
 /** Poke ids remembered, so that one passed on again rings once. */
 const MAX_POKES_SEEN = 200;
 
@@ -418,6 +429,8 @@ export class ServerConn {
   private verifyQueue: { channel: string; id: string }[] = [];
   private verifyScheduled = false;
   private sendTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** The tables this connection asked to sit at, and who the server last said sits there. */
+  private tables = new Map<string, string[]>();
   /** The messages on screen whose reaction counts are still the server's word, the first one first. */
   private reactWanted: { channel: string; ids: string[] } = { channel: '', ids: [] };
   /** The one whose signed reactions are being fetched or checked; one at a time. */
@@ -734,6 +747,7 @@ export class ServerConn {
 
   private onClosed(): void {
     // Whatever was asked for on this connection and not answered will not be.
+    this.tables.clear();
     this.invitePending = null;
     this.inviteAsked = null;
     const wasReady = this.phase === 'ready';
@@ -1094,6 +1108,11 @@ export class ServerConn {
           break;
         }
         if (msg.ref && msg.ref === this.leaveId) this.leaveId = null;
+        if (msg.ref && this.tables.has(msg.ref)) {
+          this.tables.delete(msg.ref);
+          this.hooks.onTableError(this, msg.ref, msg.message || msg.code);
+          break;
+        }
         if (msg.ref && this.pokesSent.has(msg.ref)) {
           const to = this.pokesSent.get(msg.ref)!;
           this.pokesSent.delete(msg.ref);
@@ -1150,9 +1169,82 @@ export class ServerConn {
         }
         this.notice = msg.message || msg.code;
         break;
+      case 'table':
+        this.onTable(msg.id, msg.channel, msg.users);
+        break;
+      case 'table_data':
+        this.onTableData(msg.id, msg.from, msg.data);
+        break;
       default:
         break;
     }
+  }
+
+  // ------------------------------------------------------------------ tables
+
+  /**
+   * Sits down at table `id` of `channel`. Of the tables asked for (16 at
+   * most, as the core keeps) the server's word is taken; of any other,
+   * nothing.
+   */
+  tableJoin(id: string, channel: string): boolean {
+    if (!this.has('table')) return false;
+    if (this.tables.size >= MAX_TABLES && !this.tables.has(id)) return false;
+    if (!this.tables.has(id)) this.tables.set(id, []);
+    return this.send({ t: 'table_join', id, channel });
+  }
+
+  tableLeave(id: string): void {
+    if (!this.tables.delete(id)) return;
+    this.send({ t: 'table_leave', id });
+  }
+
+  /** Sends `data` (1 to 4096 bytes) to everyone at table `id`, oneself included. */
+  tableSend(id: string, data: Uint8Array): boolean {
+    if (!this.tables.has(id) || data.length === 0 || data.length > MAX_TABLE_DATA) return false;
+    let binary = '';
+    for (const b of data) binary += String.fromCharCode(b);
+    return this.send({ t: 'table_send', id, data: btoa(binary) });
+  }
+
+  /** Who sits at a table: held to what a table can be, as the core holds it. */
+  private onTable(id: string, channel: string, users: string[]): void {
+    if (!this.tables.has(id)) return;
+    const sound =
+      Array.isArray(users) &&
+      users.length <= MAX_TABLE_USERS &&
+      users.every((u) => typeof u === 'string' && /^[0-9a-f]{64}$/.test(u)) &&
+      new Set(users).size === users.length;
+    if (!sound || typeof channel !== 'string') {
+      console.warn('a table that cannot be');
+      return;
+    }
+    if (users.length === 0) this.tables.delete(id);
+    else this.tables.set(id, users);
+    this.hooks.onTable(this, id, channel, users);
+  }
+
+  /** Data at a table: only from someone the server said sits there, and only what decodes. */
+  private onTableData(id: string, from: string, data: string): void {
+    const seats = this.tables.get(id);
+    if (!seats) return;
+    if (!seats.includes(from)) {
+      console.warn('the server passed on table data that nobody seated sent');
+      return;
+    }
+    let bytes: Uint8Array | null = null;
+    if (typeof data === 'string' && data.length <= Math.ceil(MAX_TABLE_DATA / 3) * 4) {
+      try {
+        bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+      } catch {
+        bytes = null;
+      }
+    }
+    if (!bytes || bytes.length === 0 || bytes.length > MAX_TABLE_DATA) {
+      console.warn('table data that does not read');
+      return;
+    }
+    this.hooks.onTableData(this, id, from, bytes);
   }
 
   private onChallenge(msg: Extract<ServerMsg, { t: 'challenge' }>): void {
@@ -2561,6 +2653,16 @@ export class ServerConn {
 
   setMemberInvites(on: boolean): void {
     this.act({ k: 'server_update', invites_by: on ? 'member' : 'mod' });
+  }
+
+  /** Whether we may switch tables on and off here. */
+  get canSwitchTables(): boolean {
+    return this.canManage && this.has('table_switch');
+  }
+
+  /** Tables on or off; the server says what it can do now to everyone. */
+  setTables(on: boolean): void {
+    this.act({ k: 'tables', on });
   }
 
   loadInvites(): void {

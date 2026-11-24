@@ -212,6 +212,8 @@ export type Action =
   | { k: 'group_delete'; id: string }
   | { k: 'group_member'; group: string; user: string; on: boolean }
   | { k: 'server_update'; name?: string; invites_by?: 'mod' | 'member' }
+  /** Tables (the relay of games) on or off: owner and admins, where the server lists `table_switch`. */
+  | { k: 'tables'; on: boolean }
   /** `from` is where the file is now: folder and name as one string (`/maps/a.zip`). */
   | { k: 'file_move'; file: string; from: string; folder: string; name: string }
   | { k: 'file_delete'; file: string; name: string };
@@ -269,6 +271,8 @@ export interface MetaFields {
   files?: MetaFile[];
   /** Folder the files start in; `/` when missing. */
   dir?: string;
+  /** An invitation to a game at a table (`game/invitation.ts` reads it). */
+  game?: { v: number; name: string; wasm: string; table: string; channel: string; seats: number };
 }
 
 /** A file as the author signed it. */
@@ -433,7 +437,12 @@ export type ClientMsg =
   | { t: 'voice_state'; muted: boolean; deafened: boolean }
   | { t: 'screen_start'; audio: boolean }
   | { t: 'screen_stop' }
-  | { t: 'screen_watch'; user: string; watch: boolean };
+  | { t: 'screen_watch'; user: string; watch: boolean }
+  /** Sit down at a table (feature `table`), making it if there is none, bound to `channel`. */
+  | { t: 'table_join'; id: string; channel: string }
+  | { t: 'table_leave'; id: string }
+  /** Base64 of at most `MAX_TABLE_DATA` bytes, to everyone at the table, oneself included. */
+  | { t: 'table_send'; id: string; data: string };
 
 export type ServerMsg =
   | { t: 'challenge'; v: number; server: ServerInfo; nonce: string; sig: string }
@@ -493,7 +502,15 @@ export type ServerMsg =
   | { t: 'voice_answer'; sdp: string }
   | { t: 'voice_offer'; sdp: string; screen?: ScreenSlots }
   | { t: 'screen_codecs'; accepts: string[] }
-  | { t: 'voice_closed'; reason: string };
+  | { t: 'voice_closed'; reason: string }
+  /** Who sits at a table this client asked to sit at, in the order they sat down; none: it is over. */
+  | { t: 'table'; id: string; channel: string; users: string[] }
+  /** What `from` sent to a table; `from` is the server's word, `data` base64. */
+  | { t: 'table_data'; id: string; from: string; data: string };
+
+/** Bytes in one message at a table, and people at one (`core/src/wire.rs`). */
+export const MAX_TABLE_DATA = 4096;
+export const MAX_TABLE_USERS = 16;
 
 export const PROTOCOL_VERSION = 1;
 export const MAX_NAME_LEN = 32;
@@ -641,6 +658,14 @@ export const reactPayload = (
   on: boolean,
   emoji: string,
 ) => `schatter-react-v1\n${serverId}\n${channelId}\n${msgId}\n${ts}\n${on ? '+' : '-'}\n${emoji}`;
+
+/**
+ * A message of a game at a table (`proto::game_payload`). The client's game
+ * host signs it, never the game: only the SHA-256 of the game's bytes (hex)
+ * is in what is signed. `n` counts the sender's messages at this table from 1.
+ */
+export const gamePayload = (serverId: string, tableId: string, moduleSha256: string, n: bigint | number, dataSha256: string) =>
+  `schatter-game-v1\n${serverId}\n${tableId}\n${moduleSha256}\n${n}\n${dataSha256}`;
 
 /** A poke names who it is for, so a server cannot hand it to someone else. */
 export const pokePayload = (serverId: string, to: string, pokeId: string, ts: number, text: string) =>

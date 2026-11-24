@@ -1075,6 +1075,76 @@ try {
   await olivia.unroute('**/api/info');
   step('the settings name the version; a newer client on the server is announced');
 
+  // Pool at a table. The module runs in every browser at the table, and a shot comes to
+  // rest alike in each: the break gives the hash the desktop program's engine gives it
+  // (client/scripts/game.check.mjs holds both to it).
+  const panel = (page) => page.getByTestId('game-panel');
+  const settled = async (page, n) =>
+    page.locator(`[data-testid="game-panel"][data-settled^="settled ${n} "]`).getAttribute('data-settled', { timeout: 30000 });
+  const trace = (page) => page.evaluate(() => window.__schatter.gameTrace.join('\n'));
+  for (const page of [olivia, gus, mei]) await page.getByTestId('channel-general').click();
+  await gus.getByTestId('games').getByText('Games with others are switched off on this server.').waitFor();
+  if (await gus.getByTestId('tables-on').count()) throw new Error('a member is offered to switch tables on');
+  await olivia.getByTestId('tables-on').click();
+  for (const page of [olivia, gus, mei]) await page.getByTestId('game-invite').waitFor();
+  step('the owner switches tables on where games were off; a member is only told they are off');
+
+  await olivia.getByTestId('game-invite').click();
+  await olivia.getByTestId('game-waiting').waitFor();
+  const invitation = (page) => page.getByTestId('game-invitation').last();
+  await invitation(olivia).getByText('Your invitation.').waitFor();
+  await invitation(gus).getByTestId('game-join').click();
+  await olivia.locator('[data-testid="game-panel"][data-turn="0"]').waitFor();
+  await gus.getByText('Pool with Olivia').waitFor();
+  await invitation(mei).getByTestId('game-join').click();
+  await mei.getByText('Watching pool: Olivia, Gus').waitFor();
+  await invitation(gus).getByText('You are at this table.').waitFor();
+  await shot(olivia, 'pool');
+  step('an invitation to pool seats the one who joins; who comes after the two players watches');
+
+  // Olivia breaks with full power, from the keys.
+  await panel(olivia).focus();
+  for (let i = 0; i < 8; i++) await olivia.keyboard.press('ArrowUp');
+  await olivia.keyboard.press(' ');
+  const breaks = await Promise.all([olivia, gus, mei].map((page) => settled(page, 1)));
+  if (breaks.some((b) => b !== 'settled 1 5131ca40ad22c0c7')) throw new Error(`the break came to rest differently: ${breaks}`);
+  step('a break comes to rest alike in every browser at the table, as in the desktop program');
+
+  // Gus aims with the pointer at the far end, presses and pulls back; Mei hears nothing of it.
+  await mei.getByTestId('game-sound').click();
+  await mei.getByTestId('game-sound').getByText('Sound off').waitFor();
+  await gus.locator('[data-testid="game-panel"][data-turn="1"]').waitFor();
+  const felt = await gus.locator('[data-testid="game-panel"] canvas').boundingBox();
+  const aim = { x: felt.x + felt.width * 0.8, y: felt.y + felt.height * 0.45 };
+  await gus.mouse.move(aim.x, aim.y);
+  await gus.mouse.down();
+  await gus.mouse.move(aim.x - felt.width * 0.15, aim.y, { steps: 8 });
+  await gus.mouse.up();
+  const seconds = await Promise.all([olivia, gus, mei].map((page) => settled(page, 2)));
+  if (new Set(seconds).size !== 1) throw new Error(`the second shot came to rest differently: ${seconds}`);
+  const klacks = await trace(olivia);
+  if (!/^game sound cue \d+$/m.test(klacks) || !/^game sound ball \d+$/m.test(klacks)) throw new Error(`no klack heard:\n${klacks}`);
+  const unheard = await trace(mei);
+  if (!/^game sound cue \d+ off$/m.test(unheard) || /^game sound \w+ \d+$/m.test(unheard.split('game sounds off')[1])) {
+    throw new Error(`sounds switched off are heard:\n${unheard}`);
+  }
+  step('a shot aimed with the pointer comes to rest alike everywhere, heard where the sound is on');
+
+  // Switching tables off ends the game everywhere, and says why.
+  await olivia.getByTestId('server-menu').click();
+  await olivia.getByTestId('menu-rename').click();
+  await olivia.getByTestId('tables-switch').uncheck();
+  await olivia.keyboard.press('Escape');
+  for (const page of [olivia, gus, mei]) {
+    await page.getByTestId('game-status').getByText('Games were switched off on this server. The game ended.').waitFor();
+  }
+  await invitation(gus).getByText('Games are switched off on this server.').waitFor();
+  for (const page of [olivia, gus, mei]) {
+    await page.getByTestId('game-panel-close').click();
+    await panel(page).waitFor({ state: 'detached' });
+  }
+  step('switching tables off ends the game for everyone at the table, with the reason');
+
   await olivia.getByTestId('channel-Lounge').click();
   await connected(olivia);
   await gus.getByTestId('channel-Lounge').click();

@@ -130,7 +130,8 @@ Nothing the web client does is missing. Where they differ:
   lost connection or a missed message ends the game (nothing catches up
   yet); someone who joins after the two players watches only from what
   arrives after them, and stops at the first gap; no result posted, no
-  clock per turn. The web client has no games.
+  clock per turn. The web client plays the same pool at the same tables,
+  and switches them on and off.
 
 ## Known to be wrong
 

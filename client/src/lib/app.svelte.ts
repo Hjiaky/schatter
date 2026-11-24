@@ -8,6 +8,9 @@ import { LocalSounds } from './sounds.svelte';
 import { Settings } from './settings.svelte';
 import { cleanName, loadJson, parseHashParams, parseServerAddress, saveJson, preparePicture } from './util';
 import { Voice } from './voice.svelte';
+import { createIdentity } from './identity';
+import { GameSession, loadPool } from './game/session.svelte';
+import { POOL_SEATS, newTableId, poolInvitation } from './game/invitation';
 
 const SERVERS_KEY = 'schatter.servers';
 const ACTIVE_KEY = 'schatter.active';
@@ -50,6 +53,19 @@ export class App {
   /** Which side panel is open as an overlay on narrow screens. */
   drawer = $state<'none' | 'nav' | 'members'>('none');
   started = false;
+  /** A game in this window: two at it, or a table on a server. One at a time. */
+  game = $state<GameSession | null>(null);
+  /** Whether games are heard (for as long as the page is open). */
+  gameSound = $state(true);
+  /** The pool module's SHA-256, once it is loaded: which invitations this client can take up. */
+  poolHash = $state<string | null>(null);
+  /** The table this client sits at, on one server, and who the server last said sits there. */
+  /** Whether each server had tables when it last said what it can do. */
+  private tablesOn = new WeakMap<ServerConn, boolean>();
+  private atTable = $state.raw<{ conn: ServerConn; id: string; channel: string; users: string[] } | null>(null);
+  private gameStarting = false;
+  /** What games did, newest last (the browser test reads it). */
+  gameTrace: string[] = [];
 
   private hooks: ConnHooks = {
     identity: () => this.identity,
@@ -62,8 +78,22 @@ export class App {
       // The picture kept here is this identity's: a server that has none of us yet gets it.
       if (this.avatar && !conn.me?.avatar) conn.setAvatar(this.avatar);
     },
-    onDisconnected: (conn) => this.voice.onConnDisconnected(conn),
-    onInfo: () => this.persistServers(),
+    onDisconnected: (conn) => {
+      this.voice.onConnDisconnected(conn);
+      // Messages missed meanwhile cannot be caught up yet: the game would stop at the gap.
+      if (this.atTable?.conn === conn) this.tableGone(t('games.ended.lost'));
+    },
+    onInfo: (conn) => {
+      this.persistServers();
+      const on = conn.has('table');
+      const was = this.tablesOn.get(conn);
+      this.tablesOn.set(conn, on);
+      if (on || was === false) return;
+      if (this.atTable?.conn === conn) this.tableGone(t('games.ended.off'));
+      // Said in these words even if the table's end came first: it is the reason.
+      const game = this.game;
+      if (game?.where.k === 'table' && game.where.base === conn.base) game.endBecause(t('games.ended.off'));
+    },
     onUnseen: (conn, m, ping) => this.notify(conn, m, ping),
     onEphemeral: (conn, e) => this.notifyEphemeral(conn, e),
     onLeft: (conn) => this.removeServer(conn.base),
@@ -74,6 +104,14 @@ export class App {
     onVoiceRefused: (conn, what, message) => this.voice.onRefused(conn, what, message),
     onVoiceState: (conn, state, prev) => this.voice.onState(conn, state, prev),
     onPoke: (conn, poke) => this.poked(conn, poke),
+    onTable: (conn, id, _channel, users) => this.tableSeen(conn, id, users),
+    onTableData: (conn, id, from, data) => {
+      const at = this.atTable;
+      if (at?.conn === conn && at.id === id && this.game?.where.k === 'table') this.game.arrived(from, data);
+    },
+    onTableError: (conn, id, message) => {
+      if (this.atTable?.conn === conn && this.atTable.id === id) this.tableGone(message);
+    },
   };
 
   constructor() {
@@ -339,7 +377,8 @@ export class App {
 
   /** On a narrow screen the member list is a drawer; on a wide one it folds away, and stays so (the settings keep it). */
   toggleMembers(): void {
-    if (window.matchMedia('(max-width: 1040px)').matches) {
+    // Beside a game, or with no room, the members lie over the channel.
+    if (this.game !== null || window.matchMedia('(max-width: 1040px)').matches) {
       this.drawer = this.drawer === 'members' ? 'none' : 'members';
     } else {
       this.settings.data.membersFolded = !this.settings.data.membersFolded;
@@ -378,6 +417,7 @@ export class App {
     const conn = this.servers.find((s) => s.base === base);
     if (!conn) return;
     this.voice.onConnRemoved(conn);
+    if (this.atTable?.conn === conn) this.tableGone(t('games.ended.removed'));
     conn.dispose();
     this.servers = this.servers.filter((s) => s.base !== base);
     this.persistServers();
@@ -456,6 +496,188 @@ export class App {
       for (const s of this.servers) s.setName(name);
     }
     return true;
+  }
+
+  // ------------------------------------------------------------------ games
+
+  private traceGame(line: string): void {
+    this.gameTrace.push(line);
+    if (this.gameTrace.length > 500) this.gameTrace.splice(0, 100);
+  }
+
+  /** Learns which game this client has, for invitations; true once it may play. */
+  async loadGame(): Promise<boolean> {
+    try {
+      this.poolHash = (await loadPool()).hash;
+      return true;
+    } catch (e) {
+      if (this.active) this.active.notice = (e as Error).message;
+      return false;
+    }
+  }
+
+  /** A game of pool for two at this window, in place of any game there was. */
+  async playHere(): Promise<void> {
+    this.closeGame();
+    let pool;
+    try {
+      pool = await loadPool();
+    } catch (e) {
+      if (this.active) this.active.notice = (e as Error).message;
+      return;
+    }
+    this.poolHash = pool.hash;
+    const seats = [createIdentity('Player 1'), createIdentity('Player 2')];
+    const game: GameSession = new GameSession({
+      where: { k: 'hot-seat' },
+      wasm: pool.bytes,
+      server: 'hot-seat',
+      table: newTableId(),
+      module: pool.hash,
+      seats: seats.map((s) => s.pub),
+      locals: [0, 1],
+      identities: seats,
+      // Every client of this table is in this window: what one sends, all get.
+      send: (self, seat, sealed) => {
+        self.arrived(seats[seat].pub, sealed);
+        return true;
+      },
+      trace: (line) => this.traceGame(line),
+    });
+    game.sound = this.gameSound;
+    this.game = game;
+    this.traceGame('game started pool hot-seat');
+  }
+
+  /** Makes a table in `channel`, sits down and invites the channel: the one who invites breaks. */
+  async inviteToPool(conn: ServerConn, channel: string): Promise<void> {
+    if (!conn.has('table')) {
+      conn.notice = t('games.off');
+      return;
+    }
+    if (!(await this.loadGame()) || !this.poolHash) return;
+    this.closeGame();
+    const id = newTableId();
+    if (!conn.tableJoin(id, channel)) {
+      conn.notice = t('core.conn.notConnected');
+      return;
+    }
+    this.atTable = { conn, id, channel, users: [] };
+    try {
+      conn.sendMessage(channel, t('games.invitationText', { name: this.identity.name, seats: POOL_SEATS }), {
+        game: poolInvitation(id, channel, this.poolHash),
+      });
+    } catch (e) {
+      conn.notice = (e as Error).message;
+    }
+    this.traceGame(`table invite ${id}`);
+  }
+
+  /** Sits down at the table of an invitation. */
+  joinTable(conn: ServerConn, table: string, channel: string): void {
+    const at = this.atTable;
+    if (at?.conn === conn && at.id === table) return;
+    this.closeGame();
+    if (!conn.tableJoin(table, channel)) {
+      conn.notice = conn.has('table') ? t('core.conn.notConnected') : t('games.off');
+      return;
+    }
+    this.atTable = { conn, id: table, channel, users: [] };
+    this.traceGame(`game joining ${table}`);
+  }
+
+  /** Whether this client sits at a table whose game has not started: it waits for someone to join. */
+  get waitingAtTable(): boolean {
+    return this.atTable !== null && this.game === null;
+  }
+
+  /** Whether this client sits at `table` of `conn`, and its game is not over. */
+  atTableOf(conn: ServerConn, table: string): boolean {
+    return this.atTable?.conn === conn && this.atTable.id === table && !this.game?.over;
+  }
+
+  private tableSeen(conn: ServerConn, id: string, users: string[]): void {
+    const at = this.atTable;
+    if (!at || at.conn !== conn || at.id !== id) return;
+    if (users.length === 0) {
+      this.tableGone(t('games.ended.closed'));
+      return;
+    }
+    at.users = users;
+    void this.startTableGame();
+  }
+
+  /**
+   * Starts the game once two sit at the table: the first two the server
+   * named, in the order they sat down, are the seats; anyone after them
+   * watches.
+   */
+  private async startTableGame(): Promise<void> {
+    const at = this.atTable;
+    if (!at || this.gameStarting || at.users.length < POOL_SEATS) return;
+    if (this.game?.where.k === 'table' && this.game.where.table === at.id) return;
+    const serverId = at.conn.info?.id;
+    if (!serverId) return;
+    this.gameStarting = true;
+    try {
+      const pool = await loadPool();
+      if (this.atTable !== at) return;
+      const players = at.users.slice(0, POOL_SEATS);
+      const mine = players.indexOf(this.identity.pub);
+      const seat = mine >= 0 ? mine : null;
+      const identities: Identity[] = [];
+      if (seat !== null) identities[seat] = this.identity;
+      const conn = at.conn;
+      const game: GameSession = new GameSession({
+        where: { k: 'table', base: conn.base, table: at.id, seat, seats: players },
+        wasm: pool.bytes,
+        server: serverId,
+        table: at.id,
+        module: pool.hash,
+        seats: players,
+        locals: seat === null ? [] : [seat],
+        identities,
+        send: (_self, _seat, sealed) => conn.tableSend(at.id, sealed),
+        trace: (line) => this.traceGame(line),
+      });
+      game.sound = this.gameSound;
+      this.game?.close();
+      this.game = game;
+      this.traceGame(`game started pool table seat=${seat ?? -1}`);
+    } catch (e) {
+      at.conn.notice = (e as Error).message;
+    } finally {
+      this.gameStarting = false;
+    }
+  }
+
+  /** The table is over for this client, from outside: the game says why, and stays drawn. */
+  private tableGone(why: string): void {
+    const at = this.atTable;
+    if (!at) return;
+    this.atTable = null;
+    if (this.game?.where.k === 'table' && this.game.where.table === at.id) this.game.end(why);
+  }
+
+  /** Ends the game on screen; one at a table is left. */
+  closeGame(): void {
+    const at = this.atTable;
+    if (at) {
+      at.conn.tableLeave(at.id);
+      this.atTable = null;
+    }
+    if (this.game) {
+      this.game.close();
+      this.game = null;
+      if (this.drawer === 'members') this.drawer = 'none';
+      this.traceGame('game closed');
+    }
+  }
+
+  toggleGameSound(): void {
+    this.gameSound = !this.gameSound;
+    if (this.game) this.game.sound = this.gameSound;
+    this.traceGame(`game sounds ${this.gameSound ? 'on' : 'off'}`);
   }
 
   /** Replace the identity with an imported one and reconnect everywhere. */
