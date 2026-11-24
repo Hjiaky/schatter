@@ -103,7 +103,9 @@ cargo clippy --workspace --all-targets
 cargo test --workspace          # crates and store; no display needed
 ./e2e.sh [dir for screenshots]  # the whole program, see below
 ./interop.sh                    # with the web client in a browser, see below
-./share-sound.sh                # a screen's sound, against a PipeWire made for it
+./share-sound.sh                # a screen's sound and echo in a room, in a real PipeWire
+./wayland.sh                    # sharing through the portal, and the window, under Wayland
+./windows.sh                    # the Windows build under Wine
 ```
 
 `e2e.sh` starts a real server, the real binary on a virtual display, and a

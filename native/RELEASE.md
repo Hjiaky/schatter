@@ -113,54 +113,64 @@ Nothing the web client does is missing. Where they differ:
   never decoded here: Chromium announces Main and sends constrained
   baseline.
 
+## How it was tried
+
+On Linux, with the real system services and no person:
+
+- `e2e.sh`: the program on a virtual X display against a real server and a
+  second participant. It covers text, voice both ways, the microphone test,
+  echo and gain switches, mute from a key while another program is in
+  front, screens watched (with their sound's volume) and shared, the
+  server going away, and a second start. `look.rs` goes through the
+  window: formatting, replies, reactions, settings, a second server, an
+  update offered, the file browser and the soundboard. The tray is
+  registered with a stand-in StatusNotifierWatcher on D-Bus, its menu read
+  and clicked. A notification is clicked through a stand-in daemon.
+- `interop.sh`: the same with the web client in Chromium (20 checks).
+- `share-sound.sh`, in a real PipeWire session:
+  - another program's tone comes out of the share's sink;
+  - the whole program shares its screen with that sound, and the other
+    participant hears it as a clean tone;
+  - in a "room" whose speakers play into the microphone, through ALSA as a
+    sound card is, echo cancellation brings the echo from -22 to -48 dBFS
+    and keeps a voice in the room at -9 dBFS.
+- `wayland.sh`:
+  - the program asks the real `xdg-desktop-portal` for a screen and reads
+    the PipeWire stream it is handed, every pixel as sent. A stand-in takes
+    the compositor's place, since a compositor needs a GPU to hand the
+    portal a screen.
+  - its window is drawn as a Wayland client into a headless Sway.
+- `windows.sh`: the Windows build under Wine.
+  - Every crate's tests and the program's own pass.
+  - GDI captures a painted window as the whole screen and as that window.
+  - The sound devices through WASAPI, in the PipeWire room, have the echo
+    taken out.
+
 ## Not tried
 
-The tests ran on Linux, where there is no sound card, no graphics card
-and no person (`e2e.sh`, `interop.sh`), and the browser's screen in them
-is a drawing, not a screen. So:
-
-- **Windows at all.** The program is compiled for Windows (and checked by
-  clippy for it) and the workflow builds and tests it there when asked.
-  Nobody has started it there. The screen capture there (GDI), the
-  installer and where things are kept (`%APPDATA%`) were written and never
-  run.
-- **Wayland's portal.** Reading what PipeWire hands over is tested; asking
-  the desktop's portal for a screen was never done, as there was no
-  desktop to ask.
-- **The sound of a shared screen.** `share-sound.sh` makes a PipeWire
-  session and plays a tone into it. In the container it was written in,
-  PipeWire moved no sound at all, so it has not passed anywhere yet.
-- **The tray, and keys outside the window**, on a real desktop. A click on
-  a notification was tested against a stand-in daemon only.
-- **The file browser's Upload button** and attaching by the desktop's file
-  dialog. The same uploads were tested from the program's network side, and
-  a file moved and a folder made from the window.
-- **A real sound card.** Capture, playback, a device with another sample
-  rate, a device that goes away. The code is there and none of it has run.
-- **Echo cancellation in a room.** On made-up sound (noise played and
-  coming back 60 ms later at half the level) it takes the echo out by
-  65 dB and leaves the near side's sound within 1.3 dB; a call between two
-  sides (`e2e.sh`, `interop.sh`) runs with it on. Nobody has spoken into
-  it with speakers on.
-- **The screen's sound on Windows** (WASAPI's loopback): its rate and
-  frames are tested, the loopback never ran.
-- **A real voice, and a real bus.** The voice gate was measured on made-up
-  speech and noise and on Flite's machine voices (`crates/gate/tests`). On
-  those it keeps fans, hiss, typing and a modelled bus out and lets speech
-  through down to about 3 dB under the bus (A-weighted). The hiss that
-  begins a word after a pause ("s", "f") is often lost in noise, and in
-  the bus a phrase's first 70 to 170 ms. Music opens it a quarter of the
-  time, a crowd of voices nearly always. Nobody has listened to it.
+- **On a real desktop, by a person:** a GPU (everything was drawn by
+  Vulkan on the CPU), a compositor's own screen-cast backend, several
+  monitors, HiDPI, input methods, and keyboards other than the one
+  `xdotool` types.
+- **Windows itself.** Under Wine, the window is not drawn, because GPUI
+  draws through a DirectComposition swap chain, which Wine 9 stubs. The
+  screen's sound (WASAPI's loopback) is refused by Wine; `tests/loopback.rs`
+  is for a real Windows. The installer was built, never run.
+- **A real room and a real voice.** The echo canceller and the voice gate
+  ran on sound played by programs, not on a person with speakers and a
+  microphone. The gate was measured on made-up speech and noise and on
+  Flite's machine voices (`crates/gate/tests`). On those it keeps fans,
+  hiss, typing and a modelled bus out, and lets speech through down to
+  about 3 dB under the bus (A-weighted). The hiss that begins a word after
+  a pause ("s", "f") is often lost in noise, and in the bus a phrase's
+  first 70 to 170 ms. Music opens it a quarter of the time, a crowd of
+  voices nearly always.
 - **Silence between words in a long call.** While the gate is closed
   nothing is sent. The frame after a pause is stamped with when it was
-  spoken, so the other side sees a pause and not late sound (a test in
-  `core/tests/voice.rs` shows it arriving so). How a browser's jitter
-  buffer takes many such pauses in an hour's call was not measured.
-- **A real graphics card.** Everything was drawn by Vulkan on the CPU.
-- **A real desktop.** A compositor, several monitors, a HiDPI screen.
-- **Input methods**, and keyboards other than the one `xdotool` types.
-- **Long calls.** The longest call in a test is under a minute.
-- **A bad network.** Everything ran on one machine without loss.
+  spoken (`core/tests/voice.rs`). How a browser's jitter buffer takes many
+  such pauses in an hour's call was not measured.
+- **Long calls** (the longest in a test is under a minute), and **a bad
+  network** (everything ran on one machine without loss).
 - **The workflow** `.github/workflows/native.yml` has never run, nor have
   the AppImage and the installer it makes been started.
 
