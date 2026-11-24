@@ -8,7 +8,7 @@ What it does and does not do yet is in [RELEASE.md](RELEASE.md).
 ![The native client watching a screen shared from a browser](screenshot.png)
 
 It is a window (GPUI) on [`schatter-core`](../core), which does the
-talking to the server, and three small crates of its own:
+talking to the server, and four small crates of its own:
 
 | | |
 |---|---|
@@ -16,6 +16,7 @@ talking to the server, and three small crates of its own:
 | `crates/audio` | Opus, a mixer with a queue per voice, the sound card (or none) |
 | `crates/video` | H.264 in and out (OpenH264), a decoder guarded against hostile streams, screen capture (X11) |
 | `crates/input` | a text field for GPUI, after GPUI's own example |
+| `crates/gate` | what of the microphone is sent: a high-pass, noise suppression (RNNoise, compiled in), a voice gate and a level control; and the made-up sounds it is measured with |
 
 ## Build and run
 
@@ -33,7 +34,10 @@ cargo run --release -- --address http://127.0.0.1:4747 --claim TOKEN    # a serv
 Running needs a Vulkan driver. Identity and the server's key are kept in
 `~/.config/schatter-native/` (`$SCHATTER_NATIVE_DIR` to put them elsewhere);
 `identity.json` is the file the web client exports and imports, so the same
-person can be used from both.
+person can be used from both. `voice.json` keeps the voice gate as it was
+left: when the microphone is sent (`voice`, only while a voice is heard, the
+default; or `always`), its sensitivity (0 to 10, default 6) and whether noise
+is taken out (`clean`). The voice bar has buttons for all three.
 
 | Key | |
 |---|---|
@@ -42,6 +46,7 @@ person can be used from both.
 | Ctrl+Shift+J | go to the next voice channel |
 | Tab | next field of the form |
 | Ctrl+M / Ctrl+D | mute / deafen |
+| Ctrl+G | send the microphone always, or only when I speak |
 | Ctrl+Shift+S | share the screen, or stop |
 | Ctrl+Shift+W | watch the screen someone shares, or stop |
 | Ctrl+Tab | next text channel |
@@ -89,5 +94,13 @@ it was sent in (it starts in VP8 and is told by the server to change to
 H.264, which this client can show), its sound played, this client's screen
 playing in the browser. It also needs Playwright with Chromium and `pnpm`.
 
-Two environment variables exist for tests: `SCHATTER_AUDIO=tone:<hz>` or
-`null` replaces the sound card, and `--trace` prints one line per event.
+Environment variables for tests: `SCHATTER_AUDIO=tone:<hz>` or `null`
+replaces the sound card; `SCHATTER_GATE=off` sends the microphone as it is
+captured (always, not cleaned: a steady tone is no voice, and the gate would
+send none of it, so `e2e.sh` and `interop.sh` set this), `always` sends it
+always and cleaned, `voice` only while a voice is heard; this changes the run,
+not what is kept. `--trace` prints one line per event.
+
+`cargo test --release -p schatter-gate -- --nocapture` prints what the gate
+lets through of speech and of each noise, against a gate that goes by
+loudness alone; `docs/testing.md` keeps what it printed.

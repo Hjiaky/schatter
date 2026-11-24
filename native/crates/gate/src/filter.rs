@@ -205,7 +205,8 @@ mod tests {
             .collect();
         filter.run(&mut x);
         let tail = &x[24_000..];
-        let rms = (tail.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / tail.len() as f64).sqrt();
+        let rms =
+            (tail.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / tail.len() as f64).sqrt();
         20.0 * (rms * 2f64.sqrt()).log10()
     }
 

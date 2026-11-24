@@ -91,6 +91,10 @@ impl App {
             // No sound card here: the microphone is a tone of 1000 Hz, and
             // what would be played is measured instead.
             .env("SCHATTER_AUDIO", "tone:1000")
+            // A steady tone is no voice: the voice gate starts switched
+            // off, so that the tone arrives as it was made. It is turned on
+            // (Ctrl+G) to see that it then sends none of it.
+            .env("SCHATTER_GATE", "off")
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
@@ -520,6 +524,32 @@ async fn the_program_from_the_outside() {
     );
     xdotool(&["key", "ctrl+m"]);
     bot.until("Mo's voice again", |bot| {
+        bot.audio[&track].len() > before + 25
+    })
+    .await;
+
+    // The voice gate "when I speak": a steady tone is not a voice, and
+    // nothing of it is sent. Back to "always", it is sent again.
+    app.forget();
+    xdotool(&["key", "ctrl+g"]);
+    app.expect(&mut bot, "the gate on", |l| {
+        l.starts_with("TRACE gate ") && l.contains("Voice")
+    })
+    .await;
+    bot.run(Duration::from_millis(400)).await;
+    let before = bot.audio[&track].len();
+    bot.run(Duration::from_secs(2)).await;
+    assert!(
+        bot.audio[&track].len() <= before + 2,
+        "the gate sent {} frames of a tone",
+        bot.audio[&track].len() - before
+    );
+    xdotool(&["key", "ctrl+g"]);
+    app.expect(&mut bot, "the gate off", |l| {
+        l.starts_with("TRACE gate ") && l.contains("Always")
+    })
+    .await;
+    bot.until("Mo's voice once more", |bot| {
         bot.audio[&track].len() > before + 25
     })
     .await;

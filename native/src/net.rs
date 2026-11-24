@@ -143,9 +143,8 @@ pub fn start(
                     return;
                 }
             };
-            runtime.block_on(
-                Worker::new(identity, store, stage, gate, trace, update_tx).run(cmd_rx),
-            );
+            runtime
+                .block_on(Worker::new(identity, store, stage, gate, trace, update_tx).run(cmd_rx));
         });
     if let Err(e) = spawned {
         log::error!("no thread for the network: {e}");
@@ -200,8 +199,9 @@ struct InCall {
 
 /// What the threads beside this one have to say.
 enum Side {
-    /// An encoded frame of the microphone.
-    Voice(Vec<u8>),
+    /// An encoded frame of the microphone, and where in its time it lies
+    /// (samples at 48 kHz).
+    Voice(Vec<u8>, u64),
     /// An encoded picture of this screen.
     Picture(Vec<u8>),
     ShareFailed(String),
@@ -669,6 +669,12 @@ impl Worker {
         let speaking = self.speaking.clone();
         let mut gate = Gate::new(Settings::unpack(settings.load(Ordering::Relaxed)));
         let mut last: Option<Instant> = None;
+        // Where in the microphone's time each frame lies, in samples: the
+        // frames it delivered, and the time it was silent (muted, a device
+        // that stalled). The other side plays a pause as a pause, however
+        // long nothing was sent.
+        let mut at: u64 = 0;
+        let mut began: Option<Instant> = None;
         // Nothing of the microphone is taken before this side has said
         // whether it is muted.
         let armed = Arc::new(AtomicBool::new(false));
@@ -686,8 +692,17 @@ impl Worker {
                     let now = Instant::now();
                     if last.is_some_and(|last| now.duration_since(last) > CAPTURE_GAP) {
                         gate.reset();
+                        // Nothing came for a while: the clock went on.
+                        // Whole frames, from when capture began, so that
+                        // jitter in when frames arrive does not show.
+                        let since = began.map_or(0, |b| now.duration_since(b).as_micros() as u64);
+                        let frames = since / 20_000;
+                        at = at.max(frames.saturating_mul(schatter_audio::FRAME as u64));
                     }
+                    began.get_or_insert(now);
                     last = Some(now);
+                    let this = at;
+                    at = at.saturating_add(schatter_audio::FRAME as u64);
                     let wanted = Settings::unpack(settings.load(Ordering::Relaxed));
                     if wanted != gate.settings() {
                         gate.set(wanted);
@@ -700,7 +715,7 @@ impl Worker {
                         && let Ok(frame) = encoder.encode(sound)
                     {
                         // Late sound is worth nothing: full means dropped.
-                        let _ = side.try_send(Side::Voice(frame));
+                        let _ = side.try_send(Side::Voice(frame, this));
                     }
                 }),
                 Backend::from_env(),
@@ -862,6 +877,7 @@ impl Worker {
                 track,
                 data,
                 contiguous,
+                ..
             }) => {
                 if call.tracks.contains_key(&track) {
                     self.mixer.push(track_key(track), &data, contiguous);
@@ -965,7 +981,10 @@ impl Worker {
     fn side(&mut self, side: Side) {
         let Some(call) = &mut self.call else { return };
         match side {
-            Side::Voice(frame) => call.call.send_voice(&frame, schatter_audio::FRAME as u32),
+            Side::Voice(frame, at) => {
+                call.call
+                    .send_voice_at(&frame, schatter_audio::FRAME as u32, at)
+            }
             Side::Picture(frame) => {
                 if call.share.is_some() {
                     call.call.send_screen_video(VideoCodec::H264, &frame);
@@ -997,8 +1016,10 @@ impl Worker {
             .collect();
         // This person: whether the gate hears them, as the others would
         // if it is open.
-        let speaking =
-            self.speaking.load(Ordering::Relaxed) && !self.muted && !self.deafened && call.connected;
+        let speaking = self.speaking.load(Ordering::Relaxed)
+            && !self.muted
+            && !self.deafened
+            && call.connected;
         if speaking != self.told_speaking {
             self.told_speaking = speaking;
             self.trace(|| format!("speaking {speaking}"));

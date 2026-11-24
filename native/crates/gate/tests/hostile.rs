@@ -90,7 +90,7 @@ fn random_bits() {
     let mut gate = Gate::new(Settings::default());
     for _ in 0..500 {
         let frame: Vec<f32> = (0..FRAME)
-            .map(|_| f32::from_bits((rnd.next() * 2f64.powi(31)) as i64 as u32))
+            .map(|_| f32::from_bits((rnd.float() * 2f64.powi(31)) as i64 as u32))
             .collect();
         feed(&mut gate, &frame);
     }
@@ -105,9 +105,21 @@ fn full_scale_noise_and_square_waves() {
         for n in 0..250 {
             let frame: Vec<f32> = (0..FRAME)
                 .map(|i| match n % 3 {
-                    0 => rnd.next() as f32,
-                    1 => if i % 2 == 0 { 1.0 } else { -1.0 },
-                    _ => if (i / 48) % 2 == 0 { 1.0 } else { -1.0 },
+                    0 => rnd.float() as f32,
+                    1 => {
+                        if i % 2 == 0 {
+                            1.0
+                        } else {
+                            -1.0
+                        }
+                    }
+                    _ => {
+                        if (i / 48) % 2 == 0 {
+                            1.0
+                        } else {
+                            -1.0
+                        }
+                    }
                 })
                 .collect();
             feed(&mut gate, &frame);
@@ -166,7 +178,7 @@ fn settings_change_at_any_moment() {
     let mut gate = Gate::new(Settings::default());
     let mut rnd = Random::new(3);
     for f in s.samples.chunks_exact(FRAME) {
-        let packed = (rnd.next() * 2f64.powi(31)) as i64 as u32;
+        let packed = (rnd.float() * 2f64.powi(31)) as i64 as u32;
         gate.set(Settings::unpack(packed));
         feed(&mut gate, f);
         gate.set(Settings {
@@ -192,7 +204,10 @@ fn the_gain_never_jumps() {
         }
     }
     // Smoothstep over 240 samples: at most 1.5 / 240 a sample.
-    assert!(worst <= 1.5 / 240.0 + 1e-6, "the gain moved {worst} in one sample");
+    assert!(
+        worst <= 1.5 / 240.0 + 1e-6,
+        "the gain moved {worst} in one sample"
+    );
 }
 
 #[test]
@@ -211,7 +226,10 @@ fn after_a_reset_nothing_of_before_is_sent() {
     assert!(!gate.speaking());
     for _ in 0..3 {
         if let Some(out) = gate.process(&[0.0; FRAME]) {
-            assert!(out.iter().all(|x| x.abs() < 1e-3), "sound from before the reset");
+            assert!(
+                out.iter().all(|x| x.abs() < 1e-3),
+                "sound from before the reset"
+            );
         }
     }
     let mut gate = Gate::new(Settings::default());

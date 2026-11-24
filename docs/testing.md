@@ -458,6 +458,41 @@ graphics card or a person. By hand, on a real desktop:
 - [ ] **Sound.** With B in the browser in the same voice channel: each hears the other without
   echo, crackling or a delay that grows. Mute: B hears nothing and sees it. Deafen: nothing is
   heard. Ten minutes: the delay is what it was at the start.
+- [ ] **Voice gate, by ear.** With B in the browser and headphones on B's side. "Sends when I
+  speak" (the default): A types, a fan runs, music plays quietly — B hears nothing between
+  A's sentences beyond a rare short burst, and A's dot lights only while A speaks. A says
+  words that start with a hiss after a pause ("so", "five", "she", "two"): the first sound is
+  there in a quiet room (measured on a machine voice: nothing lost); in noise it is often
+  shortened. The end of a sentence is not cut off; A's voice reaches B 30 ms later than with
+  "Sends always". Sensitivity − and +: a soft voice at 0 is kept out, at 10 let in.
+  "Noise filter off": the fan is heard under A's voice again. The settings survive a
+  restart.
+- [ ] **The bus.** The case this was made for: on a bus (or a recording of one played loud
+  from speakers next to the microphone), A speaks quietly. B hears A's words, not the roar
+  between them; if words are lost, raise the sensitivity and note at which setting they come
+  through and whether the roar then comes through too. Measured on a modelled bus and Flite's
+  voices: speech about 3 dB under the bus (A-weighted) got through (92 to 99 % of it), the
+  first 70 to 170 ms of a phrase did not; 6 dB under it, 73 to 96 %. Nobody has heard it.
+- [ ] **Long call with the gate.** Ten minutes with pauses: B's delay of A does not grow (the
+  gate sends nothing in pauses, and the browser has to cope with the gaps).
+  What the gate was measured on, 2026-11-24 (`cargo test --release -p schatter-gate --
+  --nocapture`; made-up sound and Flite's voices, no recordings, nobody listening), against a
+  gate by loudness alone (-45 dBFS) on the same sound:
+
+  | default settings | by loudness | this gate |
+  | --- | --- | --- |
+  | bus -20 dBFS, fan, hiss, typing, each alone: gate open | 99.9 to 100 % | 0 % |
+  | music alone: gate open | 100 % | 26 % (not promised) |
+  | a crowd of voices alone | 98 % | 98 % (voices: meant to open) |
+  | made-up speech 15 dB under the bus unweighted (4 dB A-weighted): speech sent | 100 % | 99.3 % |
+  | same: open in the pauses (from 0.75 s after a syllable) | 99.9 % | 0 % |
+  | Flite's four voices 3 dB(A) under the bus: speech sent / phrase starts late (median) | 100 % / 0 ms | 92 to 99 % / 68 to 172 ms |
+  | Flite's voices in a quiet room: phrase starts late | 6 to 12 ms | 0 ms |
+  | hiss before a vowel after a pause, in noise: cut (median) | 0 | 0 to 120 ms of 50 to 120 |
+  | noise when sent always and cleaned | — | 13 to 20 dB less |
+
+  Cost 0.15 ms a frame of 20 ms (0.75 % of one core, release), nothing allocated per frame;
+  delay 30 ms.
 - [ ] **No microphone, no speakers.** Unplugged or denied: the call works one way and the window
   says what is missing.
 - [ ] **Watching.** B shares a screen from the browser (text, then a video): the picture is sharp

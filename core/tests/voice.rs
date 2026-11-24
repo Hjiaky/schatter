@@ -342,3 +342,67 @@ async fn two_clients_talk_share_leave_and_come_back() {
     })
     .await;
 }
+
+/// A client that sends nothing while nobody speaks stamps the frame after
+/// a pause with when it was spoken: the other side sees the pause as a
+/// pause, not as sound that is late.
+#[tokio::test]
+async fn a_pause_arrives_as_a_pause() {
+    let (server, _olivia_id, mut owner, ready) = with_owner().await;
+    let lounge = channel(&ready, ChannelKind::Voice);
+    let (_mo_id, mo_client, _) = join(&server, &mut owner, "Mo").await;
+    let mut olivia = Call::join(&owner.handle(), &lounge).await.unwrap();
+    let mut mo = Call::join(&mo_client.handle(), &lounge).await.unwrap();
+
+    // Both connections up, each answering the server's offers.
+    let mut owner = owner;
+    let mut mo_client = mo_client;
+    let mut times: Vec<u64> = Vec::new();
+    let mut up = (false, false);
+    let mut encoder =
+        opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip).unwrap();
+    let pcm = vec![0.1f32; FRAME];
+    let mut sent = 0u32;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let mut tick = tokio::time::interval(Duration::from_millis(20));
+    // Ten frames, then as if 50 frames (one second) were not sent, then ten more.
+    while times.len() < 20 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "only {} frames arrived",
+            times.len()
+        );
+        tokio::select! {
+            Some(Event::Frame(frame)) = owner.session.next() => { olivia.signal(&frame); }
+            Some(Event::Frame(frame)) = mo_client.session.next() => { mo.signal(&frame); }
+            Some(event) = olivia.next() => if event == VoiceEvent::Connected { up.0 = true },
+            Some(event) = mo.next() => match event {
+                VoiceEvent::Connected => up.1 = true,
+                VoiceEvent::Audio { time, .. } => times.push(time),
+                _ => {}
+            },
+            _ = tick.tick() => {
+                if up.0 && up.1 && sent < 20 {
+                    let at = u64::from(sent + if sent >= 10 { 50 } else { 0 }) * FRAME as u64;
+                    let mut out = vec![0u8; 1500];
+                    let len = encoder.encode_float(&pcm, &mut out).unwrap();
+                    olivia.send_voice_at(&out[..len], FRAME as u32, at);
+                    sent += 1;
+                }
+            }
+        }
+    }
+    let steps: Vec<u64> = times.windows(2).map(|w| w[1].wrapping_sub(w[0])).collect();
+    let pauses: Vec<u64> = steps
+        .iter()
+        .copied()
+        .filter(|s| *s != FRAME as u64)
+        .collect();
+    // One step of the pause (51 frames: the frame and the 50 not sent);
+    // every other step is one frame.
+    assert_eq!(
+        pauses,
+        [51 * FRAME as u64],
+        "steps between frames: {steps:?}"
+    );
+}

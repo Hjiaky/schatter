@@ -136,7 +136,14 @@ const trace = {
 function startNative(args) {
   const child = spawn(nativeBin, [...args, '--trace'], {
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, SCHATTER_NATIVE_DIR: join(scratch, 'native'), SCHATTER_AUDIO: `tone:${TONE_HZ}` },
+    // A steady tone is no voice: the voice gate would send none of it. It is
+    // switched off, so that the tone arrives as it was made.
+    env: {
+      ...process.env,
+      SCHATTER_NATIVE_DIR: join(scratch, 'native'),
+      SCHATTER_AUDIO: `tone:${TONE_HZ}`,
+      SCHATTER_GATE: 'off',
+    },
   });
   trace.child = child;
   let rest = '';

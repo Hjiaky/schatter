@@ -3,9 +3,10 @@
 //! [`DELAY`], or not at all.
 //!
 //! ```text
-//!   microphone ─ high-pass ─┬─ RNNoise ── voice? ──── gate ──┐
-//!   (20 ms)     (100 Hz)    │     └ noise taken out ─┐       │
-//!                           └─ the sound as it was ──┴ mix ─ delay ─ × gate ─ level ─ encoder
+//!                           ┌─ noise floor, 4 bands ─────┐
+//!   microphone ─ high-pass ─┼─ RNNoise ─ voice? ─────────┼─ gate ───────┐
+//!   (20 ms)     (100 Hz)    │     └ noise taken out ─┐   │              │
+//!                           └─ the sound as it was ──┴ mix ─ delay 20 ms ─ × gate ─ level ─ encoder
 //! ```
 //!
 //! - **High-pass** at 100 Hz, 24 dB per octave. Below it there is no
@@ -16,15 +17,19 @@
 //!   takes noise out of them. What it takes out is limited to
 //!   [`SUPPRESSION_DB`]: of the original sound that much always stays, so
 //!   that a soft consonant it took for noise is quieter, not gone.
-//! - **The gate** opens on a voice that is also louder than the floor the
-//!   sensitivity sets, and stays open through the short pauses between
-//!   words ([`HOLD_MS`]). The sound is delayed by [`DELAY`] so that the
-//!   gate is open before the first sound of a word arrives: the detector
-//!   needs to have heard some of it to decide.
+//! - **The gate** opens on what RNNoise takes for a voice, what stands out
+//!   of the noise floor, what RNNoise keeps when it takes out noise, and
+//!   what is louder than the floor the sensitivity sets — all four, since
+//!   each alone is fooled by something (see `Thresholds`). It stays open
+//!   through the pauses between words ([`HOLD_MS`]). The sound is delayed
+//!   by [`DELAY`] so that the gate is open before the first sound of a word
+//!   arrives: the detector needs to have heard some of it to decide. A
+//!   steady sound out of quiet opens it on trial, for the hiss that begins
+//!   a word.
 //! - **Level**: while someone speaks, the gain moves slowly towards a
 //!   conversational level, so a quiet voice is not lost on the other side;
 //!   between words it stays where it is, so noise is never pumped up. A
-//!   limiter keeps the peaks under full scale.
+//!   limiter keeps the peaks at -1 dBFS.
 //!
 //! Everything here is meant for the thread that delivers captured sound:
 //! after the first frame nothing is allocated, nothing is locked, and
@@ -530,9 +535,9 @@ impl Gate {
         let step = (wanted - from) / TICK as f32;
 
         let mut sent = false;
-        for i in 0..TICK {
+        for (i, sample) in mixed.iter().enumerate() {
             let oldest = self.ahead[self.at];
-            self.ahead[self.at] = mixed[i];
+            self.ahead[self.at] = *sample;
             self.at = (self.at + 1) % AHEAD;
             if self.gain < target {
                 self.gain = (self.gain + 1.0 / ATTACK).min(target);
@@ -596,4 +601,3 @@ fn level_db(samples: &[f32]) -> f32 {
         SILENT_DB
     }
 }
-

@@ -93,6 +93,11 @@ pub enum VoiceEvent {
         track: TrackId,
         data: Arc<[u8]>,
         contiguous: bool,
+        /// When it was spoken, in samples at 48 kHz on the sender's clock
+        /// (where its stream began is the sender's choice). A gap between
+        /// two frames that is larger than the first one's length is a
+        /// pause in which nothing was sent.
+        time: u64,
     },
     /// One frame of a screen, put together from its packets (H.264 with
     /// start codes).
@@ -390,6 +395,7 @@ impl Voice {
                 let event = match (kind, data.params.spec().codec) {
                     (TrackKind::Audio, Codec::Opus) => VoiceEvent::Audio {
                         track,
+                        time: data.time.rebase(Frequency::FORTY_EIGHT_KHZ).numer(),
                         data: data.data,
                         contiguous: data.contiguous,
                     },
@@ -419,13 +425,32 @@ impl Voice {
     }
 
     /// Sends one Opus frame of the microphone that holds `samples` samples
-    /// at 48 kHz (960 for 20 ms). Before the connection is up, frames are
-    /// dropped.
+    /// at 48 kHz (960 for 20 ms), straight after the one before. Before the
+    /// connection is up, frames are dropped.
     pub fn send_voice(&mut self, now: Instant, frame: &[u8], samples: u32) -> Result<()> {
+        let next = self.voice_samples;
+        self.send_voice_at(now, frame, samples, next)
+    }
+
+    /// The same, for a frame captured at sample `at` of the microphone (48
+    /// kHz, counted from wherever the caller started). A client that
+    /// sends nothing while nobody speaks says so this way: the frame after
+    /// a pause is stamped with when it was spoken, and the other side
+    /// plays it after a pause of that length instead of drifting ever
+    /// further behind. `at` never takes the stream back in time: earlier
+    /// than the end of the frame before, it counts as straight after it.
+    pub fn send_voice_at(
+        &mut self,
+        now: Instant,
+        frame: &[u8],
+        samples: u32,
+        at: u64,
+    ) -> Result<()> {
         self.guarded(|v| {
             let mid = v.mic.ok_or(Error::Invalid("not joined"))?;
-            let time = MediaTime::new(v.voice_samples, Frequency::FORTY_EIGHT_KHZ);
-            v.voice_samples = v.voice_samples.saturating_add(u64::from(samples));
+            let start = at.max(v.voice_samples);
+            let time = MediaTime::new(start, Frequency::FORTY_EIGHT_KHZ);
+            v.voice_samples = start.saturating_add(u64::from(samples));
             v.write(mid, |p| p.spec().codec == Codec::Opus, now, time, frame)
         })
     }
@@ -566,7 +591,7 @@ fn fits(params: &PayloadParams, codec: VideoCodec) -> bool {
 enum Cmd {
     Answer(String),
     Offer(String, Option<ScreenSlots>),
-    Voice(Vec<u8>, u32),
+    Voice(Vec<u8>, u32, Option<u64>),
     ScreenVideo(VideoCodec, Vec<u8>),
     ScreenAudio(Vec<u8>, u32),
     Keyframe(TrackId),
@@ -662,7 +687,17 @@ impl Call {
 
     /// One Opus frame of the microphone, `samples` at 48 kHz.
     pub fn send_voice(&self, frame: &[u8], samples: u32) {
-        let _ = self.cmds.try_send(Cmd::Voice(frame.to_vec(), samples));
+        let _ = self
+            .cmds
+            .try_send(Cmd::Voice(frame.to_vec(), samples, None));
+    }
+
+    /// One Opus frame of the microphone captured at sample `at` (see
+    /// [`Voice::send_voice_at`]): for a client that sends nothing in pauses.
+    pub fn send_voice_at(&self, frame: &[u8], samples: u32, at: u64) {
+        let _ = self
+            .cmds
+            .try_send(Cmd::Voice(frame.to_vec(), samples, Some(at)));
     }
 
     pub fn send_screen_video(&self, codec: VideoCodec, frame: &[u8]) {
@@ -785,8 +820,11 @@ async fn run(
                         voice.fail("the session is closed");
                     }
                 }
-                Some(Cmd::Voice(frame, samples)) => {
-                    let _ = voice.send_voice(Instant::now(), &frame, samples);
+                Some(Cmd::Voice(frame, samples, at)) => {
+                    let _ = match at {
+                        Some(at) => voice.send_voice_at(Instant::now(), &frame, samples, at),
+                        None => voice.send_voice(Instant::now(), &frame, samples),
+                    };
                 }
                 Some(Cmd::ScreenVideo(codec, frame)) => {
                     let _ = voice.send_screen_video(Instant::now(), codec, &frame);

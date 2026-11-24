@@ -802,21 +802,23 @@ impl Client {
                 .child(small("less-sensitive", "−").on_click(cx.listener(
                     move |this, _: &ClickEvent, _, cx| {
                         let sensitivity = sensitivity.saturating_sub(1);
-                        this.set_gate(Settings { sensitivity, ..this.gate });
+                        this.set_gate(Settings {
+                            sensitivity,
+                            ..this.gate
+                        });
                         cx.notify();
                     },
                 )))
-                .child(
-                    div()
-                        .text_color(rgb(DIM))
-                        .child(SharedString::from(format!(
-                            "sensitivity {sensitivity} of {MAX_SENSITIVITY}"
-                        ))),
-                )
+                .child(div().text_color(rgb(DIM)).child(SharedString::from(format!(
+                    "sensitivity {sensitivity} of {MAX_SENSITIVITY}"
+                ))))
                 .child(small("more-sensitive", "+").on_click(cx.listener(
                     move |this, _: &ClickEvent, _, cx| {
                         let sensitivity = (sensitivity + 1).min(MAX_SENSITIVITY);
-                        this.set_gate(Settings { sensitivity, ..this.gate });
+                        this.set_gate(Settings {
+                            sensitivity,
+                            ..this.gate
+                        });
                         cx.notify();
                     },
                 )));

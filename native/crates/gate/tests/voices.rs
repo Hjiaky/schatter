@@ -71,7 +71,10 @@ fn phrases(voice: &str, start: f64) -> Option<Sentence> {
         out.extend(s);
         out.extend(silence(1.5));
     }
-    Some(Sentence { samples: out, marks })
+    Some(Sentence {
+        samples: out,
+        marks,
+    })
 }
 
 /// `speech` scaled so that its A-weighted level is `db` above that of
@@ -92,7 +95,11 @@ fn scaled(speech: &Sentence, noise: Option<&[f32]>, db: f64) -> Sentence {
         }
     };
     Sentence {
-        samples: speech.samples.iter().map(|x| (*x as f64 * g) as f32).collect(),
+        samples: speech
+            .samples
+            .iter()
+            .map(|x| (*x as f64 * g) as f32)
+            .collect(),
         marks: speech.marks.clone(),
     }
 }
@@ -147,8 +154,16 @@ fn a_synthesised_voice() {
             let (m, x) = late(&r);
             table.row(
                 format!("{voice}, {place}"),
-                format!("{} / {lm:.0}, {lx:.0} / {}", percent(l.speech), percent(l.open_late_in_pauses)),
-                format!("{} / {m:.0}, {x:.0} / {}", percent(h.speech), percent(h.open_late_in_pauses)),
+                format!(
+                    "{} / {lm:.0}, {lx:.0} / {}",
+                    percent(l.speech),
+                    percent(l.open_late_in_pauses)
+                ),
+                format!(
+                    "{} / {m:.0}, {x:.0} / {}",
+                    percent(h.speech),
+                    percent(h.open_late_in_pauses)
+                ),
             );
             // Promised: the voice gets through where it is not far under
             // the noise, and noise does not keep the gate open.

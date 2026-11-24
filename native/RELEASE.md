@@ -18,6 +18,13 @@ tried", and that list is what stands between this and 0.1.0.
 - **Voice.** Joining and leaving a voice channel, mute, deafen, who is in
   which channel and who is speaking. Opus, 20 ms frames, in-band error
   correction; a queue of 60 to 200 ms per voice.
+- **A voice gate.** By default the microphone is sent only while a voice is
+  heard (RNNoise, a small neural network compiled in, together with how far
+  the sound stands out of the noise floor), 30 ms late so that words keep
+  their start; noise is taken out down to 20 dB, rumble below 100 Hz
+  always, and a quiet voice is slowly raised while it speaks. "Sends
+  always", the sensitivity and the noise filter are buttons in the voice
+  bar and are kept.
 - **Screen sharing, both ways.** Watching the screen someone shares, and
   sharing one's own (the whole screen, at most 1280 × 720, ten pictures a
   second). H.264 in both directions.
@@ -39,8 +46,10 @@ Compared with the web client, in the order people will miss it:
   sound of a screen someone else shares is played.)
 - Sharing captures the whole X11 screen: no choice of window or monitor,
   no mouse pointer in the picture, and nothing under Wayland.
-- No voice gate ("when I speak"), no push to talk, no choice of sound
-  device, no echo cancellation or noise suppression of its own.
+- No push to talk, no choice of sound device, no echo cancellation.
+  (The voice gate, "when I speak", and noise suppression are there:
+  `crates/gate`. They were measured on made-up sound and a speech
+  synthesiser, never on a person: see "Not tried".)
 - No tray icon and no keys that work in other programs (the GPUI spike has
   both, `spikes/gpui/`).
 - At most the newest 2000 messages of a channel can be scrolled back to.
@@ -74,6 +83,18 @@ drawing, not a screen. So:
 - **A real sound card.** Capture, playback, a device with another sample
   rate, a device that goes away: the code is there and none of it has run.
   Echo is to be expected with speakers, since nothing cancels it.
+- **A real voice, and a real bus.** The voice gate was measured on made-up
+  speech and noise and on Flite's machine voices (`crates/gate/tests`). On
+  those it keeps fans, hiss, typing and a modelled bus out and lets speech
+  through down to about 3 dB under the bus (A-weighted); the hiss that
+  begins a word after a pause ("s", "f") is often lost in noise, and in the
+  bus a phrase's first 70 to 170 ms. Music opens it a quarter of the time,
+  a crowd of voices nearly always. Nobody has listened to it.
+- **Silence between words in a long call.** While the gate is closed
+  nothing is sent; the frame after a pause is stamped with when it was
+  spoken, so the other side sees a pause and not late sound (a test in
+  `core/tests/voice.rs` shows it arriving so). How a browser's jitter
+  buffer takes many such pauses in an hour's call was not measured.
 - **A real graphics card.** Everything was drawn by Vulkan on the CPU.
 - **A real desktop.** A compositor, several monitors, a HiDPI screen,
   Wayland (the window should work; sharing will not).

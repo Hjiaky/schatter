@@ -24,7 +24,7 @@ impl Random {
         Random(seed)
     }
 
-    pub fn next(&mut self) -> f64 {
+    pub fn float(&mut self) -> f64 {
         self.0 = self.0.wrapping_add(0x6d2b_79f5);
         let mut t = self.0;
         t = (t ^ (t >> 15)).wrapping_mul(t | 1);
@@ -167,13 +167,13 @@ pub fn mix(a: &[f32], b: &[f32], at: f64) -> Vec<f32> {
 pub fn click(db: f64, seed: u32) -> Vec<f32> {
     let mut rnd = Random::new(seed);
     let n = samples(0.06);
-    let mut cap = Resonator::new(4000.0 + 3000.0 * rnd.next().abs(), 3000.0);
-    let mut board = Resonator::new(600.0 + 600.0 * rnd.next().abs(), 800.0);
+    let mut cap = Resonator::new(4000.0 + 3000.0 * rnd.float().abs(), 3000.0);
+    let mut board = Resonator::new(600.0 + 600.0 * rnd.float().abs(), 800.0);
     let out = (0..n)
         .map(|i| {
             let t = i as f64 / RATE_F;
-            let rattle = rnd.next() * (-t / 0.006).exp();
-            (rnd.next() * (-t / 0.002).exp() + cap.run(rattle) + 0.7 * board.run(rattle)) as f32
+            let rattle = rnd.float() * (-t / 0.006).exp();
+            (rnd.float() * (-t / 0.002).exp() + cap.run(rattle) + 0.7 * board.run(rattle)) as f32
         })
         .collect();
     loudest_block_at(out, db)
@@ -187,13 +187,13 @@ pub fn typing(seconds: f64, per_second: f64, db: f64, seed: u32) -> Vec<f32> {
     let mut t = 0.05;
     let mut n = 0u32;
     while t < seconds - 0.2 {
-        let level = db - 8.0 * rnd.next().abs();
+        let level = db - 8.0 * rnd.float().abs();
         out = mix(&out, &click(level, seed * 1000 + n), t);
         n += 1;
-        let release = t + 0.07 + 0.04 * rnd.next().abs();
+        let release = t + 0.07 + 0.04 * rnd.float().abs();
         out = mix(&out, &click(level - 6.0, seed * 1000 + n), release);
         n += 1;
-        t += (1.0 / per_second) * (1.0 + 0.6 * rnd.next());
+        t += (1.0 / per_second) * (1.0 + 0.6 * rnd.float());
     }
     out
 }
@@ -204,8 +204,8 @@ pub fn fan(seconds: f64, db: f64, seed: u32) -> Vec<f32> {
     let mut low = 0.0;
     let out = (0..samples(seconds))
         .map(|_| {
-            low = 0.97 * low + 0.03 * rnd.next();
-            (low + 0.02 * rnd.next()) as f32
+            low = 0.97 * low + 0.03 * rnd.float();
+            (low + 0.02 * rnd.float()) as f32
         })
         .collect();
     at_level(out, db)
@@ -219,7 +219,7 @@ pub fn pink(seconds: f64, db: f64, seed: u32) -> Vec<f32> {
         (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     let out = (0..samples(seconds))
         .map(|_| {
-            let w = rnd.next();
+            let w = rnd.float();
             b0 = 0.99886 * b0 + w * 0.0555179;
             b1 = 0.99332 * b1 + w * 0.0750759;
             b2 = 0.96900 * b2 + w * 0.1538520;
@@ -275,14 +275,14 @@ pub fn bus_parts(seconds: f64, db: f64, seed: u32, parts: [f64; 4]) -> Vec<f32> 
         if segment_left == 0 {
             rpm_from = rpm_to;
             load_from = load_to;
-            let kind = (rnd.next().abs() * 4.0) as u32;
+            let kind = (rnd.float().abs() * 4.0) as u32;
             (rpm_to, load_to) = match kind {
-                0 => (26.0 + 4.0 * rnd.next(), 0.3),
-                1 => (50.0 + 10.0 * rnd.next(), 1.0),
-                2 => (34.0 + 6.0 * rnd.next(), 0.8),
-                _ => (42.0 + 6.0 * rnd.next(), 0.6),
+                0 => (26.0 + 4.0 * rnd.float(), 0.3),
+                1 => (50.0 + 10.0 * rnd.float(), 1.0),
+                2 => (34.0 + 6.0 * rnd.float(), 0.8),
+                _ => (42.0 + 6.0 * rnd.float(), 0.6),
             };
-            segment_len = samples(1.0 + 2.0 * rnd.next().abs());
+            segment_len = samples(1.0 + 2.0 * rnd.float().abs());
             segment_left = segment_len;
         }
         let x = 1.0 - segment_left as f64 / segment_len as f64;
@@ -295,24 +295,30 @@ pub fn bus_parts(seconds: f64, db: f64, seed: u32, parts: [f64; 4]) -> Vec<f32> 
         }
         let p = std::f64::consts::TAU * phase;
         // A firing frequency and its harmonics, fading towards 300 Hz.
-        let engine = (p.sin() + 0.7 * (2.0 * p).sin() + 0.5 * (3.0 * p + 0.3).sin()
+        let engine = (p.sin()
+            + 0.7 * (2.0 * p).sin()
+            + 0.5 * (3.0 * p + 0.3).sin()
             + 0.35 * (4.0 * p + 1.1).sin()
             + 0.2 * (6.0 * p + 2.0).sin())
             * (0.5 + 0.5 * load)
-            * (1.0 + 0.1 * rnd.next());
+            * (1.0 + 0.1 * rnd.float());
         // Bumps: now and then a jolt that decays over a few tenths of a second.
-        if rnd.next() > 0.99993 {
-            bump = 1.0 + rnd.next().abs();
+        if rnd.float() > 0.99993 {
+            bump = 1.0 + rnd.float().abs();
         }
         bump *= 0.99985;
-        let road = road_low2.run(road_low.run(rnd.next()) * 40.0) * (0.6 + 0.4 * load + bump);
-        if rnd.next() > 0.9997 - 0.001 * bump.min(1.0) {
-            knock = 0.5 + rnd.next().abs();
+        let road = road_low2.run(road_low.run(rnd.float()) * 40.0) * (0.6 + 0.4 * load + bump);
+        if rnd.float() > 0.9997 - 0.001 * bump.min(1.0) {
+            knock = 0.5 + rnd.float().abs();
         }
         knock *= 0.995;
-        let knocks = (rattle.run(knock * rnd.next()) + 0.5 * rattle2.run(knock * rnd.next())) * 0.6;
-        let cabin = hiss.run(rnd.next()) * 0.25;
-        *o = (engine * 0.9 * parts[0] + road * 1.2 * parts[1] + knocks * parts[2] + cabin * parts[3]) as f32;
+        let knocks =
+            (rattle.run(knock * rnd.float()) + 0.5 * rattle2.run(knock * rnd.float())) * 0.6;
+        let cabin = hiss.run(rnd.float()) * 0.25;
+        *o = (engine * 0.9 * parts[0]
+            + road * 1.2 * parts[1]
+            + knocks * parts[2]
+            + cabin * parts[3]) as f32;
     }
     at_level(out, db)
 }
@@ -347,7 +353,7 @@ pub fn music(seconds: f64, db: f64, seed: u32) -> Vec<f32> {
         }
         let hit = if i % beat < samples(0.004) { 1.0 } else { 0.0 };
         let backbeat = if (i / beat) % 2 == 1 && i % beat < samples(0.003) {
-            rnd.next()
+            rnd.float()
         } else {
             0.0
         };
@@ -425,14 +431,14 @@ fn syllable(s: &Syllable, pitch: f64, seed: u32) -> (Vec<f32>, f64) {
                 f.tune(from[k] + (to[k] - from[k]) * x, 70.0 + 40.0 * k as f64);
             }
         }
-        let hz = (s.f0.0 + (s.f0.1 - s.f0.0) * x) * pitch * (1.0 + 0.01 * rnd.next());
+        let hz = (s.f0.0 + (s.f0.1 - s.f0.0) * x) * pitch * (1.0 + 0.01 * rnd.float());
         phase += hz / RATE_F;
         let mut pulse = 0.0;
         if phase >= 1.0 {
             phase -= 1.0;
             pulse = 1.0;
         }
-        tilt = 0.9 * tilt + pulse + 0.004 * rnd.next();
+        tilt = 0.9 * tilt + pulse + 0.004 * rnd.float();
         tilt2 = 0.9 * tilt2 + tilt;
         let y: f64 = formants
             .iter_mut()
@@ -457,7 +463,7 @@ fn syllable(s: &Syllable, pitch: f64, seed: u32) -> (Vec<f32>, f64) {
                     Some(b) => (-(i as f64) / samples(b) as f64).exp().max(0.3 * steady),
                     None => steady,
                 };
-                band.run(rnd.next()) * envelope
+                band.run(rnd.float()) * envelope
             })
             .collect();
         let hiss_rms = (hiss.iter().map(|x| x * x).sum::<f64>() / lead as f64).sqrt();
@@ -493,7 +499,9 @@ pub struct Sentence {
 /// a man's voice), `pauses` the pauses, `seed` the small irregularities.
 pub fn sentence(db: f64, pitch: f64, pauses: f64, seed: u32) -> Sentence {
     use Onset::*;
-    let words: [(f64, Option<Onset>, (char, char), (f64, f64), f64); 8] = [
+    // Pause before, hiss, vowels, pitch, length.
+    type Word = (f64, Option<Onset>, (char, char), (f64, f64), f64);
+    let words: [Word; 8] = [
         (0.4, None, ('a', 'i'), (125.0, 110.0), 0.32),
         (0.05, Some(S), ('i', 'e'), (118.0, 104.0), 0.28),
         (0.35, Some(T), ('a', 'o'), (130.0, 100.0), 0.30),
@@ -559,12 +567,17 @@ pub fn babble(seconds: f64, voices: u32, db: f64, seed: u32) -> Vec<f32> {
     let mut rnd = Random::new(seed);
     let mut out = silence(seconds);
     for v in 0..voices {
-        let pitch = 0.8 + 1.2 * rnd.next().abs();
-        let mut t = rnd.next().abs() * 1.5;
+        let pitch = 0.8 + 1.2 * rnd.float().abs();
+        let mut t = rnd.float().abs() * 1.5;
         while t < seconds {
-            let s = sentence(-30.0, pitch, 0.4 + 0.4 * rnd.next().abs(), seed * 100 + v * 7);
+            let s = sentence(
+                -30.0,
+                pitch,
+                0.4 + 0.4 * rnd.float().abs(),
+                seed * 100 + v * 7,
+            );
             out = mix(&out, &s.samples, t);
-            t += s.samples.len() as f64 / RATE_F + 0.2 * rnd.next().abs();
+            t += s.samples.len() as f64 / RATE_F + 0.2 * rnd.float().abs();
         }
     }
     at_level(out, db)

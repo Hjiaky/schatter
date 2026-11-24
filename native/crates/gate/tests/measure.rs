@@ -44,15 +44,35 @@ fn cases() -> Vec<Case> {
         case("quiet room, soft voice -45", -45.0, silence(16.0), 0.5),
         case("fan -45, voice -26", -26.0, fan(16.0, -45.0, 3), 0.5),
         case("fan -35, voice -35", -35.0, fan(16.0, -35.0, 3), 0.5),
-        case("typing -20, voice -26", -26.0, typing(16.0, 6.0, -20.0, 7), 0.5),
+        case(
+            "typing -20, voice -26",
+            -26.0,
+            typing(16.0, 6.0, -20.0, 7),
+            0.5,
+        ),
         case("hiss -35, voice -30", -30.0, pink(16.0, -35.0, 3), 0.5),
         case("hiss -30, voice -35", -35.0, pink(16.0, -30.0, 3), 0.5),
         case("music -35, voice -26", -26.0, music(16.0, -35.0, 1), 0.5),
         case("bus -20, voice -26", -26.0, bus(18.0, -20.0, 1), 2.0),
-        case("bus -20, voice -35 (the bus case)", -35.0, bus(18.0, -20.0, 1), 2.0),
-        case("bus -20, voice -35, at once", -35.0, bus(16.0, -20.0, 1), 0.5),
+        case(
+            "bus -20, voice -35 (the bus case)",
+            -35.0,
+            bus(18.0, -20.0, 1),
+            2.0,
+        ),
+        case(
+            "bus -20, voice -35, at once",
+            -35.0,
+            bus(16.0, -20.0, 1),
+            0.5,
+        ),
         case("bus -20, voice -38", -38.0, bus(18.0, -20.0, 1), 2.0),
-        case("crowd -35, voice -26", -26.0, babble(16.0, 6, -35.0, 1), 0.5),
+        case(
+            "crowd -35, voice -26",
+            -26.0,
+            babble(16.0, 6, -35.0, 1),
+            0.5,
+        ),
     ]
 }
 
@@ -84,8 +104,16 @@ fn speech_gets_through_and_noise_does_not() {
         );
         pause_table.row(
             c.name,
-            format!("{} / {}", percent(l.open_in_pauses), percent(l.open_late_in_pauses)),
-            format!("{} / {}", percent(h.open_in_pauses), percent(h.open_late_in_pauses)),
+            format!(
+                "{} / {}",
+                percent(l.open_in_pauses),
+                percent(l.open_late_in_pauses)
+            ),
+            format!(
+                "{} / {}",
+                percent(h.open_in_pauses),
+                percent(h.open_late_in_pauses)
+            ),
         );
         hiss_table.row(
             c.name,
@@ -105,8 +133,15 @@ fn speech_gets_through_and_noise_does_not() {
             "typing -20, voice -26" | "hiss -35, voice -30" => {
                 assert!(h.speech > 0.98, "{name}: {}", percent(h.speech));
                 assert_eq!(h.vowels_cut, 0, "{name}");
-                assert!(h.open_in_pauses < 0.03, "{name}: {}", percent(h.open_in_pauses));
-                assert!(l.open_in_pauses > 0.95, "{name}: the loudness gate kept out the noise");
+                assert!(
+                    h.open_in_pauses < 0.03,
+                    "{name}: {}",
+                    percent(h.open_in_pauses)
+                );
+                assert!(
+                    l.open_in_pauses > 0.95,
+                    "{name}: the loudness gate kept out the noise"
+                );
             }
             "fan -35, voice -35" => {
                 assert!(h.speech > 0.97, "{name}: {}", percent(h.speech));
@@ -123,7 +158,10 @@ fn speech_gets_through_and_noise_does_not() {
                     "{name}: open {} of the pauses",
                     percent(h.open_late_in_pauses)
                 );
-                assert!(l.open_in_pauses > 0.99, "{name}: the loudness gate closed on the bus");
+                assert!(
+                    l.open_in_pauses > 0.99,
+                    "{name}: the loudness gate closed on the bus"
+                );
             }
             _ => {}
         }
@@ -160,8 +198,16 @@ fn noise_alone_does_not_open_it() {
         let minutes = noise.len() as f64 / RATE as f64 / 60.0;
         table.row(
             name,
-            format!("{} / {:.0}", percent(l.open_time()), l.openings as f64 / minutes),
-            format!("{} / {:.0}", percent(r.open_time()), r.openings as f64 / minutes),
+            format!(
+                "{} / {:.0}",
+                percent(l.open_time()),
+                l.openings as f64 / minutes
+            ),
+            format!(
+                "{} / {:.0}",
+                percent(r.open_time()),
+                r.openings as f64 / minutes
+            ),
         );
         assert!(
             r.open_time() <= most,
@@ -178,7 +224,10 @@ fn it_does_not_chatter() {
     // inside a syllable it never closes.
     for start_pitch in [1.0, 1.8] {
         let s = talk(
-            vec![sentence(-26.0, start_pitch, 1.0, 1), sentence(-30.0, start_pitch, 1.5, 2)],
+            vec![
+                sentence(-26.0, start_pitch, 1.0, 1),
+                sentence(-30.0, start_pitch, 1.5, 2),
+            ],
             0.5,
         );
         let r = run(&s.samples, default());
@@ -191,7 +240,11 @@ fn it_does_not_chatter() {
         for m in &s.marks {
             let (a, b) = (samples(m.voiced_at + 0.01), samples(m.end - 0.01));
             let closed = r.gains[a..b].iter().filter(|g| **g < 0.99).count();
-            assert_eq!(closed, 0, "the gate moved inside a syllable at {:.2} s", m.at);
+            assert_eq!(
+                closed, 0,
+                "the gate moved inside a syllable at {:.2} s",
+                m.at
+            );
         }
     }
     // In the bus, the gate does not flicker with the roar either: at most
@@ -200,7 +253,10 @@ fn it_does_not_chatter() {
     let input = over(&speech, &bus(18.0, -20.0, 1));
     let r = run(&input, default());
     let groups = speech.marks.iter().filter(|m| m.after_pause).count() + 1;
-    println!("\nbus case: {} openings for {groups} groups of syllables", r.openings);
+    println!(
+        "\nbus case: {} openings for {groups} groups of syllables",
+        r.openings
+    );
     assert!(r.openings <= groups, "{} openings in the bus", r.openings);
 }
 
@@ -244,7 +300,11 @@ fn the_delay_is_30_ms_and_the_sound_is_the_sound() {
         })
         .unwrap();
     assert_eq!(best, DELAY);
-    println!("\ndelay: {} samples, {} ms", DELAY, DELAY * 1000 / RATE as usize);
+    println!(
+        "\ndelay: {} samples, {} ms",
+        DELAY,
+        DELAY * 1000 / RATE as usize
+    );
 }
 
 #[test]
@@ -271,7 +331,10 @@ fn noise_suppression_and_level() {
         // Taken out, but never more than the limit (20 dB) plus a little
         // for what the high-pass alone took.
         assert!(b < a - 10.0, "{name}: {a:.1} to {b:.1} dB");
-        assert!(b > a - 21.0, "{name}: {a:.1} to {b:.1} dB, more than the limit");
+        assert!(
+            b > a - 21.0,
+            "{name}: {a:.1} to {b:.1} dB, more than the limit"
+        );
     }
     table.print();
 
@@ -281,7 +344,12 @@ fn noise_suppression_and_level() {
     let s = sentence(-26.0, 1.0, 1.0, 5);
     let raw = run(&s.samples, always(false));
     let clean = run(&s.samples, always(true));
-    let num: f64 = raw.output.iter().zip(&clean.output).map(|(a, b)| (*a as f64) * (*b as f64)).sum();
+    let num: f64 = raw
+        .output
+        .iter()
+        .zip(&clean.output)
+        .map(|(a, b)| (*a as f64) * (*b as f64))
+        .sum();
     let den: f64 = raw.output.iter().map(|a| (*a as f64).powi(2)).sum();
     let g = num / den;
     let err: f64 = raw
@@ -304,7 +372,10 @@ fn noise_suppression_and_level() {
         levels.push(gate.level_db());
     }
     let last = *levels.last().unwrap();
-    println!("level control after {:.0} s of a voice at -45 dBFS: +{last:.1} dB", quiet.samples.len() as f64 / RATE as f64);
+    println!(
+        "level control after {:.0} s of a voice at -45 dBFS: +{last:.1} dB",
+        quiet.samples.len() as f64 / RATE as f64
+    );
     assert!(last > 8.0, "a quiet voice was raised by only {last:.1} dB");
     for w in levels.windows(2) {
         assert!((w[1] - w[0]).abs() <= 0.2 + 1e-4, "the level jumped");
@@ -340,12 +411,26 @@ fn settings_do_what_they_say() {
     assert!(r.gains[480..noise.len()].iter().all(|g| *g == 1.0));
     // When I speak: almost none of it.
     let r = run(&noise, default());
-    assert!(r.frames_sent * 20 < r.frames, "{} of {} frames sent", r.frames_sent, r.frames);
+    assert!(
+        r.frames_sent * 20 < r.frames,
+        "{} of {} frames sent",
+        r.frames_sent,
+        r.frames
+    );
 
     // Sensitivity: a faint voice opens the most sensitive gate and not the
     // least; a voice at an ordinary level opens every one.
     let faint = three_voices(-58.0, 0.5);
-    let sent = |s: u8, x: &[f32]| run(x, Settings { sensitivity: s, ..default() }).through(x);
+    let sent = |s: u8, x: &[f32]| {
+        run(
+            x,
+            Settings {
+                sensitivity: s,
+                ..default()
+            },
+        )
+        .through(x)
+    };
     assert!(sent(MAX_SENSITIVITY, &faint.samples) > 0.9);
     assert!(sent(0, &faint.samples) < 0.1);
     let normal = three_voices(-26.0, 0.5);
@@ -355,9 +440,27 @@ fn settings_do_what_they_say() {
     // In the bus, more sensitivity lets more of a quiet voice through.
     let speech = three_voices(-38.0, 2.0);
     let input = over(&speech, &bus(18.0, -20.0, 1));
-    let low = run(&input, Settings { sensitivity: 2, ..default() }).through(&speech.samples);
-    let high = run(&input, Settings { sensitivity: 10, ..default() }).through(&speech.samples);
-    println!("\nbus, voice -38: sent at sensitivity 2: {}, at 10: {}", percent(low), percent(high));
+    let low = run(
+        &input,
+        Settings {
+            sensitivity: 2,
+            ..default()
+        },
+    )
+    .through(&speech.samples);
+    let high = run(
+        &input,
+        Settings {
+            sensitivity: 10,
+            ..default()
+        },
+    )
+    .through(&speech.samples);
+    println!(
+        "\nbus, voice -38: sent at sensitivity 2: {}, at 10: {}",
+        percent(low),
+        percent(high)
+    );
     assert!(high > low + 0.2);
 
     // Settings travel as one number; every number is valid settings.
@@ -406,7 +509,11 @@ fn what_it_costs() {
         frames += 1;
     }
     let mean = started.elapsed() / frames;
-    let build = if cfg!(debug_assertions) { "debug" } else { "release" };
+    let build = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
     println!(
         "\ncost ({build} build): {} µs a frame of 20 ms on average, {} µs at worst, {:.2} % of one core",
         mean.as_micros(),
@@ -414,6 +521,10 @@ fn what_it_costs() {
         mean.as_secs_f64() / 0.02 * 100.0
     );
     // Real time with a wide margin, also in a debug build.
-    let limit = if cfg!(debug_assertions) { 10_000 } else { 2_000 };
+    let limit = if cfg!(debug_assertions) {
+        10_000
+    } else {
+        2_000
+    };
     assert!(mean.as_micros() < limit, "{} µs a frame", mean.as_micros());
 }

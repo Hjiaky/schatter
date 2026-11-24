@@ -376,6 +376,24 @@ system libraries and exact versions the server does not
   playing starts at 60), and the sound card's thread mixes them. Without a
   sound card the call works all the same, and the window says what is
   missing.
+- **The voice gate** (`native/crates/gate`) sits between capture and the
+  encoder, on the capture thread: a high-pass at 100 Hz, then RNNoise
+  (nnnoiseless, its weights compiled in) on every 10 ms, which says how
+  likely the sound is a voice and takes noise out of it, at most 20 dB of
+  it. The gate opens only on a tick that RNNoise takes for a voice, that
+  stands out of the noise floor of four speech bands (the lowest each was
+  in the last 1.6 s), that RNNoise keeps most of when it takes out noise,
+  and that is louder than the floor the sensitivity sets; it stays open
+  300 ms after the voice, and a steady sound starting out of quiet opens it
+  on trial for 150 ms (the hiss before a vowel). The sound is delayed 30 ms
+  so that the gate is open before a word arrives. While it is closed nothing
+  is encoded or sent. A level control raises a quiet voice by up to 20 dB,
+  6 dB a second, only while it is surely a voice, and a limiter keeps peaks
+  at -1 dBFS. A gap of more than 200 ms in capture (muting) makes it forget
+  the sound it held. Whatever comes in — numbers that are not numbers,
+  values out of range, frames of the wrong length — is made silence or
+  refused; after the first frame nothing is allocated or locked. It costs
+  about 0.2 ms a frame of 20 ms on one core (release build).
 - **Screens.** Video is H.264 only, both ways, with OpenH264: the client
   says so when it joins, and the server tells whoever shares in another
   codec to change (`screen_codecs`). A watched screen has a decoder thread
@@ -410,7 +428,9 @@ It holds to the rules of the core, with these ends of its own: 4 decoder
 threads, 8 screens on the stage, 64 voices in the mixer, 16 frames waiting
 between a media thread and the connection, 1024 updates between the
 connection and the window (when they are not taken, frames wait and the
-core stops reading: a flood stays at the server's end).
+core stops reading: a flood stays at the server's end). The voice gate holds
+30 ms of sound and a fixed state of a few kilobytes per call, starts no
+thread, and reads nothing from the server.
 
 ## Roles
 

@@ -35,19 +35,6 @@ impl Run {
         if all == 0.0 { 0.0 } else { sent / all }
     }
 
-    /// The share of `sound` that got through between `from` and `to` s.
-    pub fn through_between(&self, sound: &[f32], from: f64, to: f64) -> f64 {
-        let (a, b) = (samples(from), samples(to).min(sound.len()));
-        let mut sent = 0.0;
-        let mut all = 0.0;
-        for i in a..b {
-            let e = (sound[i] as f64).powi(2);
-            sent += e * (self.gains.get(i).copied().unwrap_or(0.0) as f64).powi(2);
-            all += e;
-        }
-        if all == 0.0 { 1.0 } else { sent / all }
-    }
-
     /// Milliseconds from `at` (s) until the gate is at least half open.
     pub fn late_by(&self, at: f64) -> f64 {
         let from = samples(at);
@@ -119,7 +106,11 @@ pub fn loudness_gate(input: &[f32], threshold: f64) -> Run {
     let mut openings = 0;
     for (b, block) in input.chunks(BLOCK).enumerate() {
         let power = block.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / block.len() as f64;
-        let db = if power > 0.0 { 10.0 * power.log10() } else { -100.0 };
+        let db = if power > 0.0 {
+            10.0 * power.log10()
+        } else {
+            -100.0
+        };
         let loud = db >= threshold - if open { 6.0 } else { 0.0 };
         if loud {
             if !open {
@@ -165,7 +156,11 @@ pub fn high_passed(input: &[f32]) -> Vec<f32> {
         let alpha = w.sin() / (2.0 * q);
         let cos = w.cos();
         let a0 = 1.0 + alpha;
-        let (b0, b1, b2) = ((1.0 + cos) / 2.0 / a0, -(1.0 + cos) / a0, (1.0 + cos) / 2.0 / a0);
+        let (b0, b1, b2) = (
+            (1.0 + cos) / 2.0 / a0,
+            -(1.0 + cos) / a0,
+            (1.0 + cos) / 2.0 / a0,
+        );
         let (a1, a2) = (-2.0 * cos / a0, (1.0 - alpha) / a0);
         let (mut s1, mut s2) = (0.0, 0.0);
         for x in out.iter_mut() {
@@ -218,7 +213,10 @@ impl Table {
             .max()
             .unwrap_or(0);
         println!("\n{}", self.title);
-        println!("{:w$}  {:>16}  {:>16}", self.head[0], self.head[1], self.head[2]);
+        println!(
+            "{:w$}  {:>16}  {:>16}",
+            self.head[0], self.head[1], self.head[2]
+        );
         for r in &self.rows {
             println!("{:w$}  {:>16}  {:>16}", r[0], r[1], r[2]);
         }
@@ -230,12 +228,36 @@ impl Table {
 /// meter sums them. Only differences between the two mean anything.
 pub fn weighted_levels(input: &[f32]) -> (f64, f64) {
     const BANDS: [(f64, f64); 30] = [
-        (25.0, -44.7), (31.5, -39.4), (40.0, -34.6), (50.0, -30.2), (63.0, -26.2),
-        (80.0, -22.5), (100.0, -19.1), (125.0, -16.1), (160.0, -13.4), (200.0, -10.9),
-        (250.0, -8.6), (315.0, -6.6), (400.0, -4.8), (500.0, -3.2), (630.0, -1.9),
-        (800.0, -0.8), (1000.0, 0.0), (1250.0, 0.6), (1600.0, 1.0), (2000.0, 1.2),
-        (2500.0, 1.3), (3150.0, 1.2), (4000.0, 1.0), (5000.0, 0.5), (6300.0, -0.1),
-        (8000.0, -1.1), (10000.0, -2.5), (12500.0, -4.3), (16000.0, -6.6), (20000.0, -9.3),
+        (25.0, -44.7),
+        (31.5, -39.4),
+        (40.0, -34.6),
+        (50.0, -30.2),
+        (63.0, -26.2),
+        (80.0, -22.5),
+        (100.0, -19.1),
+        (125.0, -16.1),
+        (160.0, -13.4),
+        (200.0, -10.9),
+        (250.0, -8.6),
+        (315.0, -6.6),
+        (400.0, -4.8),
+        (500.0, -3.2),
+        (630.0, -1.9),
+        (800.0, -0.8),
+        (1000.0, 0.0),
+        (1250.0, 0.6),
+        (1600.0, 1.0),
+        (2000.0, 1.2),
+        (2500.0, 1.3),
+        (3150.0, 1.2),
+        (4000.0, 1.0),
+        (5000.0, 0.5),
+        (6300.0, -0.1),
+        (8000.0, -1.1),
+        (10000.0, -2.5),
+        (12500.0, -4.3),
+        (16000.0, -6.6),
+        (20000.0, -9.3),
     ];
     let rate = RATE as f64;
     let (mut z, mut a) = (0.0, 0.0);
@@ -286,7 +308,10 @@ pub struct Heard {
 
 pub fn heard(r: &Run, speech: &Sentence, length: usize) -> Heard {
     let starts: Vec<_> = speech.marks.iter().filter(|m| m.after_pause).collect();
-    let vowels_cut = starts.iter().filter(|m| r.late_by(m.voiced_at) > 20.0).count();
+    let vowels_cut = starts
+        .iter()
+        .filter(|m| r.late_by(m.voiced_at) > 20.0)
+        .count();
     let mut hiss: Vec<f64> = starts
         .iter()
         .filter(|m| m.onset.is_some())

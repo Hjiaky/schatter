@@ -48,7 +48,11 @@ fn nothing_is_allocated_per_frame() {
     for (n, f) in input.chunks_exact(FRAME).enumerate() {
         if n % 50 == 0 {
             gate.set(Settings {
-                mode: if n % 100 == 0 { Mode::Always } else { Mode::Voice },
+                mode: if n % 100 == 0 {
+                    Mode::Always
+                } else {
+                    Mode::Voice
+                },
                 ..Settings::default()
             });
         }
