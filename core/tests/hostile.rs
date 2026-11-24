@@ -597,3 +597,69 @@ async fn reactions_on_a_message_have_an_end() {
             .all(|r| r.e.len() <= schatter_core::state::MAX_EMOJI)
     );
 }
+
+/// A server that pages back and forth past the bound, claims there is more
+/// after where there is none and none where there is, and sends live
+/// messages in between: the log stays within its bound, and a message that
+/// would sit after a gap is not put in.
+#[tokio::test]
+async fn paging_back_and_forth_keeps_the_log_within_its_bound() {
+    const PAGES: i64 = 60;
+    let options = server(move |mut ws| async move {
+        let key = me();
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                   "sig": key.sign(&proof)}),
+        )
+        .await;
+        let auth = hear(&mut ws).await;
+        let user = auth["user"].as_str().unwrap().to_owned();
+        let mut ready = ready(key.id(), &user);
+        ready["channels"] = json!([{"id": "c", "name": "c", "kind": "text"}]);
+        say(&mut ws, ready).await;
+        let message = |seq: i64| {
+            json!({"seq": seq, "id": format!("msg{seq:016}"), "channel": "c", "author": user,
+                   "content": "x", "ts": 5, "at": 5, "sig": ""})
+        };
+        // Pages of 100: back from 10 000 to far below, then forward, then
+        // back again, with whatever "more" and "more_after" it likes.
+        let mut starts: Vec<i64> = (0..PAGES / 2).map(|n| 10_000 - n * 100).collect();
+        starts.extend((0..PAGES / 2).map(|n| 7_000 + n * 100));
+        for (n, start) in starts.into_iter().enumerate() {
+            let messages: Vec<_> = (start..start + 100).map(message).collect();
+            say(
+                &mut ws,
+                json!({"t": "history", "channel": "c", "messages": messages,
+                       "more": n % 3 != 0, "more_after": n % 2 == 0}),
+            )
+            .await;
+            say(
+                &mut ws,
+                json!({"t": "message", "m": message(20_000 + n as i64)}),
+            )
+            .await;
+        }
+        park(ws).await;
+    })
+    .await;
+    let (mut session, ready) = connect(&options).await.unwrap();
+    let mut state = schatter_core::State::new(ready);
+    for _ in 0..PAGES * 2 {
+        if let Event::Frame(frame) = next(&mut session).await {
+            state.apply(&frame);
+            let log = state.log("c").unwrap();
+            assert!(log.messages.len() <= schatter_core::state::MAX_LOG);
+            assert!(log.messages.windows(2).all(|w| w[0].seq < w[1].seq));
+            if log.more_after {
+                assert!(
+                    log.messages.iter().all(|m| m.seq < 20_000),
+                    "a message after a gap"
+                );
+            }
+        }
+    }
+}

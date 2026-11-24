@@ -112,11 +112,12 @@ pub struct Server {
     /// asked for, `Some(None)` when gone.
     pub previews: HashMap<String, Option<Message>>,
     pub asked_previews: HashSet<String>,
+    /// The page of history asked for and not yet come, and since when: it
+    /// is not asked for again meanwhile.
+    pub paging: Option<(String, Instant)>,
     pub presence: HashMap<String, Presence>,
     /// Authors whose names were asked for.
     pub asked_names: HashSet<String>,
-    /// Channels whose log is at an older place, with newer pages to come.
-    pub more_after: HashSet<String>,
     /// Actions sent and not yet answered, by id: what they were.
     pub acting: HashMap<String, Acting>,
     /// A message to mark when it comes into view, and until when.
@@ -132,6 +133,15 @@ pub enum Acting {
 }
 
 impl Server {
+    /// Whether the log of `channel` stops short of the newest messages:
+    /// after a jump, or after scrolling far back (the core's log says).
+    pub fn newer_missing(&self, channel: &str) -> bool {
+        self.state
+            .as_ref()
+            .and_then(|s| s.log(channel))
+            .is_some_and(|l| l.more_after)
+    }
+
     fn new(key: Key, saved_name: String) -> Self {
         Self {
             key,
@@ -148,9 +158,9 @@ impl Server {
             pending: Vec::new(),
             previews: HashMap::new(),
             asked_previews: HashSet::new(),
+            paging: None,
             presence: HashMap::new(),
             asked_names: HashSet::new(),
-            more_after: HashSet::new(),
             acting: HashMap::new(),
             marked: None,
         }
@@ -1099,16 +1109,12 @@ impl Client {
                     dm.read_seq = Some(*seq);
                 }
             }
-            Frame::History {
-                channel,
-                more_after,
-                ..
-            } => {
-                if *more_after {
-                    s.more_after.insert(channel.clone());
-                } else {
-                    s.more_after.remove(channel);
-                }
+            Frame::History { channel, .. }
+                if s.paging
+                    .as_ref()
+                    .is_some_and(|(p, _)| p.contains(&format!(":{channel}:"))) =>
+            {
+                s.paging = None;
             }
             Frame::Messages { messages, gone, .. } => {
                 for m in messages {

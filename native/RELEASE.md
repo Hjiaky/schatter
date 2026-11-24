@@ -90,8 +90,9 @@ tried", and that list is what stands between this and 0.1.0.
 
 Nothing the web client does is missing. Where they differ:
 
-- At most the newest 2000 messages of a channel can be scrolled back to
-  (the core's log); the web client pages back to the first.
+- A channel is held 2000 messages at a time: scrolling back past that
+  lets the newest go and pages them in again on the way down, where the
+  web client keeps all it loaded. Both reach the first message.
 - It does not update itself, as the desktop app does: a new version is a
   new AppImage or installer.
 

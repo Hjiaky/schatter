@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Context, Focusable, ImageSource, IntoElement, SharedString, WeakEntity,
@@ -36,8 +36,11 @@ pub enum Row {
     Edge(SharedString),
     Day(SharedString),
     Msg(Rc<MsgRow>),
-    /// "You are looking at older messages. Jump to present"
-    Present,
+    /// Newer messages: the page after `after` is asked for when this comes
+    /// into view (the footer offers the jump to the present as well).
+    Newer {
+        after: i64,
+    },
 }
 
 impl PartialEq for Row {
@@ -46,7 +49,7 @@ impl PartialEq for Row {
             (Row::Older { before: a }, Row::Older { before: b }) => a == b,
             (Row::Edge(a), Row::Edge(b)) | (Row::Day(a), Row::Day(b)) => a == b,
             (Row::Msg(a), Row::Msg(b)) => a.sig == b.sig,
-            (Row::Present, Row::Present) => true,
+            (Row::Newer { after: a }, Row::Newer { after: b }) => a == b,
             _ => false,
         }
     }
@@ -230,6 +233,7 @@ impl Client {
             return;
         };
         let has_read = s.has("read");
+        let newer_missing = s.newer_missing(&channel);
         let Some(state) = &mut s.state else { return };
         let Some(newest) = state
             .log(&channel)
@@ -252,7 +256,7 @@ impl Client {
             d.read_seq = Some(newest);
             send = true;
         }
-        if send && has_read && !s.more_after.contains(&channel) {
+        if send && has_read && !newer_missing {
             self.send(Cmd::Request {
                 server: key,
                 request: Request::Read {
@@ -320,9 +324,11 @@ impl Client {
         let has_mod = s.has("mod");
         let blocked = s.blocked.clone();
         let marked = s.marked.as_ref().map(|(id, _)| id.clone());
-        let more_after = s.more_after.contains(&channel);
+        let newer = log
+            .more_after
+            .then(|| log.messages.last().map(|m| m.seq))
+            .flatten();
         if log.more_before
-            && log.messages.len() < schatter_core::state::MAX_LOG
             && let Some(oldest) = log.messages.first()
         {
             rows.push(Row::Older { before: oldest.seq });
@@ -556,8 +562,8 @@ impl Client {
             }
         }
         rows.extend(built);
-        if more_after {
-            rows.push(Row::Present);
+        if let Some(after) = newer {
+            rows.push(Row::Newer { after });
         }
         rows
     }
@@ -693,7 +699,7 @@ impl Client {
             return false;
         };
         // Back to the present, where the message will be.
-        if s.more_after.contains(&channel) {
+        if s.newer_missing(&channel) {
             self.jump_present(&key, &channel);
         }
         if let Some(s) = self.server_mut(&key) {
@@ -915,11 +921,8 @@ impl Client {
                 Instant::now() + std::time::Duration::from_millis(2500),
             ));
             s.selected = Some(channel.to_owned());
-            if !in_log {
-                if let Some(state) = &mut s.state {
-                    state.clear_log(channel);
-                }
-                s.more_after.insert(channel.to_owned());
+            if !in_log && let Some(state) = &mut s.state {
+                state.clear_log(channel);
             }
         }
         if !in_log {
@@ -946,11 +949,10 @@ impl Client {
     }
 
     pub(super) fn jump_present(&mut self, key: &str, channel: &str) {
-        if let Some(s) = self.server_mut(key) {
-            s.more_after.remove(channel);
-            if let Some(state) = &mut s.state {
-                state.clear_log(channel);
-            }
+        if let Some(s) = self.server_mut(key)
+            && let Some(state) = &mut s.state
+        {
+            state.clear_log(channel);
         }
         self.send(Cmd::Request {
             server: key.to_owned(),
@@ -1264,7 +1266,21 @@ impl Client {
                     .child(text.clone())
                     .into_any_element(),
                 Some(Row::Msg(m)) => message(m.clone(), this.clone(), window, cx),
-                Some(Row::Present) => div().h(S2).into_any_element(),
+                Some(Row::Newer { after }) => {
+                    let (this, after) = (this.clone(), *after);
+                    cx.defer(move |cx| {
+                        let _ = this.update(cx, |this, _| this.load_newer(after));
+                    });
+                    div()
+                        .w_full()
+                        .py(S4)
+                        .flex()
+                        .justify_center()
+                        .text_size(FS_S)
+                        .text_color(theme(cx).text_3)
+                        .child(t("chat.loading"))
+                        .into_any_element()
+                }
                 None => div().into_any_element(),
             }
         })
@@ -1299,15 +1315,46 @@ impl Client {
         let Some(s) = self.server_mut(&key) else {
             return;
         };
-        if !s.asked_previews.insert(asked) {
+        if s.paging
+            .as_ref()
+            .is_some_and(|(p, since)| *p == asked && since.elapsed() < Duration::from_secs(5))
+        {
             return;
         }
+        s.paging = Some((asked, Instant::now()));
         self.send(Cmd::Request {
             server: key,
             request: Request::History {
                 channel,
                 before: Some(before),
                 after: None,
+                around: None,
+                limit: Some(50),
+            },
+        });
+    }
+
+    fn load_newer(&mut self, after: i64) {
+        let Some((key, channel)) = self.rows_for.clone() else {
+            return;
+        };
+        let asked = format!("newer:{channel}:{after}");
+        let Some(s) = self.server_mut(&key) else {
+            return;
+        };
+        if s.paging
+            .as_ref()
+            .is_some_and(|(p, since)| *p == asked && since.elapsed() < Duration::from_secs(5))
+        {
+            return;
+        }
+        s.paging = Some((asked, Instant::now()));
+        self.send(Cmd::Request {
+            server: key,
+            request: Request::History {
+                channel,
+                before: None,
+                after: Some(after),
                 around: None,
                 limit: Some(50),
             },
@@ -1352,10 +1399,7 @@ impl Client {
             return footer.child(parts::hint(t("chat.readOnly"), cx));
         }
         // What one looks at is old: the way back.
-        if self
-            .server(key)
-            .is_some_and(|s| s.more_after.contains(channel))
-        {
+        if self.server(key).is_some_and(|s| s.newer_missing(channel)) {
             let (k, c) = (key.to_owned(), channel.to_owned());
             footer = footer.child(
                 div()

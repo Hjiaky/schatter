@@ -383,7 +383,10 @@ It holds the server to what the server holds clients to:
 - **State.** What a client knows about a server, built from `ready` and
   kept up by applying frames: members, channels, who is in voice, and a
   log of at most 2000 messages per channel, each with at most 64 kinds of
-  reaction. An edit is checked here, against the author of the message it
+  reaction. The log is a window that moves: a page from further back lets
+  the newest go, and the log says that newer messages are missing (a
+  message that arrives meanwhile is not put in after the gap); a page
+  forward lets the oldest go. An edit is checked here, against the author of the message it
   edits.
 - **HTTP.** What travels beside the WebSocket (pictures of members, files,
   thumbnails, sounds, the pieces of an upload) goes over a plain HTTP/1.1

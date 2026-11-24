@@ -57,6 +57,10 @@ pub struct Log {
     pub messages: Vec<Message>,
     /// Whether the server has older messages than the oldest here.
     pub more_before: bool,
+    /// Whether the server has newer messages than the newest here: after a
+    /// jump, or once scrolling back has let the newest go. Messages that
+    /// arrive meanwhile are not put in, which would leave a gap unseen.
+    pub more_after: bool,
     /// Whether a page of history was ever taken in.
     pub loaded: bool,
 }
@@ -263,20 +267,24 @@ impl State {
                         changed.channels = true;
                     }
                     let log = self.logs.entry(m.channel.clone()).or_default();
-                    insert(log, m.clone());
-                    trim(log);
-                    changed.messages = true;
+                    if !log.more_after {
+                        insert(log, m.clone());
+                        trim(log);
+                        changed.messages = true;
+                    }
                 }
             }
             Frame::History {
                 channel,
                 messages,
                 more,
-                ..
+                more_after,
             } => {
                 if self.knows_channel(channel) {
                     let log = self.logs.entry(channel.clone()).or_default();
                     let oldest_before = log.messages.first().map(|m| m.seq);
+                    let newest_before = log.messages.last().map(|m| m.seq);
+                    let was_loaded = log.loaded;
                     for m in messages {
                         // A page belongs to the channel it was asked for.
                         if m.channel == *channel {
@@ -287,11 +295,25 @@ impl State {
                     // counts when the page reaches further back than what
                     // was known.
                     let oldest_now = log.messages.first().map(|m| m.seq);
+                    let newest_now = log.messages.last().map(|m| m.seq);
                     if !log.loaded || oldest_now != oldest_before || messages.is_empty() {
                         log.more_before = *more;
                     }
+                    // `more_after` speaks of what lies after this page; it
+                    // counts when the page reaches further forward.
+                    if !was_loaded || newest_now > newest_before {
+                        log.more_after = *more_after;
+                    }
                     log.loaded = true;
-                    if trim(log) {
+                    // Over the bound: a page from further back lets the
+                    // newest go, any other the oldest. Either way the log
+                    // says what is no longer in it.
+                    let went_back = was_loaded && oldest_now < oldest_before;
+                    if went_back {
+                        if trim_newest(log) {
+                            log.more_after = true;
+                        }
+                    } else if trim(log) {
                         log.more_before = true;
                     }
                     changed.messages = true;
@@ -392,6 +414,13 @@ fn insert(log: &mut Log, m: Message) {
     }
     let at = log.messages.partition_point(|known| known.seq < m.seq);
     log.messages.insert(at, m);
+}
+
+/// Drops the newest messages beyond [`MAX_LOG`]. Says whether it did.
+fn trim_newest(log: &mut Log) -> bool {
+    let over = log.messages.len().saturating_sub(MAX_LOG);
+    log.messages.truncate(log.messages.len() - over);
+    over > 0
 }
 
 /// Drops the oldest messages beyond [`MAX_LOG`]. Says whether it did.
@@ -585,6 +614,62 @@ mod tests {
         let log = state.log("general").unwrap();
         assert_eq!(log.messages.len(), MAX_LOG);
         assert_eq!(log.messages[0].seq, 51);
+    }
+
+    /// Scrolling back moves the log's window: past the bound the newest go
+    /// and the log says so; while they are missing, a new message is not
+    /// put in; pages forward move it back.
+    #[test]
+    fn scrolling_back_moves_the_window_and_forward_again() {
+        let me = Identity::generate("Olivia").unwrap();
+        let mut state = State::new(ready(&me));
+        let page = |from: i64, to: i64| -> Vec<Message> {
+            (from..=to)
+                .map(|seq| {
+                    let mut m = message(&me, "general", seq, "x");
+                    m.sig.clear();
+                    m
+                })
+                .collect()
+        };
+        let total = MAX_LOG as i64 + 500;
+        let history = |messages, more, more_after| Frame::History {
+            channel: "general".into(),
+            messages,
+            more,
+            more_after,
+        };
+        // The newest page, then pages further back, 100 at a time.
+        state.apply(&history(page(total - 99, total), true, false));
+        let mut oldest = total - 99;
+        while oldest > 1 {
+            let from = (oldest - 100).max(1);
+            state.apply(&history(page(from, oldest - 1), from > 1, false));
+            oldest = from;
+        }
+        let log = state.log("general").unwrap();
+        assert_eq!(log.messages.len(), MAX_LOG);
+        assert_eq!(log.messages[0].seq, 1, "back to the first message");
+        assert!(!log.more_before);
+        assert!(log.more_after, "the newest were let go");
+        // Written meanwhile: not put in after a gap.
+        let mut m = message(&me, "general", total + 1, "new");
+        m.sig.clear();
+        state.apply(&Frame::Message { m });
+        let log = state.log("general").unwrap();
+        assert_eq!(log.messages.last().unwrap().seq, MAX_LOG as i64);
+        // Forward again, page by page, to the newest.
+        let mut newest = MAX_LOG as i64;
+        while newest < total + 1 {
+            let to = (newest + 100).min(total + 1);
+            state.apply(&history(page(newest + 1, to), true, to < total + 1));
+            newest = to;
+        }
+        let log = state.log("general").unwrap();
+        assert_eq!(log.messages.len(), MAX_LOG);
+        assert_eq!(log.messages.last().unwrap().seq, total + 1);
+        assert!(!log.more_after);
+        assert!(log.more_before);
     }
 
     #[test]
