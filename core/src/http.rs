@@ -1,0 +1,407 @@
+//! Plain HTTP/1.1 to a server, for what does not travel on the WebSocket:
+//! pictures of members, files and their thumbnails, sounds, and the pieces
+//! of an upload. One request per connection, no redirects followed, no
+//! cookies.
+//!
+//! A server is held to what it is asked for: the head of an answer is at
+//! most 16 kB, its body at most what the caller allows, and the whole of it
+//! arrives within the time the caller gives or not at all.
+
+use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+use crate::address::Address;
+use crate::error::{Error, Result, brief};
+
+/// The longest head of an answer read: status line and headers.
+const MAX_HEAD: usize = 16 * 1024;
+/// The longest line of a chunked body's sizes.
+const MAX_CHUNK_LINE: usize = 1024;
+
+/// What a server answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Response {
+    pub status: u16,
+    /// The `Content-Type`, without parameters, lowercase.
+    pub content_type: Option<String>,
+    pub body: Vec<u8>,
+}
+
+impl Response {
+    pub fn ok(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+}
+
+/// How a request may go.
+#[derive(Debug, Clone)]
+pub struct Limits {
+    /// The largest body taken.
+    pub max_body: usize,
+    /// For all of it: connecting, sending, the whole answer.
+    pub within: Duration,
+    /// Certificates to trust besides the usual authorities (DER).
+    pub extra_roots: Vec<Vec<u8>>,
+}
+
+impl Limits {
+    pub fn new(max_body: usize, within: Duration) -> Self {
+        Self {
+            max_body,
+            within,
+            extra_roots: Vec::new(),
+        }
+    }
+}
+
+/// `GET` a path of the server at `address`.
+pub async fn get(address: &str, path: &str, limits: &Limits) -> Result<Response> {
+    request(address, "GET", path, None, limits).await
+}
+
+/// `PUT` a body to a path of the server at `address`.
+pub async fn put(
+    address: &str,
+    path: &str,
+    content_type: &str,
+    body: &[u8],
+    limits: &Limits,
+) -> Result<Response> {
+    request(address, "PUT", path, Some((content_type, body)), limits).await
+}
+
+/// A piece of a path, with everything that is not plainly safe in a path
+/// written as `%XX`.
+pub fn encode(piece: &str) -> String {
+    let mut out = String::with_capacity(piece.len());
+    for b in piece.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Whether `path` may be asked for: absolute, printable ASCII, nothing
+/// that ends the request line or names another host.
+fn check_path(path: &str) -> Result<()> {
+    let printable = path.bytes().all(|b| (0x21..0x7f).contains(&b));
+    if !path.starts_with('/') || path.starts_with("//") || !printable || path.len() > 2048 {
+        return Err(Error::Invalid("not a path"));
+    }
+    Ok(())
+}
+
+async fn request(
+    address: &str,
+    method: &str,
+    path: &str,
+    body: Option<(&str, &[u8])>,
+    limits: &Limits,
+) -> Result<Response> {
+    let address = Address::parse(address)?;
+    check_path(path)?;
+    if let Some((content_type, _)) = body
+        && (content_type.is_empty() || !content_type.bytes().all(|b| (0x20..0x7f).contains(&b)))
+    {
+        return Err(Error::Invalid("not a content type"));
+    }
+    let go = async {
+        let net = |e: std::io::Error| Error::Network(brief(&e.to_string(), 200));
+        let tcp = TcpStream::connect((address.host.as_str(), address.port))
+            .await
+            .map_err(net)?;
+        let _ = tcp.set_nodelay(true);
+        if address.tls {
+            let tls = crate::tls::connect(tcp, &address.host, &limits.extra_roots).await?;
+            exchange(tls, &address, method, path, body, limits.max_body).await
+        } else {
+            exchange(tcp, &address, method, path, body, limits.max_body).await
+        }
+    };
+    tokio::time::timeout(limits.within, go)
+        .await
+        .map_err(|_| Error::Timeout("the request"))?
+}
+
+async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
+    mut io: S,
+    address: &Address,
+    method: &str,
+    path: &str,
+    body: Option<(&str, &[u8])>,
+    max_body: usize,
+) -> Result<Response> {
+    let net = |e: std::io::Error| Error::Network(brief(&e.to_string(), 200));
+    let mut head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: schatter\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
+        address.host_header()
+    );
+    if let Some((content_type, data)) = body {
+        head.push_str(&format!(
+            "Content-Type: {content_type}\r\nContent-Length: {}\r\n",
+            data.len()
+        ));
+    }
+    head.push_str("\r\n");
+    io.write_all(head.as_bytes()).await.map_err(net)?;
+    if let Some((_, data)) = body {
+        io.write_all(data).await.map_err(net)?;
+    }
+    io.flush().await.map_err(net)?;
+    read_response(&mut io, method == "HEAD", max_body).await
+}
+
+/// Reads one answer: its head, then as much body as it says it has.
+async fn read_response<S: AsyncRead + Unpin>(
+    io: &mut S,
+    no_body: bool,
+    max_body: usize,
+) -> Result<Response> {
+    let net = |e: std::io::Error| Error::Network(brief(&e.to_string(), 200));
+    let protocol = |why: &str| Error::Protocol(why.to_owned());
+    let mut buf = Vec::with_capacity(4096);
+    let end = loop {
+        if let Some(at) = find(&buf, b"\r\n\r\n") {
+            break at;
+        }
+        if buf.len() > MAX_HEAD {
+            return Err(protocol("an answer's head that does not end"));
+        }
+        let mut chunk = [0u8; 4096];
+        let n = io.read(&mut chunk).await.map_err(net)?;
+        if n == 0 {
+            return Err(protocol("an answer that ends in its head"));
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    };
+    let head = std::str::from_utf8(&buf[..end])
+        .map_err(|_| protocol("an answer's head that is not text"))?;
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().unwrap_or("");
+    let mut words = status_line.splitn(3, ' ');
+    let version = words.next().unwrap_or("");
+    let status = words
+        .next()
+        .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse::<u16>().ok())
+        .ok_or_else(|| protocol("an answer without a status"))?;
+    if !version.starts_with("HTTP/1.") {
+        return Err(protocol("an answer that is not HTTP/1"));
+    }
+    let mut length: Option<usize> = None;
+    let mut chunked = false;
+    let mut content_type = None;
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            return Err(protocol("a header that is not one"));
+        };
+        let value = value.trim();
+        match name.trim().to_ascii_lowercase().as_str() {
+            "content-length" => {
+                let n = value
+                    .parse::<usize>()
+                    .map_err(|_| protocol("a length that is not a number"))?;
+                if length.is_some_and(|l| l != n) {
+                    return Err(protocol("two lengths"));
+                }
+                length = Some(n);
+            }
+            "transfer-encoding" => {
+                chunked = value
+                    .to_ascii_lowercase()
+                    .split(',')
+                    .any(|v| v.trim() == "chunked");
+            }
+            "content-type" => {
+                let base = value
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                content_type = Some(brief(&base, 128));
+            }
+            _ => {}
+        }
+    }
+    let mut rest = buf.split_off(end + 4);
+    let too_large = || protocol("a body larger than was asked for");
+    let body = if no_body || status == 204 || status == 304 || (100..200).contains(&status) {
+        Vec::new()
+    } else if chunked {
+        read_chunked(io, rest, max_body).await?
+    } else if let Some(length) = length {
+        if length > max_body {
+            return Err(too_large());
+        }
+        while rest.len() < length {
+            let mut chunk = vec![0u8; (length - rest.len()).min(64 * 1024)];
+            let n = io.read(&mut chunk).await.map_err(net)?;
+            if n == 0 {
+                return Err(protocol("a body shorter than it said"));
+            }
+            rest.extend_from_slice(&chunk[..n]);
+        }
+        rest.truncate(length);
+        rest
+    } else {
+        // Until the connection ends, which it does after one answer.
+        loop {
+            if rest.len() > max_body {
+                return Err(too_large());
+            }
+            let mut chunk = [0u8; 16 * 1024];
+            let n = io.read(&mut chunk).await.map_err(net)?;
+            if n == 0 {
+                break rest;
+            }
+            rest.extend_from_slice(&chunk[..n]);
+        }
+    };
+    Ok(Response {
+        status,
+        content_type,
+        body,
+    })
+}
+
+async fn read_chunked<S: AsyncRead + Unpin>(
+    io: &mut S,
+    mut pending: Vec<u8>,
+    max_body: usize,
+) -> Result<Vec<u8>> {
+    let net = |e: std::io::Error| Error::Network(brief(&e.to_string(), 200));
+    let protocol = |why: &str| Error::Protocol(why.to_owned());
+    let mut body = Vec::new();
+    // Makes sure `pending` holds at least `n` bytes.
+    async fn fill<S: AsyncRead + Unpin>(
+        io: &mut S,
+        pending: &mut Vec<u8>,
+        n: usize,
+    ) -> std::result::Result<bool, std::io::Error> {
+        while pending.len() < n {
+            let mut chunk = [0u8; 16 * 1024];
+            let got = io.read(&mut chunk).await?;
+            if got == 0 {
+                return Ok(false);
+            }
+            pending.extend_from_slice(&chunk[..got]);
+        }
+        Ok(true)
+    }
+    loop {
+        // The size line.
+        let line_end = loop {
+            if let Some(at) = find(&pending, b"\r\n") {
+                break at;
+            }
+            if pending.len() > MAX_CHUNK_LINE {
+                return Err(protocol("a chunk size that does not end"));
+            }
+            let want = pending.len() + 1;
+            if !fill(io, &mut pending, want).await.map_err(net)? {
+                return Err(protocol("a body that ends in a chunk size"));
+            }
+        };
+        let line = std::str::from_utf8(&pending[..line_end])
+            .map_err(|_| protocol("a chunk size that is not text"))?;
+        let hex = line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(hex, 16)
+            .map_err(|_| protocol("a chunk size that is not a number"))?;
+        pending.drain(..line_end + 2);
+        if size == 0 {
+            return Ok(body);
+        }
+        if body.len().saturating_add(size) > max_body {
+            return Err(protocol("a body larger than was asked for"));
+        }
+        if !fill(io, &mut pending, size + 2).await.map_err(net)? {
+            return Err(protocol("a body shorter than it said"));
+        }
+        body.extend_from_slice(&pending[..size]);
+        if &pending[size..size + 2] != b"\r\n" {
+            return Err(protocol("a chunk that does not end"));
+        }
+        pending.drain(..size + 2);
+    }
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn answer(raw: &[u8], max: usize) -> Result<Response> {
+        let mut io = raw;
+        read_response(&mut io, false, max).await
+    }
+
+    #[tokio::test]
+    async fn answers_are_read() {
+        let r = answer(
+            b"HTTP/1.1 200 OK\r\nContent-Type: image/png; x=y\r\nContent-Length: 3\r\n\r\nabcdef",
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (r.status, r.content_type.as_deref(), &r.body[..]),
+            (200, Some("image/png"), &b"abc"[..])
+        );
+        let r = answer(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x\r\nde\r\n0\r\n\r\n", 10)
+            .await
+            .unwrap();
+        assert_eq!(r.body, b"abcde");
+        let r = answer(b"HTTP/1.0 404 Not Found\r\n\r\ngone", 10)
+            .await
+            .unwrap();
+        assert_eq!((r.status, &r.body[..]), (404, &b"gone"[..]));
+        let r = answer(b"HTTP/1.1 204 No Content\r\n\r\n", 10)
+            .await
+            .unwrap();
+        assert!(r.body.is_empty() && r.ok());
+    }
+
+    #[tokio::test]
+    async fn what_a_server_should_not_send_is_refused() {
+        for raw in [
+            &b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nabc"[..],
+            b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab",
+            b"HTTP/1.1 OK\r\n\r\n",
+            b"SSH-2.0 x\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nbad header\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffffffff\r\n",
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n100\r\nabc",
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabcXX0\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\n\r\n0123456789abcdef",
+            b"HTTP/1.1 200",
+        ] {
+            assert!(
+                answer(raw, 10).await.is_err(),
+                "{}",
+                String::from_utf8_lossy(raw)
+            );
+        }
+        let endless = vec![b'a'; MAX_HEAD * 2];
+        assert!(answer(&endless, 10).await.is_err());
+    }
+
+    #[test]
+    fn paths_and_pieces() {
+        assert_eq!(encode("a b/ü.png"), "a%20b%2F%C3%BC.png");
+        assert!(check_path("/f/abc/x.png?k=1").is_ok());
+        for bad in ["f/x", "//evil.org/x", "/a b", "/a\r\nHost: x", "/ü", ""] {
+            assert!(check_path(bad).is_err(), "{bad:?}");
+        }
+    }
+}

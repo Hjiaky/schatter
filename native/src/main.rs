@@ -10,6 +10,7 @@
 
 mod net;
 mod stage;
+#[allow(dead_code)]
 mod store;
 mod ui;
 

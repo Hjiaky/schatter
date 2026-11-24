@@ -1,8 +1,9 @@
-//! What is kept between runs: who the user is, which server they use and
-//! what of their microphone is sent. Three small files in a directory of
-//! the user's own, written so that nobody else on the machine can read
-//! the key.
+//! What is kept between runs: who the user is, which servers they use,
+//! what of their microphone is sent and how the window is set up. Small
+//! files in a directory of the user's own, written so that nobody else on
+//! the machine can read the key.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use schatter_core::Identity;
@@ -21,14 +22,198 @@ pub struct Saved {
     pub name: String,
 }
 
-/// `server.json`: every server ever reached with its key, and which one
-/// to go to at the next start.
+/// `server.json`: every server ever reached with its key, the servers in
+/// the rail, in their order, and which one was looked at last.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Servers {
+    /// Before there was a list: the one server to go to.
     #[serde(default)]
     last: Option<String>,
     #[serde(default)]
     known: Vec<Saved>,
+    /// `None` in a file from before the list: then it is `last`.
+    #[serde(default)]
+    list: Option<Vec<String>>,
+    #[serde(default)]
+    active: Option<String>,
+}
+
+impl Servers {
+    fn list(&self) -> Vec<String> {
+        match &self.list {
+            Some(list) => list.clone(),
+            None => self.last.iter().cloned().collect(),
+        }
+    }
+}
+
+/// Servers in the rail at most.
+pub const MAX_LIST: usize = 32;
+
+/// `settings.json`: how this device is set up, as the web client's
+/// settings are, where they mean the same here. Whatever the file says,
+/// what is read is held to the ranges and lists below.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    /// A theme's id, or `system`.
+    pub theme: String,
+    /// An accent of one's own: hue in degrees, chroma.
+    pub accent: Option<Accent>,
+    /// `en`, `de` or `system`.
+    pub language: String,
+    /// Tones when people come and go in voice.
+    pub sounds: bool,
+    pub cue_volume: f32,
+    /// A face where someone has no picture; else their initials.
+    pub faces: bool,
+    pub banner_folded: bool,
+    pub sound_volume: f32,
+    pub notifications: bool,
+    pub notify_preview: bool,
+    pub join_muted: bool,
+    /// How loud each voice is played, 0..2, by user.
+    pub volumes: BTreeMap<String, f32>,
+    pub screen_volumes: BTreeMap<String, f32>,
+    /// Push to talk: only while the key is held is anything sent.
+    pub push_to_talk: bool,
+    /// The key for push to talk, as GPUI names keys (`` ` ``, `f8`, …).
+    pub ptt_key: String,
+    /// Keys that work while other programs have the focus (Linux, X11).
+    pub global_mute: Option<String>,
+    pub global_deafen: Option<String>,
+    pub global_ptt: bool,
+    /// Sound devices by name; empty is the system's default.
+    pub input_device: String,
+    pub output_device: String,
+    /// `detail` (text and code) or `motion` (games and video).
+    pub screen_hint: String,
+    /// `720`, `1080`, `1440` or `source`.
+    pub screen_res: String,
+    pub screen_fps: u32,
+    pub screen_game_fps: u32,
+    /// Megabits a second; 0 is chosen from size and pictures a second.
+    pub screen_mbit: u32,
+    /// What to share: `screen`, `monitor:<n>` or `window:<id>`.
+    pub share_target: String,
+    pub share_pointer: bool,
+    pub share_sound: bool,
+    pub strip_location: bool,
+    pub members_open: bool,
+    /// Emoji used last, newest first.
+    pub emoji: Vec<String>,
+    /// Closing the window keeps the program in the tray.
+    pub tray: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Accent {
+    pub hue: f32,
+    pub chroma: f32,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            theme: "system".into(),
+            accent: None,
+            language: "system".into(),
+            sounds: true,
+            cue_volume: 0.6,
+            faces: true,
+            banner_folded: false,
+            sound_volume: 0.6,
+            notifications: false,
+            notify_preview: true,
+            join_muted: false,
+            volumes: BTreeMap::new(),
+            screen_volumes: BTreeMap::new(),
+            push_to_talk: false,
+            ptt_key: "`".into(),
+            global_mute: None,
+            global_deafen: None,
+            global_ptt: false,
+            input_device: String::new(),
+            output_device: String::new(),
+            screen_hint: "detail".into(),
+            screen_res: "1080".into(),
+            screen_fps: 30,
+            screen_game_fps: 60,
+            screen_mbit: 0,
+            share_target: "screen".into(),
+            share_pointer: true,
+            share_sound: false,
+            strip_location: true,
+            members_open: true,
+            emoji: Vec::new(),
+            tray: true,
+        }
+    }
+}
+
+/// Voices whose volume is kept, at most.
+const MAX_VOLUMES: usize = 512;
+
+impl Prefs {
+    /// The same settings, held to what they may be.
+    pub fn sane(mut self) -> Self {
+        let d = Self::default();
+        let unit = |x: f32, max: f32, or: f32| if x.is_finite() { x.clamp(0.0, max) } else { or };
+        let short = |s: &str, max: usize| s.chars().take(max).collect::<String>();
+        if !(self.theme == "system"
+            || crate::ui::theme::THEMES
+                .iter()
+                .any(|(id, _)| *id == self.theme))
+        {
+            self.theme = d.theme.clone();
+        }
+        self.accent = self
+            .accent
+            .filter(|a| a.hue.is_finite() && a.chroma.is_finite())
+            .map(|a| Accent {
+                hue: a.hue.rem_euclid(360.0),
+                chroma: a.chroma.clamp(0.0, crate::ui::theme::MAX_CHROMA),
+            });
+        if !matches!(self.language.as_str(), "system" | "en" | "de") {
+            self.language = d.language.clone();
+        }
+        self.cue_volume = unit(self.cue_volume, 1.0, d.cue_volume);
+        self.sound_volume = unit(self.sound_volume, 1.0, d.sound_volume);
+        for map in [&mut self.volumes, &mut self.screen_volumes] {
+            map.retain(|user, v| user.len() == 64 && v.is_finite());
+            for v in map.values_mut() {
+                *v = v.clamp(0.0, 2.0);
+            }
+            while map.len() > MAX_VOLUMES {
+                map.pop_last();
+            }
+        }
+        self.ptt_key = short(&self.ptt_key, 32);
+        for key in [&mut self.global_mute, &mut self.global_deafen] {
+            *key = key.take().map(|k| short(&k, 32)).filter(|k| !k.is_empty());
+        }
+        self.input_device = short(&self.input_device, 200);
+        self.output_device = short(&self.output_device, 200);
+        if !matches!(self.screen_hint.as_str(), "detail" | "motion") {
+            self.screen_hint = d.screen_hint.clone();
+        }
+        if !matches!(self.screen_res.as_str(), "720" | "1080" | "1440" | "source") {
+            self.screen_res = d.screen_res.clone();
+        }
+        if ![15, 30, 60].contains(&self.screen_fps) {
+            self.screen_fps = d.screen_fps;
+        }
+        if ![15, 30, 60].contains(&self.screen_game_fps) {
+            self.screen_game_fps = d.screen_game_fps;
+        }
+        if ![0, 2, 4, 6, 8, 12, 16].contains(&self.screen_mbit) {
+            self.screen_mbit = 0;
+        }
+        self.share_target = short(&self.share_target, 64);
+        self.emoji.retain(|e| !e.is_empty() && e.len() <= 32);
+        self.emoji.truncate(16);
+        self
+    }
 }
 
 /// `voice.json`: when the microphone is sent, how sensitive the gate is,
@@ -56,8 +241,10 @@ pub struct Store {
     dir: PathBuf,
 }
 
-/// Largest file read back: both are a few hundred bytes.
-const MAX_FILE: u64 = 64 * 1024;
+/// Largest file read back: they are a few kilobytes.
+const MAX_FILE: u64 = 256 * 1024;
+/// Largest picture of oneself kept.
+const MAX_PICTURE: u64 = 1024 * 1024;
 
 impl Store {
     /// `$SCHATTER_NATIVE_DIR`, or `schatter-native` in the user's
@@ -144,9 +331,122 @@ impl Store {
         servers.known.push(saved.clone());
         let over = servers.known.len().saturating_sub(MAX_KNOWN);
         servers.known.drain(..over);
+        let mut list = servers.list();
         servers.last = Some(saved.address.clone());
-        let text = serde_json::to_string_pretty(&servers).map_err(|e| e.to_string())?;
+        if !list.contains(&saved.address) {
+            list.push(saved.address.clone());
+            let over = list.len().saturating_sub(MAX_LIST);
+            list.drain(..over);
+        }
+        servers.list = Some(list);
+        self.save_servers(&servers)
+    }
+
+    fn save_servers(&self, servers: &Servers) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(servers).map_err(|e| e.to_string())?;
         write(&self.dir.join("server.json"), &text)
+    }
+
+    /// The servers in the rail, in order, with the name each had when it
+    /// was last reached.
+    pub fn list(&self) -> Vec<(String, String)> {
+        let Ok(servers) = self.servers() else {
+            return Vec::new();
+        };
+        servers
+            .list()
+            .into_iter()
+            .take(MAX_LIST)
+            .map(|address| {
+                let name = servers
+                    .known
+                    .iter()
+                    .find(|s| s.address == address)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_default();
+                (address, name)
+            })
+            .collect()
+    }
+
+    /// Takes a server out of the rail. Its key is kept.
+    pub fn remove(&self, address: &str) -> Result<(), String> {
+        let mut servers = self.servers()?;
+        let mut list = servers.list();
+        list.retain(|a| a != address);
+        servers.list = Some(list);
+        if servers.last.as_deref() == Some(address) {
+            servers.last = None;
+        }
+        if servers.active.as_deref() == Some(address) {
+            servers.active = None;
+        }
+        self.save_servers(&servers)
+    }
+
+    /// Forgets the key a server had, so that another may answer there.
+    pub fn unpin(&self, address: &str) -> Result<(), String> {
+        let mut servers = self.servers()?;
+        servers.known.retain(|s| s.address != address);
+        self.save_servers(&servers)
+    }
+
+    /// The server that was looked at last.
+    pub fn active(&self) -> Option<String> {
+        self.servers().ok()?.active
+    }
+
+    pub fn set_active(&self, address: &str) -> Result<(), String> {
+        let mut servers = self.servers()?;
+        if servers.active.as_deref() == Some(address) {
+            return Ok(());
+        }
+        servers.active = Some(address.to_owned());
+        self.save_servers(&servers)
+    }
+
+    /// The settings of this device, or the defaults: nothing is at stake
+    /// in them.
+    pub fn prefs(&self) -> Prefs {
+        read(&self.dir.join("settings.json"))
+            .ok()
+            .flatten()
+            .and_then(|text| serde_json::from_str::<Prefs>(&text).ok())
+            .unwrap_or_default()
+            .sane()
+    }
+
+    pub fn save_prefs(&self, prefs: &Prefs) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(prefs).map_err(|e| e.to_string())?;
+        write(&self.dir.join("settings.json"), &text)
+    }
+
+    /// The picture of this person, as it is sent to servers.
+    pub fn avatar(&self) -> Option<Vec<u8>> {
+        let path = self.dir.join("avatar");
+        let meta = std::fs::metadata(&path).ok()?;
+        if meta.len() > MAX_PICTURE {
+            return None;
+        }
+        std::fs::read(path).ok()
+    }
+
+    pub fn save_avatar(&self, data: Option<&[u8]>) -> Result<(), String> {
+        let path = self.dir.join("avatar");
+        match data {
+            Some(data) => write_bytes(&path, data),
+            None => match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    Err(format!("{}: {e}", path.display()))
+                }
+                _ => Ok(()),
+            },
+        }
+    }
+
+    /// Where this person's own sounds for the soundboard are kept.
+    pub fn sounds_dir(&self) -> PathBuf {
+        self.dir.join("sounds")
     }
 
     /// The voice gate as it was left, or as it comes. A file that cannot
@@ -192,8 +492,7 @@ impl Store {
     pub fn forget_last(&self) -> Result<(), String> {
         let mut servers = self.servers()?;
         servers.last = None;
-        let text = serde_json::to_string_pretty(&servers).map_err(|e| e.to_string())?;
-        write(&self.dir.join("server.json"), &text)
+        self.save_servers(&servers)
     }
 }
 
@@ -214,9 +513,13 @@ fn read(path: &Path) -> Result<Option<String>, String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
+fn write(path: &Path, text: &str) -> Result<(), String> {
+    write_bytes(path, text.as_bytes())
+}
+
 /// Writes beside the file and renames over it, so a crash leaves the old
 /// file or the new one, never half of one.
-fn write(path: &Path, text: &str) -> Result<(), String> {
+fn write_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     let fail = |e: std::io::Error| format!("{}: {e}", path.display());
     {
@@ -229,7 +532,7 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
             options.mode(0o600);
         }
         let mut file = options.open(&tmp).map_err(fail)?;
-        file.write_all(text.as_bytes()).map_err(fail)?;
+        file.write_all(data).map_err(fail)?;
         file.sync_all().map_err(fail)?;
     }
     private(&tmp, 0o600);
@@ -376,6 +679,76 @@ mod tests {
         )
         .unwrap();
         assert_eq!(store.gate().mode, Mode::Voice);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_rail_is_kept_in_order() {
+        let dir = scratch("rail");
+        let store = Store::at(&dir).unwrap();
+        // A file from before the list: its one server is the list.
+        std::fs::write(
+            dir.join("server.json"),
+            format!(
+                r#"{{"last":"https://a.org","known":[{{"address":"https://a.org","server_id":"{}","name":"A"}}]}}"#,
+                "ab".repeat(32)
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            store.list(),
+            vec![("https://a.org".to_owned(), "A".to_owned())]
+        );
+        let b = Saved {
+            address: "https://b.org".into(),
+            server_id: "cd".repeat(32),
+            name: "B".into(),
+        };
+        store.save_server(&b).unwrap();
+        store.set_active("https://b.org").unwrap();
+        assert_eq!(store.list().len(), 2);
+        assert_eq!(store.active().as_deref(), Some("https://b.org"));
+        store.remove("https://a.org").unwrap();
+        assert_eq!(
+            store.list(),
+            vec![("https://b.org".to_owned(), "B".to_owned())]
+        );
+        // Out of the rail, but its key is kept.
+        assert!(store.pin("https://a.org").unwrap().is_some());
+        store.unpin("https://a.org").unwrap();
+        assert!(store.pin("https://a.org").unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_are_held_to_their_ranges() {
+        let dir = scratch("prefs");
+        let store = Store::at(&dir).unwrap();
+        assert_eq!(store.prefs(), Prefs::default());
+        let mut prefs = Prefs::default();
+        prefs.theme = "plum".into();
+        prefs.volumes.insert("ab".repeat(32), 1.5);
+        store.save_prefs(&prefs).unwrap();
+        assert_eq!(store.prefs(), prefs);
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"theme":"neon","cue_volume":9,"language":"xx","screen_fps":7,"accent":{"hue":-30,"chroma":5},"volumes":{"x":1}}"#,
+        )
+        .unwrap();
+        let read = store.prefs();
+        assert_eq!(read.theme, "system");
+        assert_eq!(read.cue_volume, 1.0);
+        assert_eq!(read.language, "system");
+        assert_eq!(read.screen_fps, 30);
+        assert!(read.volumes.is_empty());
+        let accent = read.accent.unwrap();
+        assert!((accent.hue - 330.0).abs() < 0.01 && accent.chroma <= 0.15);
+        std::fs::write(dir.join("settings.json"), "{").unwrap();
+        assert_eq!(store.prefs(), Prefs::default());
+        store.save_avatar(Some(b"png")).unwrap();
+        assert_eq!(store.avatar().as_deref(), Some(&b"png"[..]));
+        store.save_avatar(None).unwrap();
+        assert_eq!(store.avatar(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

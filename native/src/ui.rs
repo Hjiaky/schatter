@@ -6,6 +6,15 @@
 //! draws from that. Every action has a key, so the program can be driven
 //! (and tested) without a mouse.
 
+// The window is being rebuilt on these; until it uses all of them, some
+// parts are not called yet.
+#[allow(dead_code)]
+pub mod i18n;
+#[allow(dead_code)]
+pub mod markup;
+#[allow(dead_code)]
+pub mod theme;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
