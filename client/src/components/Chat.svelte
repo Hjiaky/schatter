@@ -375,7 +375,7 @@
   }
   let chips = $state<Chip[]>([]);
   let fileInput = $state<HTMLInputElement>();
-  const canAttach = $derived(!dm && !editing && !!conn.info?.limits?.upload && conn.can(channel.id, 'attach'));
+  const canAttach = $derived(!dm && !editing && conn.has('files') && !!conn.info?.limits?.upload && conn.can(channel.id, 'attach'));
   const waiting = $derived(chips.some((c) => !c.done));
 
   // What was waiting for another channel is dropped.
