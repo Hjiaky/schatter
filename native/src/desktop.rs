@@ -83,7 +83,8 @@ fn show(bus: &mut Option<zbus::blocking::Connection>, note: &Note) {
             0u32,
             "",
             note.title.as_str(),
-            note.body.as_str(),
+            // The body may be read as markup; the summary is plain text.
+            escape(&note.body).as_str(),
             // A click on the notification itself.
             vec!["default", ""],
             hints,
@@ -103,6 +104,15 @@ fn show(bus: &mut Option<zbus::blocking::Connection>, note: &Note) {
         // The session's bus went away; it is looked for again next time.
         Err(_) => *bus = None,
     }
+}
+
+/// Text as it stands in a notification's body, which a desktop may read
+/// as markup: what was written is shown, never taken as a tag.
+#[cfg(target_os = "linux")]
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// Waits for clicks on notifications, for as long as there is a bus.
@@ -454,6 +464,12 @@ pub fn global_name(keystroke: &gpui::Keystroke) -> Option<String> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_body_is_never_markup() {
+        assert_eq!(escape("<b>a</b> & b"), "&lt;b&gt;a&lt;/b&gt; &amp; b");
+        assert_eq!(escape("&amp;"), "&amp;amp;");
+    }
 
     /// What shows notifications, as far as this test needs: it numbers
     /// each, and the test says one of them was clicked.
