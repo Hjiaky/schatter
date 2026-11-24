@@ -561,6 +561,7 @@ fn resync(app: &App, user: Option<&str>) -> Result<()> {
         }
     }
     app.voice_reconcile();
+    app.tables_reconcile();
     Ok(())
 }
 
@@ -1306,7 +1307,105 @@ impl Conn {
                 }
                 Ok(())
             }
+
+            ClientMsg::TableJoin { id, channel } => self
+                .table_join(&me, &id, &channel)
+                .map_err(|r| r.with_ref(&id)),
+
+            ClientMsg::TableLeave { id } => {
+                // Off or on, getting up is always allowed; with tables off
+                // there is nothing to get up from, and nobody is told.
+                self.limit(&self.budgets.tables)?;
+                app.table_leave(&id, &self.user);
+                Ok(())
+            }
+
+            ClientMsg::TableSend { id, data } => self
+                .table_send(&me, &id, &data)
+                .map_err(|r| r.with_ref(&id)),
         }
+    }
+
+    /// Tables off: said in a few words, the same for every table request.
+    fn tables_on(&self) -> Reply {
+        if self.app.tables_on() {
+            Ok(())
+        } else {
+            Err(Reject::new("tables_off", "Tables are off on this server."))
+        }
+    }
+
+    /// Sits `me` down at table `id`, bound to `channel`, which they must be
+    /// allowed to see now. A table bound to another channel, a channel
+    /// that is not there and one they may not see are refused alike.
+    fn table_join(&self, me: &Member, id: &str, channel: &str) -> Reply {
+        let app = &self.app;
+        self.tables_on()?;
+        self.limit(&self.budgets.tables)?;
+        // Joining is taking part.
+        active(me)?;
+        if !valid_id(id) {
+            return Err(Reject::bad("Invalid table id."));
+        }
+        let visible = app
+            .db
+            .channel(channel)?
+            .is_some_and(|c| app.can(me, Perm::View, &c));
+        if !visible {
+            return Err(Reject::not_found("Table"));
+        }
+        app.table_join(id, channel, &self.user, self.session)
+            .map_err(|refused| match refused {
+                crate::tables::Refused::NotFound => Reject::not_found("Table"),
+                crate::tables::Refused::Full => Reject::new(
+                    "full",
+                    "That table is full, or you sit at as many tables as you may.",
+                ),
+            })
+    }
+
+    /// Passes `data` on to everyone at table `id`. Checked here, now: that
+    /// tables are on, that `me` takes part and sits there, that they may
+    /// still see its channel, and that `data` is what it should be.
+    fn table_send(&self, me: &Member, id: &str, data: &str) -> Reply {
+        let app = &self.app;
+        self.tables_on()?;
+        self.limit(&self.budgets.tables)?;
+        active(me)?;
+        let malformed = || Reject::bad("Table data is 1 to 4096 bytes, in base64.");
+        // The length first: nothing longer than the most there may be is
+        // decoded at all.
+        if data.is_empty() || data.len() > crate::tables::MAX_DATA_BASE64 {
+            return Err(malformed());
+        }
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data.as_bytes())
+            .map_err(|_| malformed())?;
+        if bytes.is_empty() || bytes.len() > crate::tables::MAX_DATA {
+            return Err(malformed());
+        }
+        let Some(channel) = app.table_of(id, &self.user) else {
+            return Err(Reject::not_found("Table"));
+        };
+        // What held when they sat down may not hold now: the list of who
+        // may see the channel changed since and the resync that takes them
+        // off has not come yet, or the channel is gone.
+        let may = app
+            .db
+            .channel(&channel)?
+            .is_some_and(|c| app.can(me, Perm::View, &c));
+        if !may {
+            app.tables_take_off(|table, _, seat| table == id && seat.user == self.user);
+            return Err(Reject::not_found("Table"));
+        }
+        if !self.budgets.table_bytes.take_n(bytes.len() as f64) {
+            return Err(Reject::new("rate_limited", "Slow down a little."));
+        }
+        // Only base64 in its one spelling decodes (padded, no stray bits),
+        // so what is passed on reads the same to every client.
+        app.table_send(id, &self.user, data.to_owned(), MAX_UNREAD_TO_ASK);
+        Ok(())
     }
 
     /// Checks that `me` may upload this file now and hands out the ticket
@@ -2005,6 +2104,8 @@ impl Conn {
                     .commit_dropping(audit, |tx| db::delete_channel(tx, &id))?
                     .is_some()
                 {
+                    // Nobody sits at a table of a channel that is gone.
+                    app.tables_take_off(|_, channel, _| channel == id);
                     app.broadcast_to(&audience, &ServerMsg::ChannelDeleted { id });
                 }
             }
@@ -2077,6 +2178,35 @@ impl Conn {
                 })?;
                 if done.is_some() {
                     app.updated(name.as_deref(), member_invites);
+                }
+            }
+
+            // Its own action rather than a field of `server_update`, which
+            // is the owner's alone: admins may switch tables too. And a
+            // server from before tables refuses an action it does not know
+            // as such, where it would take an unknown field of
+            // `server_update` for "nothing to change".
+            Action::Tables { on } => {
+                require(me, Role::Admin)?;
+                if app.cfg.no_tables {
+                    return Err(Reject::new(
+                        "tables_off",
+                        "The operator keeps tables off on this server.",
+                    ));
+                }
+                if on == app.tables_on() {
+                    return Err(Reject::bad(if on {
+                        "Tables are on already."
+                    } else {
+                        "Tables are off already."
+                    }));
+                }
+                let value = if on { "on" } else { "off" };
+                let done = self.commit(audit, |tx| {
+                    db::set_meta(tx, crate::app::TABLES_SETTING, value)
+                })?;
+                if done.is_some() {
+                    app.tables_switched(on);
                 }
             }
         }
