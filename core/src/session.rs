@@ -393,6 +393,88 @@ impl Handle {
         .await
     }
 
+    /// Sends an ephemeral message to whoever may see `channel` and is
+    /// connected now; returns its id. `files` are listed and signed with
+    /// the text; their bytes follow with [`Handle::eph_piece`] once the
+    /// server answers with [`crate::wire::Frame::EphSent`], one piece per
+    /// [`crate::wire::Frame::EphAck`]. `ttl`: seconds it is to be shown.
+    pub async fn ephemeral(
+        &self,
+        channel: &str,
+        content: &str,
+        files: &[crate::ephemeral::File],
+        ttl: u32,
+    ) -> Result<String> {
+        let id = new_id()?;
+        self.ephemeral_as(&id, channel, content, files, ttl).await?;
+        Ok(id)
+    }
+
+    /// [`Handle::ephemeral`] under an id the caller made with [`new_id`],
+    /// so that it can show the message before the server answers.
+    pub async fn ephemeral_as(
+        &self,
+        id: &str,
+        channel: &str,
+        content: &str,
+        files: &[crate::ephemeral::File],
+        ttl: u32,
+    ) -> Result<()> {
+        use crate::ephemeral as eph;
+        check_id(id)?;
+        check_line(channel)?;
+        if !(eph::MIN_TTL..=eph::MAX_TTL).contains(&ttl) {
+            return Err(Error::Invalid("how long it is shown"));
+        }
+        let meta = (!files.is_empty()).then(|| eph::meta(files));
+        // What the server would refuse, and what others would not read.
+        if let Some(meta) = &meta
+            && eph::files(Some(meta)).is_none()
+        {
+            return Err(Error::Invalid("the files"));
+        }
+        let ts = now_ms();
+        let payload = proto::ephemeral_payload(
+            self.server_id(),
+            channel,
+            id,
+            ts,
+            ttl,
+            meta.as_deref().unwrap_or(""),
+            content,
+        );
+        self.request(Request::Eph {
+            channel: channel.to_owned(),
+            id: id.to_owned(),
+            ts,
+            ttl,
+            content: content.to_owned(),
+            meta,
+            sig: self.shared.identity.sign(&payload),
+        })
+        .await
+    }
+
+    /// The piece of file `file` of the ephemeral message `id` that starts
+    /// at `at`; at most [`crate::ephemeral::MAX_PIECE`] bytes.
+    pub async fn eph_piece(&self, id: &str, file: u32, at: u64, piece: &[u8]) -> Result<()> {
+        if piece.is_empty() || piece.len() > crate::ephemeral::MAX_PIECE {
+            return Err(Error::Invalid("a piece"));
+        }
+        self.request(Request::EphPiece {
+            id: id.to_owned(),
+            file,
+            at,
+            data: crate::ephemeral::encode(piece),
+        })
+        .await
+    }
+
+    /// Stops sending the files of the ephemeral message `id`.
+    pub async fn eph_cancel(&self, id: &str) -> Result<()> {
+        self.request(Request::EphCancel { id: id.to_owned() }).await
+    }
+
     /// States an action that changes the server; returns its id, which the
     /// server confirms with `acted` or refuses with an `error` that refers
     /// to it.
@@ -549,7 +631,7 @@ async fn run(
                     Ok(Frame::Unknown) => continue,
                     Ok(frame) => {
                         unreadable = 0;
-                        check(&shared.server_id, frame)
+                        check(&shared.server_id, frame, now_ms())
                     }
                     Err(why) => {
                         unreadable += 1;
@@ -598,8 +680,22 @@ async fn write(
 
 /// Checks the signatures a frame carries and says so in it; what is passed
 /// on as someone's without their signature is not passed on.
-fn check(server_id: &str, mut frame: Frame) -> Event {
+fn check(server_id: &str, mut frame: Frame, now: i64) -> Event {
     match &mut frame {
+        // An ephemeral message is only someone's words, so one they did not
+        // sign is dropped; and only of now, so one from another time is
+        // too: a server must not be able to hand out an old one again.
+        Frame::Eph { e } => {
+            if !verify::ephemeral(server_id, e) {
+                return Event::Forged {
+                    what: "eph",
+                    user: brief(&e.author, 64),
+                };
+            }
+            if !crate::ephemeral::fresh(e, now) {
+                return Event::Unreadable("an ephemeral message from another time".into());
+            }
+        }
         Frame::Message { m } => m.verified = verify::message(server_id, m),
         Frame::History { messages, .. } | Frame::Messages { messages, .. } => {
             for m in messages {

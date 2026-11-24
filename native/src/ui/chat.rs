@@ -19,7 +19,7 @@ use super::icons::icon;
 use super::markup::{self, Block};
 use super::parts::{self, Face, tip};
 use super::theme::*;
-use super::{Attachment, Client, Pending, cut, pings, time};
+use super::{Attachment, Client, EphItem, Pending, cut, pings, time};
 use crate::fetch::{MetaFile, Progress, Upload, Wanted};
 use crate::net::Cmd;
 use crate::net::Key;
@@ -36,6 +36,8 @@ pub enum Row {
     Edge(SharedString),
     Day(SharedString),
     Msg(Rc<MsgRow>),
+    /// An ephemeral message, among the others where it came.
+    Eph(Rc<EphRow>),
     /// Newer messages: the page after `after` is asked for when this comes
     /// into view (the footer offers the jump to the present as well).
     Newer {
@@ -49,6 +51,7 @@ impl PartialEq for Row {
             (Row::Older { before: a }, Row::Older { before: b }) => a == b,
             (Row::Edge(a), Row::Edge(b)) | (Row::Day(a), Row::Day(b)) => a == b,
             (Row::Msg(a), Row::Msg(b)) => a.sig == b.sig,
+            (Row::Eph(a), Row::Eph(b)) => a.sig == b.sig,
             (Row::Newer { after: a }, Row::Newer { after: b }) => a == b,
             _ => false,
         }
@@ -111,6 +114,37 @@ pub struct MsgRow {
     pub sig: u64,
 }
 
+/// An ephemeral message, ready to draw. Its text is drawn as a message's.
+pub struct EphRow {
+    pub m: MsgRow,
+    /// Its time left, `m:ss` or `h:mm:ss`.
+    pub left: String,
+    pub files: Vec<EphFileRow>,
+    /// Ours: how it went out.
+    pub status: Option<String>,
+    pub failed: Option<String>,
+    pub sending: bool,
+    pub sig: u64,
+}
+
+pub struct EphFileRow {
+    pub name: String,
+    pub size: u64,
+    pub got: u64,
+    pub data: Option<std::sync::Arc<Vec<u8>>>,
+    pub error: Option<String>,
+    /// A spoiler not uncovered yet.
+    pub covered: bool,
+}
+
+/// How long an ephemeral message can be asked to be shown.
+pub const EPH_TTLS: [(u32, &str); 4] = [
+    (60, "chat.eph.ttl.minute"),
+    (600, "chat.eph.ttl.tenMinutes"),
+    (3600, "chat.eph.ttl.hour"),
+    (86_400, "chat.eph.ttl.day"),
+];
+
 /// A mention being written: where the `@` is, what follows it, who fits.
 pub struct Mention {
     pub at: usize,
@@ -171,6 +205,10 @@ impl Client {
             });
         }
         if switched || self.rows_for.as_ref() != Some(&(key.clone(), channel.clone())) {
+            if switched {
+                self.eph = false;
+                self.eph_picks.clear();
+            }
             self.rows = Rc::new(Vec::new());
             self.list.reset(0);
             self.replying = None;
@@ -232,6 +270,7 @@ impl Client {
         let Some(s) = self.server_mut(&key) else {
             return;
         };
+        s.eph_unseen.remove(&channel);
         let has_read = s.has("read");
         let newer_missing = s.newer_missing(&channel);
         let Some(state) = &mut s.state else { return };
@@ -366,7 +405,22 @@ impl Client {
                     .map(|p| (pending_message(p, &channel, &me), Some(p))),
             )
             .collect();
+        let now = Instant::now();
+        let ephs: Vec<(i64, EphRow)> = s
+            .ephemeral
+            .iter()
+            .filter(|e| e.channel == channel)
+            .map(|e| (e.at, self.eph_row(e, state, &me, now)))
+            .collect();
+        let mut ephs = ephs.into_iter().peekable();
         for (m, pend) in &all {
+            // Ephemeral messages stand where they came, by the server's clock.
+            while pend.is_none() && ephs.peek().is_some_and(|(at, _)| *at <= m.at) {
+                if let Some((_, e)) = ephs.next() {
+                    built.push(Row::Eph(Rc::new(e)));
+                    last = None;
+                }
+            }
             let day = time::day_key(m.at);
             if last.is_none_or(|(_, _, d)| d != day) {
                 built.push(Row::Day(time::day(m.at).into()));
@@ -510,6 +564,7 @@ impl Client {
             };
             built.push(Row::Msg(Rc::new(row)));
         }
+        built.extend(ephs.map(|(_, e)| Row::Eph(Rc::new(e))));
         let _ = (can_write, wanted_faces.len());
         // Names of authors no longer members, pictures and quotes that
         // are not here yet: asked for, a few at a time.
@@ -560,6 +615,33 @@ impl Client {
                 owned.sig = owned.signature();
                 *m = Rc::new(owned);
             }
+            if let Row::Eph(e) = row
+                && let Some(face) = self.face(&key, &e.m.author)
+            {
+                let mut owned = EphRow {
+                    m: MsgRow::clone_of(&e.m),
+                    left: e.left.clone(),
+                    files: e
+                        .files
+                        .iter()
+                        .map(|f| EphFileRow {
+                            name: f.name.clone(),
+                            size: f.size,
+                            got: f.got,
+                            data: f.data.clone(),
+                            error: f.error.clone(),
+                            covered: f.covered,
+                        })
+                        .collect(),
+                    status: e.status.clone(),
+                    failed: e.failed.clone(),
+                    sending: e.sending,
+                    sig: 0,
+                };
+                owned.m.face = Some(face);
+                owned.sig = owned.signature();
+                *e = Rc::new(owned);
+            }
         }
         rows.extend(built);
         if let Some(after) = newer {
@@ -597,6 +679,9 @@ impl Client {
             self.editing = None;
             cx.notify();
             return true;
+        }
+        if self.eph {
+            return self.submit_eph(&key, &channel, text, cx);
         }
         let done: Vec<MetaFile> = self
             .attachments
@@ -895,6 +980,8 @@ impl Client {
         self.stash_draft(cx);
         self.editing = Some(id);
         self.replying = None;
+        self.eph = false;
+        self.eph_picks.clear();
         self.composer
             .update(cx, |input, cx| input.set_text(&text, cx));
         let focus = self.composer.read(cx).focus_handle(cx);
@@ -974,6 +1061,10 @@ impl Client {
         let Some((key, channel)) = self.rows_for.clone() else {
             return;
         };
+        if self.eph {
+            self.attach_eph(&key, paths, cx);
+            return;
+        }
         let limit = self
             .server(&key)
             .and_then(|s| s.state.as_ref())
@@ -1166,11 +1257,17 @@ impl Client {
             _ => (String::new(), String::new()),
         };
         let can_send = !s.timed_out() && (dm_peer.is_some() || c.is_some_and(|c| c.can("send")));
-        let can_attach = dm_peer.is_none()
-            && self.editing.is_none()
-            && state.server.limits.upload > 0
-            && c.is_some_and(|c| c.can("attach"))
-            && can_send;
+        let can_attach = if self.eph {
+            state.server.limits.eph_files > 0
+                && (dm_peer.is_some() || c.is_some_and(|c| c.can("attach")))
+                && can_send
+        } else {
+            dm_peer.is_none()
+                && self.editing.is_none()
+                && state.server.limits.upload > 0
+                && c.is_some_and(|c| c.can("attach"))
+                && can_send
+        };
         let timed_out = state.me.muted_until.filter(|_| s.timed_out());
         let label = if dm_peer.is_some() {
             name.clone()
@@ -1266,6 +1363,7 @@ impl Client {
                     .child(text.clone())
                     .into_any_element(),
                 Some(Row::Msg(m)) => message(m.clone(), this.clone(), window, cx),
+                Some(Row::Eph(e)) => eph_message(e.clone(), this.clone(), window, cx),
                 Some(Row::Newer { after }) => {
                     let (this, after) = (this.clone(), *after);
                     cx.defer(move |cx| {
@@ -1438,8 +1536,54 @@ impl Client {
                     .child(text.clone()),
             );
         }
-        // Replying or editing: a line that says so, with a way out.
-        let mode: Option<AnyElement> = if self.editing.is_some() {
+        // Ephemeral, replying or editing: a line that says so, with a way out.
+        let mode: Option<AnyElement> = if self.eph {
+            let dm = self.server(key).and_then(|s| s.dm_peer(channel)).is_some();
+            let ttl = self.eph_ttl;
+            let shown = EPH_TTLS
+                .iter()
+                .find(|(s, _)| *s == ttl)
+                .map_or_else(String::new, |(_, k)| t(k));
+            Some(
+                mode_bar(
+                    t(if dm {
+                        "chat.eph.modeDm"
+                    } else {
+                        "chat.eph.mode"
+                    }),
+                    Some(
+                        div()
+                            .id("eph-ttl")
+                            .flex_none()
+                            .flex()
+                            .gap(S1)
+                            .cursor_pointer()
+                            .child(t("chat.eph.ttl"))
+                            .child(div().underline().text_color(th.text).child(shown))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let at = EPH_TTLS
+                                    .iter()
+                                    .position(|(s, _)| *s == this.eph_ttl)
+                                    .unwrap_or(0);
+                                this.eph_ttl = EPH_TTLS[(at + 1) % EPH_TTLS.len()].0;
+                                cx.notify();
+                            })),
+                    ),
+                    cx,
+                )
+                .child(
+                    parts::icon_btn("stop-eph", "x", false, cx)
+                        .size(px(24.))
+                        .tooltip(tip(t("common.cancel")))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.eph = false;
+                            this.eph_picks.clear();
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+            )
+        } else if self.editing.is_some() {
             Some(
                 mode_bar(t("chat.editing"), None::<gpui::Div>, cx)
                     .child(
@@ -1492,6 +1636,65 @@ impl Client {
             None
         };
         footer = footer.children(mode);
+        // Files picked for an ephemeral message: read when it is sent.
+        if self.eph && !self.eph_picks.is_empty() {
+            let mut chips = div().flex().flex_col().gap(S1).px(S4).pb(S2);
+            for (i, (pick, size)) in self.eph_picks.iter().enumerate() {
+                let name = pick.name.clone();
+                chips = chips.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(S2)
+                        .text_size(FS_S)
+                        .child(icon("file", px(14.), th.text_3))
+                        .child(
+                            div()
+                                .max_w(px(220.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(SharedString::from(cut(&name, 80))),
+                        )
+                        .child(div().text_color(th.text_3).child(size_text(*size)))
+                        .child(
+                            parts::check(
+                                SharedString::from(format!("eph-sp-{i}")),
+                                t("chat.spoiler"),
+                                pick.spoiler,
+                                cx,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if let Some((p, _)) = this.eph_picks.get_mut(i) {
+                                        p.spoiler = !p.spoiler;
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            parts::icon_btn(
+                                SharedString::from(format!("eph-rm-{i}")),
+                                "x",
+                                false,
+                                cx,
+                            )
+                            .size(px(22.))
+                            .tooltip(tip(tp("chat.file.remove", &[("name", &name)])))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if i < this.eph_picks.len() {
+                                        this.eph_picks.remove(i);
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                );
+            }
+            footer = footer.child(chips);
+        }
         // Files on their way.
         let here: Vec<(u64, String, Progress, bool)> = self
             .attachments
@@ -1600,10 +1803,15 @@ impl Client {
         }
         let focused = self.composer.read(cx).focus_handle(cx).is_focused(_window);
         let text_empty = self.composer.read(cx).text().is_empty();
-        let has_files = self
-            .attachments
-            .iter()
-            .any(|a| a.server == key && a.channel == channel && a.dir.is_none());
+        let has_files = if self.eph {
+            !self.eph_picks.is_empty()
+        } else {
+            self.attachments
+                .iter()
+                .any(|a| a.server == key && a.channel == channel && a.dir.is_none())
+        };
+        let can_eph = self.editing.is_none() && self.server(key).is_some_and(|s| s.has("eph"));
+        let eph_on = self.eph;
         let field = self.composer.clone();
         let _ = label;
         footer.child(
@@ -1632,6 +1840,23 @@ impl Client {
                         parts::icon_btn("attach", "clip", false, cx)
                             .tooltip(tip(t("chat.attach")))
                             .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
+                    )
+                })
+                .when(can_eph, |d| {
+                    d.child(
+                        parts::icon_btn_c(
+                            "eph-toggle",
+                            "timer",
+                            if eph_on { th.accent } else { th.text_3 },
+                            cx,
+                        )
+                        .tooltip(tip(t("chat.eph.toggle")))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.eph = !this.eph;
+                            this.eph_picks.clear();
+                            this.replying = None;
+                            cx.notify();
+                        })),
                     )
                 })
                 .child(div().flex_1().min_w_0().child(self.composer.clone()))
@@ -1722,6 +1947,488 @@ impl MsgRow {
         self.revealed.hash(&mut h);
         h.finish()
     }
+}
+
+impl EphRow {
+    fn signature(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.m.signature().hash(&mut h);
+        self.left.hash(&mut h);
+        for f in &self.files {
+            (&f.name, f.got, f.data.is_some(), &f.error, f.covered).hash(&mut h);
+        }
+        (&self.status, &self.failed, self.sending).hash(&mut h);
+        h.finish()
+    }
+}
+
+fn size_text(n: u64) -> String {
+    size(n)
+}
+
+/// `m:ss`, or `h:mm:ss` from an hour on.
+fn countdown(left: Duration) -> String {
+    let s = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+    let (h, m, s) = (s / 3600, s % 3600 / 60, s % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+impl Client {
+    fn eph_row(&self, e: &EphItem, state: &schatter_core::State, me: &str, now: Instant) -> EphRow {
+        let content = cut(&e.content, markup::MAX_TEXT);
+        let names: BTreeMap<String, String> = markup::mentions(&content)
+            .into_iter()
+            .take(50)
+            .map(|id| {
+                let name = state.name_of(&id);
+                (id, cut(&name, 64))
+            })
+            .collect();
+        let m = MsgRow {
+            id: e.id.clone(),
+            author: e.author.clone(),
+            name: cut(&state.name_of(&e.author), 64),
+            face: None,
+            head: true,
+            time: String::new(),
+            full: String::new(),
+            blocks: markup::parse(&content),
+            verified: true,
+            edited: None,
+            pending: false,
+            failed: None,
+            reactions: Vec::new(),
+            quote: None,
+            files: Vec::new(),
+            ping: false,
+            marked: false,
+            mine: e.author == me,
+            can_edit: false,
+            can_delete: false,
+            can_react: false,
+            can_reply: false,
+            blocked: false,
+            long: false,
+            expanded: false,
+            names,
+            me: me.to_owned(),
+            revealed: self
+                .revealed
+                .iter()
+                .filter(|r| r.starts_with(&e.id))
+                .cloned()
+                .collect(),
+            sig: 0,
+        };
+        let files: Vec<EphFileRow> = e
+            .files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| EphFileRow {
+                name: f.name.clone(),
+                size: f.size,
+                got: f.got,
+                data: f.data.clone(),
+                error: f.error.clone(),
+                covered: f.spoiler && !self.revealed.contains(&format!("{}:eph{i}", e.id)),
+            })
+            .collect();
+        let status = e.mine.then(|| match e.to {
+            None => t("chat.eph.sending"),
+            Some(to) if e.sending => {
+                let total: u64 = e.files.iter().map(|f| f.size).sum();
+                let sent: u64 = e.files.iter().map(|f| f.got).sum();
+                tn(
+                    "chat.eph.sendingFiles",
+                    to as i64,
+                    &[("done", &size(sent)), ("size", &size(total))],
+                )
+            }
+            Some(0) => t("chat.eph.reachedNobody"),
+            Some(to) => tn("chat.eph.reached", to as i64, &[]),
+        });
+        let mut row = EphRow {
+            m,
+            left: countdown(e.until.saturating_duration_since(now)),
+            files,
+            status,
+            failed: e.failed.clone(),
+            sending: e.mine && e.sending,
+            sig: 0,
+        };
+        row.sig = row.signature();
+        row
+    }
+
+    /// Files picked while writing an ephemeral message: kept where they
+    /// are until it is sent, and held to what the server takes.
+    fn attach_eph(&mut self, key: &Key, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        let limits = self
+            .server(key)
+            .and_then(|s| s.state.as_ref())
+            .map(|st| st.server.limits)
+            .unwrap_or_default();
+        let most = limits.eph_files.min(schatter_core::ephemeral::MAX_BYTES);
+        let count = limits
+            .files_per_msg
+            .min(schatter_core::ephemeral::MAX_FILES);
+        for path in paths {
+            if self.eph_picks.len() >= count {
+                self.say_notice(tn("chat.filesMost", count as i64, &[]));
+                break;
+            }
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+            if size == 0 {
+                self.say_notice(tp("chat.file.empty", &[("name", &cut(&name, 80))]));
+                continue;
+            }
+            let total: u64 = self.eph_picks.iter().map(|(_, s)| *s).sum();
+            if total.saturating_add(size) > most {
+                self.say_notice(tp("chat.eph.tooLarge", &[("size", &size_text(most))]));
+                continue;
+            }
+            if self.eph_picks.iter().any(|(p, _)| p.path == path) {
+                self.say_notice(t("chat.file.duplicate"));
+                continue;
+            }
+            self.eph_picks.push((
+                crate::net::EphPick {
+                    path,
+                    name: schatter_core::ephemeral::file_name(&name),
+                    spoiler: false,
+                },
+                size,
+            ));
+        }
+        cx.notify();
+    }
+
+    /// Enter while writing an ephemeral message: it goes, and stands here
+    /// as ours until its time is up.
+    fn submit_eph(&mut self, key: &Key, channel: &str, text: &str, cx: &mut Context<Self>) -> bool {
+        let text = self.resolve_mentions(text.trim());
+        if text.is_empty() && self.eph_picks.is_empty() {
+            return false;
+        }
+        if text.chars().count() > 4000 {
+            self.say_notice(t("chat.message.tooLong"));
+            return false;
+        }
+        let Ok(id) = schatter_core::new_id() else {
+            return false;
+        };
+        let ttl = self.eph_ttl;
+        let picks: Vec<(crate::net::EphPick, u64)> = std::mem::take(&mut self.eph_picks);
+        let me = self.me.clone();
+        let Some(s) = self.server_mut(key) else {
+            return false;
+        };
+        if s.ephemeral.len() >= 200 {
+            s.ephemeral.remove(0);
+        }
+        s.ephemeral.push(EphItem {
+            id: id.clone(),
+            channel: channel.to_owned(),
+            author: me,
+            content: text.clone(),
+            at: time::now_ms(),
+            until: Instant::now() + Duration::from_secs(u64::from(ttl)),
+            files: picks
+                .iter()
+                .map(|(p, size)| super::EphFile {
+                    name: p.name.clone(),
+                    size: *size,
+                    spoiler: p.spoiler,
+                    got: 0,
+                    data: None,
+                    error: None,
+                })
+                .collect(),
+            mine: true,
+            to: None,
+            sending: true,
+            failed: None,
+        });
+        s.drafts.remove(channel);
+        self.send(Cmd::Ephemeral {
+            server: key.clone(),
+            channel: channel.to_owned(),
+            id,
+            text,
+            files: picks.into_iter().map(|(p, _)| p).collect(),
+            ttl,
+        });
+        self.mention = None;
+        self.rebuild();
+        cx.notify();
+        true
+    }
+
+    /// Forgets an ephemeral message here and now; one of ours that is
+    /// still sending stops.
+    fn dismiss_eph(&mut self, id: &str) {
+        let Some((key, _)) = self.rows_for.clone() else {
+            return;
+        };
+        let stop = self
+            .server(&key)
+            .and_then(|s| s.ephemeral.iter().find(|e| e.id == id))
+            .is_some_and(|e| e.mine && e.sending);
+        if stop {
+            self.send(Cmd::EphCancel {
+                server: key.clone(),
+                id: id.to_owned(),
+            });
+        }
+        if let Some(s) = self.server_mut(&key) {
+            s.ephemeral.retain(|e| e.id != id);
+        }
+        self.rebuild();
+    }
+
+    fn stop_eph(&mut self, id: &str) {
+        let Some((key, _)) = self.rows_for.clone() else {
+            return;
+        };
+        if let Some(e) = self
+            .server_mut(&key)
+            .and_then(|s| s.eph_mut(id))
+            .filter(|e| e.mine && e.sending)
+        {
+            e.sending = false;
+            e.failed = Some(t("chat.eph.stopped"));
+        } else {
+            return;
+        }
+        self.send(Cmd::EphCancel {
+            server: key,
+            id: id.to_owned(),
+        });
+        self.rebuild();
+    }
+
+    /// Asks where to keep a file of an ephemeral message, and writes it
+    /// there: the only way any of it reaches the disk.
+    fn save_eph(&mut self, name: String, data: std::sync::Arc<Vec<u8>>, cx: &mut Context<Self>) {
+        let dir = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .map(|h| h.join("Downloads"))
+            .filter(|d| d.is_dir())
+            .unwrap_or_else(std::env::temp_dir);
+        let suggested = crate::fetch::safe_name(&name);
+        let picked = cx.prompt_for_new_path(&dir, Some(&suggested));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(to))) = picked.await {
+                let _ = this.update(cx, |this, _| this.send(Cmd::SaveBytes { name, data, to }));
+            }
+        })
+        .detach();
+    }
+}
+
+fn eph_message(
+    e: Rc<EphRow>,
+    this: WeakEntity<Client>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let th = theme(cx).clone();
+    let id = e.m.id.clone();
+    let gutter = div()
+        .w(px(36.))
+        .flex_none()
+        .flex()
+        .justify_center()
+        .pt(px(2.))
+        .child(parts::avatar(
+            Face {
+                user: &e.m.author,
+                name: &e.m.name,
+                picture: e.m.face.clone(),
+                size: px(36.),
+                online: true,
+                speaking: false,
+            },
+            cx,
+        ));
+    let mut head = div()
+        .flex()
+        .items_center()
+        .gap(S2)
+        .min_h(px(28.))
+        .child(
+            div()
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .child(SharedString::from(e.m.name.clone())),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("eph-tag-{id}")))
+                .flex()
+                .items_center()
+                .gap(S1)
+                .text_size(FS_S)
+                .text_color(th.text_3)
+                .tooltip(tip(t("chat.eph.explain")))
+                .child(icon("timer", px(14.), th.text_3))
+                .child(t("chat.eph.label"))
+                .child(SharedString::from(e.left.clone())),
+        )
+        .child(div().flex_1());
+    if e.sending {
+        let (this, id) = (this.clone(), id.clone());
+        head = head.child(
+            div()
+                .id(SharedString::from(format!("eph-stop-{id}")))
+                .text_size(FS_S)
+                .text_color(th.text_2)
+                .underline()
+                .cursor_pointer()
+                .child(t("chat.eph.stop"))
+                .on_click(move |_, _, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.stop_eph(&id);
+                        cx.notify();
+                    });
+                }),
+        );
+    }
+    {
+        let (this, id) = (this.clone(), id.clone());
+        head = head.child(
+            parts::icon_btn(SharedString::from(format!("eph-x-{id}")), "x", false, cx)
+                .size(px(24.))
+                .tooltip(tip(t("chat.eph.dismiss")))
+                .on_click(move |_, _, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.dismiss_eph(&id);
+                        cx.notify();
+                    });
+                }),
+        );
+    }
+    let mut body = div().flex_1().min_w_0().flex().flex_col().child(head);
+    if !e.m.blocks.is_empty() {
+        body = body.child(super::rich::blocks(&e.m, this.clone(), window, cx));
+    }
+    if !e.files.is_empty() {
+        let mut files = div().flex().flex_wrap().gap(S2).pt(S1);
+        for (i, f) in e.files.iter().enumerate() {
+            let state = match (&f.error, &f.data) {
+                (Some(why), _) => cut(why, 80),
+                (None, Some(_)) => size(f.size),
+                (None, None) if e.m.mine && !e.sending => size(f.size),
+                (None, None) => format!("{} %", f.got.saturating_mul(100) / f.size.max(1)),
+            };
+            let mut tile = div()
+                .id(SharedString::from(format!("eph-file-{id}-{i}")))
+                .flex()
+                .items_center()
+                .gap(S2)
+                .px(S3)
+                .py(S2)
+                .max_w(px(360.))
+                .rounded(RADIUS_S)
+                .bg(th.surface)
+                .text_size(FS_S)
+                .child(icon("file", px(20.), th.text_3))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(SharedString::from(f.name.clone())),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(if f.error.is_some() {
+                            th.danger
+                        } else {
+                            th.text_3
+                        })
+                        .child(SharedString::from(state)),
+                );
+            if f.covered {
+                let (this, id) = (this.clone(), id.clone());
+                tile = tile.child(
+                    div()
+                        .id(SharedString::from(format!("eph-sp-{id}-{i}")))
+                        .text_color(th.text_2)
+                        .underline()
+                        .cursor_pointer()
+                        .child(t("chat.spoiler.reveal"))
+                        .on_click(move |_, _, cx| {
+                            let _ = this.update(cx, |this, cx| {
+                                this.revealed.insert(format!("{id}:eph{i}"));
+                                this.rebuild();
+                                cx.notify();
+                            });
+                        }),
+                );
+            } else if let Some(data) = &f.data {
+                let (this, name, data) = (this.clone(), f.name.clone(), data.clone());
+                tile = tile.child(
+                    parts::icon_btn(
+                        SharedString::from(format!("eph-save-{id}-{i}")),
+                        "download",
+                        false,
+                        cx,
+                    )
+                    .tooltip(tip(tp("chat.file.download", &[("name", &f.name)])))
+                    .on_click(move |_, _, cx| {
+                        let (name, data) = (name.clone(), data.clone());
+                        let _ = this.update(cx, |this, cx| this.save_eph(name, data, cx));
+                    }),
+                );
+            }
+            files = files.child(tile);
+        }
+        body = body.child(files);
+    }
+    if let Some(why) = &e.failed {
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(S2)
+                .text_size(FS_S)
+                .text_color(th.danger)
+                .child(icon("warning", px(14.), th.danger))
+                .child(SharedString::from(why.clone())),
+        );
+    } else if let Some(status) = &e.status {
+        body = body.child(
+            div()
+                .text_size(FS_S)
+                .text_color(th.text_3)
+                .child(SharedString::from(status.clone())),
+        );
+    }
+    div()
+        .id(SharedString::from(format!("eph-{id}")))
+        .w_full()
+        .mt(S4)
+        .flex()
+        .gap(S4)
+        .px(S5)
+        .py(S1)
+        .bg(th.surface_side)
+        .border_l_2()
+        .border_color(th.text_3)
+        .child(gutter)
+        .child(body)
+        .into_any_element()
 }
 
 /// A message written here, as it stands in the log until the server has it.
@@ -2126,6 +2833,8 @@ fn message(
                 let _ = this.update(cx, |this, cx| {
                     this.editing = None;
                     this.replying = Some((id, true));
+                    this.eph = false;
+                    this.eph_picks.clear();
                     let focus = this.composer.read(cx).focus_handle(cx);
                     window.focus(&focus);
                     cx.notify();

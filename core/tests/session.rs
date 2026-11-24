@@ -223,6 +223,97 @@ async fn what_is_written_arrives_signed() {
 }
 
 #[tokio::test]
+async fn ephemeral_messages_and_their_files_pass_through() {
+    use schatter_core::ephemeral::{self, Incoming, Piece};
+    let (server, olivia, mut owner, ready) = with_owner().await;
+    let general = channel(&ready, ChannelKind::Text);
+    assert!(ready.server.has("eph"));
+    let most = ready.server.limits.eph_piece;
+    assert!(ready.server.limits.eph_files >= 1024 * 1024 && most >= 1024);
+    let (_mo, mut mo_session, _) = join(&server, &mut owner, "Mo").await;
+
+    let data: Vec<u8> = (0..most + 1000).map(|i| (i * 7 % 251) as u8).collect();
+    let file = ephemeral::File {
+        name: ephemeral::file_name("key/.bin"),
+        size: data.len() as u64,
+        hash: ephemeral::hash(&data),
+        mime: "application/octet-stream".into(),
+        spoiler: false,
+    };
+    let id = owner
+        .ephemeral(
+            &general,
+            "the code is 4711",
+            std::slice::from_ref(&file),
+            60,
+        )
+        .await
+        .unwrap();
+    let (to, relay) = wait(&mut owner, |f| match f {
+        Frame::EphSent {
+            id: sent,
+            to,
+            relay,
+        } if *sent == id => Some((*to, *relay)),
+        _ => None,
+    })
+    .await;
+    assert_eq!((to, relay), (1, true));
+    let e = wait(&mut mo_session, |f| match f {
+        Frame::Eph { e } => Some(e.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        (e.author.as_str(), e.content.as_str()),
+        (olivia.id(), "the code is 4711")
+    );
+    let files = ephemeral::files(e.meta.as_deref()).unwrap();
+    assert_eq!(files, vec![file]);
+
+    // One piece at a time, each when the last was passed on.
+    for (at, piece) in [(0, &data[..most]), (most, &data[most..])] {
+        owner.eph_piece(&id, 0, at as u64, piece).await.unwrap();
+        wait(&mut owner, |f| {
+            matches!(f, Frame::EphAck { id: acked } if *acked == id).then_some(())
+        })
+        .await;
+    }
+    let mut incoming = Incoming::new(&files);
+    let whole = loop {
+        let (file, at, piece) = wait(&mut mo_session, |f| match f {
+            Frame::EphPiece { file, at, data, .. } => Some((*file, *at, data.clone())),
+            _ => None,
+        })
+        .await;
+        match incoming.take(file, at, &piece).unwrap() {
+            Piece::More => {}
+            Piece::Whole { data, .. } => break data,
+        }
+    };
+    assert_eq!(whole, data);
+
+    // A transfer the sender stops ends for those who wait.
+    let id = owner.ephemeral(&general, "", &files, 60).await.unwrap();
+    wait(&mut mo_session, |f| {
+        matches!(f, Frame::Eph { .. }).then_some(())
+    })
+    .await;
+    owner.eph_cancel(&id).await.unwrap();
+    let reason = wait(&mut mo_session, |f| match f {
+        Frame::EphEnd { id: ended, reason } if *ended == id => Some(reason.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(reason, "gone");
+
+    // What a server would refuse is not sent.
+    assert!(owner.ephemeral(&general, "x", &[], 5).await.is_err());
+    assert!(owner.ephemeral("a\nb", "x", &[], 60).await.is_err());
+    assert!(owner.eph_piece(&id, 0, 0, &[]).await.is_err());
+}
+
+#[tokio::test]
 async fn what_would_break_a_signature_is_not_sent() {
     let (_server, _olivia, owner, ready) = with_owner().await;
     let general = channel(&ready, ChannelKind::Text);

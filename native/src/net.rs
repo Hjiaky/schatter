@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use schatter_audio::{Backend, Devices, Mixer, Status, VoiceEncoder};
+use schatter_core::ephemeral::{self, Broken, Incoming, Piece};
 use schatter_core::voice::{Call, Source, TrackId, TrackKind, VideoCodec, VoiceEvent};
 use schatter_core::wire::{Action, Frame, Limits, Ready, Request};
 use schatter_core::{Closed, Error, Event, Handle, Identity, Options, Session};
@@ -99,6 +100,28 @@ pub enum Cmd {
         id: String,
         action: Action,
     },
+    /// An ephemeral message, under the id the window chose. Its files are
+    /// read from where they are and go after it in pieces, each when the
+    /// server has passed on the last.
+    Ephemeral {
+        server: Key,
+        channel: String,
+        id: String,
+        text: String,
+        files: Vec<EphPick>,
+        ttl: u32,
+    },
+    /// Stops sending the files of one of ours.
+    EphCancel {
+        server: Key,
+        id: String,
+    },
+    /// Writes a file held in memory (of an ephemeral message) to `to`.
+    SaveBytes {
+        name: String,
+        data: Arc<Vec<u8>>,
+        to: std::path::PathBuf,
+    },
     Fetch(Wanted),
     Upload(Upload),
     CancelUpload(u64),
@@ -164,6 +187,26 @@ pub enum Cmd {
         sound: SoundFrom,
         volume: f32,
     },
+}
+
+/// A file picked for an ephemeral message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EphPick {
+    pub path: std::path::PathBuf,
+    pub name: String,
+    pub spoiler: bool,
+}
+
+/// Why a file of an ephemeral message will not arrive, as a word the
+/// window says in its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EphWhy {
+    /// A piece did not fit.
+    Damaged,
+    /// Whole, but not what its author signed.
+    NotSigned,
+    /// More than is held here at once.
+    TooMuch,
 }
 
 /// Where a sound of the soundboard is.
@@ -359,6 +402,39 @@ pub enum Update {
         local: u64,
         progress: Progress,
     },
+    /// A file of an ephemeral message is whole and is what its author
+    /// signed. Held in memory only.
+    EphFile {
+        server: Key,
+        id: String,
+        file: usize,
+        data: Arc<Vec<u8>>,
+    },
+    /// How much of a file of an ephemeral message arrived, or of one of
+    /// ours went out.
+    EphGot {
+        server: Key,
+        id: String,
+        file: usize,
+        got: u64,
+    },
+    /// A file of an ephemeral message will not arrive.
+    EphBroken {
+        server: Key,
+        id: String,
+        file: usize,
+        why: EphWhy,
+    },
+    /// One of ours was not (wholly) sent.
+    EphFailed {
+        server: Key,
+        id: String,
+        why: String,
+    },
+    /// The connection to `server` ended: what was on its way is not coming.
+    EphLost {
+        server: Key,
+    },
     /// A download ended; `None`: it is where it was asked to be.
     Saved {
         name: String,
@@ -389,6 +465,21 @@ const UPLOADS_AT_ONCE: usize = 2;
 const MAX_UPLOADS: usize = 64;
 /// How long the server has to hand out a ticket for an upload.
 const TICKET_WITHIN: Duration = Duration::from_secs(15);
+/// Bytes of other people's ephemeral files held here while they arrive,
+/// and transfers at once, whatever servers send.
+const EPH_HELD: u64 = 64 * 1024 * 1024;
+const EPH_TRANSFERS: usize = 32;
+
+/// One of our ephemeral messages, its files going out.
+struct EphOut {
+    files: Vec<Vec<u8>>,
+    /// Where the next piece starts.
+    file: usize,
+    at: usize,
+    /// The piece last sent: its file, and where it ends.
+    last: Option<(usize, u64)>,
+    piece: usize,
+}
 
 pub fn start(
     identity: Identity,
@@ -609,6 +700,10 @@ struct Worker {
     picture_tx: mpsc::UnboundedSender<(Wanted, Option<fetch::Picture>)>,
     picture_rx: mpsc::UnboundedReceiver<(Wanted, Option<fetch::Picture>)>,
     sending: BTreeMap<u64, Sending>,
+    /// Ephemeral files on their way in (with what they will hold), and out.
+    eph_in: HashMap<(Key, String), (Incoming, u64)>,
+    eph_held: u64,
+    eph_out: HashMap<(Key, String), EphOut>,
     /// The picture of this person, as it goes to servers (base64).
     avatar: Option<String>,
     /// How loud each voice is played, and the sound of each screen.
@@ -725,6 +820,9 @@ impl Worker {
             picture_tx,
             picture_rx,
             sending: BTreeMap::new(),
+            eph_in: HashMap::new(),
+            eph_held: 0,
+            eph_out: HashMap::new(),
             avatar,
             echo: prefs.echo_cancellation,
             volumes: prefs.volumes,
@@ -1105,6 +1203,41 @@ impl Worker {
                         self.ticket(id.clone(), Ok(url.clone()));
                         return;
                     }
+                    Frame::Eph { e } => {
+                        // A list of files nobody can read is no message.
+                        let Some(files) = ephemeral::files(e.meta.as_deref()) else {
+                            return;
+                        };
+                        self.eph_arrived(&server, &e.id, &e.author, &files);
+                    }
+                    Frame::EphPiece { id, file, at, data } => {
+                        self.eph_piece(&server, id, *file, *at, data);
+                        return;
+                    }
+                    Frame::EphSent { id, relay, .. } => {
+                        if *relay {
+                            self.eph_next(&server, id).await;
+                        } else {
+                            self.eph_out.remove(&(server.clone(), id.clone()));
+                        }
+                    }
+                    Frame::EphAck { id } => {
+                        self.eph_next(&server, id).await;
+                        return;
+                    }
+                    Frame::EphEnd { id, .. } => {
+                        let k = (server.clone(), id.clone());
+                        self.eph_out.remove(&k);
+                        if let Some((_, total)) = self.eph_in.remove(&k) {
+                            self.eph_held = self.eph_held.saturating_sub(total);
+                        }
+                    }
+                    Frame::Error {
+                        reference: Some(id),
+                        ..
+                    } if self.eph_out.contains_key(&(server.clone(), id.clone())) => {
+                        self.eph_out.remove(&(server.clone(), id.clone()));
+                    }
                     Frame::Error {
                         reference: Some(id),
                         message,
@@ -1134,6 +1267,7 @@ impl Worker {
     /// channel is remembered and joined again.
     async fn lost(&mut self, server: Key, why: Closed) {
         self.trace(|| format!("closed {why:?}"));
+        self.eph_forget(&server);
         if let Some(conn) = self.conns.get_mut(&server) {
             conn.close();
         }
@@ -1335,6 +1469,39 @@ impl Worker {
                         picture: None,
                     });
                 }
+            }
+            Cmd::Ephemeral {
+                server,
+                channel,
+                id,
+                text,
+                files,
+                ttl,
+            } => {
+                if let Err(why) = self
+                    .ephemeral(&server, &channel, &id, &text, files, ttl)
+                    .await
+                {
+                    self.tell(Update::EphFailed { server, id, why });
+                }
+            }
+            Cmd::EphCancel { server, id } => {
+                if self.eph_out.remove(&(server.clone(), id.clone())).is_some()
+                    && let Some(handle) = self.handle(&server)
+                {
+                    let _ = handle.eph_cancel(&id).await;
+                }
+            }
+            Cmd::SaveBytes { name, data, to } => {
+                let updates = self.updates.clone();
+                tokio::spawn(async move {
+                    let error = tokio::task::spawn_blocking(move || std::fs::write(&to, &*data))
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|w| w.map_err(|e| e.to_string()))
+                        .err();
+                    let _ = updates.send(Update::Saved { name, error }).await;
+                });
             }
             Cmd::Upload(upload) => self.upload(upload),
             Cmd::CancelUpload(local) => {
@@ -1811,6 +1978,216 @@ impl Worker {
             progress: Progress::Failed(why),
         });
         self.uploads_due();
+    }
+
+    // -------------------------------------------------------- ephemeral
+
+    /// Reads the files, sends the message, and keeps the files to go out
+    /// once the server says it passed the message on.
+    async fn ephemeral(
+        &mut self,
+        server: &Key,
+        channel: &str,
+        id: &str,
+        text: &str,
+        picks: Vec<EphPick>,
+        ttl: u32,
+    ) -> Result<(), String> {
+        let (Some(handle), Some(conn)) = (self.handle(server), self.conns.get(server)) else {
+            return Err("Not connected.".into());
+        };
+        let most = conn.limits.eph_files.min(ephemeral::MAX_BYTES);
+        let piece = conn.limits.eph_piece.clamp(1024, ephemeral::MAX_PIECE);
+        let mut files = Vec::with_capacity(picks.len());
+        let mut datas = Vec::with_capacity(picks.len());
+        let mut total: u64 = 0;
+        for pick in picks.into_iter().take(ephemeral::MAX_FILES) {
+            // Its size before its bytes: what is too large is not read.
+            let path = pick.path.clone();
+            let size =
+                tokio::task::spawn_blocking(move || std::fs::metadata(&path).map(|m| m.len()))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| format!("{}: {e}", cut_name(&pick.name)))?;
+            total = total.saturating_add(size);
+            if total > most {
+                return Err(crate::ui::i18n::tp(
+                    "chat.eph.tooLarge",
+                    &[("size", &crate::ui::chat::size(most))],
+                ));
+            }
+            let path = pick.path.clone();
+            let data = tokio::task::spawn_blocking(move || std::fs::read(&path))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{}: {e}", cut_name(&pick.name)))?;
+            if data.is_empty() || data.len() as u64 != size {
+                return Err(format!(
+                    "{}: {}",
+                    cut_name(&pick.name),
+                    crate::ui::i18n::t("core.file.empty")
+                ));
+            }
+            files.push(ephemeral::File {
+                name: ephemeral::file_name(&pick.name),
+                size,
+                hash: ephemeral::hash(&data),
+                mime: fetch::mime_of(&data, &pick.name),
+                spoiler: pick.spoiler,
+            });
+            datas.push(data);
+        }
+        handle
+            .ephemeral_as(id, channel, text, &files, ttl)
+            .await
+            .map_err(|e| e.to_string())?;
+        if !datas.is_empty() {
+            self.eph_out.insert(
+                (server.clone(), id.to_owned()),
+                EphOut {
+                    files: datas,
+                    file: 0,
+                    at: 0,
+                    last: None,
+                    piece,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// The last piece of ours went through (or the message did): the next.
+    async fn eph_next(&mut self, server: &Key, id: &str) {
+        let k = (server.clone(), id.to_owned());
+        let Some(out) = self.eph_out.get_mut(&k) else {
+            return;
+        };
+        if let Some((file, got)) = out.last.take() {
+            self.tell(Update::EphGot {
+                server: server.clone(),
+                id: id.to_owned(),
+                file,
+                got,
+            });
+        }
+        let Some(out) = self.eph_out.get_mut(&k) else {
+            return;
+        };
+        while out.file < out.files.len() && out.at >= out.files[out.file].len() {
+            out.file += 1;
+            out.at = 0;
+        }
+        let Some(data) = out.files.get(out.file) else {
+            self.eph_out.remove(&k);
+            return;
+        };
+        let end = (out.at + out.piece).min(data.len());
+        let piece = data[out.at..end].to_vec();
+        let (file, at) = (out.file, out.at);
+        out.at = end;
+        out.last = Some((file, end as u64));
+        let sent = match self.handle(server) {
+            Some(handle) => handle
+                .eph_piece(id, file as u32, at as u64, &piece)
+                .await
+                .map_err(|e| e.to_string()),
+            None => Err("Not connected.".into()),
+        };
+        if let Err(why) = sent {
+            self.eph_out.remove(&k);
+            self.tell(Update::EphFailed {
+                server: server.clone(),
+                id: id.to_owned(),
+                why,
+            });
+        }
+    }
+
+    /// Someone's ephemeral message arrived: room for its files, if there is.
+    fn eph_arrived(&mut self, server: &Key, id: &str, author: &str, files: &[ephemeral::File]) {
+        if files.is_empty() || author == self.identity.id() {
+            return;
+        }
+        let total: u64 = files.iter().map(|f| f.size).sum();
+        let most = self
+            .conns
+            .get(server)
+            .map_or(0, |c| c.limits.eph_files)
+            .min(ephemeral::MAX_BYTES);
+        let k = (server.clone(), id.to_owned());
+        let room = total <= most
+            && self.eph_held.saturating_add(total) <= EPH_HELD
+            && self.eph_in.len() < EPH_TRANSFERS
+            && !self.eph_in.contains_key(&k);
+        if room {
+            self.eph_in.insert(k, (Incoming::new(files), total));
+            self.eph_held += total;
+            return;
+        }
+        for file in 0..files.len() {
+            self.tell(Update::EphBroken {
+                server: server.clone(),
+                id: id.to_owned(),
+                file,
+                why: EphWhy::TooMuch,
+            });
+        }
+    }
+
+    fn eph_piece(&mut self, server: &Key, id: &str, file: u32, at: u64, data: &str) {
+        let k = (server.clone(), id.to_owned());
+        let Some((incoming, total)) = self.eph_in.get_mut(&k) else {
+            return;
+        };
+        let update = match incoming.take(file, at, data) {
+            Ok(Piece::More) => {
+                let file = file as usize;
+                Update::EphGot {
+                    server: server.clone(),
+                    id: id.to_owned(),
+                    file,
+                    got: incoming.got(file),
+                }
+            }
+            Ok(Piece::Whole { file, data }) => Update::EphFile {
+                server: server.clone(),
+                id: id.to_owned(),
+                file,
+                data: Arc::new(data),
+            },
+            Err((file, broken)) => Update::EphBroken {
+                server: server.clone(),
+                id: id.to_owned(),
+                file,
+                why: match broken {
+                    Broken::OutOfOrder => EphWhy::Damaged,
+                    Broken::NotSigned => EphWhy::NotSigned,
+                },
+            },
+        };
+        if incoming.over() {
+            let total = *total;
+            self.eph_in.remove(&k);
+            self.eph_held = self.eph_held.saturating_sub(total);
+        }
+        self.tell(update);
+    }
+
+    /// What was on its way to or from `server` is not coming.
+    fn eph_forget(&mut self, server: &Key) {
+        let mut freed = 0u64;
+        self.eph_in.retain(|(s, _), (_, total)| {
+            let keep = s != server;
+            if !keep {
+                freed += *total;
+            }
+            keep
+        });
+        self.eph_held = self.eph_held.saturating_sub(freed);
+        self.eph_out.retain(|(s, _), _| s != server);
+        self.tell(Update::EphLost {
+            server: server.clone(),
+        });
     }
 
     fn download(&mut self, server: Key, hash: String, name: String, to: std::path::PathBuf) {
@@ -2732,6 +3109,11 @@ fn rand_unit() -> f64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos());
     f64::from(nanos % 1000) / 1000.0
+}
+
+/// A file's name in a message, short.
+fn cut_name(name: &str) -> String {
+    name.chars().take(80).collect()
 }
 
 #[cfg(test)]

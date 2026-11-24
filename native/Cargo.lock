@@ -6169,6 +6169,7 @@ dependencies = [
 name = "schatter-core"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "ed25519-dalek",
  "futures-util",
  "getrandom 0.4.3",
@@ -6177,6 +6178,7 @@ dependencies = [
  "schatter-proto",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "str0m",
  "tokio",
  "tokio-rustls",

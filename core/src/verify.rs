@@ -4,7 +4,7 @@
 
 use schatter_proto as proto;
 
-use crate::wire::{AuditEntry, Edit, Message, Reaction};
+use crate::wire::{AuditEntry, Edit, Ephemeral, Message, Reaction};
 
 /// Whether `m.author` signed this message as it is: its text, or the edit
 /// that replaced it.
@@ -80,4 +80,19 @@ pub fn audit(server_id: &str, e: &AuditEntry) -> Option<bool> {
         &proto::act_payload(server_id, &e.id, e.ts, &e.act),
         sig,
     ))
+}
+
+/// Whether `e.author` signed this ephemeral message as it is: its text,
+/// its files, and how long it is to be shown.
+pub fn ephemeral(server_id: &str, e: &Ephemeral) -> bool {
+    let payload = proto::ephemeral_payload(
+        server_id,
+        &e.channel,
+        &e.id,
+        e.ts,
+        e.ttl,
+        e.meta.as_deref().unwrap_or(""),
+        &e.content,
+    );
+    proto::verify(&e.author, &payload, &e.sig)
 }

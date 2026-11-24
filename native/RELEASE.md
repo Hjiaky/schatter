@@ -35,6 +35,13 @@ tried", and that list is what stands between this and 0.1.0.
   browser per channel sorts by name, size, date and uploader. In it files
   are uploaded into a folder, renamed, moved into a folder there is or a
   new one, deleted, and shown in the chat.
+- **Ephemeral messages.** Text and files (8 MB in all) to whoever is
+  connected now and may see the channel, in conversations too; kept by
+  nobody, here only in memory, and gone when the time the sender chose
+  runs out, when dismissed, or when the program ends. Ctrl+E or the timer
+  in the line to write in. Files arrive in pieces and are checked against
+  the hashes their sender signed; they are written to disk only where they
+  are saved. Notifications for them never carry their text.
 - **People.** The members list with roles and who is online, a card for
   each, direct messages (and who may start one), blocking, a picture of
   one's own.

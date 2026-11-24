@@ -73,6 +73,7 @@ only; the libraries above are the desktop's.
 | Tab | next field of the form |
 | Ctrl+M / Ctrl+D | mute / deafen |
 | Ctrl+G | send the microphone always, or only when I speak |
+| Ctrl+E | write an ephemeral message (to whoever is here now, kept by nobody), or stop |
 | Ctrl+Shift+S | share the screen, or stop |
 | Ctrl+Shift+W | watch the screen someone shares, or stop |
 | Ctrl+Tab | next text channel |

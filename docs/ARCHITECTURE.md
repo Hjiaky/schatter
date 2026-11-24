@@ -230,6 +230,14 @@ sender                     server                          everyone here now
   the tab's memory, counts the time down, and forgets it when the time is up,
   when it is dismissed, or when the page is reloaded. A notification for one
   never says what it says: the system keeps notifications longer.
+- The Rust core checks the same before it passes one on: a signature that
+  does not hold is reported as forged, one from another time is dropped
+  (`ephemeral::fresh`). It reads the list of files strictly and puts files
+  together from their pieces, in order, within their signed sizes and 8 MB,
+  checking each against its hash (`ephemeral::Incoming`). The native client
+  holds them in memory like the web client (64 MB on their way in, 128 MB
+  of whole files, 200 messages a server), writes a file only where the
+  person saves it, and is written in with Ctrl+E.
 
 ### Actions
 
@@ -507,9 +515,13 @@ It holds the server to what the server holds clients to:
   at most 16 kB, a body of at most what the caller allows, all of it
   within the time the caller gives.
 
-Not in it: reconnecting, checking a file against its signed hash,
-ephemeral messages (their frames are ignored), and everything that makes
-or plays media.
+- **Ephemeral messages.** Sent and signed (`Handle::ephemeral`), checked
+  as they come (signature and time), their files read and put together
+  (`ephemeral::files`, `ephemeral::Incoming`); see
+  [Ephemeral messages](#ephemeral-messages).
+
+Not in it: reconnecting, checking a file against its signed hash, and
+everything that makes or plays media.
 Those are the program's around it (see [The native client](#the-native-client)). A core that trusts the server's key in place of its
 certificate needs the login bound to the TLS connection first; until then
 it checks certificates as a browser does (see Known gaps).
@@ -665,6 +677,9 @@ It holds to the rules of the core, with these ends of its own:
   to be framed on Windows.
 - The voice gate holds 30 ms of sound and a fixed state of a few kilobytes
   per call, starts no thread, and reads nothing from the server.
+- **Ephemeral messages:** 32 transfers and 64 MB of files on their way in,
+  128 MB of whole files and 200 messages a server in the window; a file
+  that does not fit is said not to have arrived.
 
 ## Roles
 
@@ -989,8 +1004,8 @@ and are smaller, or would need a change of design:
     end-to-end encryption), so a server operator who changes the code can
     read and keep them; a recipient can save the file or copy the text.
     `eph_sent` counts people whose connections were handed the message,
-    not people who saw it: the native client and web clients older than
-    `eph` drop the frames unread (the core ignores frames it does not know).
+    not people who saw it: web clients older than `eph`, and native clients
+    and cores from before it, drop the frames unread.
     A recipient too slow for the sender is dropped rather than waited for
     beyond 15 seconds, and the server holds up to 1 MB per recipient before
     it waits; with 8 MB files that is a lot of bandwidth that can go to

@@ -387,6 +387,72 @@ async fn nobody_has_words_put_in_their_mouth() {
 }
 
 #[tokio::test]
+async fn ephemeral_messages_are_their_authors_and_of_now() {
+    let victim = me();
+    let author = victim.clone();
+    let options = server(move |mut ws| async move {
+        let key = me();
+        handshake(&mut ws, &key).await;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let eph = |ts: i64, ttl: u32, content: &str, by: &Identity| {
+            let sig = by.sign(&schatter_proto::ephemeral_payload(
+                key.id(),
+                "c",
+                "eph0000000000000001",
+                ts,
+                ttl,
+                "",
+                content,
+            ));
+            json!({"t": "eph", "e": {"id": "eph0000000000000001", "channel": "c",
+                   "author": author.id(), "ts": ts, "ttl": ttl, "content": content,
+                   "sig": sig, "at": now}})
+        };
+        // In the victim's name, signed by the server.
+        say(&mut ws, eph(now, 60, "I never said this", &key)).await;
+        // The victim's own words, but signed for other words.
+        let mut moved = eph(now, 60, "yes", &author);
+        moved["e"]["content"] = json!("no");
+        say(&mut ws, moved).await;
+        // Theirs, but long ago, from far ahead, or to be shown longer than
+        // it was signed for.
+        say(&mut ws, eph(now - 3_600_000, 60, "old", &author)).await;
+        say(&mut ws, eph(now + 3_600_000, 60, "ahead", &author)).await;
+        let mut longer = eph(now, 60, "short", &author);
+        longer["e"]["ttl"] = json!(3600);
+        say(&mut ws, longer).await;
+        // Theirs, of now: passed on.
+        say(&mut ws, eph(now, 60, "the code is 4711", &author)).await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, _) = connect(&options).await.unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            next(&mut session).await,
+            Event::Forged {
+                what: "eph",
+                user: victim.id().to_owned()
+            }
+        );
+    }
+    for _ in 0..2 {
+        assert!(matches!(next(&mut session).await, Event::Unreadable(_)));
+    }
+    assert!(matches!(
+        next(&mut session).await,
+        Event::Forged { what: "eph", .. }
+    ));
+    match next(&mut session).await {
+        Event::Frame(Frame::Eph { e }) => assert_eq!(e.content, "the code is 4711"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn nonsense_after_the_login_is_dropped_until_it_is_all_there_is() {
     let options = server(|mut ws| async move {
         handshake(&mut ws, &me()).await;

@@ -108,6 +108,13 @@ fn frames() -> Vec<String> {
         r##"{"t":"voice_offer","sdp":"v=0\r\n","screen":{"video":"3","audio":"4"}}"##.into(),
         r##"{"t":"screen_codecs","accepts":["VP8","H264 42e01f 1"]}"##.into(),
         r##"{"t":"voice_closed","reason":"renegotiate"}"##.into(),
+        format!(
+            r##"{{"t":"eph","e":{{"id":"eph0000000000000001","channel":"c1","author":"{user}","ts":5,"ttl":60,"content":"hi\nthere","meta":"{{\"files\":[{{\"n\":\"a\",\"s\":3,\"h\":\"{sig}\",\"m\":\"x\"}}]}}","sig":"{sig}","at":6}}}}"##
+        ),
+        r##"{"t":"eph_sent","id":"eph0000000000000001","to":2,"relay":true}"##.into(),
+        r##"{"t":"eph_piece","id":"eph0000000000000001","file":0,"at":0,"data":"YWJj"}"##.into(),
+        r##"{"t":"eph_ack","id":"eph0000000000000001"}"##.into(),
+        r##"{"t":"eph_end","id":"eph0000000000000001","reason":"stalled"}"##.into(),
     ]
 }
 

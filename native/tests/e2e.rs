@@ -552,6 +552,86 @@ async fn the_program_from_the_outside() {
     .await;
     screenshot("2-text");
 
+    // ---- an ephemeral message both ways, with a file in pieces, kept by
+    // nobody
+    let data: Vec<u8> = (0..300 * 1024u32).map(|i| (i * 7 % 251) as u8).collect();
+    let file = schatter_core::ephemeral::File {
+        name: "key.bin".into(),
+        size: data.len() as u64,
+        hash: schatter_core::ephemeral::hash(&data),
+        mime: "application/octet-stream".into(),
+        spoiler: false,
+    };
+    let eph = bot
+        .session
+        .ephemeral(&general, "the door code is 4711", &[file], 60)
+        .await
+        .unwrap();
+    let relay = bot
+        .wait("the ephemeral message sent", |f| match f {
+            Frame::EphSent { id, to, relay } if *id == eph => Some(*relay && *to == 1),
+            _ => None,
+        })
+        .await;
+    assert!(relay, "it went to Mo, and its file is awaited");
+    for (at, piece) in data.chunks(192 * 1024).enumerate() {
+        bot.session
+            .eph_piece(&eph, 0, (at * 192 * 1024) as u64, piece)
+            .await
+            .unwrap();
+        bot.wait("the piece passed on", |f| {
+            matches!(f, Frame::EphAck { id } if *id == eph).then_some(())
+        })
+        .await;
+    }
+    app.expect(&mut bot, "Olivia's ephemeral message", |l| {
+        l == "TRACE eph Olivia the door code is 4711 files=true"
+    })
+    .await;
+    app.expect(&mut bot, "its file, whole and as signed", |l| {
+        l == format!("TRACE eph-file key.bin {}", data.len())
+    })
+    .await;
+    xdotool(&["key", "ctrl+e"]);
+    app.expect(&mut bot, "writing ephemerally", |l| {
+        l == "TRACE ephemeral true"
+    })
+    .await;
+    xdotool(&["type", "--delay", "20", "a secret from the window"]);
+    xdotool(&["key", "Return"]);
+    let back = bot
+        .wait("Mo's ephemeral message", |f| match f {
+            Frame::Eph { e } if e.author == mo => Some(e.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(back.content, "a secret from the window");
+    app.expect(&mut bot, "it reached Olivia", |l| {
+        l == "TRACE eph-sent 1 relay=false"
+    })
+    .await;
+    std::thread::sleep(Duration::from_millis(500));
+    screenshot("2a-ephemeral");
+    xdotool(&["key", "ctrl+e"]);
+    app.expect(&mut bot, "writing as usual again", |l| {
+        l == "TRACE ephemeral false"
+    })
+    .await;
+    // Neither lies anywhere in the server's data directory.
+    fn holds(dir: &std::path::Path, needle: &[u8]) -> bool {
+        std::fs::read_dir(dir).unwrap().flatten().any(|e| {
+            let path = e.path();
+            if path.is_dir() {
+                holds(&path, needle)
+            } else {
+                std::fs::read(&path).is_ok_and(|b| b.windows(needle.len()).any(|w| w == needle))
+            }
+        })
+    }
+    assert!(!holds(&server.dir, b"door code is 4711"));
+    assert!(!holds(&server.dir, b"a secret from the window"));
+    assert!(!holds(&server.dir, &data[1000..1064]));
+
     // ---- the microphone tested in the settings, outside a call
     xdotool(&["key", "ctrl+comma"]);
     app.expect(&mut bot, "the settings", |l| l == "TRACE dialog settings")

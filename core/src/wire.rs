@@ -162,6 +162,28 @@ pub enum Request {
     FileCancel {
         id: String,
     },
+    /// An ephemeral message; made and signed by [`crate::Handle::ephemeral`].
+    Eph {
+        channel: String,
+        id: String,
+        ts: i64,
+        ttl: u32,
+        content: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        meta: Option<String>,
+        sig: String,
+    },
+    /// A piece of file `file` of the ephemeral message `id`, from byte `at`;
+    /// `data` is base64. The next waits for [`Frame::EphAck`].
+    EphPiece {
+        id: String,
+        file: u32,
+        at: u64,
+        data: String,
+    },
+    EphCancel {
+        id: String,
+    },
     FilesList {
         channel: String,
     },
@@ -372,6 +394,11 @@ pub struct Limits {
     pub upload_chunk: usize,
     pub files_per_msg: usize,
     pub screen_mbit: u32,
+    /// Bytes all files of one ephemeral message may have together; 0 where
+    /// the server takes ephemeral messages without files, or none.
+    pub eph_files: u64,
+    /// Bytes of one piece of such a file.
+    pub eph_piece: usize,
 }
 
 impl Default for Limits {
@@ -387,6 +414,8 @@ impl Default for Limits {
             upload_chunk: 512 * 1024,
             files_per_msg: 10,
             screen_mbit: 1,
+            eph_files: 0,
+            eph_piece: 192 * 1024,
         }
     }
 }
@@ -626,6 +655,28 @@ pub struct Message {
     pub verified: bool,
 }
 
+/// An ephemeral message: passed on to whoever was connected, kept by
+/// nobody. A [`crate::Session`] passes on only those its author signed and
+/// that are of now; see [`crate::ephemeral`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Ephemeral {
+    pub id: String,
+    pub channel: String,
+    pub author: String,
+    /// The author's clock (unix ms), and how many seconds they want it
+    /// shown. Both signed.
+    pub ts: i64,
+    pub ttl: u32,
+    pub content: String,
+    /// `{"files":[…]}`, signed; read it with [`crate::ephemeral::files`].
+    #[serde(default)]
+    pub meta: Option<String>,
+    pub sig: String,
+    /// When the server passed it on (unix ms). Not signed.
+    #[serde(default)]
+    pub at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Edit {
     pub ts: i64,
@@ -759,6 +810,36 @@ pub enum Frame {
     FileTicket {
         id: String,
         url: String,
+    },
+    /// An ephemeral message. Only ever passed on when its author signed it
+    /// and it is of now.
+    Eph {
+        e: Ephemeral,
+    },
+    /// The ephemeral message `id` went to `to` other people; with `relay`,
+    /// its files are awaited.
+    EphSent {
+        id: String,
+        to: u64,
+        relay: bool,
+    },
+    /// A piece of a file of an ephemeral message. Put together and checked
+    /// with [`crate::ephemeral::Incoming`].
+    EphPiece {
+        id: String,
+        file: u32,
+        at: u64,
+        data: String,
+    },
+    /// To the sender: the last piece was passed on.
+    EphAck {
+        id: String,
+    },
+    /// The files of `id` will not (all) arrive, or go out; `reason` in a word.
+    EphEnd {
+        id: String,
+        #[serde(default)]
+        reason: String,
     },
     Files {
         channel: String,
