@@ -36,6 +36,7 @@ impl Demo {
                         demo.last = format!("Field {number} submitted: {text}");
                     }
                     InputEvent::Changed => println!("CHANGED {number} {}", field.read(cx).text()),
+                    InputEvent::Up | InputEvent::Down => {}
                 }
                 cx.notify();
             })

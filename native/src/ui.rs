@@ -274,6 +274,28 @@ pub enum Dialog {
     Emoji(emoji::Picker),
 }
 
+impl Dialog {
+    /// What it is, for the trace.
+    fn name(&self) -> &'static str {
+        match self {
+            Dialog::AddServer(_) => "add-server",
+            Dialog::Confirm(_) => "confirm",
+            Dialog::Invite(_) => "invite",
+            Dialog::CreateChannel(_) => "create-channel",
+            Dialog::Notifications(_) => "notifications",
+            Dialog::Moderate(_) => "moderate",
+            Dialog::Moderation(_) => "moderation",
+            Dialog::Groups(_) => "groups",
+            Dialog::ChannelSettings(_) => "channel-settings",
+            Dialog::ServerSettings(_) => "server-settings",
+            Dialog::Files(_) => "files",
+            Dialog::Picture(_) => "picture",
+            Dialog::Settings(_) => "settings",
+            Dialog::Emoji(_) => "emoji",
+        }
+    }
+}
+
 /// A small menu at a place.
 pub struct Menu {
     pub at: gpui::Point<gpui::Pixels>,
@@ -344,6 +366,8 @@ pub struct Client {
     dialog: Option<Dialog>,
     menu: Option<Menu>,
     notice: Option<(SharedString, Instant)>,
+    /// Whether the window is in front: only then is what it shows read.
+    window_active: bool,
     /// Whether the line to write in was given the focus since a channel
     /// came into view.
     focused: bool,
@@ -385,6 +409,7 @@ impl Client {
                     .to_owned(),
             )
             .with_max_len(4000)
+            .multiline(8)
         });
         let welcome = cx.new(|cx| TextInput::new(cx, t("sidebar.welcome.name")).with_max_len(32));
         welcome.update(cx, |input, cx| input.set_text(&start.name, cx));
@@ -404,6 +429,8 @@ impl Client {
                         }
                     }
                     InputEvent::Changed => this.composer_changed(window, cx),
+                    InputEvent::Up => this.edit_last(window, cx),
+                    InputEvent::Down => this.mention_down(cx),
                 },
             ),
             cx.subscribe_in(
@@ -423,9 +450,10 @@ impl Client {
             ),
         ];
         subscriptions.push(
-            cx.observe_window_activation(window, |this: &mut Self, window, cx| {
-                if window.is_window_active() {
-                    this.mark_read(cx);
+            cx.observe_window_activation(window, |this: &mut Self, window, _| {
+                this.window_active = window.is_window_active();
+                if this.window_active {
+                    this.mark_read();
                 }
             }),
         );
@@ -507,6 +535,7 @@ impl Client {
             menu: None,
             notice: None,
             focused: false,
+            window_active: true,
             welcome,
             _subscriptions: subscriptions,
         };
@@ -915,6 +944,9 @@ impl Client {
                 }
             }
             Frame::Deleted { id, .. } => {
+                if trace {
+                    println!("TRACE deleted {id}");
+                }
                 if s.previews.contains_key(id) {
                     s.previews.insert(id.clone(), None);
                 }
@@ -956,6 +988,18 @@ impl Client {
                 {
                     d.code = Some(cut(code, 200));
                 }
+            }
+            Frame::Edited { id, content, .. } if trace => {
+                println!("TRACE edited {id} {}", content.replace('\n', " "));
+            }
+            Frame::Reaction {
+                id,
+                emoji,
+                on,
+                user,
+                ..
+            } if trace => {
+                println!("TRACE reaction {id} {emoji} {on} {}", state.name_of(user));
             }
             Frame::VoiceState { state: v } if trace => {
                 println!(
@@ -1336,6 +1380,7 @@ impl Client {
     }
 
     pub fn open(&mut self, dialog: Dialog, cx: &mut Context<Self>) {
+        self.trace(|| format!("dialog {}", dialog.name()));
         self.menu = None;
         self.dialog = Some(dialog);
         // Its fields in the colours of the theme.
@@ -1507,6 +1552,20 @@ impl Render for Client {
                 let dialog = settings::SettingsDialog::new(this, window, cx);
                 this.open(Dialog::Settings(dialog), cx);
             }))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, e: &gpui::MouseDownEvent, window, cx| {
+                    this.trace(|| format!("click {} {}", e.position.x, e.position.y));
+                    // A click on something that takes no keys leaves them
+                    // with the line to write in, as in the web client.
+                    cx.defer_in(window, |this, window, cx| {
+                        if this.dialog.is_none() && this.focus.is_focused(window) {
+                            let composer = this.composer.read(cx).focus_handle(cx);
+                            window.focus(&composer);
+                        }
+                    });
+                }),
+            )
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
                 if this.prefs.push_to_talk && e.keystroke.key == this.prefs.ptt_key && !e.is_held {
                     this.talk(true);
@@ -1673,7 +1732,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("tab", NextField, None),
         KeyBinding::new("escape", Cancel, None),
-        KeyBinding::new("up", EditLast, Some("TextInput")),
         KeyBinding::new("ctrl-q", Quit, None),
     ]);
 }

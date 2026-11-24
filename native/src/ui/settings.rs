@@ -148,6 +148,8 @@ impl Client {
                     d.tab == tab,
                     cx,
                 )
+                .flex_none()
+                .flex_none()
                 .justify_start()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(Dialog::Settings(d)) = &mut this.dialog {

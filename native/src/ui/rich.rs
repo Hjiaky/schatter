@@ -290,7 +290,7 @@ pub fn blocks(m: &MsgRow, this: WeakEntity<Client>, window: &mut Window, cx: &Ap
                             div()
                                 .id(SharedString::from(format!("copy-{}-{i}", m.id)))
                                 .absolute()
-                                .top(S1)
+                                .bottom(S1)
                                 .right(S1)
                                 .px(S2)
                                 .py(px(2.))

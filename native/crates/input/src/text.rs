@@ -60,15 +60,22 @@ pub(crate) fn next_boundary(text: &str, offset: usize) -> usize {
 /// CR LF pair one space), and the text is cut where the room ends, between
 /// grapheme clusters. Reads no further into `text` than it takes.
 pub(crate) fn single_line(text: &str, room: usize) -> String {
+    clean(text, room, false)
+}
+
+/// [`single_line`], or with `keep_breaks` the same but every kind of line
+/// break made a `\n` (and kept), for a field of several lines.
+pub(crate) fn clean(text: &str, room: usize, keep_breaks: bool) -> String {
     let mut line = String::new();
     let mut left = room;
+    let newline = if keep_breaks { '\n' } else { ' ' };
     for cluster in text.graphemes(true) {
         if cluster == "\r\n" {
             if left == 0 {
                 break;
             }
             left -= 1;
-            line.push(' ');
+            line.push(newline);
             continue;
         }
         let chars = cluster.chars().count();
@@ -76,7 +83,15 @@ pub(crate) fn single_line(text: &str, room: usize) -> String {
             break;
         }
         left -= chars;
-        line.extend(cluster.chars().map(|c| if is_break(c) { ' ' } else { c }));
+        line.extend(cluster.chars().map(|c| {
+            if keep_breaks && matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+                '\n'
+            } else if is_break(c) {
+                ' '
+            } else {
+                c
+            }
+        }));
     }
     line
 }
@@ -94,10 +109,11 @@ pub(crate) fn replace(
     range: &Range<usize>,
     new_text: &str,
     max_len: usize,
+    keep_breaks: bool,
 ) -> Option<Range<usize>> {
     let range = clamp_range(content, range);
     let kept = content.chars().count() - content[range.clone()].chars().count();
-    let inserted = single_line(new_text, max_len.saturating_sub(kept));
+    let inserted = clean(new_text, max_len.saturating_sub(kept), keep_breaks);
     if range.is_empty() && inserted.is_empty() {
         return None;
     }
@@ -209,6 +225,10 @@ mod tests {
         assert_eq!(single_line("a\n\nb", 99), "a  b");
         assert_eq!(single_line("a\tb\u{0}c\u{2028}d\u{85}e", 99), "a b c d e");
         assert_eq!(single_line("", 99), "");
+        // A field of several lines keeps them, every kind as one `\n`.
+        assert_eq!(clean("a\r\nb\rc\u{2028}d\ne", 99, true), "a\nb\nc\nd\ne");
+        assert_eq!(clean("a\tb\u{0}c", 99, true), "a b c");
+        assert_eq!(clean("a\nb", 2, true), "a\n");
         assert!(!single_line("\r\n\n\r\u{2029}\u{b}\u{c}", 99).contains(|c| c != ' '));
     }
 
@@ -247,33 +267,39 @@ mod tests {
     #[test]
     fn replacing_keeps_to_the_longest_text() {
         let mut content = String::from("hello");
-        assert_eq!(replace(&mut content, &(5..5), " wörld", 8), Some(5..9));
+        assert_eq!(
+            replace(&mut content, &(5..5), " wörld", 8, false),
+            Some(5..9)
+        );
         assert_eq!(content, "hello wö");
         // Full: typing more changes nothing.
-        assert_eq!(replace(&mut content, &(8..8), "x", 8), None);
+        assert_eq!(replace(&mut content, &(8..8), "x", 8, false), None);
         assert_eq!(content, "hello wö");
         // What a selection frees can be filled again.
-        assert_eq!(replace(&mut content, &(0..5), "a\nbcdefgh", 8), Some(0..5));
+        assert_eq!(
+            replace(&mut content, &(0..5), "a\nbcdefgh", 8, false),
+            Some(0..5)
+        );
         assert_eq!(content, "a bcd wö");
         // Deleting.
-        assert_eq!(replace(&mut content, &(1..6), "", 8), Some(1..1));
+        assert_eq!(replace(&mut content, &(1..6), "", 8, false), Some(1..1));
         assert_eq!(content, "awö");
-        assert_eq!(replace(&mut content, &(0..0), "", 8), None);
+        assert_eq!(replace(&mut content, &(0..0), "", 8, false), None);
     }
 
     #[test]
     fn replacing_takes_any_range() {
         let mut content = String::from("aöb");
         // Reversed, beyond the end and inside the ö.
-        assert_eq!(replace(&mut content, &(99..2), "x", 10), Some(1..2));
+        assert_eq!(replace(&mut content, &(99..2), "x", 10, false), Some(1..2));
         assert_eq!(content, "ax");
         let mut empty = String::new();
-        assert_eq!(replace(&mut empty, &(4..9), "", 10), None);
-        assert_eq!(replace(&mut empty, &(4..9), "é", 10), Some(0..2));
+        assert_eq!(replace(&mut empty, &(4..9), "", 10, false), None);
+        assert_eq!(replace(&mut empty, &(4..9), "é", 10, false), Some(0..2));
         // A text already longer than allowed is not made longer still.
         let mut long = String::from("abcdef");
-        assert_eq!(replace(&mut long, &(6..6), "x", 3), None);
-        assert_eq!(replace(&mut long, &(0..1), "xyz", 3), Some(0..0));
+        assert_eq!(replace(&mut long, &(6..6), "x", 3, false), None);
+        assert_eq!(replace(&mut long, &(0..1), "xyz", 3, false), Some(0..0));
         assert_eq!(long, "bcdef");
     }
 

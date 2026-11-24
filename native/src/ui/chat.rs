@@ -221,7 +221,7 @@ impl Client {
 
     /// What is on screen is read: the server keeps that for the other
     /// devices of this person.
-    pub(super) fn mark_read(&mut self, _cx: &mut Context<Self>) {
+    pub(super) fn mark_read(&mut self) {
         let Some((key, channel)) = self.rows_for.clone() else {
             return;
         };
@@ -287,13 +287,9 @@ impl Client {
             self.list.splice(gone, come);
         }
         self.rows = Rc::new(rows);
-        let viewing = self.dialog.is_none();
-        if viewing {
-            // `mark_read` needs no context of its own.
-            let Some((key, channel)) = self.rows_for.clone() else {
-                return;
-            };
-            let _ = (key, channel);
+        // What is on screen while the window is in front is read.
+        if self.dialog.is_none() && self.window_active {
+            self.mark_read();
         }
     }
 
@@ -851,6 +847,14 @@ impl Client {
         });
         if let Some(id) = last {
             self.start_editing(id, window, cx);
+        }
+    }
+
+    /// Down in the line: the next one in the list of mentions.
+    pub(super) fn mention_down(&mut self, cx: &mut Context<Self>) {
+        if let Some(m) = &mut self.mention {
+            m.index = (m.index + 1) % m.candidates.len().max(1);
+            cx.notify();
         }
     }
 
@@ -1441,7 +1445,7 @@ impl Client {
         footer.child(
             div()
                 .flex()
-                .items_center()
+                .items_end()
                 .gap(S2)
                 .pl(S4)
                 .pr(S2)
@@ -2030,6 +2034,7 @@ fn message(
 
 impl Client {
     pub(super) fn react(&mut self, id: &str, emoji: &str, on: bool) {
+        self.trace(|| format!("react {id} {emoji} {on}"));
         let Some((key, channel)) = self.rows_for.clone() else {
             return;
         };

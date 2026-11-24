@@ -154,8 +154,6 @@ async fn the_window_with_something_in_it() {
         _ => None,
     })
     .await;
-    // A second server, which Mo is the owner of.
-    let _ = claim2;
 
     let welcome = session
         .say(
@@ -216,8 +214,88 @@ async fn the_window_with_something_in_it() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     screenshot("look-2-sent");
 
-    // The second server, by its claim, from the add dialog.
-    let _ = url2;
+    // Up in the empty line edits the last message of one's own.
+    xdotool(&["key", "Up"]);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-3-editing");
+    xdotool(&["key", "End"]);
+    xdotool(&["type", "--delay", "15", " indeed"]);
+    xdotool(&["key", "Return"]);
+    app.expect("the edit", |l| {
+        l.starts_with("TRACE edited") && l.ends_with("good* indeed")
+    })
+    .await;
+
+    // A reaction, by its chip.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    xdotool(&["mousemove", "566", "615"]);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-3b-before-click");
+    click(566, 615);
+    app.expect("a reaction", |l| l.contains(" 👍 true Mo"))
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-4-reacted");
+
+    // Several lines, with Shift+Enter: a code block.
+    xdotool(&["type", "--delay", "10", "two lines:"]);
+    for line in ["```", "let x = 1;", "```"] {
+        xdotool(&["key", "shift+Return"]);
+        xdotool(&["type", "--delay", "10", line]);
+    }
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    screenshot("look-4b-lines");
+    xdotool(&["key", "Return"]);
+    app.expect("the lines", |l| {
+        l.contains("Mo signed two lines: ``` let x = 1; ```")
+    })
+    .await;
+
+    // The settings.
+    xdotool(&["key", "ctrl+comma"]);
+    app.expect("the settings", |l| l == "TRACE dialog settings")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-5-settings");
+    xdotool(&["key", "Escape"]);
+
+    // A member's card.
+    click(1347, 127);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("look-6-card");
+    xdotool(&["key", "Escape"]);
+
+    // The second server, by its claim, from the dialog for adding one.
+    click(131, 163);
+    app.expect("the dialog", |l| l == "TRACE dialog add-server")
+        .await;
+    xdotool(&["type", "--delay", "10", &url2]);
+    xdotool(&["key", "Tab"]);
+    xdotool(&[
+        "type",
+        "--delay",
+        "10",
+        &format!("claim:{}", claim2.unwrap()),
+    ]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    screenshot("look-7-add");
+    xdotool(&["key", "Return"]);
+    app.expect("the second server", |l| {
+        l.starts_with("TRACE online Lighthouse")
+    })
+    .await;
     tokio::time::sleep(Duration::from_secs(1)).await;
-    screenshot("look-3-end");
+    screenshot("look-8-two-servers");
+
+    // Its menu: Mo owns it.
+    click(300, 104);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-9-menu");
+    xdotool(&["key", "Escape"]);
+}
+
+fn click(x: u32, y: u32) {
+    xdotool(&["mousemove", &x.to_string(), &y.to_string()]);
+    std::thread::sleep(Duration::from_millis(150));
+    xdotool(&["click", "1"]);
 }
