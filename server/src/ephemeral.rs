@@ -5,6 +5,7 @@
 //! far each file got. Nothing of it is written to the database or to disk.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -56,6 +57,8 @@ pub struct Transfer {
     started: Instant,
     /// The sender has not been told to go on after its last piece.
     pub waiting: bool,
+    /// Tells this transfer from a later one under the same id.
+    pub serial: u64,
 }
 
 /// What a piece did.
@@ -85,6 +88,7 @@ impl Transfer {
         to: HashMap<SessionId, String>,
         files: &[(u64, [u8; 32])],
     ) -> Self {
+        static SERIAL: AtomicU64 = AtomicU64::new(0);
         let now = Instant::now();
         Transfer {
             user: user.to_owned(),
@@ -103,6 +107,7 @@ impl Transfer {
             touched: now,
             started: now,
             waiting: false,
+            serial: SERIAL.fetch_add(1, Ordering::Relaxed),
         }
     }
 
@@ -179,8 +184,28 @@ impl Relays {
         self.map().get_mut(id).map(f)
     }
 
+    /// Runs `f` on the transfer `id` if it is still the one numbered
+    /// `serial`, not a later one that took over the id.
+    pub fn with_serial<R>(
+        &self,
+        id: &str,
+        serial: u64,
+        f: impl FnOnce(&mut Transfer) -> R,
+    ) -> Option<R> {
+        self.map().get_mut(id).filter(|t| t.serial == serial).map(f)
+    }
+
     pub fn remove(&self, id: &str) -> Option<Transfer> {
         self.map().remove(id)
+    }
+
+    /// Ends the transfer `id` if it is still the one numbered `serial`.
+    pub fn remove_serial(&self, id: &str, serial: u64) -> Option<Transfer> {
+        let mut map = self.map();
+        if map.get(id)?.serial != serial {
+            return None;
+        }
+        map.remove(id)
     }
 
     /// Ends what `session` was sending.
@@ -285,5 +310,19 @@ mod tests {
         let ended = relays.forget_recipient(2);
         assert_eq!(ended.len(), 1);
         assert!(relays.is_empty());
+    }
+
+    #[test]
+    fn a_later_transfer_under_the_same_id_is_not_the_earlier_one() {
+        let relays = Relays::default();
+        let first = transfer(&[b"1"]);
+        let old = first.serial;
+        relays.open("a", first);
+        assert_eq!(relays.with_serial("a", old, |_| ()), Some(()));
+        relays.remove("a");
+        relays.open("a", transfer(&[b"1"]));
+        assert_eq!(relays.with_serial("a", old, |_| ()), None);
+        assert!(relays.remove_serial("a", old).is_none());
+        assert_eq!(relays.len(), 1);
     }
 }

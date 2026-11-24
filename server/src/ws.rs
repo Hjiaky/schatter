@@ -2714,7 +2714,7 @@ impl Conn {
         }
         let viewers = app.audience(&channel);
         let alive = app.sessions_of(&viewers);
-        let Some((took, gone)) = app.relays.with(id, |t| {
+        let Some((took, gone, serial)) = app.relays.with(id, |t| {
             let gone: Vec<SessionId> =
                 t.to.keys()
                     .copied()
@@ -2722,7 +2722,7 @@ impl Conn {
                     .collect();
             t.to.retain(|s, _| alive.contains_key(s));
             let file = usize::try_from(file).unwrap_or(usize::MAX);
-            (t.take(file, at, &bytes), gone)
+            (t.take(file, at, &bytes), gone, t.serial)
         }) else {
             return Err(not_found());
         };
@@ -2766,7 +2766,7 @@ impl Conn {
                     app.relays.remove(id);
                     app.send_to(self.session, &ServerMsg::EphAck { id: id.to_owned() });
                 } else {
-                    self.eph_go_on(id);
+                    self.eph_go_on(id, serial);
                 }
                 Ok(())
             }
@@ -2774,28 +2774,29 @@ impl Conn {
     }
 
     /// Tells the sender to go on once those it sends to have caught up, or
-    /// waited for long enough.
-    fn eph_go_on(&self, id: &str) {
+    /// waited for long enough. `serial` keeps a later transfer under the
+    /// same id out of it.
+    fn eph_go_on(&self, id: &str, serial: u64) {
         let app = &self.app;
-        if app.eph_caught_up(id) == Some(true) {
-            app.eph_go_on(id);
+        if app.eph_caught_up(id, serial) == Some(true) {
+            app.eph_go_on(id, serial);
             return;
         }
-        app.relays.with(id, |t| t.waiting = true);
+        app.relays.with_serial(id, serial, |t| t.waiting = true);
         let app = app.clone();
         let id = id.to_owned();
         tokio::spawn(async move {
             let until = tokio::time::Instant::now() + ephemeral::WAIT;
             loop {
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                match app.eph_caught_up(&id) {
+                match app.eph_caught_up(&id, serial) {
                     None => return,
                     Some(true) => break,
                     Some(false) if tokio::time::Instant::now() >= until => break,
                     Some(false) => {}
                 }
             }
-            app.eph_go_on(&id);
+            app.eph_go_on(&id, serial);
         });
     }
 
