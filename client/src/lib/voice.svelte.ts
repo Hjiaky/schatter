@@ -56,6 +56,18 @@ const CLOSED_ON_PURPOSE: Record<string, Key | null> = {
   no_access: 'voice.closed.noAccess',
 };
 const NO_REJOIN = new Set(Object.keys(CLOSED_ON_PURPOSE));
+/**
+ * The faults the server names when it ends voice without meaning to. Voice joins again by itself
+ * once; this is what the person is told when that did not help. A reason this version does not
+ * know gets a sentence of its own (`voice.err.ended`), never the server's word for it.
+ */
+const CLOSED_BY_FAULT: Record<string, Key> = {
+  connection_lost: 'voice.err.lost',
+  negotiation_failed: 'voice.err.setup',
+  protocol_error: 'voice.err.setup',
+  renegotiate: 'voice.err.afresh',
+  server_error: 'voice.err.server',
+};
 const SCREEN_AUDIO_BITRATE = 128_000;
 /**
  * What a voice is sent at: the browser's own choice for one channel. It has to be said, because
@@ -218,7 +230,11 @@ const isCancel = (err: unknown) => {
   return name === 'NotAllowedError' || name === 'AbortError';
 };
 
+/** An error whose message is already a sentence for the person, in their language. */
+class Said extends Error {}
+
 function describeMediaError(err: unknown): string {
+  if (err instanceof Said) return err.message;
   const name = (err as { name?: string })?.name;
   switch (name) {
     case 'NotAllowedError':
@@ -230,7 +246,9 @@ function describeMediaError(err: unknown): string {
     case 'NotReadableError':
       return t('voice.media.inUse');
     default:
-      return (err as Error)?.message || t('voice.media.other');
+      // What the browser says of it is for whoever looks into it, not for the person.
+      console.warn('[schatter] voice could not start', err);
+      return t('voice.media.other');
   }
 }
 
@@ -956,7 +974,7 @@ export class Voice {
       this.cue('leave');
       return;
     }
-    void this.recover(false, t('voice.err.closed', { reason }));
+    void this.recover(false, t(Object.hasOwn(CLOSED_BY_FAULT, reason) ? CLOSED_BY_FAULT[reason] : 'voice.err.ended'));
   }
 
   /**
@@ -1096,7 +1114,7 @@ export class Voice {
       if (gen !== this.gen) return;
       const sdp = tuneOpus(pc.localDescription?.sdp ?? offer.sdp ?? '');
       if (!conn.send({ t: 'voice_join', channel: channelId, sdp })) {
-        throw new Error(t('voice.err.notConnected'));
+        throw new Said(t('voice.err.notConnected'));
       }
       this.startMeter();
       this.watchdog = setTimeout(() => {
@@ -1221,7 +1239,7 @@ export class Voice {
       .catch((err) => {
         if (gen !== this.gen) return;
         console.warn('[schatter] voice negotiation failed', err);
-        void this.recover(true, t('voice.err.negotiation'));
+        void this.recover(true, t('voice.err.setup'));
       });
   }
 
