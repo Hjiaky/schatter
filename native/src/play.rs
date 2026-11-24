@@ -12,8 +12,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, BorderStyle, Bounds, ContentMask, Hsla, PathBuilder, Pixels, TextRun, Window, point, px,
-    quad, rgba, size,
+    App, BorderStyle, Bounds, ContentMask, Hsla, PathBuilder, Pixels, ScrollDelta, TextRun, Window,
+    point, px, quad, rgba, size,
 };
 use schatter_game::{Event, GameHandle, Input, Picture, Shape, input};
 
@@ -43,7 +43,12 @@ pub struct Play {
     /// Where the panel was last drawn, for turning the pointer into the
     /// game's units.
     pub area: Rc<Cell<Area>>,
+    /// Pixels the wheel was turned by that made no step yet (touchpads).
+    wheel_rest: Cell<f32>,
 }
+
+/// Pixels of smooth scrolling that make one step of the wheel.
+const WHEEL_PIXELS: f32 = 40.0;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Area {
@@ -87,6 +92,7 @@ impl Play {
             status: None,
             over: false,
             area: Rc::new(Cell::new(Area::default())),
+            wheel_rest: Cell::new(0.0),
         }
     }
 
@@ -140,6 +146,30 @@ impl Play {
     pub fn input(&self, kind: i32, x: f32, y: f32, key: i32) {
         if let Some((x, y)) = self.area.get().in_game(x, y) {
             self.handle.input(Input { kind, x, y, key });
+        }
+    }
+
+    /// The wheel, as steps: a notch is one, smooth scrolling one for so
+    /// many pixels. Away from the person is up.
+    pub fn wheel(&self, delta: ScrollDelta) {
+        let steps = match delta {
+            // (The sign of 0.0 is 1.0: a turn sideways would be a step.)
+            ScrollDelta::Lines(lines) if lines.y == 0.0 => 0.0,
+            ScrollDelta::Lines(lines) => lines.y.signum(),
+            ScrollDelta::Pixels(pixels) => {
+                let rest = self.wheel_rest.get() + f32::from(pixels.y);
+                let steps = (rest / WHEEL_PIXELS).trunc();
+                self.wheel_rest.set(rest - steps * WHEEL_PIXELS);
+                steps
+            }
+        };
+        if steps != 0.0 {
+            self.handle.input(Input {
+                kind: input::WHEEL,
+                x: 0,
+                y: 0,
+                key: steps.clamp(-10.0, 10.0) as i32,
+            });
         }
     }
 

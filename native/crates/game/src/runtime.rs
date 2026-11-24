@@ -68,7 +68,10 @@ impl Default for Ends {
 /// The version of the interface this host speaks.
 pub const ABI: i32 = 1;
 
-/// Input as the host hands it to a game: kinds, and keys as numbers.
+/// Input as the host hands it to a game: kinds, and keys as numbers. The
+/// pointer's kinds come with `x` and `y` in the game's units; a key with
+/// `key`, and the wheel with `key` as steps (a notch each, away from the
+/// person positive) and no place.
 pub mod input {
     pub const MOVE: i32 = 1;
     pub const DOWN: i32 = 2;

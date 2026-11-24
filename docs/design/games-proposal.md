@@ -9,7 +9,7 @@ statement about a library names where it was checked; what could not be checked 
 > operator's flag; games ship with the client only; werewolf is still open. What exists:
 >
 > - `games/pool`: eight-ball for two, simplified (rules in and out in `games/pool/README.md`),
->   physics in integers, a 22 kB module with no floats, built by `games/pool/build.sh`; two
+>   physics in integers, a 29 kB module with no floats, built by `games/pool/build.sh`; two
 >   builds from nothing give the same bytes (rustc 1.97.0).
 > - `native/crates/game`: the host on wasmi 2.0.2 (`libm` 0.2.15 → 0.2.16, `libc` unchanged),
 >   on a thread of its own, with the ends of §5.4 (one difference: running out of fuel once

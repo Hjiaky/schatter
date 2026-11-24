@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use gpui::{
     App, ClickEvent, Context, Entity, FocusHandle, Focusable, Hsla, ImageSource, KeyDownEvent,
     ListAlignment, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    RenderImage, SharedString, Subscription, Window, actions, canvas, div, hsla, img, list,
-    prelude::*, px, rgb,
+    RenderImage, ScrollWheelEvent, SharedString, Subscription, Window, actions, canvas, div, hsla,
+    img, list, prelude::*, px, rgb,
 };
 use schatter_core::State;
 use schatter_core::wire::{ChannelKind, Frame};
@@ -1015,7 +1015,9 @@ impl Render for Client {
         }
         if self.state.is_none() {
             self.focused = false;
-            return root.child(self.form(cx)).children(self.game_panel(cx));
+            return root
+                .child(self.form(cx))
+                .children(self.game_panel(window, cx));
         }
         if !self.focused {
             self.focused = true;
@@ -1027,7 +1029,7 @@ impl Render for Client {
         root.child(self.sidebar(cx))
             .child(self.middle(window, cx))
             .children(self.stage_panel())
-            .children(self.game_panel(cx))
+            .children(self.game_panel(window, cx))
     }
 }
 
@@ -1599,15 +1601,25 @@ impl Client {
 
 impl Client {
     /// The game being played, drawn from its newest picture.
-    fn game_panel(&mut self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn game_panel(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let play = self.play.as_ref()?;
-        const WIDTH: f32 = 720.0;
         let picture = play.picture.clone();
         let area = play.area.clone();
         let (view_w, view_h) = picture.as_ref().map_or((1200, 720), |p| p.view);
-        let height = WIDTH * view_h.max(1) as f32 / view_w.max(1) as f32;
-        let aim =
-            "aim with the pointer and drag back, or ← → to aim, ↑ ↓ for power, space to shoot.";
+        let aspect = view_h.max(1) as f32 / view_w.max(1) as f32;
+        // As large as the window allows, leaving the rest of it room: the
+        // sidebar and a column to read the channel in (or the form), a
+        // screen being watched, and the lines above and below the game.
+        let viewport = window.viewport_size();
+        let mut others = if self.state.is_some() { 620.0 } else { 420.0 };
+        if self.watching.is_some() {
+            others += 664.0;
+        }
+        let by_width = f32::from(viewport.width) - others - 24.0;
+        let by_height = (f32::from(viewport.height) - 110.0) / aspect;
+        let width = by_width.min(by_height).clamp(480.0, 1440.0);
+        let height = width * aspect;
+        let aim = "aim with the pointer, then press and pull back; or ← → to aim, ↑ ↓ or the wheel for power, space to shoot.";
         let name = |user: &str| {
             self.state
                 .as_ref()
@@ -1674,7 +1686,7 @@ impl Client {
                         cx.stop_propagation();
                     }
                 }))
-                .w(px(WIDTH + 24.))
+                .w(px(width + 24.))
                 .flex_none()
                 .h_full()
                 .bg(rgb(0x121317))
@@ -1704,7 +1716,7 @@ impl Client {
                 .child(
                     div()
                         .id("game-table")
-                        .w(px(WIDTH))
+                        .w(px(width))
                         .h(px(height))
                         .flex_none()
                         .cursor_crosshair()
@@ -1724,6 +1736,11 @@ impl Client {
                                 released(this, e.position.x.into(), e.position.y.into());
                             }),
                         )
+                        .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, _| {
+                            if let Some(play) = &this.play {
+                                play.wheel(e.delta);
+                            }
+                        }))
                         .child(
                             canvas(
                                 |_, _, _| {},

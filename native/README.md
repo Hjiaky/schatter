@@ -51,7 +51,7 @@ is taken out (`clean`). The voice bar has buttons for all three.
 | Ctrl+Shift+S | share the screen, or stop |
 | Ctrl+Shift+W | watch the screen someone shares, or stop |
 | Ctrl+Tab | next text channel |
-| Ctrl+Shift+P | a game of pool for two at this window, or close it (in the game: the pointer aims, a drag back shoots; ← → aim, ↑ ↓ power, space shoots) |
+| Ctrl+Shift+P | a game of pool for two at this window, or close it (in the game: the pointer aims, press and pull back to shoot, Escape lets go without shooting; ← → aim, ↑ ↓ or the wheel power, space shoots) |
 | Ctrl+Shift+O | invite this channel to a game of pool over the server, or close the game (and get up from its table) |
 | Ctrl+Shift+G | join the newest game someone invited to in this channel (or the button under the invitation) |
 | Ctrl+Q | quit |

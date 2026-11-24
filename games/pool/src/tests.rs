@@ -4,7 +4,8 @@
 use std::collections::VecDeque;
 
 use crate::game::*;
-use crate::rules::Outcome;
+use crate::physics::{Ball, H, MM, R, W};
+use crate::rules::{End, Foul, Group, Last, Outcome, What};
 
 #[derive(Default)]
 struct Rec {
@@ -12,6 +13,8 @@ struct Rec {
     finished: Vec<String>,
     logs: Vec<String>,
     draws: usize,
+    /// The most bytes a frame's shapes took.
+    most: usize,
 }
 
 impl Host for Rec {
@@ -19,8 +22,9 @@ impl Host for Rec {
         self.out.push(bytes.to_vec());
         true
     }
-    fn draw(&mut self, _: &[u8]) {
+    fn draw(&mut self, shapes: &[u8]) {
         self.draws += 1;
+        self.most = self.most.max(shapes.len());
     }
     fn log(&mut self, text: &str) {
         self.logs.push(text.to_owned());
@@ -138,6 +142,8 @@ fn two_games_agree_on_every_shot_and_on_the_end() {
         assert_eq!(t.hosts[0].finished, t.hosts[1].finished);
         assert_eq!(t.hosts[0].finished.len(), 1, "{:?}", t.hosts[0].finished);
         assert!(t.games[0].stopped().is_none());
+        // Every frame fitted, with room to spare.
+        assert!(t.hosts[0].most < 12 * 1024, "{}", t.hosts[0].most);
     }
     println!("shots per game: {lengths:?}");
 }
@@ -224,4 +230,187 @@ fn a_frame_call_does_a_bounded_amount_of_work() {
     let t0 = g.table.time;
     g.frame(1_000_000, &mut h);
     assert_eq!(g.table.time - t0, MAX_STEPS_PER_FRAME);
+}
+
+/// A game at seat 0 with the cue ball on its spot, aimed straight along
+/// the table, at the cloth's height of the cue ball.
+fn aimed() -> (Box<Game>, Rec) {
+    let mut g = Box::new(Game::new());
+    let mut h = Rec::default();
+    g.start(2, 0);
+    g.frame(0, &mut h);
+    g.input(IN_MOVE, 900, 320, 0, &mut h);
+    (g, h)
+}
+
+fn shots(h: &Rec) -> Vec<(u16, u16)> {
+    h.out
+        .iter()
+        .filter(|m| m.first() == Some(&MSG_SHOT))
+        .map(|m| {
+            (
+                u16::from_le_bytes([m[3], m[4]]),
+                u16::from_le_bytes([m[5], m[6]]),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn pulling_back_sets_the_power_and_only_a_pull_shoots() {
+    let (mut g, mut h) = aimed();
+    let held = g.power();
+    // Back along the cue: power by the distance.
+    g.input(IN_DOWN, 900, 320, 0, &mut h);
+    g.input(IN_MOVE, 900 - PULL_FULL as i32 / 2, 320, 0, &mut h);
+    assert_eq!(g.power(), 500);
+    // Sideways and forwards are no pull at all.
+    g.input(IN_MOVE, 900, 520, 0, &mut h);
+    assert_eq!(g.power(), 0);
+    g.input(IN_MOVE, 1100, 320, 0, &mut h);
+    assert_eq!(g.power(), 0);
+    // Let go there: a click, no shot, and the power it had.
+    g.input(IN_UP, 1100, 320, 0, &mut h);
+    assert!(shots(&h).is_empty());
+    assert_eq!(g.power(), held);
+    // Escape lets go of a pull without shooting.
+    g.input(IN_DOWN, 900, 320, 0, &mut h);
+    g.input(IN_MOVE, 500, 320, 0, &mut h);
+    assert_eq!(g.power(), 1000);
+    g.input(IN_KEY, 0, 0, KEY_ESCAPE, &mut h);
+    g.input(IN_UP, 500, 320, 0, &mut h);
+    assert!(shots(&h).is_empty());
+    assert_eq!(g.power(), held);
+    // The wheel, a step at a time, held to its range.
+    g.input(IN_WHEEL, 0, 0, 2, &mut h);
+    assert_eq!(g.power(), held + 50);
+    g.input(IN_WHEEL, 0, 0, i32::MIN, &mut h);
+    assert_eq!(g.power(), held + 50 - 250);
+    // At most ten steps an event, and never past full power.
+    g.input(IN_WHEEL, 0, 0, i32::MAX, &mut h);
+    assert_eq!(g.power(), held + 50);
+    g.input(IN_WHEEL, 0, 0, 100, &mut h);
+    g.input(IN_WHEEL, 0, 0, 100, &mut h);
+    assert_eq!(g.power(), 1000);
+    // A pull that is let go of shoots, along the cue.
+    g.input(IN_DOWN, 900, 320, 0, &mut h);
+    g.input(IN_MOVE, 800, 320, 0, &mut h);
+    g.input(IN_UP, 800, 320, 0, &mut h);
+    let [(angle, power)] = shots(&h)[..] else {
+        panic!("{:?}", shots(&h));
+    };
+    assert_eq!(power, 400);
+    assert!((angle as i16).abs() < 16, "{angle}");
+}
+
+#[test]
+fn input_from_far_away_or_out_of_turn_changes_nothing_it_should_not() {
+    let (mut g, mut h) = aimed();
+    for (x, y) in [(i32::MIN, i32::MAX), (i32::MAX, i32::MIN), (0, 0)] {
+        g.input(IN_MOVE, x, y, 0, &mut h);
+        g.input(IN_DOWN, x, y, 0, &mut h);
+        g.input(IN_MOVE, x.wrapping_neg(), y.wrapping_neg(), 0, &mut h);
+        assert!(g.power() <= 1000);
+        g.input(IN_KEY, 0, 0, KEY_ESCAPE, &mut h);
+        g.frame(16, &mut h);
+    }
+    assert!(shots(&h).is_empty());
+    // The other seat cannot pull.
+    let mut other = Box::new(Game::new());
+    other.start(2, 1);
+    other.input(IN_DOWN, 900, 320, 0, &mut h);
+    other.input(IN_MOVE, 500, 320, 0, &mut h);
+    other.input(IN_UP, 500, 320, 0, &mut h);
+    assert!(shots(&h).is_empty());
+}
+
+#[test]
+fn the_panel_says_whose_turn_and_what_the_last_shot_did() {
+    let (mut g, _) = aimed();
+    let said = |g: &Game| {
+        let (a, b) = g.status();
+        (a.as_str().to_owned(), b.as_str().to_owned())
+    };
+    assert_eq!(said(&g).0, "Player 1 to break");
+    g.rules.shots = 4;
+    g.rules.turn = 1;
+    g.rules.groups = [Some(Group::Solids), Some(Group::Stripes)];
+    for (what, text) in [
+        (
+            What::Foul(Foul::First(12)),
+            "Foul by Player 1: the 12 was hit first.",
+        ),
+        (
+            What::Foul(Foul::Scratch),
+            "Foul by Player 1: the cue ball went in.",
+        ),
+        (
+            What::Foul(Foul::NoHit),
+            "Foul by Player 1: no ball was hit.",
+        ),
+        (What::Missed, "Player 1 potted nothing."),
+    ] {
+        g.rules.last = Some(Last {
+            seat: 0,
+            what,
+            took: None,
+        });
+        assert_eq!(said(&g), ("Player 2 to shoot".into(), text.into()));
+    }
+    g.rules.turn = 0;
+    g.rules.last = Some(Last {
+        seat: 0,
+        what: What::Potted,
+        took: Some(Group::Solids),
+    });
+    assert_eq!(said(&g).1, "Player 1 takes solids and shoots again.");
+    // On the eight, once the group is gone.
+    for b in 1..=7 {
+        g.table.balls[b].on = false;
+    }
+    assert_eq!(said(&g).0, "Player 1 to shoot, on the eight");
+    g.rules.outcome = Outcome::Won(1);
+    g.rules.end = Some(End::EightEarly);
+    assert_eq!(
+        said(&g),
+        (
+            "Player 2 wins: Player 1 potted the eight early".into(),
+            String::new()
+        )
+    );
+}
+
+#[test]
+fn the_guide_is_drawn_from_anywhere_at_every_angle() {
+    // The rack; the cue ball touching a ball; pressed into a cushion; in
+    // a pocket's mouth; alone on the table.
+    let place = |x: i64, y: i64| Ball {
+        x,
+        y,
+        vx: 0,
+        vy: 0,
+        on: true,
+    };
+    let mut tables = vec![crate::physics::Table::racked()];
+    let mut t = crate::physics::Table::racked();
+    t.balls[0] = place(t.balls[1].x - 2 * R, t.balls[1].y);
+    tables.push(t);
+    let mut t = crate::physics::Table::racked();
+    t.balls[0] = place(R, H / 3);
+    tables.push(t);
+    let mut t = crate::physics::Table::racked();
+    t.balls[0] = place(20 * MM, 20 * MM);
+    tables.push(t);
+    let mut t = crate::physics::Table::EMPTY;
+    t.balls[0] = place(W / 2, H / 2);
+    tables.push(t);
+    for table in tables {
+        let (mut g, mut h) = aimed();
+        g.table = table;
+        for _ in 0..1024 {
+            g.input(IN_KEY, 0, 0, KEY_RIGHT, &mut h);
+            g.frame(16, &mut h);
+        }
+        assert!(h.most < 12 * 1024, "{}", h.most);
+    }
 }

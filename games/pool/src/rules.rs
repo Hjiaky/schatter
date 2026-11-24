@@ -50,16 +50,52 @@ pub struct Rules {
     /// Shots played; the next is the break while this is 0.
     pub shots: u16,
     pub outcome: Outcome,
-    /// What the last shot was, for the panel.
-    pub last: Last,
+    /// What the last shot did, for the panel; none before the break.
+    pub last: Option<Last>,
+    /// How the game ended, once it has.
+    pub end: Option<End>,
+}
+
+/// What a shot did. Not in the state hash: it follows from the shots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Last {
+    /// Who shot.
+    pub seat: u8,
+    pub what: What,
+    /// The group the shooter took with this shot.
+    pub took: Option<Group>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Last {
-    None,
+pub enum What {
+    /// A ball of one's own went down (any group's while the table was
+    /// open): the shooter goes on.
     Potted,
+    /// Nothing of one's own went down: the turn passes.
     Missed,
-    Foul,
+    Foul(Foul),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Foul {
+    /// The cue ball went into a pocket.
+    Scratch,
+    /// The cue ball touched no ball.
+    NoHit,
+    /// The cue ball touched this ball first, and it was not one to hit.
+    First(u8),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// The winner potted the eight after their group.
+    Eight,
+    /// The loser potted the eight before their group was cleared.
+    EightEarly,
+    /// The loser potted the eight on a foul.
+    EightOnFoul,
+    /// The game ran out of shots.
+    Shots,
 }
 
 impl Rules {
@@ -68,7 +104,8 @@ impl Rules {
         groups: [None, None],
         shots: 0,
         outcome: Outcome::Playing,
-        last: Last::None,
+        last: None,
+        end: None,
     };
 
     /// Whether every ball of `seat`'s group is off the table, counting
@@ -95,7 +132,11 @@ impl Rules {
         self.shots = self.shots.saturating_add(1);
 
         let scratch = events.was_potted(0);
-        let mut foul = scratch || events.first_hit.is_none();
+        let mut foul = match events.first_hit {
+            _ if scratch => Some(Foul::Scratch),
+            None => Some(Foul::NoHit),
+            Some(_) => None,
+        };
         match (self.groups[usize::from(shooter)], events.first_hit) {
             _ if is_break => {}
             (Some(group), Some(first)) => {
@@ -105,27 +146,38 @@ impl Rules {
                 } else {
                     group.has(first)
                 };
-                foul |= !legal;
+                if !legal {
+                    foul.get_or_insert(Foul::First(first));
+                }
             }
-            (None, Some(8)) => foul = true,
+            (None, Some(8)) => {
+                foul.get_or_insert(Foul::First(8));
+            }
             _ => {}
         }
 
         if events.was_potted(8) {
             if is_break {
                 table.respot(8, FOOT_SPOT, 1);
-            } else if !foul && self.cleared_before(shooter, table, &events) {
+            } else if foul.is_some() {
+                self.outcome = Outcome::Won(other);
+                self.end = Some(End::EightOnFoul);
+            } else if self.cleared_before(shooter, table, &events) {
                 self.outcome = Outcome::Won(shooter);
+                self.end = Some(End::Eight);
             } else {
                 self.outcome = Outcome::Won(other);
+                self.end = Some(End::EightEarly);
             }
         }
 
-        if !is_break && !foul && self.groups[usize::from(shooter)].is_none() {
+        let mut took = None;
+        if !is_break && foul.is_none() && self.groups[usize::from(shooter)].is_none() {
             let first_group = events.potted().iter().find_map(|b| Group::of(*b));
             if let Some(group) = first_group {
                 self.groups[usize::from(shooter)] = Some(group);
                 self.groups[usize::from(other)] = Some(group.other());
+                took = Some(group);
             }
         }
 
@@ -136,14 +188,17 @@ impl Rules {
                 Some(group) => group.has(*b),
                 None => Group::of(*b).is_some(),
             });
-        self.last = if foul {
-            Last::Foul
-        } else if potted_own {
-            Last::Potted
-        } else {
-            Last::Missed
+        let what = match foul {
+            Some(foul) => What::Foul(foul),
+            None if potted_own => What::Potted,
+            None => What::Missed,
         };
-        if foul || !potted_own {
+        self.last = Some(Last {
+            seat: shooter,
+            what,
+            took,
+        });
+        if what != What::Potted {
             self.turn = other;
         }
         if scratch && self.outcome == Outcome::Playing {
@@ -151,7 +206,20 @@ impl Rules {
         }
         if self.outcome == Outcome::Playing && self.shots >= MAX_SHOTS {
             self.outcome = Outcome::Draw;
+            self.end = Some(End::Shots);
         }
+    }
+
+    /// The balls of `seat`'s group still on the table, and whether the
+    /// eight is the one to play: what the panel shows of each player.
+    pub fn left(&self, seat: u8, table: &Table) -> (Option<Group>, u8, bool) {
+        let group = self.groups[usize::from(seat & 1)];
+        let left = group.map_or(0, |g| {
+            (1..16u8)
+                .filter(|b| g.has(*b) && table.balls[usize::from(*b)].on)
+                .count() as u8
+        });
+        (group, left, group.is_some() && left == 0)
     }
 }
 
@@ -209,8 +277,17 @@ mod tests {
         after(&mut rules, &mut table, Some(12), &[12, 4]);
         assert_eq!(rules.groups, [Some(Group::Stripes), Some(Group::Solids)]);
         assert_eq!(rules.turn, 0);
+        assert_eq!(rules.last.unwrap().took, Some(Group::Stripes));
+        assert_eq!(rules.last.unwrap().what, What::Potted);
         after(&mut rules, &mut table, Some(5), &[]); // a solid first: foul
-        assert_eq!(rules.last, Last::Foul);
+        assert_eq!(
+            rules.last,
+            Some(Last {
+                seat: 0,
+                what: What::Foul(Foul::First(5)),
+                took: None
+            })
+        );
         assert_eq!(rules.turn, 1);
     }
 
@@ -231,6 +308,7 @@ mod tests {
         let mut table = full();
         after(&mut rules, &mut table, Some(1), &[8]);
         assert_eq!(rules.outcome, Outcome::Won(1));
+        assert_eq!(rules.end, Some(End::EightEarly));
 
         let mut rules = Rules::START;
         rules.shots = 5;
@@ -241,6 +319,7 @@ mod tests {
         }
         after(&mut rules, &mut table, Some(8), &[8]);
         assert_eq!(rules.outcome, Outcome::Won(0));
+        assert_eq!(rules.end, Some(End::Eight));
 
         // Cleared, but the cue ball follows the eight: lost.
         let mut rules = Rules::START;
@@ -252,6 +331,40 @@ mod tests {
         }
         after(&mut rules, &mut table, Some(8), &[8, 0]);
         assert_eq!(rules.outcome, Outcome::Won(1));
+        assert_eq!(rules.end, Some(End::EightOnFoul));
+        assert_eq!(rules.last.unwrap().what, What::Foul(Foul::Scratch));
+    }
+
+    #[test]
+    fn a_foul_says_what_it_was() {
+        let mut rules = Rules::START;
+        rules.shots = 5;
+        rules.groups = [Some(Group::Solids), Some(Group::Stripes)];
+        let mut table = full();
+        let what = |rules: &Rules| rules.last.map(|l| (l.seat, l.what));
+        after(&mut rules, &mut table, None, &[]);
+        assert_eq!(what(&rules), Some((0, What::Foul(Foul::NoHit))));
+        // A stripe first for the solids' player: the ball is named.
+        rules.turn = 0;
+        after(&mut rules, &mut table, Some(11), &[2]);
+        assert_eq!(what(&rules), Some((0, What::Foul(Foul::First(11)))));
+        assert_eq!(rules.turn, 1);
+        // The cue ball in is said before what it hit first.
+        after(&mut rules, &mut table, Some(3), &[0]);
+        assert_eq!(what(&rules), Some((1, What::Foul(Foul::Scratch))));
+        // Nothing of one's own down is a miss, and passes the turn.
+        after(&mut rules, &mut table, Some(4), &[]);
+        assert_eq!(what(&rules), Some((0, What::Missed)));
+        assert_eq!(rules.turn, 1);
+        // Who has what left, and who plays the eight.
+        assert_eq!(rules.left(0, &table), (Some(Group::Solids), 6, false));
+        for b in 9..=15 {
+            table.balls[b].on = false;
+        }
+        assert_eq!(rules.left(1, &table), (Some(Group::Stripes), 0, true));
+        // On the eight, anything else first is a foul.
+        after(&mut rules, &mut table, Some(5), &[]);
+        assert_eq!(what(&rules), Some((1, What::Foul(Foul::First(5)))));
     }
 
     #[test]
@@ -271,5 +384,6 @@ mod tests {
             after(&mut rules, &mut table, Some(1), &[]);
         }
         assert_eq!(rules.outcome, Outcome::Draw);
+        assert_eq!(rules.end, Some(End::Shots));
     }
 }
