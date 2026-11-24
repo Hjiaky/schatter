@@ -540,9 +540,7 @@ impl Game {
                 if self.rolling {
                     t.push(" shot");
                 } else if my_turn {
-                    t.push(
-                        " to shoot: aim with the pointer, drag back for power, or arrows and space",
-                    );
+                    t.push(" to shoot: aim, then drag back or press space");
                 } else {
                     t.push(" to shoot");
                 }

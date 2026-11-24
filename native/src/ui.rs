@@ -3,7 +3,8 @@
 //! and the screen being watched on the right.
 //!
 //! It keeps a [`State`] built from what the network thread passes on, and
-//! draws from that. Every action has a key, so the program can be driven
+//! draws from that. A game, when one is played, is a panel on the right
+//! (`play.rs`), its own thread behind it. Every action has a key, so the program can be driven
 //! (and tested) without a mouse.
 
 use std::collections::HashMap;
@@ -11,8 +12,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, ClickEvent, Context, Entity, FocusHandle, Focusable, Hsla, ImageSource, ListAlignment,
-    ListState, RenderImage, SharedString, Subscription, Window, actions, div, hsla, img, list,
+    App, ClickEvent, Context, Entity, FocusHandle, Focusable, Hsla, ImageSource, KeyDownEvent,
+    ListAlignment, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    RenderImage, SharedString, Subscription, Window, actions, canvas, div, hsla, img, list,
     prelude::*, px, rgb,
 };
 use schatter_core::State;
@@ -21,6 +23,7 @@ use schatter_input::{InputEvent, TextInput};
 use tokio::sync::mpsc;
 
 use crate::net::{Cmd, ConnStatus, Update, VoiceStatus};
+use crate::play::{self, Play};
 use crate::stage::Stage;
 
 actions!(
@@ -35,6 +38,7 @@ actions!(
         NextChannel,
         NextVoice,
         NextField,
+        TogglePool,
         Quit
     ]
 );
@@ -98,6 +102,13 @@ pub struct Client {
     /// Whether the line to write in was given the focus since the server
     /// came into view.
     focused: bool,
+    /// A game of pool at this window, and which one it is (a new game
+    /// ends the watch on the one before).
+    play: Option<Play>,
+    play_focus: FocusHandle,
+    play_count: u64,
+    /// Whose turn the window last said it was, for `--trace`.
+    play_turn: Option<(Option<u32>, bool)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -193,6 +204,10 @@ impl Client {
             retired: Default::default(),
             notice: None,
             focused: false,
+            play: None,
+            play_focus: cx.focus_handle(),
+            play_count: 0,
+            play_turn: None,
             _subscriptions: subscriptions,
         };
         if start.go {
@@ -539,6 +554,89 @@ impl Client {
         }
     }
 
+    // ----------------------------------------------------------- games
+
+    /// Starts a game of pool for two at this window, or ends the one there
+    /// is.
+    fn toggle_pool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.play.take().is_some() {
+            self.trace(|| "game closed".into());
+            self.play_turn = None;
+            let composer = self.composer.read(cx).focus_handle(cx);
+            window.focus(&composer);
+            return;
+        }
+        match Play::hot_seat() {
+            Ok(play) => {
+                self.play = Some(play);
+                self.play_count += 1;
+                self.trace(|| "game started pool hot-seat".into());
+                window.focus(&self.play_focus);
+                let count = self.play_count;
+                // The game draws on its own thread: look at it as often as
+                // the screen is drawn, while it is there.
+                cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(16))
+                            .await;
+                        let go_on = this
+                            .update(cx, |this, cx| this.look_at_game(count, cx))
+                            .unwrap_or(false);
+                        if !go_on {
+                            return;
+                        }
+                    }
+                })
+                .detach();
+            }
+            Err(why) => {
+                self.notice = Some((cut(&why, 300).into(), Instant::now()));
+            }
+        }
+    }
+
+    /// Takes the game's newest picture and events; false once the game is
+    /// gone or replaced.
+    fn look_at_game(&mut self, count: u64, cx: &mut Context<Self>) -> bool {
+        if count != self.play_count {
+            return false;
+        }
+        let Some(play) = &mut self.play else {
+            return false;
+        };
+        let looked = play.look();
+        let turn = play.picture.as_ref().map(|p| (p.seat, p.your_turn));
+        let mut lines = Vec::new();
+        for event in &looked.events {
+            lines.push(match event {
+                schatter_game::Event::Log { seat, text } => {
+                    format!(
+                        "game log seat={} {}",
+                        seat.map_or(-1, i64::from),
+                        cut(text, 256)
+                    )
+                }
+                schatter_game::Event::Finished(text) => format!("game finished {}", cut(text, 256)),
+                schatter_game::Event::Stopped(why) => format!("game stopped {}", cut(why, 256)),
+                schatter_game::Event::Refused(why) => format!("game refused {}", cut(why, 256)),
+            });
+        }
+        if turn != self.play_turn {
+            if let Some((Some(seat), true)) = turn {
+                lines.push(format!("game turn seat={seat}"));
+            }
+            self.play_turn = turn;
+        }
+        for line in lines {
+            self.trace(|| line);
+        }
+        if looked.changed {
+            cx.notify();
+        }
+        true
+    }
+
     fn next_channel(&mut self) {
         let Some(state) = &self.state else { return };
         let ids: Vec<&String> = state
@@ -703,6 +801,10 @@ impl Render for Client {
                 this.next_channel();
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &TogglePool, window, cx| {
+                this.toggle_pool(window, cx);
+                cx.notify();
+            }))
             .size_full()
             .flex()
             .bg(rgb(BG))
@@ -711,16 +813,19 @@ impl Render for Client {
 
         if self.state.is_none() {
             self.focused = false;
-            return root.child(self.form(cx));
+            return root.child(self.form(cx)).children(self.game_panel(cx));
         }
         if !self.focused {
             self.focused = true;
-            let composer = self.composer.read(cx).focus_handle(cx);
-            window.focus(&composer);
+            if self.play.is_none() {
+                let composer = self.composer.read(cx).focus_handle(cx);
+                window.focus(&composer);
+            }
         }
         root.child(self.sidebar(cx))
             .child(self.middle(window, cx))
             .children(self.stage_panel())
+            .children(self.game_panel(cx))
     }
 }
 
@@ -1112,6 +1217,21 @@ impl Client {
         column
             .child(div().flex_1())
             .child(
+                button(
+                    "pool",
+                    if self.play.is_some() {
+                        "Close the game"
+                    } else {
+                        "Play pool (two at this window)"
+                    },
+                    self.play.is_some(),
+                )
+                .text_size(px(12.))
+                .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
+                    window.dispatch_action(Box::new(TogglePool), cx)
+                })),
+            )
+            .child(
                 button("forget", "Use another server", false)
                     .text_size(px(12.))
                     .text_color(rgb(DIM))
@@ -1254,6 +1374,124 @@ impl Client {
     }
 }
 
+impl Client {
+    /// The game being played, drawn from its newest picture.
+    fn game_panel(&mut self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let play = self.play.as_ref()?;
+        const WIDTH: f32 = 720.0;
+        let picture = play.picture.clone();
+        let area = play.area.clone();
+        let (view_w, view_h) = picture.as_ref().map_or((1200, 720), |p| p.view);
+        let height = WIDTH * view_h.max(1) as f32 / view_w.max(1) as f32;
+        let status = match (&play.status, &picture) {
+            (Some(status), _) => status.clone(),
+            (None, Some(p)) if p.your_turn => format!(
+                "Player {} to shoot: aim with the pointer and drag back, or ← → to aim, ↑ ↓ for power, space to shoot.",
+                p.seat.map_or(0, |s| s + 1)
+            ),
+            (None, Some(_)) => "The balls are rolling…".into(),
+            (None, None) => "Starting the game…".into(),
+        };
+        let pointer = |kind: i32| {
+            move |this: &mut Self, x: f32, y: f32| {
+                if let Some(play) = &this.play {
+                    play.input(kind, x, y, 0);
+                }
+            }
+        };
+        let (moved, pressed, released) = (
+            pointer(schatter_game::input::MOVE),
+            pointer(schatter_game::input::DOWN),
+            pointer(schatter_game::input::UP),
+        );
+        Some(
+            div()
+                .id("game")
+                .track_focus(&self.play_focus)
+                .key_context("Game")
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    let m = &event.keystroke.modifiers;
+                    if m.control || m.alt || m.platform {
+                        return;
+                    }
+                    if let (Some(code), Some(play)) =
+                        (play::key_code(&event.keystroke.key), &this.play)
+                    {
+                        play.key(code);
+                        cx.stop_propagation();
+                    }
+                }))
+                .w(px(WIDTH + 24.))
+                .flex_none()
+                .h_full()
+                .bg(rgb(0x121317))
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_color(rgb(DIM))
+                                .child("Pool: two players at this window"),
+                        )
+                        .child(
+                            button("close-game", "Close", false)
+                                .text_size(px(12.))
+                                .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
+                                    window.dispatch_action(Box::new(TogglePool), cx)
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("game-table")
+                        .w(px(WIDTH))
+                        .h(px(height))
+                        .flex_none()
+                        .cursor_crosshair()
+                        .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, _| {
+                            moved(this, e.position.x.into(), e.position.y.into());
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, e: &MouseDownEvent, window, _| {
+                                window.focus(&this.play_focus);
+                                pressed(this, e.position.x.into(), e.position.y.into());
+                            }),
+                        )
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(move |this, e: &MouseUpEvent, _, _| {
+                                released(this, e.position.x.into(), e.position.y.into());
+                            }),
+                        )
+                        .child(
+                            canvas(
+                                |_, _, _| {},
+                                move |bounds, (), window, cx| {
+                                    if let Some(picture) = &picture {
+                                        play::paint(picture, bounds, &area, window, cx);
+                                    }
+                                },
+                            )
+                            .size_full(),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_color(if play.over { rgb(ACCENT) } else { rgb(TEXT) })
+                        .child(SharedString::from(status)),
+                ),
+        )
+    }
+}
+
 fn message(row: &Row) -> impl IntoElement {
     let Row::Message {
         author,
@@ -1331,6 +1569,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-s", ToggleShare, None),
         KeyBinding::new("ctrl-shift-w", ToggleWatch, None),
         KeyBinding::new("ctrl-tab", NextChannel, None),
+        KeyBinding::new("ctrl-shift-p", TogglePool, None),
         KeyBinding::new("tab", NextField, None),
         KeyBinding::new("ctrl-q", Quit, None),
     ]);

@@ -466,6 +466,52 @@ async fn the_program_from_the_outside() {
     .await;
     screenshot("2-text");
 
+    // ---- pool for two at this window: two games on the game thread, in
+    // lockstep, each saying the hash of its table after every shot
+    xdotool(&["key", "ctrl+shift+p"]);
+    app.expect(&mut bot, "a game of pool", |l| {
+        l == "TRACE game started pool hot-seat"
+    })
+    .await;
+    for shot in 1..=2 {
+        let turn = app
+            .expect(&mut bot, "someone's turn", |l| {
+                l.starts_with("TRACE game turn seat=")
+            })
+            .await;
+        // The window draws what the game thread drew a moment later.
+        bot.run(Duration::from_millis(500)).await;
+        screenshot(&format!("8-pool-shot-{shot}"));
+        // Full power for the break, then the pointer's aim as it is.
+        for _ in 0..8 {
+            xdotool(&["key", "Up"]);
+        }
+        xdotool(&["key", "space"]);
+        let mut hashes = Vec::new();
+        for seat in 0..2 {
+            let line = app
+                .expect(&mut bot, "the table after the shot", |l| {
+                    l.starts_with(&format!("TRACE game log seat={seat} settled {shot} "))
+                })
+                .await;
+            hashes.push(line.rsplit(' ').next().unwrap().to_owned());
+        }
+        assert_eq!(hashes[0], hashes[1], "the two games differ after {turn}");
+    }
+    bot.run(Duration::from_millis(500)).await;
+    screenshot("9-pool-after-two-shots");
+    xdotool(&["key", "ctrl+shift+p"]);
+    app.expect(&mut bot, "the game closed", |l| l == "TRACE game closed")
+        .await;
+    // The line to write in has the focus again.
+    xdotool(&["type", "--delay", "20", "back from pool"]);
+    xdotool(&["key", "Return"]);
+    bot.wait("a message after the game", |f| match f {
+        Frame::Message { m } if m.author == mo && m.content == "back from pool" => Some(()),
+        _ => None,
+    })
+    .await;
+
     // ---- voice, both ways
     bot.call = Some(Call::join(&bot.session.handle(), &lounge).await.unwrap());
     bot.until("its own voice connection", |bot| bot.connected)

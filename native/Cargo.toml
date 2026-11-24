@@ -31,6 +31,7 @@ schatter-audio = { path = "crates/audio" }
 schatter-video = { path = "crates/video" }
 schatter-input = { path = "crates/input" }
 schatter-gate = { path = "crates/gate" }
+schatter-game = { path = "crates/game" }
 gpui = { workspace = true }
 image = { version = "0.25", default-features = false }
 log = "0.4"

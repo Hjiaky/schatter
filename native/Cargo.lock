@@ -6026,6 +6026,7 @@ dependencies = [
  "log",
  "schatter-audio",
  "schatter-core",
+ "schatter-game",
  "schatter-gate",
  "schatter-input",
  "schatter-proto",

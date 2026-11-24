@@ -9,6 +9,7 @@
 //! `--trace` it prints what happens, one line each, for tests.
 
 mod net;
+mod play;
 mod stage;
 mod store;
 mod ui;
