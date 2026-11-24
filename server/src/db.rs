@@ -12,6 +12,12 @@ use crate::proto::{
     MemberInfo, MemberName, Message, Reaction, ReactionCount, Role, Sound,
 };
 
+// ponytail: one connection behind a lock, and every query runs where it is
+// called, on the threads that also serve the connections. A query is short,
+// but while one runs, every other waits and a thread is held: enough people
+// asking for history at once are felt by everyone. The way up is a second
+// connection for reading (the journal mode allows it) and
+// `spawn_blocking` around what takes long.
 pub struct Db {
     conn: Mutex<Connection>,
 }

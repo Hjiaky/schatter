@@ -267,6 +267,9 @@ struct Hub {
     /// Keyed by user id: a user is in at most one voice channel.
     voice: HashMap<String, VoicePresence>,
     /// Users a moderator muted in voice. Lasts until lifted or a restart.
+    // ponytail: in memory only, so restarting the server (every update
+    // does) lifts all of these mutes. The way up is a column beside
+    // `muted_until`, read when someone joins voice.
     gagged: HashSet<String>,
     member_invites: bool,
     /// Hash of the server's picture.
@@ -743,6 +746,12 @@ impl App {
     ///
     /// A direct-message conversation belongs to its two members and nobody
     /// else, whatever their role, and there is nothing to moderate in it.
+    // ponytail: every call reads the lists again: one query for an admin,
+    // two to six for anyone else. `ready` asks about every permission in
+    // every channel, thirty to fifty queries a channel for a plain member:
+    // with the 500 channels a server may have, some 20 000 for one `ready`.
+    // The way up is to read a channel's lists once and decide all of its
+    // permissions from them.
     pub fn allowed(&self, user: &Member, perm: Perm, channel: &str) -> bool {
         match self.db.dm_members(channel) {
             Ok(two) if !two.is_empty() => {

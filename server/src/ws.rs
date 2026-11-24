@@ -2548,6 +2548,11 @@ fn check_sound(name: &str, color: Option<&str>, role: Role) -> Reply<(String, Ro
 }
 
 /// An uploaded sound: its hash, media type and the file itself.
+// ponytail: a sound of the soundboard comes the way a picture does: base64
+// in one frame, no larger than a picture (`MAX_AVATAR_LEN`), kept as a row
+// beside the pictures and outside the quota for files. Longer sounds
+// belong on the upload path of files (tickets, the store on disk, the
+// quota).
 fn check_sound_file(base64: &str) -> Reply<(String, &'static str, Vec<u8>)> {
     check_inline_file(base64, crate::media::audio, || {
         Reject::bad(format!(
