@@ -1535,8 +1535,7 @@ impl Db {
 
     // ---- invites ----
 
-    /// The invites: those that still work first, then newest first; at most
-    /// [`crate::proto::MAX_LIST`].
+    /// Whether there is an invite with this code, used up or not.
     pub fn invite_exists(&self, code: &str) -> Result<bool> {
         Ok(self
             .conn()
@@ -1981,9 +1980,11 @@ pub fn drop_dead_invites(conn: &Connection, user: &str) -> Result<()> {
     Ok(())
 }
 
-/// Returns whether the invite existed.
-pub fn delete_invite(conn: &Connection, code: &str) -> Result<bool> {
-    Ok(conn.execute("DELETE FROM invites WHERE code = ?1", [code])? > 0)
+/// Says nothing about whether there was one: the caller has looked, with
+/// [`Db::invite_exists`], before anything was logged.
+pub fn delete_invite(conn: &Connection, code: &str) -> Result<()> {
+    conn.execute("DELETE FROM invites WHERE code = ?1", [code])?;
+    Ok(())
 }
 
 pub fn insert_channel(
