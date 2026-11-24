@@ -17,7 +17,6 @@ pub const S3: Pixels = px(12.);
 pub const S4: Pixels = px(16.);
 pub const S5: Pixels = px(24.);
 pub const S6: Pixels = px(32.);
-pub const S7: Pixels = px(48.);
 
 /// Type: three sizes (`--fs-s`, `--fs-m`, `--fs-l`).
 pub const FS_S: Pixels = px(13.);
@@ -245,8 +244,10 @@ fn palette(id: &str) -> Palette {
 
 /// The colours the window is drawn in, by role. Global: every part of the
 /// window reads it with [`theme`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Theme {
+    /// Whether it is a dark theme.
+    #[allow(dead_code)]
     pub dark: bool,
     pub surface_rail: Hsla,
     pub surface_side: Hsla,
@@ -275,9 +276,63 @@ pub struct Theme {
     pub media: Hsla,
     pub on_media: Hsla,
     pub media_scrim: Hsla,
+    /// The interface's font and the one for code (`--font`, `--mono`).
+    pub font: gpui::SharedString,
+    pub mono: gpui::SharedString,
 }
 
 impl Global for Theme {}
+
+/// The desktop's own fonts, as `system-ui` and `ui-monospace` are in a
+/// browser: what fontconfig names for `sans-serif` and `monospace`, if
+/// GPUI has them, else the first of a few common families there is.
+pub fn system_fonts(cx: &App) -> (gpui::SharedString, gpui::SharedString) {
+    let have = cx.text_system().all_font_names();
+    let asked = |generic: &str| -> Option<String> {
+        let out = std::process::Command::new("fc-match")
+            .args(["-f", "%{family[0]}", generic])
+            .output()
+            .ok()?;
+        String::from_utf8(out.stdout)
+            .ok()
+            .filter(|s| !s.is_empty() && s.len() < 100)
+    };
+    let pick = |generic: &str, common: &[&str], fallback: &str| -> gpui::SharedString {
+        asked(generic)
+            .into_iter()
+            .chain(common.iter().map(|s| s.to_string()))
+            .find(|f| have.iter().any(|h| h == f))
+            .unwrap_or_else(|| fallback.to_owned())
+            .into()
+    };
+    (
+        pick(
+            "sans-serif",
+            &[
+                "Inter",
+                "Cantarell",
+                "Noto Sans",
+                "Ubuntu",
+                "DejaVu Sans",
+                "Liberation Sans",
+                "Segoe UI",
+            ],
+            ".SystemUIFont",
+        ),
+        pick(
+            "monospace",
+            &[
+                "DejaVu Sans Mono",
+                "Noto Sans Mono",
+                "Ubuntu Mono",
+                "Liberation Mono",
+                "Cascadia Mono",
+                "Consolas",
+            ],
+            ".ZedMono",
+        ),
+    )
+}
 
 /// The theme as the person chose it: an id or `system`, and perhaps an
 /// accent of their own (hue in degrees, chroma).
@@ -299,7 +354,11 @@ impl Default for Look {
 impl Theme {
     /// The theme `look` stands for, where the system is light or dark as
     /// `appearance` says.
-    pub fn new(look: &Look, appearance: WindowAppearance) -> Self {
+    pub fn new(
+        look: &Look,
+        appearance: WindowAppearance,
+        fonts: &(gpui::SharedString, gpui::SharedString),
+    ) -> Self {
         let id = resolve(&look.theme, appearance);
         let p = palette(id);
         let (l, mut c, mut h) = p.accent;
@@ -345,6 +404,8 @@ impl Theme {
             media: rgb(0x000000).into(),
             on_media: rgb(0xffffff).into(),
             media_scrim: rgba(0x000000b3).into(),
+            font: fonts.0.clone(),
+            mono: fonts.1.clone(),
         }
     }
 }
@@ -437,6 +498,10 @@ pub fn chosen(text: &str) -> Option<Hsla> {
 mod tests {
     use super::*;
 
+    fn fonts() -> (gpui::SharedString, gpui::SharedString) {
+        ("Sans".into(), "Mono".into())
+    }
+
     fn hex(c: Rgba) -> String {
         let to = |x: f32| (x * 255.0).round() as u8;
         format!("#{:02x}{:02x}{:02x}", to(c.r), to(c.g), to(c.b))
@@ -460,8 +525,8 @@ mod tests {
     #[test]
     fn every_theme_is_there_and_system_follows_the_system() {
         let look = Look::default();
-        assert!(Theme::new(&look, WindowAppearance::Dark).dark);
-        assert!(!Theme::new(&look, WindowAppearance::Light).dark);
+        assert!(Theme::new(&look, WindowAppearance::Dark, &fonts()).dark);
+        assert!(!Theme::new(&look, WindowAppearance::Light, &fonts()).dark);
         for (id, _) in THEMES {
             assert_eq!(resolve(id, WindowAppearance::Light), id);
             let p = palette(id);
@@ -476,13 +541,18 @@ mod tests {
 
     #[test]
     fn an_own_accent_keeps_the_lightness() {
-        let mut look = Look::default();
-        look.accent = Some((20.0, 9.0));
-        let own = Theme::new(&look, WindowAppearance::Dark);
-        let theirs = Theme::new(&Look::default(), WindowAppearance::Dark);
+        let look = Look {
+            accent: Some((20.0, 9.0)),
+            ..Look::default()
+        };
+        let own = Theme::new(&look, WindowAppearance::Dark, &fonts());
+        let theirs = Theme::new(&Look::default(), WindowAppearance::Dark, &fonts());
         assert!((own.accent.l - theirs.accent.l).abs() < 0.12);
-        look.accent = Some((f32::NAN, f32::NAN));
-        let _ = Theme::new(&look, WindowAppearance::Dark);
+        let look = Look {
+            accent: Some((f32::NAN, f32::NAN)),
+            ..Look::default()
+        };
+        let _ = Theme::new(&look, WindowAppearance::Dark, &fonts());
     }
 
     #[test]

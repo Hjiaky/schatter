@@ -210,6 +210,17 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Where the cursor is, in bytes into [`TextInput::text`].
+    pub fn cursor(&self) -> usize {
+        self.cursor_offset()
+    }
+
+    /// The field in other colours, from now on.
+    pub fn set_style(&mut self, style: InputStyle, cx: &mut Context<Self>) {
+        self.style = style;
+        cx.notify();
+    }
+
     /// Empties the field. Emits [`InputEvent::Changed`] if it was not empty.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.set_text("", cx);

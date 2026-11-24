@@ -527,3 +527,73 @@ async fn a_voice_connection_a_server_breaks_ends_alone() {
         );
     }
 }
+
+#[tokio::test]
+async fn reactions_on_a_message_have_an_end() {
+    let options = server(move |mut ws| async move {
+        let key = me();
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                   "sig": key.sign(&proof)}),
+        )
+        .await;
+        let auth = hear(&mut ws).await;
+        let user = auth["user"].as_str().unwrap().to_owned();
+        let mut ready = ready(key.id(), &user);
+        ready["channels"] = json!([{"id": "c", "name": "c", "kind": "text"}]);
+        say(&mut ws, ready).await;
+        say(
+            &mut ws,
+            json!({"t": "message", "m": {
+                "seq": 1, "id": "msg0000000000000001", "channel": "c", "author": user,
+                "content": "hi", "ts": 5, "at": 5, "sig": ""}}),
+        )
+        .await;
+        // Every reaction signed by someone, each a different one, and one
+        // that is far too long to be an emoji.
+        let long = "x".repeat(1000);
+        for n in 0..201 {
+            let reactor = me();
+            let emoji = if n == 200 {
+                long.clone()
+            } else {
+                format!("e{n}")
+            };
+            let sig = reactor.sign(&schatter_proto::react_payload(
+                key.id(),
+                "c",
+                "msg0000000000000001",
+                5,
+                true,
+                &emoji,
+            ));
+            say(
+                &mut ws,
+                json!({"t": "reaction", "channel": "c", "id": "msg0000000000000001",
+                       "user": reactor.id(), "emoji": emoji, "on": true, "ts": 5, "sig": sig}),
+            )
+            .await;
+        }
+        park(ws).await;
+    })
+    .await;
+    let (mut session, ready) = connect(&options).await.unwrap();
+    let mut state = schatter_core::State::new(ready);
+    for _ in 0..202 {
+        if let Event::Frame(frame) = next(&mut session).await {
+            state.apply(&frame);
+        }
+    }
+    let log = state.log("c").unwrap();
+    let reactions = &log.messages[0].reactions;
+    assert_eq!(reactions.len(), schatter_core::state::MAX_REACTIONS);
+    assert!(
+        reactions
+            .iter()
+            .all(|r| r.e.len() <= schatter_core::state::MAX_EMOJI)
+    );
+}

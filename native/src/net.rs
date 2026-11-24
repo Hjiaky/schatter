@@ -1,13 +1,18 @@
-//! Everything that is not the window: the connection to the server, the
-//! voice call, sound in and out, pictures in and out. It runs on a thread
-//! of its own; the window sends it [`Cmd`]s and is sent [`Update`]s.
+//! Everything that is not the window: the connections to the servers, the
+//! voice call, sound in and out, pictures in and out, files. It runs on a
+//! thread of its own; the window sends it [`Cmd`]s and is sent
+//! [`Update`]s.
+//!
+//! Every server in the rail has a connection of its own, all at once, as
+//! the web client has; there is one voice call, on one of them. A server
+//! is known by its address, spelled one way ([`crate::store::canonical`]).
 //!
 //! The server is not trusted here either. The core checks what it says;
 //! this side adds that nothing it sends starts more threads, queues or
 //! decoders than a call can have tracks, and that whatever fails ends the
 //! call or the connection, which are then made again, and nothing else.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -15,40 +20,94 @@ use std::time::{Duration, Instant};
 
 use schatter_audio::{Backend, Devices, Mixer, Status, VoiceEncoder};
 use schatter_core::voice::{Call, Source, TrackId, TrackKind, VideoCodec, VoiceEvent};
-use schatter_core::wire::{Frame, Ready, Request};
-use schatter_core::{Closed, Error, Event, Identity, Options, Session};
+use schatter_core::wire::{Action, Frame, Limits, Ready, Request};
+use schatter_core::{Closed, Error, Event, Handle, Identity, Options, Session};
 use schatter_gate::{Gate, Settings};
 use schatter_video::capture::Capturer;
 use schatter_video::{Decoder, Encoder};
 use tokio::sync::mpsc;
 
+use crate::fetch::{self, Fetcher, MetaFile, Progress, Upload, Wanted};
 use crate::stage::Stage;
-use crate::store::{Saved, Store};
+use crate::store::{MAX_LIST, Saved, Store};
+
+/// A server, by its address as [`crate::store::canonical`] spells it.
+pub type Key = String;
 
 /// What the window asks for.
 #[derive(Debug)]
 pub enum Cmd {
+    /// Puts a server into the rail, if it is not there, and connects.
     Connect {
         address: String,
-        name: String,
         invite: Option<String>,
         claim: Option<String>,
     },
-    /// Leave the server be and forget it; back to the form.
-    Forget,
+    /// Connects again now. `trust`: the server answered with another key
+    /// than it had, and the person takes the new one.
+    Retry {
+        server: Key,
+        trust: bool,
+        invite: Option<String>,
+    },
+    /// Takes a server out of the rail and closes its connection.
+    Remove {
+        server: Key,
+    },
+    /// What to be called, on every server.
+    SetName(String),
+    /// The picture of oneself (a PNG, JPEG or GIF), or none, on every
+    /// server.
+    SetAvatar(Option<Vec<u8>>),
+    /// A frame as it is.
+    Request {
+        server: Key,
+        request: Request,
+    },
     Say {
+        server: Key,
         channel: String,
+        id: String,
         text: String,
+        meta: Option<String>,
     },
-    History {
+    Edit {
+        server: Key,
         channel: String,
-        before: Option<i64>,
+        id: String,
+        text: String,
+        meta: Option<String>,
     },
-    Read {
+    React {
+        server: Key,
         channel: String,
-        seq: i64,
+        id: String,
+        emoji: String,
+        on: bool,
+    },
+    Delete {
+        server: Key,
+        channel: String,
+        id: String,
+    },
+    /// An action, under the id the window chose, to know its answer by.
+    Act {
+        server: Key,
+        id: String,
+        action: Action,
+    },
+    Fetch(Wanted),
+    Upload(Upload),
+    CancelUpload(u64),
+    /// Saves a file of a message to `to`, checked against its hash.
+    Download {
+        server: Key,
+        hash: String,
+        name: String,
+        to: std::path::PathBuf,
     },
     JoinVoice {
+        server: Key,
         channel: String,
     },
     LeaveVoice,
@@ -56,29 +115,151 @@ pub enum Cmd {
     SetDeafened(bool),
     /// What of the microphone is sent; kept for the next start.
     SetGate(Settings),
+    /// Push to talk on or off, and whether its key is held.
+    PushToTalk {
+        on: bool,
+        held: bool,
+    },
     Share(bool),
+    /// How a share is made, from the next one on.
+    ShareOptions(ShareOptions),
     Watch {
         user: String,
         on: bool,
     },
+    /// How loud a voice is played, 0 to 2.
+    SetVolume {
+        user: String,
+        volume: f32,
+    },
+    /// The sound devices to use, by name; empty is the default.
+    Devices {
+        input: String,
+        output: String,
+    },
+    /// A tone, at a volume of 0 to 1.
+    Cue {
+        tone: Tone,
+        volume: f32,
+    },
 }
 
+/// The tones of voice, as the web client plays them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Join,
+    Leave,
+    Stream,
+}
+
+impl Tone {
+    /// The tone at 48 kHz: a sweep with a soft start and end.
+    pub fn samples(self, volume: f32) -> Vec<f32> {
+        let (from, to, secs) = match self {
+            Tone::Join => (520.0f32, 780.0f32, 0.16f32),
+            Tone::Leave => (600.0, 400.0, 0.16),
+            Tone::Stream => (440.0, 880.0, 0.26),
+        };
+        let peak = 0.5
+            * if volume.is_finite() {
+                volume.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+        let n = (48_000.0 * secs) as usize;
+        let mut phase = 0.0f32;
+        (0..n)
+            .map(|i| {
+                let t = i as f32 / n as f32;
+                let hz = from * (to / from).powf(t);
+                phase += std::f32::consts::TAU * hz / 48_000.0;
+                let envelope = (t * 20.0).min(1.0) * (1.0 - t).powf(1.5);
+                phase.sin() * peak * envelope
+            })
+            .collect()
+    }
+}
+
+/// How the screen is shared.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Status_ {
-    /// No server yet: the form.
-    Idle,
+pub struct ShareOptions {
+    /// `screen`, `monitor:<n>`, `window:<id>`.
+    pub target: String,
+    pub pointer: bool,
+    pub fps: u32,
+    /// The widest and highest a picture is sent.
+    pub max: (u32, u32),
+    /// Megabits a second; 0: from size and pictures a second.
+    pub mbit: u32,
+    /// Text and code (sharp) or games and video (smooth).
+    pub motion: bool,
+}
+
+impl Default for ShareOptions {
+    fn default() -> Self {
+        Self {
+            target: "screen".into(),
+            pointer: true,
+            fps: SHARE_FPS,
+            max: SHARE_MAX,
+            mbit: 0,
+            motion: false,
+        }
+    }
+}
+
+impl ShareOptions {
+    /// Bits a second: as chosen, or from the web client's table, held
+    /// under what the server passes on.
+    pub fn bitrate(&self, server_mbit: u32) -> u32 {
+        let auto = || {
+            let (base, step) = match self.max.1 {
+                0..=720 => (1.5f32, [1.5f32, 2.5, 4.0]),
+                721..=1080 => (2.5, [2.5, 4.0, 8.0]),
+                1081..=1440 => (4.0, [4.0, 7.0, 12.0]),
+                _ => (5.0, [5.0, 10.0, 16.0]),
+            };
+            let _ = base;
+            let at = match self.fps {
+                0..=15 => 0,
+                16..=30 => 1,
+                _ => 2,
+            };
+            step[at] * if self.motion { 1.5 } else { 1.0 }
+        };
+        let mbit = if self.mbit > 0 {
+            self.mbit as f32
+        } else {
+            auto()
+        };
+        let cap = server_mbit.max(1) as f32 * 0.9;
+        (mbit.min(cap) * 1_000_000.0) as u32
+    }
+}
+
+/// How a server's connection is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConnStatus {
     Connecting,
     Online,
     /// The connection was lost; trying again.
     Reconnecting,
-    /// It cannot be connected to, and why; the form again.
-    Failed(String),
+    /// It was never reached; tried again by itself, and why not yet.
+    Offline(String),
+    /// It takes new members only with an invite.
+    NeedsInvite,
+    /// It cannot be connected to, and why. `changed`: another key answered
+    /// at its address.
+    Failed {
+        why: String,
+        changed: bool,
+    },
 }
-pub use Status_ as ConnStatus;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct VoiceStatus {
-    /// The channel being joined or joined.
+    /// The server and channel being joined or joined.
+    pub server: Option<Key>,
     pub channel: Option<String>,
     /// Whether sound flows.
     pub connected: bool,
@@ -91,16 +272,44 @@ pub struct VoiceStatus {
 /// What the window is told.
 #[derive(Debug)]
 pub enum Update {
-    Status(ConnStatus),
+    Status {
+        server: Key,
+        status: ConnStatus,
+    },
     /// Logged in: everything the server says is there.
-    Online(Box<Ready>),
-    /// A frame from the server, for the window's state.
-    Frame(Box<Frame>),
+    Online {
+        server: Key,
+        ready: Box<Ready>,
+    },
+    /// A frame from a server, for the window's state.
+    Frame {
+        server: Key,
+        frame: Box<Frame>,
+    },
     Voice(VoiceStatus),
     /// How loud each voice is right now (user, 0..1).
     Levels(Vec<(String, f32)>),
     /// Something the person should read.
     Notice(String),
+    /// A message could not be sent.
+    NotSent {
+        server: Key,
+        id: String,
+        why: String,
+    },
+    Picture {
+        wanted: Wanted,
+        picture: Option<fetch::Picture>,
+    },
+    Upload {
+        local: u64,
+        progress: Progress,
+    },
+    /// A download ended; `None`: it is where it was asked to be.
+    Saved {
+        name: String,
+        error: Option<String>,
+    },
 }
 
 /// The widest and highest a shared screen is sent.
@@ -117,6 +326,12 @@ const VOICE_TRIES: u32 = 5;
 /// A pause in capture longer than this (muted, or a device that stalled)
 /// makes the voice gate forget what it held: it is from before.
 const CAPTURE_GAP: Duration = Duration::from_millis(200);
+/// Uploads running at once; the rest wait their turn.
+const UPLOADS_AT_ONCE: usize = 2;
+/// Uploads known at once, running or waiting.
+const MAX_UPLOADS: usize = 64;
+/// How long the server has to hand out a ticket for an upload.
+const TICKET_WITHIN: Duration = Duration::from_secs(15);
 
 pub fn start(
     identity: Identity,
@@ -139,7 +354,7 @@ pub fn start(
             {
                 Ok(runtime) => runtime,
                 Err(e) => {
-                    let _ = update_tx.try_send(Update::Status(ConnStatus::Failed(e.to_string())));
+                    let _ = update_tx.try_send(Update::Notice(e.to_string()));
                     return;
                 }
             };
@@ -152,15 +367,78 @@ pub fn start(
     (cmd_tx, update_rx)
 }
 
-struct Target {
-    address: String,
+/// One server's connection.
+struct Conn {
     invite: Option<String>,
     claim: Option<String>,
     /// The server's key, once known.
     pin: Option<String>,
-    /// Whether this server was ever reached: then a lost connection is
-    /// tried again, where a first attempt that fails goes back to the form.
+    /// Whether this server was ever reached in this run.
     reached: bool,
+    handle: Option<Handle>,
+    /// The task that reads the session; dropping its session closes it.
+    reader: Option<tokio::task::JoinHandle<()>>,
+    /// Counts connections, so that what a closed one still says is known
+    /// for old news.
+    generation: u64,
+    connecting: bool,
+    retry_at: Option<tokio::time::Instant>,
+    retry_wait: Duration,
+    file_key: String,
+    limits: Limits,
+    /// Whether this server lists a feature (from `ready`).
+    features: Vec<String>,
+    /// Whether the server has a picture of this person.
+    has_avatar: bool,
+}
+
+impl Conn {
+    fn new(invite: Option<String>, claim: Option<String>, pin: Option<String>) -> Self {
+        Self {
+            invite,
+            claim,
+            pin,
+            reached: false,
+            handle: None,
+            reader: None,
+            generation: 0,
+            connecting: false,
+            retry_at: None,
+            retry_wait: Duration::from_secs(1),
+            file_key: String::new(),
+            limits: Limits::default(),
+            features: Vec::new(),
+            has_avatar: false,
+        }
+    }
+
+    fn close(&mut self) {
+        self.generation += 1;
+        self.handle = None;
+        self.connecting = false;
+        if let Some(reader) = self.reader.take() {
+            reader.abort();
+        }
+    }
+
+    fn has(&self, feature: &str) -> bool {
+        self.features.iter().any(|f| f == feature)
+    }
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// What the tasks of the connections say, with the server and connection
+/// they speak for. Nearly every one is a frame, taken out at once: a box
+/// would cost an allocation each (as in the core's `Event`).
+#[allow(clippy::large_enum_variant)]
+enum Net {
+    Up(Box<Result<(Session, Ready), Error>>),
+    Event(Event),
 }
 
 struct Track {
@@ -186,6 +464,7 @@ impl Drop for Share {
 }
 
 struct InCall {
+    server: Key,
     call: Call,
     channel: String,
     connected: bool,
@@ -207,6 +486,23 @@ enum Side {
     ShareFailed(String),
     /// A picture of this track did not decode.
     NeedKeyframe(TrackId),
+    /// An upload is ready to be begun: its file read and hashed.
+    Prepared(u64, Box<Result<fetch::Prepared, String>>),
+    /// Uploading one part (thumbnail or file) ended.
+    PartDone(u64, Result<(), String>),
+}
+
+/// An upload, from the file chosen to its place in a message.
+struct Sending {
+    upload: Upload,
+    prepared: Option<fetch::Prepared>,
+    /// The ids of the transfer of the thumbnail and of the file.
+    thumb: Option<(String, String)>,
+    file: Option<(String, String)>,
+    /// Which part is under way: 0 waiting, 1 the thumbnail, 2 the file.
+    part: u8,
+    cancel: Arc<AtomicBool>,
+    asked_at: Option<Instant>,
 }
 
 struct Worker {
@@ -217,15 +513,16 @@ struct Worker {
     updates: mpsc::Sender<Update>,
     /// What had to be told while the window was not taking anything.
     untold: std::cell::RefCell<std::collections::VecDeque<Update>>,
-    target: Option<Target>,
-    session: Option<Session>,
-    retry_at: Option<tokio::time::Instant>,
-    retry_wait: Duration,
+    conns: BTreeMap<Key, Conn>,
+    net_tx: mpsc::Sender<(Key, u64, Net)>,
+    net_rx: mpsc::Receiver<(Key, u64, Net)>,
     call: Option<InCall>,
     /// The voice channel to be in, across reconnects.
-    want_voice: Option<String>,
+    want_voice: Option<(Key, String)>,
     muted: bool,
     deafened: bool,
+    push_to_talk: bool,
+    talk_held: bool,
     want_share: bool,
     /// When to join voice again after it broke, and how often that was
     /// tried in a row.
@@ -235,7 +532,6 @@ struct Worker {
     mixer: Mixer,
     side_tx: mpsc::Sender<Side>,
     side_rx: mpsc::Receiver<Side>,
-    screen_mbit: u32,
     traced: Instant,
     pictures_sent: u64,
     /// The voice gate's settings, read by the thread that captures with
@@ -244,13 +540,17 @@ struct Worker {
     gate: Arc<AtomicU32>,
     speaking: Arc<AtomicBool>,
     told_speaking: bool,
-}
-
-async fn next_event(session: &mut Option<Session>) -> Option<Event> {
-    match session {
-        Some(session) => session.next().await,
-        None => std::future::pending().await,
-    }
+    fetcher: Fetcher,
+    picture_tx: mpsc::UnboundedSender<(Wanted, Option<fetch::Picture>)>,
+    picture_rx: mpsc::UnboundedReceiver<(Wanted, Option<fetch::Picture>)>,
+    sending: BTreeMap<u64, Sending>,
+    /// The picture of this person, as it goes to servers (base64).
+    avatar: Option<String>,
+    /// How loud each voice is played.
+    volumes: BTreeMap<String, f32>,
+    share_options: ShareOptions,
+    /// Playback for tones outside a call, and since when it is quiet.
+    playback: Option<(Devices, Option<Instant>)>,
 }
 
 async fn next_voice(call: &mut Option<InCall>) -> Option<VoiceEvent> {
@@ -273,6 +573,11 @@ fn track_key(track: TrackId) -> u64 {
     hasher.finish()
 }
 
+fn base64(data: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(data)
+}
+
 impl Worker {
     fn new(
         identity: Identity,
@@ -285,6 +590,11 @@ impl Worker {
         // Media from the threads beside this one: a few frames may wait,
         // more are dropped where they are made.
         let (side_tx, side_rx) = mpsc::channel(16);
+        let (net_tx, net_rx) = mpsc::channel(64);
+        let (picture_tx, picture_rx) = mpsc::unbounded_channel();
+        let avatar = store.avatar().map(|data| base64(&data));
+        let prefs = store.prefs();
+        schatter_audio::choose(&prefs.input_device, &prefs.output_device);
         Self {
             identity,
             store,
@@ -292,14 +602,15 @@ impl Worker {
             trace,
             updates,
             untold: Default::default(),
-            target: None,
-            session: None,
-            retry_at: None,
-            retry_wait: Duration::from_secs(1),
+            conns: BTreeMap::new(),
+            net_tx,
+            net_rx,
             call: None,
             want_voice: None,
             muted: false,
             deafened: false,
+            push_to_talk: false,
+            talk_held: false,
             want_share: false,
             rejoin_at: None,
             voice_tries: 0,
@@ -307,12 +618,19 @@ impl Worker {
             mixer: Mixer::new(),
             side_tx,
             side_rx,
-            screen_mbit: 1,
             traced: Instant::now(),
             pictures_sent: 0,
             gate: Arc::new(AtomicU32::new(gate.pack())),
             speaking: Arc::new(AtomicBool::new(false)),
             told_speaking: false,
+            fetcher: Fetcher::default(),
+            picture_tx,
+            picture_rx,
+            sending: BTreeMap::new(),
+            avatar,
+            volumes: prefs.volumes,
+            share_options: ShareOptions::default(),
+            playback: None,
         }
     }
 
@@ -334,14 +652,20 @@ impl Worker {
         untold.drain(..over);
     }
 
-    /// Passes on a frame of the server, waiting for the window to have
+    /// Passes on a frame of a server, waiting for the window to have
     /// room: this is where a flood is made to wait.
-    async fn pass(&mut self, frame: Frame) {
+    async fn pass(&mut self, server: Key, frame: Frame) {
         let untold: Vec<Update> = self.untold.borrow_mut().drain(..).collect();
         for update in untold {
             let _ = self.updates.send(update).await;
         }
-        let _ = self.updates.send(Update::Frame(Box::new(frame))).await;
+        let _ = self
+            .updates
+            .send(Update::Frame {
+                server,
+                frame: Box::new(frame),
+            })
+            .await;
     }
 
     fn trace(&self, line: impl FnOnce() -> String) {
@@ -350,105 +674,560 @@ impl Worker {
         }
     }
 
+    fn status(&self, server: &str, status: ConnStatus) {
+        self.tell(Update::Status {
+            server: server.to_owned(),
+            status,
+        });
+    }
+
+    fn handle(&self, server: &str) -> Option<Handle> {
+        self.conns.get(server)?.handle.clone()
+    }
+
     async fn run(mut self, mut cmds: mpsc::UnboundedReceiver<Cmd>) {
+        // Every server in the rail, at once.
+        for (address, _) in self.store.list() {
+            self.add(&address, None, None);
+        }
         let mut levels = tokio::time::interval(Duration::from_millis(200));
         levels.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
+            let retry = self.conns.values().filter_map(|c| c.retry_at).min();
             tokio::select! {
                 cmd = cmds.recv() => match cmd {
                     Some(cmd) => self.command(cmd).await,
                     // The window is gone.
                     None => break,
                 },
-                event = next_event(&mut self.session) => self.event(event).await,
+                Some((server, generation, net)) = self.net_rx.recv() => {
+                    self.net(server, generation, net).await;
+                }
                 event = next_voice(&mut self.call) => self.voice_event(event).await,
-                Some(side) = self.side_rx.recv() => self.side(side),
-                _ = until(self.retry_at) => self.connect().await,
+                Some(side) = self.side_rx.recv() => self.side(side).await,
+                Some((wanted, picture)) = self.picture_rx.recv() => {
+                    self.tell(Update::Picture { wanted, picture });
+                }
+                _ = until(retry) => {
+                    let now = tokio::time::Instant::now();
+                    let due: Vec<Key> = self
+                        .conns
+                        .iter()
+                        .filter(|(_, c)| c.retry_at.is_some_and(|at| at <= now))
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    for server in due {
+                        self.connect(&server);
+                    }
+                }
                 _ = until(self.rejoin_at) => {
                     self.rejoin_at = None;
                     self.join().await;
                 }
                 _ = levels.tick() => self.levels(),
+                _ = tick.tick() => {
+                    self.uploads_due();
+                    self.playback_due();
+                }
             }
         }
         self.end_call().await;
+    }
+
+    /// Puts a server into the rail of this run and connects to it.
+    fn add(&mut self, address: &str, invite: Option<String>, claim: Option<String>) {
+        let Ok(address) = crate::store::canonical(address) else {
+            return;
+        };
+        if !self.conns.contains_key(&address) && self.conns.len() >= MAX_LIST {
+            self.tell(Update::Notice(
+                "There are as many servers as there can be.".into(),
+            ));
+            return;
+        }
+        // The key this server had before. If what is kept cannot be read,
+        // no server is taken on trust instead.
+        let pin = match self.store.pin(&address) {
+            Ok(pin) => pin,
+            Err(why) => {
+                self.status(
+                    &address,
+                    ConnStatus::Failed {
+                        why,
+                        changed: false,
+                    },
+                );
+                return;
+            }
+        };
+        let conn = self
+            .conns
+            .entry(address.clone())
+            .or_insert_with(|| Conn::new(None, None, pin));
+        conn.invite = invite
+            .filter(|s| !s.trim().is_empty())
+            .or(conn.invite.take());
+        conn.claim = claim.filter(|s| !s.trim().is_empty()).or(conn.claim.take());
+        conn.retry_wait = Duration::from_secs(1);
+        self.connect(&address);
+    }
+
+    /// Connects to a server, in a task of its own: one that is slow to
+    /// answer holds up nobody else.
+    fn connect(&mut self, server: &str) {
+        let Some(conn) = self.conns.get_mut(server) else {
+            return;
+        };
+        conn.retry_at = None;
+        if conn.connecting {
+            return;
+        }
+        conn.close();
+        conn.connecting = true;
+        let generation = conn.generation;
+        let reached = conn.reached;
+        let mut options = Options::new(server);
+        options.invite = conn.invite.clone();
+        options.claim = conn.claim.clone();
+        options.expect_server = conn.pin.clone();
+        let identity = self.identity.clone();
+        let tx = self.net_tx.clone();
+        let key = server.to_owned();
+        tokio::spawn(async move {
+            let up = Session::connect(&identity, &options).await;
+            let _ = tx.send((key, generation, Net::Up(Box::new(up)))).await;
+        });
+        self.status(
+            server,
+            if reached {
+                ConnStatus::Reconnecting
+            } else {
+                ConnStatus::Connecting
+            },
+        );
+    }
+
+    /// Tries a server again after a while: 1, 2, 4 … 30 seconds, a little
+    /// more or less, so that many clients a server lost do not all come
+    /// back in the same second.
+    fn retry_later(&mut self, server: &str) {
+        let Some(conn) = self.conns.get_mut(server) else {
+            return;
+        };
+        let jitter = 0.75 + (rand_unit() * 0.5);
+        let wait = conn.retry_wait.mul_f64(jitter);
+        conn.retry_at = Some(tokio::time::Instant::now() + wait);
+        conn.retry_wait = (conn.retry_wait * 2).min(Duration::from_secs(30));
+    }
+
+    async fn net(&mut self, server: Key, generation: u64, net: Net) {
+        let current = self
+            .conns
+            .get(&server)
+            .is_some_and(|c| c.generation == generation);
+        if !current {
+            // From a connection that was closed or a server that was
+            // taken out: dropping the session closes it.
+            return;
+        }
+        match net {
+            Net::Up(up) => match *up {
+                Ok((session, ready)) => self.up(server, session, ready).await,
+                Err(e) => self.refused(server, e),
+            },
+            Net::Event(event) => self.event(server, event).await,
+        }
+    }
+
+    async fn up(&mut self, server: Key, mut session: Session, ready: Ready) {
+        let saved = Saved {
+            address: server.clone(),
+            server_id: session.server_id().to_owned(),
+            name: ready.server.name.clone(),
+        };
+        if let Err(e) = self.store.save_server(&saved) {
+            self.tell(Update::Notice(e));
+        }
+        let Some(conn) = self.conns.get_mut(&server) else {
+            return;
+        };
+        // From here on it is this server or none, and the invite has done
+        // its work.
+        conn.pin = Some(saved.server_id);
+        conn.invite = None;
+        conn.claim = None;
+        conn.reached = true;
+        conn.connecting = false;
+        conn.retry_wait = Duration::from_secs(1);
+        conn.file_key = ready.file_key.clone();
+        conn.limits = ready.server.limits;
+        conn.features = ready.server.features.clone();
+        conn.has_avatar = ready.me.avatar.is_some();
+        conn.handle = Some(session.handle());
+        let tx = self.net_tx.clone();
+        let (key, generation) = (server.clone(), conn.generation);
+        conn.reader = Some(tokio::spawn(async move {
+            while let Some(event) = session.next().await {
+                let closed = matches!(event, Event::Closed(_));
+                if tx
+                    .send((key.clone(), generation, Net::Event(event)))
+                    .await
+                    .is_err()
+                    || closed
+                {
+                    break;
+                }
+            }
+        }));
+        // The picture of this person goes where it is not yet, as the web
+        // client sends it.
+        let send_avatar = !conn.has_avatar && conn.has("avatar") && self.avatar.is_some();
+        self.trace(|| format!("online {}", ready.server.name));
+        self.tell(Update::Online {
+            server: server.clone(),
+            ready: Box::new(ready),
+        });
+        self.status(&server, ConnStatus::Online);
+        if send_avatar && let Some(handle) = self.handle(&server) {
+            let _ = handle
+                .request(Request::SetAvatar {
+                    data: self.avatar.clone(),
+                })
+                .await;
+        }
+        if self.want_voice.as_ref().is_some_and(|(s, _)| *s == server) && self.call.is_none() {
+            self.join().await;
+        }
+        self.voice_status();
+    }
+
+    /// A connection could not be made.
+    fn refused(&mut self, server: Key, e: Error) {
+        let Some(conn) = self.conns.get_mut(&server) else {
+            return;
+        };
+        conn.connecting = false;
+        let reached = conn.reached;
+        let lost = matches!(e, Error::Network(_) | Error::Timeout(_) | Error::Closed)
+            || matches!(&e, Error::Refused { code, .. } if code == "rate_limited");
+        if lost {
+            // It was there before, or may come: it is tried again.
+            self.retry_later(&server);
+            self.status(
+                &server,
+                if reached {
+                    ConnStatus::Reconnecting
+                } else {
+                    ConnStatus::Offline(e.to_string())
+                },
+            );
+            return;
+        }
+        // A claim is tried once.
+        conn.claim = None;
+        self.trace(|| format!("failed {e}"));
+        if self.want_voice.as_ref().is_some_and(|(s, _)| *s == server) {
+            self.forget_voice();
+        }
+        let status = match &e {
+            Error::Refused { code, .. } if code == "invite_required" => ConnStatus::NeedsInvite,
+            Error::ServerChanged { .. } => ConnStatus::Failed {
+                why: e.to_string(),
+                changed: true,
+            },
+            Error::Refused { message, .. } => ConnStatus::Failed {
+                why: message.clone(),
+                changed: false,
+            },
+            _ => ConnStatus::Failed {
+                why: e.to_string(),
+                changed: false,
+            },
+        };
+        self.status(&server, status);
+    }
+
+    async fn event(&mut self, server: Key, event: Event) {
+        match event {
+            Event::Frame(frame) => {
+                if let Some(call) = &self.call
+                    && call.server == server
+                    && call.call.signal(&frame)
+                {
+                    return;
+                }
+                match &frame {
+                    Frame::Ready(ready) => {
+                        if let Some(conn) = self.conns.get_mut(&server) {
+                            conn.limits = ready.server.limits;
+                            conn.file_key = ready.file_key.clone();
+                            conn.features = ready.server.features.clone();
+                        }
+                    }
+                    Frame::Server { server: info } => {
+                        if let Some(conn) = self.conns.get_mut(&server)
+                            && conn.pin.as_deref() == Some(info.id.as_str())
+                        {
+                            conn.limits = info.limits;
+                            conn.features = info.features.clone();
+                        }
+                    }
+                    // A join the server refuses is said like this, not
+                    // with `voice_closed`: nothing is coming, and asking
+                    // again would be refused again.
+                    Frame::Error { reference, .. }
+                        if reference.as_deref() == Some("voice_join")
+                            && self.call.as_ref().is_some_and(|c| c.server == server) =>
+                    {
+                        self.forget_voice();
+                        self.end_call().await;
+                        self.voice_status();
+                    }
+                    Frame::Error { reference, .. }
+                        if reference.as_deref() == Some("screen_start") =>
+                    {
+                        self.want_share = false;
+                        self.voice_status();
+                    }
+                    Frame::FileTicket { id, url } => {
+                        self.ticket(id.clone(), Ok(url.clone()));
+                        return;
+                    }
+                    Frame::Error {
+                        reference: Some(id),
+                        message,
+                        ..
+                    } if self.is_transfer(id) => {
+                        self.ticket(id.clone(), Err(message.clone()));
+                    }
+                    _ => {}
+                }
+                self.pass(server, frame).await;
+            }
+            Event::Forged { what, user } => {
+                if self.grumble() {
+                    log::warn!("the server passed on a {what} that {user} did not sign");
+                }
+            }
+            Event::Unreadable(why) => {
+                if self.grumble() {
+                    log::warn!("a frame was not read: {why}");
+                }
+            }
+            Event::Closed(why) => self.lost(server, why).await,
+        }
+    }
+
+    /// A connection ended. What was running on it ends with it; the voice
+    /// channel is remembered and joined again.
+    async fn lost(&mut self, server: Key, why: Closed) {
+        self.trace(|| format!("closed {why:?}"));
+        if let Some(conn) = self.conns.get_mut(&server) {
+            conn.close();
+        }
+        if self.call.as_ref().is_some_and(|c| c.server == server) {
+            // What was asked for stays asked for: voice, and the share in it.
+            self.rejoin_at = None;
+            self.end_call().await;
+        }
+        self.voice_status();
+        self.retry_later(&server);
+        self.status(&server, ConnStatus::Reconnecting);
     }
 
     async fn command(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::Connect {
                 address,
-                name,
                 invite,
                 claim,
             } => {
-                let name = name.trim();
-                if !name.is_empty() && name != self.identity.name {
-                    self.identity.name = name.to_owned();
-                    if let Err(e) = self.store.save_identity(&self.identity) {
-                        self.tell(Update::Notice(e));
-                    }
+                self.add(&address, invite, claim);
+                if let Ok(address) = crate::store::canonical(&address)
+                    && self.conns.contains_key(&address)
+                {
+                    let _ = self.store.add(&address);
                 }
-                self.forget_voice();
-                self.end_call().await;
-                self.session = None;
-                self.retry_at = None;
-                // The key this server had before, under one spelling of
-                // its address. If what is kept cannot be read, no server
-                // is taken on trust instead.
-                let known = crate::store::canonical(&address)
-                    .and_then(|address| Ok((self.store.pin(&address)?, address)));
-                let (pin, address) = match known {
-                    Ok(known) => known,
-                    Err(why) => {
-                        self.target = None;
-                        self.tell(Update::Status(ConnStatus::Failed(why)));
+            }
+            Cmd::Retry {
+                server,
+                trust,
+                invite,
+            } => {
+                if trust {
+                    if let Err(e) = self.store.unpin(&server) {
+                        self.tell(Update::Notice(e));
                         return;
                     }
-                };
-                self.target = Some(Target {
-                    address,
-                    invite: invite.filter(|s| !s.trim().is_empty()),
-                    claim: claim.filter(|s| !s.trim().is_empty()),
-                    pin,
-                    reached: false,
-                });
-                self.retry_wait = Duration::from_secs(1);
-                self.connect().await;
+                    if let Some(conn) = self.conns.get_mut(&server) {
+                        conn.pin = None;
+                    }
+                }
+                if let Some(conn) = self.conns.get_mut(&server) {
+                    if invite.is_some() {
+                        conn.invite = invite;
+                    }
+                    conn.retry_wait = Duration::from_secs(1);
+                    conn.connecting = false;
+                }
+                self.connect(&server);
             }
-            Cmd::Forget => {
-                self.forget_voice();
-                self.end_call().await;
-                self.session = None;
-                self.target = None;
-                self.retry_at = None;
-                if let Err(e) = self.store.forget_last() {
+            Cmd::Remove { server } => {
+                if self.want_voice.as_ref().is_some_and(|(s, _)| *s == server) {
+                    self.forget_voice();
+                    self.end_call().await;
+                    self.voice_status();
+                }
+                self.conns.remove(&server);
+                if let Err(e) = self.store.remove(&server) {
                     self.tell(Update::Notice(e));
                 }
-                self.tell(Update::Status(ConnStatus::Idle));
             }
-            Cmd::Say { channel, text } => {
-                if let Some(session) = &self.session
-                    && let Err(e) = session.say(&channel, &text, None).await
-                {
-                    self.tell(Update::Notice(format!("Not sent: {e}")));
+            Cmd::SetName(name) => {
+                let name = name.trim().to_owned();
+                if name.is_empty() || name == self.identity.name {
+                    return;
+                }
+                self.identity.name = name.clone();
+                if let Err(e) = self.store.save_identity(&self.identity) {
+                    self.tell(Update::Notice(e));
+                }
+                for conn in self.conns.values() {
+                    if let Some(handle) = &conn.handle {
+                        let _ = handle
+                            .request(Request::SetName { name: name.clone() })
+                            .await;
+                    }
                 }
             }
-            Cmd::History { channel, before } => {
-                self.request(Request::History {
-                    channel,
-                    before,
-                    after: None,
-                    around: None,
-                    limit: None,
-                })
-                .await;
+            Cmd::SetAvatar(data) => {
+                if let Err(e) = self.store.save_avatar(data.as_deref()) {
+                    self.tell(Update::Notice(e));
+                }
+                self.avatar = data.as_deref().map(base64);
+                for conn in self.conns.values() {
+                    if let Some(handle) = &conn.handle
+                        && conn.has("avatar")
+                    {
+                        let _ = handle
+                            .request(Request::SetAvatar {
+                                data: self.avatar.clone(),
+                            })
+                            .await;
+                    }
+                }
             }
-            Cmd::Read { channel, seq } => self.request(Request::Read { channel, seq }).await,
-            Cmd::JoinVoice { channel } => {
+            Cmd::Request { server, request } => {
+                if let Some(handle) = self.handle(&server) {
+                    let _ = handle.request(request).await;
+                }
+            }
+            Cmd::Say {
+                server,
+                channel,
+                id,
+                text,
+                meta,
+            } => {
+                let sent = match self.handle(&server) {
+                    Some(handle) => handle
+                        .say_as(&id, &channel, &text, meta.as_deref())
+                        .await
+                        .map_err(|e| e.to_string()),
+                    None => Err("not connected".into()),
+                };
+                if let Err(why) = sent {
+                    self.tell(Update::NotSent { server, id, why });
+                }
+            }
+            Cmd::Edit {
+                server,
+                channel,
+                id,
+                text,
+                meta,
+            } => {
+                if let Some(handle) = self.handle(&server)
+                    && let Err(e) = handle.edit(&channel, &id, &text, meta.as_deref()).await
+                {
+                    self.tell(Update::Notice(e.to_string()));
+                }
+            }
+            Cmd::React {
+                server,
+                channel,
+                id,
+                emoji,
+                on,
+            } => {
+                if let Some(handle) = self.handle(&server) {
+                    let _ = handle.react(&channel, &id, &emoji, on).await;
+                }
+            }
+            Cmd::Delete {
+                server,
+                channel,
+                id,
+            } => {
+                if let Some(handle) = self.handle(&server) {
+                    let _ = handle.delete(&channel, &id).await;
+                }
+            }
+            Cmd::Act { server, id, action } => match self.handle(&server) {
+                Some(handle) => {
+                    if let Err(e) = handle.act_as(&id, &action).await {
+                        self.tell(Update::Notice(e.to_string()));
+                    }
+                }
+                None => self.tell(Update::Notice("Not connected.".into())),
+            },
+            Cmd::Fetch(wanted) => {
+                let Some(conn) = self.conns.get(wanted.server()) else {
+                    self.tell(Update::Picture {
+                        wanted,
+                        picture: None,
+                    });
+                    return;
+                };
+                let tx = self.picture_tx.clone();
+                let started = self.fetcher.picture(
+                    wanted.server().to_owned(),
+                    conn.file_key.clone(),
+                    wanted.clone(),
+                    move |wanted, picture| {
+                        let _ = tx.send((wanted, picture));
+                    },
+                );
+                if !started {
+                    self.tell(Update::Picture {
+                        wanted,
+                        picture: None,
+                    });
+                }
+            }
+            Cmd::Upload(upload) => self.upload(upload),
+            Cmd::CancelUpload(local) => {
+                if let Some(sending) = self.sending.remove(&local) {
+                    sending.cancel.store(true, Ordering::Relaxed);
+                    for (id, _) in [sending.thumb, sending.file].into_iter().flatten() {
+                        if let Some(handle) = self.handle(&sending.upload.server) {
+                            let _ = handle.request(Request::FileCancel { id }).await;
+                        }
+                    }
+                }
+            }
+            Cmd::Download {
+                server,
+                hash,
+                name,
+                to,
+            } => self.download(server, hash, name, to),
+            Cmd::JoinVoice { server, channel } => {
                 self.forget_voice();
                 self.end_call().await;
-                self.want_voice = Some(channel);
+                self.want_voice = Some((server, channel));
                 self.join().await;
             }
             Cmd::LeaveVoice => {
@@ -463,6 +1242,11 @@ impl Worker {
             Cmd::SetDeafened(deafened) => {
                 self.deafened = deafened;
                 self.voice_state().await;
+            }
+            Cmd::PushToTalk { on, held } => {
+                self.push_to_talk = on;
+                self.talk_held = held;
+                self.capture();
             }
             Cmd::SetGate(settings) => {
                 let before = Settings::unpack(self.gate.swap(settings.pack(), Ordering::Relaxed));
@@ -493,6 +1277,46 @@ impl Worker {
                     self.voice_status();
                 }
             }
+            Cmd::ShareOptions(options) => self.share_options = options,
+            Cmd::SetVolume { user, volume } => {
+                let volume = if volume.is_finite() {
+                    volume.clamp(0.0, 2.0)
+                } else {
+                    1.0
+                };
+                if self.volumes.len() < 512 || self.volumes.contains_key(&user) {
+                    self.volumes.insert(user.clone(), volume);
+                }
+                if let Some(call) = &self.call {
+                    for (id, track) in &call.tracks {
+                        if track.source == Source::Voice(user.clone()) {
+                            self.mixer.set_gain(track_key(*id), volume);
+                        }
+                    }
+                }
+            }
+            Cmd::Devices { input, output } => {
+                schatter_audio::choose(&input, &output);
+                // The call takes the new devices by being made again.
+                if self.call.is_some() {
+                    self.end_call().await;
+                    self.join().await;
+                }
+            }
+            Cmd::Cue { tone, volume } => {
+                self.mixer.play_local(&tone.samples(volume));
+                let in_call = self.call.as_ref().is_some_and(|c| c.devices.is_some());
+                if !in_call && self.playback.is_none() {
+                    let mixer = self.mixer.clone();
+                    let opened = tokio::task::spawn_blocking(move || {
+                        Devices::open_playback(mixer, Backend::from_env())
+                    })
+                    .await;
+                    if let Ok(devices) = opened {
+                        self.playback = Some((devices, None));
+                    }
+                }
+            }
             Cmd::Watch { user, on } => {
                 if let Some(call) = &self.call {
                     let _ = call.call.watch(&user, on).await;
@@ -513,143 +1337,290 @@ impl Worker {
         }
     }
 
-    async fn request(&mut self, request: Request) {
-        if let Some(session) = &self.session {
-            let _ = session.request(request).await;
+    /// Closes the playback opened for a tone once it has been quiet a
+    /// while.
+    fn playback_due(&mut self) {
+        let Some((_, quiet)) = &mut self.playback else {
+            return;
+        };
+        if self.mixer.local_left() {
+            *quiet = None;
+            return;
+        }
+        let since = *quiet.get_or_insert_with(Instant::now);
+        if since.elapsed() > Duration::from_secs(2)
+            && let Some((devices, _)) = self.playback.take()
+        {
+            tokio::task::spawn_blocking(move || drop(devices));
         }
     }
 
-    /// Connects to the target, now.
-    async fn connect(&mut self) {
-        self.retry_at = None;
-        let Some(target) = &self.target else { return };
-        self.tell(Update::Status(if target.reached {
-            ConnStatus::Reconnecting
+    // ---------------------------------------------------------- files
+
+    fn upload(&mut self, upload: Upload) {
+        let local = upload.local;
+        let Some(conn) = self.conns.get(&upload.server) else {
+            self.tell(Update::Upload {
+                local,
+                progress: Progress::Failed("not connected".into()),
+            });
+            return;
+        };
+        if self.sending.len() >= MAX_UPLOADS || conn.limits.upload == 0 {
+            self.tell(Update::Upload {
+                local,
+                progress: Progress::Failed("not now".into()),
+            });
+            return;
+        }
+        let max = conn.limits.upload;
+        let (path, strip) = (upload.path.clone(), upload.strip_location);
+        let side = self.side_tx.clone();
+        self.sending.insert(
+            local,
+            Sending {
+                upload,
+                prepared: None,
+                thumb: None,
+                file: None,
+                part: 0,
+                cancel: Arc::new(AtomicBool::new(false)),
+                asked_at: None,
+            },
+        );
+        // Reading, hashing and making a thumbnail take their time; not on
+        // this thread.
+        tokio::task::spawn_blocking(move || {
+            let prepared = fetch::prepare(&path, max, strip);
+            let _ = side.blocking_send(Side::Prepared(local, Box::new(prepared)));
+        });
+    }
+
+    fn is_transfer(&self, id: &str) -> bool {
+        self.sending.values().any(|s| {
+            [&s.thumb, &s.file]
+                .into_iter()
+                .flatten()
+                .any(|(transfer, _)| transfer == id)
+        })
+    }
+
+    /// Begins the next part of every upload whose turn it is, and gives up
+    /// on tickets that do not come.
+    fn uploads_due(&mut self) {
+        let running = self.sending.values().filter(|s| s.part > 0).count();
+        let mut free = UPLOADS_AT_ONCE.saturating_sub(running);
+        let mut late = Vec::new();
+        let mut begin = Vec::new();
+        for (local, s) in &mut self.sending {
+            if s.asked_at.is_some_and(|at| at.elapsed() > TICKET_WITHIN) {
+                late.push(*local);
+            } else if s.part == 0 && s.prepared.is_some() && free > 0 {
+                free -= 1;
+                begin.push(*local);
+            }
+        }
+        for local in late {
+            self.upload_failed(local, "the server did not answer".into());
+        }
+        for local in begin {
+            self.begin_part(local);
+        }
+    }
+
+    /// Asks the server for a ticket for the next part of an upload.
+    fn begin_part(&mut self, local: u64) {
+        let Some(s) = self.sending.get_mut(&local) else {
+            return;
+        };
+        let Some(prepared) = &s.prepared else { return };
+        let part = if s.part == 0 && prepared.thumb.is_some() {
+            1
         } else {
-            ConnStatus::Connecting
-        }));
-        let mut options = Options::new(&target.address);
-        options.invite = target.invite.clone();
-        options.claim = target.claim.clone();
-        options.expect_server = target.pin.clone();
-        match Session::connect(&self.identity, &options).await {
-            Ok((session, ready)) => {
-                let saved = Saved {
-                    address: target.address.clone(),
-                    server_id: session.server_id().to_owned(),
-                    name: ready.server.name.clone(),
-                };
-                if let Err(e) = self.store.save_server(&saved) {
-                    self.tell(Update::Notice(e));
-                }
-                if let Some(target) = &mut self.target {
-                    // From here on it is this server or none, and the
-                    // invite has done its work.
-                    target.pin = Some(saved.server_id);
-                    target.invite = None;
-                    target.claim = None;
-                    target.reached = true;
-                }
-                self.screen_mbit = ready.server.limits.screen_mbit.max(1);
-                self.retry_wait = Duration::from_secs(1);
-                self.session = Some(session);
-                self.trace(|| format!("online {}", ready.server.name));
-                self.tell(Update::Online(Box::new(ready)));
-                self.tell(Update::Status(ConnStatus::Online));
-                if self.want_voice.is_some() {
-                    self.join().await;
-                }
-                self.voice_status();
-            }
-            Err(e) => {
-                let lost = matches!(e, Error::Network(_) | Error::Timeout(_) | Error::Closed);
-                if lost && target.reached {
-                    // The server was there before: it will be again.
-                    self.retry_at = Some(tokio::time::Instant::now() + self.retry_wait);
-                    self.retry_wait = (self.retry_wait * 2).min(Duration::from_secs(30));
-                    self.tell(Update::Status(ConnStatus::Reconnecting));
-                } else {
-                    self.trace(|| format!("failed {e}"));
-                    self.target = None;
-                    self.forget_voice();
-                    self.tell(Update::Status(ConnStatus::Failed(e.to_string())));
-                }
-            }
+            2
+        };
+        let data = match part {
+            1 => prepared.thumb.as_deref().unwrap_or_default(),
+            _ => &prepared.data[..],
+        };
+        let Ok(id) = schatter_core::new_id() else {
+            return self.upload_failed(local, "no random numbers".into());
+        };
+        let request = Request::FileBegin {
+            id: id.clone(),
+            channel: s.upload.channel.clone(),
+            size: data.len() as u64,
+            sha256: fetch::sha256_hex(data),
+        };
+        let hash = fetch::sha256_hex(data);
+        let server = s.upload.server.clone();
+        s.part = part;
+        s.asked_at = Some(Instant::now());
+        if part == 1 {
+            s.thumb = Some((id, hash));
+        } else {
+            s.file = Some((id, hash));
         }
+        let Some(handle) = self.handle(&server) else {
+            return self.upload_failed(local, "not connected".into());
+        };
+        tokio::spawn(async move {
+            let _ = handle.request(request).await;
+        });
     }
 
-    async fn event(&mut self, event: Option<Event>) {
-        match event {
-            Some(Event::Frame(frame)) => {
-                if let Some(call) = &self.call
-                    && call.call.signal(&frame)
-                {
-                    return;
+    fn ticket(&mut self, id: String, url: Result<String, String>) {
+        let Some((&local, s)) = self.sending.iter_mut().find(|(_, s)| {
+            [&s.thumb, &s.file]
+                .into_iter()
+                .flatten()
+                .any(|(transfer, _)| *transfer == id)
+        }) else {
+            return;
+        };
+        s.asked_at = None;
+        let path = match url.map(|u| fetch::ticket_path(&u)) {
+            Ok(Some(path)) => path,
+            Ok(None) => return self.upload_failed(local, "the server's ticket is not one".into()),
+            Err(why) => return self.upload_failed(local, why),
+        };
+        let Some(prepared) = &s.prepared else { return };
+        let data: Vec<u8> = if s.part == 1 {
+            prepared.thumb.clone().unwrap_or_default()
+        } else {
+            prepared.data.clone()
+        };
+        let total = prepared.data.len() as u64;
+        let thumb_part = s.part == 1;
+        let address = s.upload.server.clone();
+        let chunk = self
+            .conns
+            .get(&address)
+            .map_or(512 * 1024, |c| c.limits.upload_chunk);
+        let cancel = s.cancel.clone();
+        let side = self.side_tx.clone();
+        let updates = self.updates.clone();
+        tokio::spawn(async move {
+            let mut last = Instant::now();
+            let done = fetch::send_pieces(&address, &path, &data, chunk, &cancel, |sent| {
+                if !thumb_part && last.elapsed() > Duration::from_millis(250) {
+                    last = Instant::now();
+                    let _ = updates.try_send(Update::Upload {
+                        local,
+                        progress: Progress::Sending { sent, total },
+                    });
                 }
-                match &frame {
-                    Frame::Ready(ready) => {
-                        self.screen_mbit = ready.server.limits.screen_mbit.max(1);
-                    }
-                    // A join the server refuses is said like this, not
-                    // with `voice_closed`: nothing is coming, and asking
-                    // again would be refused again.
-                    Frame::Error { reference, .. }
-                        if reference.as_deref() == Some("voice_join") =>
-                    {
-                        self.forget_voice();
-                        self.end_call().await;
-                        self.voice_status();
-                    }
-                    Frame::Error { reference, .. }
-                        if reference.as_deref() == Some("screen_start") =>
-                    {
-                        self.want_share = false;
-                        self.voice_status();
-                    }
-                    _ => {}
-                }
-                self.pass(frame).await;
-            }
-            Some(Event::Forged { what, user }) => {
-                if self.grumble() {
-                    log::warn!("the server passed on a {what} that {user} did not sign");
-                }
-            }
-            Some(Event::Unreadable(why)) => {
-                if self.grumble() {
-                    log::warn!("a frame was not read: {why}");
-                }
-            }
-            Some(Event::Closed(why)) => self.lost(why).await,
-            None => self.lost(Closed::Local).await,
-        }
+            })
+            .await;
+            let _ = side.send(Side::PartDone(local, done)).await;
+        });
     }
 
-    /// The connection ended. What was running on it ends with it; the
-    /// voice channel is remembered and joined again.
-    async fn lost(&mut self, why: Closed) {
-        self.trace(|| format!("closed {why:?}"));
-        self.session = None;
-        // What was asked for stays asked for: voice, and the share in it.
-        self.rejoin_at = None;
-        self.end_call().await;
-        self.voice_status();
-        if self.target.is_some() {
-            self.retry_at = Some(tokio::time::Instant::now() + self.retry_wait);
-            self.retry_wait = (self.retry_wait * 2).min(Duration::from_secs(30));
-            self.tell(Update::Status(ConnStatus::Reconnecting));
+    fn part_done(&mut self, local: u64, done: Result<(), String>) {
+        if let Err(why) = done {
+            return self.upload_failed(local, why);
         }
+        let Some(s) = self.sending.get_mut(&local) else {
+            return;
+        };
+        if s.part == 1 {
+            // The thumbnail is there; now the file.
+            s.part = 0;
+            if let Some(p) = &mut s.prepared {
+                p.thumb = None;
+            }
+            self.begin_part(local);
+            return;
+        }
+        let Some(s) = self.sending.remove(&local) else {
+            return;
+        };
+        let (Some(p), Some((_, hash))) = (s.prepared, s.file) else {
+            return;
+        };
+        let meta = MetaFile {
+            h: hash,
+            n: p.name,
+            s: p.data.len() as u64,
+            m: p.mime.chars().take(100).collect(),
+            w: p.size.0,
+            ht: p.size.1,
+            t: s.thumb.map(|(_, hash)| hash),
+            sp: false,
+        };
+        self.tell(Update::Upload {
+            local,
+            progress: Progress::Done(meta),
+        });
+        self.uploads_due();
+    }
+
+    fn upload_failed(&mut self, local: u64, why: String) {
+        if let Some(s) = self.sending.remove(&local) {
+            s.cancel.store(true, Ordering::Relaxed);
+            if let Some(handle) = self.handle(&s.upload.server) {
+                for (id, _) in [s.thumb, s.file].into_iter().flatten() {
+                    let handle = handle.clone();
+                    tokio::spawn(async move {
+                        let _ = handle.request(Request::FileCancel { id }).await;
+                    });
+                }
+            }
+        }
+        self.tell(Update::Upload {
+            local,
+            progress: Progress::Failed(why),
+        });
+        self.uploads_due();
+    }
+
+    fn download(&mut self, server: Key, hash: String, name: String, to: std::path::PathBuf) {
+        let Some(conn) = self.conns.get(&server) else {
+            return;
+        };
+        let ok_hash = hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit());
+        if !ok_hash || conn.file_key.is_empty() {
+            return;
+        }
+        let path = format!(
+            "/f/{hash}/{}?k={}",
+            schatter_core::http::encode(&fetch::safe_name(&name)),
+            schatter_core::http::encode(&conn.file_key)
+        );
+        let max = usize::try_from(conn.limits.upload.max(64 << 20)).unwrap_or(usize::MAX);
+        let updates = self.updates.clone();
+        tokio::spawn(async move {
+            let limits = schatter_core::http::Limits::new(max, Duration::from_secs(600));
+            let error = match schatter_core::http::get(&server, &path, &limits).await {
+                Ok(r) if r.ok() && fetch::sha256_hex(&r.body) == hash.to_ascii_lowercase() => {
+                    tokio::task::spawn_blocking(move || std::fs::write(&to, &r.body))
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|w| w.map_err(|e| e.to_string()))
+                        .err()
+                }
+                Ok(r) if r.ok() => Some("the file is not the one that was sent".into()),
+                Ok(r) => Some(format!("the server answered {}", r.status)),
+                Err(e) => Some(e.to_string()),
+            };
+            let _ = updates.send(Update::Saved { name, error }).await;
+        });
     }
 
     // ------------------------------------------------------------ voice
 
     async fn join(&mut self) {
-        let (Some(session), Some(channel)) = (&self.session, self.want_voice.clone()) else {
+        let Some((server, channel)) = self.want_voice.clone() else {
+            return;
+        };
+        let Some(handle) = self.handle(&server) else {
+            // Not connected yet: joined when it is.
+            self.voice_status();
             return;
         };
         // Only what this client can show: the server tells whoever shares
         // in another codec to send this one.
-        let joined = Call::join_with_video(&session.handle(), &channel, &[VideoCodec::H264]).await;
+        let joined = Call::join_with_video(&handle, &channel, &[VideoCodec::H264]).await;
         let call = match joined {
             Ok(call) => call,
             Err(e) => {
@@ -681,6 +1652,9 @@ impl Worker {
         let is_armed = armed.clone();
         // A sound system that does not answer can take seconds to say so;
         // the connection must not stand still for it.
+        if let Some((devices, _)) = self.playback.take() {
+            tokio::task::spawn_blocking(move || drop(devices));
+        }
         let mixer = self.mixer.clone();
         let opened = tokio::task::spawn_blocking(move || {
             Devices::open(
@@ -729,10 +1703,10 @@ impl Worker {
             self.voice_status();
             return;
         };
-        devices.set_capture(!self.muted && !self.deafened);
         armed.store(true, Ordering::Relaxed);
         self.mixer.set_silent(self.deafened);
         self.call = Some(InCall {
+            server,
             call,
             channel,
             connected: false,
@@ -747,11 +1721,20 @@ impl Worker {
 
     async fn voice_state(&mut self) {
         self.mixer.set_silent(self.deafened);
+        self.capture();
         if let Some(call) = &self.call {
-            if let Some(devices) = &call.devices {
-                devices.set_capture(!self.muted && !self.deafened);
-            }
             let _ = call.call.set_state(self.muted, self.deafened).await;
+        }
+    }
+
+    /// Whether the microphone is taken: not while muted or deafened, and
+    /// with push to talk only while its key is held.
+    fn capture(&self) {
+        let on = !self.muted && !self.deafened && (!self.push_to_talk || self.talk_held);
+        if let Some(call) = &self.call
+            && let Some(devices) = &call.devices
+        {
+            devices.set_capture(on);
         }
     }
 
@@ -763,6 +1746,7 @@ impl Worker {
                     Status::Missing(why) => Some(why),
                 };
                 VoiceStatus {
+                    server: Some(call.server.clone()),
                     channel: Some(call.channel.clone()),
                     connected: call.connected,
                     sharing: call.share.is_some(),
@@ -773,7 +1757,8 @@ impl Worker {
             // Not in a call but meaning to be (the connection is being
             // made again): the window shows that, and offers to leave.
             None => VoiceStatus {
-                channel: self.want_voice.clone(),
+                server: self.want_voice.as_ref().map(|(s, _)| s.clone()),
+                channel: self.want_voice.as_ref().map(|(_, c)| c.clone()),
                 ..Default::default()
             },
         };
@@ -851,6 +1836,11 @@ impl Worker {
                         self.trace,
                     );
                 }
+                if let Source::Voice(user) = &source
+                    && let Some(volume) = self.volumes.get(user)
+                {
+                    self.mixer.set_gain(track_key(track), *volume);
+                }
                 call.tracks.insert(
                     track,
                     Track {
@@ -911,8 +1901,13 @@ impl Worker {
                 let _ = call.call.stop_screen().await;
             }
             Some(VoiceEvent::ScreenReady { .. }) => {
-                let bitrate = (self.screen_mbit.saturating_mul(800_000)).min(1_500_000);
-                call.share = Some(share_on_a_thread(self.side_tx.clone(), bitrate));
+                let mbit = self
+                    .conns
+                    .get(&call.server)
+                    .map_or(1, |c| c.limits.screen_mbit.max(1));
+                let options = self.share_options.clone();
+                let bitrate = options.bitrate(mbit);
+                call.share = Some(share_on_a_thread(self.side_tx.clone(), bitrate, options));
                 self.pictures_sent = 0;
                 self.trace(|| "sharing on".into());
                 self.voice_status();
@@ -978,7 +1973,28 @@ impl Worker {
         }
     }
 
-    fn side(&mut self, side: Side) {
+    async fn side(&mut self, side: Side) {
+        match side {
+            Side::Prepared(local, prepared) => {
+                match *prepared {
+                    Ok(prepared) => {
+                        if let Some(s) = self.sending.get_mut(&local) {
+                            let total = prepared.data.len() as u64;
+                            s.prepared = Some(prepared);
+                            self.tell(Update::Upload {
+                                local,
+                                progress: Progress::Sending { sent: 0, total },
+                            });
+                        }
+                        self.uploads_due();
+                    }
+                    Err(why) => self.upload_failed(local, why),
+                }
+                return;
+            }
+            Side::PartDone(local, done) => return self.part_done(local, done),
+            _ => {}
+        }
         let Some(call) = &mut self.call else { return };
         match side {
             Side::Voice(frame, at) => {
@@ -1000,6 +2016,7 @@ impl Worker {
                 self.voice_status();
             }
             Side::NeedKeyframe(track) => ask_keyframe(call, track),
+            Side::Prepared(..) | Side::PartDone(..) => {}
         }
     }
 
@@ -1109,7 +2126,7 @@ fn decode_on_a_thread(
 
 /// A thread that looks at the screen ten times a second and hands over
 /// each look as an encoded picture, until its [`Share`] is dropped.
-fn share_on_a_thread(side: mpsc::Sender<Side>, bitrate: u32) -> Share {
+fn share_on_a_thread(side: mpsc::Sender<Side>, bitrate: u32, options: ShareOptions) -> Share {
     let stop = Arc::new(AtomicBool::new(false));
     // The first picture has to be a whole one.
     let keyframe = Arc::new(AtomicBool::new(true));
@@ -1127,19 +2144,21 @@ fn share_on_a_thread(side: mpsc::Sender<Side>, bitrate: u32) -> Share {
                 Ok(capturer) => capturer,
                 Err(why) => return fail(why),
             };
+            capturer.aim(&options.target, options.pointer);
+            let fps = options.fps.clamp(1, 60);
             let mut encoder: Option<Encoder> = None;
             let began = Instant::now();
             let mut n = 0u32;
             while !stop.load(Ordering::Relaxed) {
                 let picture = match capturer.grab() {
-                    Ok(picture) => schatter_video::fit(&picture, SHARE_MAX.0, SHARE_MAX.1),
+                    Ok(picture) => schatter_video::fit(&picture, options.max.0, options.max.1),
                     Err(why) => return fail(why),
                 };
                 let size = (picture.width, picture.height);
                 if encoder.as_ref().map(Encoder::size) != Some(size) {
                     // The screen changed its size: a new encoder, which
                     // starts with a whole picture.
-                    encoder = match Encoder::new(size.0, size.1, SHARE_FPS as f32, bitrate) {
+                    encoder = match Encoder::new(size.0, size.1, fps as f32, bitrate) {
                         Ok(encoder) => Some(encoder),
                         Err(why) => return fail(why),
                     };
@@ -1157,8 +2176,7 @@ fn share_on_a_thread(side: mpsc::Sender<Side>, bitrate: u32) -> Share {
                     }
                 }
                 n += 1;
-                let due =
-                    began + Duration::from_micros(u64::from(n) * 1_000_000 / u64::from(SHARE_FPS));
+                let due = began + Duration::from_micros(u64::from(n) * 1_000_000 / u64::from(fps));
                 std::thread::sleep(due.saturating_duration_since(Instant::now()));
             }
         }
@@ -1167,4 +2185,13 @@ fn share_on_a_thread(side: mpsc::Sender<Side>, bitrate: u32) -> Share {
         let _ = side.try_send(Side::ShareFailed(e.to_string()));
     }
     share
+}
+
+/// A number in 0..1 that differs from call to call, for spreading out
+/// retries; nothing depends on it being unpredictable.
+fn rand_unit() -> f64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    f64::from(nanos % 1000) / 1000.0
 }

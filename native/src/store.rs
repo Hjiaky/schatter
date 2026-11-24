@@ -275,6 +275,11 @@ impl Store {
         })
     }
 
+    /// Where everything is kept.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// The identity kept here, or a new one, which is then kept. A file
     /// that is there and cannot be read is an error, not a reason to make
     /// a new key over it.
@@ -304,13 +309,6 @@ impl Store {
             Some(text) => serde_json::from_str(&text)
                 .map_err(|_| format!("{}: not readable; remove it to start over", path.display())),
         }
-    }
-
-    /// The server to go to at the next start.
-    pub fn last(&self) -> Option<Saved> {
-        let servers = self.servers().ok()?;
-        let last = servers.last?;
-        servers.known.into_iter().find(|s| s.address == last)
     }
 
     /// The key the server at `address` (canonical) had, if it was ever
@@ -367,6 +365,20 @@ impl Store {
                 (address, name)
             })
             .collect()
+    }
+
+    /// Puts a server into the rail, last, if it is not there.
+    pub fn add(&self, address: &str) -> Result<(), String> {
+        let mut servers = self.servers()?;
+        let mut list = servers.list();
+        if list.iter().any(|a| a == address) {
+            return Ok(());
+        }
+        list.push(address.to_owned());
+        let over = list.len().saturating_sub(MAX_LIST);
+        list.drain(..over);
+        servers.list = Some(list);
+        self.save_servers(&servers)
     }
 
     /// Takes a server out of the rail. Its key is kept.
@@ -444,11 +456,6 @@ impl Store {
         }
     }
 
-    /// Where this person's own sounds for the soundboard are kept.
-    pub fn sounds_dir(&self) -> PathBuf {
-        self.dir.join("sounds")
-    }
-
     /// The voice gate as it was left, or as it comes. A file that cannot
     /// be read gives the defaults: nothing is at stake in it.
     pub fn gate(&self) -> Settings {
@@ -485,14 +492,6 @@ impl Store {
         };
         let text = serde_json::to_string_pretty(&voice).map_err(|e| e.to_string())?;
         write(&self.dir.join("voice.json"), &text)
-    }
-
-    /// No server to go to at the next start. The keys are kept: going
-    /// back to a server later still has to find the same one.
-    pub fn forget_last(&self) -> Result<(), String> {
-        let mut servers = self.servers()?;
-        servers.last = None;
-        self.save_servers(&servers)
     }
 }
 
@@ -589,7 +588,7 @@ mod tests {
     fn servers_are_kept_with_their_keys() {
         let dir = scratch("server");
         let store = Store::at(&dir).unwrap();
-        assert_eq!(store.last(), None);
+        assert!(store.list().is_empty());
         let a = Saved {
             address: canonical("https://Chat.Example.org:443/").unwrap(),
             server_id: "ab".repeat(32),
@@ -597,7 +596,7 @@ mod tests {
         };
         assert_eq!(a.address, "https://chat.example.org");
         store.save_server(&a).unwrap();
-        assert_eq!(store.last(), Some(a.clone()));
+        assert_eq!(store.list(), vec![(a.address.clone(), a.name.clone())]);
         // However the address is spelled, it is the same server.
         for spelling in [
             "chat.example.org",
@@ -632,10 +631,10 @@ mod tests {
             name: "Home".into(),
         };
         store.save_server(&b).unwrap();
-        assert_eq!(store.last(), Some(b));
+        assert_eq!(store.list().len(), 2);
         assert_eq!(store.pin(&a.address).unwrap(), Some(a.server_id.clone()));
-        store.forget_last().unwrap();
-        assert_eq!(store.last(), None);
+        store.remove(&b.address).unwrap();
+        assert_eq!(store.list().len(), 1);
         assert_eq!(store.pin(&a.address).unwrap(), Some(a.server_id.clone()));
 
         // What cannot be read is an error, not "no key known".
@@ -725,8 +724,10 @@ mod tests {
         let dir = scratch("prefs");
         let store = Store::at(&dir).unwrap();
         assert_eq!(store.prefs(), Prefs::default());
-        let mut prefs = Prefs::default();
-        prefs.theme = "plum".into();
+        let mut prefs = Prefs {
+            theme: "plum".into(),
+            ..Prefs::default()
+        };
         prefs.volumes.insert("ab".repeat(32), 1.5);
         store.save_prefs(&prefs).unwrap();
         assert_eq!(store.prefs(), prefs);

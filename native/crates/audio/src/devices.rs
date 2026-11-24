@@ -124,6 +124,16 @@ impl Devices {
     /// played; without an output device it is drained in real time all the
     /// same.
     pub fn open(mixer: Mixer, on_frame: OnFrame, backend: Backend) -> Devices {
+        Self::open_with(mixer, Some(on_frame), backend)
+    }
+
+    /// Opens playback only: what `mixer` holds is played, no microphone
+    /// is opened. For tones outside a call.
+    pub fn open_playback(mixer: Mixer, backend: Backend) -> Devices {
+        Self::open_with(mixer, None, backend)
+    }
+
+    fn open_with(mixer: Mixer, on_frame: Option<OnFrame>, backend: Backend) -> Devices {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             capture: AtomicBool::new(true),
@@ -149,7 +159,8 @@ impl Devices {
         let drained = drains.is_some();
         devices.threads.extend(drains);
         match backend {
-            Backend::Tone(hz) => {
+            Backend::Tone(hz) if on_frame.is_some() => {
+                let on_frame = on_frame.unwrap_or_else(|| Box::new(|_: &[f32]| {}));
                 let thread = {
                     let shared = shared.clone();
                     spawn("schatter-audio-tone", move || tone(&shared, hz, on_frame))
@@ -161,7 +172,7 @@ impl Devices {
                 *lock(&shared.output) = Status::Ok("test output (no sound)".into());
                 devices.threads.extend(thread);
             }
-            Backend::Null => {
+            Backend::Tone(_) | Backend::Null => {
                 drop(on_frame);
                 *lock(&shared.input) = Status::Ok("null".into());
                 *lock(&shared.output) = Status::Ok("null".into());
@@ -177,17 +188,17 @@ impl Devices {
     /// The system's default devices. Their streams live on a thread of
     /// their own: they may not be moved between threads on every system,
     /// and a sound server that hangs then holds up that thread only.
-    fn open_card(&mut self, mixer: Mixer, on_frame: OnFrame) {
+    fn open_card(&mut self, mixer: Mixer, on_frame: Option<OnFrame>) {
         let shared = &self.shared;
         *lock(&shared.input) = Status::Missing("still opening".into());
         *lock(&shared.output) = Status::Missing("still opening".into());
         let (frames, captured) = mpsc::sync_channel::<Vec<f32>>(CAPTURE_QUEUE);
-        let delivers = {
+        let delivers = on_frame.and_then(|on_frame| {
             let shared = shared.clone();
             spawn("schatter-audio-capture", move || {
                 deliver(&shared, &captured, on_frame)
             })
-        };
+        });
         let delivered = delivers.is_some();
         self.threads.extend(delivers);
 
@@ -225,6 +236,11 @@ impl Devices {
                 *lock(&shared.output) = Status::Missing(why.into());
             }
         }
+    }
+
+    /// The names of the sound devices there are: see [`names`].
+    pub fn names() -> (Vec<String>, Vec<String>) {
+        names()
     }
 
     /// Whether there is a microphone. This can turn to `Missing` later,
@@ -453,8 +469,8 @@ fn open_output(
     shared: &Arc<Shared>,
     mixer: Mixer,
 ) -> Result<(cpal::Stream, String), String> {
-    let device = host
-        .default_output_device()
+    let device = chosen(host, false)
+        .or_else(|| host.default_output_device())
         .ok_or_else(|| "no output device".to_string())?;
     let name = device.name().unwrap_or_else(|_| "output".into());
     let supported = device
@@ -505,8 +521,8 @@ fn open_input(
     shared: &Arc<Shared>,
     frames: SyncSender<Vec<f32>>,
 ) -> Result<(cpal::Stream, String), String> {
-    let device = host
-        .default_input_device()
+    let device = chosen(host, true)
+        .or_else(|| host.default_input_device())
         .ok_or_else(|| "no input device".to_string())?;
     let name = device.name().unwrap_or_else(|_| "input".into());
     let supported = device
@@ -761,6 +777,91 @@ impl MeterFeed {
             }
         }
     }
+}
+
+/// The devices chosen by name (input, output); empty is the default.
+static WANTED: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
+
+/// The devices to open from now on, by name; an empty name, or one no
+/// device has, is the system's default.
+pub fn choose(input: &str, output: &str) {
+    *lock(&WANTED) = (
+        input.chars().take(200).collect(),
+        output.chars().take(200).collect(),
+    );
+}
+
+fn chosen(host: &cpal::Host, input: bool) -> Option<cpal::Device> {
+    let wanted = {
+        let w = lock(&WANTED);
+        if input { w.0.clone() } else { w.1.clone() }
+    };
+    if wanted.is_empty() {
+        return None;
+    }
+    let devices = if input {
+        host.input_devices().ok()?.collect::<Vec<_>>()
+    } else {
+        host.output_devices().ok()?.collect::<Vec<_>>()
+    };
+    devices
+        .into_iter()
+        .take(64)
+        .find(|d| d.name().is_ok_and(|n| n == wanted))
+}
+
+/// The names of the devices there are (inputs, outputs), as last looked
+/// at. Looking takes a sound system that may be slow, so it happens on a
+/// thread of its own, at most every few seconds, and this returns at once.
+pub fn names() -> (Vec<String>, Vec<String>) {
+    use std::sync::OnceLock;
+    struct Known {
+        names: (Vec<String>, Vec<String>),
+        looked: Option<Instant>,
+        looking: bool,
+    }
+    static KNOWN: OnceLock<Arc<Mutex<Known>>> = OnceLock::new();
+    let known = KNOWN
+        .get_or_init(|| {
+            Arc::new(Mutex::new(Known {
+                names: (Vec::new(), Vec::new()),
+                looked: None,
+                looking: false,
+            }))
+        })
+        .clone();
+    let mut k = lock(&known);
+    let due = k
+        .looked
+        .is_none_or(|at| at.elapsed() > Duration::from_secs(5));
+    if due && !k.looking && Backend::from_env() == Backend::System {
+        k.looking = true;
+        let known = known.clone();
+        spawn("schatter-audio-names", move || {
+            let host = cpal::default_host();
+            let list = |devices: Option<Vec<cpal::Device>>| -> Vec<String> {
+                devices
+                    .unwrap_or_default()
+                    .into_iter()
+                    .take(64)
+                    .filter_map(|d| d.name().ok())
+                    .map(|n| n.chars().take(200).collect())
+                    .collect()
+            };
+            let found = catch_unwind(AssertUnwindSafe(|| {
+                (
+                    list(host.input_devices().ok().map(|d| d.collect())),
+                    list(host.output_devices().ok().map(|d| d.collect())),
+                )
+            }))
+            .unwrap_or_default();
+            let mut k = lock(&known);
+            k.names = found;
+            k.looked = Some(Instant::now());
+            k.looking = false;
+        });
+    }
+    k.names.clone()
 }
 
 #[cfg(test)]

@@ -22,7 +22,7 @@ mod devices;
 mod mixer;
 
 pub use codec::{MonoDecoder, VoiceEncoder, decode_mono, purity};
-pub use devices::{Backend, Devices, OnFrame, Status};
+pub use devices::{Backend, Devices, OnFrame, Status, choose, names};
 pub use mixer::Mixer;
 
 /// Sample rate of everything in this crate, in Hz.

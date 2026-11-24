@@ -41,7 +41,16 @@ pub struct Mixer {
 struct Inner {
     sources: Mutex<HashMap<u64, Arc<Source>>>,
     silent: AtomicBool,
+    /// How loud each source is played, 0 to 2, where it is not 1.
+    gains: Mutex<HashMap<u64, f32>>,
+    /// Sound of this side's own (tones, the soundboard), interleaved
+    /// stereo: at most [`LOCAL_MAX`].
+    local: Mutex<VecDeque<f32>>,
 }
+
+/// The most sound of this side's own held, in samples: ten seconds of
+/// stereo.
+const LOCAL_MAX: usize = RATE as usize * 2 * 10;
 
 /// One source. Decoder and queue have a lock each, so that decoding never
 /// holds up the sound card's thread.
@@ -73,6 +82,8 @@ impl Mixer {
             inner: Arc::new(Inner {
                 sources: Mutex::new(HashMap::new()),
                 silent: AtomicBool::new(false),
+                gains: Mutex::new(HashMap::new()),
+                local: Mutex::new(VecDeque::new()),
             }),
         }
     }
@@ -135,7 +146,9 @@ impl Mixer {
         let silent = self.inner.silent.load(Ordering::Relaxed);
         {
             let sources = lock(&self.inner.sources);
-            for source in sources.values() {
+            let gains = lock(&self.inner.gains);
+            for (id, source) in sources.iter() {
+                let gain = gains.get(id).copied().unwrap_or(1.0);
                 let mut queue = lock(&source.queue);
                 let have = queue.pcm.len() / 2;
                 if !queue.playing {
@@ -155,11 +168,23 @@ impl Mixer {
                     drop(taken);
                 } else {
                     for (to, from) in out.iter_mut().zip(taken) {
-                        *to += from;
+                        *to += from * gain;
                     }
                 }
                 if take < frames {
                     queue.playing = false;
+                }
+            }
+        }
+        {
+            let mut local = lock(&self.inner.local);
+            let take = local.len().min(out.len());
+            let taken = local.drain(..take);
+            if silent {
+                drop(taken);
+            } else {
+                for (to, from) in out.iter_mut().zip(taken) {
+                    *to += from;
                 }
             }
         }
@@ -168,6 +193,49 @@ impl Mixer {
                 *sample = soften(*sample);
             }
         }
+    }
+
+    /// How loud `source` is played: 0 to 2, 1 as it came.
+    pub fn set_gain(&self, source: u64, gain: f32) {
+        let gain = if gain.is_finite() {
+            gain.clamp(0.0, 2.0)
+        } else {
+            1.0
+        };
+        let mut gains = lock(&self.inner.gains);
+        if (gain - 1.0).abs() < f32::EPSILON {
+            gains.remove(&source);
+        } else if gains.len() < MAX_SOURCES * 4 || gains.contains_key(&source) {
+            gains.insert(source, gain);
+        }
+    }
+
+    /// Plays sound of this side's own (mono, 48 kHz) after what is queued
+    /// of it; beyond ten seconds the rest is left off.
+    pub fn play_local(&self, mono: &[f32]) {
+        let mut local = lock(&self.inner.local);
+        for &sample in mono {
+            if local.len() + 2 > LOCAL_MAX {
+                break;
+            }
+            let sample = if sample.is_finite() {
+                sample.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
+            local.push_back(sample);
+            local.push_back(sample);
+        }
+    }
+
+    /// Stops sound of this side's own.
+    pub fn stop_local(&self) {
+        lock(&self.inner.local).clear();
+    }
+
+    /// Whether sound of this side's own is still to be played.
+    pub fn local_left(&self) -> bool {
+        !lock(&self.inner.local).is_empty()
     }
 
     /// Recent loudness (RMS, 0 to 1) of one source as it arrived, for a

@@ -6000,6 +6000,8 @@ dependencies = [
 name = "schatter-native"
 version = "0.1.0-rc.1"
 dependencies = [
+ "base64 0.22.1",
+ "chrono",
  "clap",
  "gpui",
  "image",
@@ -6013,7 +6015,9 @@ dependencies = [
  "schatter-video",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
+ "zbus",
 ]
 
 [[package]]

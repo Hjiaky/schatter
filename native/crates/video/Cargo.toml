@@ -8,5 +8,5 @@ publish = false
 
 [dependencies]
 openh264 = "0.9"
-x11rb = { version = "0.13", features = ["shm"] }
+x11rb = { version = "0.13", features = ["shm", "randr", "xfixes"] }
 log = "0.4"

@@ -26,6 +26,11 @@ pub const MAX_LOG: usize = 2000;
 pub const MAX_MEMBERS: usize = 200_000;
 pub const MAX_CHANNELS: usize = 2_000;
 pub const MAX_DMS: usize = 10_000;
+/// Different reactions kept on one message. A server takes 20; one that
+/// sends more has the rest left off.
+pub const MAX_REACTIONS: usize = 64;
+/// The longest reaction kept, in bytes: an emoji is a few.
+pub const MAX_EMOJI: usize = 64;
 
 /// What a frame changed, so that only that is drawn again.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -145,6 +150,12 @@ impl State {
             return name.clone();
         }
         user.chars().take(8).collect()
+    }
+
+    /// Forgets the messages of a channel, to read it again from another
+    /// place (an old message, or the newest after one).
+    pub fn clear_log(&mut self, channel: &str) {
+        self.logs.remove(channel);
     }
 
     /// Who is in a voice channel.
@@ -391,17 +402,21 @@ fn trim(log: &mut Log) -> bool {
 }
 
 fn react(reactions: &mut Vec<ReactionCount>, emoji: &str, on: bool, mine: bool) {
+    if emoji.is_empty() || emoji.len() > MAX_EMOJI {
+        return;
+    }
     let at = reactions.iter().position(|r| r.e == emoji);
     match (on, at) {
         (true, Some(at)) => {
             reactions[at].n = reactions[at].n.saturating_add(1);
             reactions[at].me |= mine;
         }
-        (true, None) => reactions.push(ReactionCount {
+        (true, None) if reactions.len() < MAX_REACTIONS => reactions.push(ReactionCount {
             e: emoji.to_owned(),
             n: 1,
             me: mine,
         }),
+        (true, None) => {}
         (false, Some(at)) => {
             if reactions[at].n <= 1 {
                 reactions.remove(at);

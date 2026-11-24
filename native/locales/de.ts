@@ -1,3 +1,21 @@
 // Deutsch: Wörter, die nur der native Client braucht.
 export default {
+  'native.gate.voice': 'Sendet, wenn ich spreche',
+  'native.gate.always': 'Sendet immer',
+  'native.gate.ptt': 'Sprechen per Taste',
+  'native.gate.cleanOn': 'Rauschfilter an',
+  'native.gate.cleanOff': 'Rauschfilter aus',
+  'native.gate.sensitivity': 'Wie leicht das Mikrofon aufgeht',
+  'native.saved': '{name} ist gespeichert.',
+  'native.identity.file':
+    'Deine Identität liegt in {path}. Es ist die Datei, die der Web-Client exportiert und importiert: So bist du in beiden dieselbe Person.',
+  'native.device.default': 'Systemstandard',
+  'native.device.output': 'Lautsprecher oder Kopfhörer',
+  'native.share.what': 'Was gezeigt wird',
+  'native.share.pointer': 'Den Mauszeiger im Bild zeigen',
+  'native.share.sound': 'Auch den Ton des Bildschirms teilen',
+  'native.tray.keep': 'Schließen des Fensters lässt Schatter im Infobereich weiterlaufen',
+  'native.about.lead': 'Das Desktop-Programm in Rust. Dieselben Server, dieselbe Identität wie im Web-Client.',
+  'native.share.screen': 'Der ganze Bildschirm',
+  'native.share.monitor': 'Monitor {n} ({size})',
 };

@@ -2,7 +2,7 @@
 //! (`client/src/locales/<language>/*.ts`), so that both say the same thing
 //! in the same languages; words only this program needs are in
 //! `locales/<language>.ts`, in the same form. Each file is one object of
-//! `'key': 'text'` pairs; this reads that much TypeScript and no more, and
+//! `'key': 'text'` pairs (either quote); this reads that much TypeScript and no more, and
 //! writes the tables into `words.rs`.
 
 use std::collections::BTreeMap;
@@ -39,8 +39,42 @@ fn main() {
         }
         let _ = writeln!(out, "];");
     }
-    let dest = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets this")).join("words.rs");
-    std::fs::write(dest, out).expect("words.rs written");
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets this"));
+    std::fs::write(out_dir.join("words.rs"), out).expect("words.rs written");
+    icons(&here, &out_dir);
+    let emoji = here.join("../client/src/data/emoji.json");
+    println!("cargo:rerun-if-changed={}", emoji.display());
+    std::fs::copy(&emoji, out_dir.join("emoji.json")).expect("emoji.json copied");
+}
+
+/// The icons of the web client (`components/Icon.svelte`): one path each
+/// on a grid of 24, drawn with a line of 1.6. Written out as SVG files for
+/// GPUI, which draws them in the colour of the text around them.
+fn icons(here: &Path, out_dir: &Path) {
+    let source = here.join("../client/src/components/Icon.svelte");
+    println!("cargo:rerun-if-changed={}", source.display());
+    let text =
+        std::fs::read_to_string(&source).unwrap_or_else(|e| panic!("{}: {e}", source.display()));
+    let start = text.find("const paths = {").expect("the icons' paths");
+    let end = start
+        + text[start..]
+            .find("} as const")
+            .expect("the end of the paths");
+    let mut out = String::from("pub static ICONS: &[(&str, &str)] = &[\n");
+    for line in text[start..end].lines().skip(1) {
+        let line = line.trim();
+        let Some((name, path)) = line.split_once(": '") else {
+            continue;
+        };
+        let name = name.trim_matches('\'');
+        let path = path.trim_end_matches(',').trim_end_matches('\'');
+        let svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#000\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"{path}\"/></svg>"
+        );
+        let _ = writeln!(out, "    ({name:?}, {svg:?}),");
+    }
+    out.push_str("];\n");
+    std::fs::write(out_dir.join("icons.rs"), out).expect("icons.rs written");
 }
 
 /// The string literals of a file, in order, and whether a `:` follows each.
@@ -66,7 +100,8 @@ fn read(file: &Path, words: &mut BTreeMap<String, String>) {
                     last = c;
                 }
             }
-            '\'' => {
+            '\'' | '"' => {
+                let quote = c;
                 let mut s = String::new();
                 while let Some(c) = chars.next() {
                     match c {
@@ -75,7 +110,7 @@ fn read(file: &Path, words: &mut BTreeMap<String, String>) {
                             Some(other) => s.push(other),
                             None => break,
                         },
-                        '\'' => break,
+                        c if c == quote => break,
                         c => s.push(c),
                     }
                 }

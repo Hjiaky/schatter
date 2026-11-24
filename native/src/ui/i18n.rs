@@ -68,6 +68,7 @@ fn find(table: &[(&'static str, &'static str)], key: &str) -> Option<&'static st
 }
 
 /// Whether there are words under `key` in English.
+#[cfg(test)]
 pub fn exists(key: &str) -> bool {
     find(words::EN, key).is_some()
 }
@@ -127,6 +128,11 @@ fn fill(text: &str, params: &[(&str, &str)]) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// The text under `key` with the markup it names left out, the words kept.
+pub fn untagged(key: &str) -> String {
+    parts(&t(key)).into_iter().map(|(_, text)| text).collect()
 }
 
 /// A text cut where it names markup, `Read <link>the rules</link>.`: the
