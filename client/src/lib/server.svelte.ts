@@ -132,7 +132,11 @@ export interface EphItem {
 
 /** Bytes of other people's ephemeral files this connection holds at once, whatever the server says. */
 const EPH_HELD_MAX = 64 * 1024 * 1024;
+/** Bytes of other people's ephemeral files held at once, arriving and whole, until they go. */
+const EPH_KEPT_MAX = 128 * 1024 * 1024;
 const EPH_ITEMS_MAX = 200;
+/** Ephemeral messages held at once from one author, so that one cannot take all the room. */
+const EPH_AUTHOR_MAX = 20;
 /** How far an author's clock may be from ours before an ephemeral message counts as old. */
 const EPH_SLACK_MS = 10 * 60 * 1000;
 const EPH_PIECE_MAX = 192 * 1024;
@@ -396,6 +400,8 @@ export class ServerConn {
   private ephParts = new Map<string, Uint8Array[][]>();
   /** Bytes of incoming ephemeral files being held. */
   private ephHeld = 0;
+  /** Bytes of other people's ephemeral files held whole, as `blob:` addresses. */
+  private ephKept = 0;
   private ephTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** The answer an ephemeral message of ours waits for: `eph_sent`, then an `eph_ack` per piece. */
   private ephWaits = new Map<string, { ok: (v: { to: number; relay: boolean } | null) => void; fail: (e: Error) => void }>();
@@ -1708,7 +1714,11 @@ export class ServerConn {
     const timer = this.ephTimers.get(id);
     if (timer) clearTimeout(timer);
     this.ephTimers.delete(id);
-    for (const f of item.files) if (f.url) URL.revokeObjectURL(f.url);
+    for (const f of item.files) {
+      if (!f.url) continue;
+      URL.revokeObjectURL(f.url);
+      if (!item.mine) this.ephKept -= f.s;
+    }
     const list = this.ephemeral[item.channel]?.filter((x) => x.id !== id) ?? [];
     if (list.length) this.ephemeral[item.channel] = list;
     else delete this.ephemeral[item.channel];
@@ -1751,10 +1761,16 @@ export class ServerConn {
     if (!files || (!e.content.trim() && !files.length)) return;
     if (typeof e.author !== 'string' || typeof e.channel !== 'string' || typeof e.sig !== 'string') return;
     if (!verify(e.author, ephemeralPayload(info.id, e.channel, e.id, e.ts, e.ttl, e.meta ?? '', e.content), e.sig)) return;
-    if (this.blocked.includes(e.author) || Object.values(this.ephemeral).flat().length >= EPH_ITEMS_MAX) return;
+    if (this.blocked.includes(e.author)) return;
+    const held = Object.values(this.ephemeral).flat();
+    if (held.length >= EPH_ITEMS_MAX || held.filter((x) => x.author === e.author && !x.mine).length >= EPH_AUTHOR_MAX) return;
 
     const total = files.reduce((a, f) => a + f.s, 0);
-    const room = total <= Math.min(info.limits?.eph_files ?? 0, EPH_HELD_MAX) && this.ephHeld + total <= EPH_HELD_MAX;
+    // What arrives becomes whole, so both count against what is kept whole.
+    const room =
+      total <= Math.min(info.limits?.eph_files ?? 0, EPH_HELD_MAX) &&
+      this.ephHeld + total <= EPH_HELD_MAX &&
+      this.ephKept + this.ephHeld + total <= EPH_KEPT_MAX;
     const mine = e.author === this.me.id;
     this.ephAdd({
       id: e.id,
@@ -1830,6 +1846,7 @@ export class ServerConn {
       return;
     }
     f.url = URL.createObjectURL(new Blob([bytes], { type: pictureType(bytes) }));
+    this.ephKept += f.s;
     if (item.files.every((x) => x.url || x.error)) this.ephParts.delete(item.id);
   }
 
