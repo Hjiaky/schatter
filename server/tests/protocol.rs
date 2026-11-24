@@ -4820,13 +4820,22 @@ async fn a_poke_reaches_one_person_and_is_held_to_its_form() {
         "x".repeat(MAX_POKE + 1),
         "two\nlines".to_owned(),
         "\u{202e}gnp.exe".to_owned(),
-        "\u{200b}".to_owned(),
+        "one\u{2028}two".to_owned(),
         "nul\0".to_owned(),
     ] {
         let id = mia.poke(&max.id, &text).await;
         assert_eq!(mia.refusal(&id).await, "bad_request", "{text:?}");
     }
-    let id = mia.poke(&max.id, &"ä".repeat(MAX_POKE)).await;
+    // What belongs to writing stays: a family of emoji, a Persian word.
+    let id = mia
+        .poke(
+            &max.id,
+            &format!(
+                "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} می\u{200C}خواهم {}",
+                "ä".repeat(MAX_POKE - 15)
+            ),
+        )
+        .await;
     assert_eq!(mia.recv_t("poked").await["id"], id.as_str());
     max.recv_t("poke").await;
 
@@ -4881,6 +4890,19 @@ async fn a_poke_reaches_one_person_and_is_held_to_its_form() {
     let id = mo.poke(&mia.id, "").await;
     assert_eq!(mo.refusal(&id).await, "timed_out");
     mia.expect_no("poke").await;
+
+    // Whoever takes no new conversations takes pokes only from those they
+    // already talk to.
+    max.send(json!({"t": "dm_open", "user": mia.id})).await;
+    max.recv_t("dm").await;
+    mia.send(json!({"t": "dm_policy", "allow": "nobody"})).await;
+    mia.recv_t("dm_settings").await;
+    let id = owner.poke(&mia.id, "").await;
+    assert_eq!(owner.refusal(&id).await, "blocked");
+    mia.expect_no("poke").await;
+    let id = max.poke(&mia.id, "").await;
+    assert_eq!(max.recv_t("poked").await["id"], id.as_str());
+    mia.recv_t("poke").await;
 
     // Nothing of it is kept: not in the audit log.
     owner.send(json!({"t": "audit_get"})).await;

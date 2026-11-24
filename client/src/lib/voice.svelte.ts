@@ -1591,11 +1591,12 @@ export class Voice {
     if (!this.settings.data.sounds) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
-    // Outside a call the context may sleep until it is woken; a page someone used may wake it.
+    // Browsers wake it only after someone used the page: a knock that waits for that is late, and dropped.
     if (ctx.state === 'suspended' && kind === 'poke') {
+      const asked = Date.now();
       void ctx
         .resume()
-        .then(() => ctx.state === 'running' && this.cue(kind, at))
+        .then(() => ctx.state === 'running' && Date.now() - asked < 1000 && this.cue(kind, at))
         .catch(() => {});
       return;
     }

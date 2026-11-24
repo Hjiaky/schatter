@@ -46,6 +46,7 @@ const de: Record<keyof typeof en, string> = {
   'people.poke.placeholder': 'Sag, warum (optional)',
   'people.poke.send': 'Anstupsen',
   'people.poke.sent': 'Du hast {name} angestupst.',
+  'people.poke.badText': 'Ein Anstupser ist eine Zeile, ohne Zeichen, die den Text umdrehen.',
   'people.poke.failed': '{name} konnte nicht angestupst werden: {reason}',
   'people.poke.title': '{name} stupst dich an · {server}',
   'people.poke.titleHere': '{name} stupst dich an',

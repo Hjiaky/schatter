@@ -1359,7 +1359,6 @@ impl Conn {
         Ok(())
     }
 
-    /// A signed action: checked, applied and acknowledged with `acted`.
     /// Passes a poke on to every device of its receiver. Nothing is kept,
     /// logged or told to anyone else.
     fn poke(&self, me: &Member, to: &str, id: &str, ts: i64, text: &str, sig: &str) -> Reply {
@@ -1393,6 +1392,18 @@ impl Conn {
         if app.db.blocked_by(to)?.contains(&self.user) {
             return Err(Reject::new("blocked", "This poke cannot be delivered."));
         }
+        // A poke carries words like a message: whoever takes no new
+        // conversations takes pokes only from those they already talk to.
+        let talking = app
+            .db
+            .dm(&auth::dm_channel_id(app.key.id(), &self.user, to), to)?
+            .is_some();
+        if !talking && !app.db.dm_open(to)? {
+            return Err(Reject::new(
+                "blocked",
+                "This person takes pokes only from people they talk to.",
+            ));
+        }
         app.send_to_user(
             to,
             &ServerMsg::Poke {
@@ -1407,6 +1418,7 @@ impl Conn {
         Ok(())
     }
 
+    /// A signed action: checked, applied and acknowledged with `acted`.
     fn act(&self, me: &Member, id: &str, ts: i64, act: &str, sig: &str) -> Reply {
         self.limit(&self.budgets.actions)?;
         if !valid_id(id) {
@@ -2674,13 +2686,12 @@ fn check_reason(reason: Option<&str>) -> Reply {
 }
 
 /// The line a poke carries is shown to its receiver on its own, as from
-/// its sender: one line, nothing that turns it around or hides in it. It
-/// is signed, so it is refused rather than mended.
+/// its sender: one line, nothing that turns it around. Like a reason, it
+/// keeps what belongs to writing (joiners, direction marks). It is signed,
+/// so it is refused rather than mended.
 fn check_poke_text(text: &str) -> Reply {
     if text.chars().count() > MAX_POKE_LEN
-        || text
-            .chars()
-            .any(|c| c.is_control() || is_invisible(c) || is_deceptive(c))
+        || text.chars().any(|c| c.is_control() || is_deceptive(c))
     {
         return Err(Reject::bad(format!(
             "A poke says at most {MAX_POKE_LEN} characters on one line."

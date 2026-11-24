@@ -369,8 +369,7 @@ impl Handle {
     /// `poked` or refuses with an `error` that refers to it.
     pub async fn poke(&self, to: &str, text: &str) -> Result<String> {
         check_line(to)?;
-        check_line(text)?;
-        if text.chars().count() > MAX_POKE_TEXT {
+        if !poke_text_ok(text) {
             return Err(Error::Invalid("a poke longer than a line"));
         }
         let id = new_id()?;
@@ -446,6 +445,16 @@ fn check_line(field: &str) -> Result<()> {
         return Err(Error::Invalid("a line break where none may be"));
     }
     Ok(())
+}
+
+/// What a poke may say, as the server holds senders to it: one line of at
+/// most [`MAX_POKE_TEXT`] characters, with nothing that turns it around.
+fn poke_text_ok(text: &str) -> bool {
+    text.chars().count() <= MAX_POKE_TEXT
+        && !text.chars().any(|c| {
+            c.is_control()
+                || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+        })
 }
 
 fn refused(code: String, message: String) -> Error {
@@ -608,7 +617,7 @@ fn check(server_id: &str, me: &str, mut frame: Frame) -> Event {
             }
             // Signed, and still not what a sender may say: a poke is shown
             // on its own, as one short line.
-            if text.chars().count() > MAX_POKE_TEXT || text.chars().any(char::is_control) {
+            if !poke_text_ok(text) {
                 return Event::Unreadable("a poke longer than a line".into());
             }
         }

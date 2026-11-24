@@ -419,11 +419,9 @@ async fn a_poke_is_from_whoever_signed_it_and_for_whom_they_signed_it() {
         // Mia's own, and for this user, but no line.
         let long = "x".repeat(101);
         say(&mut ws, poke(mia.id(), &long, &signed(&user, &long))).await;
-        say(
-            &mut ws,
-            poke(mia.id(), "two\nlines", &signed(&user, "two\nlines")),
-        )
-        .await;
+        for text in ["two\nlines", "two\u{2028}lines", "\u{202e}gnp.exe"] {
+            say(&mut ws, poke(mia.id(), text, &signed(&user, text))).await;
+        }
         // And one as it should be.
         say(&mut ws, poke(mia.id(), "hi", &signed(&user, "hi"))).await;
         park(ws).await;
@@ -439,7 +437,7 @@ async fn a_poke_is_from_whoever_signed_it_and_for_whom_they_signed_it() {
             }
         );
     }
-    for _ in 0..2 {
+    for _ in 0..4 {
         match next(&mut session).await {
             Event::Unreadable(_) => {}
             other => panic!("{other:?}"),

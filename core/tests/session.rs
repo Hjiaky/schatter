@@ -236,6 +236,7 @@ async fn what_would_break_a_signature_is_not_sent() {
         owner.poke("someone\n", "x").await.err(),
         owner.poke("someone", "two\nlines").await.err(),
         owner.poke("someone", &"x".repeat(101)).await.err(),
+        owner.poke("someone", "\u{202e}gnp.exe").await.err(),
     ] {
         assert!(matches!(refused, Some(Error::Invalid(_))), "{refused:?}");
     }

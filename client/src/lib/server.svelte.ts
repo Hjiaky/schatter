@@ -1887,13 +1887,18 @@ export class ServerConn {
   /** Asks `user` for their attention, with a line that may be empty. */
   poke(user: string, text: string): void {
     if (!this.info || !this.has('poke')) return;
-    const line = text.trim().slice(0, MAX_POKE_LEN);
+    const line = [...text.trim()].slice(0, MAX_POKE_LEN).join('');
+    // What the server would refuse is said here, in the reader's language.
+    if (!POKE_TEXT_OK.test(line)) {
+      this.notice = t('people.poke.badText');
+      return;
+    }
     const id = ulid();
     const ts = Date.now();
     const sig = sign(this.hooks.identity(), pokePayload(this.info.id, user, id, ts, line));
     if (!this.send({ t: 'poke', to: user, id, ts, text: line, sig })) return;
     // Answered with `poked` or an error; a connection that drops takes the rest along.
-    if (this.pokesSent.size >= 16) this.pokesSent.clear();
+    if (this.pokesSent.size >= 16) this.pokesSent.delete(this.pokesSent.keys().next().value!);
     this.pokesSent.set(id, user);
   }
 

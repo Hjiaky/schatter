@@ -169,7 +169,10 @@ a message, passes it to every connection of `to` as `poke {from, id, ts,
 text, sig}` and answers the sender with `poked {id}`. It is not stored, not
 logged and told to nobody else. Only someone online can be poked; a
 receiver who blocked the sender is not reached, and the sender is told it
-cannot be delivered, as with a message. The client rings twice, shows the
+cannot be delivered, as with a message. Whoever takes no new conversations
+(`dm_policy` `nobody`) takes pokes only from people they already have one
+with: a poke carries words like a message. The text keeps what belongs to
+writing (joiners, direction marks) and nothing that turns it around. The client rings twice, shows the
 poke until it is dismissed and, with the window in the background, sends a
 system notification.
 

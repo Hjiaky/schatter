@@ -45,6 +45,7 @@ export default {
   'people.poke.placeholder': 'Say why (optional)',
   'people.poke.send': 'Poke',
   'people.poke.sent': 'You poked {name}.',
+  'people.poke.badText': 'A poke is one line, without characters that turn the text around.',
   'people.poke.failed': 'Could not poke {name}: {reason}',
   'people.poke.title': '{name} pokes you · {server}',
   'people.poke.titleHere': '{name} pokes you',
