@@ -4,7 +4,8 @@ const de: Record<keyof typeof en, string> = {
   'voice.stage.label': 'Geteilte Bildschirme',
 
   'voice.tile.waiting': 'Warte auf den Bildschirm',
-  'voice.tile.volume': 'Lautstärke des Bildschirms von {name}',
+  'voice.tile.volume': 'Lautstärke des Bildschirms von {name}: {percent} %',
+  'voice.tile.percent': '{percent} %',
   'voice.tile.unmuteLabel': 'Ton des Bildschirms von {name} einschalten',
   'voice.tile.muteLabel': 'Ton des Bildschirms von {name} ausschalten',
   'voice.tile.unmute': 'Ton einschalten',

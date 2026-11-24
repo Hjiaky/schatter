@@ -981,6 +981,45 @@ try {
     throw new Error(`the sound of a screen arrives in one channel: left ${sides.left}, right ${sides.right}`);
   step('the sound of a shared screen keeps its left and right');
 
+  // Turned up past 100 %: the choice is kept, and the sound arrives that much louder than it came.
+  const screenSound = (page, id) =>
+    page.evaluate(async (id) => {
+      const voice = window.__schatter.voice;
+      const boost = voice.screenBoosts.get(id);
+      const video = document.querySelector(`[data-testid="screen-tile-${id}"] video`);
+      const state = {
+        kept: JSON.parse(localStorage.getItem('schatter.settings')).screenVolumes?.[id],
+        element: video.muted ? 0 : video.volume,
+        gain: null,
+      };
+      if (!boost) return state;
+      // Before and after the gain node, heard at the same moments.
+      const ears = [boost.source, boost.gain].map((node) => {
+        const ear = voice.ctx.createAnalyser();
+        node.connect(ear);
+        return ear;
+      });
+      await new Promise((r) => setTimeout(r, 300));
+      const [came, plays] = ears.map((ear) => {
+        const data = new Float32Array(ear.fftSize);
+        ear.getFloatTimeDomainData(data);
+        return Math.sqrt(data.reduce((sum, v) => sum + v * v, 0) / data.length);
+      });
+      boost.source.disconnect(ears[0]);
+      boost.gain.disconnect(ears[1]);
+      return came > 0.01 ? { ...state, gain: plays / came } : null;
+    }, id);
+  await tile(gus, oliviaId).hover();
+  await gus.getByTestId(`screen-volume-${oliviaId}`).fill('150');
+  const loud = await waitFor('the sound of the screen, turned up', () => screenSound(gus, oliviaId));
+  if (loud.kept !== 1.5 || loud.element !== 0 || !(Math.abs(loud.gain - 1.5) < 0.05))
+    throw new Error(`a screen at 150 % is not kept and played at that: ${JSON.stringify(loud)}`);
+  await gus.getByTestId(`screen-volume-${oliviaId}`).fill('100');
+  const usual = await screenSound(gus, oliviaId);
+  if (usual.kept !== 1 || usual.element !== 1 || usual.gain !== null)
+    throw new Error(`a screen back at 100 % does not play as it came: ${JSON.stringify(usual)}`);
+  step('the sound of a shared screen can be turned up past 100 %');
+
   await mei.getByTestId(`screen-watch-${oliviaId}`).click();
   await playing(mei, oliviaId);
   step('a second viewer joining later gets the picture too');

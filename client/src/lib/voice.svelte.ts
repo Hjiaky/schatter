@@ -21,6 +21,13 @@ interface Remote {
   boost: GainNode | null;
 }
 
+/** The sound of a watched screen while it is turned up past 100 %. */
+interface ScreenBoost {
+  stream: MediaStream;
+  source: MediaStreamAudioSourceNode;
+  gain: GainNode;
+}
+
 /**
  * The microphone on its way out: through the voice gate when the browser can
  * run one, straight from the device otherwise.
@@ -309,6 +316,8 @@ export class Voice {
   private rewatch: string[] = [];
   /** Every screen stream the connection has delivered, watched or not. */
   private knownScreens = new Map<string, MediaStream>();
+  /** Watched screens turned up past 100 %, by user: the tile's element is silent and this plays instead. */
+  private screenBoosts = new Map<string, ScreenBoost>();
 
   constructor(settings: Settings) {
     this.settings = settings;
@@ -563,8 +572,54 @@ export class Voice {
   }
 
   setScreenVolume(user: string, volume: number): void {
-    this.settings.data.screenVolumes[user] = Math.min(1, Math.max(0, volume));
+    this.settings.data.screenVolumes[user] = Math.min(MAX_VOLUME, Math.max(0, volume));
     this.settings.save();
+  }
+
+  /**
+   * Plays the sound of a watched screen through `el`, its tile's element, as loud as was set for
+   * it; `muted` is the tile's own switch. As with a voice (`applyVolume`), past 100 % the sound
+   * goes through a gain node, and the element stays attached and muted.
+   */
+  playScreen(user: string, el: HTMLMediaElement, muted: boolean): void {
+    const v = this.settings.screenVolumeOf(user);
+    // Deafening silences shared sound as well as voices.
+    const silent = muted || this.deafened;
+    const stream = this.screens[user];
+    let boost = this.screenBoosts.get(user);
+    if (boost && (v <= 1 || boost.stream !== stream)) {
+      this.dropScreenBoost(user);
+      boost = undefined;
+    }
+    if (!boost && v > 1 && stream && this.screenHasAudio[user]) {
+      const ctx = this.ensureContext();
+      try {
+        if (ctx) {
+          boost = { stream, source: ctx.createMediaStreamSource(stream), gain: ctx.createGain() };
+          boost.source.connect(boost.gain).connect(ctx.destination);
+          this.screenBoosts.set(user, boost);
+        }
+      } catch {
+        // No way to turn it up here: it plays at 100 %.
+        boost = undefined;
+      }
+    }
+    if (boost) {
+      // ponytail: no limiter, as for a voice: loud sound at 200 % clips; add a DynamicsCompressorNode if that is heard.
+      boost.gain.gain.value = silent ? 0 : v;
+      el.muted = true;
+      return;
+    }
+    el.volume = Math.min(1, v);
+    el.muted = silent;
+  }
+
+  private dropScreenBoost(user: string): void {
+    const boost = this.screenBoosts.get(user);
+    if (!boost) return;
+    this.screenBoosts.delete(user);
+    boost.source.disconnect();
+    boost.gain.disconnect();
   }
 
   /**
@@ -1032,6 +1087,7 @@ export class Voice {
     this.screens = {};
     this.screenHasAudio = {};
     this.knownScreens.clear();
+    for (const user of [...this.screenBoosts.keys()]) this.dropScreenBoost(user);
     this.screenAccepts = null;
     this.notice = null;
     if (this.pc) {
@@ -1146,6 +1202,7 @@ export class Voice {
   private unwatchLocal(user: string): void {
     delete this.watching[user];
     delete this.screenHasAudio[user];
+    this.dropScreenBoost(user);
     if (user in this.screens) {
       const { [user]: _gone, ...rest } = this.screens;
       this.screens = rest;
