@@ -57,11 +57,23 @@ export function loadJson<T>(key: string, fallback: T): T {
   }
 }
 
-export function saveJson(key: string, value: unknown): void {
+/** Whether it was stored. */
+export function saveJson(key: string, value: unknown): boolean {
   try {
     localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
     // Storage full or blocked: the app keeps working for this session.
+    return false;
+  }
+}
+
+/** Lets go of something kept under a key that is no longer used. */
+export function forgetJson(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // Storage blocked: there is nothing to let go of.
   }
 }
 

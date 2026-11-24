@@ -1,8 +1,10 @@
 import { i18n, t, type Key } from './i18n.svelte';
 import { type Accent, THEMES } from './themes';
-import { loadJson, saveJson } from './util';
+import { forgetJson, loadJson, saveJson } from './util';
 
 const KEY = 'schatter.settings';
+/** Where the member list kept whether it is open, before every fold was kept in the settings. */
+const OLD_MEMBERS_KEY = 'schatter.members';
 
 /** `vad`: only while speaking. `open`: always. `ptt`: only while the key is held. */
 export type VoiceMode = 'vad' | 'open' | 'ptt';
@@ -42,6 +44,8 @@ export interface SettingsData {
   cueVolume: number;
   /** People without a picture get a small face that talks, instead of their initials. */
   faces: boolean;
+  /** The member list beside the chat is folded away (on a wide screen; a narrow one opens it as a drawer). */
+  membersFolded: boolean;
   /** The server's picture above the channel list is folded away. */
   bannerFolded: boolean;
   /** The list of direct messages is folded away, and the list of archived ones. */
@@ -98,6 +102,7 @@ const defaults: SettingsData = {
   sounds: true,
   cueVolume: 0.6,
   faces: true,
+  membersFolded: false,
   bannerFolded: false,
   dmsFolded: false,
   archiveFolded: true,
@@ -150,6 +155,9 @@ export interface ScreenProfile {
 function load(): SettingsData {
   const stored = loadJson<Partial<SettingsData>>(KEY, {});
   const data = { ...defaults, ...stored };
+  // Whoever folded the member list while that was kept under its own key keeps it folded. The
+  // old key goes once the settings are stored with what it said (`save`).
+  if (stored.membersFolded === undefined && loadJson<unknown>(OLD_MEMBERS_KEY, true) === false) data.membersFolded = true;
   // Before games had a frame rate of their own, a share that stays smooth used the one there was:
   // whoever picked it keeps it.
   if (stored.screenGameFps === undefined && stored.screenHint === 'motion' && stored.screenFps) {
@@ -184,7 +192,7 @@ export class Settings {
 
   save(): void {
     i18n.use(this.data.language);
-    saveJson(KEY, $state.snapshot(this.data));
+    if (saveJson(KEY, $state.snapshot(this.data))) forgetJson(OLD_MEMBERS_KEY);
   }
 
   volumeOf(user: string): number {

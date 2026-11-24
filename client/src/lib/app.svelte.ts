@@ -49,8 +49,6 @@ export class App {
   focused = $state(typeof document !== 'undefined' ? document.hasFocus() : true);
   /** Which side panel is open as an overlay on narrow screens. */
   drawer = $state<'none' | 'nav' | 'members'>('none');
-  /** Whether the member list is shown on wide screens. */
-  membersOpen = $state(loadJson<boolean>('schatter.members', true));
   started = false;
 
   private hooks: ConnHooks = {
@@ -293,12 +291,13 @@ export class App {
     this.drawer = 'none';
   }
 
+  /** On a narrow screen the member list is a drawer; on a wide one it folds away, and stays so (the settings keep it). */
   toggleMembers(): void {
     if (window.matchMedia('(max-width: 1040px)').matches) {
       this.drawer = this.drawer === 'members' ? 'none' : 'members';
     } else {
-      this.membersOpen = !this.membersOpen;
-      saveJson('schatter.members', this.membersOpen);
+      this.settings.data.membersFolded = !this.settings.data.membersFolded;
+      this.settings.save();
     }
   }
 
