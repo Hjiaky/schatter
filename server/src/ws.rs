@@ -19,9 +19,14 @@ use crate::files::Refused;
 use crate::proto::*;
 use crate::voice::SessionId;
 
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
+/// What a client has for logging in, from opening the WebSocket to its
+/// `auth`. The TLS handshake before it has a limit of its own in `limits.rs`.
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(20);
 const PING_INTERVAL: Duration = Duration::from_secs(25);
-const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+/// The longest a connection may go without a frame from the client. The
+/// idle time in `limits.rs` is shorter but counts bytes in either direction,
+/// and the pings written here keep it from running out.
+const SILENCE_TIMEOUT: Duration = Duration::from_secs(90);
 
 type Sink = SplitSink<WebSocket, WsMessage>;
 type Stream = SplitStream<WebSocket>;
@@ -97,7 +102,7 @@ const MAX_REF_LEN: usize = 64;
 pub async fn handle(app: Arc<App>, socket: WebSocket, ip: Option<IpAddr>) {
     let (mut sink, mut stream) = socket.split();
 
-    let asked = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(&app, &mut sink, &mut stream));
+    let asked = tokio::time::timeout(LOGIN_TIMEOUT, handshake(&app, &mut sink, &mut stream));
     let Ok(Ok(Some(asking))) = asked.await else {
         let _ = sink.close().await;
         return;
@@ -296,7 +301,7 @@ enum Incoming {
 async fn next_frame(stream: &mut Stream) -> Option<Incoming> {
     // Clients answer our pings, so silence this long means the peer is
     // gone and the connection is only holding resources.
-    let frame = tokio::time::timeout(IDLE_TIMEOUT, stream.next())
+    let frame = tokio::time::timeout(SILENCE_TIMEOUT, stream.next())
         .await
         .ok()?;
     match frame? {
@@ -389,9 +394,9 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Member> {
         return Err(Reject::bad("Invalid host."));
     }
     // Binding the signature to our host stops another server from relaying
-    // this login to us.
+    // this login to us. With several domains, each of them is our host.
     if let Some(expected) = app.cfg.public_host()
-        && !host.eq_ignore_ascii_case(expected)
+        && !app.cfg.is_own_host(host)
     {
         return Err(Reject::new(
             "bad_signature",
@@ -439,7 +444,8 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Member> {
     let mut member = match existing {
         Some(member) => member,
         None => {
-            let name = clean_name(name, MAX_NAME_LEN).ok_or_else(|| Reject::bad(BAD_NAME))?;
+            let name = clean_name(name, MAX_NAME_LEN)
+                .ok_or_else(|| bad_name(name, "Names", MAX_NAME_LEN))?;
             // Someone who left comes back the way a stranger gets in.
             let mut invited_by = None;
             if !claims_ownership && app.cfg.open && !app.admit_new_identity(ip) {
@@ -470,6 +476,11 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Member> {
     };
 
     if claims_ownership {
+        // The link was looked at above and letting someone in is one turn,
+        // so no other login can have used it since. Only `--reset-owner`,
+        // which is another process, can have replaced it in between: then
+        // a newcomer is refused here and has been admitted above (see
+        // "Known gaps" in the architecture document).
         if !app
             .db
             .claim_ownership(user, claim.as_deref().unwrap_or_default())?
@@ -1136,6 +1147,27 @@ impl Conn {
                 self.send_dm_settings()
             }
 
+            ClientMsg::DmArchive { channel, on, seq } => {
+                self.limit(&self.budgets.prefs)?;
+                // Whether it is theirs is read from the database. Anything
+                // else, a channel or nothing at all, is not there for them.
+                if !auth::is_hex(&channel, auth::DM_CHANNEL_ID_LEN)
+                    || app.db.dm(&channel, &self.user)?.is_none()
+                {
+                    return Err(Reject::not_found("Channel"));
+                }
+                // Whatever number is named, the mark ends at the newest
+                // message of the conversation. Only a change is told, and
+                // only to the member's own connections.
+                let upto = on.then(|| seq.unwrap_or(i64::MAX));
+                if app.db.set_dm_archived(&channel, &self.user, upto)?
+                    && let Some(dm) = app.db.dm(&channel, &self.user)?
+                {
+                    app.send_to_user(&self.user, &ServerMsg::Dm { dm });
+                }
+                Ok(())
+            }
+
             ClientMsg::AclGet { channel } => {
                 require(&me, Role::Admin)?;
                 if !channel.is_empty() {
@@ -1192,7 +1224,8 @@ impl Conn {
             ClientMsg::SetName { name } => {
                 self.limit(&self.budgets.profile)?;
                 active(&me)?;
-                let name = clean_name(&name, MAX_NAME_LEN).ok_or_else(|| Reject::bad(BAD_NAME))?;
+                let name = clean_name(&name, MAX_NAME_LEN)
+                    .ok_or_else(|| bad_name(&name, "Names", MAX_NAME_LEN))?;
                 app.db.set_user_name(&self.user, &name)?;
                 self.broadcast_member(&self.user)
             }
@@ -1254,8 +1287,12 @@ impl Conn {
             ClientMsg::ScreenStart { audio } => (|| {
                 self.limit(&self.budgets.voice)?;
                 active(&me)?;
+                // Nothing a silenced member sends is passed on: their share
+                // would be announced to everyone and shown to nobody.
                 if let Some(channel) = app.voice_channel_of(&self.user)
-                    && !app.allowed(&me, Perm::Share, &channel)
+                    && (!app.allowed(&me, Perm::Share, &channel)
+                        || !app.allowed(&me, Perm::Speak, &channel)
+                        || app.voice_silenced(&self.user))
                 {
                     return Err(Reject::forbidden());
                 }
@@ -1648,7 +1685,11 @@ impl Conn {
                 if until.is_none() && target.muted_until.is_none() {
                     return Err(Reject::bad("They are not timed out."));
                 }
-                if until.is_some_and(|until| until <= now || until - now > MAX_TIMEOUT_MS) {
+                // The end is a time on the moderator's clock. The longest
+                // timeout from a clock that runs a little ahead is still
+                // the longest, so the check gives an hour.
+                let most = MAX_TIMEOUT_MS + TIMEOUT_SLACK_MS;
+                if until.is_some_and(|until| until <= now || until - now > most) {
                     return Err(Reject::bad("A timeout lasts at most 28 days."));
                 }
                 if self
@@ -1829,7 +1870,7 @@ impl Conn {
                     return Err(Reject::bad("Conversations are not created this way."));
                 }
                 let name = clean_name(&name, MAX_CHANNEL_NAME_LEN)
-                    .ok_or_else(|| Reject::bad("Channel names must be 1–48 characters."))?;
+                    .ok_or_else(|| bad_name(&name, "Channel names", MAX_CHANNEL_NAME_LEN))?;
                 if app.db.channel_count()? >= MAX_CHANNELS {
                     return Err(Reject::bad(format!(
                         "A server has at most {MAX_CHANNELS} channels."
@@ -1866,10 +1907,11 @@ impl Conn {
                 require(me, Role::Admin)?;
                 let current = self.managed(&id)?;
                 let name = match name {
-                    Some(name) => Some(
-                        clean_name(&name, MAX_CHANNEL_NAME_LEN)
-                            .ok_or_else(|| Reject::bad("Channel names must be 1–48 characters."))?,
-                    ),
+                    Some(name) => {
+                        Some(clean_name(&name, MAX_CHANNEL_NAME_LEN).ok_or_else(|| {
+                            bad_name(&name, "Channel names", MAX_CHANNEL_NAME_LEN)
+                        })?)
+                    }
                     None => None,
                 };
                 let topic = topic.map(|t| t.trim().to_owned());
@@ -1929,7 +1971,7 @@ impl Conn {
             Action::GroupCreate { name, color } => {
                 require(me, Role::Admin)?;
                 let name = clean_name(&name, MAX_NAME_LEN)
-                    .ok_or_else(|| Reject::bad("Group names must be 1–32 characters."))?;
+                    .ok_or_else(|| bad_name(&name, "Group names", MAX_NAME_LEN))?;
                 check_color(color.as_deref())?;
                 if app.db.groups()?.len() >= MAX_GROUPS {
                     return Err(Reject::bad(format!(
@@ -1952,7 +1994,7 @@ impl Conn {
                 let name = match name {
                     Some(name) => Some(
                         clean_name(&name, MAX_NAME_LEN)
-                            .ok_or_else(|| Reject::bad("Group names must be 1–32 characters."))?,
+                            .ok_or_else(|| bad_name(&name, "Group names", MAX_NAME_LEN))?,
                     ),
                     None => None,
                 };
@@ -2015,6 +2057,14 @@ impl Conn {
             Action::ChannelDelete { id } => {
                 require(me, Role::Admin)?;
                 self.managed(&id)?;
+                // A voice channel is emptied first, while those who see it
+                // can still be told who left. So what the commit could
+                // still refuse this for, an id that stands for another
+                // action, is asked before: a refusal must not have thrown
+                // everyone out on its way.
+                if app.db.audit_entry(audit.id)?.is_some() {
+                    return Err(Reject::bad("Duplicate action id."));
+                }
                 app.voice_close_channel(&id);
                 // Who could see it is told that it is gone; to the others it
                 // was never there.
@@ -2068,8 +2118,8 @@ impl Conn {
                 require(me, Role::Owner)?;
                 let name = match name {
                     Some(name) => Some(
-                        clean_name(&name, MAX_CHANNEL_NAME_LEN)
-                            .ok_or_else(|| Reject::bad("Server names must be 1–48 characters."))?,
+                        clean_name(&name, MAX_SERVER_NAME_LEN)
+                            .ok_or_else(|| bad_name(&name, "Server names", MAX_SERVER_NAME_LEN))?,
                     ),
                     None => None,
                 };
@@ -2559,7 +2609,7 @@ fn sound_slots(app: &App) -> Result<SoundSlots> {
 /// the highest.
 fn check_sound(name: &str, color: Option<&str>, role: Role) -> Reply<(String, Role)> {
     let name = clean_name(name, MAX_NAME_LEN)
-        .ok_or_else(|| Reject::bad("Sound names must be 1–32 characters."))?;
+        .ok_or_else(|| bad_name(name, "Sound names", MAX_NAME_LEN))?;
     check_color(color)?;
     if role > Role::Admin {
         return Err(Reject::bad("A sound is for members, moderators or admins."));
@@ -2568,52 +2618,55 @@ fn check_sound(name: &str, color: Option<&str>, role: Role) -> Reply<(String, Ro
 }
 
 /// An uploaded sound: its hash, media type and the file itself.
+// ponytail: a sound of the soundboard comes the way a picture does: base64
+// in one frame, no larger than a picture (`MAX_AVATAR_LEN`), kept as a row
+// beside the pictures and outside the quota for files. Longer sounds
+// belong on the upload path of files (tickets, the store on disk, the
+// quota).
 fn check_sound_file(base64: &str) -> Reply<(String, &'static str, Vec<u8>)> {
-    use base64::Engine as _;
-    use sha2::Digest as _;
-    let refuse = || {
+    check_inline_file(base64, crate::media::audio, || {
         Reject::bad(format!(
             "A sound is an MP3, OGG, WAV, FLAC, M4A or WebM file of at most {} KB.",
             MAX_AVATAR_LEN / 1024
         ))
-    };
-    if base64.len() > MAX_AVATAR_LEN / 3 * 4 + 4 {
-        return Err(refuse());
-    }
-    let data = base64::engine::general_purpose::STANDARD
-        .decode(base64)
-        .map_err(|_| refuse())?;
-    match crate::media::audio(&data) {
-        Some(mime) if data.len() <= MAX_AVATAR_LEN => {
-            Ok((hex::encode(sha2::Sha256::digest(&data)), mime, data))
-        }
-        _ => Err(refuse()),
-    }
+    })
 }
 
 /// An uploaded picture: its hash, media type and the file itself, if it is
 /// a PNG, JPEG or GIF of acceptable size.
 fn check_image(base64: &str) -> Reply<(String, &'static str, Vec<u8>)> {
-    use base64::Engine as _;
-    use sha2::Digest as _;
-    let refuse = || {
+    let sides = 1..=MAX_AVATAR_SIDE;
+    let picture = |data: &[u8]| {
+        crate::media::probe(data)
+            .filter(|(_, w, h)| sides.contains(w) && sides.contains(h))
+            .map(|(mime, _, _)| mime)
+    };
+    check_inline_file(base64, picture, || {
         Reject::bad(format!(
             "A picture is a PNG, JPEG or GIF of at most {} KB and {MAX_AVATAR_SIDE} pixels a side.",
             MAX_AVATAR_LEN / 1024
         ))
-    };
+    })
+}
+
+/// A file that came as base64 inside a frame: its hash, its media type as
+/// `kind` finds it, and the file itself. If it is too large, not base64 or
+/// nothing `kind` knows, `refuse` says what would have been taken.
+fn check_inline_file(
+    base64: &str,
+    kind: impl FnOnce(&[u8]) -> Option<&'static str>,
+    refuse: impl Fn() -> Reject,
+) -> Reply<(String, &'static str, Vec<u8>)> {
+    use base64::Engine as _;
+    use sha2::Digest as _;
     if base64.len() > MAX_AVATAR_LEN / 3 * 4 + 4 {
         return Err(refuse());
     }
     let data = base64::engine::general_purpose::STANDARD
         .decode(base64)
         .map_err(|_| refuse())?;
-    match crate::media::probe(&data) {
-        Some((mime, w, h))
-            if data.len() <= MAX_AVATAR_LEN
-                && (1..=MAX_AVATAR_SIDE).contains(&w)
-                && (1..=MAX_AVATAR_SIDE).contains(&h) =>
-        {
+    match kind(&data) {
+        Some(mime) if data.len() <= MAX_AVATAR_LEN => {
             Ok((hex::encode(sha2::Sha256::digest(&data)), mime, data))
         }
         _ => Err(refuse()),
@@ -2911,12 +2964,22 @@ fn is_emoji(s: &str) -> bool {
         })
 }
 
-/// What someone is told whose name was not taken. It names the reason a
-/// person cannot see for themselves: an emoji made of several joined ones,
-/// or a script that writes with joiners, holds characters that are refused
-/// in names because they can make one name read as another.
-const BAD_NAME: &str = "Names are 1 to 32 characters, without invisible ones \
-                        (some emoji and some scripts contain them).";
+/// What someone is told whose name ([`clean_name`]) was not taken: the
+/// reason that holds, and not the length where the length is fine. An
+/// invisible character is the reason a person cannot see for themselves:
+/// an emoji made of several joined ones, or a script that writes with
+/// joiners, holds characters that are refused in names because they can
+/// make one name read as another. `what` is whose name: "Channel names".
+fn bad_name(given: &str, what: &str, max: usize) -> Reject {
+    let unseen = |c: char| c.is_control() || is_invisible(c);
+    if given.trim().chars().any(unseen) {
+        Reject::bad(format!(
+            "{what} cannot contain invisible characters (some emoji and some scripts have them)."
+        ))
+    } else {
+        Reject::bad(format!("{what} must be 1–{max} characters."))
+    }
+}
 
 /// Trims and validates a human-chosen name. Rejects control characters.
 fn clean_name(name: &str, max: usize) -> Option<String> {

@@ -12,6 +12,12 @@ use crate::proto::{
     MemberInfo, MemberName, Message, Reaction, ReactionCount, Role, Sound,
 };
 
+// ponytail: one connection behind a lock, and every query runs where it is
+// called, on the threads that also serve the connections. A query is short,
+// but while one runs, every other waits and a thread is held: enough people
+// asking for history at once are felt by everyone. The way up is a second
+// connection for reading (the journal mode allows it) and
+// `spawn_blocking` around what takes long.
 pub struct Db {
     conn: Mutex<Connection>,
 }
@@ -61,9 +67,14 @@ CREATE TABLE IF NOT EXISTS invites (
 "#;
 
 /// Schema migrations, applied in order; `PRAGMA user_version` is the number
-/// of the last one applied. Only ever append, and only additive changes
-/// (new tables, new nullable or defaulted columns): an older binary must
-/// still start on a migrated database so that a rollback works.
+/// of the last one applied. Only ever append: a script that has run
+/// somewhere is never changed. And only additive changes (new tables, new
+/// nullable or defaulted columns), so that what is kept means the same to
+/// every version that reads it. There is no way back through them. A binary
+/// refuses a database with a higher number than it knows (`migrate`), so
+/// going back to an older binary means putting back the copy the server
+/// made before it migrated (`backup_before_migration`), and losing what
+/// was written since.
 const MIGRATIONS: &[&str] = &[
     SCHEMA,
     // 2: former members, invite accountability, signed message metadata,
@@ -251,6 +262,11 @@ INSERT OR IGNORE INTO channel_acl (channel, perm, subject)
              AND b.subject NOT IN (SELECT 'u:' || id FROM users WHERE status != 'member'));
 DELETE FROM channel_acl
     WHERE subject IN (SELECT 'u:' || id FROM users WHERE status != 'member');
+"#,
+    // 13: a conversation one of its two members has put away. The value is
+    // the newest message they had of it then; no row is added for it.
+    r#"
+ALTER TABLE dm_members ADD COLUMN archived INTEGER;
 "#,
 ];
 
@@ -452,8 +468,6 @@ impl Db {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    // ---- files ----
-
     /// Bytes of all complete files, for the storage quota.
     pub fn storage_used(&self) -> Result<i64> {
         Ok(self
@@ -571,8 +585,6 @@ impl Db {
             .collect::<Result<_, _>>()?)
     }
 
-    // ---- meta ----
-
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn()
@@ -590,10 +602,8 @@ impl Db {
         Ok(())
     }
 
-    // ---- users ----
-
-    /// A current member. People who left are not members, see
-    /// [`Db::user_status`].
+    /// A current member. People who left are not members;
+    /// [`Db::member_info`] says what became of them.
     pub fn user(&self, id: &str) -> Result<Option<Member>> {
         Ok(self
             .conn()
@@ -602,15 +612,6 @@ impl Db {
                 [id],
                 row_to_member,
             )
-            .optional()?)
-    }
-
-    /// `member`, or why someone who once joined is not one anymore.
-    /// `None`: never seen.
-    pub fn user_status(&self, id: &str) -> Result<Option<String>> {
-        Ok(self
-            .conn()
-            .query_row("SELECT status FROM users WHERE id = ?1", [id], |r| r.get(0))
             .optional()?)
     }
 
@@ -837,8 +838,6 @@ impl Db {
             .optional()?)
     }
 
-    // ---- bans ----
-
     /// The ban on `id` that is in force. One that has run out is removed.
     pub fn active_ban(&self, id: &str) -> Result<Option<Ban>> {
         let conn = self.conn();
@@ -877,8 +876,6 @@ impl Db {
         let rows = stmt.query_map(params![now_ms(), crate::proto::MAX_LIST as i64], row_to_ban)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
-
-    // ---- audit log ----
 
     /// Up to `limit` entries older than `before`, newest first, and whether
     /// older ones exist.
@@ -970,8 +967,6 @@ impl Db {
             .optional()?)
     }
 
-    // ---- channels ----
-
     /// The channels as `user` sees them: with how far they have read and
     /// how many unread messages ping them.
     pub fn channels(&self, user: &str) -> Result<Vec<Channel>> {
@@ -1000,8 +995,6 @@ impl Db {
             .query_row([id], row_to_channel)
             .optional()?)
     }
-
-    // ---- direct messages ----
 
     /// The two members of a direct-message channel; empty for any other.
     pub fn dm_members(&self, channel: &str) -> Result<Vec<String>> {
@@ -1048,7 +1041,7 @@ impl Db {
             "SELECT mine.channel, theirs.user,
                     COALESCE((SELECT MAX(seq) FROM messages m
                               WHERE m.channel_id = mine.channel AND m.del_ts IS NULL), 0),
-                    rs.seq
+                    rs.seq, mine.archived
              FROM dm_members mine
              JOIN dm_members theirs ON theirs.channel = mine.channel AND theirs.user != mine.user
              LEFT JOIN read_state rs ON rs.user = mine.user AND rs.channel = mine.channel
@@ -1060,9 +1053,36 @@ impl Db {
                 peer: r.get(1)?,
                 last_seq: r.get(2)?,
                 read_seq: r.get(3)?,
+                archived: r.get(4)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Puts a conversation away for `user` (`upto`: the newest message they
+    /// have of it), or takes it out again (`None`). The mark is never past
+    /// the newest message there is in the conversation, deleted ones
+    /// included: those a client may have seen, and the newest message of
+    /// the whole server is nothing a member is told. Returns whether
+    /// anything changed: not if it already stood so, and not if `user` is
+    /// not part of the conversation.
+    pub fn set_dm_archived(&self, channel: &str, user: &str, upto: Option<i64>) -> Result<bool> {
+        let conn = self.conn();
+        let changed = match upto {
+            Some(seq) => conn.execute(
+                "UPDATE dm_members SET archived = MIN(?3, newest.seq)
+                 FROM (SELECT COALESCE(MAX(seq), 0) AS seq FROM messages
+                       WHERE channel_id = ?1) AS newest
+                 WHERE channel = ?1 AND user = ?2 AND archived IS NOT MIN(?3, newest.seq)",
+                params![channel, user, seq.max(0)],
+            )?,
+            None => conn.execute(
+                "UPDATE dm_members SET archived = NULL
+                 WHERE channel = ?1 AND user = ?2 AND archived IS NOT NULL",
+                [channel, user],
+            )?,
+        };
+        Ok(changed > 0)
     }
 
     pub fn set_block(&self, user: &str, blocked: &str, on: bool) -> Result<()> {
@@ -1107,8 +1127,6 @@ impl Db {
         )?;
         Ok(())
     }
-
-    // ---- access lists and groups ----
 
     /// The subjects that may do `perm` in `channel`: the channel's own
     /// list, else the server's default list (channel `""`). Empty: neither
@@ -1185,8 +1203,6 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    // ---- read state and notification settings ----
-
     /// Remembers how far `user` has read `channel`. It only moves forward,
     /// and not past what exists in that channel: the newest message of the
     /// whole server is nothing a member is told. Returns where it stands.
@@ -1233,8 +1249,6 @@ impl Db {
     pub fn insert_channel(&self, id: &str, name: &str, kind: ChannelKind) -> Result<Channel> {
         insert_channel(&self.conn(), id, name, kind)
     }
-
-    // ---- messages ----
 
     pub fn insert_message(&self, new: &NewMessage<'_>) -> Result<InsertMessage> {
         let at = now_ms();
@@ -1442,8 +1456,6 @@ impl Db {
         Ok(gone)
     }
 
-    // ---- reactions ----
-
     /// Adds or removes a reaction. `Ok(None)`: the message already has as
     /// many different emoji as it may. Otherwise whether anything changed.
     #[allow(clippy::too_many_arguments)]
@@ -1507,10 +1519,7 @@ impl Db {
         Ok(gone)
     }
 
-    // ---- invites ----
-
-    /// The invites: those that still work first, then newest first; at most
-    /// [`crate::proto::MAX_LIST`].
+    /// Whether there is an invite with this code, used up or not.
     pub fn invite_exists(&self, code: &str) -> Result<bool> {
         Ok(self
             .conn()
@@ -1555,16 +1564,6 @@ impl Db {
             |r| r.get(0),
         )?;
         Ok(usize::try_from(n).unwrap_or(0))
-    }
-
-    pub fn insert_invite(
-        &self,
-        code: &str,
-        created_by: &str,
-        max_uses: Option<u32>,
-        expires_at: Option<i64>,
-    ) -> Result<()> {
-        insert_invite(&self.conn(), code, created_by, max_uses, expires_at)
     }
 
     /// Atomically consumes one use of an invite. Returns whether it was valid.
@@ -1965,9 +1964,11 @@ pub fn drop_dead_invites(conn: &Connection, user: &str) -> Result<()> {
     Ok(())
 }
 
-/// Returns whether the invite existed.
-pub fn delete_invite(conn: &Connection, code: &str) -> Result<bool> {
-    Ok(conn.execute("DELETE FROM invites WHERE code = ?1", [code])? > 0)
+/// Says nothing about whether there was one: the caller has looked, with
+/// [`Db::invite_exists`], before anything was logged.
+pub fn delete_invite(conn: &Connection, code: &str) -> Result<()> {
+    conn.execute("DELETE FROM invites WHERE code = ?1", [code])?;
+    Ok(())
 }
 
 pub fn insert_channel(
@@ -2068,7 +2069,10 @@ fn migrate(conn: &mut Connection, path: Option<&Path>, migrations: &[&str]) -> R
 }
 
 /// One copy of the database as it was, next to it, kept until the operator
-/// removes it. An existing copy is left alone: it is the older state.
+/// removes it: the database's name with `.pre-v{latest}` added, where
+/// `latest` is the schema version being migrated to (`schatter.db.pre-v9`,
+/// say, in the data directory). An existing copy is left alone: it is the
+/// older state. This copy is what a rollback restores.
 fn backup_before_migration(conn: &Connection, path: &Path, latest: usize) -> Result<()> {
     let mut name = path.as_os_str().to_owned();
     name.push(format!(".pre-v{latest}"));
@@ -2479,7 +2483,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.user("u").unwrap().unwrap().name, "Ada");
-        assert_eq!(db.user_status("u").unwrap().as_deref(), Some("member"));
+        assert_eq!(db.member_info("u").unwrap().unwrap().status, "member");
         let version: u32 = db
             .conn()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -2511,6 +2515,44 @@ mod tests {
             .unwrap();
         let refused = Db::open(&path).err().unwrap().to_string();
         assert!(refused.contains("newer Schatter"), "{refused}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What a rollback is: the binary from before does not take the
+    /// migrated database, and does take the copy made before migrating.
+    #[test]
+    fn the_previous_binary_starts_on_the_copy_not_on_the_migrated_database() {
+        let dir =
+            std::env::temp_dir().join(format!("schatter-db-{}", crate::auth::random_hex::<8>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("schatter.db");
+
+        // A binary that knew one migration less wrote this.
+        let previous = &MIGRATIONS[..MIGRATIONS.len() - 1];
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            migrate(&mut conn, Some(&path), previous).unwrap();
+            conn.execute(
+                "INSERT INTO users (id, name, role, joined_at) VALUES ('u', 'Ada', 'owner', 1)",
+                [],
+            )
+            .unwrap();
+        }
+        drop(Db::open(&path).unwrap());
+
+        let mut migrated = Connection::open(&path).unwrap();
+        let refused = migrate(&mut migrated, Some(&path), previous)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("newer Schatter"), "{refused}");
+
+        let copy = dir.join(format!("schatter.db.pre-v{}", MIGRATIONS.len()));
+        let mut restored = Connection::open(&copy).unwrap();
+        migrate(&mut restored, Some(&copy), previous).unwrap();
+        let name: String = restored
+            .query_row("SELECT name FROM users", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(name, "Ada");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2567,15 +2609,14 @@ mod tests {
     #[test]
     fn invites_respect_use_limits_and_expiry() {
         let db = Db::in_memory().unwrap();
-        db.insert_invite("once", "u", Some(1), None).unwrap();
+        insert_invite(&db.conn(), "once", "u", Some(1), None).unwrap();
         assert!(db.redeem_invite("once").unwrap());
         assert!(!db.redeem_invite("once").unwrap());
 
-        db.insert_invite("expired", "u", None, Some(now_ms() - 1))
-            .unwrap();
+        insert_invite(&db.conn(), "expired", "u", None, Some(now_ms() - 1)).unwrap();
         assert!(!db.redeem_invite("expired").unwrap());
 
-        db.insert_invite("forever", "u", None, None).unwrap();
+        insert_invite(&db.conn(), "forever", "u", None, None).unwrap();
         assert!(db.redeem_invite("forever").unwrap());
         assert!(db.redeem_invite("forever").unwrap());
         assert!(!db.redeem_invite("nope").unwrap());

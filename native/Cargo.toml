@@ -3,7 +3,7 @@ resolver = "2"
 members = [".", "crates/audio", "crates/video", "crates/input", "crates/gate"]
 
 [workspace.package]
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/hjiaky/schatter"
@@ -36,7 +36,21 @@ image = { version = "0.25", default-features = false }
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tokio = { version = "1", features = ["rt", "macros", "net", "sync", "time"] }
+# Sounds of the soundboard, in what the server takes (Opus goes to libopus).
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "wav", "flac", "vorbis", "ogg", "mkv", "isomp4", "aac", "pcm"] }
+opus = "0.4"
+
+# Keys that work while another program has the focus.
+global-hotkey = "0.10"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+# The tray: a StatusNotifierItem on D-Bus.
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
 
 [profile.release]
 overflow-checks = true

@@ -1,4 +1,5 @@
 import { dateFormat, formatNumber, t } from './i18n.svelte';
+import { nameProblem } from './protocol';
 
 /** One place after the point, or after the comma where the language writes one. */
 export const ONE_DECIMAL = { minimumFractionDigits: 1, maximumFractionDigits: 1 };
@@ -56,11 +57,23 @@ export function loadJson<T>(key: string, fallback: T): T {
   }
 }
 
-export function saveJson(key: string, value: unknown): void {
+/** Whether it was stored. */
+export function saveJson(key: string, value: unknown): boolean {
   try {
     localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
     // Storage full or blocked: the app keeps working for this session.
+    return false;
+  }
+}
+
+/** Lets go of something kept under a key that is no longer used. */
+export function forgetJson(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // Storage blocked: there is nothing to let go of.
   }
 }
 
@@ -120,9 +133,24 @@ export function settle(control: HTMLInputElement | HTMLSelectElement, known: () 
   }, 1500);
 }
 
-export function cleanName(raw: string, max: number): string {
+/** A name as it is sent: line breaks and other control characters become spaces, a run of spaces one, none at the ends. */
+export function cleanName(raw: string): string {
   // eslint-disable-next-line no-control-regex
-  return raw.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+  return raw.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/** What to tell someone whose name a server that allows `max` characters would refuse, or null where it takes it. */
+export function nameError(name: string, max: number): string | null {
+  switch (nameProblem(name, max)) {
+    case 'empty':
+      return t('core.name.empty');
+    case 'long':
+      return t('core.name.long', { max });
+    case 'invisible':
+      return t('core.name.invisible');
+    default:
+      return null;
+  }
 }
 
 // Dates are written the way the chosen language writes them, not the way the browser's does.

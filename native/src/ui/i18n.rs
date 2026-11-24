@@ -1,0 +1,250 @@
+//! The window's words, in English and German: the web client's tables
+//! (read at build time, see `build.rs`) and this program's own
+//! (`locales/*.ts`). A text is looked up where it is shown, so a change of
+//! language shows at once.
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+mod words {
+    include!(concat!(env!("OUT_DIR"), "/words.rs"));
+}
+
+/// The languages one can pick, each under its own name.
+pub const LOCALES: [(&str, &str); 2] = [("en", "English"), ("de", "Deutsch")];
+
+static LANGUAGE: AtomicU8 = AtomicU8::new(0);
+
+/// Takes the setting: a language, or `system` (or anything else) for the
+/// first of the system's languages there are words for.
+pub fn use_language(choice: &str) {
+    let id = if LOCALES.iter().any(|(id, _)| *id == choice) {
+        choice.to_owned()
+    } else {
+        system()
+    };
+    LANGUAGE.store(u8::from(id == "de"), Ordering::Relaxed);
+}
+
+/// The language in use.
+pub fn language() -> &'static str {
+    if LANGUAGE.load(Ordering::Relaxed) == 1 {
+        "de"
+    } else {
+        "en"
+    }
+}
+
+fn system() -> String {
+    for var in ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(value) = std::env::var(var) {
+            for tag in value.split(':') {
+                let base = tag
+                    .split(['_', '-', '.', '@'])
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if LOCALES.iter().any(|(id, _)| *id == base) {
+                    return base;
+                }
+            }
+        }
+    }
+    "en".into()
+}
+
+fn table(language: &str) -> &'static [(&'static str, &'static str)] {
+    if language == "de" {
+        words::DE
+    } else {
+        words::EN
+    }
+}
+
+fn find(table: &[(&'static str, &'static str)], key: &str) -> Option<&'static str> {
+    table
+        .binary_search_by(|(k, _)| (*k).cmp(key))
+        .ok()
+        .map(|at| table[at].1)
+}
+
+/// Whether there are words under `key` in English.
+#[cfg(test)]
+pub fn exists(key: &str) -> bool {
+    find(words::EN, key).is_some()
+}
+
+/// The text under `key` in the language in use; English where it has none,
+/// the key where neither has.
+pub fn t(key: &str) -> String {
+    find(table(language()), key)
+        .or_else(|| find(words::EN, key))
+        .unwrap_or(key)
+        .to_owned()
+}
+
+/// [`t`] with `{name}` filled in from `params`.
+pub fn tp(key: &str, params: &[(&str, &str)]) -> String {
+    fill(&t(key), params)
+}
+
+/// The text for `count` things: `key_one` or `key_other`, as English and
+/// German count, with `{count}` filled in.
+pub fn tn(key: &str, count: i64, params: &[(&str, &str)]) -> String {
+    let form = if count == 1 { "_one" } else { "_other" };
+    let n = count.to_string();
+    let mut all = vec![("count", n.as_str())];
+    all.extend_from_slice(params);
+    fill(&t(&format!("{key}{form}")), &all)
+}
+
+fn fill(text: &str, params: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        match after.find('}') {
+            Some(close)
+                if after[..close]
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+            {
+                let name = &after[..close];
+                match params.iter().find(|(k, _)| *k == name) {
+                    Some((_, value)) => out.push_str(value),
+                    None => {
+                        out.push('{');
+                        out.push_str(name);
+                        out.push('}');
+                    }
+                }
+                rest = &after[close + 1..];
+            }
+            _ => {
+                out.push('{');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The text under `key` with the markup it names left out, the words kept.
+pub fn untagged(key: &str) -> String {
+    parts(&t(key)).into_iter().map(|(_, text)| text).collect()
+}
+
+/// A text cut where it names markup, `Read <link>the rules</link>.`: the
+/// parts, each with the tag it stands in (`None`: plain words).
+pub fn parts(text: &str) -> Vec<(Option<String>, String)> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('<') {
+        let after = &rest[open + 1..];
+        let Some(end) = after.find('>') else { break };
+        let tag = &after[..end];
+        if tag.is_empty() || !tag.chars().all(|c| c.is_ascii_alphanumeric()) {
+            out.push((None, rest[..open + 1].to_owned()));
+            rest = after;
+            continue;
+        }
+        let closing = format!("</{tag}>");
+        let inner_start = &after[end + 1..];
+        let Some(close) = inner_start.find(&closing) else {
+            break;
+        };
+        if open > 0 {
+            out.push((None, rest[..open].to_owned()));
+        }
+        out.push((Some(tag.to_owned()), inner_start[..close].to_owned()));
+        rest = &inner_start[close + closing.len()..];
+    }
+    if !rest.is_empty() {
+        out.push((None, rest.to_owned()));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_languages_have_the_words() {
+        assert!(!words::EN.is_empty());
+        assert!(words::EN.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(words::DE.windows(2).all(|w| w[0].0 < w[1].0));
+        // Every word this program uses is there, in English and in German.
+        let mut missing = Vec::new();
+        for (key, _) in words::EN {
+            if find(words::DE, key).is_none() {
+                missing.push(*key);
+            }
+        }
+        assert!(missing.is_empty(), "no German for {missing:?}");
+    }
+
+    #[test]
+    fn every_key_the_window_asks_for_is_there() {
+        // Keys are written as string literals in calls of t, tp and tn.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut missing = Vec::new();
+        let mut stack = vec![dir];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|x| x != "rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                for call in ["t(\"", "tp(\"", "tn(\""] {
+                    for (at, _) in text.match_indices(call) {
+                        // Not part of a longer name (`hint("`).
+                        let before = text[..at].chars().next_back();
+                        if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                            continue;
+                        }
+                        let rest = &text[at + call.len()..];
+                        let Some(end) = rest.find('"') else { continue };
+                        let key = &rest[..end];
+                        let known = if call == "tn(\"" {
+                            exists(&format!("{key}_one")) && exists(&format!("{key}_other"))
+                        } else {
+                            exists(key)
+                        };
+                        if !known && !key.contains('{') {
+                            missing.push(format!("{}: {key}", path.display()));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "no words for {missing:#?}");
+    }
+
+    #[test]
+    fn placeholders_and_plurals() {
+        assert_eq!(fill("Hi {name}, {x}", &[("name", "Mo")]), "Hi Mo, {x}");
+        assert_eq!(fill("{ open", &[]), "{ open");
+        assert_eq!(fill("a {b c} d", &[]), "a {b c} d");
+        let parts = parts("Read <link>the rules</link> first.");
+        assert_eq!(
+            parts,
+            vec![
+                (None, "Read ".into()),
+                (Some("link".into()), "the rules".into()),
+                (None, " first.".into())
+            ]
+        );
+        assert_eq!(parts_of("a < b"), vec![(None, "a < b".to_owned())]);
+    }
+
+    fn parts_of(s: &str) -> Vec<(Option<String>, String)> {
+        parts(s)
+    }
+}

@@ -358,6 +358,9 @@ pub struct ServerInfo {
     pub icon: Option<String>,
     #[serde(default)]
     pub desktop: Option<serde_json::Value>,
+    /// The native client's packages, as `desktop` lists the desktop app's.
+    #[serde(default)]
+    pub native: Option<serde_json::Value>,
 }
 
 impl ServerInfo {
@@ -669,8 +672,13 @@ pub struct VoiceState {
     pub deafened: bool,
     #[serde(default)]
     pub screen: bool,
+    /// Muted by a moderator: nothing they send is passed on.
     #[serde(default)]
     pub gagged: bool,
+    /// In a channel where they may not speak: nothing they send is passed
+    /// on either. (Servers from before this field said so with `gagged`.)
+    #[serde(default)]
+    pub listen_only: bool,
     #[serde(default)]
     pub viewers: Vec<String>,
 }

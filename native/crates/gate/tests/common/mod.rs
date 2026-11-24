@@ -87,6 +87,7 @@ pub fn voice(sensitivity: u8) -> Settings {
         mode: Mode::Voice,
         sensitivity,
         clean: true,
+        level: true,
     }
 }
 

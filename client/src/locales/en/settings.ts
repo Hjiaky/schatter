@@ -53,6 +53,8 @@ export default {
     'Speak: the bar should pass the slider and change colour. Typing may pass the slider too, but only a voice keeps the microphone open.',
   'settings.voice.levelNoise':
     'Speak: the bar should pass the slider. Stay quiet: it should stay left of it. This browser cannot tell a voice from noise, so anything louder opens the microphone.',
+  'settings.voice.noGate':
+    'This browser cannot tell when you speak, so the microphone stays open as with "Always": others hear everything, also while you are quiet.',
   'settings.voice.hold': '<term>Keep it open after speech</term> for <value>{seconds} s</value>',
   'settings.voice.holdTip':
     'Bridges the short pauses between words. Longer: the end of a sentence is never cut off, but others hear more of your room after you stop.',

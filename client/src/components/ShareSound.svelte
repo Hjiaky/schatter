@@ -44,7 +44,7 @@
     <span class="label">
       <Term tip={t('voice.sound.tip')}>{t('voice.sound.label')}</Term>
     </span>
-    <label class="row">
+    <label class="check">
       <input
         type="checkbox"
         data-testid="share-sound-all"
@@ -55,7 +55,7 @@
     </label>
     {#if pick !== null}
       {#each rows as row (row.name)}
-        <label class="row">
+        <label class="check">
           <input
             type="checkbox"
             data-testid="share-sound-{row.name}"
@@ -78,22 +78,8 @@
     min-width: 0;
   }
 
-  /* As the checkboxes of the settings. */
-  .row {
-    display: flex;
-    align-items: center;
-    gap: var(--s3);
+  /* A long program name is cut short, not let out of the menu. */
+  .check {
     min-width: 0;
-    min-height: var(--h-icon);
-    color: var(--text-2);
-    cursor: pointer;
-  }
-
-  .row input {
-    flex: none;
-    width: 16px;
-    height: 16px;
-    margin: 0;
-    accent-color: var(--accent);
   }
 </style>

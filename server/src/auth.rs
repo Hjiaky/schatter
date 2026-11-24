@@ -25,8 +25,9 @@ pub fn random_code() -> String {
 }
 
 pub use schatter_proto::{
-    act_payload, auth_payload, delete_payload, dm_channel_id, edit_payload, is_hex,
-    message_payload, message_payload_v2, poke_payload, react_payload, server_proof_payload, verify,
+    DM_CHANNEL_ID_LEN, act_payload, auth_payload, delete_payload, dm_channel_id, edit_payload,
+    is_hex, message_payload, message_payload_v2, poke_payload, react_payload, server_proof_payload,
+    verify,
 };
 
 /// The server's own identity.

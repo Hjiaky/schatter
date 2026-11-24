@@ -41,13 +41,18 @@ where it is going. Sections marked **planned** are not implemented.
               │  WebRTC, Opus over SRTP on one UDP port (voice)
               ▼
   ┌──────────────────────────── schatter (server/, Rust) ──────────────────┐
+  │ config.rs   start flags and environment variables, checked at start    │
+  │ limits.rs   how many connections, in total and from one address        │
   │ web.rs    embedded client, /ws upgrade, /api/info                      │
   │ desktop.rs  desktop app packages from data/desktop (scanned at start)  │
+  │ proto.rs  every frame of the protocol, the features, the fixed limits  │
   │ ws.rs     handshake, request dispatch, permissions, every check        │
   │ budget.rs what one member may ask for in a given time                  │
   │ app.rs    sessions, presence, voice membership, broadcast              │
   │ voice.rs  SFU: forwards Opus packets between participants (str0m)      │
   │ db.rs     SQLite: members, channels, messages, invites                 │
+  │ files.rs  uploaded files on disk, named by the hash of their content   │
+  │ media.rs  which format a picture or a sound is, without decoding it    │
   │ tls.rs    built-in HTTPS: ACME, own or self-signed certificates        │
   │ auth.rs   keys, signatures, the exact byte strings that get signed     │
   └────────────────────────────────────────────────────────────────────────┘
@@ -116,20 +121,33 @@ JSON text frames over a WebSocket at `/ws`; every frame is an object tagged by
 ```
 client                                   server
   hello {nonce: Nc}              ─────▶
-                                 ◀─────  challenge {server{id,name,open}, nonce: Ns, sig}
+                                 ◀─────  challenge {v, server, nonce: Ns, sig}
   auth {user, sig, name, host,   ─────▶
         invite?, claim?}
-                                 ◀─────  ready {me, server, channels, members, voice}
+                                 ◀─────  ready {me, server, channels, members, voice,
+                                                prefs, groups, dms, blocked, dm_open,
+                                                soundboard, file_key, storage?}
                                           or error {code, message}
 ```
 
+- `server` is the same object in `challenge`, in `ready` and at `/api/info`:
+  the server's id and name, whether it is open, its version, its `features`
+  and the `limits` a client has to keep to.
+- `ready` is everything this member may see, and no more: the channels they
+  may view, the members, who is in voice, their own notification settings
+  (`prefs`), the groups, their conversations that have messages (`dms`), whom
+  they blocked, whether others may start a conversation with them
+  (`dm_open`), the sounds their role may play (`soundboard`), the key that
+  goes into the address of every file they fetch (`file_key`) and, for
+  admins, how much room the files take and how much there is (`storage`).
 - `challenge.sig` is the server's signature over
   `schatter-server-v1\n{Nc}\n{Ns}`. The client verifies it and pins the server
   id for that address (trust on first use); a changed id is refused.
 - `auth.sig` is the user's signature over
   `schatter-auth-v1\n{server_id}\n{host}\n{Ns}`, where `host` is the address the
-  client believes it is talking to. With `--public-url` set, the server only
-  accepts its own host, so a rogue server cannot relay a login to another one.
+  client believes it is talking to. With `--public-url` or `--domain` set,
+  the server only accepts its own host (with several domains, each of them),
+  so a rogue server cannot relay a login to another one.
 - New identities need an invite code unless the server is `--open`. On first
   start the server prints a one-time claim link; whoever opens it becomes the
   owner (TeamSpeak's privilege key, as a link).
@@ -145,7 +163,7 @@ receipt, so a compromised or malicious server can withhold or reorder messages
 but not put words in anyone's mouth.
 
 A message may carry `meta`: a compact JSON string with structured data next to
-the text (what it replies to, later its attachments and mentions). It is then
+the text (what it replies to, whom it pings, which files it carries). It is then
 signed as `schatter-msg-v2\n{server_id}\n{channel_id}\n{msg_id}\n{ts}\n{meta}\n{content}`
 and stored and passed on byte for byte, so no rules for canonical JSON are
 needed.
@@ -158,7 +176,10 @@ tombstone, so the id stays taken and the original cannot be replayed. A
 reaction is signed by the reactor
 (`schatter-react-v1\n{server_id}\n{channel_id}\n{msg_id}\n{ts}\n{+|-}\n{emoji}`).
 A server can still withhold any of these or show an older signed state; it
-cannot invent one.
+cannot invent one. For reactions that holds for what the client has counted
+itself: the counts that come with history are the server's word, and the
+client shows them as unchecked until it has fetched the signed reactions of
+the messages on screen (`reactions_get`) and counted those.
 
 A poke asks one person for their attention (feature `poke`): `poke {to, id,
 ts, text, sig}`, signed as
@@ -216,13 +237,41 @@ not reach into it. It is still stored in plain text on the server, and the
 client says so where the conversation starts; that changes with end-to-end
 encryption (step 4).
 
+Either of the two can put the conversation away for themselves (`dm_archive`,
+feature `archive`). The server keeps it with their membership of the
+conversation, as the `seq` of the newest message they had of it at that
+moment (the client names it, and the server lets it be no later than the
+newest message the conversation has), so it adds no row and follows the
+person to their other devices; only those are told, with a `dm` frame, and
+only when something changed. A conversation counts as archived for as long as
+nothing newer than that mark is in it (`dm.archived` against `dm.last_seq`):
+a message from either side brings it back without the server writing
+anything, one that crossed with the request included.
+
 ### Versions
 
-The schema version lives in SQLite's `user_version`; migrations only ever add,
-so the previous binary still starts on a migrated database. A server lists its
+The schema version lives in SQLite's `user_version`. A binary migrates an
+older database when it starts and refuses a newer one, so the previous binary
+does not start on a migrated database. Before migrating a database that holds
+anything, the server copies it to `schatter.db.pre-v{n}` next to it (`n` is
+the version it migrates to; an existing copy is kept). Going back means
+stopping the server, putting that copy in the place of `schatter.db` (and
+removing `schatter.db-wal` and `schatter.db-shm`, should they be left over)
+and starting the previous binary; what was written after the migration is
+lost.
+A server lists its
 capabilities in `features` (in `/api/info` and the handshake) and a client
 offers only what is listed, because one client talks to servers of many
-versions.
+versions. To test a client against an older server there is an option that
+is not in the help, `--only-features` (names separated by commas, or
+`none`): the server then lists only those. It says less and does the same,
+so it is not an older server: a request for something it did not list is
+answered as ever, and the unsigned frames from before `act` stay refused.
+`e2e/older.mjs` therefore tells from the frames a page sends whether the
+client kept to the list. Next to them, `limits` says what the server holds everyone to, so
+that no client has to have it compiled in: the characters of a message, of
+the names of people, channels and the server, of a topic and of a reason,
+and the sizes of pictures, uploads and a screen share.
 
 The web client knows which build it is: the commit, which `git archive` writes
 into `client/build-id` (a checkout asks git; a build with neither is told apart
@@ -243,13 +292,20 @@ object is shared, so the field also travels in the WebSocket handshake and
 `server` frames. `GET
 /desktop/{file}` streams a listed file as an attachment, without login; any
 other name is a bare 404, so nothing outside the directory is ever opened.
+The native client's packages are listed the same way beside them
+(`schatter-native-<n.n.n>-x86_64.AppImage`,
+`schatter-native-<n.n.n>-windows-x86_64-setup.exe`, as its workflow names
+them) under `native`, with the feature `native`; a pre-release is not
+listed.
 
 Trust: whoever runs a server can hand its visitors any program under that
 name. In the browser a server can only touch its own page; the app holds the
 user's identity key for every server. So the browser client offers the
 download only from the server whose page it was loaded from, the app's notice
 ("Version x of the app is available from <host>") names the host of the
-server that offers the version (never the name the server gives itself), and the app never downloads or installs by itself. A `desktop` field
+server that offers the version (never the name the server gives itself), and the app never downloads or installs by itself.
+The native client does the same with `native`: the link opens in the
+browser. A `desktop` field
 with a foreign or malformed `url`, or a version that is not `n.n.n`, is
 ignored. The Windows installer is unsigned until there is a certificate.
 
@@ -300,6 +356,12 @@ port to open. Behind NAT, set `--voice-ip` to the public address.
 Loss concealment, jitter buffering, echo cancellation and noise suppression
 happen in the clients (Opus in-band FEC and DTX are enabled).
 
+Two things silence someone in a channel, and `voice_state` says which:
+`listen_only`, when the channel does not let them speak, and `gagged`, when a
+moderator muted them. They are told apart because a moderator can lift only
+the second. Either way the server passes on nothing that person sends, a
+screen included: `screen_start` is refused, and a share that is running ends.
+
 ### Screen sharing
 
 A screen share is two more tracks on the sharer's existing voice connection:
@@ -307,6 +369,10 @@ video (VP8 or H.264, the sharer's choice) and, where the browser can capture
 it, the screen's audio in stereo. The server forwards them like voice, with
 these differences:
 
+- **Who may share.** Sharing takes the `share` permission of the channel
+  and the `speak` one as well, and nobody silenced (timed out, muted by a
+  moderator, in a channel where they may only listen) can start a share;
+  a share ends when its owner is silenced.
 - **Opt-in.** Video is only sent to participants who asked to watch
   (`screen_watch`). Server bandwidth is bitrate × viewers, not × channel size.
   A watch ends with the share: the next share of the same person starts with
@@ -398,10 +464,20 @@ It holds the server to what the server holds clients to:
 
 - **State.** What a client knows about a server, built from `ready` and
   kept up by applying frames: members, channels, who is in voice, and a
-  log of at most 2000 messages per channel. An edit is checked here,
-  against the author of the message it edits.
+  log of at most 2000 messages per channel, each with at most 64 kinds of
+  reaction. The log is a window that moves: a page from further back lets
+  the newest go, and the log says that newer messages are missing (a
+  message that arrives meanwhile is not put in after the gap); a page
+  forward lets the oldest go. An edit is checked here, against the author of the message it
+  edits.
+- **HTTP.** What travels beside the WebSocket (pictures of members, files,
+  thumbnails, sounds, the pieces of an upload) goes over a plain HTTP/1.1
+  client of its own: one request per connection, no redirects, a head of
+  at most 16 kB, a body of at most what the caller allows, all of it
+  within the time the caller gives.
 
-Not in it: reconnecting, files, and everything that makes or plays media.
+Not in it: reconnecting, checking a file against its signed hash, and
+everything that makes or plays media.
 Those are the program's around it (see [The native client](#the-native-client)). A core that trusts the server's key in place of its
 certificate needs the login bound to the TLS connection first; until then
 it checks certificates as a browser does (see Known gaps).
@@ -409,32 +485,56 @@ it checks certificates as a browser does (see Known gaps).
 ## The native client
 
 `native/` is Schatter as a desktop program without a browser inside: a
-GPUI window on the core. It is a workspace of its own, because GPUI needs
-system libraries and exact versions the server does not
-(`native/README.md`).
+GPUI window on the core, in the web client's design and with its features.
+It is a workspace of its own, because GPUI needs system libraries and
+exact versions the server does not (`native/README.md`). It runs on Linux
+(X11 and Wayland) and is built for Windows.
 
 ```
-  ui.rs      the window; keeps a State and draws it          (GPUI's thread)
+  ui.rs, ui/  the window; a State per server, drawn       (GPUI's thread)
      ▲ Update            │ Cmd
      │                   ▼
-  net.rs     Session, Call, reconnecting                     (a thread with tokio)
-     │  Opus frames ▲        │ H.264 frames ▲
-     ▼              │        ▼              │
-  audio: Mixer → sound card  decode thread → stage → window
-         sound card → Opus   share thread: capture → H.264
+  net.rs      Sessions, the Call, files, reconnecting      ("net": tokio, one thread)
+     │  Opus frames ▲        │ H.264 frames ▲      │ HTTP
+     ▼              │        ▼              │      ▼
+  audio: Mixer → sound card  "decode" → stage → window   fetch: pictures, files, uploads
+         sound card → gate → Opus   "share": capture → H.264 (+ "share-sound" on Linux)
+  desktop.rs: "notify", "notify-clicks", tray, "keys"
 ```
 
-- **One thread owns the connection.** The window sends it commands and is
-  sent frames and statuses; it never waits for the network. Media never
-  crosses the window's thread, except the newest picture of a watched
-  screen, which the window takes when it draws.
-- **Sound.** The microphone is opened when a call is joined and closed
-  when it is left. It is encoded where it is captured and dropped there
-  when the connection cannot take it: late sound is worth nothing. Each
-  voice that arrives is decoded into a queue of its own (at most 200 ms;
-  playing starts at 60), and the sound card's thread mixes them. Without a
+- **The web client's design and words.** The themes are the web client's
+  tokens (`client/src/theme/themes.css`), the icons its own
+  (`Icon.svelte`), the words its locale files and the emoji its list, all
+  read when the program is built (`build.rs`). Only what the web client
+  has no words for is in `native/locales`. The same server state gives the
+  same screen.
+- **One thread owns the connections.** The window sends it commands and is
+  sent frames and statuses; it never waits for the network. Each server
+  has a connection of its own, a task that reads it, and a number that
+  goes up when it is made again, so that what an old connection still
+  says is not taken for the new one's. A lost one is tried again after 1,
+  2, 4 … 30 seconds with a little chance in it, to the same server key or
+  not at all. Media never crosses the window's thread, except the newest
+  picture of a watched screen, which the window takes when it draws.
+- **Sound.** The microphone is opened when a call is joined (or the
+  microphone is tested) and closed when it is left. It is encoded where it
+  is captured and dropped there when the connection cannot take it: late
+  sound is worth nothing. A sound of the soundboard is mixed into what is
+  captured. Each voice that arrives is decoded into a queue of its own (at
+  most 200 ms; playing starts at 60), with a gain per person and per
+  screen, and the sound card's thread mixes them and this side's own
+  sound (tones, the soundboard, hearing oneself: at most 10 s). Without a
   sound card the call works all the same, and the window says what is
   missing.
+- **Echo cancellation.** While it is on, the mixer keeps a mono copy of
+  what it played, at most 300 ms, and the capture thread hands it and each
+  10 ms of the microphone to WebRTC's AEC3 (the `aec3` crate), which finds
+  the delay between them and takes the one out of the other, before the
+  voice gate. Only the canceller runs (its own high-pass, noise
+  suppression and gain are the gate's). Its graph cannot move between
+  threads, so it is made on the capture thread and let go of there before
+  that thread ends. Should it fail or panic, the microphone goes on as
+  captured for the rest of the call.
 - **The voice gate** (`native/crates/gate`) sits between capture and the
   encoder, on the capture thread: a high-pass at 100 Hz, then RNNoise
   (nnnoiseless, its weights compiled in) on every 10 ms, which says how
@@ -447,60 +547,125 @@ system libraries and exact versions the server does not
   on trial for 150 ms (the hiss before a vowel). The sound is delayed 30 ms
   so that the gate is open before a word arrives. While it is closed nothing
   is encoded or sent. A level control raises a quiet voice by up to 20 dB,
-  6 dB a second, only while it is surely a voice, and a limiter keeps peaks
-  at -1 dBFS. A gap of more than 200 ms in capture (muting) makes it forget
+  6 dB a second, only while it is surely a voice (it can be switched off,
+  as the web client's "automatic microphone level"), and a limiter keeps
+  peaks at -1 dBFS. A gap of more than 200 ms in capture (muting) makes it forget
   the sound it held. Whatever comes in — numbers that are not numbers,
   values out of range, frames of the wrong length — is made silence or
   refused; after the first frame nothing is allocated or locked. It costs
-  about 0.2 ms a frame of 20 ms on one core (release build).
+  about 0.2 ms a frame of 20 ms on one core (release build); the echo
+  canceller about 0.3 ms more.
 - **Screens.** Video is H.264 only, both ways, with OpenH264: the client
   says so when it joins, and the server tells whoever shares in another
-  codec to change (`screen_codecs`). A watched screen has a decoder thread
-  of its own; frames it cannot keep up with are dropped before it, and a
-  frame that does not decode asks the sharer for a whole picture, once a
-  second at most. Before OpenH264 sees a frame, its NAL units are checked
-  and a stream that announces a picture larger than 4096 × 4096 is
-  refused. Colours are read the way the stream says (a browser sends a
-  screen in full range and BT.709; read otherwise, everything is darker).
-  A picture that was replaced leaves GPUI's atlas a few frames later, not
-  at once: GPUI 0.2.2 panics on a picture removed before its upload was
-  flushed. Sharing looks at the X11 screen ten times a second, scales it
-  to at most 1280 × 720 and encodes it; a viewer's request makes the next
-  picture a whole one.
-- **Coming back.** A lost connection is tried again after 1, 2, 4 … 30
-  seconds, to the same server key or not at all, and the voice channel is
-  joined again. A first connection that fails goes back to the form with
-  the reason. A voice connection that worked and then broke, or that the
-  server starts over (`renegotiate`), is made again, at most five times in
-  a row with growing waits. One that the server refused (an `error` that
-  refers to `voice_join`), took away for another device (`moved`) or never
-  came up is not: that is someone's decision, or would fail the same way.
+  codec to change (`screen_codecs`). Up to four screens are watched at
+  once; each has a decoder thread of its own; frames it cannot keep up
+  with are dropped before it, and a frame that does not decode asks the
+  sharer for a whole picture, once a second at most. Before OpenH264 sees
+  a frame, its NAL units are checked and a stream that announces a picture
+  larger than 4096 × 4096 is refused. Colours are read the way the stream
+  says (a browser sends a screen in full range and BT.709; read otherwise,
+  everything is darker). A picture that was replaced leaves GPUI's atlas a
+  few frames later, not at once: GPUI 0.2.2 panics on a picture removed
+  before its upload was flushed. Sharing captures the screen, a monitor or
+  a window (X11, or GDI on Windows; under Wayland what the desktop's
+  portal hands over through PipeWire), at the size, rate and bit rate the
+  settings give, the web client's table; a viewer's request makes the next
+  picture a whole one. On Linux the screen's sound comes from a sink of its
+  own that every other program is linked into (`pactl`, `pw-link`,
+  `parec`), on Windows from WASAPI's loopback of the output device, as the
+  desktop app does on each, made 48 kHz stereo and sent as stereo Opus.
+- **Pictures and files** (`fetch.rs`, over the core's HTTP). At most four
+  requests run and 256 wait; what finds the queue full is not fetched. A
+  file named in a message is checked against the SHA-256 its author signed
+  before it is shown or saved. A picture is decoded off the window's
+  thread, no larger than 8192 pixels a side and 256 MB while decoding, and
+  made no larger than it is drawn; the window keeps 400 at most. Uploads
+  go in pieces against a ticket, two at a time and 64 at most, and resume
+  where the server says they stopped; a photo loses where it was taken
+  (JPEG APP1/APP13 but its orientation, PNG text) if the setting says so.
+- **Sounds of the soundboard** (`sounds.rs`) are anyone's files: at most
+  5 MB read and 30 s kept, decoded (symphonia; Opus by libopus) to mono at
+  48 kHz inside a guard that turns a decoder's panic into "not a sound".
+  The 16 played last are kept decoded.
+- **The desktop** (`desktop.rs`). Notifications go over D-Bus from a
+  thread of their own, at most 4 waiting; another thread listens for a
+  click and knows the last 32. A tray (StatusNotifierItem) and keys that
+  work in other programs (global-hotkey, on a thread of its own) ask the
+  window for things through one channel; only the person and the local
+  desktop write to it, never a server.
 - **The screen is the person's.** Slots for a screen share that the server
   offers without having been asked are handed back, and nothing is
   captured.
+- **Coming back.** The voice channel is joined again with the connection.
+  A voice connection that worked and then broke, or that the server starts
+  over (`renegotiate`), is made again, at most five times in a row with
+  growing waits. One that the server refused (an `error` that refers to
+  `voice_join`), closed on purpose (`moved`, `kicked`, `timed_out`,
+  `no_access`, `channel_deleted`, said in the web client's words) or that
+  never came up is not: that is someone's decision, or would fail the same
+  way.
 - **What is kept.** `identity.json` (the web client's format, readable by
-  its owner only) and `server.json`: the key of every server that was
-  reached (64 at most), under one spelling of its address, and which one
-  to go to. If that file cannot be read, no server is taken on trust.
+  its owner only); `server.json`: the servers in the rail and the key of
+  every server that was reached (64 at most), under one spelling of its
+  address — if that file cannot be read, no server is taken on trust;
+  `settings.json`, held to its ranges when read; `voice.json`; one's own
+  sounds and picture.
 
-It holds to the rules of the core, with these ends of its own: 4 decoder
-threads, 8 screens on the stage, 64 voices in the mixer, 16 frames waiting
-between a media thread and the connection, 1024 updates between the
-connection and the window (when they are not taken, frames wait and the
-core stops reading: a flood stays at the server's end). The voice gate holds
-30 ms of sound and a fixed state of a few kilobytes per call, starts no
-thread, and reads nothing from the server.
+It holds to the rules of the core, with these ends of its own:
+
+- **Threads:** the window's; `net`; a `decode` thread per watched screen (4
+  at most); `share` while sharing, with `share-links` and `share-sound` on
+  Linux, `share-sound` on Windows, and `portal` and `pipewire` under
+  Wayland; the sound card's;
+  `notify`, `notify-clicks` and `keys`, and the tray's (ksni); and tokio's
+  blocking pool, for decoding pictures and sounds and opening the sound
+  card.
+- **Queues:** 1024 updates between the connection and the window (when
+  they are not taken, frames wait and the core stops reading: a flood stays
+  at the server's end; levels are dropped first); 16 frames from the media
+  threads, 64 from the network tasks; 8 frames before each decoder; 4
+  notifications; requests for pictures and files as above. Commands from
+  the window and asks from the desktop are not bounded, and only the
+  person makes them.
+- **Pictures and media:** 8 screens on the stage, 400 pictures in the
+  window, 64 voices in the mixer, 10 s of sound of its own, 300 ms of
+  what was played for the echo canceller, 1 s of a screen's sound waiting
+  to be framed on Windows.
+- The voice gate holds 30 ms of sound and a fixed state of a few kilobytes
+  per call, starts no thread, and reads nothing from the server.
 
 ## Roles
 
-`owner` > `admin` > `member`. Admins manage channels and invites; the owner
-also renames the server and appoints admins. Fine-grained, per-channel
-permissions are **planned**.
+`owner` > `admin` > `mod` > `member`, and one rule for all of them: whoever
+acts on a person by their role acts only on someone below them.
+
+- A **moderator** times people out, kicks and bans them, lifts bans, mutes
+  and disconnects them in voice, lists and revokes invites, and reads the
+  audit log as far as it is about people or about channels the moderator can
+  see. By default moderators also delete other people's messages, sort and
+  delete the files of a channel, and ping everyone in it.
+- An **admin** also makes, changes and deletes channels and groups, sets who
+  may do what in a channel, makes members moderators, and looks after the
+  server's sounds. Admins see every channel, and no direct message but
+  their own.
+- The **owner** also renames the server, sets its picture, decides whether
+  members may create invites and how many sounds of their own each role may
+  keep, appoints admins, and can hand the server over.
+
+Who creates invites is a setting of the server: moderators and above, or
+every member. What a member may do in one channel is not a role but a list
+for that channel, with eight things that can be listed: `view`, `send`,
+`react`, `attach`, `mention_everyone`, `manage_messages`, `speak`, `share`.
+See [Who may see what](#who-may-see-what). A plain member whom a channel's
+list lets manage messages deletes those of other plain members there, not
+those of anyone above. There are no roles a server defines for itself; a
+group is a named set of members that such a list can name, and gives no
+authority.
 
 ## Security notes
 
-- The server speaks HTTPS itself (TLS 1.3, or 1.2 with a client that has
-  nothing newer; certificate via ACME, your own, or
+- The server speaks HTTPS itself (TLS 1.3 only: a client that has nothing
+  newer than 1.2 is refused; certificate via ACME, your own, or
   self-signed) or sits behind a proxy that does. See [Encryption](#encryption).
 - Voice is encrypted hop by hop (DTLS-SRTP). The server can technically hear
   it, like every SFU without end-to-end encryption. Messages are stored in
@@ -510,8 +675,8 @@ permissions are **planned**.
   one addition is `wasm-unsafe-eval`, which lets the page compile the
   WebAssembly of the voice gate and does not allow `eval`). A
   server operator serving a modified client could still steal keys of people
-  who use *that* web client; the **planned** desktop app removes this by not
-  loading code from servers at all.
+  who use *that* web client; the desktop app (`desktop/`) removes this: it
+  carries its own copy of the client and loads no code from servers.
 - No cookies and no ambient credentials exist, so the WebSocket endpoint
   needs no origin checks: a connection is worth exactly the key that signed
   its handshake.
@@ -685,11 +850,11 @@ who gets in; five to eight are what many members at once can still cost
 the server; the rest were found reading the server against the rules above
 and are smaller, or would need a change of design:
 
-1. Members can be timed out, kicked and banned, and invites listed and
-   revoked. A ban holds a key, and keys are free: what keeps someone out is
+1. A ban holds a key, and keys are free. What keeps a banned person out is
    that a new key needs a new invite, which is why the server records which
-   invite each member came through. A ban can also refuse the person's
-   network address for a day (kept in memory only).
+   invite each member came through, and that a ban can also refuse the
+   person's network address for a day (kept in memory only). Whoever gets
+   hold of another invite from another address is back in.
 2. On `--open` servers that gate does not exist. New identities are
    throttled there (three per address per hour, `--max-joins-per-hour` in
    total), which slows a flood and does not stop a patient one. An unlimited
@@ -757,7 +922,10 @@ and are smaller, or would need a change of design:
     be passed by one upload when two finish at once, and does not count
     pictures of members (256 kB each). A moderator who is shown little of
     a long audit log cannot page past 5000 entries hidden from them in a
-    row.
+    row. Whoever presents a claim link in the very instant `--reset-owner`
+    replaces it is refused as the owner, but was written down as a member
+    first and stays one without an invite; they held a link that would
+    have made them the owner.
 16. Names may still be made of stacked combining marks, the emoji check
     lets through a few sequences that look alike or like nothing, and
     `meta` carries whatever else a client puts in it, up to its 4 kB.
@@ -773,7 +941,10 @@ and are smaller, or would need a change of design:
     whatever the base images and the package manager are that day (no
     digests, no pinned pnpm), and releases are not signed; `SHA256SUMS`
     lies next to what it sums, so it shows a broken download and not a
-    replaced one. A certificate given with `--tls-cert` is read once.
+    replaced one. A certificate given with `--tls-cert` is read once. With
+    `--domain`, the handshake by which the certificate authority checks the
+    domain is answered by the ACME library, which also takes TLS 1.2 there;
+    it carries a certificate made for the check and nothing else.
 19. A poke is signed but not bound to a time: a server can pass one on
     again later. The web client rings once for an id while the page is
     open; after a reload it would ring again. The native client receives
@@ -796,8 +967,9 @@ Notes:
   whole web, so a quantum attacker could impersonate a server in real time
   but not read what was recorded earlier.
 - A certificate authority is a third party, tolerated because browsers demand
-  it. It never sees traffic. The planned desktop app verifies the server key
-  directly and needs no authority at all.
+  it. It never sees traffic. The desktop app goes through the same
+  certificates today; that it verifies the server key directly and needs no
+  authority at all is **planned**.
 - Signatures hide nothing, so nothing signed today becomes readable later.
   The risk is forgery in the future; the answer is hybrid identities
   (Ed25519 + ML-DSA). Every signed string carries a version prefix so this
@@ -812,19 +984,31 @@ Notes:
 
 Roughly in order. Each step is usable on its own.
 
-1. **Now — the vertical slice.** Identity, multi-server client, invites,
+1. **The vertical slice — built.** Identity, multi-server client, invites,
    text channels with history, drop-in voice, screen sharing, roles,
    built-in HTTPS.
-2. **Everyday completeness.** Message edit/delete/replies/reactions, file and
-   image upload, mentions and notifications, direct messages, per-channel
-   permissions, moderation (kick/ban), camera video, simulcast for screen
-   shares.
-3. **Desktop and mobile apps.** A program that loads no code from
-   servers. Begun as `native/` (Rust, GPUI; 0.1.0-rc.1 has text, voice and
-   screen sharing on Linux). Still to come there: global push-to-talk
-   keys, the OS keychain for the identity key, server keys verified
-   directly instead of via certificate authorities (Known gap 17), and
-   everything else the web client can do.
+2. **Everyday completeness — built, except cameras.** There is: editing and
+   deleting messages, replies and reactions; mentions, read state kept on
+   the server and notifications while a client is open; files in messages
+   and a file browser; direct messages; per-channel permissions and groups;
+   moderation (timeout, kick, ban) with a signed audit log. Also built,
+   though this step did not name them: pictures of members and of the
+   server, the soundboard, and who is connected and for how long. Not
+   built: camera video, simulcast for screen shares, notifications while no
+   client is open. What was built of which phase is in
+   [design/everyday-completeness.md](design/everyday-completeness.md).
+3. **Desktop and mobile apps.** A desktop app for Linux and Windows exists
+   (`desktop/`, an Electron shell around the same client): a tray icon,
+   keys for mute and deafen that work in other programs, system
+   notifications, no code loaded from servers. Not built: push to talk
+   while another window has the focus, the OS keychain for the identity
+   key, server keys verified directly instead of via certificate
+   authorities, a macOS package, mobile apps. A program that loads no
+   code from servers and has no browser inside is begun as `native/` (Rust,
+   GPUI; 0.1.0-rc.2 does what the web client does, in its design, on Linux
+   and built for Windows); still to come there: push to talk while another
+   program is in front, the OS keychain, server keys verified directly
+   (Known gap 17), and macOS.
 4. **End-to-end encryption.** MLS (RFC 9420) group keys per channel with a
    hybrid post-quantum ciphersuite; SFrame for voice so the SFU forwards
    ciphertext. Opt-in per channel, because it

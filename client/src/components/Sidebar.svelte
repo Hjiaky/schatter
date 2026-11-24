@@ -17,15 +17,17 @@
 
   const voice = app.voice;
   let menuOpen = $state(false);
+  let menuButton = $state<HTMLButtonElement>();
   /** `${channelId}:${userId}` of the occupant whose volume popover is open. */
   let volumeFor = $state<string | null>(null);
+  /** The occupants' buttons by the same key: each is the opener of its volume popover. */
+  let occupantButtons = $state<Record<string, HTMLButtonElement | null>>({});
   /** The question what is about to be shared is open. */
   let shareMenu = $state(false);
   let shareButton = $state<HTMLButtonElement>();
-  // A press on the button itself is the button's to answer, or its click would open the menu again.
-  const closeShareMenu = (e: Event) => {
-    if (!shareButton?.contains(e.target as Node)) shareMenu = false;
-  };
+  /** The soundboard is placed by the voice controls and opened by a button in them. */
+  let voicePanel = $state<HTMLDivElement>();
+  let soundButton = $state<HTMLButtonElement>();
 
   // The answer decides how the screen is sent, so it is asked every time. The capture prompt
   // has to open inside the click, which this still is.
@@ -34,6 +36,10 @@
     void voice.startShare(kind);
   }
 
+  // Why nobody hears someone in voice: said of the others, and of ourselves.
+  const QUIET = { channel: 'sidebar.occupant.listenOnly', moderator: 'sidebar.occupant.mutedByModerator' } as const;
+  const QUIET_SELF = { channel: 'sidebar.voice.listenOnly', moderator: 'sidebar.occupant.mutedByModerator' } as const;
+
   const ready = $derived(conn?.status === 'ready');
   const voiceChannelName = $derived(voice.conn?.channel(voice.channelId)?.name ?? '');
   const voiceLine = $derived(
@@ -41,7 +47,9 @@
       voice.status === 'connected'
         ? voice.sharing
           ? 'sidebar.voice.sharing'
-          : 'sidebar.voice.connected'
+          : voice.silenced
+            ? QUIET_SELF[voice.silenced]
+            : 'sidebar.voice.connected'
         : voice.status === 'connecting'
           ? 'sidebar.voice.connecting'
           : voice.status === 'reconnecting'
@@ -102,6 +110,74 @@
   }
 </script>
 
+<!--
+  The direct messages, or the ones that were put away. A folded list shows none of its rows, the
+  open conversation included (it stays open in the chat), so the control answers every time; what
+  is unread in the rows it hides is counted on the head instead.
+-->
+{#snippet dmSection(on: ServerConn, kind: 'dms' | 'archive', list: Channel[])}
+  {#if list.length > 0}
+    {@const archive = kind === 'archive'}
+    {@const folded = archive ? app.settings.data.archiveFolded : app.settings.data.dmsFolded}
+    {@const pings = list.reduce((sum, c) => sum + (on.mentions[c.id] ?? 0), 0)}
+    <section aria-label={t(archive ? 'sidebar.section.archivedDms' : 'sidebar.section.directMessages')}>
+      <div class="section-head">
+        <button
+          class="fold-head"
+          class:folded
+          data-testid="{kind}-fold"
+          aria-expanded={!folded}
+          onclick={() => {
+            if (archive) app.settings.data.archiveFolded = !folded;
+            else app.settings.data.dmsFolded = !folded;
+            app.settings.save();
+          }}
+        >
+          <span class="label">{t(archive ? 'sidebar.section.archived' : 'sidebar.section.directMessages')}</span>
+          <span class="fold-mark"><Icon name="chevron" size={14} /></span>
+          {#if folded && pings}
+            <span class="count" data-testid="{kind}-fold-badge" aria-label={tn('sidebar.mentions', pings)}>{pings}</span>
+          {:else if folded && list.some((c) => on.isUnread(c))}
+            <span class="dot" data-testid="{kind}-fold-unread" aria-label={t('sidebar.unread')}></span>
+          {/if}
+        </button>
+      </div>
+      {#if !folded}
+        {#each list as c (c.id)}
+          {@const name = on.channelLabel(c)}
+          <div class="row" class:active={c.id === on.activeChannel} class:unread={on.isUnread(c)}>
+            <button
+              class="channel"
+              data-testid="dm-{c.peer}"
+              aria-current={c.id === on.activeChannel ? 'page' : undefined}
+              onclick={() => app.selectChannel(on, c.id)}
+            >
+              <Avatar id={c.peer ?? ''} {name} size={20} src={on.avatarOf(c.peer ?? '')} />
+              <span class="truncate">{name}</span>
+              {#if on.mentions[c.id]}
+                <span class="count" data-testid="dm-badge" aria-label={tn('sidebar.mentions', on.mentions[c.id])}>
+                  {on.mentions[c.id]}
+                </span>
+              {:else if on.isUnread(c)}<span class="dot" aria-label={t('sidebar.unread')}></span>{/if}
+            </button>
+            {#if on.has('archive')}
+              <button
+                class="icon-btn reveal"
+                aria-label={t(archive ? 'sidebar.dm.unarchive' : 'sidebar.dm.archive', { name })}
+                title={t(archive ? 'sidebar.dm.unarchiveShort' : 'sidebar.dm.archiveShort')}
+                data-testid="dm-{archive ? 'unarchive' : 'archive'}-{c.peer}"
+                onclick={() => on.setArchived(c.id, !archive)}
+              >
+                <Icon name={archive ? 'unarchive' : 'archive'} size={16} />
+              </button>
+            {/if}
+          </div>
+        {/each}
+      {/if}
+    </section>
+  {/if}
+{/snippet}
+
 <div class="sidebar">
   <header>
     {#if conn}
@@ -110,13 +186,14 @@
         aria-haspopup="menu"
         aria-expanded={menuOpen}
         data-testid="server-menu"
+        bind:this={menuButton}
         onclick={() => (menuOpen = !menuOpen)}
       >
         <span class="truncate">{conn.name}</span>
         <span class="chev"><Icon name="chevron" size={16} /></span>
       </button>
       {#if menuOpen}
-        <div class="popover server-menu" role="menu" use:dismissable={() => (menuOpen = false)}>
+        <div class="popover server-menu" role="menu" use:dismissable={{ close: () => (menuOpen = false), opener: menuButton }}>
           {#if ready && conn.canInvite}
             <button
               class="menu-item"
@@ -190,12 +267,12 @@
               class="menu-item"
               role="menuitem"
               data-testid="menu-rename"
-              onclick={() => menu(() => (app.dialog = { kind: 'rename-server', conn }))}
+              onclick={() => menu(() => (app.dialog = { kind: 'server-settings', conn }))}
             >
               {t('sidebar.menu.serverSettings')}
             </button>
           {/if}
-          <button class="menu-item" role="menuitem" onclick={() => menu(() => void copyText(conn.base))}>
+          <button class="menu-item" role="menuitem" data-testid="menu-copy-address" onclick={() => menu(() => void copyText(conn.base))}>
             {t('sidebar.menu.copyAddress')}
           </button>
           {#if conn.canLeave}
@@ -203,7 +280,7 @@
               {t('sidebar.menu.leaveServer')}
             </button>
           {/if}
-          <button class="menu-item danger" role="menuitem" onclick={() => menu(confirmRemove)}>
+          <button class="menu-item danger" role="menuitem" data-testid="menu-remove" onclick={() => menu(confirmRemove)}>
             {t('sidebar.menu.removeFromList')}
           </button>
         </div>
@@ -237,29 +314,8 @@
 
   <div class="channels scroll">
     {#if conn && ready}
-      {#if conn.dmChannels.length > 0}
-        <section aria-label={t('sidebar.section.directMessages')}>
-          <div class="section-head">
-            <span class="label">{t('sidebar.section.directMessages')}</span>
-          </div>
-          {#each conn.dmChannels as c (c.id)}
-            <div class="row" class:active={c.id === conn.activeChannel} class:unread={conn.isUnread(c)}>
-              <button
-                class="channel"
-                data-testid="dm-{c.peer}"
-                aria-current={c.id === conn.activeChannel ? 'page' : undefined}
-                onclick={() => app.selectChannel(conn, c.id)}
-              >
-                <Avatar id={c.peer ?? ''} name={conn.channelLabel(c)} size={20} src={conn.avatarOf(c.peer ?? '')} />
-                <span class="truncate">{conn.channelLabel(c)}</span>
-                {#if conn.mentions[c.id]}
-                  <span class="count" data-testid="dm-badge">{conn.mentions[c.id]}</span>
-                {:else if conn.isUnread(c)}<span class="dot" aria-label={t('sidebar.unread')}></span>{/if}
-              </button>
-            </div>
-          {/each}
-        </section>
-      {/if}
+      {@render dmSection(conn, 'dms', conn.dmChannels)}
+      {@render dmSection(conn, 'archive', conn.archivedDms)}
       <section aria-label={t('sidebar.section.textChannels')}>
         <div class="section-head">
           <span class="label">{t('sidebar.section.text')}</span>
@@ -363,12 +419,15 @@
             {#each conn.occupants(c.id) as o (o.user)}
               {@const self = o.user === conn.me?.id}
               {@const key = `${c.id}:${o.user}`}
+              {@const quiet = conn.silenced(o)}
               <li>
                 <div class="occupant-row">
                   <button
                     class="occupant"
                     data-testid="voice-user-{o.user}"
+                    bind:this={occupantButtons[key]}
                     data-speaking={here && voice.speaking[o.user] ? 'true' : 'false'}
+                    data-silenced={quiet}
                     disabled={self || !here}
                     title={self || !here ? undefined : t('sidebar.occupant.adjustVolume')}
                     onclick={() => (volumeFor = volumeFor === key ? null : key)}
@@ -381,8 +440,8 @@
                       speaking={here && !!voice.speaking[o.user]}
                     />
                     <span class="truncate">{conn.memberName(o.user)}</span>
-                    {#if o.gagged}
-                      <span class="state" title={t('sidebar.occupant.mutedByModerator')}><Icon name="mic-off" size={14} /></span>
+                    {#if quiet}
+                      <span class="state" title={t(QUIET[quiet])}><Icon name="mic-off" size={14} /></span>
                     {:else if o.deafened}
                       <span class="state" title={t('sidebar.occupant.deafened')}><Icon name="headphones-off" size={14} /></span>
                     {:else if o.muted}
@@ -416,7 +475,11 @@
                   {/if}
                 </div>
                 {#if volumeFor === key}
-                  <div class="popover volume" use:dismissable={() => (volumeFor = null)}>
+                  <div
+                    class="popover volume"
+                    data-testid="voice-volume"
+                    use:dismissable={{ close: () => (volumeFor = null), opener: occupantButtons[key] }}
+                  >
                     <label class="field">
                       <span class="label">
                         {t('sidebar.volume.label', { name: conn.memberName(o.user), percent: Math.round(app.settings.volumeOf(o.user) * 100) })}
@@ -441,10 +504,17 @@
   </div>
 
   {#if voice.active && voice.conn && app.soundboard}
-    <Soundboard conn={voice.conn} onclose={() => (app.soundboard = false)} />
+    <Soundboard conn={voice.conn} anchor={voicePanel} opener={soundButton} onclose={() => (app.soundboard = false)} />
   {/if}
   {#if voice.active}
-    <div class="voice" class:live={voice.status === 'connected'} data-testid="voice-panel" data-status={voice.status}>
+    <div
+      class="voice"
+      class:live={voice.status === 'connected'}
+      data-testid="voice-panel"
+      data-status={voice.status}
+      data-silenced={voice.silenced}
+      bind:this={voicePanel}
+    >
       <div class="voice-text">
         <span class="voice-status" role="status">{voiceLine}</span>
         {#if voice.status === 'failed' && voice.error}
@@ -463,16 +533,20 @@
       </div>
       <div class="voice-actions">
         {#if voice.status !== 'failed'}
+          {@const quiet = voice.silenced}
+          {@const micLabel = quiet ? t(QUIET_SELF[quiet]) : voice.muted ? t('sidebar.voice.unmute') : t('sidebar.voice.mute')}
+          <!-- While nobody can hear us the button says so, and is no switch. -->
           <button
             class="icon-btn"
             class:on={voice.muted}
             data-testid="voice-mute"
-            aria-label={voice.muted ? t('sidebar.voice.unmute') : t('sidebar.voice.mute')}
+            aria-label={micLabel}
             aria-pressed={voice.muted}
-            title={voice.muted ? t('sidebar.voice.unmute') : t('sidebar.voice.mute')}
+            title={micLabel}
+            disabled={!!quiet}
             onclick={() => voice.setMuted(!voice.muted)}
           >
-            <Icon name={voice.muted ? 'mic-off' : 'mic'} />
+            <Icon name={voice.muted || quiet ? 'mic-off' : 'mic'} />
           </button>
           <button
             class="icon-btn"
@@ -491,6 +565,7 @@
               class:sharing={!!voice.playing}
               class:on={app.soundboard}
               data-testid="open-soundboard"
+              bind:this={soundButton}
               aria-label={t('sidebar.voice.soundboard')}
               aria-expanded={app.soundboard}
               title={t('sidebar.voice.soundboard')}
@@ -500,18 +575,27 @@
             </button>
           {/if}
           {#if voice.canShare}
+            {@const noShare = !voice.sharing && !voice.mayShare}
             <button
               class="icon-btn"
               class:sharing={voice.sharing}
               class:on={shareMenu}
               bind:this={shareButton}
               data-testid="screen-share"
-              aria-label={voice.sharing ? t('sidebar.voice.stopShare') : t('sidebar.voice.share')}
+              aria-label={voice.sharing
+                ? t('sidebar.voice.stopShare')
+                : noShare
+                  ? t('sidebar.voice.noShare')
+                  : t('sidebar.voice.share')}
               aria-pressed={voice.sharing}
               aria-haspopup={voice.sharing ? undefined : 'menu'}
               aria-expanded={voice.sharing ? undefined : shareMenu}
-              title={voice.sharing ? t('sidebar.voice.stopShareShort') : t('sidebar.voice.share')}
-              disabled={voice.status !== 'connected'}
+              title={voice.sharing
+                ? t('sidebar.voice.stopShareShort')
+                : noShare
+                  ? t('sidebar.voice.noShare')
+                  : t('sidebar.voice.share')}
+              disabled={voice.status !== 'connected' || noShare}
               onclick={() => {
                 if (voice.sharing) voice.stopShare();
                 else shareMenu = !shareMenu;
@@ -531,8 +615,8 @@
           <Icon name={voice.status === 'failed' ? 'x' : 'hangup'} />
         </button>
       </div>
-      {#if shareMenu && !voice.sharing && voice.status === 'connected'}
-        <div class="popover share-menu" role="menu" aria-label={t('sidebar.share.menu')} use:dismissable={closeShareMenu}>
+      {#if shareMenu && !voice.sharing && voice.status === 'connected' && voice.mayShare}
+        <div class="popover share-menu" role="menu" aria-label={t('sidebar.share.menu')} use:dismissable={{ close: () => (shareMenu = false), opener: shareButton }}>
           <span class="label">{t('sidebar.share.question')}</span>
           <button class="menu-item" role="menuitem" data-testid="screen-share-detail" onclick={() => share('detail')}>
             {t('sidebar.share.detail')}
@@ -558,7 +642,7 @@
       id={app.identity.pub}
       name={app.identity.name}
       size={32}
-      src={app.avatar ?? conn?.pictureUrl(conn.me?.avatar)}
+      src={app.picture}
       speaking={!!voice.conn?.me && !!voice.speaking[voice.conn.me.id]}
     />
     <span class="truncate">{app.identity.name}</span>
@@ -700,6 +784,31 @@
     justify-content: space-between;
     height: var(--h-icon);
     padding-left: var(--s2);
+  }
+
+  /* The head of a list that folds: the whole line is the control. */
+  .fold-head {
+    flex: 1;
+    min-width: 0;
+    align-self: stretch;
+    display: flex;
+    align-items: center;
+    gap: var(--s1);
+    padding-right: var(--s2);
+    border-radius: var(--radius-s);
+  }
+
+  .fold-mark {
+    color: var(--text-3);
+    transition: transform var(--dur) var(--ease);
+  }
+
+  .fold-head.folded .fold-mark {
+    transform: rotate(-90deg);
+  }
+
+  .fold-head:hover .label {
+    color: var(--text-2);
   }
 
   .row {

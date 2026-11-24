@@ -13,21 +13,10 @@
 // client built (pnpm --dir client build). SCHATTER_BIN picks the binary;
 // by default the release build is used if there is one, else the debug build.
 
-import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { fan, mix, sentence, typing, wav } from '../client/scripts/sounds.mjs';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
-
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const binary =
-  process.env.SCHATTER_BIN ??
-  ['release', 'debug'].map((profile) => join(root, 'target', profile, 'schatter')).find(existsSync);
-if (!binary) throw new Error('No server binary found. Run `cargo build` first.');
+import { mkdirSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fan, mix, sentence, typing } from '../client/scripts/sounds.mjs';
+import { askForHandle, chromium, connected, enter, hears, loudness, messageRow, microphone, say, soundDir, startServer, step, steps, waitFor } from './common.mjs';
 
 const shotsAt = process.argv.indexOf('--shots');
 const shots = shotsAt > 0 ? resolve(process.argv[shotsAt + 1]) : null;
@@ -43,47 +32,17 @@ const wearTheme = (context) =>
     if (!localStorage.getItem('schatter.settings')) localStorage.setItem('schatter.settings', JSON.stringify({ theme: id }));
   }, theme);
 
-const port = 20000 + Math.floor(Math.random() * 20000);
-const dataDir = mkdtempSync(join(tmpdir(), 'schatter-e2e-'));
-const server = spawn(
-  binary,
-  ['--listen', `127.0.0.1:${port}`, '--data-dir', dataDir, '--name', 'Still Water'],
-  { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, NO_COLOR: '1' } },
-);
-let serverLog = '';
-server.stdout.on('data', (d) => (serverLog += d));
-server.stderr.on('data', (d) => (serverLog += d));
+const server = startServer(['--name', 'Still Water']);
+const { port } = server;
 
-// What the browsers hear as their microphone. Chromium's own stand-in is a
-// beep, and the voice gate rightly takes a beep for noise; so one browser gets
-// made-up speech (with pauses too short for anyone to count as silent) and
-// another one made-up typing in a room with a fan.
-const soundDir = mkdtempSync(join(tmpdir(), 'schatter-e2e-sound-'));
-const microphone = (name, samples) => {
-  const file = join(soundDir, name);
-  writeFileSync(file, wav(samples));
-  return ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${file}`];
-};
+// One browser gets made-up speech for its microphone (with pauses too short
+// for anyone to count as silent) and another one made-up typing in a room
+// with a fan.
 const speaking = microphone('speech.wav', sentence(-26, 1, 0.2).samples);
 const typingKeys = microphone('typing.wav', mix(typing(12, 6, -20), fan(12, -55)));
 
 let browser;
 let typist;
-const steps = [];
-const step = (name) => {
-  steps.push(name);
-  console.log(`  ✓ ${name}`);
-};
-
-async function waitFor(what, fn, timeout = 15000) {
-  const start = Date.now();
-  for (;;) {
-    const value = await fn();
-    if (value) return value;
-    if (Date.now() - start > timeout) throw new Error(`Timed out waiting for ${what}`);
-    await new Promise((r) => setTimeout(r, 100));
-  }
-}
 
 async function person(name, url, viewport = { width: 1280, height: 800 }, from = browser) {
   const context = await from.newContext({
@@ -93,64 +52,9 @@ async function person(name, url, viewport = { width: 1280, height: 800 }, from =
     // A picture shows things as they come to rest, not halfway through a fade.
     reducedMotion: shots ? 'reduce' : 'no-preference',
   });
-  // Headless browsers have no screen to capture; stand in a moving picture
-  // with sound for it.
-  await context.addInitScript(fakeScreenCapture);
   await wearTheme(context);
-  const page = await context.newPage();
-  // What the page sends the server, to tell what it asks for and when.
-  page.sent = [];
-  page.on('websocket', (ws) => ws.on('framesent', (f) => page.sent.push(String(f.payload))));
-  page.on('pageerror', (e) => {
-    throw new Error(`[${name}] page error: ${e.message}`);
-  });
-  await page.goto(url);
-  await page.getByTestId('name-input').fill(name);
-  await page.getByTestId('name-submit').click();
-  await page.getByTestId('composer').waitFor();
-  return page;
+  return enter(context, name, url);
 }
-
-function fakeScreenCapture() {
-  navigator.mediaDevices.getDisplayMedia = async () => {
-    const canvas = document.createElement('canvas');
-    canvas.width = 1280;
-    canvas.height = 720;
-    const g = canvas.getContext('2d');
-    let frame = 0;
-    setInterval(() => {
-      frame++;
-      g.fillStyle = '#2b3a36';
-      g.fillRect(0, 0, 1280, 720);
-      g.fillStyle = '#d9d2bf';
-      g.beginPath();
-      g.arc(640 + 260 * Math.cos(frame / 40), 330 + 90 * Math.sin(frame / 40), 70, 0, 7);
-      g.fill();
-      g.font = '40px system-ui, sans-serif';
-      g.fillText('a shared screen', 500, 600);
-    }, 33);
-    const stream = canvas.captureStream(30);
-    // The sound is on the left only, to tell whether both channels arrive.
-    const audio = new AudioContext();
-    const tone = audio.createOscillator();
-    const left = audio.createChannelMerger(2);
-    const out = audio.createMediaStreamDestination();
-    out.channelCount = 2;
-    tone.connect(left, 0, 0);
-    left.connect(out);
-    tone.start();
-    stream.addTrack(out.stream.getAudioTracks()[0]);
-    return stream;
-  };
-}
-
-async function say(page, text) {
-  await page.getByTestId('composer').fill(text);
-  await page.getByTestId('composer').press('Enter');
-}
-
-const messageRow = (page, text) =>
-  page.locator('[data-testid="message"]', { hasText: text }).first();
 
 async function shot(page, name) {
   if (shots) await page.screenshot({ path: join(shots, `${name}.png`) });
@@ -159,25 +63,37 @@ async function shot(page, name) {
 try {
   const claimLink = await waitFor(
     'the claim link',
-    () => serverLog.match(/https?:\/\/\S+#claim=\S+/)?.[0],
+    () => server.log.match(/https?:\/\/\S+#claim=\S+/)?.[0],
   );
   browser = await chromium.launch({ args: speaking });
 
-  // --- claiming and inviting -------------------------------------------
+  // Claiming and inviting.
   const olivia = await person('Olivia', claimLink);
   step('first visitor claims the server with the link from the log');
 
+  // Every link made is a door that stays open, so the dialog makes none by being looked at:
+  // not when it opens and not when its options are turned, only when its button is pressed.
+  const invitesAsked = () => olivia.sent.filter((frame) => frame.includes('invite_create')).length;
   await olivia.getByTestId('server-menu').click();
   await olivia.getByTestId('menu-invite').click();
+  await olivia.getByTestId('invite-uses').selectOption('1');
+  await olivia.getByTestId('invite-uses').selectOption('0');
+  await olivia.getByTestId('invite-create').waitFor();
+  await olivia.waitForTimeout(200);
+  if (invitesAsked() !== 0 || (await olivia.getByTestId('invite-link').inputValue()) !== '') {
+    throw new Error('the invite dialog made a link nobody asked for');
+  }
+  await olivia.getByTestId('invite-create').click();
   const inviteLink = await waitFor('an invite link', async () => {
     const value = await olivia.getByTestId('invite-link').inputValue();
     return value.includes('#invite=') ? value : null;
   });
+  await olivia.getByTestId('invite-copy').waitFor();
   await olivia.keyboard.press('Escape');
-  step('owner creates an invite link');
+  step('owner creates an invite link, and only by asking for one');
 
-  // Every link made is a door that stays open: asking again hands out the
-  // one that is there, and only other options make another.
+  // Asking again hands out the one that is there, and only other options
+  // make another: those turn the link shown back into the button.
   await olivia.getByTestId('server-menu').click();
   await olivia.getByTestId('menu-invite').click();
   const again = await waitFor('the invite link again', async () => {
@@ -185,6 +101,14 @@ try {
     return value.includes('#invite=') ? value : null;
   });
   if (again !== inviteLink) throw new Error(`a second link was made: ${again} after ${inviteLink}`);
+  await olivia.getByTestId('invite-expires').selectOption('3600');
+  await olivia.getByTestId('invite-create').waitFor();
+  if ((await olivia.getByTestId('invite-link').inputValue()) !== '') throw new Error('the link for other options is still shown');
+  await olivia.getByTestId('invite-expires').selectOption('604800');
+  await olivia.getByTestId('invite-copy').waitFor();
+  if ((await olivia.getByTestId('invite-link').inputValue()) !== inviteLink || invitesAsked() !== 1) {
+    throw new Error(`${invitesAsked()} links were asked for where one was made`);
+  }
   await olivia.keyboard.press('Escape');
   step('opening the invite dialog again offers the same link');
 
@@ -192,17 +116,31 @@ try {
   await wearTheme(stranger);
   const strangerPage = await stranger.newPage();
   await strangerPage.goto(`http://127.0.0.1:${port}/`);
+  // A woman and a laptop joined into one emoji: the joiner cannot be seen, and the server
+  // takes no name with such a character. The page says so before anything is sent.
+  await strangerPage.getByTestId('name-input').fill(`Ada ${String.fromCodePoint(0x1f469, 0x200d, 0x1f4bb)}`);
+  await strangerPage.getByTestId('name-error').filter({ hasText: 'cannot be seen' }).waitFor();
+  if (!(await strangerPage.getByTestId('name-submit').isDisabled())) throw new Error('a name the server refuses can be sent');
+  await strangerPage.getByTestId('name-input').fill(`Ada ${String.fromCodePoint(0x1f469, 0x1f4bb)}`);
+  await strangerPage.getByTestId('name-error').waitFor({ state: 'detached' });
+  if (await strangerPage.getByTestId('name-submit').isDisabled()) throw new Error('a name with two plain emoji is refused');
+  step('a name with a character nobody can see is refused where it is typed, with the reason');
+
   await strangerPage.getByTestId('name-input').fill('Nobody');
   await strangerPage.getByTestId('name-submit').click();
   await strangerPage.getByTestId('invite-input').waitFor();
   await shot(strangerPage, 'invite-required');
+  const handle = await strangerPage.evaluate(() => typeof window.__schatter);
   await stranger.close();
   step('a stranger without an invite is asked for one');
+  if (handle !== 'undefined') throw new Error('a page that did not ask for it has a handle on the app');
+  if (!(await olivia.evaluate(() => !!window.__schatter))) throw new Error('the page of the test has no handle on the app');
+  step('the app is within reach of the page only where the test asked for it');
 
   const gus = await person('Gus', inviteLink);
   step('a guest joins through the invite link');
 
-  // --- text --------------------------------------------------------------
+  // Text.
   await say(olivia, 'Morning. The water is calm today.');
   await messageRow(gus, 'The water is calm today').waitFor();
   await say(gus, 'Then let us not disturb it.');
@@ -271,7 +209,7 @@ try {
   await messageRow(gus, 'Noted.').getByTestId('reply-quote').filter({ hasText: 'Olivia: Some plain words.' }).waitFor();
   step('an edit replaces the text everywhere and verifies');
 
-  // --- files --------------------------------------------------------------
+  // Files.
   const png = Buffer.from(
     await olivia.evaluate(async () => {
       const c = document.createElement('canvas');
@@ -385,7 +323,7 @@ try {
   await messageRow(gus, 'Once.').getByTestId('file-tile').waitFor();
   step('the same file added twice is attached once');
 
-  // --- file browser -------------------------------------------------------
+  // File browser.
   await gus.getByTestId('server-menu').click();
   await gus.getByTestId('menu-notifications').waitFor();
   if ((await gus.getByTestId('open-files').count()) !== 0) throw new Error('a plain member is offered the file browser');
@@ -530,10 +468,150 @@ try {
   await gus.getByTestId('jump-present').waitFor({ state: 'detached' });
   step('a reply jumps to an original outside the loaded history, and back');
 
+  // Scrolled up within what is loaded, the same line offers the way back. Until then a new
+  // message leaves the view where it is.
+  const newest = messageRow(gus, 'Back to the anchor.');
+  const place = async () =>
+    gus.evaluate((row) => {
+      const log = document.querySelector('[role="log"]');
+      return { row: row.getBoundingClientRect().top, fromEnd: log.scrollHeight - log.scrollTop - log.clientHeight };
+    }, await newest.elementHandle());
+  if ((await place()).fromEnd > 1) throw new Error('the view is not at the newest message to begin with');
+  await gus.evaluate(() => (document.querySelector('[role="log"]').scrollTop -= 300));
+  await gus.getByTestId('jump-present').waitFor();
+  const reading = await place();
+  await say(olivia, 'Anyone still here?');
+  await messageRow(gus, 'Anyone still here?').waitFor({ state: 'attached' });
+  await gus.waitForTimeout(300);
+  const stayed = await place();
+  if (stayed.row !== reading.row || stayed.fromEnd <= reading.fromEnd)
+    throw new Error(`a new message moved the view of someone reading older ones: ${JSON.stringify({ reading, stayed })}`);
+  await gus.getByTestId('jump-present').click();
+  await gus.getByTestId('jump-present').waitFor({ state: 'detached' });
+  const back = await place();
+  if (back.fromEnd > 1) throw new Error(`"jump to present" left the view ${back.fromEnd} px above the newest message`);
+  step('scrolled up, a line leads back to the newest message; until then new messages leave the view alone');
+
   const userId = (page) => page.evaluate(() => window.__schatter.identity.pub);
   const [oliviaId, gusId] = [await userId(olivia), await userId(gus)];
 
-  // --- a private channel --------------------------------------------------
+  // A server that lies.
+  // Gus in another window, with what the server sends changed on the way. `lie` gets every
+  // frame and rewrites it, and may take its time; the client has to tell by itself.
+  const liedTo = async (lie) => {
+    const context = await browser.newContext({ storageState: await gus.context().storageState(), colorScheme });
+    await askForHandle(context);
+    const page = await context.newPage();
+    page.on('pageerror', (e) => {
+      throw new Error(`[lied to] page error: ${e.message}`);
+    });
+    await page.routeWebSocket(/\/ws$/, (ws) => {
+      const server = ws.connectToServer();
+      // One after the other, so that a frame held back holds back those behind it.
+      let turn = Promise.resolve();
+      server.onMessage((data) => {
+        turn = turn.then(async () => {
+          const frame = JSON.parse(data);
+          await lie(frame);
+          try {
+            ws.send(JSON.stringify(frame));
+          } catch {
+            /* the page has closed the connection or is gone */
+          }
+        });
+      });
+    });
+    // The address Gus is at: what the browser keeps for him, his key included, it keeps by address.
+    await page.goto(new URL(gus.url()).origin);
+    return page;
+  };
+
+  // The challenge proves one id; `ready` then names another, for the client to pin and sign under.
+  const pins = (page) => page.evaluate(() => localStorage.getItem('schatter.pins'));
+  const posing = await liedTo((frame) => {
+    if (frame.t === 'ready') frame.server.id = 'ab'.repeat(32);
+  });
+  await posing.getByText('then called itself another').waitFor();
+  if ((await posing.getByTestId('composer').count()) !== 0) throw new Error('the client went on with a server that changed its id');
+  if ((await pins(posing)) !== (await pins(gus))) throw new Error(`the pin was rewritten: ${await pins(posing)}`);
+  await posing.context().close();
+  step('a server that proves one identity and then names another is refused, and its pin stays');
+
+  // The original of a reply that is not loaded comes by itself, in a `messages` frame; this
+  // server gives it other words. The honest case is the reply to the anchor further up.
+  const misquoted = await liedTo((frame) => {
+    if (frame.t === 'messages') for (const m of frame.messages) m.content = 'I never said this.';
+  });
+  const misquote = messageRow(misquoted, 'Back to the anchor.').getByTestId('reply-quote');
+  await misquote.filter({ hasText: 'could not be verified' }).waitFor();
+  if ((await misquoted.getByText('I never said this.').count()) !== 0) throw new Error('words the server made up are shown as the author\'s');
+  await misquoted.context().close();
+  step('a reply does not show words the server made up for its original');
+
+  // Reaction counts that come with history are the server's word until the client has fetched
+  // the signed reactions and counted those. Olivia reacts; Gus loads the page anew.
+  const praised = messageRow(olivia, 'Back to the anchor.');
+  await praised.hover();
+  await praised.getByTestId('message-react').click();
+  await olivia.getByTestId('emoji-search').fill('thumbs up');
+  await olivia.getByTestId('emoji-picker').getByRole('button', { name: 'thumbs up' }).click();
+  await messageRow(gus, 'Back to the anchor.').getByTestId('reaction').filter({ hasText: '1' }).waitFor();
+  const sentBefore = gus.sent.length;
+  await gus.reload();
+  const counted = messageRow(gus, 'Back to the anchor.');
+  await counted.waitFor();
+  await waitFor('the reactions to be checked', async () => (await counted.getAttribute('data-reactions')) === 'checked');
+  const countedChip = counted.getByTestId('reaction');
+  if (!(await countedChip.textContent()).includes('1')) throw new Error(`one reaction was given, the chip says ${await countedChip.textContent()}`);
+  const giver = await countedChip.getAttribute('title');
+  if (giver !== 'Olivia') throw new Error(`Olivia gave the reaction, the chip names ${giver}`);
+  // Looking again, as every scroll does, asks for nothing a second time.
+  await gus.locator('.messages').evaluate((el) => {
+    el.scrollTop -= 200;
+    el.scrollTop = el.scrollHeight;
+  });
+  await gus.waitForTimeout(500);
+  const askedFor = gus.sent
+    .slice(sentBefore)
+    .map((f) => JSON.parse(f))
+    .filter((f) => f.t === 'reactions_get')
+    .map((f) => f.id);
+  if (askedFor.length === 0 || new Set(askedFor).size !== askedFor.length)
+    throw new Error(`the signed reactions were asked for ${askedFor.length} times: ${askedFor}`);
+  step('reaction counts from history are counted again from the signed reactions, once, and name who reacted');
+
+  // A server that counts more than were given, and adds a reaction nobody gave. While the signed
+  // reactions are held back both show as the server's word; once they are counted both are gone.
+  let letThrough;
+  const heldBack = new Promise((ok) => (letThrough = ok));
+  const inflated = await liedTo(async (frame) => {
+    if (frame.t === 'history') {
+      for (const m of frame.messages) {
+        if (m.reactions) m.reactions = [...m.reactions.map((r) => ({ ...r, n: 99 })), { e: '🎉', n: 7, me: false }];
+      }
+    }
+    if (frame.t === 'reactions') await heldBack;
+  });
+  const padded = messageRow(inflated, 'Back to the anchor.');
+  await padded.getByTestId('reaction').filter({ hasText: '99' }).waitFor();
+  const asServerSays = await padded.evaluate((row) => ({
+    state: row.dataset.reactions,
+    chips: [...row.querySelectorAll('[data-testid="reaction"]')].map((c) => ({
+      text: c.textContent.replace(/\s+/g, ''),
+      marked: c.classList.contains('unchecked') && c.title.startsWith('Counted by the server'),
+    })),
+  }));
+  if (asServerSays.state !== 'unchecked' || asServerSays.chips.length !== 2 || asServerSays.chips.some((c) => !c.marked))
+    throw new Error(`counts nobody checked are not marked as the server's word: ${JSON.stringify(asServerSays)}`);
+  letThrough();
+  await waitFor('the signed reactions to be counted', async () => (await padded.getAttribute('data-reactions')) === 'checked');
+  const signedOnly = (await padded.getByTestId('reaction').allTextContents()).map((c) => c.replace(/\s+/g, ''));
+  if (signedOnly.length !== 1 || !signedOnly[0].endsWith('1') || signedOnly[0].endsWith('99'))
+    throw new Error(`one reaction was signed, the message shows ${signedOnly}`);
+  await inflated.context().close();
+  step('reactions a server made up are marked as its word, and gone once the signed ones are counted');
+
+  // A private channel.
   await olivia.getByTestId('server-menu').click();
   await olivia.getByTestId('menu-groups').click();
   await olivia.getByTestId('group-name').fill('crew');
@@ -570,7 +648,25 @@ try {
   for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
   step('joining the group opens the channel, with its history and topic');
 
-  // --- a direct message ---------------------------------------------------
+  // A name picked from the list belongs to the draft it was picked in: something sent in
+  // another channel in between does not turn it back into plain text.
+  await gus.getByTestId('composer').pressSequentially('Held back for @Oli');
+  await gus.getByTestId('mention-list').getByText('@Olivia').waitFor();
+  await gus.getByTestId('composer').press('Enter');
+  await gus.getByTestId('channel-hideout').click();
+  await say(gus, 'Meanwhile in the hideout.');
+  await messageRow(gus, 'Meanwhile in the hideout.').waitFor();
+  await gus.getByTestId('channel-general').click();
+  await waitFor('the draft to be back', async () => (await gus.getByTestId('composer').inputValue()) === 'Held back for @Olivia ');
+  await gus.getByTestId('composer').press('Enter');
+  await messageRow(olivia, 'Held back for').locator('.at.me').waitFor();
+  step('a mention picked in a draft is still one after a message sent in another channel');
+
+  // A direct message.
+  // A third person is there before it is written, connected like the two: what they say to
+  // each other must not reach her.
+  const mei = await person('Mei', inviteLink);
+  const meiId = await userId(mei);
   await gus.getByTestId(`member-${oliviaId}`).click();
   await gus.getByTestId('member-message').click();
   await gus.getByTestId('channel-title').filter({ hasText: 'Olivia' }).waitFor();
@@ -586,10 +682,22 @@ try {
   await messageRow(gus, 'Heard.').waitFor();
   await olivia.getByTestId('dm-badge').waitFor({ state: 'detached' });
   await shot(gus, 'direct-message');
+  // Mei asks the server something now. Its answer comes after everything it sent her before,
+  // so by then whatever she was sent because of the conversation has arrived.
+  const conversation = await gus.evaluate(() => window.__schatter.active.activeChannel);
+  const answers = () => mei.received.filter((frame) => JSON.parse(frame).t === 'members').length;
+  const answersBefore = answers();
+  await mei.evaluate(() => window.__schatter.active.send({ t: 'members_get', ids: [] }));
+  await waitFor('the server to answer Mei', () => answers() > answersBefore);
+  const leaked = mei.received.find((frame) => [conversation, 'Psst, only for you.', 'Heard.'].some((part) => frame.includes(part)));
+  if (leaked) throw new Error(`a direct message between two others was sent to a third: ${leaked.slice(0, 300)}`);
+  if ((await mei.locator('[data-testid^="dm-"]').count()) > 0 || (await messageRow(mei, 'Psst, only for you.').count()) > 0) {
+    throw new Error('a third person is shown a conversation between two others');
+  }
   for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
-  step('a direct message reaches the other person and nobody else is shown it');
+  step('a direct message reaches the other person; a third who is connected is sent nothing of it and shown nothing of it');
 
-  // --- a poke -------------------------------------------------------------
+  // A poke.
   await gus.getByTestId(`member-${oliviaId}`).click();
   await gus.getByTestId('member-poke').click();
   await gus.getByTestId('poke-text').fill('The boat is here.');
@@ -602,13 +710,91 @@ try {
   await poke.waitFor({ state: 'detached' });
   step('a poke reaches the one it is for, with its line, until dismissed');
 
-  // --- voice -------------------------------------------------------------
-  const connected = (page) =>
-    page.locator('[data-testid="voice-panel"][data-status="connected"]').waitFor();
-  const hears = (page, id) =>
-    page.locator(`[data-testid="voice-user-${id}"][data-speaking="true"]`).waitFor();
+  // Putting conversations away, and folding the lists.
+  const gusRow = olivia.getByTestId(`dm-${gusId}`);
+  const dmsFold = olivia.getByTestId('dms-fold');
+  const archiveFold = olivia.getByTestId('archive-fold');
+  const folded = (fold, want) =>
+    waitFor(`the list to be ${want ? 'folded' : 'open'}`, async () =>
+      (await fold.getAttribute('aria-expanded')) === String(!want));
+  const inChat = (page, name) => page.getByTestId('channel-title').filter({ hasText: name }).waitFor();
 
-  // --- pictures and who is connected how ---------------------------------
+  // The button is reached with the keyboard and shows itself there, without a pointer over it.
+  await gusRow.focus();
+  await olivia.keyboard.press('Tab');
+  const reached = await olivia
+    .getByTestId(`dm-archive-${gusId}`)
+    .evaluate((el) => el === document.activeElement && getComputedStyle(el).opacity === '1');
+  if (!reached) throw new Error('the archive button is not reached, or not shown, by keyboard');
+  await olivia.keyboard.press('Enter');
+  // The archive starts folded: one line under the channels' own lists.
+  await folded(archiveFold, true);
+  if ((await gusRow.count()) !== 0 || (await dmsFold.count()) !== 0) throw new Error('an archived conversation is still listed');
+  await archiveFold.click();
+  await folded(archiveFold, false);
+  await olivia.getByTestId(`dm-unarchive-${gusId}`).waitFor();
+  await shot(olivia, 'archive');
+  step('an archived conversation leaves the list and waits in the archive');
+
+  await gusRow.click();
+  await inChat(olivia, 'Gus');
+  await archiveFold.click();
+  await folded(archiveFold, true);
+  await gusRow.waitFor({ state: 'detached' });
+  await inChat(olivia, 'Gus');
+  await messageRow(olivia, 'Psst, only for you.').waitFor();
+  await archiveFold.click();
+  await folded(archiveFold, false);
+  if ((await gusRow.getAttribute('aria-current')) !== 'page') throw new Error('the open conversation is not marked in the archive');
+  await archiveFold.click();
+  await folded(archiveFold, true);
+  step('the archive folds and unfolds while a conversation in it is open, and the conversation stays open');
+
+  await olivia.getByTestId('channel-general').click();
+  await gus.getByTestId(`dm-${oliviaId}`).click();
+  await say(gus, 'Are you still there?');
+  await gusRow.getByTestId('dm-badge').filter({ hasText: '1' }).waitFor();
+  await archiveFold.waitFor({ state: 'detached' });
+  step('a new message brings an archived conversation back into the list');
+
+  await dmsFold.click();
+  await folded(dmsFold, true);
+  await gusRow.waitFor({ state: 'detached' });
+  await olivia.getByTestId('dms-fold-badge').filter({ hasText: '1' }).waitFor();
+  await olivia.reload();
+  await olivia.getByTestId('composer').waitFor();
+  await folded(dmsFold, true);
+  if ((await gusRow.count()) !== 0) throw new Error('the direct messages did not stay folded');
+  await olivia.locator('[data-testid="dms-fold-badge"], [data-testid="dms-fold-unread"]').waitFor();
+  await dmsFold.click();
+  await folded(dmsFold, false);
+  await gusRow.click();
+  await messageRow(olivia, 'Are you still there?').waitFor();
+  step('the direct messages fold away, say that something in them is unread, and stay folded over a reload');
+
+  await olivia.getByTestId(`dm-archive-${gusId}`).click();
+  await folded(archiveFold, true);
+  await inChat(olivia, 'Gus');
+  await say(olivia, 'I am.');
+  await gusRow.waitFor();
+  await archiveFold.waitFor({ state: 'detached' });
+  await messageRow(gus, 'I am.').waitFor();
+  step('writing into an archived conversation brings it back as well');
+
+  await olivia.getByTestId(`dm-archive-${gusId}`).click();
+  await archiveFold.click();
+  await folded(archiveFold, false);
+  await olivia.reload();
+  await olivia.getByTestId('composer').waitFor();
+  await folded(archiveFold, false);
+  if ((await dmsFold.count()) !== 0) throw new Error('the conversation did not stay archived');
+  await olivia.getByTestId(`dm-unarchive-${gusId}`).click();
+  await olivia.getByTestId(`dm-archive-${gusId}`).waitFor();
+  await archiveFold.waitFor({ state: 'detached' });
+  for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
+  step('the archive is kept over a reload, open as it was left, and a conversation is taken out of it by hand');
+
+  // Pictures and who is connected how.
   const dot = {
     name: 'dot.png',
     mimeType: 'image/png',
@@ -652,6 +838,26 @@ try {
   await gus.getByTestId('server-banner').click();
   await shown(gus, '[data-testid="server-banner"] img');
   step('the owner gives the server a picture and says how many sounds members keep');
+
+  // A server's name may be as long as the server says, which is longer than a person's: it
+  // is typed and kept whole. A hidden character in it is refused where it is typed.
+  const longName = 'Still Water, where nobody is in a hurry';
+  await olivia.getByTestId('server-menu').click();
+  await olivia.getByTestId('menu-rename').click();
+  await olivia.getByTestId('server-name').fill(`Still${String.fromCodePoint(0x200b)}Water`);
+  await olivia.getByTestId('name-error').waitFor();
+  if (!(await olivia.getByTestId('server-name-save').isDisabled())) throw new Error('a name with a hidden character can be saved');
+  await olivia.getByTestId('server-name').fill('');
+  await olivia.getByTestId('server-name').pressSequentially(longName);
+  await olivia.getByTestId('name-error').waitFor({ state: 'detached' });
+  await olivia.getByTestId('server-name-save').click();
+  await gus.getByTestId('server-menu').filter({ hasText: longName }).waitFor();
+  await olivia.getByTestId('server-menu').click();
+  await olivia.getByTestId('menu-rename').click();
+  await olivia.getByTestId('server-name').fill('Still Water');
+  await olivia.getByTestId('server-name-save').click();
+  await waitFor('the name to be back', async () => (await gus.getByTestId('server-menu').innerText()).trim() === 'Still Water');
+  step('a server name longer than a person\'s is kept whole; a hidden character in it is refused');
 
   await olivia.getByTestId(`member-${gusId}`).click();
   await olivia.getByTestId('presence-online').waitFor();
@@ -804,6 +1010,23 @@ try {
   if (mouths.size < 2) throw new Error(`the face of someone speaking does not move: ${[...mouths]}`);
   step('two people in a voice channel hear each other');
 
+  // The button of a popover closes it again, as its `aria-expanded` says it would: the press
+  // that puts a popover away is not allowed to do so before the button's own click arrives.
+  for (const [opener, inside] of [
+    ['server-menu', 'menu-invite'],
+    [`member-${gusId}`, 'member-message'],
+    [`voice-user-${gusId}`, 'voice-volume'],
+  ]) {
+    await olivia.getByTestId(opener).click();
+    await olivia.getByTestId(inside).waitFor();
+    await olivia.getByTestId(opener).click();
+    await olivia.getByTestId(inside).waitFor({ state: 'detached' });
+    // Gone, and not back a moment later.
+    await olivia.waitForTimeout(150);
+    if ((await olivia.getByTestId(inside).count()) > 0) throw new Error(`a second click on ${opener} opened its popover again`);
+  }
+  step('a second click on the button of a popover closes it');
+
   // A threshold nothing reaches: the gate closes and the other one hears nothing.
   const gate = (page, db) =>
     page.evaluate((db) => {
@@ -820,7 +1043,7 @@ try {
   await hears(olivia, gusId);
   step('the voice gate cuts what is below the threshold and lets speech through');
 
-  // --- soundboard ----------------------------------------------------------
+  // Soundboard.
   // A few seconds of a 440 Hz tone as a WAV file.
   const tone = (name, seconds) => {
     const rate = 8000;
@@ -878,8 +1101,6 @@ try {
   await hears(olivia, gusId);
   step('a sound of one\'s own, kept in the browser, plays the same way');
 
-  const mei = await person('Mei', inviteLink);
-  const meiId = await userId(mei);
   await mei.getByTestId('channel-Lounge').click();
   await connected(mei);
   await hears(mei, oliviaId);
@@ -893,7 +1114,7 @@ try {
   await shot(olivia, 'main');
   await shot(mei, 'main-member');
 
-  // --- screen sharing ---------------------------------------------------
+  // Screen sharing.
   const tile = (page, id) => page.getByTestId(`screen-tile-${id}`);
   const playing = (page, id) =>
     waitFor('the shared screen to play', () =>
@@ -970,6 +1191,45 @@ try {
     throw new Error(`the sound of a screen arrives in one channel: left ${sides.left}, right ${sides.right}`);
   step('the sound of a shared screen keeps its left and right');
 
+  // Turned up past 100 %: the choice is kept, and the sound arrives that much louder than it came.
+  const screenSound = (page, id) =>
+    page.evaluate(async (id) => {
+      const voice = window.__schatter.voice;
+      const boost = voice.screenBoosts.get(id);
+      const video = document.querySelector(`[data-testid="screen-tile-${id}"] video`);
+      const state = {
+        kept: JSON.parse(localStorage.getItem('schatter.settings')).screenVolumes?.[id],
+        element: video.muted ? 0 : video.volume,
+        gain: null,
+      };
+      if (!boost) return state;
+      // Before and after the gain node, heard at the same moments.
+      const ears = [boost.source, boost.gain].map((node) => {
+        const ear = voice.ctx.createAnalyser();
+        node.connect(ear);
+        return ear;
+      });
+      await new Promise((r) => setTimeout(r, 300));
+      const [came, plays] = ears.map((ear) => {
+        const data = new Float32Array(ear.fftSize);
+        ear.getFloatTimeDomainData(data);
+        return Math.sqrt(data.reduce((sum, v) => sum + v * v, 0) / data.length);
+      });
+      boost.source.disconnect(ears[0]);
+      boost.gain.disconnect(ears[1]);
+      return came > 0.01 ? { ...state, gain: plays / came } : null;
+    }, id);
+  await tile(gus, oliviaId).hover();
+  await gus.getByTestId(`screen-volume-${oliviaId}`).fill('150');
+  const loud = await waitFor('the sound of the screen, turned up', () => screenSound(gus, oliviaId));
+  if (loud.kept !== 1.5 || loud.element !== 0 || !(Math.abs(loud.gain - 1.5) < 0.05))
+    throw new Error(`a screen at 150 % is not kept and played at that: ${JSON.stringify(loud)}`);
+  await gus.getByTestId(`screen-volume-${oliviaId}`).fill('100');
+  const usual = await screenSound(gus, oliviaId);
+  if (usual.kept !== 1 || usual.element !== 1 || usual.gain !== null)
+    throw new Error(`a screen back at 100 % does not play as it came: ${JSON.stringify(usual)}`);
+  step('the sound of a shared screen can be turned up past 100 %');
+
   await mei.getByTestId(`screen-watch-${oliviaId}`).click();
   await playing(mei, oliviaId);
   step('a second viewer joining later gets the picture too');
@@ -981,6 +1241,26 @@ try {
     const label = await badge.getAttribute('aria-label');
     if (!/^Watching: .+, .+$/.test(label)) throw new Error(`the viewers are not named: ${label}`);
   }
+  // On hover the names show whole, however long: Mei takes a name as long as a name may be.
+  const longViewerName = 'Mei of the Long and Winding Name';
+  await mei.evaluate((name) => window.__schatter.setName(name), longViewerName);
+  const viewerNames = gus.getByTestId(`viewer-names-${oliviaId}`);
+  await gus.getByTestId(`viewers-${oliviaId}`).hover();
+  await viewerNames.getByText(longViewerName).waitFor();
+  const cutOff = await viewerNames.evaluate((el) => {
+    const cut = [...el.children].filter((name) => name.scrollWidth > name.clientWidth).map((name) => name.textContent);
+    const box = el.getBoundingClientRect();
+    const around = el.closest('figure').getBoundingClientRect();
+    if (cut.length) return `cut off: ${cut.join(', ')}`;
+    return box.left < around.left || box.right > around.right || box.bottom > around.bottom ? 'they run out of the tile' : '';
+  });
+  if (cutOff) throw new Error(`the names of the viewers are ${cutOff}`);
+  await shot(gus, 'screen-viewers');
+  await gus.mouse.move(2, 2);
+  await viewerNames.waitFor({ state: 'hidden' });
+  await mei.evaluate(() => window.__schatter.setName('Mei'));
+  await gus.waitForFunction((id) => window.__schatter.active.memberName(id) === 'Mei', meiId);
+  step('the names of the viewers show whole on hover, however long');
   await olivia.waitForFunction(() => {
     const c = document.querySelector('[data-testid="share-preview"] canvas');
     return c && c.width > 16 && c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 !== 3 && v > 0);
@@ -1086,11 +1366,73 @@ try {
   await olivia.getByTestId('share-preview').waitFor({ state: 'detached' });
   step('stopping the share removes it for everyone; voice continues');
 
+  // Listen only.
+  // Mei shares; then only the crew may speak in the Lounge, and she is not in it.
+  const speakIn = async (testId) => {
+    await olivia.getByTestId('channel-Lounge').hover();
+    await olivia.getByTestId('channel-settings-Lounge').click();
+    await olivia.getByTestId('acl-change-speak').click();
+    if (testId === 'acl-save') await olivia.getByTestId('acl-group-crew').check();
+    await olivia.getByTestId(testId).click();
+    await olivia.getByTestId('acl-speak').filter({ hasText: testId === 'acl-save' ? 'crew' : 'Everyone' }).waitFor();
+    await olivia.keyboard.press('Escape');
+  };
+  await shareAs(mei, 'detail');
+  await olivia.getByTestId(`screen-watch-${meiId}`).waitFor();
+  await speakIn('acl-save');
+  await mei.locator('[data-testid="voice-panel"][data-silenced="channel"]').waitFor();
+  await mei.getByTestId('voice-panel').getByRole('status').filter({ hasText: 'May not speak here' }).waitFor();
+  // Her share ended with it: nothing of hers is passed on, and nothing on her side says otherwise.
+  await olivia.getByTestId(`screen-watch-${meiId}`).waitFor({ state: 'detached' });
+  await mei.getByTestId('share-preview').waitFor({ state: 'detached' });
+  const pretends = await mei.evaluate(() => {
+    const voice = window.__schatter.voice;
+    const off = (id) => document.querySelector(`[data-testid="${id}"]`).disabled;
+    return {
+      capture: !!voice.capture,
+      sharing: voice.sharing,
+      microphone: voice.mic.out.enabled,
+      muteButton: !off('voice-mute'),
+      shareButton: !off('screen-share'),
+    };
+  });
+  const pretended = Object.keys(pretends).filter((what) => pretends[what]);
+  if (pretended.length > 0) throw new Error(`may not speak, but still on: ${pretended.join(', ')}`);
+  await waitFor('the tab icon to lose its red dot', async () => (await tabIcon(mei)) === '/favicon.svg');
+  for (const page of [olivia, gus, mei]) {
+    await page.locator(`[data-testid="voice-user-${meiId}"][data-silenced="channel"][data-speaking="false"]`).waitFor();
+  }
+  await mei.getByTestId('open-soundboard').click();
+  await mei.getByTestId('sound-idle').filter({ hasText: 'Nobody hears you' }).waitFor();
+  await mei.getByTestId('sound-close').click();
+  // Allowed to speak again, she is heard again, without having to do anything.
+  await speakIn('acl-default');
+  await mei.locator('[data-testid="voice-panel"]:not([data-silenced])').waitFor();
+  await hears(olivia, meiId);
+  if ((await tabIcon(mei)) !== '/favicon-live.svg') throw new Error('no red dot on the tab icon when allowed to speak again');
+  step('someone a channel lets only listen is told so, as are the others; their share ends and nothing pretends to send');
+
+  // What the two others receive of Gus, counted by their browsers where his voice is decoded.
+  // The mark at his name is no measure: it goes quiet on the server's word that he is muted,
+  // whether or not his voice still arrives.
+  const fromGus = (ms) => Promise.all([olivia, mei].map((page) => loudness(page, gusId, ms)));
+  const spoken = await waitFor('Gus to be heard before he mutes', async () => {
+    const levels = await fromGus(1500);
+    return levels.every((level) => level > 0.05) ? levels : null;
+  });
   await gus.getByTestId('voice-mute').click();
   await olivia
     .locator(`[data-testid="voice-user-${gusId}"][data-speaking="false"]`)
     .waitFor();
   if ((await tabIcon(gus)) !== '/favicon.svg') throw new Error('red dot on the tab icon while muted');
+  // A second for what was on its way, then two in which nothing may arrive but silence: his
+  // track is still there and still played, a thousand times quieter than speech at the most.
+  await olivia.waitForTimeout(1000);
+  const muted = await fromGus(2000);
+  if (muted.includes(null)) throw new Error(`Gus is muted and one of the others no longer plays his track at all, so nothing was measured: ${muted}`);
+  if (muted.some((level) => level > 0.001)) {
+    throw new Error(`Gus is muted and the others still receive sound from him: ${muted} (speaking: ${spoken})`);
+  }
   step('muting stops the audio for everyone else');
 
   await mei.getByTestId('voice-leave').click();
@@ -1106,7 +1448,7 @@ try {
   await mei.getByTestId('composer').waitFor({ state: 'detached' });
   step('leaving the server ends the membership; the others see it');
 
-  // --- moderation ---------------------------------------------------------
+  // Moderation.
   await say(gus, 'please delete me');
   const doomed = messageRow(olivia, 'please delete me');
   await doomed.waitFor();
@@ -1135,7 +1477,28 @@ try {
   await olivia.getByTestId('mod-submit').click();
   await gus.getByTestId('timed-out').waitFor();
   await gus.getByTestId(`voice-user-${gusId}`).waitFor({ state: 'detached' });
-  step('a timed-out person is told so, cannot write and is out of voice');
+  // The place to write is put away, and the way to attach a file with it.
+  for (const control of ['composer', 'attach', 'send']) {
+    if (await gus.getByTestId(control).isVisible()) throw new Error(`a timed-out person is still offered "${control}"`);
+  }
+  // A message sent all the same, on the page's own connection and past what the page offers:
+  // the server refuses it, the page says so at the message, and Olivia is not shown it.
+  const toldBefore = gus.received.length;
+  await gus.evaluate(() => {
+    const conn = window.__schatter.active;
+    conn.sendMessage(conn.activeChannel, 'Written while timed out.');
+  });
+  const answer = await waitFor('the server to answer a message from someone timed out', () =>
+    gus.received
+      .slice(toldBefore)
+      .map((frame) => JSON.parse(frame))
+      .find((frame) => frame.t === 'error' || (frame.t === 'message' && frame.m.content === 'Written while timed out.')),
+  );
+  if (answer.code !== 'timed_out') throw new Error(`a timed-out person wrote, and the server answered ${JSON.stringify(answer)}`);
+  await gus.locator('[data-testid="message"].failed', { hasText: 'Written while timed out.' }).waitFor();
+  await olivia.waitForTimeout(300);
+  if ((await messageRow(olivia, 'Written while timed out.').count()) > 0) throw new Error('the message of a timed-out person reached someone else');
+  step('a timed-out person is told so, has no place to write, is refused by the server when writing all the same, and is out of voice');
 
   await olivia.getByTestId('server-menu').click();
   await olivia.getByTestId('menu-moderation').click();
@@ -1160,6 +1523,35 @@ try {
   await olivia.getByTestId(`member-${gusId}`).waitFor({ state: 'detached' });
   await gus.getByText('You were removed from this server. Reason: enough').waitFor();
   step('a kicked person is disconnected and told why');
+
+  // The browser Gus sat at takes another identity. The picture kept in it was chosen for
+  // Gus: the newcomer does not wear it, here or for the others, and it is not sent for them.
+  const sentAsGus = gus.sent.length;
+  await gus.getByTestId('open-settings').click();
+  await gus.getByTestId('settings-tab-profile').click();
+  await gus.getByTestId('avatar-remove').waitFor();
+  await gus.getByTestId('identity-file').setInputFiles({
+    name: 'hedda.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ type: 'schatter-identity', v: 1, secret: '5a'.repeat(32), name: 'Hedda' })),
+  });
+  await gus.getByTestId('avatar-remove').waitFor({ state: 'detached' });
+  await gus.keyboard.press('Escape');
+  await gus.getByTestId('invite-input').fill(inviteLink);
+  await gus.getByTestId('invite-submit').click();
+  await gus.getByTestId('composer').waitFor();
+  const heddaId = await userId(gus);
+  if (heddaId === gusId) throw new Error('the identity was not replaced');
+  // A message there and back: whatever the page sends on arriving has been sent by then.
+  await say(gus, 'A new face.');
+  await messageRow(olivia, 'A new face.').waitFor();
+  if (gus.sent.slice(sentAsGus).some((frame) => frame.includes('"set_avatar"'))) {
+    throw new Error('the picture of the identity before was sent for the imported one');
+  }
+  if ((await gus.locator('[data-testid="open-settings"] img').count()) > 0 || (await olivia.locator(`[data-testid="member-${heddaId}"] img`).count()) > 0) {
+    throw new Error('the imported identity is shown with the picture of the one before');
+  }
+  step('an imported identity does not get the picture of the one before');
 
   // Someone whose microphone hears nothing but a keyboard: the level passes
   // the threshold again and again, and the gate stays shut all the same, or
@@ -1228,6 +1620,7 @@ try {
       isMobile: true,
     });
     await wearTheme(phone);
+    await askForHandle(phone);
     const page = await phone.newPage();
     await page.goto(inviteLink);
     await shot(page, 'welcome-phone-light');
@@ -1304,15 +1697,127 @@ try {
     await phone.close();
   }
 
+  // Two changes of a microphone setting in a row fetch the microphone twice, and the first
+  // fetch may come back last. The microphone that stays is the one the settings describe.
+  await connected(olivia);
+  const fetched = await olivia.evaluate(async () => {
+    const { voice, settings } = window.__schatter;
+    const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    const calls = [];
+    navigator.mediaDevices.getUserMedia = async (constraints) => {
+      const call = { noise: constraints.audio.noiseSuppression, track: null };
+      // The first fetch comes back late, the second at once.
+      if (calls.push(call) === 1) await new Promise((r) => setTimeout(r, 600));
+      const stream = await real(constraints);
+      call.track = stream.getAudioTracks()[0];
+      return stream;
+    };
+    const was = settings.data.noiseSuppression;
+    try {
+      settings.data.noiseSuppression = !was;
+      const first = voice.refreshInput();
+      settings.data.noiseSuppression = was;
+      await Promise.all([first, voice.refreshInput()]);
+    } finally {
+      navigator.mediaDevices.getUserMedia = real;
+    }
+    return { wanted: was, calls: calls.map((c) => ({ noise: c.noise, live: c.track?.readyState === 'live' })) };
+  });
+  const kept = fetched.calls.filter((c) => c.live);
+  if (fetched.calls.length !== 2 || kept.length !== 1 || kept[0].noise !== fetched.wanted) {
+    throw new Error(`two quick changes of a microphone setting left the microphone like this: ${JSON.stringify(fetched)}`);
+  }
+  // And that microphone runs: its level keeps moving.
+  const levels = new Set();
+  for (let i = 0; i < 10; i++) {
+    levels.add(await olivia.evaluate(() => window.__schatter.voice.micLevel));
+    await olivia.waitForTimeout(60);
+  }
+  if (levels.size < 2) throw new Error(`after the changes the microphone's level stands still: ${[...levels]}`);
+  step('two quick changes of a microphone setting leave the microphone as the settings say');
+
+  // Leaving voice while a sound is still being fetched: nothing stays marked as playing, here
+  // or in the next call.
+  await connected(olivia);
+  const leftLoading = await olivia.evaluate(async (bytes) => {
+    const { voice } = window.__schatter;
+    void voice.playSound('mine:slow', () => new Promise((r) => setTimeout(() => r(new Uint8Array(bytes).buffer), 400)));
+    const loading = voice.playing;
+    voice.leave();
+    await new Promise((r) => setTimeout(r, 800));
+    return { loading, later: voice.playing };
+  }, [...tone('Slow.wav', 1).buffer]);
+  if (leftLoading.loading !== 'mine:slow') throw new Error(`the sound did not start to load: ${JSON.stringify(leftLoading)}`);
+  if (leftLoading.later !== null) throw new Error(`voice was left while a sound loaded, and it still counts as playing: ${JSON.stringify(leftLoading)}`);
+  await olivia.getByTestId('channel-Lounge').click();
+  await connected(olivia);
+  await olivia.getByTestId('open-soundboard').waitFor();
+  if (await olivia.locator('[data-testid="open-soundboard"].sharing').count()) throw new Error('back in voice, the soundboard shows a sound as playing');
+  step('leaving voice while a sound loads leaves nothing marked as playing');
+
+  {
+    // A browser without AudioWorklet cannot run the voice gate: "When I speak" then does what
+    // "Always" does. The settings say so where the two sliders would be, before the microphone
+    // runs and while it does.
+    const context = await browser.newContext({ colorScheme });
+    await context.addInitScript(() => delete window.AudioWorkletNode);
+    await askForHandle(context);
+    await wearTheme(context);
+    const nell = await context.newPage();
+    nell.on('pageerror', (e) => {
+      throw new Error(`[Nell] page error: ${e.message}`);
+    });
+    await nell.goto(inviteLink);
+    await nell.getByTestId('name-input').fill('Nell');
+    await nell.getByTestId('name-submit').click();
+    await nell.getByTestId('composer').waitFor();
+    await nell.getByTestId('open-settings').click();
+    await nell.getByTestId('settings-tab-voice').click();
+    const noSliders = async (when) => {
+      await nell.getByTestId('no-gate').waitFor();
+      const sliders = await nell.locator('[data-testid="gate-threshold"], [data-testid="gate-hold"]').count();
+      if (sliders) throw new Error(`no voice gate, and ${when} the settings show ${sliders} sliders for it`);
+    };
+    await noSliders('before the microphone runs');
+    await nell.getByTestId('mic-test').click();
+    await nell.waitForFunction(() => window.__schatter.voice.testing);
+    await noSliders('while the microphone runs');
+    // The other two ways of being heard need no gate and say nothing of it.
+    await nell.getByTestId('mode-open').click();
+    await nell.getByTestId('no-gate').waitFor({ state: 'detached' });
+    await nell.getByTestId('mode-vad').click();
+    await nell.getByTestId('no-gate').waitFor();
+    await shot(nell, 'settings-no-gate');
+    await nell.keyboard.press('Escape');
+    step('a browser without AudioWorklet says that the microphone stays open, in place of the sliders');
+
+    // Voice waits for a server connection that broke for as long as that connection keeps
+    // trying. One that gives up (here: the server is not the one this browser remembers) ends
+    // the wait. The socket is closed from inside the page; there is no other way to drop it.
+    await nell.getByTestId('channel-Lounge').click();
+    await connected(nell);
+    await nell.evaluate(() => {
+      const conn = window.__schatter.voice.conn;
+      const pins = JSON.parse(localStorage.getItem('schatter.pins'));
+      pins[conn.base] = 'f'.repeat(64);
+      localStorage.setItem('schatter.pins', JSON.stringify(pins));
+      conn.ws.close();
+    });
+    await nell.locator('[data-testid="voice-panel"][data-status="reconnecting"]').waitFor();
+    await nell.getByTestId('voice-panel').waitFor({ state: 'detached' });
+    await nell.getByText('Voice ended: Still Water is no longer connected.').waitFor();
+    step('voice stops waiting for a server connection that has given up');
+    await context.close();
+  }
+
   console.log(`\nAll ${steps.length} steps passed.`);
 } catch (error) {
   console.error(`\nFAILED after "${steps.at(-1) ?? 'start'}":\n${error.stack ?? error}`);
-  console.error(`\n--- server log ---\n${serverLog}`);
+  console.error(`\n--- server log ---\n${server.log}`);
   process.exitCode = 1;
 } finally {
   await browser?.close();
   await typist?.close();
-  server.kill();
-  rmSync(dataDir, { recursive: true, force: true });
+  server.stop();
   rmSync(soundDir, { recursive: true, force: true });
 }

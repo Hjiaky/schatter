@@ -32,7 +32,8 @@
   let ask = $state<Ask | null>(null);
   let text = $state('');
   let problem = $state<string | null>(null);
-  let menu = $state<{ f: FileEntry; top: number; right: number } | null>(null);
+  /** The menu of one file, placed under the button that opened it; that button puts it away again. */
+  let menu = $state<{ f: FileEntry; top: number; right: number; opener: HTMLElement } | null>(null);
 
   interface Upload {
     name: string;
@@ -99,8 +100,9 @@
       menu = null;
       return;
     }
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    menu = { f, top: r.bottom + 4, right: window.innerWidth - r.right };
+    const opener = e.currentTarget as HTMLElement;
+    const r = opener.getBoundingClientRect();
+    menu = { f, top: r.bottom + 4, right: window.innerWidth - r.right, opener };
   }
 
   function start(a: Ask) {
@@ -327,7 +329,7 @@
     {#if menu}
       {@const f = menu.f}
       {@const mine = conn.canActOnFile(f.uploader)}
-      <div class="popover pop" style:top="{menu.top}px" style:right="{menu.right}px" role="menu" use:dismissable={() => (menu = null)}>
+      <div class="popover pop" style:top="{menu.top}px" style:right="{menu.right}px" role="menu" use:dismissable={{ close: () => (menu = null), opener: menu.opener }}>
         <!-- A new tab: `download` is ignored for another server's address, and this tab holds the call. -->
         <a class="menu-item" role="menuitem" data-testid="files-download" href={conn.fileUrl(f.hash, f.name)} download={f.name} target="_blank" rel="noopener" onclick={() => (menu = null)}>{t('files.download')}</a>
         {#if mine}

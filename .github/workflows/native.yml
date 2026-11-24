@@ -1,11 +1,17 @@
 name: native
 
 # The native client: its tests, the whole program on a virtual display, and
-# the binary as an artifact. Started by hand or by a tag `native-v<version>`;
-# the tag must match native/Cargo.toml.
+# the program as an AppImage and a Windows installer. Started by hand or by
+# a tag `native-v<version>`; the tag must match native/Cargo.toml. Windows
+# minutes cost more: by hand it builds only when asked to, by a tag always.
 
 on:
   workflow_dispatch:
+    inputs:
+      windows:
+        description: Also build and test on Windows
+        type: boolean
+        default: false
   push:
     tags: ['native-v*']
 
@@ -27,7 +33,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libvulkan-dev libfontconfig-dev libxcb1-dev libasound2-dev \
-            xvfb openbox xdotool imagemagick mesa-vulkan-drivers
+            libpipewire-0.3-dev clang dbus pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils \
+            xdg-desktop-portal gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-tools \
+            sway grim xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils xvfb openbox xdotool imagemagick mesa-vulkan-drivers
       # --locked everywhere: GPUI builds only with the versions in native/Cargo.lock.
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
         working-directory: native
@@ -37,11 +45,29 @@ jobs:
           SCHATTER_AUDIO_EXPECT_NONE: 1
       - run: ./e2e.sh "$RUNNER_TEMP/shots"
         working-directory: native
+      # The sound of a shared screen, against a PipeWire made for the test.
+      - run: ./share-sound.sh
+        working-directory: native
+      # Sharing under Wayland: the portal and PipeWire, with a stand-in for
+      # the compositor's backend.
+      - run: ./wayland.sh
+        working-directory: native
+      # Several monitors and twice the scale, on Xorg's dummy driver.
+      - run: ./screens.sh
+        working-directory: native
+        env:
+          SUDO: sudo
       - run: cargo build --release --locked
         working-directory: native
-      - run: |
+      - name: AppImage
+        run: |
           v=$(sed -n 's/^version = "\(.*\)"$/\1/p' native/Cargo.toml | head -1)
+          curl -fsSL -o "$RUNNER_TEMP/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage
+          echo "46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1  $RUNNER_TEMP/appimagetool" | sha256sum -c
+          chmod +x "$RUNNER_TEMP/appimagetool"
           mkdir out && cp native/target/release/schatter-native "out/schatter-native-$v-linux-x86_64"
+          native/packaging/appimage.sh "$RUNNER_TEMP/appimagetool" "$v" "$PWD/out"
           (cd out && sha256sum * > SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -54,3 +80,59 @@ jobs:
           name: e2e-screenshots
           path: ${{ runner.temp }}/shots
           if-no-files-found: ignore
+
+  windows:
+    if: github.event_name == 'push' || inputs.windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cargo test --workspace --locked
+        working-directory: native
+        env:
+          SCHATTER_AUDIO_EXPECT_NONE: 1
+      # The screen captured with GDI: a window painted one colour, the
+      # whole screen and that window alone.
+      - run: cargo test -p schatter-video --test video --locked -- --ignored a_painted_window
+        working-directory: native
+      # The program draws its window (on the runner's WARP adapter).
+      - run: cargo test --test windows_window --locked -- --ignored --nocapture
+        working-directory: native
+      - run: cargo build --release --locked
+        working-directory: native
+      - name: Installer
+        shell: bash
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"$/\1/p' native/Cargo.toml | head -1)
+          mkdir out
+          cp native/target/release/schatter-native.exe "out/schatter-native-$v-windows-x86_64.exe"
+          nsis=$(command -v makensis || echo "/c/Program Files (x86)/NSIS/makensis.exe")
+          test -x "$nsis" || { choco install nsis -y --no-progress; nsis="/c/Program Files (x86)/NSIS/makensis.exe"; }
+          "$nsis" -DVERSION="$v" -DBIN="$(cygpath -w "$PWD/native/target/release/schatter-native.exe")" \
+            -DOUT="$(cygpath -w "$PWD/out/schatter-native-$v-windows-x86_64-setup.exe")" \
+            "$(cygpath -w native/packaging/windows/schatter.nsi)"
+          (cd out && sha256sum * > SHA256SUMS)
+      # The installer installs for this user, the installed program starts
+      # and keeps its identity under %APPDATA%, the uninstaller takes it away.
+      - name: Install, start, uninstall
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem out -Filter *-setup.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\Schatter Native'
+          $exe = Join-Path $dir 'schatter-native.exe'
+          if (-not (Test-Path $exe)) { throw "not installed: $exe" }
+          if (-not (Test-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Schatter.lnk'))) { throw 'no Start menu entry' }
+          $env:SCHATTER_AUDIO = 'null'
+          $p = Start-Process $exe -ArgumentList '--trace' -PassThru
+          Start-Sleep -Seconds 15
+          if ($p.HasExited) { throw "the installed program ended: $($p.ExitCode)" }
+          Stop-Process -Id $p.Id
+          if (-not (Test-Path (Join-Path $env:APPDATA 'Schatter\native\identity.json'))) { throw 'no identity under %APPDATA%' }
+          Start-Process (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -Wait
+          Start-Sleep -Seconds 5
+          if (Test-Path $exe) { throw 'still installed' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-windows
+          path: out/*
+          if-no-files-found: error

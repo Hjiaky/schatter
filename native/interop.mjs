@@ -325,6 +325,11 @@ try {
 
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   await context.addInitScript(fakeScreenCapture, screenSound);
+  // The web client puts a handle on itself (`window.__schatter`) only on a
+  // page that asks for it before it loads; this test reads its voice state.
+  await context.addInitScript(() => {
+    window.__schatterTest = true;
+  });
   const olivia = await context.newPage();
   olivia.on('websocket', (ws) => {
     ws.on('framereceived', (f) => received.push(String(f.payload)));
@@ -346,6 +351,10 @@ try {
 
   await olivia.getByTestId('server-menu').click();
   await olivia.getByTestId('menu-invite').click();
+  // The dialog makes a link only when asked to (a server from before that
+  // made one at once; then there is no button).
+  const create = olivia.getByTestId('invite-create');
+  if (await create.isVisible().catch(() => false)) await create.click();
   const inviteLink = await waitFor('an invite link', async () => {
     const value = await olivia.getByTestId('invite-link').inputValue();
     return value.includes('#invite=') ? value : null;

@@ -1,10 +1,127 @@
-//! Reading this machine's screen from an X11 server.
+//! Reading this machine's screen from an X11 server: all of it, one
+//! monitor, or one window, with the pointer drawn in if one wants.
 
 use x11rb::connection::Connection;
-use x11rb::protocol::xproto::{ConnectionExt, ImageFormat, ImageOrder, VisualClass, Window};
+use x11rb::protocol::xfixes::ConnectionExt as _;
+use x11rb::protocol::xproto::{
+    AtomEnum, ConnectionExt, ImageFormat, ImageOrder, VisualClass, Window,
+};
 use x11rb::rust_connection::RustConnection;
 
 use crate::{MAX_DIMENSION, Picture};
+
+/// What can be shared: the whole screen, a monitor, a window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Screen,
+    /// The `n`th monitor (from 1), and its place on the screen.
+    Monitor {
+        n: u32,
+        x: i16,
+        y: i16,
+        width: u16,
+        height: u16,
+    },
+    /// A window, by its id and title.
+    Window {
+        id: u32,
+        title: String,
+    },
+    /// What the desktop's portal lets the person choose (Wayland).
+    Portal,
+}
+
+impl Target {
+    /// How it is kept in the settings: `screen`, `monitor:<n>`,
+    /// `window:<id>`.
+    pub fn key(&self) -> String {
+        match self {
+            Target::Screen => "screen".into(),
+            Target::Monitor { n, .. } => format!("monitor:{n}"),
+            Target::Window { id, .. } => format!("window:{id}"),
+            Target::Portal => "portal".into(),
+        }
+    }
+}
+
+/// What there is to share right now. Looked at again at most every two
+/// seconds; a display that cannot be reached gives the whole screen only.
+pub fn targets() -> Vec<Target> {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    static KNOWN: OnceLock<Mutex<(Vec<Target>, Option<Instant>)>> = OnceLock::new();
+    let known = KNOWN.get_or_init(|| Mutex::new((Vec::new(), None)));
+    let mut known = known.lock().unwrap_or_else(|e| e.into_inner());
+    if known
+        .1
+        .is_none_or(|at| at.elapsed() > Duration::from_secs(2))
+    {
+        known.0 = look().unwrap_or_else(|_| vec![Target::Screen]);
+        known.1 = Some(Instant::now());
+    }
+    known.0.clone()
+}
+
+fn look() -> Result<Vec<Target>, String> {
+    // Under Wayland the desktop asks: X11 sees only what runs on XWayland.
+    if crate::wayland::is_wayland() {
+        return Ok(vec![Target::Portal]);
+    }
+    if std::env::var_os("DISPLAY").is_none_or(|d| d.is_empty()) {
+        return Ok(vec![Target::Screen]);
+    }
+    let (conn, number) = RustConnection::connect(None).map_err(|e| e.to_string())?;
+    let root = conn.setup().roots.get(number).ok_or("no screen")?.root;
+    let mut out = vec![Target::Screen];
+    use x11rb::protocol::randr::ConnectionExt as _;
+    if let Ok(cookie) = conn.randr_get_monitors(root, true)
+        && let Ok(reply) = cookie.reply()
+        && reply.monitors.len() > 1
+    {
+        for (i, m) in reply.monitors.iter().take(16).enumerate() {
+            out.push(Target::Monitor {
+                n: i as u32 + 1,
+                x: m.x,
+                y: m.y,
+                width: m.width,
+                height: m.height,
+            });
+        }
+    }
+    let atom = |name: &str| -> Option<u32> {
+        Some(
+            conn.intern_atom(false, name.as_bytes())
+                .ok()?
+                .reply()
+                .ok()?
+                .atom,
+        )
+    };
+    if let (Some(list), Some(name), Some(utf8)) = (
+        atom("_NET_CLIENT_LIST"),
+        atom("_NET_WM_NAME"),
+        atom("UTF8_STRING"),
+    ) && let Ok(cookie) = conn.get_property(false, root, list, AtomEnum::WINDOW, 0, 256)
+        && let Ok(reply) = cookie.reply()
+        && let Some(windows) = reply.value32()
+    {
+        for id in windows.take(64) {
+            let title = conn
+                .get_property(false, id, name, utf8, 0, 64)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .map(|r| String::from_utf8_lossy(&r.value).into_owned())
+                .filter(|t| !t.trim().is_empty());
+            if let Some(title) = title {
+                out.push(Target::Window {
+                    id,
+                    title: title.chars().filter(|c| !c.is_control()).take(80).collect(),
+                });
+            }
+        }
+    }
+    Ok(out)
+}
 
 /// The whole X11 screen (root window of the default screen of `$DISPLAY`).
 ///
@@ -17,6 +134,10 @@ pub struct Capturer {
     root: Window,
     width: u32,
     height: u32,
+    /// What part of the screen is read: x, y, width, height.
+    region: (i16, i16, u16, u16),
+    target: Target,
+    pointer: bool,
 }
 
 impl Capturer {
@@ -77,9 +198,28 @@ impl Capturer {
             root,
             width,
             height,
+            region: (0, 0, width as u16, height as u16),
+            target: Target::Screen,
+            pointer: false,
         };
         capturer.measure()?;
         Ok(capturer)
+    }
+
+    /// From now on reads `target` (its key, as [`Target::key`] makes it;
+    /// what is not there is the whole screen), with the pointer or not.
+    pub fn aim(&mut self, target: &str, pointer: bool) {
+        self.pointer = pointer
+            && self
+                .connection
+                .xfixes_query_version(4, 0)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .is_some();
+        self.target = targets()
+            .into_iter()
+            .find(|t| t.key() == target)
+            .unwrap_or(Target::Screen);
     }
 
     /// The size of the screen as of the last [`Capturer::grab`] (or of
@@ -101,9 +241,108 @@ impl Capturer {
         if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
             return Err(format!("a screen of {width}x{height} cannot be captured"));
         }
-        self.width = width;
-        self.height = height;
+        let (sw, sh) = (width as i32, height as i32);
+        // The part of the screen the target stands on, cut to the screen.
+        let (x, y, w, h) = match &self.target {
+            Target::Screen | Target::Portal => (0, 0, sw, sh),
+            Target::Monitor {
+                x,
+                y,
+                width,
+                height,
+                ..
+            } => (
+                i32::from(*x),
+                i32::from(*y),
+                i32::from(*width),
+                i32::from(*height),
+            ),
+            Target::Window { id, .. } => {
+                let geometry = self
+                    .connection
+                    .get_geometry(*id)
+                    .ok()
+                    .and_then(|c| c.reply().ok());
+                let at = self
+                    .connection
+                    .translate_coordinates(*id, self.root, 0, 0)
+                    .ok()
+                    .and_then(|c| c.reply().ok());
+                match (geometry, at) {
+                    (Some(g), Some(at)) => (
+                        i32::from(at.dst_x),
+                        i32::from(at.dst_y),
+                        i32::from(g.width),
+                        i32::from(g.height),
+                    ),
+                    // The window is gone: the whole screen is not shown in
+                    // its place.
+                    _ => return Err("the window that was shared is gone".into()),
+                }
+            }
+        };
+        let (x0, y0) = (x.clamp(0, sw), y.clamp(0, sh));
+        let (x1, y1) = ((x + w).clamp(0, sw), (y + h).clamp(0, sh));
+        let (w, h) = (x1 - x0, y1 - y0);
+        if w < 2 || h < 2 {
+            return Err("what was shared is not on the screen".into());
+        }
+        self.region = (x0 as i16, y0 as i16, w as u16, h as u16);
+        self.width = w as u32;
+        self.height = h as u32;
         Ok(())
+    }
+
+    /// Draws the pointer into a picture of the region, where it is.
+    fn draw_pointer(&self, bgra: &mut [u8]) {
+        let Some(cursor) = self
+            .connection
+            .xfixes_get_cursor_image()
+            .ok()
+            .and_then(|c| c.reply().ok())
+        else {
+            return;
+        };
+        let (cw, ch) = (i32::from(cursor.width), i32::from(cursor.height));
+        if cw <= 0
+            || ch <= 0
+            || cw > 256
+            || ch > 256
+            || cursor.cursor_image.len() < (cw * ch) as usize
+        {
+            return;
+        }
+        let (rx, ry) = (i32::from(self.region.0), i32::from(self.region.1));
+        let left = i32::from(cursor.x) - i32::from(cursor.xhot) - rx;
+        let top = i32::from(cursor.y) - i32::from(cursor.yhot) - ry;
+        let (w, h) = (self.width as i32, self.height as i32);
+        for cy in 0..ch {
+            let py = top + cy;
+            if !(0..h).contains(&py) {
+                continue;
+            }
+            for cx in 0..cw {
+                let px = left + cx;
+                if !(0..w).contains(&px) {
+                    continue;
+                }
+                let argb = cursor.cursor_image[(cy * cw + cx) as usize];
+                let a = (argb >> 24) & 0xff;
+                if a == 0 {
+                    continue;
+                }
+                let at = ((py * w + px) * 4) as usize;
+                let Some(pixel) = bgra.get_mut(at..at + 3) else {
+                    continue;
+                };
+                // Premultiplied, as XFixes gives it.
+                let src = [argb & 0xff, (argb >> 8) & 0xff, (argb >> 16) & 0xff];
+                for (dst, s) in pixel.iter_mut().zip(src) {
+                    let d = u32::from(*dst);
+                    *dst = (s + d * (255 - a) / 255).min(255) as u8;
+                }
+            }
+        }
     }
 
     /// The screen now. Alpha is forced to 255.
@@ -114,10 +353,10 @@ impl Capturer {
             .get_image(
                 ImageFormat::Z_PIXMAP,
                 self.root,
-                0,
-                0,
-                self.width as u16,
-                self.height as u16,
+                self.region.0,
+                self.region.1,
+                self.region.2,
+                self.region.3,
                 !0,
             )
             .map_err(|e| format!("lost the X display: {e}"))?
@@ -134,6 +373,9 @@ impl Capturer {
         }
         for pixel in bgra.chunks_exact_mut(4) {
             pixel[3] = 255;
+        }
+        if self.pointer {
+            self.draw_pointer(&mut bgra);
         }
         Ok(Picture {
             width: self.width,
