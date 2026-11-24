@@ -367,6 +367,10 @@ pub struct Client {
     dialog: Option<Dialog>,
     menu: Option<Menu>,
     notice: Option<(SharedString, Instant)>,
+    /// The tray and the keys that work in other programs.
+    desk: crate::desktop::Desk,
+    /// Whether closing the window keeps the program in the tray.
+    keep_in_tray: Arc<std::sync::atomic::AtomicBool>,
     /// The mentions the window's title counts.
     title_count: u32,
     /// Whether the soundboard is open, and in edit mode.
@@ -491,6 +495,32 @@ impl Client {
         })
         .detach();
 
+        // The tray, and what it and keys outside the window ask for.
+        let (desk, mut asks) = crate::desktop::Desk::start(tray_words());
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(ask) = asks.recv().await {
+                let done = this.update_in(cx, |this, window, cx| this.asked(ask, window, cx));
+                if done.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        let keep_in_tray = Arc::new(std::sync::atomic::AtomicBool::new(
+            prefs.tray && desk.has_tray(),
+        ));
+        {
+            let keep = keep_in_tray.clone();
+            window.on_window_should_close(cx, move |window, _| {
+                if keep.load(std::sync::atomic::Ordering::Relaxed) {
+                    window.minimize_window();
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+
         let servers: Vec<Server> = store
             .list()
             .into_iter()
@@ -544,6 +574,8 @@ impl Client {
             window_active: true,
             board_open: false,
             title_count: 0,
+            desk,
+            keep_in_tray: keep_in_tray.clone(),
             board_edit: false,
             welcome,
             _subscriptions: subscriptions,
@@ -571,7 +603,36 @@ impl Client {
             window.focus(&field);
         }
         this.restyle(window, cx);
+        this.take_keys();
         this
+    }
+
+    /// What the tray or a key outside the window asked for.
+    fn asked(&mut self, ask: crate::desktop::Ask, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::desktop::Ask;
+        match ask {
+            Ask::Show => window.activate_window(),
+            Ask::Mute => self.toggle_mute(),
+            Ask::Deafen => self.toggle_deafen(),
+            Ask::Leave => self.send(Cmd::LeaveVoice),
+            Ask::Quit => cx.quit(),
+        }
+        cx.notify();
+    }
+
+    /// Takes the keys of the settings; says which the desktop refused.
+    fn take_keys(&mut self) {
+        let refused = self.desk.keys(
+            self.prefs.global_mute.as_deref(),
+            self.prefs.global_deafen.as_deref(),
+        );
+        if let Some(Dialog::Settings(d)) = &mut self.dialog {
+            d.refused = refused;
+        }
+        self.keep_in_tray.store(
+            self.prefs.tray && self.desk.has_tray(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
 
     fn send(&self, cmd: Cmd) {
@@ -1452,6 +1513,21 @@ impl Client {
     }
 }
 
+/// The tray's words in the language in use.
+fn tray_words() -> crate::desktop::Words {
+    crate::desktop::Words {
+        show: t("core.desktop.show"),
+        mute: t("core.desktop.mute"),
+        deafen: t("core.desktop.deafen"),
+        leave: t("core.desktop.leave"),
+        quit: t("core.desktop.quit"),
+        off: t("core.desktop.off"),
+        live: t("core.desktop.live"),
+        muted: t("core.desktop.muted"),
+        deaf: t("core.desktop.deaf"),
+    }
+}
+
 /// The tones of voice (`voice.svelte.ts`).
 #[derive(Debug, Clone, Copy)]
 pub enum Cue {
@@ -1536,6 +1612,17 @@ impl Render for Client {
                 "Schatter".to_owned()
             });
         }
+        // The tray shows how one is in voice, and that mentions wait.
+        let voice = if self.voice.channel.is_none() {
+            crate::desktop::Voice::Off
+        } else if self.deafened {
+            crate::desktop::Voice::Deaf
+        } else if self.muted {
+            crate::desktop::Voice::Muted
+        } else {
+            crate::desktop::Voice::Live
+        };
+        self.desk.show(voice, waiting > 0, &tray_words());
         // What had the focus may be gone (the line to write in, when one
         // may no longer write): the window takes it, so that its keys work.
         if window.focused(cx).is_none() {
@@ -1612,6 +1699,10 @@ impl Render for Client {
                 }),
             )
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
+                if this.captured(&e.keystroke, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.prefs.push_to_talk && e.keystroke.key == this.prefs.ptt_key && !e.is_held {
                     this.talk(true);
                     cx.notify();

@@ -29,6 +29,11 @@ pub struct SettingsDialog {
     pub name: Entity<TextInput>,
     /// Waiting for the key to use for push to talk.
     pub capturing: bool,
+    /// Waiting for a key that works in other programs: for mute (false)
+    /// or deafen (true).
+    pub capturing_global: Option<bool>,
+    /// The keys the desktop did not give.
+    pub refused: Vec<String>,
 }
 
 impl SettingsDialog {
@@ -46,6 +51,8 @@ impl SettingsDialog {
             tab: Tab::Profile,
             name,
             capturing: false,
+            capturing_global: None,
+            refused: Vec::new(),
         }
     }
 }
@@ -526,6 +533,7 @@ impl Client {
                     cx,
                 ))
             })
+            .child(self.global_keys(d, cx))
             .when(!ptt && gate.mode == Mode::Voice, |d| {
                 d.child(parts::field(t("native.gate.sensitivity"), sensitivity, cx))
             })
@@ -570,6 +578,123 @@ impl Client {
                 cx,
             ))
             .into_any_element()
+    }
+
+    /// Keys that work while another program has the focus: mute, deafen.
+    fn global_keys(
+        &mut self,
+        d: &SettingsDialog,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let mut row = div().flex().flex_col().gap(S2);
+        for (deafen, label, value) in [
+            (
+                false,
+                t("settings.keys.mute"),
+                self.prefs.global_mute.clone(),
+            ),
+            (
+                true,
+                t("settings.keys.deafen"),
+                self.prefs.global_deafen.clone(),
+            ),
+        ] {
+            let waiting = d.capturing_global == Some(deafen);
+            let shown = if waiting {
+                t("settings.pressKey")
+            } else {
+                value.clone().unwrap_or_else(|| t("settings.keys.none"))
+            };
+            let taken = value.as_ref().is_some_and(|v| d.refused.contains(v));
+            row = row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(S2)
+                    .child(div().w(px(120.)).child(label))
+                    .child(
+                        parts::btn(
+                            SharedString::from(format!("gkey-{deafen}")),
+                            shown,
+                            Kind::Plain,
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(Dialog::Settings(d)) = &mut this.dialog {
+                                d.capturing_global = Some(deafen);
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .when(value.is_some(), |r| {
+                        r.child(
+                            parts::btn(
+                                SharedString::from(format!("gkey-none-{deafen}")),
+                                t("settings.keys.none"),
+                                Kind::Quiet,
+                                cx,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if deafen {
+                                        this.prefs.global_deafen = None;
+                                    } else {
+                                        this.prefs.global_mute = None;
+                                    }
+                                    this.save_prefs();
+                                    this.take_keys();
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                    })
+                    .when(taken, |r| {
+                        r.child(parts::error_text(t("settings.keys.taken"), cx))
+                    }),
+            );
+        }
+        parts::field(t("settings.keys.title"), row, cx).child(parts::hint(
+            super::i18n::untagged("settings.keys.rules"),
+            cx,
+        ))
+    }
+
+    /// A key pressed while the settings wait for one.
+    pub(super) fn captured(&mut self, keystroke: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        let Some(Dialog::Settings(d)) = &mut self.dialog else {
+            return false;
+        };
+        if d.capturing {
+            d.capturing = false;
+            if keystroke.key != "escape" {
+                self.prefs.ptt_key = keystroke.key.clone();
+                self.save_prefs();
+            }
+            cx.notify();
+            return true;
+        }
+        let Some(deafen) = d.capturing_global else {
+            return false;
+        };
+        if keystroke.key == "escape" {
+            d.capturing_global = None;
+            cx.notify();
+            return true;
+        }
+        let Some(name) = crate::desktop::global_name(keystroke) else {
+            // A key needs Ctrl, Alt or Super, or is F1 to F24: wait on.
+            return true;
+        };
+        d.capturing_global = None;
+        if deafen {
+            self.prefs.global_deafen = Some(name);
+        } else {
+            self.prefs.global_mute = Some(name);
+        }
+        self.save_prefs();
+        self.take_keys();
+        cx.notify();
+        true
     }
 
     fn volume_row(

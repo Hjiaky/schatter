@@ -82,7 +82,6 @@ pub struct Prefs {
     /// Keys that work while other programs have the focus (Linux, X11).
     pub global_mute: Option<String>,
     pub global_deafen: Option<String>,
-    pub global_ptt: bool,
     /// Sound devices by name; empty is the system's default.
     pub input_device: String,
     pub output_device: String,
@@ -132,7 +131,6 @@ impl Default for Prefs {
             ptt_key: "`".into(),
             global_mute: None,
             global_deafen: None,
-            global_ptt: false,
             input_device: String::new(),
             output_device: String::new(),
             screen_hint: "detail".into(),

@@ -232,8 +232,11 @@ async fn the_window_with_something_in_it() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-3b-before-click");
     click(566, 615);
-    app.expect("a reaction", |l| l.contains(" 👍 true Mo"))
-        .await;
+    // Whichever of the two the server lists first is under the pointer.
+    app.expect("a reaction", |l| {
+        l.starts_with("TRACE reaction") && l.ends_with(" true Mo")
+    })
+    .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-4-reacted");
 
