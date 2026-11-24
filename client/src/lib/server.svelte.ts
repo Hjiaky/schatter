@@ -207,7 +207,7 @@ export class ServerConn {
   readonly host: string;
 
   status = $state<ConnStatus>('offline');
-  /** Human readable reason for `error` / `needs_invite` / `offline`. */
+  /** Why the status is `error` or `needs_invite`, for the person. `offline` has no reason: it is being tried again. */
   error = $state<string | null>(null);
   errorCode = $state<string | null>(null);
   /** Transient, non-fatal error from the server (shown as a toast). */
@@ -622,7 +622,6 @@ export class ServerConn {
     if (wasReady) this.hooks.onDisconnected(this);
     if (this.disposed || this.status === 'needs_invite' || this.status === 'error') return;
     this.status = 'offline';
-    this.error = t('core.conn.unreachable');
     const delay = Math.min(30000, 1000 * 2 ** this.retry) * (0.75 + Math.random() * 0.5);
     this.retry = Math.min(this.retry + 1, 6);
     this.timer = setTimeout(() => this.connect(), delay);
@@ -682,7 +681,6 @@ export class ServerConn {
           );
         } else if (msg.code === 'rate_limited') {
           // Not final: stay quiet and let the usual reconnect try again.
-          this.error = msg.message;
         } else if (this.claim) {
           // A claim link works once and for a day. Trying again with it
           // would be refused again; without it, whoever already is a
