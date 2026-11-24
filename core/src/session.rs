@@ -549,7 +549,7 @@ async fn run(
                     Ok(Frame::Unknown) => continue,
                     Ok(frame) => {
                         unreadable = 0;
-                        check(&shared.server_id, frame)
+                        check(&shared.server_id, shared.identity.id(), frame)
                     }
                     Err(why) => {
                         unreadable += 1;
@@ -598,8 +598,17 @@ async fn write(
 
 /// Checks the signatures a frame carries and says so in it; what is passed
 /// on as someone's without their signature is not passed on.
-fn check(server_id: &str, mut frame: Frame) -> Event {
+fn check(server_id: &str, user_id: &str, mut frame: Frame) -> Event {
     match &mut frame {
+        // The server and the login were proven at the handshake; a ready
+        // that names others would make what was signed for one pass for
+        // the other.
+        Frame::Ready(ready) if ready.server.id != server_id || ready.me.id != user_id => {
+            return Event::Forged {
+                what: "ready",
+                user: brief(&ready.me.id, 64),
+            };
+        }
         Frame::Message { m } => m.verified = verify::message(server_id, m),
         Frame::History { messages, .. } | Frame::Messages { messages, .. } => {
             for m in messages {

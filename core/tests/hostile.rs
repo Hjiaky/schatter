@@ -663,3 +663,98 @@ async fn paging_back_and_forth_keeps_the_log_within_its_bound() {
         }
     }
 }
+
+/// A server that sends `ready` again as another server, or for someone
+/// else: it is dropped, and what was signed for another server does not
+/// come to verify here.
+#[tokio::test]
+async fn a_server_cannot_become_another_by_a_later_ready() {
+    let other = me();
+    let other_id = other.id().to_owned();
+    let options = server(move |mut ws| async move {
+        let key = me();
+        let user = handshake(&mut ws, &key).await;
+        say(&mut ws, ready(&other_id, &user)).await;
+        say(&mut ws, ready(key.id(), me().id())).await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, first) = connect(&options).await.unwrap();
+    let user = first.me.id.clone();
+    for _ in 0..2 {
+        match next(&mut session).await {
+            Event::Forged { what: "ready", .. } => {}
+            other => panic!("{other:?}"),
+        }
+    }
+
+    // Applied as it is, without the session, it changes nothing either.
+    let mut state = schatter_core::State::new(first);
+    let server = state.server.id.clone();
+    for (s, u) in [
+        (other.id().to_owned(), user.clone()),
+        (server.clone(), me().id().to_owned()),
+    ] {
+        let Ok(frame) = Frame::parse(&ready(&s, &u).to_string()) else {
+            panic!()
+        };
+        assert!(!state.apply(&frame).any());
+        assert_eq!((&state.server.id, &state.me.id), (&server, &user));
+    }
+}
+
+/// A page of history far larger than a log, as large as a frame may be, is
+/// taken in at once, and soon.
+#[tokio::test]
+async fn a_huge_page_of_history_is_taken_in_soon() {
+    const N: i64 = 150_000;
+    let options = server(move |mut ws| async move {
+        let key = me();
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                   "sig": key.sign(&proof)}),
+        )
+        .await;
+        let auth = hear(&mut ws).await;
+        let user = auth["user"].as_str().unwrap().to_owned();
+        let mut ready = ready(key.id(), &user);
+        ready["channels"] = json!([{"id": "c", "name": "c", "kind": "text"}]);
+        say(&mut ws, ready).await;
+        // Newest first, which puts each at the front of the log.
+        let messages: Vec<_> = (0..N)
+            .rev()
+            .map(|seq| {
+                json!({"seq": seq, "id": format!("m{seq}"), "channel": "c",
+                              "author": "a", "content": "", "ts": 5, "at": 5, "sig": ""})
+            })
+            .collect();
+        say(
+            &mut ws,
+            json!({"t": "history", "channel": "c", "messages": messages, "more": false}),
+        )
+        .await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, ready) = connect(&options).await.unwrap();
+    let mut state = schatter_core::State::new(ready);
+    let frame = match next(&mut session).await {
+        Event::Frame(frame) => frame,
+        other => panic!("{other:?}"),
+    };
+    let start = std::time::Instant::now();
+    state.apply(&frame);
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        start.elapsed()
+    );
+    let log = state.log("c").unwrap();
+    assert_eq!(log.messages.len(), schatter_core::state::MAX_LOG);
+    assert_eq!(log.messages.last().unwrap().seq, N - 1);
+    assert!(log.more_before);
+}
