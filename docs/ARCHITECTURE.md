@@ -46,6 +46,7 @@ where it is going. Sections marked **planned** are not implemented.
   │ ws.rs     handshake, request dispatch, permissions, every check        │
   │ budget.rs what one member may ask for in a given time                  │
   │ app.rs    sessions, presence, voice membership, broadcast              │
+  │ ephemeral.rs  ephemeral messages on their way through, kept by none    │
   │ voice.rs  SFU: forwards Opus packets between participants (str0m)      │
   │ db.rs     SQLite: members, channels, messages, invites                 │
   │ tls.rs    built-in HTTPS: ACME, own or self-signed certificates        │
@@ -162,6 +163,52 @@ cannot invent one.
 
 Formatting (bold, italic, code, quotes, spoilers) is a matter of display only:
 the client parses the text into a tree and renders elements, never HTML.
+
+### Ephemeral messages
+
+An ephemeral message (feature `eph`) goes to whoever may see the channel and
+is connected at that moment, and is kept by nobody: not in the database, not
+on disk, not in browser storage. It is for what should not lie around: a
+password, a key, a document passed from hand to hand.
+
+```
+sender                     server                          everyone here now
+  eph {channel, id, ts,  ─▶  checks, signature,  ────────▶  eph {e}
+       ttl, content,         who may see it now
+       meta?, sig}       ◀─  eph_sent {id, to, relay}
+  eph_piece {id, file,   ─▶  hashes, passes on   ────────▶  eph_piece {…}
+             at, data}   ◀─  eph_ack {id}        (when they have caught up)
+  …                          eph_end {id, reason} ───────▶  (if it breaks off)
+```
+
+- The author signs
+  `schatter-eph-v1\n{server_id}\n{channel_id}\n{msg_id}\n{ts}\n{ttl}\n{meta}\n{content}`.
+  `meta` is empty or `{"files":[{n, s, h, m, sp?}]}` and nothing else, so
+  each file is signed by its SHA-256 along with the text. `ttl` is how long
+  the author wants it shown, 10 seconds to a day.
+- The server checks it like a message and hands it to the connections that
+  may see the channel now, except those of people who blocked the author.
+  The sending connection is answered with `eph_sent`: how many other people
+  it reached, and whether its files are awaited. Whoever connects later gets
+  nothing; the same id sent again is passed on again, since there is nothing
+  it could be a duplicate of.
+- Files follow in pieces of at most 192 kB, at most 8 MB in all, in order.
+  The server hashes each file as it passes and passes on each piece to those
+  of the recipients who still may see the channel; the next piece waits for
+  `eph_ack`, which comes once every recipient has less than 1 MB unread, or
+  after 15 seconds, when those still behind are left out (`eph_end`
+  `behind`). A transfer ends with its sender's connection, with a cancel
+  (`eph_cancel`), after 30 seconds without a piece, after 15 minutes, when
+  the bytes are not those signed, and when nobody is left to receive it. In
+  a conversation files can be sent this way, which they cannot be as
+  messages, because nothing is stored.
+- The web client checks the signature, the time (an `eph` signed more than
+  ten minutes ago plus its `ttl`, or more than ten minutes ahead, is
+  dropped: a server cannot hand an old one out again later), the files'
+  hashes, and holds at most 64 MB of incoming files. It keeps everything in
+  the tab's memory, counts the time down, and forgets it when the time is up,
+  when it is dismissed, or when the page is reloaded. A notification for one
+  never says what it says: the system keeps notifications longer.
 
 ### Actions
 
@@ -385,7 +432,8 @@ It holds the server to what the server holds clients to:
   log of at most 2000 messages per channel. An edit is checked here,
   against the author of the message it edits.
 
-Not in it: reconnecting, files, and everything that makes or plays media.
+Not in it: reconnecting, files, ephemeral messages (their frames are
+ignored), and everything that makes or plays media.
 Those are the program's around it (see [The native client](#the-native-client)). A core that trusts the server's key in place of its
 certificate needs the login bound to the TLS connection first; until then
 it checks certificates as a browser does (see Known gaps).
@@ -639,6 +687,13 @@ What the rules above amount to today:
   overflow checks on, a number running over does), that participant is
   disconnected and joins again, and nobody else notices. A refusal to join
   or to share names what it refuses, so a client stops waiting.
+- **Ephemeral messages.** They cost what a message costs from the budget
+  for messages. What they send out is paid for besides, from a budget of
+  bytes counted once for each connection they go to (512 MB at once, then
+  256 kB a second): nothing is stored, but every copy goes out. A member
+  has two transfers of files going at most, the server 256. Nothing of a
+  transfer is written anywhere; what is held is who it goes to and how far
+  each file got.
 - **Files.** A piece of an upload is read only for a ticket that exists,
   one piece per ticket at a time, and dealt with to the end even if its
   sender goes away, so nothing lies on disk that the quota does not count
@@ -758,6 +813,17 @@ and are smaller, or would need a change of design:
     digests, no pinned pnpm), and releases are not signed; `SHA256SUMS`
     lies next to what it sums, so it shows a broken download and not a
     replaced one. A certificate given with `--tls-cert` is read once.
+19. Ephemeral messages are kept by nobody, which is not the same as being
+    secret. They pass through the server in plain text (TLS on the way, no
+    end-to-end encryption), so a server operator who changes the code can
+    read and keep them; a recipient can save the file or copy the text.
+    `eph_sent` counts people whose connections were handed the message,
+    not people who saw it: the native client and web clients older than
+    `eph` drop the frames unread (the core ignores frames it does not know).
+    A recipient too slow for the sender is dropped rather than waited for
+    beyond 15 seconds, and the server holds up to 1 MB per recipient before
+    it waits; with 8 MB files that is a lot of bandwidth that can go to
+    waste on one who then falls behind.
 
 ## Encryption
 
@@ -767,6 +833,7 @@ What protects what today, and against whom:
 |---|---|---|---|
 | Text, login, presence | TLS 1.3 | no — stored in plain text | yes, for recorded traffic: hybrid X25519MLKEM768 key exchange |
 | Voice and screen shares | DTLS-SRTP, always | no — the SFU could decrypt | no — classical key exchange |
+| Ephemeral messages | TLS 1.3 | no — passed on in plain text, though not stored | as text |
 | Who said what | Ed25519 signatures | yes — cannot be forged | no — signatures could be forged once such a computer exists |
 
 Notes:

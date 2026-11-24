@@ -15,7 +15,7 @@ export interface ServerInfo {
   build?: string;
   /** What the server can do beyond protocol v1. Absent on older servers. */
   features?: string[];
-  limits?: { content: number; meta: number; name: number; channel_name: number; avatar?: number; avatar_side?: number; upload?: number; upload_chunk?: number; files_per_msg?: number; screen_mbit?: number };
+  limits?: { content: number; meta: number; name: number; channel_name: number; avatar?: number; avatar_side?: number; upload?: number; upload_chunk?: number; files_per_msg?: number; screen_mbit?: number; eph_files?: number; eph_piece?: number };
   /** Whether every member may create invites, not only moderators. */
   member_invites?: boolean;
   /** The server's picture: `/api/avatar/{icon}`. */
@@ -255,6 +255,22 @@ export interface MetaFile {
   sp?: true;
 }
 
+/** An ephemeral message: passed on to whoever was connected, stored by nobody. */
+export interface Ephemeral {
+  id: string;
+  channel: string;
+  author: string;
+  /** Author's clock (unix ms) and how many seconds they want it shown; both signed. */
+  ts: number;
+  ttl: number;
+  content: string;
+  /** `{"files":[...]}`, signed with the rest. */
+  meta?: string;
+  sig: string;
+  /** Server receive time (unix ms). */
+  at: number;
+}
+
 /** A file as the server holds it. */
 export interface FileRef {
   id: string;
@@ -353,6 +369,9 @@ export type ClientMsg =
   | { t: 'files_list'; channel: string }
   | { t: 'file_begin'; id: string; channel: string; size: number; sha256: string }
   | { t: 'file_cancel'; id: string }
+  | { t: 'eph'; channel: string; id: string; ts: number; ttl: number; content: string; meta?: string; sig: string }
+  | { t: 'eph_piece'; id: string; file: number; at: number; data: string }
+  | { t: 'eph_cancel'; id: string }
   | { t: 'read'; channel: string; seq: number }
   | { t: 'acl_get'; channel: string }
   | { t: 'dm_open'; user: string }
@@ -401,6 +420,11 @@ export type ServerMsg =
     }
   | { t: 'error'; code: string; message: string; ref?: string }
   | { t: 'message'; m: Message }
+  | { t: 'eph'; e: Ephemeral }
+  | { t: 'eph_sent'; id: string; to: number; relay: boolean }
+  | { t: 'eph_piece'; id: string; file: number; at: number; data: string }
+  | { t: 'eph_ack'; id: string }
+  | { t: 'eph_end'; id: string; reason: string }
   | { t: 'file_ticket'; id: string; url: string }
   | { t: 'files'; channel: string; entries: FileEntry[] }
   | { t: 'file_changed'; channel: string; msg: string; files: FileRef[] }
@@ -463,6 +487,17 @@ export const messagePayloadV2 = (
   meta: string,
   content: string,
 ) => `schatter-msg-v2\n${serverId}\n${channelId}\n${msgId}\n${ts}\n${meta}\n${content}`;
+
+/** An ephemeral message; `meta` is empty when it carries no files. */
+export const ephemeralPayload = (
+  serverId: string,
+  channelId: string,
+  msgId: string,
+  ts: number,
+  ttl: number,
+  meta: string,
+  content: string,
+) => `schatter-eph-v1\n${serverId}\n${channelId}\n${msgId}\n${ts}\n${ttl}\n${meta}\n${content}`;
 
 export const actPayload = (serverId: string, actId: string, ts: number, act: string) =>
   `schatter-act-v1\n${serverId}\n${actId}\n${ts}\n${act}`;

@@ -307,6 +307,8 @@ pub struct App {
     pub files: crate::files::Store,
     pub desktop: Option<crate::desktop::Desktop>,
     pub tickets: crate::files::Tickets,
+    /// Files of ephemeral messages on their way through.
+    pub relays: crate::ephemeral::Relays,
     pub key: ServerKey,
     pub voice: VoiceHandle,
     /// Connections per client address as a trusted proxy reports it.
@@ -360,6 +362,7 @@ impl App {
             files,
             desktop,
             tickets: crate::files::Tickets::default(),
+            relays: crate::ephemeral::Relays::default(),
             key,
             voice,
             hub: Mutex::new(Hub {
@@ -573,6 +576,19 @@ impl App {
 
     /// Removes a connection. Returns whether the user went offline.
     pub fn unregister(&self, session: SessionId) -> bool {
+        // What it was sending stops, and nothing more is sent to it.
+        for (id, t) in self.relays.sent_by(session) {
+            self.eph_end(&id, &t, "gone");
+        }
+        for (id, t) in self.relays.forget_recipient(session) {
+            self.send_to(
+                t.session,
+                &ServerMsg::EphEnd {
+                    id,
+                    reason: "nobody",
+                },
+            );
+        }
         // Said to the engine whatever is known here: a connection that is
         // gone has no voice, and the engine ignores what it does not know.
         if !self.voice_leave(session) {
@@ -786,6 +802,94 @@ impl App {
         let frame = frame(msg);
         for s in self.hub().sessions.values().filter(|s| s.user == user) {
             s.out.push(frame.clone());
+        }
+    }
+
+    /// The connections of these people (`None`: of everyone), with whose
+    /// they are.
+    pub fn sessions_of(&self, viewers: &Option<HashSet<String>>) -> HashMap<SessionId, String> {
+        self.hub()
+            .sessions
+            .iter()
+            .filter(|(_, s)| viewers.as_ref().is_none_or(|v| v.contains(&s.user)))
+            .map(|(id, s)| (*id, s.user.clone()))
+            .collect()
+    }
+
+    /// To these connections, those of them that are still there.
+    pub fn send_to_sessions<'a>(
+        &self,
+        sessions: impl IntoIterator<Item = &'a SessionId>,
+        msg: &ServerMsg,
+    ) {
+        let frame = frame(msg);
+        let hub = self.hub();
+        for id in sessions {
+            if let Some(s) = hub.sessions.get(id) {
+                s.out.push(frame.clone());
+            }
+        }
+    }
+
+    /// Ends the transfer `id` (already taken out of [`App::relays`]): its
+    /// recipients and its sender are told why.
+    pub fn eph_end(&self, id: &str, t: &crate::ephemeral::Transfer, reason: &'static str) {
+        let msg = ServerMsg::EphEnd {
+            id: id.to_owned(),
+            reason,
+        };
+        self.send_to_sessions(t.to.keys().chain([&t.session]), &msg);
+    }
+
+    /// Ends transfers that stopped moving.
+    pub fn eph_sweep(&self) {
+        for (id, t) in self.relays.stale() {
+            self.eph_end(&id, &t, "stalled");
+        }
+    }
+
+    /// Whether everyone the transfer `id` goes to has taken most of what
+    /// they were sent; `None` once it is over.
+    pub fn eph_caught_up(&self, id: &str) -> Option<bool> {
+        let to: Vec<SessionId> = self.relays.with(id, |t| t.to.keys().copied().collect())?;
+        Some(
+            to.iter()
+                .all(|s| self.backlog_of(*s) <= crate::ephemeral::BEHIND),
+        )
+    }
+
+    /// The sender of `id` may go on: those who are still too far behind
+    /// are left out of the rest of it. Ends the transfer if that leaves
+    /// nobody.
+    pub fn eph_go_on(&self, id: &str) {
+        let Some(to) = self.relays.with(id, |t| t.to.clone()) else {
+            return;
+        };
+        let behind: Vec<SessionId> = to
+            .keys()
+            .copied()
+            .filter(|s| self.backlog_of(*s) > crate::ephemeral::BEHIND)
+            .collect();
+        if !behind.is_empty() {
+            let msg = ServerMsg::EphEnd {
+                id: id.to_owned(),
+                reason: "behind",
+            };
+            self.send_to_sessions(&behind, &msg);
+        }
+        let left = self.relays.with(id, |t| {
+            t.to.retain(|s, _| !behind.contains(s));
+            t.go_on();
+            (t.session, t.to.is_empty())
+        });
+        match left {
+            Some((sender, false)) => self.send_to(sender, &ServerMsg::EphAck { id: id.to_owned() }),
+            Some((_, true)) => {
+                if let Some(t) = self.relays.remove(id) {
+                    self.eph_end(id, &t, "nobody");
+                }
+            }
+            None => {}
         }
     }
 

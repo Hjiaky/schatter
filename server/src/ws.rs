@@ -15,6 +15,7 @@ use crate::app::{App, Out, Outbox, Perm};
 use crate::auth;
 use crate::budget::{Budgets, TokenBucket};
 use crate::db::{self, Audit, InsertMessage, NewMessage, Page};
+use crate::ephemeral;
 use crate::files::Refused;
 use crate::proto::*;
 use crate::voice::SessionId;
@@ -583,7 +584,10 @@ impl Conn {
                     // for everything quieter the client says so itself.
                     if matches!(
                         msg,
-                        ClientMsg::Active | ClientMsg::Send { .. } | ClientMsg::VoiceJoin { .. }
+                        ClientMsg::Active
+                            | ClientMsg::Send { .. }
+                            | ClientMsg::Eph { .. }
+                            | ClientMsg::VoiceJoin { .. }
                     ) {
                         app.touch(self.session);
                     }
@@ -785,6 +789,35 @@ impl Conn {
 
             ClientMsg::FileCancel { id } => {
                 app.tickets.cancel(&app.files, &self.user, &id);
+                Ok(())
+            }
+
+            ClientMsg::Eph {
+                channel,
+                id,
+                ts,
+                ttl,
+                content,
+                meta,
+                sig,
+            } => self
+                .eph_send(&me, &channel, &id, ts, ttl, &content, meta.as_deref(), &sig)
+                .map_err(|r| r.with_ref(&id)),
+
+            ClientMsg::EphPiece { id, file, at, data } => self
+                .eph_piece(&me, &id, file, at, data)
+                .map_err(|r| r.with_ref(&id)),
+
+            ClientMsg::EphCancel { id } => {
+                // Someone else's, or one that is over: nothing to do.
+                if app
+                    .relays
+                    .with(&id, |t| t.user == self.user)
+                    .unwrap_or(false)
+                    && let Some(t) = app.relays.remove(&id)
+                {
+                    app.eph_end(&id, &t, "gone");
+                }
                 Ok(())
             }
 
@@ -2387,6 +2420,266 @@ impl Conn {
         }
     }
 
+    /// An ephemeral message: checked like a message, signed like one, and
+    /// handed to the connections that may see the channel right now. It is
+    /// not stored and not counted against the day's text, but what goes out
+    /// is paid for from the `relay` budget, once for every connection.
+    #[allow(clippy::too_many_arguments)]
+    fn eph_send(
+        &self,
+        me: &Member,
+        channel: &str,
+        id: &str,
+        ts: i64,
+        ttl: u32,
+        content: &str,
+        meta: Option<&str>,
+        sig: &str,
+    ) -> Reply {
+        let app = &self.app;
+        if !valid_id(id) {
+            return Err(Reject::bad("Invalid message id."));
+        }
+        check_ts(ts)?;
+        if ts.abs_diff(db::now_ms()) > ephemeral::CLOCK_SLACK_MS.unsigned_abs() {
+            return Err(Reject::bad(
+                "Your clock is too far off to send an ephemeral message.",
+            ));
+        }
+        if !(ephemeral::MIN_TTL..=ephemeral::MAX_TTL).contains(&ttl) {
+            return Err(Reject::bad(
+                "An ephemeral message is shown for 10 seconds to a day.",
+            ));
+        }
+        let files = match meta {
+            Some(meta) => check_eph_meta(meta)?,
+            None => Vec::new(),
+        };
+        check_content(content, !files.is_empty())?;
+        // What is above costs nothing but reading the frame; what follows
+        // asks the database, checks a signature and sends to everyone.
+        if !self.budgets.messages.take() {
+            return Err(Reject::new(
+                "rate_limited",
+                "You are sending messages too quickly.",
+            ));
+        }
+        active(me)?;
+        let target = self.channel(me, channel, ChannelKind::Text, Perm::Send)?;
+        self.dm_reachable(channel)?;
+        // In a conversation files are not stored, so they are not refused
+        // either: these are not stored anywhere.
+        if !files.is_empty()
+            && target.kind != ChannelKind::Dm
+            && !app.can(me, Perm::Attach, &target)
+        {
+            return Err(Reject::forbidden());
+        }
+        let payload = auth::ephemeral_payload(
+            app.key.id(),
+            channel,
+            id,
+            ts,
+            ttl,
+            meta.unwrap_or(""),
+            content,
+        );
+        if !auth::verify(&self.user, &payload, sig) {
+            return Err(Reject::new("bad_signature", "Signature check failed."));
+        }
+
+        // Whoever may see the channel and is here now, except whoever has
+        // blocked the author; this connection has it already.
+        let mut to = app.sessions_of(&app.audience(channel));
+        to.remove(&self.session);
+        let mut blockers = std::collections::HashSet::new();
+        for user in to.values().collect::<std::collections::BTreeSet<_>>() {
+            if user != &self.user && app.db.blocks(user, &self.user)? {
+                blockers.insert(user.clone());
+            }
+        }
+        to.retain(|_, user| !blockers.contains(user));
+        let people = to
+            .values()
+            .filter(|u| **u != self.user)
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+
+        let relay = !files.is_empty() && !to.is_empty();
+        if relay {
+            app.relays.can_open(&self.user, id).map_err(Reject::bad)?;
+        }
+        let size: u64 = files.iter().map(|(s, _)| *s).sum();
+        let each = size
+            .saturating_add(content.len() as u64)
+            .saturating_add(meta.map_or(0, str::len) as u64)
+            .saturating_add(512);
+        if !self.budgets.relay.take_n(each as f64 * to.len() as f64) {
+            return Err(Reject::new(
+                "rate_limited",
+                "That is more than you may send to this many people right now.",
+            ));
+        }
+
+        let msg = ServerMsg::Eph {
+            e: Ephemeral {
+                id: id.to_owned(),
+                channel: channel.to_owned(),
+                author: self.user.clone(),
+                ts,
+                ttl,
+                content: content.to_owned(),
+                meta: meta.map(str::to_owned),
+                sig: sig.to_owned(),
+                at: db::now_ms(),
+            },
+        };
+        app.send_to_sessions(to.keys(), &msg);
+        if relay {
+            app.relays.open(
+                id,
+                ephemeral::Transfer::new(&self.user, self.session, channel, to, &files),
+            );
+        }
+        app.send_to(
+            self.session,
+            &ServerMsg::EphSent {
+                id: id.to_owned(),
+                to: people,
+                relay,
+            },
+        );
+        Ok(())
+    }
+
+    /// A piece of a file of an ephemeral message: passed on to those it
+    /// still may reach, and forgotten. Who may see the channel is asked
+    /// again for every piece.
+    fn eph_piece(&self, me: &Member, id: &str, file: u32, at: u64, data: String) -> Reply {
+        use base64::Engine as _;
+        let app = &self.app;
+        let not_found = || Reject::not_found("Transfer");
+        let Some((sender, channel, waiting)) = app
+            .relays
+            .with(id, |t| (t.session, t.channel.clone(), t.waiting))
+        else {
+            return Err(not_found());
+        };
+        if sender != self.session {
+            return Err(not_found());
+        }
+        if waiting {
+            return Err(Reject::bad("Wait for eph_ack before the next piece."));
+        }
+        if data.is_empty() || data.len() > ephemeral::PIECE.div_ceil(3) * 4 {
+            return Err(Reject::bad("A piece is 1 byte to 192 KB."));
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&data)
+            .map_err(|_| Reject::bad("A piece is base64."))?;
+        if bytes.is_empty() || bytes.len() > ephemeral::PIECE {
+            return Err(Reject::bad("A piece is 1 byte to 192 KB."));
+        }
+
+        // Still allowed to send there, and to whom it may still go.
+        let allowed = active(me).is_ok()
+            && self
+                .channel(me, &channel, ChannelKind::Text, Perm::Send)
+                .is_ok_and(|c| c.kind == ChannelKind::Dm || app.can(me, Perm::Attach, &c))
+            && self.dm_reachable(&channel).is_ok();
+        if !allowed {
+            if let Some(t) = app.relays.remove(id) {
+                app.eph_end(id, &t, "access");
+            }
+            return Ok(());
+        }
+        let viewers = app.audience(&channel);
+        let alive = app.sessions_of(&viewers);
+        let Some((took, gone)) = app.relays.with(id, |t| {
+            let gone: Vec<SessionId> =
+                t.to.keys()
+                    .copied()
+                    .filter(|s| !alive.contains_key(s))
+                    .collect();
+            t.to.retain(|s, _| alive.contains_key(s));
+            let file = usize::try_from(file).unwrap_or(usize::MAX);
+            (t.take(file, at, &bytes), gone)
+        }) else {
+            return Err(not_found());
+        };
+        if !gone.is_empty() {
+            let end = ServerMsg::EphEnd {
+                id: id.to_owned(),
+                reason: "access",
+            };
+            app.send_to_sessions(&gone, &end);
+        }
+        match took {
+            Err(ephemeral::Refused::NoFile) => Err(Reject::bad("No such file in this message.")),
+            Err(ephemeral::Refused::WrongOffset(got)) => {
+                Err(Reject::bad(format!("That file is at byte {got}.")))
+            }
+            Err(ephemeral::Refused::Damaged) => {
+                if let Some(t) = app.relays.remove(id) {
+                    app.eph_end(id, &t, "damaged");
+                }
+                Ok(())
+            }
+            Ok(took) => {
+                let to: Vec<SessionId> = app
+                    .relays
+                    .with(id, |t| t.to.keys().copied().collect())
+                    .unwrap_or_default();
+                app.send_to_sessions(
+                    &to,
+                    &ServerMsg::EphPiece {
+                        id: id.to_owned(),
+                        file,
+                        at,
+                        data,
+                    },
+                );
+                if to.is_empty() {
+                    if let Some(t) = app.relays.remove(id) {
+                        app.eph_end(id, &t, "nobody");
+                    }
+                } else if took == ephemeral::Took::Done {
+                    app.relays.remove(id);
+                    app.send_to(self.session, &ServerMsg::EphAck { id: id.to_owned() });
+                } else {
+                    self.eph_go_on(id);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Tells the sender to go on once those it sends to have caught up, or
+    /// waited for long enough.
+    fn eph_go_on(&self, id: &str) {
+        let app = &self.app;
+        if app.eph_caught_up(id) == Some(true) {
+            app.eph_go_on(id);
+            return;
+        }
+        app.relays.with(id, |t| t.waiting = true);
+        let app = app.clone();
+        let id = id.to_owned();
+        tokio::spawn(async move {
+            let until = tokio::time::Instant::now() + ephemeral::WAIT;
+            loop {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                match app.eph_caught_up(&id) {
+                    None => return,
+                    Some(true) => break,
+                    Some(false) if tokio::time::Instant::now() >= until => break,
+                    Some(false) => {}
+                }
+            }
+            app.eph_go_on(&id);
+        });
+    }
+
     /// Counts what a message or an edit is about to store against what the
     /// member may write in a day. Messages have a budget per second, which
     /// is no limit on what a patient client writes into the database; this
@@ -2754,6 +3047,69 @@ fn check_file(v: &serde_json::Value) -> Reply<MetaFile> {
         s,
         t,
     })
+}
+
+/// The `meta` of an ephemeral message: `{"files":[...]}` and nothing else,
+/// each file with its name, size, SHA-256, type and maybe `sp`. Returns
+/// size and hash of each.
+fn check_eph_meta(meta: &str) -> Reply<Vec<(u64, [u8; 32])>> {
+    use serde_json::Value;
+    let bad = || Reject::bad("Invalid file in the message metadata.");
+    if meta.len() > MAX_META_LEN || meta.contains('\n') {
+        return Err(Reject::bad("Invalid message metadata."));
+    }
+    let map: serde_json::Map<String, Value> = serde_json::from_str(meta)
+        .map_err(|_| Reject::bad("Message metadata must be a JSON object."))?;
+    if map.keys().any(|k| k != "files") {
+        return Err(Reject::bad("Invalid message metadata."));
+    }
+    let Some(Value::Array(list)) = map.get("files") else {
+        return Err(Reject::bad("Invalid message metadata."));
+    };
+    if !(1..=FILES_PER_MSG).contains(&list.len()) {
+        return Err(Reject::bad("A message carries 1 to 10 files."));
+    }
+    let mut out = Vec::with_capacity(list.len());
+    let mut total: u64 = 0;
+    for f in list {
+        let Value::Object(f) = f else {
+            return Err(bad());
+        };
+        if f.keys()
+            .any(|k| !matches!(k.as_str(), "n" | "s" | "h" | "m" | "sp"))
+        {
+            return Err(bad());
+        }
+        let text = |key: &str| f.get(key).and_then(Value::as_str);
+        let h = text("h").filter(|h| auth::is_hex(h, 64)).ok_or_else(bad)?;
+        text("n").filter(|n| valid_file_name(n)).ok_or_else(bad)?;
+        // Shown by every client and never trusted, so only its size is checked.
+        text("m")
+            .filter(|m| (1..=100).contains(&m.len()))
+            .ok_or_else(bad)?;
+        let s = f
+            .get("s")
+            .and_then(Value::as_u64)
+            .filter(|s| *s > 0)
+            .ok_or_else(bad)?;
+        if f.get("sp").is_some_and(|sp| sp != &Value::Bool(true)) {
+            return Err(bad());
+        }
+        total = total.checked_add(s).ok_or_else(bad)?;
+        let mut hash = [0u8; 32];
+        hex::decode_to_slice(h, &mut hash).map_err(|_| bad())?;
+        // Clients tell files apart by their hash.
+        if out.iter().any(|(_, other)| *other == hash) {
+            return Err(Reject::bad("A file can be attached once only."));
+        }
+        out.push((s, hash));
+    }
+    if total > ephemeral::MAX_BYTES {
+        return Err(Reject::bad(
+            "The files of an ephemeral message are at most 8 MB together.",
+        ));
+    }
+    Ok(out)
 }
 
 /// `meta` is stored and passed on byte for byte; it is only checked here.

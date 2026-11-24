@@ -14,7 +14,8 @@
 // by default the release build is used if there is one, else the debug build.
 
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -588,6 +589,37 @@ try {
   await shot(gus, 'direct-message');
   for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
   step('a direct message reaches the other person and nobody else is shown it');
+
+  // --- an ephemeral message -------------------------------------------------
+  // Text and a file large enough to go in pieces, to whoever is here, kept by nobody.
+  const secret = randomBytes(300 * 1024);
+  await olivia.getByTestId('eph-toggle').click();
+  await olivia.getByTestId('eph-mode').waitFor();
+  await olivia.getByTestId('attach-file').setInputFiles({ name: 'key.bin', mimeType: 'application/octet-stream', buffer: secret });
+  await olivia.getByTestId('composer').fill('The door code is 4711.');
+  await olivia.getByTestId('composer').press('Enter');
+  const ephAtGus = gus.locator('[data-testid="eph"]', { hasText: 'The door code is 4711.' });
+  await ephAtGus.locator('[data-testid="eph-file"][data-state="done"]').waitFor();
+  const [download] = await Promise.all([gus.waitForEvent('download'), ephAtGus.getByTestId('eph-download').click()]);
+  if (download.suggestedFilename() !== 'key.bin') throw new Error(`the ephemeral file is saved as ${download.suggestedFilename()}`);
+  const arrived = readFileSync(await download.path());
+  if (Buffer.compare(arrived, secret) !== 0) throw new Error('the ephemeral file arrived different');
+  await olivia.getByTestId('eph-status').filter({ hasText: 'Reached 1 other person' }).waitFor();
+  await shot(gus, 'ephemeral');
+  // Neither its text nor its file lies anywhere in the server's data directory.
+  const holds = (dir, needle) =>
+    readdirSync(dir, { withFileTypes: true }).some((e) =>
+      e.isDirectory() ? holds(join(dir, e.name), needle) : readFileSync(join(dir, e.name)).includes(needle),
+    );
+  if (holds(dataDir, 'door code is 4711') || holds(dataDir, secret.subarray(1000, 1064))) {
+    throw new Error('an ephemeral message was written to the data directory');
+  }
+  if ((await messageRow(gus, 'door code is 4711').count()) !== 0) throw new Error('an ephemeral message became a message');
+  await ephAtGus.getByTestId('eph-dismiss').click();
+  await ephAtGus.waitFor({ state: 'detached' });
+  await olivia.getByTestId('eph-toggle').click();
+  await olivia.getByTestId('eph-mode').waitFor({ state: 'detached' });
+  step('an ephemeral message and its file reach whoever is here, as signed, and are stored nowhere');
 
   // --- voice -------------------------------------------------------------
   const connected = (page) =>
