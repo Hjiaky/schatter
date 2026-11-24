@@ -135,6 +135,14 @@ impl App {
         }
     }
 
+    /// What was printed since the last call, kept from `expect` too.
+    fn take(&mut self) -> Vec<String> {
+        while let Ok(line) = self.lines.try_recv() {
+            self.seen.push(line);
+        }
+        std::mem::take(&mut self.seen)
+    }
+
     /// Forgets what was printed so far, so that the next `expect` is
     /// about what happens from now on.
     fn forget(&mut self) {
@@ -195,6 +203,12 @@ struct Bot {
     screen_ready: bool,
     keyframe: bool,
     ticks: u32,
+    /// A bad network on the way from this bot: frames lost, the rest held
+    /// back and let go in bursts. Each frame keeps its place in time.
+    rough: bool,
+    seed: u32,
+    held: std::collections::VecDeque<(Vec<u8>, u64)>,
+    spoken: u64,
 }
 
 const BOT_TONE: f32 = 600.0;
@@ -218,6 +232,10 @@ impl Bot {
             screen_ready: false,
             keyframe: true,
             ticks: 0,
+            rough: false,
+            seed: 12_345,
+            held: std::collections::VecDeque::new(),
+            spoken: 0,
         }
     }
 
@@ -287,7 +305,27 @@ impl Bot {
                 })
                 .collect();
             let frame = self.encoder.encode(&pcm).unwrap();
-            call.send_voice(&frame, FRAME as u32);
+            let at = self.spoken;
+            self.spoken += FRAME as u64;
+            if self.rough {
+                self.seed = self
+                    .seed
+                    .wrapping_mul(1_664_525)
+                    .wrapping_add(1_013_904_223);
+                let roll = self.seed >> 24;
+                // One frame in ten lost; the rest let go one to five at a
+                // time, up to 100 ms late.
+                if roll >= 26 {
+                    self.held.push_back((frame.clone(), at));
+                }
+                if self.held.len() >= 1 + (roll % 5) as usize {
+                    for (frame, at) in self.held.drain(..) {
+                        call.send_voice_at(&frame, FRAME as u32, at);
+                    }
+                }
+            } else {
+                call.send_voice_at(&frame, FRAME as u32, at);
+            }
             // The same, as the sound of the screen while it is shared.
             if self.screen_ready && self.screen.is_some() {
                 call.send_screen_audio(&frame, FRAME as u32);
@@ -666,6 +704,65 @@ async fn the_program_from_the_outside() {
         bot.audio[&track].len() > before + 25
     })
     .await;
+
+    // A long call over a bad network: Olivia's voice comes to the program
+    // with a frame in ten lost and the rest up to 100 ms late, in bursts.
+    // Every second the program has to play her, and send its own.
+    if let Some(minutes) = std::env::var("SCHATTER_E2E_ROUGH_MINUTES")
+        .ok()
+        .and_then(|m| m.parse::<u64>().ok())
+    {
+        bot.rough = true;
+        app.take();
+        // `seconds` counts what the program said of her level.
+        let (mut seconds, mut heard_in) = (0u32, 0u32);
+        let (mut quiet_out, mut each) = (0u32, 0u32);
+        for second in 0..minutes * 60 {
+            let before = bot.audio[&track].len();
+            bot.run(Duration::from_secs(1)).await;
+            let sent = bot.audio[&track].len() - before;
+            let lines = app.take();
+            // The program says how loud she is about once a second: each
+            // time, she has to be there.
+            for level in lines
+                .iter()
+                .filter_map(|l| l.strip_prefix(&format!("TRACE heard {olivia8} ")))
+                .filter_map(|v| v.parse::<f32>().ok())
+            {
+                seconds += 1;
+                if level > 0.02 {
+                    heard_in += 1;
+                }
+            }
+            assert!(
+                !lines.iter().any(|l| l.starts_with("TRACE voice closed")),
+                "the call ended at {second} s"
+            );
+            each += 1;
+            if sent < 40 {
+                quiet_out += 1;
+            }
+            if second % 60 == 59 {
+                println!(
+                    "  {} min: Olivia heard {heard_in} of {seconds} times; Mo short in {quiet_out} s",
+                    (second + 1) / 60
+                );
+            }
+        }
+        bot.rough = false;
+        assert!(
+            heard_in * 100 >= seconds * 95,
+            "Olivia heard {heard_in} of {seconds} times"
+        );
+        assert!(
+            seconds as u64 >= minutes * 50,
+            "the program said her level {seconds} times"
+        );
+        assert!(
+            quiet_out * 100 <= each * 2,
+            "Mo's voice short in {quiet_out} of {each} s"
+        );
+    }
 
     // The voice gate "when I speak": a steady tone is not a voice, and
     // nothing of it is sent. Back to "always", it is sent again.

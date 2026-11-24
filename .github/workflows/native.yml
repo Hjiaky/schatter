@@ -89,6 +89,9 @@ jobs:
       # whole screen and that window alone.
       - run: cargo test -p schatter-video --test video --locked -- --ignored a_painted_window
         working-directory: native
+      # The program draws its window (on the runner's WARP adapter).
+      - run: cargo test --test windows_window --locked -- --ignored --nocapture
+        working-directory: native
       - run: cargo build --release --locked
         working-directory: native
       - name: Installer
@@ -103,6 +106,26 @@ jobs:
             -DOUT="$(cygpath -w "$PWD/out/schatter-native-$v-windows-x86_64-setup.exe")" \
             "$(cygpath -w native/packaging/windows/schatter.nsi)"
           (cd out && sha256sum * > SHA256SUMS)
+      # The installer installs for this user, the installed program starts
+      # and keeps its identity under %APPDATA%, the uninstaller takes it away.
+      - name: Install, start, uninstall
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem out -Filter *-setup.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\Schatter Native'
+          $exe = Join-Path $dir 'schatter-native.exe'
+          if (-not (Test-Path $exe)) { throw "not installed: $exe" }
+          if (-not (Test-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Schatter.lnk'))) { throw 'no Start menu entry' }
+          $env:SCHATTER_AUDIO = 'null'
+          $p = Start-Process $exe -ArgumentList '--trace' -PassThru
+          Start-Sleep -Seconds 15
+          if ($p.HasExited) { throw "the installed program ended: $($p.ExitCode)" }
+          Stop-Process -Id $p.Id
+          if (-not (Test-Path (Join-Path $env:APPDATA 'Schatter\native\identity.json'))) { throw 'no identity under %APPDATA%' }
+          Start-Process (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -Wait
+          Start-Sleep -Seconds 5
+          if (Test-Path $exe) { throw 'still installed' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-windows
