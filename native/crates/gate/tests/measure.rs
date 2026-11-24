@@ -270,6 +270,7 @@ fn the_delay_is_30_ms_and_the_sound_is_the_sound() {
         mode: Mode::Always,
         sensitivity: DEFAULT_SENSITIVITY,
         clean: false,
+        level: false,
     };
     let r = run(&s.samples, settings);
     let expected = high_passed(&s.samples);
@@ -284,6 +285,7 @@ fn the_delay_is_30_ms_and_the_sound_is_the_sound() {
         &s.samples,
         Settings {
             clean: true,
+            level: true,
             ..settings
         },
     );
@@ -313,6 +315,7 @@ fn noise_suppression_and_level() {
         mode: Mode::Always,
         sensitivity: DEFAULT_SENSITIVITY,
         clean,
+        level: clean,
     };
     let db = |x: f64| 20.0 * x.max(1e-12).log10();
     let mut table = Table::new(
@@ -471,11 +474,13 @@ fn settings_do_what_they_say() {
             mode: Mode::Voice,
             sensitivity: 0,
             clean: false,
+            level: false,
         },
         Settings {
             mode: Mode::Always,
             sensitivity: MAX_SENSITIVITY,
             clean: true,
+            level: true,
         },
     ] {
         assert_eq!(Settings::unpack(s.pack()), s);

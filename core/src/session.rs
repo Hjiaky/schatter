@@ -291,6 +291,21 @@ impl Handle {
     /// JSON next to the text (what it replies to, its files), signed with it.
     pub async fn say(&self, channel: &str, content: &str, meta: Option<&str>) -> Result<String> {
         let id = new_id()?;
+        self.say_as(&id, channel, content, meta).await?;
+        Ok(id)
+    }
+
+    /// [`Handle::say`] under an id the caller made with [`new_id`], so that
+    /// it can show the message before the server has it.
+    pub async fn say_as(
+        &self,
+        id: &str,
+        channel: &str,
+        content: &str,
+        meta: Option<&str>,
+    ) -> Result<()> {
+        let id = id.to_owned();
+        check_id(&id)?;
         let ts = now_ms();
         check_line(channel)?;
         if let Some(meta) = meta {
@@ -309,8 +324,7 @@ impl Handle {
             meta: meta.map(str::to_owned),
             sig: self.shared.identity.sign(&payload),
         })
-        .await?;
-        Ok(id)
+        .await
     }
 
     /// Replaces the text of one's own message.
@@ -384,6 +398,14 @@ impl Handle {
     /// to it.
     pub async fn act(&self, action: &Action) -> Result<String> {
         let id = new_id()?;
+        self.act_as(&id, action).await?;
+        Ok(id)
+    }
+
+    /// [`Handle::act`] under an id the caller made with [`new_id`].
+    pub async fn act_as(&self, id: &str, action: &Action) -> Result<()> {
+        let id = id.to_owned();
+        check_id(&id)?;
         let ts = now_ms();
         let act = serde_json::to_string(action).map_err(|_| Error::Invalid("the action"))?;
         check_line(&act)?;
@@ -394,14 +416,22 @@ impl Handle {
             act,
             sig: self.shared.identity.sign(&payload),
         })
-        .await?;
-        Ok(id)
+        .await
     }
 }
 
 /// An id for a message or an action: 20 hex digits nobody else will pick.
-fn new_id() -> Result<String> {
+pub fn new_id() -> Result<String> {
     random_hex::<10>()
+}
+
+/// An id a caller hands in: what the server takes as one, and nothing that
+/// ends a line of what is signed.
+fn check_id(id: &str) -> Result<()> {
+    if !proto::valid_id(id) {
+        return Err(Error::Invalid("not an id"));
+    }
+    Ok(())
 }
 
 /// The clock, held to what a server takes.

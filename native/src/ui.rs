@@ -1,27 +1,50 @@
-//! The window: a form to get to a server, then channels on the left, the
-//! messages of one in the middle with a line to write in, who is in voice,
-//! and the screen being watched on the right.
+//! The window, laid out as the web client is: the rail of servers, the
+//! channels of the server looked at, its messages with a line to write
+//! in, and who is there; the screens being watched over the messages;
+//! dialogs over everything.
 //!
-//! It keeps a [`State`] built from what the network thread passes on, and
-//! draws from that. Every action has a key, so the program can be driven
-//! (and tested) without a mouse.
+//! It keeps a [`State`] per server, built from what the network thread
+//! passes on, and draws from those. What a server sends is shown, never
+//! obeyed, and cut to lengths a window can show.
 
-use std::collections::HashMap;
+pub mod chat;
+pub mod dialogs;
+pub mod emoji;
+pub mod i18n;
+pub mod icons;
+pub mod markup;
+pub mod members;
+pub mod parts;
+pub mod rail;
+pub mod rich;
+pub mod screens;
+pub mod settings;
+pub mod sidebar;
+pub mod soundboard;
+pub mod theme;
+pub mod time;
+
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, ClickEvent, Context, Entity, FocusHandle, Focusable, Hsla, ImageSource, ListAlignment,
-    ListState, RenderImage, SharedString, Subscription, Window, actions, div, hsla, img, list,
-    prelude::*, px, rgb,
+    App, Context, Entity, FocusHandle, Focusable, ImageSource, ListAlignment, ListState,
+    RenderImage, SharedString, Subscription, Window, actions, div, prelude::*, px,
 };
 use schatter_core::State;
-use schatter_core::wire::{ChannelKind, Frame};
+use schatter_core::wire::{
+    ChannelKind, Frame, Message, Presence, Request, Role, Soundboard, Storage,
+};
 use schatter_input::{InputEvent, TextInput};
 use tokio::sync::mpsc;
 
-use crate::net::{Cmd, ConnStatus, Update, VoiceStatus};
+use crate::fetch::{self, Progress, Wanted};
+use crate::net::{Cmd, ConnStatus, Key, Update, VoiceStatus};
 use crate::stage::Stage;
+use crate::store::{Prefs, Store};
+use i18n::{t, tp};
+use theme::{Look, Theme, theme};
 
 actions!(
     schatter,
@@ -34,122 +57,453 @@ actions!(
         ToggleWatch,
         NextChannel,
         NextVoice,
+        NextServer,
         NextField,
+        Cancel,
+        EditLast,
+        OpenSettings,
         Quit
     ]
 );
 
-/// What the form starts with.
+/// What the window starts with.
 #[derive(Debug, Clone, Default)]
 pub struct Start {
     pub name: String,
+    /// A server to go to now, with an invite or a claim.
     pub address: String,
     pub invite: String,
-    /// Connect at once, without waiting for the button.
-    pub go: bool,
     /// The voice gate as it was left.
     pub gate: schatter_gate::Settings,
 }
 
-/// A line of the message list, ready to draw.
-#[derive(Clone, PartialEq)]
-enum Row {
-    /// "Older messages": asks for the page before `before`.
-    Older { before: i64 },
-    Message {
-        author: SharedString,
-        colour: Hsla,
-        time: SharedString,
-        text: SharedString,
-        verified: bool,
-        edited: bool,
-    },
+/// A message written here that the server has not confirmed yet.
+#[derive(Debug, Clone)]
+pub struct Pending {
+    pub id: String,
+    pub channel: String,
+    pub text: String,
+    pub meta: Option<String>,
+    pub at: Instant,
+    pub failed: Option<String>,
+}
+
+/// How long the server has to confirm a message before it is shown as not
+/// sent.
+const SEND_WITHIN: Duration = Duration::from_secs(15);
+
+/// What is known of one server.
+pub struct Server {
+    pub key: Key,
+    /// The name it had when it was last reached.
+    pub saved_name: String,
+    pub status: ConnStatus,
+    pub state: Option<State>,
+    pub prefs: std::collections::BTreeMap<String, String>,
+    pub blocked: Vec<String>,
+    pub dm_open: bool,
+    pub soundboard: Soundboard,
+    pub storage: Option<Storage>,
+    /// The channel looked at.
+    pub selected: Option<String>,
+    pub drafts: HashMap<String, String>,
+    pub pending: Vec<Pending>,
+    /// Messages replied to that are not in a log, by id: `None` while
+    /// asked for, `Some(None)` when gone.
+    pub previews: HashMap<String, Option<Message>>,
+    pub asked_previews: HashSet<String>,
+    /// The page of history asked for and not yet come, and since when: it
+    /// is not asked for again meanwhile.
+    pub paging: Option<(String, Instant)>,
+    pub presence: HashMap<String, Presence>,
+    /// Authors whose names were asked for.
+    pub asked_names: HashSet<String>,
+    /// Actions sent and not yet answered, by id: what they were.
+    pub acting: HashMap<String, Acting>,
+    /// A message to mark when it comes into view, and until when.
+    pub marked: Option<(String, Instant)>,
+}
+
+/// What an action was for, to know what to do with its answer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Acting {
+    Leave,
+    Invite,
+    Other,
+}
+
+impl Server {
+    /// Whether the log of `channel` stops short of the newest messages:
+    /// after a jump, or after scrolling far back (the core's log says).
+    pub fn newer_missing(&self, channel: &str) -> bool {
+        self.state
+            .as_ref()
+            .and_then(|s| s.log(channel))
+            .is_some_and(|l| l.more_after)
+    }
+
+    fn new(key: Key, saved_name: String) -> Self {
+        Self {
+            key,
+            saved_name,
+            status: ConnStatus::Connecting,
+            state: None,
+            prefs: Default::default(),
+            blocked: Vec::new(),
+            dm_open: true,
+            soundboard: Soundboard::default(),
+            storage: None,
+            selected: None,
+            drafts: HashMap::new(),
+            pending: Vec::new(),
+            previews: HashMap::new(),
+            asked_previews: HashSet::new(),
+            paging: None,
+            presence: HashMap::new(),
+            asked_names: HashSet::new(),
+            acting: HashMap::new(),
+            marked: None,
+        }
+    }
+
+    pub fn name(&self) -> String {
+        match &self.state {
+            Some(state) => cut(&state.server.name, 64),
+            None if !self.saved_name.is_empty() => cut(&self.saved_name, 64),
+            None => self.key.clone(),
+        }
+    }
+
+    pub fn has(&self, feature: &str) -> bool {
+        self.state.as_ref().is_some_and(|s| s.server.has(feature))
+    }
+
+    pub fn role(&self) -> Role {
+        self.state.as_ref().map_or(Role::Member, |s| s.me.role)
+    }
+
+    /// Admins and the owner manage channels and groups.
+    pub fn can_manage(&self) -> bool {
+        self.role() >= Role::Admin
+    }
+
+    pub fn can_moderate(&self) -> bool {
+        self.role() >= Role::Mod && self.has("mod")
+    }
+
+    pub fn timed_out(&self) -> bool {
+        self.state
+            .as_ref()
+            .and_then(|s| s.me.muted_until)
+            .is_some_and(|until| until > time::now_ms())
+    }
+
+    pub fn can_invite(&self) -> bool {
+        let Some(state) = &self.state else {
+            return false;
+        };
+        state.me.role >= Role::Mod || (state.server.member_invites && !self.timed_out())
+    }
+
+    /// How a channel notifies: `all`, `mentions` or `none`.
+    pub fn level(&self, channel: &str) -> String {
+        let dm = self
+            .state
+            .as_ref()
+            .is_some_and(|s| s.dms.iter().any(|d| d.channel == channel));
+        if let Some(level) = self.prefs.get(channel) {
+            return level.clone();
+        }
+        if dm {
+            return "all".into();
+        }
+        self.prefs
+            .get("server")
+            .cloned()
+            .unwrap_or_else(|| "mentions".into())
+    }
+
+    /// Mentions waiting, over every channel and conversation.
+    pub fn mentions(&self) -> u32 {
+        let Some(state) = &self.state else { return 0 };
+        let channels: u32 = state.channels.iter().map(|c| c.mentions).sum();
+        let dms: u32 = state
+            .dms
+            .iter()
+            .filter(|d| d.read_seq.is_none_or(|r| r < d.last_seq))
+            .count() as u32;
+        channels.saturating_add(dms)
+    }
+
+    pub fn unread(&self) -> bool {
+        let Some(state) = &self.state else {
+            return false;
+        };
+        state.channels.iter().any(|c| {
+            c.kind == ChannelKind::Text
+                && c.read_seq.is_none_or(|r| r < c.last_seq)
+                && c.last_seq > 0
+        })
+    }
+
+    /// The peer of a conversation between two, if `channel` is one.
+    pub fn dm_peer(&self, channel: &str) -> Option<String> {
+        self.state
+            .as_ref()?
+            .dms
+            .iter()
+            .find(|d| d.channel == channel)
+            .map(|d| d.peer.clone())
+    }
+}
+
+/// A picture that was asked for.
+enum Pic {
+    Loading,
+    Ready(fetch::Picture),
+    Missing,
+}
+
+/// Screens watched at once: as many as there are decoders.
+pub const MAX_WATCHED: usize = 4;
+
+/// Pictures kept at once. Beyond that the one not drawn longest goes.
+const MAX_PICTURES: usize = 400;
+
+/// What is open over the window.
+pub enum Dialog {
+    AddServer(dialogs::AddServer),
+    Confirm(dialogs::Confirm),
+    Invite(dialogs::InviteDialog),
+    CreateChannel(dialogs::CreateChannel),
+    Notifications(Key),
+    Moderate(dialogs::Moderate),
+    Moderation(dialogs::Moderation),
+    Groups(dialogs::Groups),
+    ChannelSettings(dialogs::ChannelSettings),
+    ServerSettings(dialogs::ServerSettings),
+    Files(dialogs::FileBrowser),
+    Picture(Wanted),
+    Settings(settings::SettingsDialog),
+    Emoji(emoji::Picker),
+}
+
+impl Dialog {
+    /// What it is, for the trace.
+    fn name(&self) -> &'static str {
+        match self {
+            Dialog::AddServer(_) => "add-server",
+            Dialog::Confirm(_) => "confirm",
+            Dialog::Invite(_) => "invite",
+            Dialog::CreateChannel(_) => "create-channel",
+            Dialog::Notifications(_) => "notifications",
+            Dialog::Moderate(_) => "moderate",
+            Dialog::Moderation(_) => "moderation",
+            Dialog::Groups(_) => "groups",
+            Dialog::ChannelSettings(_) => "channel-settings",
+            Dialog::ServerSettings(_) => "server-settings",
+            Dialog::Files(_) => "files",
+            Dialog::Picture(_) => "picture",
+            Dialog::Settings(_) => "settings",
+            Dialog::Emoji(_) => "emoji",
+        }
+    }
+}
+
+/// A small menu at a place.
+pub struct Menu {
+    pub at: gpui::Point<gpui::Pixels>,
+    pub kind: MenuKind,
+}
+
+#[derive(Clone)]
+pub enum MenuKind {
+    Server(Key),
+    Member { server: Key, user: String },
+    Volume(String),
+}
+
+/// A file chosen to go with the next message.
+pub struct Attachment {
+    pub local: u64,
+    pub server: Key,
+    pub channel: String,
+    pub name: String,
+    pub progress: Progress,
+    pub spoiler: bool,
+    /// Put into this folder from the file browser, with a message of its
+    /// own, rather than waiting in the composer.
+    pub dir: Option<String>,
 }
 
 pub struct Client {
     net: mpsc::UnboundedSender<Cmd>,
     stage: Stage,
+    store: Arc<Store>,
     trace: bool,
     focus: FocusHandle,
+    prefs: Prefs,
+    look: Look,
+    me: String,
+    my_name: String,
 
-    status: ConnStatus,
-    state: Option<State>,
-    selected: Option<String>,
-    rows: Arc<Vec<Row>>,
+    servers: Vec<Server>,
+    active: Option<Key>,
+
+    rows: std::rc::Rc<Vec<chat::Row>>,
+    rows_for: Option<(Key, String)>,
     list: ListState,
     composer: Entity<TextInput>,
+    replying: Option<(String, bool)>,
+    editing: Option<String>,
+    attachments: Vec<Attachment>,
+    next_local: u64,
+    mention: Option<chat::Mention>,
+    revealed: HashSet<String>,
+    expanded: HashSet<String>,
 
-    form_name: Entity<TextInput>,
-    form_address: Entity<TextInput>,
-    form_invite: Entity<TextInput>,
-    form_error: Option<SharedString>,
+    pictures: HashMap<Wanted, Pic>,
+    picture_use: VecDeque<Wanted>,
 
     voice: VoiceStatus,
     muted: bool,
     deafened: bool,
     gate: schatter_gate::Settings,
+    talk_held: bool,
     want_share: bool,
     levels: HashMap<String, f32>,
-    watching: Option<String>,
-    picture: Option<(Arc<RenderImage>, u32, u32)>,
+    /// Who is in the voice channel this client is in, and whose screen is
+    /// shared there, as last seen: to play a tone for what changes.
+    heard: HashSet<String>,
+    /// The screens being watched, at most [`MAX_WATCHED`], and the picture
+    /// of each that is drawn.
+    watching: Vec<String>,
+    shown: HashMap<String, (Arc<RenderImage>, u32, u32)>,
+    /// One screen large, the others left out of the stage.
+    stage_focus: Option<String>,
     /// Pictures that were replaced, with how many frames ago and when.
-    retired: std::collections::VecDeque<(Arc<RenderImage>, u8, Instant)>,
+    retired: VecDeque<(Arc<RenderImage>, u8, Instant)>,
+
+    dialog: Option<Dialog>,
+    menu: Option<Menu>,
     notice: Option<(SharedString, Instant)>,
-    /// Whether the line to write in was given the focus since the server
+    /// The tray and the keys that work in other programs.
+    desk: crate::desktop::Desk,
+    /// Whether closing the window keeps the program in the tray.
+    keep_in_tray: Arc<std::sync::atomic::AtomicBool>,
+    /// The mentions the window's title counts.
+    title_count: u32,
+    /// Whether the soundboard is open, and in edit mode.
+    board_open: bool,
+    board_edit: bool,
+    /// The sound being changed in the soundboard, and the field for its name.
+    board_pad: Option<(soundboard::Pad, Entity<TextInput>)>,
+    /// Whether the window is in front: only then is what it shows read.
+    window_active: bool,
+    /// Whether the line to write in was given the focus since a channel
     /// came into view.
     focused: bool,
+    welcome: Entity<TextInput>,
     _subscriptions: Vec<Subscription>,
+    /// The microphone's level and whether the gate lets it through, while a
+    /// call or a test takes it; whether a test runs; whether it is heard.
+    mic: Option<(f32, bool)>,
+    mic_testing: bool,
+    monitoring: bool,
+    /// Notifications shown, by the number they were given, for when one
+    /// is clicked: the newest few.
+    notes: std::collections::VecDeque<(u32, Key, String)>,
+    next_note: u32,
+    /// The watched screens that come with sound, and those muted here (for
+    /// now, as on the web: the volume is what is kept).
+    screen_sound: std::collections::BTreeSet<String>,
+    screen_muted: std::collections::BTreeSet<String>,
+    /// The offer last traced, so that it is traced once.
+    offer_traced: Option<String>,
 }
 
-const BG: u32 = 0x1b1d22;
-const PANEL: u32 = 0x16181c;
-const LINE: u32 = 0x2b2e36;
-const TEXT: u32 = 0xd7dae0;
-const DIM: u32 = 0x8b90a0;
-const ACCENT: u32 = 0x4caf6a;
-const DANGER: u32 = 0xd9534f;
-
 impl Client {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         net: mpsc::UnboundedSender<Cmd>,
         mut updates: mpsc::Receiver<Update>,
         stage: Stage,
+        store: Arc<Store>,
+        me: String,
         start: Start,
         trace: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let composer = cx.new(|cx| TextInput::new(cx, "Write a message"));
-        let form_name = cx.new(|cx| TextInput::new(cx, "Your name").with_max_len(32));
-        let form_address =
-            cx.new(|cx| TextInput::new(cx, "https://chat.example.org").with_max_len(300));
-        let form_invite =
-            cx.new(|cx| TextInput::new(cx, "Invite code (if you have one)").with_max_len(100));
-        form_name.update(cx, |input, cx| input.set_text(&start.name, cx));
-        form_address.update(cx, |input, cx| input.set_text(&start.address, cx));
-        form_invite.update(cx, |input, cx| input.set_text(&start.invite, cx));
+        let prefs = store.prefs();
+        i18n::use_language(&prefs.language);
+        let look = Look {
+            theme: prefs.theme.clone(),
+            accent: prefs.accent.map(|a| (a.hue, a.chroma)),
+        };
+        let fonts = theme::system_fonts(cx);
+        cx.set_global(Theme::new(&look, window.appearance(), &fonts));
+        // The system's light or dark is followed while the program runs.
+        let follow = cx.observe_window_appearance(window, |this: &mut Self, window, cx| {
+            this.restyle(window, cx);
+        });
 
-        let mut subscriptions = vec![cx.subscribe_in(
-            &composer,
-            window,
-            |this, input, event: &InputEvent, _window, cx| {
-                if let InputEvent::Submit(text) = event {
-                    this.say(text);
-                    input.update(cx, |input, cx| input.clear(cx));
-                }
-            },
-        )];
-        for field in [&form_name, &form_address, &form_invite] {
-            subscriptions.push(cx.subscribe_in(
-                field,
+        let composer = cx.new(|cx| {
+            TextInput::new(
+                cx,
+                tp("chat.composer.placeholder", &[("label", "")])
+                    .trim()
+                    .to_owned(),
+            )
+            .with_max_len(4000)
+            .multiline(8)
+        });
+        let welcome = cx.new(|cx| TextInput::new(cx, t("sidebar.welcome.name")).with_max_len(32));
+        welcome.update(cx, |input, cx| input.set_text(&start.name, cx));
+
+        let mut subscriptions = vec![
+            follow,
+            cx.subscribe_in(
+                &composer,
                 window,
-                |this, _input, event: &InputEvent, _window, cx| {
-                    if matches!(event, InputEvent::Submit(_)) {
-                        this.connect(cx);
+                |this, input, event: &InputEvent, window, cx| match event {
+                    InputEvent::Submit(text) => {
+                        if this.mention_pick(cx) {
+                            return;
+                        }
+                        if this.submit(text, cx) {
+                            input.update(cx, |input, cx| input.clear(cx));
+                        }
+                    }
+                    InputEvent::Changed => this.composer_changed(window, cx),
+                    InputEvent::Up => this.edit_last(window, cx),
+                    InputEvent::Down => this.mention_down(cx),
+                },
+            ),
+            cx.subscribe_in(
+                &welcome,
+                window,
+                |this, input, event: &InputEvent, _w, cx| {
+                    if let InputEvent::Submit(text) = event {
+                        let name = text.trim().to_owned();
+                        if !name.is_empty() {
+                            this.my_name = name.clone();
+                            this.send(Cmd::SetName(name));
+                            input.update(cx, |input, cx| input.clear(cx));
+                            cx.notify();
+                        }
                     }
                 },
-            ));
-        }
+            ),
+        ];
+        subscriptions.push(
+            cx.observe_window_activation(window, |this: &mut Self, window, _| {
+                this.window_active = window.is_window_active();
+                if this.window_active {
+                    this.mark_read();
+                }
+            }),
+        );
 
         // What the network thread says, taken in on this one.
         cx.spawn(async move |this, cx| {
@@ -158,50 +512,185 @@ impl Client {
                     return;
                 }
             }
-            // The thread behind the window is gone: say so, where the
-            // window would otherwise look alive and do nothing.
-            let gone = Update::Status(ConnStatus::Failed(
-                "The program's connection ended unexpectedly. Start it again.".into(),
-            ));
-            let _ = this.update(cx, |this, cx| this.took(gone, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.notice = Some((
+                    "The program's connection ended unexpectedly. Start it again.".into(),
+                    Instant::now(),
+                ));
+                cx.notify();
+            });
         })
         .detach();
+        // A clock for what times out: messages not confirmed, notices.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if this.update(cx, |this, cx| this.second(cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+
+        // The tray, and what it and keys outside the window ask for.
+        let (desk, mut asks) = crate::desktop::Desk::start(tray_words());
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(ask) = asks.recv().await {
+                let done = this.update_in(cx, |this, window, cx| this.asked(ask, window, cx));
+                if done.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        let keep_in_tray = Arc::new(std::sync::atomic::AtomicBool::new(
+            prefs.tray && desk.has_tray(),
+        ));
+        {
+            let keep = keep_in_tray.clone();
+            window.on_window_should_close(cx, move |window, _| {
+                if keep.load(std::sync::atomic::Ordering::Relaxed) {
+                    window.minimize_window();
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+
+        let servers: Vec<Server> = store
+            .list()
+            .into_iter()
+            .map(|(key, name)| Server::new(key, name))
+            .collect();
+        let active = store
+            .active()
+            .filter(|a| servers.iter().any(|s| s.key == *a))
+            .or_else(|| servers.first().map(|s| s.key.clone()));
 
         let mut this = Self {
             net,
             stage,
+            store,
             trace,
             focus: cx.focus_handle(),
-            status: ConnStatus::Idle,
-            state: None,
-            selected: None,
-            rows: Arc::new(Vec::new()),
-            list: ListState::new(0, ListAlignment::Bottom, px(600.)),
+            my_name: start.name.clone(),
+            prefs,
+            look,
+            me,
+            servers,
+            active,
+            rows: std::rc::Rc::new(Vec::new()),
+            rows_for: None,
+            list: ListState::new(0, ListAlignment::Bottom, px(800.)),
             composer,
-            form_name,
-            form_address,
-            form_invite,
-            form_error: None,
+            replying: None,
+            editing: None,
+            attachments: Vec::new(),
+            next_local: 1,
+            mention: None,
+            revealed: HashSet::new(),
+            expanded: HashSet::new(),
+            pictures: HashMap::new(),
+            picture_use: VecDeque::new(),
             voice: VoiceStatus::default(),
             muted: false,
             deafened: false,
             gate: start.gate,
+            talk_held: false,
             want_share: false,
             levels: HashMap::new(),
-            watching: None,
-            picture: None,
-            retired: Default::default(),
+            heard: HashSet::new(),
+            watching: Vec::new(),
+            shown: HashMap::new(),
+            stage_focus: None,
+            retired: VecDeque::new(),
+            dialog: None,
+            menu: None,
             notice: None,
             focused: false,
+            window_active: true,
+            board_open: false,
+            title_count: 0,
+            screen_sound: Default::default(),
+            offer_traced: None,
+            screen_muted: Default::default(),
+            notes: std::collections::VecDeque::new(),
+            next_note: 0,
+            mic: None,
+            mic_testing: false,
+            monitoring: false,
+            desk,
+            keep_in_tray: keep_in_tray.clone(),
+            board_edit: false,
+            board_pad: None,
+            welcome,
             _subscriptions: subscriptions,
         };
-        if start.go {
-            this.connect(cx);
-        } else {
-            let field = this.form_name.read(cx).focus_handle(cx);
+        if this.prefs.push_to_talk {
+            this.send(Cmd::PushToTalk {
+                on: true,
+                held: false,
+            });
+        }
+        if !start.address.is_empty() {
+            let (invite, claim) = split_code(&start.invite);
+            this.send(Cmd::Connect {
+                address: start.address.clone(),
+                invite,
+                claim,
+            });
+            if let Ok(key) = crate::store::canonical(&start.address) {
+                this.add_server(key.clone(), String::new());
+                this.go_to(key, cx);
+            }
+        }
+        if this.my_name.trim().is_empty() {
+            let field = this.welcome.read(cx).focus_handle(cx);
             window.focus(&field);
         }
+        this.restyle(window, cx);
+        this.take_keys();
         this
+    }
+
+    /// What the tray or a key outside the window asked for.
+    fn asked(&mut self, ask: crate::desktop::Ask, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::desktop::Ask;
+        match ask {
+            Ask::Show => window.activate_window(),
+            Ask::Open(tag) => {
+                window.activate_window();
+                if let Some((_, server, channel)) =
+                    self.notes.iter().find(|(t, ..)| *t == tag).cloned()
+                    && self.server(&server).is_some()
+                {
+                    self.close(cx);
+                    self.go_to(server, cx);
+                    self.open_channel(channel, window, cx);
+                }
+            }
+            Ask::Mute => self.toggle_mute(),
+            Ask::Deafen => self.toggle_deafen(),
+            Ask::Leave => self.send(Cmd::LeaveVoice),
+            Ask::Quit => cx.quit(),
+        }
+        cx.notify();
+    }
+
+    /// Takes the keys of the settings; says which the desktop refused.
+    fn take_keys(&mut self) {
+        let refused = self.desk.keys(
+            self.prefs.global_mute.as_deref(),
+            self.prefs.global_deafen.as_deref(),
+        );
+        if let Some(Dialog::Settings(d)) = &mut self.dialog {
+            d.refused = refused;
+        }
+        self.keep_in_tray.store(
+            self.prefs.tray && self.desk.has_tray(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
 
     fn send(&self, cmd: Cmd) {
@@ -214,145 +703,489 @@ impl Client {
         }
     }
 
-    fn connect(&mut self, cx: &mut Context<Self>) {
-        let address = self.form_address.read(cx).text().trim().to_owned();
-        if address.is_empty() {
-            self.form_error = Some("Which server? Give its address.".into());
-            cx.notify();
+    pub fn server(&self, key: &str) -> Option<&Server> {
+        self.servers.iter().find(|s| s.key == key)
+    }
+
+    fn server_mut(&mut self, key: &str) -> Option<&mut Server> {
+        self.servers.iter_mut().find(|s| s.key == key)
+    }
+
+    pub fn active_server(&self) -> Option<&Server> {
+        self.server(self.active.as_deref()?)
+    }
+
+    fn add_server(&mut self, key: Key, name: String) {
+        if self.server(&key).is_none() {
+            self.servers.push(Server::new(key, name));
+        }
+    }
+
+    /// Looks at another server.
+    pub fn go_to(&mut self, key: Key, cx: &mut Context<Self>) {
+        if self.active.as_ref() == Some(&key) {
             return;
         }
-        // One field for both: what a server prints at its first start is
-        // a claim, what a member hands out is an invite. A claim is longer.
-        let code = self.form_invite.read(cx).text().trim().to_owned();
-        let (invite, claim) = match code.strip_prefix("claim:") {
-            Some(claim) => (None, Some(claim.to_owned())),
-            None => (Some(code), None),
-        };
-        self.form_error = None;
-        self.status = ConnStatus::Connecting;
-        self.send(Cmd::Connect {
-            address,
-            name: self.form_name.read(cx).text(),
-            invite,
-            claim,
-        });
+        self.stash_draft(cx);
+        let _ = self.store.set_active(&key);
+        self.active = Some(key);
+        self.menu = None;
+        self.focused = false;
+        self.after_ready();
+        self.load_draft(cx);
         cx.notify();
     }
 
-    fn say(&mut self, text: &str) {
-        let text = text.trim();
-        if text.is_empty() {
-            return;
+    fn save_prefs(&mut self) {
+        self.prefs = self.prefs.clone().sane();
+        if let Err(e) = self.store.save_prefs(&self.prefs) {
+            self.notice = Some((cut(&e, 300).into(), Instant::now()));
         }
-        if let Some(channel) = self.selected.clone() {
-            self.send(Cmd::Say {
-                channel,
-                text: text.to_owned(),
-            });
+    }
+
+    /// Takes the look from the settings.
+    fn apply_look(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.look = Look {
+            theme: self.prefs.theme.clone(),
+            accent: self.prefs.accent.map(|a| (a.hue, a.chroma)),
+        };
+        i18n::use_language(&self.prefs.language);
+        self.restyle(window, cx);
+    }
+
+    /// The theme as it now is, everywhere: also in the text fields, which
+    /// draw their own colours.
+    fn restyle(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let fonts = {
+            let th = theme(cx);
+            (th.font.clone(), th.mono.clone())
+        };
+        let mut th = Theme::new(&self.look, window.appearance(), &fonts);
+        th.faces = self.prefs.faces;
+        cx.set_global(th.clone());
+        let style = schatter_input::InputStyle {
+            text: th.text,
+            placeholder: th.text_3,
+            cursor: th.accent,
+            selection: th.accent_soft,
+        };
+        let mut fields = vec![self.composer.clone(), self.welcome.clone()];
+        fields.extend(self.board_pad.iter().map(|(_, f)| f.clone()));
+        fields.extend(self.dialog_fields());
+        for field in fields {
+            field.update(cx, |f, cx| f.set_style(style.clone(), cx));
         }
+        self.rebuild();
+        cx.notify();
+    }
+
+    /// The text fields of the dialog that is open.
+    fn dialog_fields(&self) -> Vec<Entity<TextInput>> {
+        match &self.dialog {
+            Some(Dialog::AddServer(d)) => vec![d.address.clone(), d.invite.clone()],
+            Some(Dialog::CreateChannel(d)) => vec![d.name.clone()],
+            Some(Dialog::Moderate(d)) => vec![d.reason.clone()],
+            Some(Dialog::Groups(d)) => vec![d.name.clone()],
+            Some(Dialog::ChannelSettings(d)) => vec![d.name.clone(), d.topic.clone()],
+            Some(Dialog::ServerSettings(d)) => vec![d.name.clone()],
+            Some(Dialog::Settings(d)) => vec![d.name.clone()],
+            Some(Dialog::Emoji(p)) => vec![p.search.clone()],
+            Some(Dialog::Files(d)) => d.ask.iter().map(|a| a.1.clone()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn say_notice(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        self.trace(|| format!("notice {text}"));
+        self.notice = Some((cut(&text, 300).into(), Instant::now()));
     }
 
     // ----------------------------------------------------- from the net
 
     fn took(&mut self, update: Update, cx: &mut Context<Self>) {
         match update {
-            Update::Status(status) => {
-                if let ConnStatus::Failed(why) = &status {
-                    self.form_error = Some(cut(why, 300).into());
-                    self.state = None;
+            Update::Status { server, status } => {
+                self.add_server(server.clone(), String::new());
+                if let ConnStatus::Failed { why, .. } = &status {
+                    self.trace(|| format!("failed {why}"));
                 }
-                if status == ConnStatus::Idle {
-                    self.state = None;
-                    self.selected = None;
+                if let Some(s) = self.server_mut(&server) {
+                    s.status = status;
                 }
-                self.status = status;
             }
-            Update::Online(ready) => {
-                // The same server again after a lost connection: what was
-                // read stays. Another one: from nothing.
-                match &mut self.state {
-                    Some(state) if state.server.id == ready.server.id => {
-                        state.apply(&Frame::Ready(ready));
+            Update::Online { server, ready } => {
+                self.add_server(server.clone(), ready.server.name.clone());
+                if self.active.is_none() {
+                    self.active = Some(server.clone());
+                }
+                let me = ready.me.id.clone();
+                if let Some(s) = self.server_mut(&server) {
+                    s.prefs = ready.prefs.clone();
+                    s.blocked = ready.blocked.clone();
+                    s.dm_open = ready.dm_open;
+                    s.soundboard = ready.soundboard.clone();
+                    s.storage = ready.storage;
+                    s.saved_name = ready.server.name.clone();
+                    // The same server again after a lost connection: what
+                    // was read stays. Another one: from nothing.
+                    match &mut s.state {
+                        Some(state) if state.server.id == ready.server.id => {
+                            state.apply(&Frame::Ready(ready));
+                        }
+                        _ => s.state = Some(State::new(*ready)),
                     }
-                    _ => self.state = Some(State::new(*ready)),
+                    // Messages that were waiting for the connection.
+                    for p in &mut s.pending {
+                        if p.failed.is_none() {
+                            p.failed = Some(t("core.conn.lostMessage"));
+                        }
+                    }
                 }
-                self.after_ready();
+                self.me = me;
+                if let Some(s) = self.server(&server)
+                    && let Some(state) = &s.state
+                {
+                    self.trace(|| {
+                        format!(
+                            "ready members={} channels={}",
+                            state.members.len(),
+                            state.channels.len()
+                        )
+                    });
+                }
+                if self.active.as_deref() == Some(server.as_str()) {
+                    self.after_ready();
+                }
             }
-            Update::Frame(frame) => self.frame(*frame),
+            Update::Frame { server, frame } => self.frame(server, *frame, cx),
             Update::Voice(voice) => {
                 if !voice.connected {
                     self.levels.clear();
                 }
                 if voice.channel.is_none() {
                     self.want_share = false;
+                    self.screen_sound.clear();
+                    self.screen_muted.clear();
                     self.unwatch();
                 }
                 // A call that was made again knows nothing of what was
                 // watched on the one before: ask again.
-                if voice.connected
-                    && !self.voice.connected
-                    && let Some(user) = self.watching.clone()
-                {
-                    self.send(Cmd::Watch { user, on: true });
+                if voice.connected && !self.voice.connected {
+                    for user in self.watching.clone() {
+                        self.send(Cmd::Watch { user, on: true });
+                    }
+                }
+                if voice.connected && !self.voice.connected {
+                    self.cue(Cue::Join);
+                    // Who is there already comes without a tone.
+                    if let (Some(server), Some(channel)) = (&voice.server, &voice.channel)
+                        && let Some(state) = self.server(server).and_then(|s| s.state.as_ref())
+                    {
+                        self.heard = state
+                            .voices_in(channel)
+                            .flat_map(|v| {
+                                let screen = v.screen.then(|| format!("screen:{}", v.user));
+                                std::iter::once(v.user.clone()).chain(screen)
+                            })
+                            .collect();
+                    }
+                }
+                if voice.channel.is_none() {
+                    self.heard.clear();
+                }
+                if !voice.connected && self.voice.connected && voice.channel.is_none() {
+                    self.cue(Cue::Leave);
                 }
                 self.voice = voice;
             }
             Update::Levels(levels) => self.levels = levels.into_iter().collect(),
-            Update::Notice(text) => {
-                self.trace(|| format!("notice {text}"));
-                self.notice = Some((cut(&text, 300).into(), Instant::now()));
+            Update::ScreenSound { user, on } => {
+                self.trace(|| format!("screen-sound {} {on}", &user[..user.len().min(8)]));
+                if !on {
+                    self.screen_sound.remove(&user);
+                    self.screen_muted.remove(&user);
+                } else if self.screen_sound.len() < 64 {
+                    self.screen_sound.insert(user);
+                }
             }
+            Update::Mic(mic) => {
+                // Only the settings show it: nothing else is drawn again.
+                let shown = matches!(self.dialog, Some(Dialog::Settings(_)));
+                if mic.is_none() {
+                    self.mic_testing = false;
+                }
+                self.mic = mic;
+                if !shown {
+                    return;
+                }
+            }
+            Update::Notice(text) => self.say_notice(text),
+            Update::NotSent { server, id, why } => {
+                if let Some(s) = self.server_mut(&server)
+                    && let Some(p) = s.pending.iter_mut().find(|p| p.id == id)
+                {
+                    p.failed = Some(cut(&why, 200));
+                }
+                self.rebuild();
+            }
+            Update::Picture { wanted, picture } => {
+                let pic = match picture {
+                    Some(p) => Pic::Ready(p),
+                    None => Pic::Missing,
+                };
+                if let Some(Pic::Ready(old)) = self.pictures.insert(wanted, pic) {
+                    self.retired.push_back((old.image, 0, Instant::now()));
+                }
+            }
+            Update::Upload { local, progress } => {
+                if let Some(a) = self.attachments.iter_mut().find(|a| a.local == local) {
+                    a.progress = progress;
+                }
+                self.folder_uploads_done();
+            }
+            Update::Saved { name, error } => match error {
+                None => self.say_notice(tp("native.saved", &[("name", &cut(&name, 100))])),
+                Some(e) => self.say_notice(format!("{}: {e}", cut(&name, 100))),
+            },
         }
         cx.notify();
     }
 
+    /// What is on screen after a server said what is there.
     fn after_ready(&mut self) {
-        let Some(state) = &self.state else { return };
-        self.trace(|| {
-            format!(
-                "ready members={} channels={}",
-                state.members.len(),
-                state.channels.len()
-            )
+        let Some(key) = self.active.clone() else {
+            return;
+        };
+        let Some(s) = self.server_mut(&key) else {
+            return;
+        };
+        let Some(state) = &s.state else {
+            self.rows = std::rc::Rc::new(Vec::new());
+            self.rows_for = None;
+            return;
+        };
+        let still_there = s.selected.as_ref().is_some_and(|id| {
+            state.channel(id).is_some() || state.dms.iter().any(|d| d.channel == *id)
         });
-        let still_there = self
-            .selected
-            .as_ref()
-            .is_some_and(|id| state.channel(id).is_some());
-        let first = state
-            .channels_of(ChannelKind::Text)
-            .next()
-            .map(|c| c.id.clone());
-        // Someone watched who is gone, or whose share ended.
-        let watched_gone = self
-            .watching
-            .as_ref()
-            .is_some_and(|user| !state.voice.get(user).is_some_and(|v| v.screen));
         if !still_there {
-            self.selected = first;
+            s.selected = state
+                .channels_of(ChannelKind::Text)
+                .next()
+                .map(|c| c.id.clone());
         }
-        if let Some(channel) = self.selected.clone() {
+        if let Some(channel) = self.server(&key).and_then(|s| s.selected.clone()) {
             self.select(channel);
+        } else {
+            self.rows = std::rc::Rc::new(Vec::new());
+            self.rows_for = None;
         }
-        if watched_gone {
-            self.unwatch();
+        // Someone watched who is gone, or whose share ended.
+        self.drop_gone_watches();
+    }
+
+    /// Stops watching the screens that are no longer shared.
+    fn drop_gone_watches(&mut self) {
+        let gone: Vec<String> = self
+            .watching
+            .iter()
+            .filter(|user| {
+                !self
+                    .voice_server_state()
+                    .is_some_and(|st| st.voice.get(*user).is_some_and(|v| v.screen))
+            })
+            .cloned()
+            .collect();
+        for user in gone {
+            self.unwatch_one(&user);
         }
     }
 
-    fn frame(&mut self, frame: Frame) {
-        let Some(state) = &mut self.state else { return };
+    /// The state of the server the voice call is on.
+    pub fn voice_server_state(&self) -> Option<&State> {
+        self.server(self.voice.server.as_deref()?)?.state.as_ref()
+    }
+
+    fn frame(&mut self, key: Key, frame: Frame, cx: &mut Context<Self>) {
+        let active = self.active.as_deref() == Some(key.as_str());
+        let selected = self.server(&key).and_then(|s| s.selected.clone());
+        let viewing = active && cx.windows().iter().any(|w| w.downcast::<Self>().is_some());
+        let me = self.me.clone();
+        let trace = self.trace;
+        self.dialog_frame(&key, &frame);
+        let Some(s) = self.server_mut(&key) else {
+            return;
+        };
+        let Some(state) = &mut s.state else { return };
         let changed = state.apply(&frame);
-        match &frame {
-            Frame::Message { m } if self.trace => {
-                let channel = state.channel(&m.channel).map_or("?", |c| c.name.as_str());
-                println!(
-                    "TRACE message {channel} {} {} {}",
-                    state.name_of(&m.author),
-                    if m.verified { "signed" } else { "UNSIGNED" },
-                    m.content.replace('\n', " ")
-                );
+        // What `ready` says that the state does not keep.
+        if let Frame::Ready(ready) = &frame {
+            s.prefs = ready.prefs.clone();
+            s.blocked = ready.blocked.clone();
+            s.dm_open = ready.dm_open;
+            s.soundboard = ready.soundboard.clone();
+            s.storage = ready.storage;
+            if trace {
+                let sounds: Vec<String> = ready
+                    .soundboard
+                    .sounds
+                    .iter()
+                    .take(20)
+                    .map(|s| {
+                        format!(
+                            "{}:{:?}:{}",
+                            s.name,
+                            s.role,
+                            s.color.as_deref().unwrap_or("-")
+                        )
+                    })
+                    .collect();
+                println!("TRACE sounds {}", sounds.join(" "));
             }
-            Frame::VoiceState { state: v } if self.trace => {
+        }
+        let mut notify: Option<(String, String, String)> = None;
+        match &frame {
+            Frame::Message { m } => {
+                // The message this client sent, confirmed.
+                s.pending.retain(|p| p.id != m.id);
+                // A conversation between two counts here too.
+                if let Some(dm) = state.dms.iter_mut().find(|d| d.channel == m.channel) {
+                    dm.last_seq = dm.last_seq.max(m.seq);
+                }
+                let seen = viewing && selected.as_deref() == Some(m.channel.as_str());
+                let ping = m.author != me && pings(m, &me);
+                let dm = state.dms.iter().any(|d| d.channel == m.channel);
+                if !seen
+                    && m.author != me
+                    && (ping || dm)
+                    && let Some(c) = state.channels.iter_mut().find(|c| c.id == m.channel)
+                {
+                    c.mentions = c.mentions.saturating_add(1);
+                }
+                if m.author != me && !s.blocked.contains(&m.author) {
+                    let level = s.level(&m.channel);
+                    let wanted = match level.as_str() {
+                        "all" => true,
+                        "mentions" => ping || dm,
+                        _ => false,
+                    };
+                    if wanted && let Some(state) = &s.state {
+                        let author = state.name_of(&m.author);
+                        let place = match state.channel(&m.channel) {
+                            Some(c) => tp(
+                                "core.notify.inChannel",
+                                &[
+                                    ("channel", &cut(&c.name, 48)),
+                                    ("server", &cut(&state.server.name, 48)),
+                                ],
+                            ),
+                            None => tp(
+                                "core.notify.inDm",
+                                &[("server", &cut(&state.server.name, 48))],
+                            ),
+                        };
+                        let body = markup::plain(&m.content, &|id| state.name_of(id));
+                        notify = Some((
+                            tp(
+                                "core.notify.title",
+                                &[("author", &author), ("where", &place)],
+                            ),
+                            cut(&body, 200),
+                            m.channel.clone(),
+                        ));
+                    }
+                }
+                if self.trace
+                    && let Some(state) = &self.server(&key).and_then(|s| s.state.as_ref())
+                {
+                    let channel = state.channel(&m.channel).map_or("?", |c| c.name.as_str());
+                    println!(
+                        "TRACE message {channel} {} {} {}",
+                        state.name_of(&m.author),
+                        if m.verified { "signed" } else { "UNSIGNED" },
+                        m.content.replace('\n', " ")
+                    );
+                }
+            }
+            Frame::Read { channel, seq } => {
+                if let Some(dm) = state.dms.iter_mut().find(|d| d.channel == *channel) {
+                    dm.read_seq = Some(*seq);
+                }
+            }
+            Frame::History { channel, .. }
+                if s.paging
+                    .as_ref()
+                    .is_some_and(|(p, _)| p.contains(&format!(":{channel}:"))) =>
+            {
+                s.paging = None;
+            }
+            Frame::Messages { messages, gone, .. } => {
+                for m in messages {
+                    s.previews.insert(m.id.clone(), Some(m.clone()));
+                }
+                for id in gone {
+                    s.previews.insert(id.clone(), None);
+                }
+            }
+            Frame::Deleted { id, .. } => {
+                if trace {
+                    println!("TRACE deleted {id}");
+                }
+                if s.previews.contains_key(id) {
+                    s.previews.insert(id.clone(), None);
+                }
+            }
+            Frame::Notify { scope, level } => match level {
+                Some(level) => {
+                    s.prefs.insert(scope.clone(), level.clone());
+                }
+                None => {
+                    s.prefs.remove(scope);
+                }
+            },
+            Frame::DmSettings { blocked, dm_open } => {
+                s.blocked = blocked.clone();
+                s.dm_open = *dm_open;
+            }
+            Frame::Dm { dm } => {
+                // A conversation that was asked for opens.
+                if s.acting.remove(&format!("dm:{}", dm.peer)).is_some() {
+                    s.selected = Some(dm.channel.clone());
+                }
+            }
+            Frame::Presence { presence } => {
+                if s.presence.len() < 1000 || s.presence.contains_key(&presence.user) {
+                    s.presence.insert(presence.user.clone(), presence.clone());
+                }
+            }
+            Frame::Acted { id } => {
+                if let Some(what) = s.acting.remove(id)
+                    && what == Acting::Leave
+                {
+                    self.remove_server(&key, cx);
+                    return;
+                }
+            }
+            Frame::Invite { code } => {
+                if let Some(Dialog::Invite(d)) = &mut self.dialog
+                    && d.server == key
+                {
+                    d.code = Some(cut(code, 200));
+                }
+            }
+            Frame::Edited { id, content, .. } if trace => {
+                println!("TRACE edited {id} {}", content.replace('\n', " "));
+            }
+            Frame::Reaction {
+                id,
+                emoji,
+                on,
+                user,
+                ..
+            } if trace => {
+                println!("TRACE reaction {id} {emoji} {on} {}", state.name_of(user));
+            }
+            Frame::VoiceState { state: v } if trace => {
                 println!(
                     "TRACE voicestate {} in={} screen={} viewers={}",
                     state.name_of(&v.user),
@@ -361,197 +1194,526 @@ impl Client {
                     v.viewers.len()
                 );
             }
-            Frame::Error { code, message, .. } => {
+            Frame::Error {
+                code,
+                message,
+                reference,
+            } => {
                 self.trace(|| format!("error {code} {message}"));
-                self.notice = Some((cut(message, 300).into(), Instant::now()));
+                let known = reference.as_deref().is_some_and(|r| {
+                    self.server(&key)
+                        .is_some_and(|s| s.pending.iter().any(|p| p.id == r))
+                });
+                if let Some(r) = reference.as_deref()
+                    && let Some(s) = self.server_mut(&key)
+                {
+                    if let Some(p) = s.pending.iter_mut().find(|p| p.id == r) {
+                        p.failed = Some(cut(message, 200));
+                    }
+                    s.acting.remove(r);
+                }
+                if !known {
+                    self.say_notice(message.clone());
+                }
+                self.rebuild();
             }
             _ => {}
         }
-        if changed.all {
-            self.after_ready();
-        } else if changed.messages && touches(&frame, self.selected.as_deref()) {
-            self.rebuild();
-        }
-        if changed.voice
-            && let (Some(user), Some(state)) = (&self.watching, &self.state)
-            && !state.voice.get(user).is_some_and(|v| v.screen)
+        if let Some((title, body, channel)) = notify
+            && self.prefs.notifications
         {
-            self.unwatch();
+            let body = if self.prefs.notify_preview {
+                body
+            } else {
+                t("core.notify.newMessage")
+            };
+            let focused = cx
+                .active_window()
+                .is_some_and(|w| w.downcast::<Self>().is_some());
+            if !focused || !viewing || selected.as_deref() != Some(channel.as_str()) {
+                let tag = self.next_note;
+                self.next_note = self.next_note.wrapping_add(1);
+                if self.notes.len() >= 32 {
+                    self.notes.pop_front();
+                }
+                self.notes.push_back((tag, key.clone(), channel.clone()));
+                crate::desktop::notify(&title, &body, tag);
+            }
         }
-    }
-
-    // ------------------------------------------------------- messages
-
-    fn select(&mut self, channel: String) {
-        let loaded = self
-            .state
-            .as_ref()
-            .and_then(|s| s.log(&channel))
-            .is_some_and(|log| log.loaded);
-        if !loaded {
-            self.send(Cmd::History {
-                channel: channel.clone(),
-                before: None,
+        if changed.all
+            && let Some(state) = self.server(&key).and_then(|s| s.state.as_ref())
+        {
+            self.trace(|| {
+                format!(
+                    "ready members={} channels={}",
+                    state.members.len(),
+                    state.channels.len()
+                )
             });
         }
-        let switched = self.selected.as_ref() != Some(&channel);
-        self.selected = Some(channel);
-        if switched {
-            self.rows = Arc::new(Vec::new());
-            self.list.reset(0);
-        }
-        self.rebuild();
-    }
-
-    /// Makes the rows of the selected channel anew and tells the list
-    /// exactly which of them changed, so that whoever reads further up
-    /// stays where they are.
-    fn rebuild(&mut self) {
-        let mut rows = Vec::new();
-        if let (Some(state), Some(channel)) = (&self.state, &self.selected)
-            && let Some(log) = state.log(channel)
-        {
-            // A log holds only so many messages; at that point asking
-            // for older ones would only push them out again.
-            if log.more_before
-                && log.messages.len() < schatter_core::state::MAX_LOG
-                && let Some(oldest) = log.messages.first()
+        if active {
+            if changed.all {
+                self.after_ready();
+            } else if (changed.messages
+                || changed.members
+                || matches!(frame, Frame::Messages { .. } | Frame::Error { .. }))
+                && touches(&frame, selected.as_deref())
             {
-                rows.push(Row::Older { before: oldest.seq });
-            }
-            for m in &log.messages {
-                rows.push(Row::Message {
-                    author: cut(&state.name_of(&m.author), 64).into(),
-                    colour: colour_of(&m.author),
-                    time: clock(m.ts).into(),
-                    text: cut(&m.content, 8000).into(),
-                    verified: m.verified,
-                    edited: m.edit.is_some(),
-                });
+                self.rebuild();
             }
         }
-        // What is on screen is read: the server keeps that for the other
-        // devices of this person.
-        if let (Some(state), Some(channel)) = (&self.state, &self.selected)
-            && let Some(c) = state.channel(channel)
-            && let Some(newest) = state.log(channel).and_then(|log| log.messages.last())
-            && c.read_seq.is_none_or(|read| read < newest.seq)
+        if changed.voice {
+            self.voice_changed(&key, &frame);
+        }
+    }
+
+    /// Someone came, went or started sharing in voice.
+    fn voice_changed(&mut self, key: &str, frame: &Frame) {
+        if self.voice.server.as_deref() != Some(key) {
+            return;
+        }
+        if let Frame::VoiceState { state: v } = frame
+            && v.user != self.me
         {
-            self.send(Cmd::Read {
-                channel: channel.clone(),
-                seq: newest.seq,
+            let mine = self.voice.channel.clone();
+            let screen = format!("screen:{}", v.user);
+            if mine.is_some() && v.channel == mine {
+                // Came, or changed what they do: a share that starts.
+                if v.screen && self.heard.insert(screen.clone()) {
+                    self.cue(Cue::Stream);
+                }
+                if self.heard.insert(v.user.clone()) {
+                    self.cue(Cue::Join);
+                }
+            } else if self.heard.remove(&v.user) {
+                self.cue(Cue::Leave);
+            }
+            if !v.screen {
+                self.heard.remove(&screen);
+            }
+        }
+        self.drop_gone_watches();
+    }
+
+    fn cue(&self, cue: Cue) {
+        if self.prefs.sounds {
+            let tone = match cue {
+                Cue::Join => crate::net::Tone::Join,
+                Cue::Leave => crate::net::Tone::Leave,
+                Cue::Stream => crate::net::Tone::Stream,
+            };
+            self.send(Cmd::Cue {
+                tone,
+                volume: self.prefs.cue_volume,
             });
         }
-        // What is the same at the start and at the end stays; what lies
-        // between is replaced. A new message is a row more at the end, an
-        // edit one row replaced, an older page rows put in at the top.
-        let (old, new) = (&self.rows, &rows);
-        let same_front = old
-            .iter()
-            .zip(new.iter())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let same_back = old[same_front..]
-            .iter()
-            .rev()
-            .zip(new[same_front..].iter().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let (gone, come) = (
-            same_front..old.len() - same_back,
-            new.len() - same_back - same_front,
-        );
-        if !gone.is_empty() || come > 0 {
-            self.list.splice(gone, come);
+    }
+
+    /// How a share is made, as the settings say.
+    fn share_options(&self) -> crate::net::ShareOptions {
+        let p = &self.prefs;
+        let motion = p.screen_hint == "motion";
+        let max = match p.screen_res.as_str() {
+            "720" => (1280, 720),
+            "1440" => (2560, 1440),
+            "source" => (4096, 2160),
+            _ => (1920, 1080),
+        };
+        crate::net::ShareOptions {
+            target: p.share_target.clone(),
+            pointer: p.share_pointer,
+            fps: if motion {
+                p.screen_game_fps
+            } else {
+                p.screen_fps
+            },
+            max,
+            mbit: p.screen_mbit,
+            motion,
+            sound: p.share_sound,
         }
-        self.rows = Arc::new(rows);
+    }
+
+    fn remove_server(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.send(Cmd::Remove {
+            server: key.to_owned(),
+        });
+        self.servers.retain(|s| s.key != key);
+        if self.active.as_deref() == Some(key) {
+            self.active = self.servers.first().map(|s| s.key.clone());
+            self.after_ready();
+        }
+        self.dialog = None;
+        cx.notify();
+    }
+
+    /// Once a second: messages that were not confirmed in time, notices
+    /// that were read, marks that faded.
+    fn second(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
+        for s in &mut self.servers {
+            for p in &mut s.pending {
+                if p.failed.is_none() && p.at.elapsed() > SEND_WITHIN {
+                    p.failed = Some(t("core.msg.sendingFailed"));
+                    changed = true;
+                }
+            }
+            if s.marked
+                .as_ref()
+                .is_some_and(|(_, until)| *until < Instant::now())
+            {
+                s.marked = None;
+                changed = true;
+            }
+        }
+        if changed {
+            self.rebuild();
+            cx.notify();
+        }
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(6))
+        {
+            self.notice = None;
+            cx.notify();
+        }
+        // The presence of whoever's card is open, every four seconds.
+        if let Some(Menu {
+            kind: MenuKind::Member { server, user },
+            ..
+        }) = &self.menu
+            && time::now_ms() / 1000 % 4 == 0
+            && self.server(server).is_some_and(|s| s.has("presence"))
+        {
+            self.send(Cmd::Request {
+                server: server.clone(),
+                request: Request::PresenceGet { user: user.clone() },
+            });
+        }
+        // Being here, as the web client says it: at most every 30 seconds.
+        let _ = cx;
+    }
+
+    // ------------------------------------------------------- pictures
+
+    /// The picture `wanted`, asked for if it was not.
+    pub fn picture(&mut self, wanted: Wanted) -> Option<ImageSource> {
+        if let Some(at) = self.picture_use.iter().position(|w| *w == wanted) {
+            self.picture_use.remove(at);
+        }
+        self.picture_use.push_back(wanted.clone());
+        match self.pictures.get(&wanted) {
+            Some(Pic::Ready(p)) => Some(ImageSource::Render(p.image.clone())),
+            Some(Pic::Loading | Pic::Missing) => None,
+            None => {
+                while self.pictures.len() >= MAX_PICTURES {
+                    let Some(oldest) = self.picture_use.pop_front() else {
+                        break;
+                    };
+                    if let Some(Pic::Ready(old)) = self.pictures.remove(&oldest) {
+                        self.retired.push_back((old.image, 0, Instant::now()));
+                    }
+                }
+                self.pictures.insert(wanted.clone(), Pic::Loading);
+                self.send(Cmd::Fetch(wanted));
+                None
+            }
+        }
+    }
+
+    pub fn picture_size(&self, wanted: &Wanted) -> Option<(u32, u32)> {
+        match self.pictures.get(wanted) {
+            Some(Pic::Ready(p)) => Some((p.width, p.height)),
+            _ => None,
+        }
+    }
+
+    /// The picture of a member of a server, if they have one.
+    pub fn face(&mut self, server: &str, user: &str) -> Option<ImageSource> {
+        let hash = self
+            .server(server)?
+            .state
+            .as_ref()?
+            .members
+            .get(user)?
+            .avatar
+            .clone()?;
+        self.picture(Wanted::Avatar {
+            server: server.to_owned(),
+            hash,
+        })
     }
 
     // ---------------------------------------------------------- voice
 
-    fn toggle_voice(&mut self, channel: Option<String>) {
-        let Some(state) = &self.state else { return };
-        let channel = channel.or_else(|| {
+    fn toggle_voice(&mut self, target: Option<(Key, String)>) {
+        let target = target.or_else(|| {
+            let s = self.active_server()?;
+            let state = s.state.as_ref()?;
             state
                 .channels_of(ChannelKind::Voice)
                 .next()
-                .map(|c| c.id.clone())
+                .map(|c| (s.key.clone(), c.id.clone()))
         });
-        match (&self.voice.channel, channel) {
-            (Some(current), Some(wanted)) if *current != wanted => {
-                self.send(Cmd::JoinVoice { channel: wanted });
+        let current = self.voice.server.clone().zip(self.voice.channel.clone());
+        match (current, target) {
+            (Some(current), Some(wanted)) if current != wanted => {
+                self.join_voice(wanted.0, wanted.1);
             }
             (Some(_), _) => self.send(Cmd::LeaveVoice),
-            (None, Some(wanted)) => self.send(Cmd::JoinVoice { channel: wanted }),
+            (None, Some(wanted)) => self.join_voice(wanted.0, wanted.1),
             (None, None) => {}
         }
     }
 
+    fn join_voice(&mut self, server: Key, channel: String) {
+        self.trace(|| format!("join {channel}"));
+        if self.voice.channel.is_none() && self.prefs.join_muted && !self.muted {
+            self.muted = true;
+            self.send(Cmd::SetMuted(true));
+        }
+        self.send(Cmd::JoinVoice { server, channel });
+    }
+
     /// Goes to the voice channel after the one this client is in.
     fn next_voice(&mut self) {
-        let Some(state) = &self.state else { return };
-        let ids: Vec<&String> = state
+        let Some(s) = self.active_server() else {
+            return;
+        };
+        let Some(state) = &s.state else { return };
+        let ids: Vec<String> = state
             .channels_of(ChannelKind::Voice)
-            .map(|c| &c.id)
+            .map(|c| c.id.clone())
             .collect();
-        let at = ids
-            .iter()
-            .position(|id| Some(*id) == self.voice.channel.as_ref());
-        let next = ids.get(at.map_or(0, |at| (at + 1) % ids.len().max(1)));
+        let here = (self.voice.server.as_deref() == Some(s.key.as_str()))
+            .then(|| self.voice.channel.clone())
+            .flatten();
+        let at = ids.iter().position(|id| Some(id) == here.as_ref());
+        let next = ids
+            .get(at.map_or(0, |at| (at + 1) % ids.len().max(1)))
+            .cloned();
+        let key = s.key.clone();
         if let Some(next) = next
-            && Some(*next) != self.voice.channel.as_ref()
+            && Some(&next) != here.as_ref()
         {
-            self.send(Cmd::JoinVoice {
-                channel: (*next).clone(),
-            });
+            self.join_voice(key, next);
         }
     }
 
+    /// Stops watching every screen.
     fn unwatch(&mut self) {
-        if let Some(user) = self.watching.take() {
+        for user in std::mem::take(&mut self.watching) {
             self.send(Cmd::Watch { user, on: false });
         }
+        self.stage_focus = None;
     }
 
-    /// Watches `user`'s screen, or the first one shared in this channel;
-    /// again, stops.
+    fn unwatch_one(&mut self, user: &str) {
+        if let Some(at) = self.watching.iter().position(|w| w == user) {
+            let user = self.watching.remove(at);
+            self.send(Cmd::Watch { user, on: false });
+        }
+        if self.stage_focus.as_deref() == Some(user) {
+            self.stage_focus = None;
+        }
+    }
+
+    /// Watches `user`'s screen beside the others, or stops; without a
+    /// user: the first screen shared in the channel, or stops watching all.
     fn toggle_watch(&mut self, user: Option<String>) {
-        let (Some(state), Some(channel)) = (&self.state, &self.voice.channel) else {
+        let Some(channel) = self.voice.channel.clone() else {
+            return;
+        };
+        let Some(state) = self.voice_server_state() else {
             return;
         };
         let me = state.me.id.clone();
-        let user = user.or_else(|| {
-            state
-                .voices_in(channel)
+        let user = match user {
+            Some(user) => user,
+            None if !self.watching.is_empty() => {
+                self.unwatch();
+                return;
+            }
+            None => match state
+                .voices_in(&channel)
                 .find(|v| v.screen && v.user != me)
                 .map(|v| v.user.clone())
-        });
-        let same = self.watching.is_some() && self.watching == user;
-        self.unwatch();
-        if let Some(user) = user
-            && !same
-        {
+            {
+                Some(user) => user,
+                None => return,
+            },
+        };
+        if self.watching.contains(&user) {
+            self.unwatch_one(&user);
+        } else if self.watching.len() < MAX_WATCHED {
             self.send(Cmd::Watch {
                 user: user.clone(),
                 on: true,
             });
-            self.watching = Some(user);
+            self.watching.push(user);
         }
     }
 
-    fn next_channel(&mut self) {
-        let Some(state) = &self.state else { return };
-        let ids: Vec<&String> = state
-            .channels_of(ChannelKind::Text)
-            .map(|c| &c.id)
-            .collect();
-        let at = ids
-            .iter()
-            .position(|id| Some(*id) == self.selected.as_ref());
-        if let Some(next) = ids.get(at.map_or(0, |at| (at + 1) % ids.len().max(1))) {
-            self.select((*next).clone());
+    fn set_gate(&mut self, gate: schatter_gate::Settings) {
+        let gate = schatter_gate::Settings::unpack(gate.pack());
+        if gate != self.gate {
+            self.gate = gate;
+            self.send(Cmd::SetGate(gate));
         }
     }
+
+    fn toggle_mute(&mut self) {
+        // Unmuting while deafened also undeafens, as in the web client.
+        if self.deafened && self.muted {
+            self.deafened = false;
+            self.send(Cmd::SetDeafened(false));
+        }
+        self.muted = !self.muted;
+        self.send(Cmd::SetMuted(self.muted));
+    }
+
+    fn toggle_deafen(&mut self) {
+        self.deafened = !self.deafened;
+        self.send(Cmd::SetDeafened(self.deafened));
+    }
+
+    /// The push-to-talk key went down or up.
+    fn talk(&mut self, held: bool) {
+        if self.prefs.push_to_talk && self.talk_held != held {
+            self.talk_held = held;
+            self.send(Cmd::PushToTalk { on: true, held });
+        }
+    }
+
+    fn next_server(&mut self, cx: &mut Context<Self>) {
+        let keys: Vec<Key> = self.servers.iter().map(|s| s.key.clone()).collect();
+        let at = keys.iter().position(|k| Some(k) == self.active.as_ref());
+        if let Some(next) = keys.get(at.map_or(0, |at| (at + 1) % keys.len().max(1))) {
+            self.go_to(next.clone(), cx);
+        }
+    }
+
+    pub fn open(&mut self, dialog: Dialog, cx: &mut Context<Self>) {
+        self.trace(|| format!("dialog {}", dialog.name()));
+        self.end_mic_test();
+        self.menu = None;
+        self.dialog = Some(dialog);
+        self.style_dialog_fields(cx);
+        cx.notify();
+    }
+
+    /// The fields of the dialog in the colours of the theme.
+    pub(super) fn style_dialog_fields(&mut self, cx: &mut Context<Self>) {
+        let th = theme(cx).clone();
+        let style = schatter_input::InputStyle {
+            text: th.text,
+            placeholder: th.text_3,
+            cursor: th.accent,
+            selection: th.accent_soft,
+        };
+        for field in self.dialog_fields() {
+            field.update(cx, |f, cx| f.set_style(style.clone(), cx));
+        }
+    }
+
+    /// The test of the microphone ends with the settings; a call goes on.
+    pub(super) fn end_mic_test(&mut self) {
+        if self.mic_testing {
+            self.mic_testing = false;
+            self.send(Cmd::MicTest(false));
+        }
+        if self.monitoring {
+            self.monitoring = false;
+            self.send(Cmd::Monitor(false));
+        }
+    }
+
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.end_mic_test();
+        self.dialog = None;
+        self.focused = false;
+        cx.notify();
+    }
+
+    fn act(
+        &mut self,
+        server: &str,
+        action: schatter_core::wire::Action,
+        what: Acting,
+    ) -> Option<String> {
+        let id = schatter_core::new_id().ok()?;
+        if let Some(s) = self.server_mut(server) {
+            s.acting.insert(id.clone(), what);
+        }
+        self.send(Cmd::Act {
+            server: server.to_owned(),
+            id: id.clone(),
+            action,
+        });
+        Some(id)
+    }
+}
+
+/// The tray's words in the language in use.
+fn tray_words() -> crate::desktop::Words {
+    crate::desktop::Words {
+        show: t("core.desktop.show"),
+        mute: t("core.desktop.mute"),
+        deafen: t("core.desktop.deafen"),
+        leave: t("core.desktop.leave"),
+        quit: t("core.desktop.quit"),
+        off: t("core.desktop.off"),
+        live: t("core.desktop.live"),
+        muted: t("core.desktop.muted"),
+        deaf: t("core.desktop.deaf"),
+    }
+}
+
+/// The tones of voice (`voice.svelte.ts`).
+#[derive(Debug, Clone, Copy)]
+pub enum Cue {
+    Join,
+    Leave,
+    Stream,
+}
+
+/// Whether a message mentions `me`.
+pub fn pings(m: &Message, me: &str) -> bool {
+    if m.ping {
+        return true;
+    }
+    let Some(meta) = m
+        .meta
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+    else {
+        return false;
+    };
+    meta.get("all").and_then(|v| v.as_bool()) == Some(true)
+        || meta.get("here").and_then(|v| v.as_bool()) == Some(true)
+        || meta
+            .get("at")
+            .and_then(|v| v.as_array())
+            .is_some_and(|at| at.iter().take(20).any(|v| v.as_str() == Some(me)))
+}
+
+/// An invite field: what a server prints at its first start is a claim,
+/// what a member hands out is an invite (a code or a link with one).
+pub fn split_code(code: &str) -> (Option<String>, Option<String>) {
+    let code = code.trim();
+    if let Some(claim) = code.strip_prefix("claim:") {
+        return (None, Some(claim.to_owned()));
+    }
+    if let Some(at) = code.find("claim=") {
+        let claim = code[at + 6..].split(['&', '#', ' ']).next().unwrap_or("");
+        return (None, Some(claim.to_owned()));
+    }
+    let invite = match code.find("invite=") {
+        Some(at) => code[at + 7..].split(['&', '#', ' ']).next().unwrap_or(""),
+        None => code,
+    };
+    ((!invite.is_empty()).then(|| invite.to_owned()), None)
 }
 
 /// Whether a frame is about the channel on screen.
@@ -572,77 +1734,43 @@ fn touches(frame: &Frame, selected: Option<&str>) -> bool {
 /// At most `max` characters of what a server sent, for showing: the
 /// server's own limits are far below these, and a server that ignores them
 /// does not get to fill the window.
-fn cut(text: &str, max: usize) -> String {
+pub fn cut(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((at, _)) => format!("{}…", &text[..at]),
         None => text.to_owned(),
     }
 }
 
-/// A colour for a person, the same wherever they appear.
-fn colour_of(user: &str) -> Hsla {
-    let n = user
-        .bytes()
-        .take(8)
-        .fold(0u32, |n, b| n.wrapping_mul(31).wrapping_add(u32::from(b)));
-    hsla((n % 360) as f32 / 360.0, 0.55, 0.68, 1.0)
-}
-
-/// Hours and minutes of a time in unix milliseconds (UTC).
-fn clock(ms: i64) -> String {
-    let minutes = ms.div_euclid(60_000);
-    format!(
-        "{:02}:{:02} UTC",
-        minutes.div_euclid(60).rem_euclid(24),
-        minutes.rem_euclid(60)
-    )
-}
-
 impl Render for Client {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The watched screen: the newest picture, and the one it replaces
-        // out of the atlas.
-        if let Some(user) = &self.watching {
-            let newest = self.stage.newest(user);
-            let changed = match (&newest, &self.picture) {
-                (Some((new, ..)), Some((old, ..))) => new.id != old.id,
-                (None, None) => false,
-                _ => true,
-            };
-            if changed && let Some((old, ..)) = std::mem::replace(&mut self.picture, newest) {
-                self.retired.push_back((old, 0, Instant::now()));
-            }
-            // Pictures come without telling the window: look again soon.
-            window.request_animation_frame();
-        } else if let Some((old, ..)) = self.picture.take() {
-            self.retired.push_back((old, 0, Instant::now()));
+        self.screens_frame(window);
+        // The title says how many mentions wait, as the web client's tab.
+        let waiting: u32 = self.servers.iter().map(Server::mentions).sum();
+        if waiting != self.title_count {
+            self.title_count = waiting;
+            window.set_window_title(&if waiting > 0 {
+                format!("({waiting}) Schatter")
+            } else {
+                "Schatter".to_owned()
+            });
         }
-        // A picture that was replaced is taken out of GPUI's atlas, or it
-        // would stay there for good; but not at once. GPUI 0.2.2 panics
-        // when a picture is removed before the frame that uploaded it has
-        // reached the graphics card, which a frame that is drawn and not
-        // presented leaves open. A few frames and a moment later it has.
-        for (_, frames, _) in &mut self.retired {
-            *frames = frames.saturating_add(1);
+        // The tray shows how one is in voice, and that mentions wait.
+        let voice = if self.voice.channel.is_none() {
+            crate::desktop::Voice::Off
+        } else if self.deafened {
+            crate::desktop::Voice::Deaf
+        } else if self.muted {
+            crate::desktop::Voice::Muted
+        } else {
+            crate::desktop::Voice::Live
+        };
+        self.desk.show(voice, waiting > 0, &tray_words());
+        // What had the focus may be gone (the line to write in, when one
+        // may no longer write): the window takes it, so that its keys work.
+        if window.focused(cx).is_none() {
+            window.focus(&self.focus);
         }
-        while self.retired.front().is_some_and(|(_, frames, since)| {
-            *frames > 3 && since.elapsed() > Duration::from_millis(200)
-        }) {
-            if let Some((old, ..)) = self.retired.pop_front() {
-                let _ = window.drop_image(old);
-            }
-        }
-        if !self.retired.is_empty() {
-            window.request_animation_frame();
-        }
-        if self
-            .notice
-            .as_ref()
-            .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(6))
-        {
-            self.notice = None;
-        }
-
+        let th = theme(cx).clone();
         let root = div()
             .id("schatter")
             .track_focus(&self.focus)
@@ -656,13 +1784,11 @@ impl Render for Client {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleMute, _, cx| {
-                this.muted = !this.muted;
-                this.send(Cmd::SetMuted(this.muted));
+                this.toggle_mute();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleDeafen, _, cx| {
-                this.deafened = !this.deafened;
-                this.send(Cmd::SetDeafened(this.deafened));
+                this.toggle_deafen();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleGate, _, cx| {
@@ -677,6 +1803,7 @@ impl Render for Client {
             .on_action(cx.listener(|this, _: &ToggleShare, _, cx| {
                 if this.voice.channel.is_some() {
                     this.want_share = !this.voice.sharing;
+                    this.send(Cmd::ShareOptions(this.share_options()));
                     this.send(Cmd::Share(this.want_share));
                     cx.notify();
                 }
@@ -686,637 +1813,273 @@ impl Render for Client {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &NextField, window, cx| {
-                // Tab goes through the fields of the form.
-                if this.state.is_some() {
-                    return;
-                }
-                let fields = [&this.form_name, &this.form_address, &this.form_invite];
-                let at = fields
-                    .iter()
-                    .position(|f| f.read(cx).focus_handle(cx).is_focused(window));
-                let next = fields[at.map_or(0, |at| (at + 1) % fields.len())];
-                let handle = next.read(cx).focus_handle(cx);
-                window.focus(&handle);
-                cx.notify();
+                this.next_field(window, cx);
             }))
             .on_action(cx.listener(|this, _: &NextChannel, _, cx| {
                 this.next_channel();
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &NextServer, _, cx| this.next_server(cx)))
+            .on_action(cx.listener(|this, _: &Cancel, window, cx| this.cancel(window, cx)))
+            .on_action(cx.listener(|this, _: &EditLast, window, cx| this.edit_last(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                let dialog = settings::SettingsDialog::new(this, window, cx);
+                this.open(Dialog::Settings(dialog), cx);
+            }))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, e: &gpui::MouseDownEvent, window, cx| {
+                    this.trace(|| format!("click {} {}", e.position.x, e.position.y));
+                    // A click on something that takes no keys leaves them
+                    // with the line to write in, as in the web client.
+                    cx.defer_in(window, |this, window, cx| {
+                        if this.dialog.is_none() && this.focus.is_focused(window) {
+                            let composer = this.composer.read(cx).focus_handle(cx);
+                            window.focus(&composer);
+                        }
+                    });
+                }),
+            )
+            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
+                if this.captured(&e.keystroke, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.prefs.push_to_talk && e.keystroke.key == this.prefs.ptt_key && !e.is_held {
+                    this.talk(true);
+                    cx.notify();
+                }
+            }))
+            .on_key_up(cx.listener(|this, e: &gpui::KeyUpEvent, _, cx| {
+                if this.prefs.push_to_talk && e.keystroke.key == this.prefs.ptt_key {
+                    this.talk(false);
+                    cx.notify();
+                }
+            }))
             .size_full()
+            .relative()
             .flex()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
-            .text_size(px(14.));
+            .bg(th.surface)
+            .text_color(th.text)
+            .font_family(th.font.clone())
+            .text_size(theme::FS_M);
 
-        if self.state.is_none() {
-            self.focused = false;
-            return root.child(self.form(cx));
+        if self.my_name.trim().is_empty() {
+            return root.child(self.welcome_view(cx)).into_any_element();
         }
-        if !self.focused {
+        let show_members = self.prefs.members_open
+            && self
+                .active_server()
+                .is_some_and(|s| s.state.is_some() && s.status == ConnStatus::Online);
+        if self.dialog.is_none()
+            && !self.focused
+            && self.active_server().is_some_and(|s| s.state.is_some())
+        {
             self.focused = true;
             let composer = self.composer.read(cx).focus_handle(cx);
             window.focus(&composer);
         }
-        root.child(self.sidebar(cx))
-            .child(self.middle(window, cx))
-            .children(self.stage_panel())
+        let main = self.main_view(window, cx);
+        root.child(self.rail(cx))
+            .child(self.sidebar(window, cx))
+            .child(main)
+            .when(show_members, |d| d.child(self.members(cx)))
+            .children(self.menu_view(window, cx))
+            .children(self.dialog_view(window, cx))
+            .into_any_element()
     }
-}
-
-fn boxed(input: &Entity<TextInput>) -> impl IntoElement {
-    // A click anywhere in the box is a click into the field.
-    let field = input.clone();
-    div()
-        .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-            let handle = field.read(cx).focus_handle(cx);
-            window.focus(&handle);
-        })
-        .w_full()
-        .h(px(36.))
-        .px_3()
-        .flex()
-        .items_center()
-        .rounded_md()
-        .bg(rgb(0x101114))
-        .border_1()
-        .border_color(rgb(LINE))
-        .overflow_hidden()
-        .child(input.clone())
-}
-
-fn button(id: &'static str, label: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .px_3()
-        .py_1()
-        .rounded_md()
-        .cursor_pointer()
-        .bg(if on { rgb(0x3a3f4b) } else { rgb(0x23262d) })
-        .hover(|s| s.bg(rgb(0x444a58)))
-        .child(label.into())
 }
 
 impl Client {
-    fn set_gate(&mut self, gate: schatter_gate::Settings) {
-        let gate = schatter_gate::Settings::unpack(gate.pack());
-        if gate != self.gate {
-            self.gate = gate;
-            self.send(Cmd::SetGate(gate));
-        }
-    }
-
-    /// When the microphone is sent, how sensitive the gate is, and whether
-    /// noise is taken out.
-    fn gate_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        use schatter_gate::{MAX_SENSITIVITY, Mode, Settings};
-        let gate = self.gate;
-        let voice = gate.mode == Mode::Voice;
-        let small = |id: &'static str, label: &'static str| {
-            button(id, label, false).px_2().text_size(px(12.))
-        };
-        let mut row = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_1()
-            .text_size(px(12.))
-            .child(
-                button(
-                    "gate",
-                    if voice {
-                        "Sends when I speak"
-                    } else {
-                        "Sends always"
-                    },
-                    false,
-                )
-                .text_size(px(12.))
-                .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
-                    window.dispatch_action(Box::new(ToggleGate), cx)
-                })),
-            );
-        if voice {
-            let sensitivity = gate.sensitivity;
-            row = row
-                .child(small("less-sensitive", "−").on_click(cx.listener(
-                    move |this, _: &ClickEvent, _, cx| {
-                        let sensitivity = sensitivity.saturating_sub(1);
-                        this.set_gate(Settings {
-                            sensitivity,
-                            ..this.gate
-                        });
-                        cx.notify();
-                    },
-                )))
-                .child(div().text_color(rgb(DIM)).child(SharedString::from(format!(
-                    "sensitivity {sensitivity} of {MAX_SENSITIVITY}"
-                ))))
-                .child(small("more-sensitive", "+").on_click(cx.listener(
-                    move |this, _: &ClickEvent, _, cx| {
-                        let sensitivity = (sensitivity + 1).min(MAX_SENSITIVITY);
-                        this.set_gate(Settings {
-                            sensitivity,
-                            ..this.gate
-                        });
-                        cx.notify();
-                    },
-                )));
-        }
-        row.child(
-            button(
-                "clean",
-                if gate.clean {
-                    "Noise filter on"
-                } else {
-                    "Noise filter off"
-                },
-                gate.clean,
-            )
-            .text_size(px(12.))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.set_gate(Settings {
-                    clean: !this.gate.clean,
-                    ..this.gate
-                });
-                cx.notify();
-            })),
-        )
-    }
-
-    fn form(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let busy = self.status == ConnStatus::Connecting;
+    fn welcome_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let th = theme(cx).clone();
         div()
             .size_full()
             .flex()
             .items_center()
             .justify_center()
             .child(
-                div()
+                parts::float(true, cx)
                     .w(px(420.))
-                    .p_6()
-                    .rounded_lg()
-                    .bg(rgb(PANEL))
+                    .p(theme::S6)
                     .flex()
                     .flex_col()
-                    .gap_3()
+                    .gap(theme::S4)
                     .child(
                         div()
-                            .text_size(px(20.))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .child("Schatter"),
+                            .text_size(theme::FS_L)
+                            .child(t("sidebar.welcome.name")),
                     )
+                    .child(div().text_color(th.text_2).child(t("sidebar.welcome.hint")))
+                    .child(parts::field(
+                        t("common.name"),
+                        parts::input_box(true, cx).child(self.welcome.clone()),
+                        cx,
+                    ))
                     .child(
-                        div()
-                            .text_color(rgb(DIM))
-                            .child("Which server, and who are you there?"),
-                    )
-                    .child(boxed(&self.form_name))
-                    .child(boxed(&self.form_address))
-                    .child(boxed(&self.form_invite))
-                    .children(
-                        self.form_error
-                            .clone()
-                            .map(|why| div().text_color(rgb(DANGER)).child(why)),
-                    )
-                    .child(
-                        button(
-                            "connect",
-                            if busy { "Connecting…" } else { "Connect" },
-                            false,
+                        parts::btn(
+                            "welcome-go",
+                            t("sidebar.welcome.continue"),
+                            parts::Kind::Primary,
+                            cx,
                         )
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.connect(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let name = this.welcome.read(cx).text().trim().to_owned();
+                            if !name.is_empty() {
+                                this.my_name = name.clone();
+                                this.send(Cmd::SetName(name));
+                                cx.notify();
+                            }
+                        })),
                     ),
             )
     }
 
-    fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(state) = &self.state else {
-            return div().into_any_element();
+    /// The middle: the channel, or what stands where it would be.
+    fn main_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let has_channel = self
+            .active_server()
+            .is_some_and(|s| s.state.is_some() && s.selected.is_some());
+        let body = if has_channel {
+            self.chat(window, cx).into_any_element()
+        } else {
+            self.conn_state(cx).into_any_element()
         };
-        let mut column = div()
-            .id("sidebar")
-            .w(px(240.))
-            .flex_none()
-            .h_full()
-            .bg(rgb(PANEL))
-            .p_2()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .child(SharedString::from(cut(&state.server.name, 64))),
-            );
-        if self.status == ConnStatus::Reconnecting {
-            column = column.child(
-                div()
-                    .px_3()
-                    .text_color(rgb(DANGER))
-                    .child("Connection lost. Trying again…"),
-            );
-        }
-        // More than a server may have; a server that lists more gets the
-        // rest left out, not a window that stands still drawing them.
-        for channel in state.channels_of(ChannelKind::Text).take(600) {
-            let id = channel.id.clone();
-            let active = self.selected.as_ref() == Some(&id);
-            column = column.child(
-                div()
-                    .id(SharedString::from(format!("text-{id}")))
-                    .px_3()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(active, |d| d.bg(rgb(0x2f333d)))
-                    .hover(|s| s.bg(rgb(0x2a2d35)))
-                    .child(SharedString::from(format!("# {}", cut(&channel.name, 64))))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.select(id.clone());
-                        cx.notify();
-                    })),
-            );
-        }
-        for channel in state.channels_of(ChannelKind::Voice).take(200) {
-            let id = channel.id.clone();
-            let here = self.voice.channel.as_ref() == Some(&id);
-            column = column.child(
-                div()
-                    .id(SharedString::from(format!("voice-{id}")))
-                    .mt_3()
-                    .px_3()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_color(if here { rgb(ACCENT) } else { rgb(DIM) })
-                    .hover(|s| s.bg(rgb(0x2a2d35)))
-                    .child(SharedString::from(format!("🔊 {}", cut(&channel.name, 64))))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.toggle_voice(Some(id.clone()));
-                        cx.notify();
-                    })),
-            );
-            for voice in state.voices_in(&channel.id).take(100) {
-                let user = voice.user.clone();
-                let me = user == state.me.id;
-                let speaking = self.levels.get(&user).copied().unwrap_or(0.0) > 0.02;
-                let mut line =
-                    div()
-                        .px_3()
-                        .pl_6()
-                        .py_0p5()
-                        .flex()
-                        .gap_2()
-                        .items_center()
-                        .child(div().size(px(9.)).rounded_full().bg(
-                            if voice.muted || voice.gagged || voice.listen_only {
-                                rgb(DANGER)
-                            } else if speaking {
-                                rgb(ACCENT)
-                            } else {
-                                rgb(0x4a4f5c)
-                            },
-                        ))
-                        .child(SharedString::from(cut(&state.name_of(&user), 64)));
-                if voice.screen && !me && here {
-                    let watching = self.watching.as_ref() == Some(&user);
-                    line = line.child(
-                        button(
-                            "",
-                            if watching {
-                                "stop watching"
-                            } else {
-                                "watch screen"
-                            },
-                            watching,
-                        )
-                        .id(SharedString::from(format!("watch-{user}")))
-                        .text_size(px(12.))
-                        .on_click(cx.listener(
-                            move |this, _: &ClickEvent, _, cx| {
-                                this.toggle_watch(Some(user.clone()));
-                                cx.notify();
-                            },
-                        )),
-                    );
-                } else if voice.screen {
-                    // Who watches is no secret, least of all from whoever
-                    // is being watched.
-                    let label = match voice.viewers.len() {
-                        0 => "sharing".to_owned(),
-                        n => format!("sharing · {n} watching"),
-                    };
-                    line = line.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(DIM))
-                            .child(SharedString::from(label)),
-                    );
-                }
-                column = column.child(line);
-            }
-        }
-        if self.voice.channel.is_some() {
-            let sharing = self.voice.sharing;
-            let mut bar = div()
-                .mt_4()
-                .p_2()
-                .rounded_md()
-                .bg(rgb(0x101114))
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .text_color(if self.voice.connected {
-                            rgb(ACCENT)
-                        } else {
-                            rgb(DIM)
-                        })
-                        .child(if self.voice.connected {
-                            "In voice"
-                        } else {
-                            "Connecting voice…"
-                        }),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_1()
-                        .child(
-                            button(
-                                "mute",
-                                if self.muted { "Unmute" } else { "Mute" },
-                                self.muted,
-                            )
-                            .on_click(cx.listener(
-                                |_, _: &ClickEvent, window, cx| {
-                                    window.dispatch_action(Box::new(ToggleMute), cx)
-                                },
-                            )),
-                        )
-                        .child(
-                            button(
-                                "deafen",
-                                if self.deafened { "Undeafen" } else { "Deafen" },
-                                self.deafened,
-                            )
-                            .on_click(cx.listener(
-                                |_, _: &ClickEvent, window, cx| {
-                                    window.dispatch_action(Box::new(ToggleDeafen), cx)
-                                },
-                            )),
-                        )
-                        .child(
-                            button(
-                                "share",
-                                if sharing {
-                                    "Stop sharing"
-                                } else {
-                                    "Share screen"
-                                },
-                                sharing,
-                            )
-                            .on_click(cx.listener(
-                                |_, _: &ClickEvent, window, cx| {
-                                    window.dispatch_action(Box::new(ToggleShare), cx)
-                                },
-                            )),
-                        )
-                        .child(button("leave", "Leave", false).on_click(cx.listener(
-                            |this, _: &ClickEvent, _, cx| {
-                                this.send(Cmd::LeaveVoice);
-                                cx.notify();
-                            },
-                        ))),
-                )
-                .child(self.gate_bar(cx));
-            for missing in [&self.voice.no_input, &self.voice.no_output]
-                .into_iter()
-                .flatten()
-            {
-                bar = bar.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(DIM))
-                        .child(SharedString::from(missing.clone())),
-                );
-            }
-            column = column.child(bar);
-        }
-        column
-            .child(div().flex_1())
-            .child(
-                button("forget", "Use another server", false)
-                    .text_size(px(12.))
-                    .text_color(rgb(DIM))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.send(Cmd::Forget);
-                        cx.notify();
-                    })),
-            )
-            .into_any_element()
-    }
-
-    fn middle(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = self
-            .state
-            .as_ref()
-            .zip(self.selected.as_ref())
-            .and_then(|(state, id)| state.channel(id))
-            .map(|c| {
-                (
-                    format!("# {}", cut(&c.name, 64)),
-                    cut(&c.topic, 300),
-                    c.can("send"),
-                )
-            });
-        let (name, topic, can_send) = title.unwrap_or_else(|| ("".into(), String::new(), false));
-        let rows = self.rows.clone();
-        let this = cx.entity().downgrade();
         div()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .h(px(44.))
-                    .flex_none()
-                    .px_4()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .border_b_1()
-                    .border_color(rgb(LINE))
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .child(SharedString::from(name)),
-                    )
-                    .child(div().text_color(rgb(DIM)).child(SharedString::from(topic))),
-            )
-            .child(
-                list(self.list.clone(), move |ix, _window, _cx| {
-                    match rows.get(ix) {
-                        Some(Row::Older { before }) => {
-                            let (this, before) = (this.clone(), *before);
-                            div()
-                                .w_full()
-                                .py_2()
-                                .flex()
-                                .justify_center()
-                                .child(button("older", "Older messages", false).on_click(
-                                    move |_, _, cx| {
-                                        let _ = this.update(cx, |this, _| {
-                                            if let Some(channel) = this.selected.clone() {
-                                                this.send(Cmd::History {
-                                                    channel,
-                                                    before: Some(before),
-                                                });
-                                            }
-                                        });
-                                    },
-                                ))
-                                .into_any_element()
-                        }
-                        Some(row) => message(row).into_any_element(),
-                        None => div().into_any_element(),
-                    }
-                })
-                .flex_1()
-                .w_full(),
-            )
-            .children(
-                self.notice
-                    .clone()
-                    .map(|(text, _)| div().px_4().py_1().text_color(rgb(DANGER)).child(text)),
-            )
-            .child(div().p_3().flex_none().child(if can_send {
-                boxed(&self.composer).into_any_element()
-            } else {
-                div()
-                    .text_color(rgb(DIM))
-                    .child("You cannot write here.")
-                    .into_any_element()
-            }))
+            .bg(theme(cx).surface)
+            .children(self.offer_view(cx))
+            .children(self.stage_view(cx))
+            .child(body)
+            .into_any_element()
     }
 
-    fn stage_panel(&mut self) -> Option<impl IntoElement> {
-        let user = self.watching.as_ref()?;
-        let name = self
-            .state
-            .as_ref()
-            .map(|s| s.name_of(user))
-            .unwrap_or_default();
-        const WIDTH: f32 = 640.0;
+    /// A newer version of this program that a server offers, not yet
+    /// noticed: the desktop app's notice (`App.svelte`).
+    fn offer(&self) -> Option<(Key, crate::offer::Offer)> {
+        let own = env!("CARGO_PKG_VERSION");
+        self.servers.iter().find_map(|s| {
+            let info = s.state.as_ref().map(|st| &st.server)?;
+            let offer = crate::offer::offer(info.native.as_ref(), &s.key)?;
+            let noticed = self.prefs.noticed.get(&s.key).map_or("", String::as_str);
+            crate::offer::should_notice(&offer.version, own, noticed)
+                .then(|| (s.key.clone(), offer))
+        })
+    }
+
+    fn offer_view(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (key, offer) = self.offer()?;
+        let th = theme(cx).clone();
+        // The words around the link, and the link's, as the web has them.
+        let text = tp(
+            "sidebar.app.desktopNotice",
+            &[("version", &offer.version), ("server", &offer.host)],
+        );
+        let (before, rest) = text.split_once("<link>").unwrap_or((&text, ""));
+        let (link, after) = rest.split_once("</link>").unwrap_or((rest, ""));
+        let (k1, k2, v1, v2, href) = (
+            key.clone(),
+            key,
+            offer.version.clone(),
+            offer.version.clone(),
+            offer.href.clone(),
+        );
+        let line = format!("offer {} {}", offer.version, offer.href);
+        if self.offer_traced.as_ref() != Some(&line) {
+            self.trace(|| line.clone());
+            self.offer_traced = Some(line);
+        }
         Some(
             div()
-                .w(px(WIDTH + 24.))
+                .id("offer")
                 .flex_none()
-                .h_full()
-                .bg(rgb(0x121317))
-                .p_3()
                 .flex()
-                .flex_col()
-                .gap_2()
+                .items_center()
+                .gap(theme::S3)
+                .px(theme::S4)
+                .py(theme::S2)
+                .bg(th.fill)
+                .text_size(theme::FS_S)
+                .child(div().flex_1().min_w_0().child(SharedString::from(
+                    format!("{before}{after}").trim().to_owned(),
+                )))
                 .child(
-                    div()
-                        .text_color(rgb(DIM))
-                        .child(SharedString::from(format!("{name}'s screen"))),
+                    parts::small_btn(
+                        "offer-get",
+                        link.trim().to_owned(),
+                        parts::Kind::Primary,
+                        cx,
+                    )
+                    .tooltip(parts::tip(format!("sha256 {}", offer.sha256)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.open_url(&href);
+                        this.noticed(&k1, &v1);
+                        cx.notify();
+                    })),
                 )
-                .child(match &self.picture {
-                    Some((picture, w, h)) => {
-                        let height = WIDTH * (*h as f32) / (*w as f32).max(1.0);
-                        img(ImageSource::Render(picture.clone()))
-                            .w(px(WIDTH))
-                            .h(px(height))
-                            .into_any_element()
-                    }
-                    None => div()
-                        .w(px(WIDTH))
-                        .h(px(360.))
-                        .bg(rgb(0x0b0c0f))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(rgb(DIM))
-                        .child("Waiting for the picture…")
-                        .into_any_element(),
-                }),
+                .child(
+                    parts::small_btn(
+                        "offer-dismiss",
+                        t("sidebar.dismiss"),
+                        parts::Kind::Plain,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.noticed(&k2, &v2);
+                        cx.notify();
+                    })),
+                )
+                .into_any_element(),
         )
+    }
+
+    fn noticed(&mut self, server: &str, version: &str) {
+        self.trace(|| format!("noticed {version}"));
+        self.prefs
+            .noticed
+            .insert(server.to_owned(), version.to_owned());
+        self.save_prefs();
+    }
+
+    fn next_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Dialog::AddServer(d)) = &self.dialog {
+            let fields = [&d.address, &d.invite];
+            let at = fields
+                .iter()
+                .position(|f| f.read(cx).focus_handle(cx).is_focused(window));
+            let next = fields[at.map_or(0, |at| (at + 1) % fields.len())];
+            let handle = next.read(cx).focus_handle(cx);
+            window.focus(&handle);
+            cx.notify();
+        } else if self.mention.is_some() {
+            self.mention_pick(cx);
+        }
+    }
+
+    /// Escape: closes what is open, or stops a reply or an edit.
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let closed = self.mention.take().is_some() || self.menu.take().is_some();
+        if !closed {
+            if self.dialog.is_some() {
+                self.close(cx);
+            } else if self.editing.is_some() {
+                self.stop_editing(window, cx);
+            } else {
+                self.replying = None;
+            }
+        }
+        cx.notify();
     }
 }
 
-fn message(row: &Row) -> impl IntoElement {
-    let Row::Message {
-        author,
-        colour,
-        time,
-        text,
-        verified,
-        edited,
-    } = row
-    else {
-        return div();
-    };
-    div()
-        .w_full()
-        .px_4()
-        .py_1p5()
-        .flex()
-        .gap_3()
-        .child(div().size(px(36.)).flex_none().rounded_full().bg(*colour))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .items_baseline()
-                        .child(
-                            div()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(*colour)
-                                .child(author.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(DIM))
-                                .child(time.clone()),
-                        )
-                        .when(*edited, |d| {
-                            d.child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(DIM))
-                                    .child("edited"),
-                            )
-                        })
-                        // The server can pass on anything; only the
-                        // author's signature says they wrote it.
-                        .when(!*verified, |d| {
-                            d.child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(DANGER))
-                                    .child("not signed by its author"),
-                            )
-                        }),
-                )
-                .child(text.clone()),
-        )
+impl Focusable for Client {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
 }
 
 pub fn bind_keys(cx: &mut App) {
@@ -1331,7 +2094,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-s", ToggleShare, None),
         KeyBinding::new("ctrl-shift-w", ToggleWatch, None),
         KeyBinding::new("ctrl-tab", NextChannel, None),
+        KeyBinding::new("ctrl-pagedown", NextServer, None),
+        KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("tab", NextField, None),
+        KeyBinding::new("escape", Cancel, None),
         KeyBinding::new("ctrl-q", Quit, None),
     ]);
 }

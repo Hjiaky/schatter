@@ -346,6 +346,9 @@ pub struct ServerInfo {
     pub icon: Option<String>,
     #[serde(default)]
     pub desktop: Option<serde_json::Value>,
+    /// The native client's packages, as `desktop` lists the desktop app's.
+    #[serde(default)]
+    pub native: Option<serde_json::Value>,
 }
 
 impl ServerInfo {

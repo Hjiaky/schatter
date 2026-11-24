@@ -158,6 +158,9 @@ pub struct ServerInfo {
     /// Desktop app packages this server hands out (`desktop.rs`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub desktop: Option<serde_json::Value>,
+    /// The native client's packages, the same way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native: Option<serde_json::Value>,
 }
 
 /// Limits a client has to respect, sent instead of compiled into it.

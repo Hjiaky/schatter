@@ -354,6 +354,7 @@ async fn desktop(State(app): State<Arc<App>>, path: Option<Path<String>>) -> Res
     let listed = app
         .desktop
         .iter()
+        .chain(&app.native)
         .flat_map(|d| d.packages())
         .find(|p| p.file == name);
     let Some(package) = listed else {

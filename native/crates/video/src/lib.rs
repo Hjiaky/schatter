@@ -14,9 +14,15 @@
 //! 16..=240), with 4:2:0 chroma sited between the pixels. The encoder says so
 //! in the stream (VUI); the decoder assumes it whatever a stream says.
 
+#[cfg(target_os = "linux")]
+pub mod capture;
+#[cfg(windows)]
+#[path = "capture_windows.rs"]
 pub mod capture;
 mod codec;
 mod nal;
+#[cfg(target_os = "linux")]
+pub mod wayland;
 
 pub use codec::{Decoder, Encoder};
 pub use nal::is_keyframe;
