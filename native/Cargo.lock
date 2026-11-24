@@ -6145,7 +6145,7 @@ dependencies = [
 
 [[package]]
 name = "schatter-audio"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 dependencies = [
  "cpal",
  "log",
@@ -6173,14 +6173,14 @@ dependencies = [
 
 [[package]]
 name = "schatter-gate"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 dependencies = [
  "nnnoiseless",
 ]
 
 [[package]]
 name = "schatter-input"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 dependencies = [
  "gpui",
  "unicode-segmentation",
@@ -6188,7 +6188,7 @@ dependencies = [
 
 [[package]]
 name = "schatter-native"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -6258,7 +6258,7 @@ dependencies = [
 
 [[package]]
 name = "schatter-video"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 dependencies = [
  "ashpd 0.11.0",
  "log",
