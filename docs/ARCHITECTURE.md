@@ -904,9 +904,10 @@ and are smaller, or would need a change of design:
 15. A moderator's ban can delete everything the banned person ever wrote,
     in channels the moderator cannot see as well. The quota for files can
     be passed by one upload when two finish at once, and does not count
-    pictures of members (256 kB each). A moderator who is shown little of
-    a long audit log cannot page past 5000 entries hidden from them in a
-    row. Whoever presents a claim link in the very instant `--reset-owner`
+    pictures of members (256 kB each). In the native client a moderator
+    who is shown little of a long audit log cannot page past 5000 entries
+    hidden from them in a row: it goes on from the last entry it was
+    shown, not from the `next` the server sends. Whoever presents a claim link in the very instant `--reset-owner`
     replaces it is refused as the owner, but was written down as a member
     first and stays one without an invite; they held a link that would
     have made them the owner.

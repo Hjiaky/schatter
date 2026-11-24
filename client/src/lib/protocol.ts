@@ -456,7 +456,7 @@ export type ServerMsg =
   | { t: 'purged'; user: string; since_seq: number }
   | { t: 'invites'; invites: InviteInfo[] }
   | { t: 'bans'; bans: Ban[] }
-  | { t: 'audit'; entries: AuditEntry[]; more: boolean }
+  | { t: 'audit'; entries: AuditEntry[]; more: boolean; next?: number }
   | { t: 'member_info'; info: MemberInfo }
   | { t: 'presence'; presence: Presence }
   | { t: 'voice_state'; state: VoiceState }

@@ -846,8 +846,16 @@ impl Conn {
                     }
                 }
                 let shown = |entry: &AuditEntry| all || audit_shown(entry, &seen);
-                let (entries, more) = app.db.audit_log(before, limit, shown)?;
-                app.send_to(self.session, &ServerMsg::Audit { entries, more });
+                let (entries, next) = app.db.audit_log(before, limit, shown)?;
+                let more = next.is_some();
+                app.send_to(
+                    self.session,
+                    &ServerMsg::Audit {
+                        entries,
+                        more,
+                        next,
+                    },
+                );
                 Ok(())
             }
 
