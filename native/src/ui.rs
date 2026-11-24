@@ -392,7 +392,10 @@ impl Dialog {
 
 /// A small menu at a place.
 pub struct Menu {
-    pub at: gpui::Point<gpui::Pixels>,
+    /// Where it opens; `None` for one drawn in place, under what opened it,
+    /// as the web client's are (the server's menu under its name, a
+    /// member's card under their row).
+    pub at: Option<gpui::Point<gpui::Pixels>>,
     pub kind: MenuKind,
 }
 
@@ -471,6 +474,8 @@ pub struct Client {
 
     dialog: Option<Dialog>,
     menu: Option<Menu>,
+    /// A member's card shows the details of their connection.
+    card_details: bool,
     notice: Option<(SharedString, Instant)>,
     /// The tray and the keys that work in other programs.
     desk: crate::desktop::Desk,
@@ -707,6 +712,7 @@ impl Client {
             retired: VecDeque::new(),
             dialog: None,
             menu: None,
+            card_details: false,
             notice: None,
             focused: false,
             window_active: true,

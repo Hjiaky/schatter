@@ -1,0 +1,88 @@
+# How the native client looks next to the web client
+
+The native client is meant to look like the web client. `./compare.sh`
+puts both on one server with the same messages and photographs them scene
+by scene, side by side (`compare.mjs` lists the scenes). This file says
+what was brought into line, where the native client keeps its own way on
+purpose, and what still differs.
+
+## Brought into line with the web client
+
+- **Rail**: a server is a round 40 px button, on the fill only while it is
+  open or pointed at (it was a 44 px tile in the accent); the unread dot
+  sits at its top right, as on the web.
+- **Sidebar**: the server's name is a button with the chevron shown only
+  while pointed at or open; its menu opens below it, as wide as the column,
+  in words without icons. Section heads are 32 px with 16 px between
+  sections; rows are 36 px, hovered on the main surface; the voice channel
+  one is in is marked like the open text channel. People in voice: 24 px
+  pictures, 32 px rows, indented as on the web; their volume opens under
+  their row.
+- **Voice panel**: on the main surface, the status in the accent, the
+  channel (and the server only when it is not the one in view), and five
+  buttons spread over the width; leaving is no longer red.
+- **Oneself**: a 48 px row with a margin and round corners, the settings
+  icon shown while pointed at.
+- **Messages**: 16 px between authors (a list row keeps no margin, so the
+  space is now padding around the row); a mention has the 3 px accent bar;
+  the hover toolbar is the web's `.toolbar` with 32 px buttons.
+- **Composer**: says "Message #general", as the web does.
+- **Members**: "Online" without the count; the role at the end of the name's
+  line, not under it; 40 px rows. The card opens under the row, as wide as
+  the column: name and short key, then "Connected for" and "Idle for" as a
+  table, the rest behind "Details", and its actions in words.
+- **Pictures of people**: speaking is a ring two pixels outside the
+  picture; someone away is at 45 %.
+- **Icon buttons** are quiet (`--text-3`) and brighten when pointed at.
+- **Dialogs**: 14 px corners, the close button 16 px from the edge, the web's
+  widths (416, 520, 720, 920) and at most 720 px tall.
+- **Settings**: the pages on one segmented ground, 168 px wide, the open page
+  on the surface, the dialog as tall as the web's (it no longer runs out of
+  it). Profile: the name's Save only once it changed, the picture beside its
+  button, Identity with its heading and the key as `abcd·ef01`. Messages:
+  the web's two sections, "Notifications" and "Photos", with their hint.
+  Appearance: the web's small pictures of each theme (rail, side, a line of
+  writing, the accent), names below, the chosen one ringed. Check boxes:
+  16 px, and their sentence wraps instead of running out of the page.
+- **Emoji picker**: a float at the foot of the window on the right, without
+  a veil or a title, eight to a row, as on the web.
+- **App icon**: the mark (`desktop/icons/app.png`). The window has an app id
+  (`schatter-native`, also its `WM_CLASS`), so a desktop matches it to its
+  entry; on Linux the program writes that entry and the icon under
+  `~/.local/share` (as the desktop app does; an AppImage's own entry is
+  inside it, where no desktop looks) and sets `_NET_WM_ICON` for window
+  managers of X11. On Windows the icon is in the program's resources
+  (`packaging/windows/schatter.rc`), where GPUI and Explorer take it from.
+
+## Where the native client keeps its own way
+
+These were looked at and kept, because here the native client does better
+or does something the web client cannot:
+
+- **The microphone's gate** is a sensitivity from 0 to 10 (the gate crate's),
+  not the web's threshold in dB with a meter; the devices are a list to
+  choose from rather than a select; and the keys that work in other
+  programs are there. The quick gate controls that sat in the voice panel
+  went: they ran over its edge, and Settings → Voice and Ctrl+G do the same.
+- **Screen sharing** offers what is shown (screen, monitor, window), the
+  pointer and the screen's sound, which a browser decides for itself; the
+  bitrate is chosen from a row (the unit is in its label, so the row fits).
+- **Language** is a segmented row instead of a select: there are three
+  choices, all in view.
+- **About** names the program and what it is, where the web shows a build.
+- **Profile** says where the identity file is kept, to carry it by hand.
+- **Adding a server** has a field for the invite of its own.
+- **Pool**: the games bar above the voice panel, and the rail's menu on a
+  right click, exist only here.
+- **Times** follow the system's clock (24 hours here), not the browser's.
+
+## What still differs
+
+- **Colour emoji**: GPUI's font fallback picks DejaVu's outlines for some
+  emoji where Chromium takes Noto Color Emoji; naming that font explicitly
+  draws them in one colour. A fix belongs in the font fallback.
+- **Poke** is not in a member's card yet.
+- **A term's explanation** (the dotted words of the web client, such as
+  "key" in Settings → Profile) is plain text here.
+- The emoji picker takes some seconds to appear the first time in a debug
+  build on a software Vulkan driver (about 1900 glyphs are drawn).

@@ -34,7 +34,8 @@ impl Client {
             .h_full()
             .bg(th.surface_side)
             .px(S2)
-            .pb(S3)
+            .pt(S3)
+            .pb(S4)
             .flex()
             .flex_col()
             .overflow_y_scroll();
@@ -52,23 +53,37 @@ impl Client {
                 .cmp(&a.role)
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
+        let open = match &self.menu {
+            Some(Menu {
+                at: None,
+                kind: MenuKind::Member { user, .. },
+            }) => Some(user.clone()),
+            _ => None,
+        };
+        let mut first = true;
         for online in [true, false] {
             let these: Vec<&Member> = people.iter().filter(|m| m.online == online).collect();
             if these.is_empty() {
                 continue;
             }
-            column = column.child(parts::section(
-                format!(
-                    "{} — {}",
-                    if online {
+            // `.head`: the label of the group, 16 pixels below the one above.
+            column = column.child(
+                div()
+                    .flex_none()
+                    .h(H_ICON)
+                    .pl(S2)
+                    .flex()
+                    .items_center()
+                    .when(!first, |d| d.mt(S4))
+                    .text_size(FS_S)
+                    .text_color(th.text_3)
+                    .child(if online {
                         t("people.group.online")
                     } else {
                         t("people.group.offline")
-                    },
-                    these.len()
-                ),
-                cx,
-            ));
+                    }),
+            );
+            first = false;
             for m in these.into_iter().take(MAX_SHOWN) {
                 let face = self.face(&key, &m.id);
                 let speaking = self.levels.get(&m.id).copied().unwrap_or(0.0) > 0.02;
@@ -81,72 +96,98 @@ impl Client {
                     .map(|g| g.color.as_deref().and_then(chosen))
                     .collect();
                 let (k, u) = (key.clone(), m.id.clone());
-                let hover = th.fill;
+                let (hover, text) = (th.fill, th.text);
                 let name = cut(&m.name, 32);
+                let expanded = open.as_deref() == Some(m.id.as_str());
+                let card = if expanded {
+                    let user = m.id.clone();
+                    self.menu_here(
+                        move |kind| matches!(kind, MenuKind::Member { user: u, .. } if *u == user),
+                        px(42.),
+                        px(0.),
+                        MEMBERS - S2 - S2,
+                        S2,
+                        cx,
+                    )
+                } else {
+                    None
+                };
+                let label = if timed_out {
+                    Some(t("people.timedOut"))
+                } else if m.role != Role::Member {
+                    Some(role_label(m.role))
+                } else {
+                    None
+                };
                 column = column.child(
                     div()
-                        .id(SharedString::from(format!("member-{}", m.id)))
-                        .flex()
-                        .items_center()
-                        .gap(S2)
-                        .h(px(40.))
-                        .px(S2)
-                        .rounded(RADIUS_S)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover))
-                        .child(parts::avatar(
-                            Face {
-                                user: &m.id,
-                                name: &name,
-                                picture: face,
-                                size: px(28.),
-                                online: m.online,
-                                speaking,
-                            },
-                            cx,
-                        ))
+                        .relative()
+                        .flex_none()
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
+                                .id(SharedString::from(format!("member-{}", m.id)))
                                 .flex()
-                                .flex_col()
+                                .items_center()
+                                .gap(S3)
+                                .h(H_CONTROL)
+                                .px(S2)
+                                .rounded(RADIUS_S)
+                                .cursor_pointer()
+                                .text_color(if m.online { th.text_2 } else { th.text_3 })
+                                .when(expanded, |d| d.bg(hover).text_color(text))
+                                .hover(move |s| s.bg(hover).text_color(text))
+                                .child(parts::avatar(
+                                    Face {
+                                        user: &m.id,
+                                        name: &name,
+                                        picture: face,
+                                        size: px(28.),
+                                        online: m.online,
+                                        speaking,
+                                    },
+                                    cx,
+                                ))
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .text_ellipsis()
-                                        .text_color(if m.online { th.text } else { th.text_2 })
                                         .child(SharedString::from(name.clone())),
                                 )
-                                .when(timed_out || m.role != Role::Member, |d| {
-                                    d.child(parts::hint(
-                                        if timed_out {
-                                            t("people.timedOut")
-                                        } else {
-                                            role_label(m.role)
+                                .children(swatches.into_iter().map(|c| parts::swatch(c, true, cx)))
+                                .children(label.map(|l| {
+                                    div()
+                                        .flex_none()
+                                        .text_size(FS_S)
+                                        .text_color(th.text_3)
+                                        .child(l)
+                                }))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if expanded {
+                                        this.menu = None;
+                                        cx.notify();
+                                        return;
+                                    }
+                                    this.menu = Some(Menu {
+                                        at: None,
+                                        kind: MenuKind::Member {
+                                            server: k.clone(),
+                                            user: u.clone(),
                                         },
-                                        cx,
-                                    ))
-                                }),
+                                    });
+                                    this.card_details = false;
+                                    if this.server(&k).is_some_and(|s| s.has("presence")) {
+                                        this.send(Cmd::Request {
+                                            server: k.clone(),
+                                            request: Request::PresenceGet { user: u.clone() },
+                                        });
+                                    }
+                                    cx.notify();
+                                })),
                         )
-                        .children(swatches.into_iter().map(|c| parts::swatch(c, true, cx)))
-                        .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
-                            this.menu = Some(Menu {
-                                at: e.position(),
-                                kind: MenuKind::Member {
-                                    server: k.clone(),
-                                    user: u.clone(),
-                                },
-                            });
-                            if this.server(&k).is_some_and(|s| s.has("presence")) {
-                                this.send(Cmd::Request {
-                                    server: k.clone(),
-                                    request: Request::PresenceGet { user: u.clone() },
-                                });
-                            }
-                            cx.notify();
-                        })),
+                        .children(card),
                 );
             }
         }
@@ -189,141 +230,115 @@ impl Client {
             m.id.chars().take(4).collect::<String>(),
             m.id.chars().skip(4).take(4).collect::<String>()
         );
+        // `.who`: the name, and the short form of the key.
+        let _ = face;
         out.push(
             div()
+                .pt(S1)
+                .px(S3)
+                .pb(S2)
                 .flex()
-                .items_center()
-                .gap(S3)
-                .p(S2)
-                .child(parts::avatar(
-                    Face {
-                        user: &m.id,
-                        name: &name,
-                        picture: face,
-                        size: px(48.),
-                        online: m.online,
-                        speaking: false,
-                    },
-                    cx,
-                ))
+                .flex_col()
                 .child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .child(div().font_weight(gpui::FontWeight::MEDIUM).child(
-                            SharedString::from(if mine {
-                                tp("people.nameYou", &[("name", &name)])
-                            } else {
-                                name.clone()
-                            }),
-                        ))
-                        .child(parts::hint(format!("{short} · {}", role_label(m.role)), cx)),
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(SharedString::from(if mine {
+                            tp("people.nameYou", &[("name", &name)])
+                        } else {
+                            name.clone()
+                        })),
+                )
+                .child(
+                    div()
+                        .font_family(th.mono.clone())
+                        .text_size(FS_S)
+                        .text_color(th.text_3)
+                        .child(SharedString::from(short)),
                 )
                 .into_any_element(),
         );
-        // How they are connected.
+        // How they are connected (`.facts`), and more behind "Details".
         if presence_on && let Some(p) = &presence {
             let now = time::now_ms();
-            let mut lines = vec![];
+            let mut facts: Vec<(String, String)> = vec![];
             match p.online_since {
                 Some(since) => {
-                    lines.push(format!(
-                        "{} {}",
-                        t("people.connectedFor"),
-                        time::span(now - since)
+                    facts.push((t("people.connectedFor"), time::span(now - since)));
+                    let idle = p.active_at.map_or(0, |at| now - at);
+                    facts.push((
+                        t("people.idleFor"),
+                        if idle < 60_000 {
+                            t("people.activeNow")
+                        } else {
+                            time::span(idle)
+                        },
                     ));
-                    match p.active_at {
-                        Some(at) if now - at < 60_000 => lines.push(t("people.activeNow")),
-                        Some(at) => {
-                            lines.push(format!("{} {}", t("people.idleFor"), time::span(now - at)))
-                        }
-                        None => {}
-                    }
                 }
-                None => lines.push(format!(
-                    "{}: {}",
-                    t("people.connected"),
-                    t("people.notConnected")
-                )),
+                None => facts.push((t("people.connected"), t("people.notConnected"))),
             }
-            lines.push(format!(
-                "{}: {}",
-                t("people.memberSince"),
-                time::date(p.joined_at)
-            ));
-            if p.devices > 0 {
-                lines.push(format!("{}: {}", t("people.devices"), p.devices));
-            }
-            if let Some(v) = &p.voice {
-                lines.push(format!(
-                    "{} {}",
-                    t("people.inVoiceFor"),
-                    time::span(now - v.since)
-                ));
-                if let Some(rtt) = v.rtt.filter(|r| r.is_finite()) {
-                    lines.push(format!(
-                        "{}: {:.0} ms",
-                        t("people.ping"),
-                        rtt.clamp(0.0, 100_000.0)
-                    ));
-                }
-                if let Some(l) = v.loss_up.filter(|r| r.is_finite()) {
-                    lines.push(format!(
-                        "{}: {:.1} %",
-                        t("people.lossUp"),
-                        (l * 100.0).clamp(0.0, 100.0)
-                    ));
-                }
-                if let Some(l) = v.loss_down.filter(|r| r.is_finite()) {
-                    lines.push(format!(
-                        "{}: {:.1} %",
-                        t("people.lossDown"),
-                        (l * 100.0).clamp(0.0, 100.0)
-                    ));
-                }
-                lines.push(format!(
-                    "{}: {}/s",
-                    t("people.sending"),
-                    super::chat::size(v.rate_up)
-                ));
-                lines.push(format!(
-                    "{}: {}/s",
-                    t("people.receiving"),
-                    super::chat::size(v.rate_down)
-                ));
-                lines.push(format!(
-                    "{}: {}",
-                    t("people.sentInAll"),
-                    super::chat::size(v.bytes_up)
-                ));
-                lines.push(format!(
-                    "{}: {}",
-                    t("people.receivedInAll"),
-                    super::chat::size(v.bytes_down)
-                ));
-            }
+            out.push(fact_table(facts, &th).into_any_element());
+            let details = self.card_details;
             out.push(
                 div()
-                    .px(S2)
+                    .id("presence-details")
+                    .px(S3)
                     .pb(S2)
                     .flex()
-                    .flex_col()
+                    .items_center()
+                    .gap(S1)
                     .text_size(FS_S)
                     .text_color(th.text_2)
-                    .children(
-                        lines
-                            .into_iter()
-                            .map(|l| div().child(SharedString::from(l))),
-                    )
+                    .cursor_pointer()
+                    .child(SharedString::from(if details { "▾" } else { "▸" }))
+                    .child(t("people.details"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.card_details = !this.card_details;
+                        cx.notify();
+                    }))
                     .into_any_element(),
             );
+            if details {
+                let mut more = vec![(t("people.memberSince"), time::date(p.joined_at))];
+                if p.online_since.is_some() {
+                    more.push((t("people.devices"), p.devices.to_string()));
+                }
+                if let Some(v) = &p.voice {
+                    let percent = |l: Option<f32>| {
+                        l.filter(|r| r.is_finite()).map_or("–".to_owned(), |l| {
+                            format!("{:.1} %", (l * 100.0).clamp(0.0, 100.0))
+                        })
+                    };
+                    more.push((t("people.inVoiceFor"), time::span(now - v.since)));
+                    more.push((
+                        t("people.ping"),
+                        v.rtt.filter(|r| r.is_finite()).map_or("–".to_owned(), |r| {
+                            format!("{:.0} ms", r.clamp(0.0, 100_000.0))
+                        }),
+                    ));
+                    more.push((t("people.lossUp"), percent(v.loss_up)));
+                    more.push((t("people.lossDown"), percent(v.loss_down)));
+                    more.push((
+                        t("people.sending"),
+                        format!("{}/s", super::chat::size(v.rate_up)),
+                    ));
+                    more.push((
+                        t("people.receiving"),
+                        format!("{}/s", super::chat::size(v.rate_down)),
+                    ));
+                    more.push((t("people.sentInAll"), super::chat::size(v.bytes_up)));
+                    more.push((t("people.receivedInAll"), super::chat::size(v.bytes_down)));
+                }
+                out.push(fact_table(more, &th).into_any_element());
+            }
         }
         let (k, u) = (key.to_owned(), user.to_owned());
         let item =
-            |id: &str, icon: &'static str, label: String, danger: bool, cx: &mut Context<Self>| {
+            |id: &str, _icon: &'static str, label: String, danger: bool, cx: &mut Context<Self>| {
                 parts::menu_item(
                     SharedString::from(format!("{id}-{u}")),
-                    Some(icon),
+                    None,
                     label,
                     danger,
                     cx,
@@ -362,7 +377,7 @@ impl Client {
                     } else {
                         t("people.block")
                     },
-                    !blocked,
+                    false,
                     cx,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -608,4 +623,24 @@ impl Client {
         }
         cx.notify();
     }
+}
+
+/// `.facts`: what is said of someone, the words on the left and the values
+/// on the right.
+fn fact_table(facts: Vec<(String, String)>, th: &Theme) -> impl IntoElement {
+    div()
+        .px(S3)
+        .pb(S2)
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .text_size(FS_S)
+        .children(facts.into_iter().map(|(what, value)| {
+            div()
+                .flex()
+                .justify_between()
+                .gap(S3)
+                .child(div().text_color(th.text_2).child(what))
+                .child(div().text_color(th.text).child(value))
+        }))
 }

@@ -5,7 +5,7 @@ use gpui::{Context, IntoElement, MouseButton, SharedString, div, img, prelude::*
 
 use super::dialogs::AddServer;
 use super::i18n::t;
-use super::icons::icon;
+use super::icons::icon_hover;
 use super::parts::{self, initials, tip};
 use super::theme::*;
 use super::{Client, Dialog, Menu, MenuKind};
@@ -25,7 +25,7 @@ impl Client {
             .flex_col()
             .items_center()
             .gap(S2)
-            .py(S3)
+            .py(S2)
             .overflow_y_scroll();
         let keys: Vec<String> = self.servers.iter().map(|s| s.key.clone()).collect();
         for key in keys {
@@ -44,24 +44,34 @@ impl Client {
             });
             let go = key.clone();
             let menu_key = key.clone();
+            // `.server`: a round button, on the fill while it is the one
+            // in view or pointed at.
+            let (fill, text) = (th.fill, th.text);
             let tile = div()
-                .size(px(44.))
-                .rounded(if active { RADIUS_L } else { px(22.) })
+                .size(H_CONTROL)
+                .rounded_full()
                 .overflow_hidden()
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(if active { th.accent } else { th.fill })
-                .text_color(if active { th.on_accent } else { th.text_2 })
+                .when(active, |d| d.bg(fill))
+                .text_color(if active { th.text } else { th.text_2 })
+                .group_hover(SharedString::from(format!("server-{key}")), move |s| {
+                    s.bg(fill).text_color(text)
+                })
                 .text_size(FS_S)
-                .when(!ready, |d| d.opacity(0.55))
+                .font_weight(gpui::FontWeight::MEDIUM)
                 .child(match picture {
                     Some(p) => img(p).size_full().into_any_element(),
-                    None => SharedString::from(initials(&name)).into_any_element(),
+                    None => div()
+                        .when(!ready, |d| d.opacity(0.45))
+                        .child(SharedString::from(initials(&name)))
+                        .into_any_element(),
                 });
             column = column.child(
                 div()
                     .id(SharedString::from(format!("server-{key}")))
+                    .group(SharedString::from(format!("server-{key}")))
                     .relative()
                     .cursor_pointer()
                     .tooltip(tip(name.clone()))
@@ -70,8 +80,8 @@ impl Client {
                         d.child(
                             div()
                                 .absolute()
-                                .right(px(-4.))
-                                .bottom(px(-4.))
+                                .right(px(-5.))
+                                .bottom(px(-5.))
                                 .rounded_full()
                                 .border_2()
                                 .border_color(th.surface_rail)
@@ -82,8 +92,8 @@ impl Client {
                         d.child(
                             div()
                                 .absolute()
-                                .left(px(-10.))
-                                .top(px(19.))
+                                .right(px(4.))
+                                .top(px(4.))
                                 .child(parts::dot(cx)),
                         )
                     })
@@ -92,7 +102,7 @@ impl Client {
                         MouseButton::Right,
                         cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
                             this.menu = Some(Menu {
-                                at: e.position,
+                                at: Some(e.position),
                                 kind: MenuKind::Server(menu_key.clone()),
                             });
                             cx.notify();
@@ -104,7 +114,8 @@ impl Client {
         column.child(
             div()
                 .id("add-server")
-                .size(px(44.))
+                .group("add-server")
+                .size(H_CONTROL)
                 .rounded_full()
                 .flex()
                 .items_center()
@@ -113,7 +124,13 @@ impl Client {
                 .text_color(th.text_3)
                 .hover(move |s| s.bg(fill).text_color(text))
                 .tooltip(tip(t("sidebar.addServer")))
-                .child(icon("plus", px(20.), th.text_2))
+                .child(icon_hover(
+                    "plus",
+                    px(18.),
+                    th.text_3,
+                    "add-server",
+                    th.text,
+                ))
                 .on_click(cx.listener(|this, _, window, cx| {
                     let dialog = AddServer::new(window, cx);
                     this.open(Dialog::AddServer(dialog), cx);

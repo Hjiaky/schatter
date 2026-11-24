@@ -902,10 +902,23 @@ impl Client {
     ) -> Option<AnyElement> {
         let (at, kind) = {
             let menu = self.menu.as_ref()?;
-            (menu.at, menu.kind.clone())
+            (menu.at?, menu.kind.clone())
         };
-        let wide = matches!(kind, MenuKind::Member { .. });
-        let items: Vec<AnyElement> = match &kind {
+        let items = self.menu_items(&kind, cx);
+        Some(
+            deferred(
+                anchored()
+                    .position(at)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(self.menu_popover(items, cx)),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
+    }
+
+    fn menu_items(&mut self, kind: &MenuKind, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        match kind {
             MenuKind::Server(key) => {
                 let key = key.clone();
                 self.server_menu(&key, cx)
@@ -918,28 +931,59 @@ impl Client {
                 let user = user.clone();
                 self.volume_menu(&user, cx)
             }
-        };
+        }
+    }
+
+    fn menu_popover(
+        &mut self,
+        items: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        parts::popover(cx)
+            .id("menu")
+            .occlude()
+            .max_h(px(560.))
+            .overflow_y_scroll()
+            .children(items)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+    }
+
+    /// The menu `fits` asks for, if it is open and drawn in place: below
+    /// the top of what opened it by `top`, from `left`, `width` wide, with
+    /// `pad` around its items (`.server-menu`, `.card`, `.volume`).
+    pub(super) fn menu_here(
+        &mut self,
+        fits: impl Fn(&MenuKind) -> bool,
+        top: gpui::Pixels,
+        left: gpui::Pixels,
+        width: gpui::Pixels,
+        pad: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let kind = self
+            .menu
+            .as_ref()
+            .filter(|m| m.at.is_none() && fits(&m.kind))?
+            .kind
+            .clone();
+        let items = self.menu_items(&kind, cx);
         Some(
-            deferred(
-                anchored()
-                    .position(at)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(
-                        parts::popover(cx)
-                            .id("menu")
-                            .occlude()
-                            .when(wide, |d| d.w(px(300.)))
-                            .max_h(px(560.))
-                            .overflow_y_scroll()
-                            .children(items)
-                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                                this.menu = None;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .with_priority(1)
-            .into_any_element(),
+            div()
+                .absolute()
+                .top(top)
+                .left(left)
+                .child(
+                    deferred(
+                        anchored()
+                            .snap_to_window_with_margin(px(8.))
+                            .child(self.menu_popover(items, cx).w(width).p(pad)),
+                    )
+                    .with_priority(1),
+                )
+                .into_any_element(),
         )
     }
 
@@ -998,10 +1042,10 @@ impl Client {
     ) -> Option<AnyElement> {
         let dialog = self.dialog.take()?;
         let (body, width) = match &dialog {
-            Dialog::AddServer(d) => (self.add_server_view(d, window, cx), 420.),
-            Dialog::Confirm(c) => (self.confirm_view(c, cx), 420.),
+            Dialog::AddServer(d) => (self.add_server_view(d, window, cx), 416.),
+            Dialog::Confirm(c) => (self.confirm_view(c, cx), 416.),
             Dialog::Invite(d) => (self.invite_view(d, cx), 520.),
-            Dialog::CreateChannel(d) => (self.create_channel_view(d, window, cx), 420.),
+            Dialog::CreateChannel(d) => (self.create_channel_view(d, window, cx), 416.),
             Dialog::Notifications(key) => (self.notifications_view(key, cx), 520.),
             Dialog::Moderate(d) => (self.moderate_view(d, window, cx), 520.),
             Dialog::Moderation(d) => (self.moderation_view(d, cx), 720.),
@@ -1021,28 +1065,32 @@ impl Client {
         let panel = if width == 0. {
             div().occlude().child(body)
         } else {
+            // `.panel`: the main surface, a larger corner than a float's.
             parts::float(true, cx)
+                .rounded(RADIUS_L)
                 .occlude()
                 .w(px(width))
                 .max_w_full()
-                .max_h(px(760.))
+                .max_h(px(720.))
                 .p(S5)
                 .flex()
                 .flex_col()
                 .gap(S4)
                 .child(body)
         };
+        // The emoji picker floats over the window without a veil, at its
+        // foot on the right, as the web client's does.
+        let float = width == 0.;
         Some(
             deferred(
                 div()
                     .id("veil")
                     .absolute()
                     .inset_0()
-                    .bg(th.veil)
+                    .when(!float, |d| d.bg(th.veil))
                     .flex()
-                    .items_center()
-                    .justify_center()
-                    .p(S4)
+                    .when(!float, |d| d.items_center().justify_center().p(S4))
+                    .when(float, |d| d.items_end().justify_end().pr(S5).pb(px(96.)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
@@ -1056,10 +1104,13 @@ impl Client {
         )
     }
 
-    fn title(&self, text: impl Into<SharedString>, cx: &mut Context<Self>) -> gpui::Div {
+    /// A dialog's head: its title, and its close button 16 pixels from
+    /// the edge where the writing keeps 24.
+    pub(super) fn title(&self, text: impl Into<SharedString>, cx: &mut Context<Self>) -> gpui::Div {
         div()
             .flex()
             .items_center()
+            .mr(-S2)
             .child(div().flex_1().text_size(FS_L).child(text.into()))
             .child(
                 parts::icon_btn("close", "x", false, cx)

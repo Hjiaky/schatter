@@ -13,6 +13,7 @@
 
 mod desktop;
 mod fetch;
+mod icon;
 mod net;
 mod offer;
 mod play;
@@ -159,6 +160,12 @@ fn main() {
     };
     let me = identity.id().to_owned();
     let trace = args.trace;
+    // Where a desktop finds the icon. Not for tests, which run a program
+    // that is gone once they end.
+    #[cfg(target_os = "linux")]
+    if !trace && std::env::var_os("CI").is_none() {
+        icon::install();
+    }
     if trace {
         println!("TRACE identity {}", identity.id());
     }
@@ -179,6 +186,7 @@ fn main() {
                         title: Some("Schatter".into()),
                         ..Default::default()
                     }),
+                    app_id: Some(icon::APP_ID.into()),
                     ..Default::default()
                 },
                 |window, cx| {
@@ -192,6 +200,8 @@ fn main() {
                 cx.quit();
                 return;
             }
+            #[cfg(target_os = "linux")]
+            icon::set();
             // The last window closed is the program closed.
             cx.on_window_closed(|cx| {
                 if cx.windows().is_empty() {

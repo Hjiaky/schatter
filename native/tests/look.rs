@@ -240,10 +240,10 @@ async fn the_window_with_something_in_it() {
 
     // A reaction, by its chip.
     tokio::time::sleep(Duration::from_millis(500)).await;
-    xdotool(&["mousemove", "566", "615"]);
+    xdotool(&["mousemove", "566", "600"]);
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-3b-before-click");
-    click(566, 615);
+    click(566, 600);
     // Whichever of the two the server lists first is under the pointer.
     app.expect("a reaction", |l| {
         l.starts_with("TRACE reaction") && l.ends_with(" true Mo")
@@ -275,13 +275,13 @@ async fn the_window_with_something_in_it() {
     xdotool(&["key", "Escape"]);
 
     // A member's card.
-    click(1347, 127);
+    click(1347, 140);
     tokio::time::sleep(Duration::from_millis(800)).await;
     screenshot("look-6-card");
     xdotool(&["key", "Escape"]);
 
     // The second server, by its claim, from the dialog for adding one.
-    click(131, 163);
+    click(131, 153);
     app.expect("the dialog", |l| l == "TRACE dialog add-server")
         .await;
     xdotool(&["type", "--delay", "10", &url2]);
@@ -426,12 +426,12 @@ async fn the_window_with_something_in_it() {
     app.expect("voice", |l| l == "TRACE voice connected").await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     screenshot("look-16-voice");
-    click(307, 777);
+    click(291, 849);
     tokio::time::sleep(Duration::from_millis(800)).await;
     screenshot("look-17-board");
-    click(339, 299);
+    click(339, 371);
     tokio::time::sleep(Duration::from_millis(300)).await;
-    click(220, 570);
+    click(220, 642);
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-17b-pad");
     xdotool(&["key", "End"]);
@@ -443,19 +443,19 @@ async fn the_window_with_something_in_it() {
     .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-18-sound-editor");
-    click(323, 292);
+    click(315, 296);
     app.expect("the sound in blue", |l| {
         l == "TRACE sounds Bell ring:Member:#44689c"
     })
     .await;
-    click(200, 411);
+    click(200, 426);
     app.expect("the sound for moderators", |l| {
         l == "TRACE sounds Bell ring:Mod:#44689c"
     })
     .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     screenshot("look-19-sound-changed");
-    click(367, 465);
+    click(367, 500);
     app.expect("the sound gone", |l| l.trim_end() == "TRACE sounds")
         .await;
 }

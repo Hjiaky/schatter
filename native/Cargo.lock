@@ -6198,6 +6198,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "clap",
+ "embed-resource",
  "getrandom 0.4.3",
  "global-hotkey",
  "gpui",
@@ -6218,6 +6219,7 @@ dependencies = [
  "sha2 0.10.9",
  "symphonia",
  "tokio",
+ "x11rb",
  "zbus",
 ]
 

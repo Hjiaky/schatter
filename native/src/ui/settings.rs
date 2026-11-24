@@ -4,6 +4,7 @@
 
 use gpui::{
     AnyElement, Context, Entity, Focusable, IntoElement, SharedString, Window, div, prelude::*, px,
+    relative,
 };
 use schatter_input::{InputEvent, TextInput};
 
@@ -45,6 +46,8 @@ impl SettingsDialog {
             if let InputEvent::Submit(text) = e {
                 this.rename(text.clone(), cx);
             }
+            // Save shows once the name differs.
+            cx.notify();
         })
         .detach();
         Self {
@@ -213,7 +216,9 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut tabs = div().flex().flex_col().gap(px(2.)).w(px(160.)).flex_none();
+        // `.seg.nav`: the pages on one piece of ground, the open one on the
+        // surface.
+        let mut tabs = parts::seg(cx).flex_col().w(px(168.)).flex_none();
         for (tab, key) in [
             (Tab::Profile, "settings.tab.profile"),
             (Tab::Voice, "settings.tab.voice"),
@@ -230,6 +235,7 @@ impl Client {
                     cx,
                 )
                 .flex_none()
+                .flex_basis(gpui::Length::Auto)
                 .justify_start()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(Dialog::Settings(d)) = &mut this.dialog {
@@ -255,29 +261,26 @@ impl Client {
             .flex()
             .flex_col()
             .gap(S4)
+            .child(self.title(t("settings.title"), cx))
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .child(div().flex_1().text_size(FS_L).child(t("settings.title")))
+                    .items_start()
+                    .gap(S5)
+                    .h(px(600.))
+                    .child(tabs)
                     .child(
-                        parts::icon_btn("settings-close", "x", false, cx)
-                            .tooltip(tip(t("common.close")))
-                            .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                        div()
+                            .id("settings-page")
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .gap(S5)
+                            .overflow_y_scroll()
+                            .child(page),
                     ),
-            )
-            .child(
-                div().flex().gap(S5).h(px(560.)).child(tabs).child(
-                    div()
-                        .id("settings-page")
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(S5)
-                        .overflow_y_scroll()
-                        .child(page),
-                ),
             )
             .into_any_element()
     }
@@ -291,112 +294,164 @@ impl Client {
         let field = d.name.clone();
         let focused = field.read(cx).focus_handle(cx).is_focused(window);
         let id = self.me.clone();
+        let th = theme(cx).clone();
+        // `shortId`, as the web client writes a key: its first eight
+        // signs in two fours.
         let short = format!(
-            "{}…{}",
-            id.chars().take(8).collect::<String>(),
-            id.chars()
-                .rev()
-                .take(4)
-                .collect::<String>()
-                .chars()
-                .rev()
-                .collect::<String>()
+            "{}·{}",
+            id.chars().take(4).collect::<String>(),
+            id.chars().skip(4).take(4).collect::<String>()
         );
         let copy = id.clone();
+        // Save is offered once the name differs from the one in use.
+        let typed = field.read(cx).text();
+        let changed = !typed.trim().is_empty() && typed.trim() != self.my_name;
+        let name = cut(&self.my_name, 32);
+        let picture = self.active.clone().and_then(|key| self.face(&key, &id));
+        let has_picture = picture.is_some();
+        let about = t("settings.identity.about")
+            .replace("<key>", "")
+            .replace("</key>", "");
+        let section = || div().flex().flex_col().gap(S3);
         div()
             .flex()
             .flex_col()
             .gap(S5)
-            .child(parts::field(
-                t("common.name"),
-                div()
-                    .flex()
-                    .gap(S2)
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(parts::input_box(focused, cx).child(field.clone())),
-                    )
-                    .child(
-                        parts::btn("rename", t("common.save"), Kind::Primary, cx).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                let name = field.read(cx).text();
-                                this.rename(name, cx);
-                            }),
-                        ),
-                    ),
-                cx,
-            ))
-            .child(parts::field(
-                t("settings.picture.hint"),
-                div()
-                    .flex()
-                    .gap(S2)
-                    .child(
-                        parts::btn("pic-choose", t("settings.picture.choose"), Kind::Plain, cx)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.choose_picture(PictureFor::Me, cx)
-                            })),
-                    )
-                    .child(
-                        parts::btn("pic-remove", t("common.remove"), Kind::Quiet, cx).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.send(Cmd::SetAvatar(None));
-                                cx.notify();
-                            }),
-                        ),
-                    ),
-                cx,
-            ))
-            .child(parts::field(
-                t("settings.identity.pubKey"),
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(S2)
-                    .child(
-                        div()
-                            .flex_1()
-                            .font_family(theme(cx).mono.clone())
-                            .text_size(FS_S)
-                            .child(SharedString::from(short)),
-                    )
-                    .child(
-                        parts::btn("id-copy", t("common.copy"), Kind::Plain, cx).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                    copy.clone(),
-                                ));
-                                this.say_notice(t("common.copied"));
-                                cx.notify();
-                            }),
-                        ),
-                    ),
-                cx,
-            ))
             .child(
-                div()
-                    .flex()
-                    .gap(S2)
+                section()
                     .child(
-                        parts::btn("id-export", t("settings.identity.export"), Kind::Plain, cx)
-                            .on_click(cx.listener(|this, _, _, cx| this.export_identity(cx))),
+                        div()
+                            .flex()
+                            .items_end()
+                            .gap(S2)
+                            .child(div().flex_1().min_w_0().child(parts::field(
+                                t("common.name"),
+                                parts::input_box(focused, cx).child(field.clone()),
+                                cx,
+                            )))
+                            .when(changed, |d| {
+                                d.child(
+                                    parts::btn("rename", t("common.save"), Kind::Primary, cx)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let name = field.read(cx).text();
+                                            this.rename(name, cx);
+                                        })),
+                                )
+                            }),
                     )
                     .child(
-                        parts::btn("id-import", t("settings.identity.import"), Kind::Plain, cx)
-                            .on_click(cx.listener(|this, _, _, cx| this.import_identity(cx))),
-                    ),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(S2)
+                            .child(parts::avatar(
+                                parts::Face {
+                                    user: &id,
+                                    name: &name,
+                                    picture,
+                                    size: px(56.),
+                                    online: true,
+                                    speaking: false,
+                                },
+                                cx,
+                            ))
+                            .child(
+                                parts::btn(
+                                    "pic-choose",
+                                    t("settings.picture.choose"),
+                                    Kind::Plain,
+                                    cx,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| this.choose_picture(PictureFor::Me, cx),
+                                )),
+                            )
+                            .when(has_picture, |d| {
+                                d.child(
+                                    parts::btn("pic-remove", t("common.remove"), Kind::Quiet, cx)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.send(Cmd::SetAvatar(None));
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
+                    )
+                    .child(parts::hint(t("settings.picture.hint"), cx)),
             )
-            .child(parts::hint(
-                tp(
-                    "native.identity.file",
-                    &[(
-                        "path",
-                        &self.store.dir().join("identity.json").display().to_string(),
-                    )],
-                ),
-                cx,
-            ))
+            .child(
+                section()
+                    .child(
+                        div()
+                            .text_color(th.text)
+                            .child(t("settings.identity.title")),
+                    )
+                    .child(parts::hint(about, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .items_end()
+                            .gap(S2)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .text_color(th.text_2)
+                                    .child(parts::hint(t("settings.identity.pubKey"), cx))
+                                    .child(
+                                        div()
+                                            .font_family(th.mono.clone())
+                                            .text_size(FS_S)
+                                            .child(SharedString::from(short)),
+                                    ),
+                            )
+                            .child(
+                                parts::btn("id-copy", t("common.copy"), Kind::Quiet, cx).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            copy.clone(),
+                                        ));
+                                        this.say_notice(t("common.copied"));
+                                        cx.notify();
+                                    }),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(S2)
+                            .child(
+                                parts::btn(
+                                    "id-export",
+                                    t("settings.identity.export"),
+                                    Kind::Plain,
+                                    cx,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.export_identity(cx))),
+                            )
+                            .child(
+                                parts::btn(
+                                    "id-import",
+                                    t("settings.identity.import"),
+                                    Kind::Plain,
+                                    cx,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.import_identity(cx))),
+                            ),
+                    )
+                    // Only here: where the file is, to carry it by hand.
+                    .child(parts::hint(
+                        tp(
+                            "native.identity.file",
+                            &[(
+                                "path",
+                                &self.store.dir().join("identity.json").display().to_string(),
+                            )],
+                        ),
+                        cx,
+                    )),
+            )
             .into_any_element()
     }
 
@@ -918,10 +973,12 @@ impl Client {
                 .map(|m| {
                     (
                         m.to_string(),
+                        // The unit once, in the label: seven choices fit
+                        // on one line.
                         if *m == 0 {
                             t("settings.screen.auto")
                         } else {
-                            format!("{m} Mbit/s")
+                            m.to_string()
                         },
                     )
                 })
@@ -972,7 +1029,11 @@ impl Client {
             .child(parts::field(t("sidebar.share.question"), hint, cx))
             .child(parts::field(t("settings.screen.res"), res, cx))
             .child(parts::field(t("settings.screen.fps"), fps, cx))
-            .child(parts::field(t("settings.screen.bitrate"), mbit, cx))
+            .child(parts::field(
+                format!("{} (Mbit/s)", t("settings.screen.bitrate")),
+                mbit,
+                cx,
+            ))
             .child(
                 parts::check("pointer", t("native.share.pointer"), p.share_pointer, cx).on_click(
                     cx.listener(|this, _, _, cx| {
@@ -1007,38 +1068,57 @@ impl Client {
                 cx.notify();
             }))
         };
+        let text = theme(cx).text;
+        let heading = |key: &str| div().text_color(text).child(t(key));
+        // Sections as the web client has them, a heading over each; the
+        // tray, which only this program has, with the notifications.
         div()
             .flex()
             .flex_col()
-            .gap(S4)
-            .child(toggle(
-                "notifications",
-                t("settings.messages.notify"),
-                p.notifications,
-                |p| p.notifications = !p.notifications,
-                cx,
-            ))
-            .child(toggle(
-                "preview",
-                t("settings.messages.preview"),
-                p.notify_preview,
-                |p| p.notify_preview = !p.notify_preview,
-                cx,
-            ))
-            .child(toggle(
-                "strip",
-                t("settings.messages.location"),
-                p.strip_location,
-                |p| p.strip_location = !p.strip_location,
-                cx,
-            ))
-            .child(toggle(
-                "tray",
-                t("native.tray.keep"),
-                p.tray,
-                |p| p.tray = !p.tray,
-                cx,
-            ))
+            .gap(S5)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(S3)
+                    .child(heading("settings.messages.notifications"))
+                    .child(toggle(
+                        "notifications",
+                        t("settings.messages.notify"),
+                        p.notifications,
+                        |p| p.notifications = !p.notifications,
+                        cx,
+                    ))
+                    .child(toggle(
+                        "preview",
+                        t("settings.messages.preview"),
+                        p.notify_preview,
+                        |p| p.notify_preview = !p.notify_preview,
+                        cx,
+                    ))
+                    .child(parts::hint(t("settings.messages.countHint"), cx))
+                    .child(toggle(
+                        "tray",
+                        t("native.tray.keep"),
+                        p.tray,
+                        |p| p.tray = !p.tray,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(S3)
+                    .child(heading("settings.messages.photos"))
+                    .child(toggle(
+                        "strip",
+                        t("settings.messages.location"),
+                        p.strip_location,
+                        |p| p.strip_location = !p.strip_location,
+                        cx,
+                    )),
+            )
             .into_any_element()
     }
 
@@ -1064,64 +1144,119 @@ impl Client {
                 })),
             );
         }
-        let mut themes = div().flex().flex_wrap().gap(S2);
-        for (id, name) in std::iter::once(("system", t("settings.look.system")))
-            .chain(THEMES.iter().map(|(id, _)| (*id, t(theme_key(id)))))
-        {
-            let chosen = p.theme == id;
-            let preview = Theme::new(
+        // `.themes`: three to a row, each a small picture of the theme in
+        // its own colours with its name below; the chosen one ringed.
+        let mut themes = div().flex().flex_wrap().gap(S3);
+        let made = |id: &str| {
+            Theme::new(
                 &Look {
                     theme: id.into(),
                     accent: None,
                 },
                 _window.appearance(),
                 &(th.font.clone(), th.mono.clone()),
-            );
-            themes =
-                themes.child(
+            )
+        };
+        let look = |preview: &Theme, rail: bool| {
+            div()
+                .flex_1()
+                .h_full()
+                .flex()
+                .bg(preview.surface)
+                .when(rail, |d| {
+                    d.child(div().w(relative(0.1)).h_full().bg(preview.surface_rail))
+                        .child(div().w(relative(0.24)).h_full().bg(preview.surface_side))
+                })
+                .child(
                     div()
-                        .id(SharedString::from(format!("theme-{id}")))
-                        .w(px(120.))
-                        .p(S2)
-                        .rounded(RADIUS)
-                        .cursor_pointer()
-                        .border_2()
-                        .border_color(if chosen {
-                            th.accent
-                        } else {
-                            parts::transparent()
-                        })
-                        .bg(th.fill)
+                        .flex_1()
                         .flex()
                         .flex_col()
+                        .justify_end()
                         .gap(S1)
+                        .p(S2)
                         .child(
                             div()
-                                .h(px(44.))
-                                .rounded(RADIUS_S)
-                                .bg(preview.surface)
-                                .flex()
-                                .child(
-                                    div()
-                                        .w(px(18.))
-                                        .h_full()
-                                        .rounded_l(RADIUS_S)
-                                        .bg(preview.surface_rail),
-                                )
-                                .child(div().w(px(30.)).h_full().bg(preview.surface_side))
-                                .child(
-                                    div().flex_1().flex().items_end().justify_end().p(S1).child(
-                                        div().size(px(10.)).rounded_full().bg(preview.accent),
-                                    ),
-                                ),
+                                .w(relative(0.7))
+                                .h(px(4.))
+                                .rounded_full()
+                                .bg(preview.text_2),
                         )
-                        .child(div().text_size(FS_S).child(SharedString::from(name)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.prefs.theme = id.into();
-                            this.save_prefs();
-                            this.apply_look(window, cx);
-                        })),
-                );
+                        .child(
+                            div()
+                                .w(relative(0.4))
+                                .h(px(8.))
+                                .rounded_full()
+                                .bg(preview.accent),
+                        ),
+                )
+        };
+        for (id, name) in std::iter::once(("system", t("settings.look.system")))
+            .chain(THEMES.iter().map(|(id, _)| (*id, t(theme_key(id)))))
+        {
+            let chosen = p.theme == id;
+            // The system's choice: half of each.
+            let picture = if id == "system" {
+                div()
+                    .size_full()
+                    .flex()
+                    .child(look(&made("moss-dark"), false))
+                    .child(look(&made("moss-light"), false))
+            } else {
+                div().size_full().flex().child(look(&made(id), true))
+            };
+            themes = themes.child(
+                div()
+                    .id(SharedString::from(format!("theme-{id}")))
+                    .w(px(152.))
+                    .flex()
+                    .flex_col()
+                    .gap(S1)
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .relative()
+                            .h(px(56.))
+                            .child(
+                                div()
+                                    .size_full()
+                                    .rounded(RADIUS_S)
+                                    .overflow_hidden()
+                                    .shadow(vec![gpui::BoxShadow {
+                                        color: th.ring,
+                                        offset: gpui::point(px(0.), px(0.)),
+                                        blur_radius: px(0.),
+                                        spread_radius: px(1.),
+                                    }])
+                                    .child(picture),
+                            )
+                            .when(chosen, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(-4.))
+                                        .left(px(-4.))
+                                        .right(px(-4.))
+                                        .bottom(px(-4.))
+                                        .rounded(RADIUS_S + px(4.))
+                                        .border_2()
+                                        .border_color(th.text_2),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(FS_S)
+                            .text_color(if chosen { th.text } else { th.text_2 })
+                            .text_center()
+                            .child(SharedString::from(name)),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.prefs.theme = id.into();
+                        this.save_prefs();
+                        this.apply_look(window, cx);
+                    })),
+            );
         }
         let own = p.accent;
         let mut hues = div().flex().flex_wrap().gap(S1);

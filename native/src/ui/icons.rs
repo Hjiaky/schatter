@@ -47,6 +47,24 @@ pub fn icon(name: &'static str, size: Pixels, colour: gpui::Hsla) -> impl IntoEl
         .text_color(colour)
 }
 
+/// `icon`, in `hover` while the element of `group` is pointed at: the
+/// colour an icon takes from its button on the web.
+pub fn icon_hover(
+    name: &'static str,
+    size: Pixels,
+    colour: gpui::Hsla,
+    group: &'static str,
+    hover: gpui::Hsla,
+) -> impl IntoElement {
+    use gpui::InteractiveElement;
+    svg()
+        .path(SharedString::from(format!("icons/{name}.svg")))
+        .size(size)
+        .flex_none()
+        .text_color(colour)
+        .group_hover(group, move |s| s.text_color(hover))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

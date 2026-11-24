@@ -1510,6 +1510,10 @@ impl Client {
         if !can_send {
             return footer.child(parts::hint(t("chat.readOnly"), cx));
         }
+        // "Message #general", as the web client says it.
+        let placeholder = tp("chat.composer.placeholder", &[("label", label)]);
+        self.composer
+            .update(cx, |c, cx| c.set_placeholder(placeholder.trim(), cx));
         // What one looks at is old: the way back.
         if self.server(key).is_some_and(|s| s.newer_missing(channel)) {
             let (k, c) = (key.to_owned(), channel.to_owned());
@@ -2435,18 +2439,22 @@ fn eph_message(
         );
     }
     div()
-        .id(SharedString::from(format!("eph-{id}")))
         .w_full()
-        .mt(S4)
-        .flex()
-        .gap(S4)
-        .px(S5)
-        .py(S1)
-        .bg(th.surface_side)
-        .border_l_2()
-        .border_color(th.text_3)
-        .child(gutter)
-        .child(body)
+        .pt(S4)
+        .child(
+            div()
+                .id(SharedString::from(format!("eph-{id}")))
+                .w_full()
+                .flex()
+                .gap(S4)
+                .px(S5)
+                .py(S1)
+                .bg(th.surface_side)
+                .border_l_2()
+                .border_color(th.text_3)
+                .child(gutter)
+                .child(body),
+        )
         .into_any_element()
 }
 
@@ -2556,10 +2564,12 @@ fn message(
         .gap(S4)
         .px(S5)
         .py(px(2.))
-        .when(m.head, |d| d.mt(S4))
         .hover(move |s| s.bg(surface_side))
         .when(m.ping, |d| {
-            d.bg(th.accent_soft).border_l_2().border_color(th.accent)
+            d.bg(th.accent_soft)
+                .border_l(px(3.))
+                .pl(S5 - px(3.))
+                .border_color(th.accent)
         })
         .when(m.marked, |d| d.bg(th.accent_soft));
     // The gutter: the picture, or the time when pointed at.
@@ -2811,12 +2821,10 @@ fn message(
     }
     // The toolbar rides the top edge of the row, at the end of the line,
     // when it is pointed at (L5, L6).
-    let mut tools = parts::float(false, cx)
+    let mut tools = parts::toolbar(cx)
         .absolute()
-        .top(px(-14.))
+        .top(px(-16.))
         .right(S5)
-        .flex()
-        .p(px(2.))
         .invisible()
         .group_hover(group, |s| s.visible());
     let mut any = false;
@@ -2830,7 +2838,6 @@ fn message(
                 false,
                 cx,
             )
-            .size(px(28.))
             .tooltip(tip(t("chat.reactionAdd")))
             .on_click(move |_, _, cx| {
                 let id = id.clone();
@@ -2848,7 +2855,6 @@ fn message(
                 false,
                 cx,
             )
-            .size(px(28.))
             .tooltip(tip(t("chat.reply")))
             .on_click(move |_, window, cx| {
                 let id = id.clone();
@@ -2873,7 +2879,6 @@ fn message(
                 false,
                 cx,
             )
-            .size(px(28.))
             .tooltip(tip(t("chat.editMessage")))
             .on_click(move |_, window, cx| {
                 let id = id.clone();
@@ -2891,7 +2896,6 @@ fn message(
                 false,
                 cx,
             )
-            .size(px(28.))
             .tooltip(tip(t("chat.deleteMessage")))
             .on_click(move |_, _, cx| {
                 let id = id.clone();
@@ -2923,7 +2927,13 @@ fn message(
     if any {
         row = row.child(tools);
     }
-    row.into_any_element()
+    // `.msg.head`: 16 pixels above the first message of an author. A list's
+    // row keeps no margin of its own, so it is space in a row around it.
+    div()
+        .w_full()
+        .when(m.head, |d| d.pt(S4))
+        .child(row)
+        .into_any_element()
 }
 
 impl Client {
