@@ -15,7 +15,7 @@ cargo build
 cargo test --test e2e --test look --no-run
 # A click on a notification, and the tray's menu, with stand-ins for what
 # shows them.
-dbus-run-session -- cargo test --bin schatter-native -- --ignored a_clicked_notification the_tray
+dbus-run-session -- cargo test --bin schatter-native -- --ignored --test-threads=1 a_clicked_notification the_tray
 xvfb-run -a -s "-screen 0 1600x1000x24" bash -c '
   openbox >/dev/null 2>&1 &
   sleep 1
