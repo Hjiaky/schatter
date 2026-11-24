@@ -64,6 +64,8 @@
   let stick = true;
   let lastChannel = '';
   let lastFirst: string | undefined;
+  // The view was scrolled away from the newest message: the way back is offered.
+  let away = $state(false);
 
   function onScroll() {
     const el = scroller;
@@ -71,6 +73,7 @@
     const fromEnd = el.scrollHeight - el.scrollTop - el.clientHeight;
     // After a jump the view shows an older place and does not follow.
     stick = fromEnd < 64 && !log?.moreAfter;
+    away = fromEnd >= 64;
     if (el.scrollTop < 160) conn.loadOlder(channel.id);
     if (fromEnd < 160) conn.loadNewer(channel.id);
     lookForReactions();
@@ -308,6 +311,8 @@
     void tick().then(() => {
       if (switched) {
         stick = true;
+        // Said here too: a channel too short to scroll sends no scroll event.
+        away = false;
         el.scrollTop = el.scrollHeight;
       } else if (prepended && !wasStick) {
         el.scrollTop = oldTop + (el.scrollHeight - oldHeight);
@@ -318,6 +323,17 @@
       if (el.scrollTop < 160) conn.loadOlder(id);
     });
   });
+
+  // Back to the newest message: fetched where a jump left it unloaded, a scroll away otherwise.
+  function toPresent() {
+    if (log?.moreAfter) {
+      conn.present(channel.id);
+      return;
+    }
+    stick = true;
+    away = false;
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+  }
 
   // When the list itself changes size (a screen opens above it, the window
   // resizes), someone following the conversation stays at its end.
@@ -721,8 +737,8 @@
 {/if}
 
 <footer>
-  {#if log?.moreAfter}
-    <button class="present" data-testid="jump-present" onclick={() => conn.present(channel.id)}>
+  {#if log?.moreAfter || away}
+    <button class="present" data-testid="jump-present" onclick={toPresent}>
       <T k="chat.jumpPresent">{#snippet link(words: string)}<span class="link">{words}</span>{/snippet}</T>
     </button>
   {/if}

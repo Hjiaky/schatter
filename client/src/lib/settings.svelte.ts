@@ -9,7 +9,7 @@ export type VoiceMode = 'vad' | 'open' | 'ptt';
 /** Range of the gate threshold in dBFS; the level meter uses the same scale. */
 export const GATE_MIN_DB = -70;
 export const GATE_MAX_DB = -10;
-/** A voice can be turned up to twice its level. */
+/** A voice, and the sound of a shared screen, can be turned up to twice its level. */
 export const MAX_VOLUME = 2;
 export type ScreenRes = '720' | '1080' | '1440' | 'source';
 export type ScreenFps = 15 | 30 | 60;
@@ -55,7 +55,7 @@ export interface SettingsData {
   notifyPreview: boolean;
   /** The microphone is muted on joining a voice channel. */
   joinMuted: boolean;
-  /** Per-user playback volume 0..1, keyed by user id. */
+  /** Per-user playback volume 0..`MAX_VOLUME`, keyed by user id. */
   volumes: Record<string, number>;
   screenRes: ScreenRes;
   /** Frame rate for text and code. */
@@ -71,7 +71,7 @@ export interface SettingsData {
    * program, none for a silent share.
    */
   shareSound: string[] | null;
-  /** Playback volume 0..1 of each user's screen audio. */
+  /** Playback volume 0..`MAX_VOLUME` of each user's screen audio. */
   screenVolumes: Record<string, number>;
   /** Photos lose the places they remember (GPS, camera) before they are uploaded. */
   stripLocation: boolean;
@@ -194,7 +194,7 @@ export class Settings {
 
   screenVolumeOf(user: string): number {
     const v = this.data.screenVolumes[user];
-    return typeof v === 'number' ? Math.min(1, Math.max(0, v)) : 1;
+    return typeof v === 'number' ? Math.min(MAX_VOLUME, Math.max(0, v)) : 1;
   }
 
   /**

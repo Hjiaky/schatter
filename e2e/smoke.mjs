@@ -572,6 +572,30 @@ try {
   await gus.getByTestId('jump-present').waitFor({ state: 'detached' });
   step('a reply jumps to an original outside the loaded history, and back');
 
+  // Scrolled up within what is loaded, the same line offers the way back. Until then a new
+  // message leaves the view where it is.
+  const newest = messageRow(gus, 'Back to the anchor.');
+  const place = async () =>
+    gus.evaluate((row) => {
+      const log = document.querySelector('[role="log"]');
+      return { row: row.getBoundingClientRect().top, fromEnd: log.scrollHeight - log.scrollTop - log.clientHeight };
+    }, await newest.elementHandle());
+  if ((await place()).fromEnd > 1) throw new Error('the view is not at the newest message to begin with');
+  await gus.evaluate(() => (document.querySelector('[role="log"]').scrollTop -= 300));
+  await gus.getByTestId('jump-present').waitFor();
+  const reading = await place();
+  await say(olivia, 'Anyone still here?');
+  await messageRow(gus, 'Anyone still here?').waitFor({ state: 'attached' });
+  await gus.waitForTimeout(300);
+  const stayed = await place();
+  if (stayed.row !== reading.row || stayed.fromEnd <= reading.fromEnd)
+    throw new Error(`a new message moved the view of someone reading older ones: ${JSON.stringify({ reading, stayed })}`);
+  await gus.getByTestId('jump-present').click();
+  await gus.getByTestId('jump-present').waitFor({ state: 'detached' });
+  const back = await place();
+  if (back.fromEnd > 1) throw new Error(`"jump to present" left the view ${back.fromEnd} px above the newest message`);
+  step('scrolled up, a line leads back to the newest message; until then new messages leave the view alone');
+
   const userId = (page) => page.evaluate(() => window.__schatter.identity.pub);
   const [oliviaId, gusId] = [await userId(olivia), await userId(gus)];
 
@@ -1250,6 +1274,45 @@ try {
     throw new Error(`the sound of a screen arrives in one channel: left ${sides.left}, right ${sides.right}`);
   step('the sound of a shared screen keeps its left and right');
 
+  // Turned up past 100 %: the choice is kept, and the sound arrives that much louder than it came.
+  const screenSound = (page, id) =>
+    page.evaluate(async (id) => {
+      const voice = window.__schatter.voice;
+      const boost = voice.screenBoosts.get(id);
+      const video = document.querySelector(`[data-testid="screen-tile-${id}"] video`);
+      const state = {
+        kept: JSON.parse(localStorage.getItem('schatter.settings')).screenVolumes?.[id],
+        element: video.muted ? 0 : video.volume,
+        gain: null,
+      };
+      if (!boost) return state;
+      // Before and after the gain node, heard at the same moments.
+      const ears = [boost.source, boost.gain].map((node) => {
+        const ear = voice.ctx.createAnalyser();
+        node.connect(ear);
+        return ear;
+      });
+      await new Promise((r) => setTimeout(r, 300));
+      const [came, plays] = ears.map((ear) => {
+        const data = new Float32Array(ear.fftSize);
+        ear.getFloatTimeDomainData(data);
+        return Math.sqrt(data.reduce((sum, v) => sum + v * v, 0) / data.length);
+      });
+      boost.source.disconnect(ears[0]);
+      boost.gain.disconnect(ears[1]);
+      return came > 0.01 ? { ...state, gain: plays / came } : null;
+    }, id);
+  await tile(gus, oliviaId).hover();
+  await gus.getByTestId(`screen-volume-${oliviaId}`).fill('150');
+  const loud = await waitFor('the sound of the screen, turned up', () => screenSound(gus, oliviaId));
+  if (loud.kept !== 1.5 || loud.element !== 0 || !(Math.abs(loud.gain - 1.5) < 0.05))
+    throw new Error(`a screen at 150 % is not kept and played at that: ${JSON.stringify(loud)}`);
+  await gus.getByTestId(`screen-volume-${oliviaId}`).fill('100');
+  const usual = await screenSound(gus, oliviaId);
+  if (usual.kept !== 1 || usual.element !== 1 || usual.gain !== null)
+    throw new Error(`a screen back at 100 % does not play as it came: ${JSON.stringify(usual)}`);
+  step('the sound of a shared screen can be turned up past 100 %');
+
   await mei.getByTestId(`screen-watch-${oliviaId}`).click();
   await playing(mei, oliviaId);
   step('a second viewer joining later gets the picture too');
@@ -1261,6 +1324,26 @@ try {
     const label = await badge.getAttribute('aria-label');
     if (!/^Watching: .+, .+$/.test(label)) throw new Error(`the viewers are not named: ${label}`);
   }
+  // On hover the names show whole, however long: Mei takes a name as long as a name may be.
+  const longName = 'Mei of the Long and Winding Name';
+  await mei.evaluate((name) => window.__schatter.setName(name), longName);
+  const viewerNames = gus.getByTestId(`viewer-names-${oliviaId}`);
+  await gus.getByTestId(`viewers-${oliviaId}`).hover();
+  await viewerNames.getByText(longName).waitFor();
+  const cutOff = await viewerNames.evaluate((el) => {
+    const cut = [...el.children].filter((name) => name.scrollWidth > name.clientWidth).map((name) => name.textContent);
+    const box = el.getBoundingClientRect();
+    const around = el.closest('figure').getBoundingClientRect();
+    if (cut.length) return `cut off: ${cut.join(', ')}`;
+    return box.left < around.left || box.right > around.right || box.bottom > around.bottom ? 'they run out of the tile' : '';
+  });
+  if (cutOff) throw new Error(`the names of the viewers are ${cutOff}`);
+  await shot(gus, 'screen-viewers');
+  await gus.mouse.move(2, 2);
+  await viewerNames.waitFor({ state: 'hidden' });
+  await mei.evaluate(() => window.__schatter.setName('Mei'));
+  await gus.waitForFunction((id) => window.__schatter.active.memberName(id) === 'Mei', meiId);
+  step('the names of the viewers show whole on hover, however long');
   await olivia.waitForFunction(() => {
     const c = document.querySelector('[data-testid="share-preview"] canvas');
     return c && c.width > 16 && c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 !== 3 && v > 0);

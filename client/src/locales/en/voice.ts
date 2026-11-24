@@ -3,7 +3,8 @@ export default {
   'voice.stage.label': 'Shared screens',
 
   'voice.tile.waiting': 'Waiting for the screen',
-  'voice.tile.volume': 'Volume of the screen of {name}',
+  'voice.tile.volume': 'Volume of the screen of {name}: {percent} %',
+  'voice.tile.percent': '{percent} %',
   'voice.tile.unmuteLabel': 'Unmute the screen of {name}',
   'voice.tile.muteLabel': 'Mute the screen of {name}',
   'voice.tile.unmute': 'Unmute',
