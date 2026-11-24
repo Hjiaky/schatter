@@ -16,7 +16,7 @@ use super::icons::icon;
 use super::parts::{self, Kind, tip};
 use super::theme::*;
 use super::{Acting, Client, Dialog, MenuKind, cut, time};
-use crate::fetch::Wanted;
+use crate::fetch::{Progress, Wanted};
 use crate::net::{Cmd, ConnStatus, Key};
 
 fn input(
@@ -325,6 +325,21 @@ pub struct FileBrowser {
     pub folder: String,
     pub entries: Vec<FileEntry>,
     pub sort: u8,
+    /// Folders made here that hold no file yet: they are only here, and
+    /// go when left empty, as on the web.
+    pub made: Vec<String>,
+    /// What is being asked about a file or a folder, and the field for it.
+    pub ask: Option<Box<(FileAsk, Entity<TextInput>)>>,
+    pub problem: Option<String>,
+}
+
+/// What the file browser asks for.
+#[derive(Clone)]
+pub enum FileAsk {
+    Rename(FileEntry),
+    /// A new folder in the one open, or one to move the file into.
+    Folder(Option<FileEntry>),
+    Move(FileEntry),
 }
 
 impl FileBrowser {
@@ -335,8 +350,69 @@ impl FileBrowser {
             folder: "/".into(),
             entries: Vec::new(),
             sort: 0,
+            made: Vec::new(),
+            ask: None,
+            problem: None,
         }
     }
+}
+
+impl FileBrowser {
+    /// Opens a folder; a new one that is still empty is let go of.
+    pub fn go(&mut self, folder: String) {
+        let old = std::mem::replace(&mut self.folder, folder);
+        let holds = |f: &str| {
+            self.entries.iter().any(|e| {
+                let at = folder_of(&e.folder);
+                at == f || at.starts_with(&format!("{f}/"))
+            })
+        };
+        if !holds(&old) && !self.folder.starts_with(&format!("{old}/")) {
+            self.made.retain(|m| *m != old);
+        }
+        self.ask = None;
+        self.problem = None;
+    }
+}
+
+/// The server's rule for a file name: 1 to `max` bytes, not `.` or `..`,
+/// no `/`, `\` or control characters (`files.ts`).
+fn plain_name(name: &str, max: usize) -> bool {
+    (1..=max).contains(&name.len())
+        && name != "."
+        && name != ".."
+        && !name
+            .chars()
+            .any(|c| c == '/' || c == '\\' || c.is_control())
+}
+
+pub fn valid_file_name(name: &str) -> bool {
+    plain_name(name, 255)
+}
+
+/// `/`, or one to eight names of at most 64 bytes after a leading `/`.
+pub fn valid_folder(folder: &str) -> bool {
+    let Some(rest) = folder.strip_prefix('/') else {
+        return false;
+    };
+    rest.is_empty() || {
+        let names: Vec<&str> = rest.split('/').collect();
+        names.len() <= 8 && names.iter().all(|n| plain_name(n, 64))
+    }
+}
+
+fn join_folder(folder: &str, name: &str) -> String {
+    if folder == "/" {
+        format!("/{name}")
+    } else {
+        format!("{folder}/{name}")
+    }
+}
+
+/// Where a file is, as the server names it in a move or a delete.
+fn place_of(e: &FileEntry) -> String {
+    let folder = folder_of(&e.folder);
+    format!("{}/{}", if folder == "/" { "" } else { &folder }, e.name)
 }
 
 // ---------------------------------------------------------- behaviour
@@ -461,6 +537,235 @@ impl Client {
         self.close(cx);
     }
 
+    /// Asks for a name or a folder in the file browser.
+    pub(super) fn files_ask(&mut self, ask: FileAsk, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog::Files(d)) = &mut self.dialog else {
+            return;
+        };
+        let (placeholder, text) = match &ask {
+            FileAsk::Rename(f) => (t("common.name"), f.name.clone()),
+            _ => (
+                tp("files.nameInside", &[("folder", &cut(&d.folder, 80))]),
+                String::new(),
+            ),
+        };
+        let field = cx.new(|cx| {
+            let mut field = TextInput::new(cx, placeholder).with_max_len(255);
+            field.set_text(&text, cx);
+            field
+        });
+        cx.subscribe_in(&field, window, |this, _, e: &InputEvent, _, cx| {
+            if matches!(e, InputEvent::Submit(_)) {
+                this.files_ask_go(cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        if !matches!(ask, FileAsk::Move(_)) {
+            window.focus(&field.read(cx).focus_handle(cx));
+        }
+        d.ask = Some(Box::new((ask, field)));
+        d.problem = None;
+        self.style_dialog_fields(cx);
+        cx.notify();
+    }
+
+    /// What was asked for, done: a file renamed or moved, a folder made.
+    fn files_ask_go(&mut self, cx: &mut Context<Self>) {
+        let Some(Dialog::Files(d)) = &mut self.dialog else {
+            return;
+        };
+        let (Some((ask, field)), Some(_)) = (d.ask.as_deref().cloned(), d.channel.clone()) else {
+            return;
+        };
+        let name = field.read(cx).text().trim().to_owned();
+        let server = d.server.clone();
+        let action = match ask {
+            FileAsk::Rename(f) => {
+                if !valid_file_name(&name) {
+                    d.problem = Some(t("files.badName"));
+                    cx.notify();
+                    return;
+                }
+                (name != f.name).then(|| Action::FileMove {
+                    file: f.id.clone(),
+                    from: place_of(&f),
+                    folder: folder_of(&f.folder),
+                    name,
+                })
+            }
+            FileAsk::Folder(file) => {
+                let target = join_folder(&d.folder, &name);
+                if !valid_file_name(&name) || !valid_folder(&target) {
+                    d.problem = Some(t("files.badFolder"));
+                    cx.notify();
+                    return;
+                }
+                match file {
+                    Some(f) => Some(Action::FileMove {
+                        file: f.id.clone(),
+                        from: place_of(&f),
+                        folder: target,
+                        name: f.name.clone(),
+                    }),
+                    None => {
+                        if d.made.len() < 64 && !d.made.contains(&target) {
+                            d.made.push(target.clone());
+                        }
+                        d.go(target);
+                        None
+                    }
+                }
+            }
+            FileAsk::Move(_) => None,
+        };
+        if let Some(Dialog::Files(d)) = &mut self.dialog {
+            d.ask = None;
+            d.problem = None;
+        }
+        if let Some(action) = action {
+            self.act(&server, action, Acting::Other);
+        }
+        cx.notify();
+    }
+
+    /// A file moved into a folder there is.
+    fn files_move_to(&mut self, file: FileEntry, target: String, cx: &mut Context<Self>) {
+        let Some(Dialog::Files(d)) = &mut self.dialog else {
+            return;
+        };
+        d.ask = None;
+        let server = d.server.clone();
+        if folder_of(&file.folder) != target {
+            self.act(
+                &server,
+                Action::FileMove {
+                    file: file.id.clone(),
+                    from: place_of(&file),
+                    folder: target,
+                    name: file.name.clone(),
+                },
+                Acting::Other,
+            );
+        }
+        cx.notify();
+    }
+
+    fn files_ask_view(
+        &mut self,
+        ask: &FileAsk,
+        field: &Entity<TextInput>,
+        folders: &[String],
+        d: &FileBrowser,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let th = theme(cx).clone();
+        let panel = div()
+            .flex()
+            .flex_col()
+            .gap(S2)
+            .p(S3)
+            .rounded(RADIUS)
+            .bg(th.fill);
+        let cancel = parts::small_btn("files-ask-cancel", t("common.cancel"), Kind::Quiet, cx)
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(Dialog::Files(d)) = &mut this.dialog {
+                    d.ask = None;
+                    d.problem = None;
+                }
+                cx.notify();
+            }));
+        if let FileAsk::Move(f) = ask {
+            let mut list = div()
+                .id("files-move-list")
+                .flex()
+                .flex_col()
+                .max_h(px(200.))
+                .overflow_y_scroll();
+            for (i, target) in folders.iter().take(500).enumerate() {
+                let here = folder_of(&f.folder) == *target;
+                let (file, to) = (f.clone(), target.clone());
+                list = list.child(
+                    parts::menu_item(
+                        SharedString::from(format!("files-move-to-{i}")),
+                        Some("file"),
+                        cut(target, 120),
+                        false,
+                        cx,
+                    )
+                    .when(here, |r| r.opacity(0.5))
+                    .when(!here, |r| {
+                        r.on_click(cx.listener(move |this, _, _, cx| {
+                            this.files_move_to(file.clone(), to.clone(), cx)
+                        }))
+                    }),
+                );
+            }
+            let file = f.clone();
+            list = list.child(
+                parts::menu_item(
+                    "files-move-new",
+                    Some("plus"),
+                    t("files.newFolderMore"),
+                    false,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.files_ask(FileAsk::Folder(Some(file.clone())), window, cx)
+                })),
+            );
+            return panel
+                .child(div().child(tp("files.moveTitle", &[("name", &cut(&f.name, 64))])))
+                .child(list)
+                .child(div().flex().justify_end().child(cancel))
+                .into_any_element();
+        }
+        let label = match ask {
+            FileAsk::Rename(_) => t("files.renameTitle"),
+            _ => t("files.newFolder"),
+        };
+        let field_label = match ask {
+            FileAsk::Rename(_) => t("common.name"),
+            _ => tp("files.nameInside", &[("folder", &cut(&d.folder, 80))]),
+        };
+        panel
+            .child(div().child(label))
+            .child(parts::field(field_label, boxed(field, window, cx), cx))
+            .children(d.problem.clone().map(|p| parts::error_text(p, cx)))
+            .child(
+                div().flex().justify_end().gap(S2).child(cancel).child(
+                    parts::small_btn("files-prompt-ok", t("files.ok"), Kind::Primary, cx)
+                        .on_click(cx.listener(|this, _, _, cx| this.files_ask_go(cx))),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn files_upload_pick(&mut self, cx: &mut Context<Self>) {
+        let Some(Dialog::Files(d)) = &self.dialog else {
+            return;
+        };
+        let Some(channel) = d.channel.clone() else {
+            return;
+        };
+        let (server, folder) = (d.server.clone(), d.folder.clone());
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = paths.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.upload_into(server, channel, folder, paths, cx)
+                });
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn open_files(&mut self, d: FileBrowser, cx: &mut Context<Self>) {
         let channel = d.channel.clone().or_else(|| {
             self.server(&d.server)?
@@ -537,6 +842,22 @@ impl Client {
                 if d.server == key && d.channel.as_deref() == Some(channel) =>
             {
                 d.entries = entries.iter().take(10_000).cloned().collect();
+                let listed: Vec<String> = d.entries.iter().take(20).map(place_of).collect();
+                self.trace(|| format!("files {}", listed.join(" ")));
+            }
+            (Dialog::Files(d), Frame::Message { m })
+                if d.server == key
+                    && d.channel.as_deref() == Some(m.channel.as_str())
+                    && m.meta
+                        .as_deref()
+                        .is_some_and(|meta| meta.contains("\"files\"")) =>
+            {
+                let _ = self.net.send(Cmd::Request {
+                    server: key.to_owned(),
+                    request: Request::FilesList {
+                        channel: m.channel.clone(),
+                    },
+                });
             }
             (
                 Dialog::Files(d),
@@ -687,7 +1008,7 @@ impl Client {
             Dialog::Groups(d) => (self.groups_view(d, window, cx), 520.),
             Dialog::ChannelSettings(d) => (self.channel_settings_view(d, window, cx), 720.),
             Dialog::ServerSettings(d) => (self.server_settings_view(d, window, cx), 520.),
-            Dialog::Files(d) => (self.files_view(d, cx), 920.),
+            Dialog::Files(d) => (self.files_view(d, window, cx), 920.),
             Dialog::Picture(w) => (self.picture_view(w, cx), 920.),
             Dialog::Settings(d) => (self.settings_view(d, window, cx), 720.),
             Dialog::Emoji(p) => (self.emoji_view(p, window, cx), 0.),
@@ -2106,7 +2427,12 @@ impl Client {
         cx.notify();
     }
 
-    fn files_view(&mut self, d: &FileBrowser, cx: &mut Context<Self>) -> AnyElement {
+    fn files_view(
+        &mut self,
+        d: &FileBrowser,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let th = theme(cx).clone();
         let key = d.server.clone();
         let Some(s) = self.server(&key) else {
@@ -2150,7 +2476,23 @@ impl Client {
                 }
             }
         }
-        folders.sort();
+        for m in &d.made {
+            let mut path = String::new();
+            for part in m.trim_matches('/').split('/').filter(|p| !p.is_empty()) {
+                path.push('/');
+                path.push_str(part);
+                if !folders.contains(&path) {
+                    folders.push(path.clone());
+                }
+            }
+        }
+        // Name by name: sorting whole strings would put `/a-b` between `/a`
+        // and `/a/b`.
+        folders.sort_by(|a, b| a.split('/').cmp(b.split('/')));
+        let can_upload = d.channel.as_deref().is_some_and(|c| {
+            state.channel(c).is_some_and(|c| c.can("attach"))
+                && self.server(&key).is_some_and(|s| s.has("files"))
+        });
         let mut tree = div()
             .id("file-tree")
             .w(px(220.))
@@ -2177,9 +2519,15 @@ impl Client {
                         request: Request::FilesList { channel: c.clone() },
                     });
                     if let Some(Dialog::Files(d)) = &mut this.dialog {
-                        d.channel = Some(c.clone());
-                        d.folder = "/".into();
-                        d.entries.clear();
+                        if d.channel.as_deref() == Some(c.as_str()) {
+                            d.go("/".into());
+                        } else {
+                            d.channel = Some(c.clone());
+                            d.folder = "/".into();
+                            d.entries.clear();
+                            d.made.clear();
+                            d.ask = None;
+                        }
                     }
                     cx.notify();
                 })),
@@ -2201,7 +2549,7 @@ impl Client {
                         .when(chosen, |r| r.bg(th.fill_hover))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(Dialog::Files(d)) = &mut this.dialog {
-                                d.folder = f2.clone();
+                                d.go(f2.clone());
                             }
                             cx.notify();
                         })),
@@ -2253,13 +2601,81 @@ impl Client {
             .flex_col()
             .gap(S1)
             .overflow_y_scroll();
-        if entries.is_empty() {
-            list = list.child(parts::hint(t("files.noneHere"), cx));
+        let subfolders: Vec<String> = folders
+            .iter()
+            .filter(|f| {
+                f.as_str() != "/"
+                    && f.rsplit_once('/')
+                        .map(|(p, _)| if p.is_empty() { "/" } else { p })
+                        == Some(d.folder.as_str())
+            })
+            .cloned()
+            .collect();
+        let uploads: Vec<(String, Progress)> = self
+            .attachments
+            .iter()
+            .filter(|a| {
+                a.server == key
+                    && d.channel.as_deref() == Some(a.channel.as_str())
+                    && a.dir.as_deref() == Some(d.folder.as_str())
+            })
+            .map(|a| (a.name.clone(), a.progress.clone()))
+            .collect();
+        for f in &subfolders {
+            let f2 = f.clone();
+            list = list.child(
+                parts::menu_item(
+                    SharedString::from(format!("fsub-{f}")),
+                    None,
+                    format!("▸ {}", cut(f.rsplit('/').next().unwrap_or(""), 64)),
+                    false,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(Dialog::Files(d)) = &mut this.dialog {
+                        d.go(f2.clone());
+                    }
+                    cx.notify();
+                })),
+            );
+        }
+        for (name, progress) in &uploads {
+            let state = match progress {
+                Progress::Sending { sent, total } if *total > 0 => {
+                    format!("{} %", sent.saturating_mul(100) / total)
+                }
+                _ => "…".into(),
+            };
+            list = list.child(
+                div()
+                    .flex()
+                    .gap(S3)
+                    .p(S2)
+                    .child(icon("upload", px(18.), th.text_3))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(SharedString::from(cut(name, 120))),
+                    )
+                    .child(parts::hint(state, cx)),
+            );
+        }
+        if entries.is_empty() && subfolders.is_empty() && uploads.is_empty() {
+            list = list.child(parts::hint(
+                if d.folder != "/" {
+                    t("files.emptyFolder")
+                } else {
+                    t("files.noneHere")
+                },
+                cx,
+            ));
         }
         for e in entries.into_iter().take(2000) {
             let uploader_rank = state.members.get(&e.uploader).map(|m| m.role);
             let may = e.uploader == me.id || uploader_rank.is_none_or(|r| r < me.role);
-            let from = format!("/{}/{}", e.folder.trim_matches('/'), e.name).replace("//", "/");
+            let from = place_of(e);
+            let (e_rename, e_move) = (e.clone(), e.clone());
             let (k, hash, name) = (key.clone(), e.hash.clone(), e.name.clone());
             let (k2, file, from2, name2) =
                 (key.clone(), e.id.clone(), from.clone(), e.name.clone());
@@ -2329,6 +2745,34 @@ impl Client {
                     .when(may, |r| {
                         r.child(
                             parts::icon_btn(
+                                SharedString::from(format!("fren-{}", e.id)),
+                                "pencil",
+                                false,
+                                cx,
+                            )
+                            .tooltip(tip(t("files.renameTitle")))
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.files_ask(FileAsk::Rename(e_rename.clone()), window, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            parts::icon_btn(
+                                SharedString::from(format!("fmove-{}", e.id)),
+                                "file",
+                                false,
+                                cx,
+                            )
+                            .tooltip(tip(t("files.moveTo")))
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.files_ask(FileAsk::Move(e_move.clone()), window, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            parts::icon_btn(
                                 SharedString::from(format!("fdel-{}", e.id)),
                                 "trash",
                                 false,
@@ -2358,13 +2802,48 @@ impl Client {
                     }),
             );
         }
+        let path = d
+            .channel
+            .as_deref()
+            .and_then(|c| state.channel(c))
+            .map(|c| format!("#{} {}", cut(&c.name, 48), cut(&d.folder, 120)))
+            .unwrap_or_default();
+        let mut top = div().flex().items_center().gap(S2).child(sorts).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_color(th.text_3)
+                .child(SharedString::from(path)),
+        );
+        if d.channel.is_some() {
+            top = top.child(
+                parts::small_btn("files-new-folder", t("files.newFolder"), Kind::Plain, cx)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.files_ask(FileAsk::Folder(None), window, cx)
+                    })),
+            );
+        }
+        if can_upload {
+            top = top.child(
+                parts::small_btn("files-upload", t("files.upload"), Kind::Plain, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.files_upload_pick(cx))),
+            );
+        }
+        let ask = d
+            .ask
+            .as_ref()
+            .map(|a| self.files_ask_view(&a.0, &a.1, &folders, d, window, cx));
         div()
             .flex()
             .flex_col()
             .gap(S4)
             .h(px(600.))
             .child(self.title(title, cx))
-            .child(sorts)
+            .child(top)
+            .children(ask)
             .child(
                 div()
                     .flex_1()
@@ -2668,5 +3147,66 @@ fn describe(e: &AuditEntry, name_of: &dyn Fn(&str) -> String) -> String {
             None => t("dialogs.audit.messageDeleteSomeone"),
         },
         other => cut(other, 32),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_names_and_folders_follow_the_servers_rule() {
+        assert!(valid_file_name("map.png"));
+        for bad in ["", ".", "..", "a/b", "a\\b", "a\nb", &"x".repeat(256)] {
+            assert!(!valid_file_name(bad), "{bad:?}");
+        }
+        assert!(valid_folder("/"));
+        assert!(valid_folder("/maps/old"));
+        assert!(valid_folder(&format!("/{}", ["a"; 8].join("/"))));
+        for bad in [
+            "",
+            "maps",
+            "/maps/",
+            "//",
+            "/a/../b",
+            &format!("/{}", ["a"; 9].join("/")),
+            &format!("/{}", "x".repeat(65)),
+        ] {
+            assert!(!valid_folder(bad), "{bad:?}");
+        }
+        assert_eq!(join_folder("/", "maps"), "/maps");
+        assert_eq!(join_folder("/maps", "old"), "/maps/old");
+    }
+
+    #[test]
+    fn a_file_is_named_where_it_is() {
+        let entry = |folder: &str| FileEntry {
+            id: "f".into(),
+            folder: folder.into(),
+            name: "map.png".into(),
+            hash: String::new(),
+            thumb: None,
+            size: 1,
+            mime: String::new(),
+            uploader: String::new(),
+            ts: 0,
+            msg: String::new(),
+        };
+        assert_eq!(place_of(&entry("/")), "/map.png");
+        assert_eq!(place_of(&entry("")), "/map.png");
+        assert_eq!(place_of(&entry("/maps")), "/maps/map.png");
+    }
+
+    #[test]
+    fn a_new_folder_left_empty_is_let_go_of() {
+        let mut d = FileBrowser::new("s".into(), Some("c".into()));
+        d.made.push("/new".into());
+        d.go("/new".into());
+        d.made.push("/new/deeper".into());
+        d.go("/new/deeper".into());
+        // Going deeper keeps the folder above.
+        assert!(d.made.contains(&"/new".to_string()));
+        d.go("/".into());
+        assert!(!d.made.contains(&"/new/deeper".to_string()));
     }
 }

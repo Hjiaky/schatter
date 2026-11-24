@@ -635,12 +635,12 @@ async fn the_program_from_the_outside() {
     // default is no larger than 1920 × 1080.
     assert_eq!((last.width, last.height), (1600, 1000));
     // What is on it is the program's own window: the left column has the
-    // colour of its panel.
+    // colour of its panel, above the voice panel at its foot.
     let at = |x: u32, y: u32| {
         let i = ((y * last.width + x) * 4) as usize;
         (last.bgra[i + 2], last.bgra[i + 1], last.bgra[i])
     };
-    let panel = at(200, 600);
+    let panel = at(200, 400);
     assert!(
         close(panel, (0x20, 0x1f, 0x1c), 14),
         "the panel came out as {panel:?}"

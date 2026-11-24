@@ -321,6 +321,9 @@ pub struct Attachment {
     pub name: String,
     pub progress: Progress,
     pub spoiler: bool,
+    /// Put into this folder from the file browser, with a message of its
+    /// own, rather than waiting in the composer.
+    pub dir: Option<String>,
 }
 
 pub struct Client {
@@ -739,6 +742,7 @@ impl Client {
             Some(Dialog::ServerSettings(d)) => vec![d.name.clone()],
             Some(Dialog::Settings(d)) => vec![d.name.clone()],
             Some(Dialog::Emoji(p)) => vec![p.search.clone()],
+            Some(Dialog::Files(d)) => d.ask.iter().map(|a| a.1.clone()).collect(),
             _ => Vec::new(),
         }
     }
@@ -868,6 +872,7 @@ impl Client {
                 if let Some(a) = self.attachments.iter_mut().find(|a| a.local == local) {
                     a.progress = progress;
                 }
+                self.folder_uploads_done();
             }
             Update::Saved { name, error } => match error {
                 None => self.say_notice(tp("native.saved", &[("name", &cut(&name, 100))])),
@@ -1504,7 +1509,12 @@ impl Client {
         self.trace(|| format!("dialog {}", dialog.name()));
         self.menu = None;
         self.dialog = Some(dialog);
-        // Its fields in the colours of the theme.
+        self.style_dialog_fields(cx);
+        cx.notify();
+    }
+
+    /// The fields of the dialog in the colours of the theme.
+    pub(super) fn style_dialog_fields(&mut self, cx: &mut Context<Self>) {
         let th = theme(cx).clone();
         let style = schatter_input::InputStyle {
             text: th.text,
@@ -1515,7 +1525,6 @@ impl Client {
         for field in self.dialog_fields() {
             field.update(cx, |f, cx| f.set_style(style.clone(), cx));
         }
-        cx.notify();
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {

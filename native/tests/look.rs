@@ -12,10 +12,11 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
-use schatter_core::wire::{Action, ChannelKind, Frame};
+use schatter_core::wire::{Action, ChannelKind, Frame, Request, Role};
 use schatter_core::{Event, Identity, Options, Session};
 use schatter_server::Server;
 use schatter_server::config::Config;
+use sha2::{Digest, Sha256};
 
 async fn server(dir: std::path::PathBuf, name: &str) -> (String, Option<String>) {
     let args = [
@@ -294,6 +295,92 @@ async fn the_window_with_something_in_it() {
     click(300, 104);
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot("look-9-menu");
+    xdotool(&["key", "Escape"]);
+
+    // Files: Mo is made a moderator of Harbour, Ines puts a file there,
+    // and Mo makes a folder in the file browser and moves the file into it.
+    let ines = Identity::generate("Ines").unwrap();
+    let mut options = Options::new(&url);
+    options.invite = Some(invite.clone());
+    let (mut ines_session, _) = Session::connect(&ines, &options).await.unwrap();
+    session
+        .act(&Action::Role {
+            user: mo_id.clone(),
+            role: Role::Mod,
+        })
+        .await
+        .unwrap();
+    let body = b"A map of the harbour, drawn by hand.";
+    let hash: String = Sha256::digest(body)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    ines_session
+        .request(Request::FileBegin {
+            id: schatter_core::new_id().unwrap(),
+            channel: general.clone(),
+            size: body.len() as u64,
+            sha256: hash.clone(),
+        })
+        .await
+        .unwrap();
+    let ticket = wait(&mut ines_session, "a ticket", |f| match f {
+        Frame::FileTicket { url, .. } => Some(url.clone()),
+        _ => None,
+    })
+    .await;
+    let put = schatter_core::http::put(
+        &url,
+        &format!("{ticket}?at=0"),
+        "application/octet-stream",
+        body,
+        &schatter_core::http::Limits::new(4096, Duration::from_secs(20)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(put.status, 201);
+    let meta = format!(
+        r#"{{"files":[{{"h":"{hash}","n":"harbour.txt","s":{},"m":"text/plain"}}]}}"#,
+        body.len()
+    );
+    ines_session.say(&general, "", Some(&meta)).await.unwrap();
+    click(131, 110);
+    app.expect("the file", |l| l.contains("Ines signed")).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    xdotool(&["mousemove", "230", "192"]);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-10-hover");
+    click(391, 192);
+    app.expect("the file browser", |l| l == "TRACE dialog files")
+        .await;
+    app.expect("the file", |l| l == "TRACE files /harbour.txt")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-11-files");
+    click(1113, 274);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    xdotool(&["type", "--delay", "10", "maps"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    screenshot("look-12-new-folder");
+    xdotool(&["key", "Return"]);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-13-in-folder");
+    // Left empty, the folder goes; a file is moved into a new one instead.
+    click(473, 328);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    click(1167, 342);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-14-move");
+    click(462, 408);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    xdotool(&["type", "--delay", "10", "maps"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    screenshot("look-14b-move-folder");
+    xdotool(&["key", "Return"]);
+    app.expect("the file, moved", |l| l == "TRACE files /maps/harbour.txt")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    screenshot("look-15-moved");
     xdotool(&["key", "Escape"]);
 }
 

@@ -22,6 +22,7 @@ use super::theme::*;
 use super::{Attachment, Client, Pending, cut, pings, time};
 use crate::fetch::{MetaFile, Progress, Upload, Wanted};
 use crate::net::Cmd;
+use crate::net::Key;
 
 /// A line of the message list, ready to draw.
 #[derive(Clone)]
@@ -594,7 +595,7 @@ impl Client {
         let done: Vec<MetaFile> = self
             .attachments
             .iter()
-            .filter(|a| a.server == key && a.channel == channel)
+            .filter(|a| a.server == key && a.channel == channel && a.dir.is_none())
             .filter_map(|a| match &a.progress {
                 Progress::Done(f) => Some(MetaFile {
                     sp: a.spoiler,
@@ -606,6 +607,7 @@ impl Client {
         let waiting = self.attachments.iter().any(|a| {
             a.server == key
                 && a.channel == channel
+                && a.dir.is_none()
                 && matches!(a.progress, Progress::Sending { .. })
         });
         if waiting {
@@ -713,7 +715,7 @@ impl Client {
             meta,
         });
         self.attachments
-            .retain(|a| !(a.server == key && a.channel == channel));
+            .retain(|a| !(a.server == key && a.channel == channel && a.dir.is_none()));
         self.replying = None;
         self.mention = None;
         self.rebuild();
@@ -978,7 +980,7 @@ impl Client {
             let here = self
                 .attachments
                 .iter()
-                .filter(|a| a.server == key && a.channel == channel)
+                .filter(|a| a.server == key && a.channel == channel && a.dir.is_none())
                 .count();
             if here >= limit {
                 self.say_notice(tn("chat.filesMost", limit as i64, &[]));
@@ -999,6 +1001,7 @@ impl Client {
                 name,
                 progress: Progress::Sending { sent: 0, total: 0 },
                 spoiler: false,
+                dir: None,
             });
             self.send(Cmd::Upload(Upload {
                 local,
@@ -1009,6 +1012,116 @@ impl Client {
             }));
         }
         cx.notify();
+    }
+
+    /// Files put into a folder from the file browser: sent at once, and
+    /// announced by a message of their own when all of them are there.
+    pub(super) fn upload_into(
+        &mut self,
+        server: Key,
+        channel: String,
+        dir: String,
+        paths: Vec<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        // As many as wait in a composer, at most, at a time.
+        const MOST: usize = 50;
+        for path in paths {
+            if self.attachments.iter().filter(|a| a.dir.is_some()).count() >= MOST {
+                self.say_notice(tn("chat.filesMost", MOST as i64, &[]));
+                break;
+            }
+            let local = self.next_local;
+            self.next_local += 1;
+            let name = crate::fetch::safe_name(
+                &path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            );
+            self.attachments.push(Attachment {
+                local,
+                server: server.clone(),
+                channel: channel.clone(),
+                name,
+                progress: Progress::Sending { sent: 0, total: 0 },
+                spoiler: false,
+                dir: Some(dir.clone()),
+            });
+            self.send(Cmd::Upload(Upload {
+                local,
+                server: server.clone(),
+                channel: channel.clone(),
+                path,
+                strip_location: self.prefs.strip_location,
+            }));
+        }
+        cx.notify();
+    }
+
+    /// When every file going into a folder is there or has failed: the
+    /// messages that announce them, as many files each as the server takes.
+    pub(super) fn folder_uploads_done(&mut self) {
+        let mut groups: Vec<(Key, String, String)> = Vec::new();
+        for a in &self.attachments {
+            if let Some(dir) = &a.dir {
+                let g = (a.server.clone(), a.channel.clone(), dir.clone());
+                if !groups.contains(&g) {
+                    groups.push(g);
+                }
+            }
+        }
+        for (server, channel, dir) in groups {
+            let mine = |a: &Attachment| {
+                a.server == server && a.channel == channel && a.dir.as_deref() == Some(dir.as_str())
+            };
+            if self
+                .attachments
+                .iter()
+                .any(|a| mine(a) && matches!(a.progress, Progress::Sending { .. }))
+            {
+                continue;
+            }
+            let mut done: Vec<MetaFile> = Vec::new();
+            let mut problems = Vec::new();
+            for a in self.attachments.iter().filter(|a| mine(a)) {
+                match &a.progress {
+                    // One upload backs one attachment: the same bytes twice
+                    // would fail the whole message.
+                    Progress::Done(f) if done.iter().any(|d| d.h == f.h) => {
+                        problems.push(t("files.duplicate"))
+                    }
+                    Progress::Done(f) => done.push(f.clone()),
+                    Progress::Failed(why) => problems.push(format!("{}: {why}", cut(&a.name, 80))),
+                    Progress::Sending { .. } => {}
+                }
+            }
+            self.attachments.retain(|a| !mine(a));
+            for p in problems {
+                self.say_notice(p);
+            }
+            let Some(s) = self.server(&server) else {
+                continue;
+            };
+            let most = s
+                .state
+                .as_ref()
+                .map_or(10, |st| st.server.limits.files_per_msg)
+                .max(1);
+            for batch in done.chunks(most) {
+                let meta = json!({ "files": batch, "dir": dir }).to_string();
+                let Ok(id) = schatter_core::new_id() else {
+                    continue;
+                };
+                self.send(Cmd::Say {
+                    server: server.clone(),
+                    channel: channel.clone(),
+                    id,
+                    text: String::new(),
+                    meta: Some(meta),
+                });
+            }
+        }
     }
 
     fn pick_files(&mut self, cx: &mut Context<Self>) {
@@ -1339,7 +1452,7 @@ impl Client {
         let here: Vec<(u64, String, Progress, bool)> = self
             .attachments
             .iter()
-            .filter(|a| a.server == key && a.channel == channel)
+            .filter(|a| a.server == key && a.channel == channel && a.dir.is_none())
             .map(|a| (a.local, a.name.clone(), a.progress.clone(), a.spoiler))
             .collect();
         if !here.is_empty() {
@@ -1446,7 +1559,7 @@ impl Client {
         let has_files = self
             .attachments
             .iter()
-            .any(|a| a.server == key && a.channel == channel);
+            .any(|a| a.server == key && a.channel == channel && a.dir.is_none());
         let field = self.composer.clone();
         let _ = label;
         footer.child(
