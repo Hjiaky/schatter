@@ -40,7 +40,7 @@ import {
   type VoiceState,
 } from './protocol';
 import { parseMetaFiles, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
-import { loadJson, randomHex, saveJson, ulid } from './util';
+import { forgetJson, loadJson, randomHex, saveJson, ulid } from './util';
 import { t, tn } from './i18n.svelte';
 
 export interface UiMessage extends Message {
@@ -1144,6 +1144,7 @@ export class ServerConn {
     this.lastRead = read;
     this.mentions = mentions;
     if (dirty) this.saveRead();
+    if (this.has('archive')) this.moveArchive(proven);
 
     if (!this.channel(this.activeChannel) || this.channel(this.activeChannel)?.kind === 'voice') {
       this.activeChannel = this.textChannels[0]?.id ?? null;
@@ -1155,6 +1156,23 @@ export class ServerConn {
     }
     this.hooks.onInfo(this);
     if (!resync) this.hooks.onReady(this);
+  }
+
+  /**
+   * Clients before the archive was kept on the server put conversations away in this browser,
+   * under the server's id (or its address before that was known). They are put away on the
+   * server once, as there, but what is unread stays out; the old key goes then.
+   */
+  private moveArchive(serverId: string): void {
+    for (const key of [`schatter.archived.${serverId}`, `schatter.archived.${this.base}`]) {
+      const ids = loadJson<unknown>(key, null);
+      if (!Array.isArray(ids)) continue;
+      for (const id of ids) {
+        const c = typeof id === 'string' ? this.channel(id) : undefined;
+        if (c?.kind === 'dm' && c.archived == null && !this.isUnread(c)) this.setArchived(c.id, true);
+      }
+      forgetJson(key);
+    }
   }
 
   private toUi(m: Message, verified: boolean | null = null): UiMessage {

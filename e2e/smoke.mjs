@@ -781,6 +781,42 @@ try {
   for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
   step('the archive is kept over a reload, open as it was left, and a conversation is taken out of it by hand');
 
+  // Clients before kept the archive in the browser, and the folded list as `dmFolded`.
+  // What is unread is not put away, so the conversation is read first, as far as the server knows.
+  await gus.getByTestId(`dm-${oliviaId}`).click();
+  await say(gus, 'Still here.');
+  await gus.getByTestId('channel-general').click();
+  await gusRow.click();
+  await messageRow(olivia, 'Still here.').waitFor();
+  const readTo = await olivia.evaluate((id) => window.__schatter.active.channel(id).last_seq, conversation);
+  await waitFor('the server to know it is read', () =>
+    olivia.received.some((frame) => frame.includes(`"t":"read","channel":"${conversation}","seq":${readTo}`)) || null);
+  await olivia.getByTestId('channel-general').click();
+  const oldKey = await olivia.evaluate((gus) => {
+    const conn = window.__schatter.active;
+    const key = `schatter.archived.${conn.info.id}`;
+    localStorage.setItem(key, JSON.stringify([conn.channels.find((c) => c.peer === gus).id]));
+    return key;
+  }, gusId);
+  await olivia.reload();
+  await olivia.getByTestId('composer').waitFor();
+  await archiveFold.waitFor();
+  if ((await dmsFold.count()) !== 0) throw new Error('a conversation archived in the browser is not archived on the server');
+  if ((await olivia.evaluate((key) => localStorage.getItem(key), oldKey)) !== null) throw new Error('the old archive is kept');
+  // Open as it was left above.
+  await olivia.getByTestId(`dm-unarchive-${gusId}`).click();
+  await archiveFold.waitFor({ state: 'detached' });
+  await olivia.evaluate(() => {
+    const { dmsFolded, ...rest } = JSON.parse(localStorage.getItem('schatter.settings') ?? '{}');
+    localStorage.setItem('schatter.settings', JSON.stringify({ ...rest, dmFolded: true }));
+  });
+  await olivia.reload();
+  await olivia.getByTestId('composer').waitFor();
+  await folded(dmsFold, true);
+  await dmsFold.click();
+  await folded(dmsFold, false);
+  step('the archive and the folded list of a client from before carry over');
+
   // Pictures and who is connected how.
   const dot = {
     name: 'dot.png',

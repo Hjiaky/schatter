@@ -158,6 +158,8 @@ function load(): SettingsData {
   // Whoever folded the member list while that was kept under its own key keeps it folded. The
   // old key goes once the settings are stored with what it said (`save`).
   if (stored.membersFolded === undefined && loadJson<unknown>(OLD_MEMBERS_KEY, true) === false) data.membersFolded = true;
+  // The folded direct messages were stored as `dmFolded` before.
+  if (stored.dmsFolded === undefined && (stored as { dmFolded?: unknown }).dmFolded === true) data.dmsFolded = true;
   // Before games had a frame rate of their own, a share that stays smooth used the one there was:
   // whoever picked it keeps it.
   if (stored.screenGameFps === undefined && stored.screenHint === 'motion' && stored.screenFps) {
