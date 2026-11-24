@@ -3848,6 +3848,74 @@ async fn info_without_packages_has_no_desktop() {
     );
 }
 
+#[tokio::test]
+async fn a_server_told_to_list_fewer_features_says_less_and_does_the_same() {
+    // The list is the same wherever the server describes itself, in the
+    // server's own order whatever order the option named.
+    let (server, mut owner, ready, mut others) =
+        server_with_args(&["--only-features=edit,act"], &["Mo"]).await;
+    let mut mo = others.pop().unwrap();
+    let listed = json!(["act", "edit"]);
+    assert_eq!(ready["server"]["features"], listed);
+    let (_, body) = http_get(&server, "/api/info").await;
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(info["features"], listed);
+    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{}/ws", server.addr))
+        .await
+        .unwrap();
+    let mut knocking = Client {
+        ws,
+        key: new_key(),
+        id: String::new(),
+        server_id: String::new(),
+    };
+    knocking
+        .send(json!({"t": "hello", "nonce": auth::random_hex::<32>()}))
+        .await;
+    assert_eq!(knocking.recv().await["server"]["features"], listed);
+    owner
+        .acted(json!({"k": "server_update", "name": "Older"}))
+        .await;
+    assert_eq!(mo.recv_t("server").await["server"]["features"], listed);
+
+    // A client that does not keep to the list finds the server it would
+    // find without the option. What is not listed is still answered:
+    mo.send(json!({"t": "presence_get", "user": owner.id}))
+        .await;
+    assert_eq!(mo.recv_t("presence").await["presence"]["devices"], 1);
+    // and still under the rules that hold for it. Leaving a feature out of
+    // the list gives nobody anything.
+    mo.send(json!({"t": "acl_get", "channel": ""})).await;
+    assert_eq!(mo.recv_t("error").await["code"], "forbidden");
+    assert_eq!(
+        mo.refused(json!({"k": "channel_create", "name": "mine", "kind": "text"}))
+            .await,
+        "forbidden"
+    );
+    // Nor does a server that lists nothing take what servers took before
+    // there were signed actions.
+    let (_bare, mut alone, ready, _) = server_with_args(&["--only-features=none"], &[]).await;
+    assert_eq!(ready["server"]["features"], json!([]));
+    alone.send(json!({"t": "invite_create"})).await;
+    assert_eq!(alone.recv_t("error").await["code"], "unsupported");
+
+    // A name the server does not know is refused before anything is made:
+    // the test that named it would otherwise test nothing.
+    let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    let refused = Server::bind(Config::parse_from([
+        "schatter".to_owned(),
+        "--listen=127.0.0.1:0".to_owned(),
+        format!("--data-dir={}", dir.display()),
+        "--only-features=act,polls".to_owned(),
+    ]))
+    .await;
+    match refused {
+        Ok(_) => panic!("a server started with a feature it does not have"),
+        Err(e) => assert!(e.to_string().contains("polls"), "{e}"),
+    }
+    assert!(!dir.exists());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn desktop_download_refuses_a_replaced_file() {

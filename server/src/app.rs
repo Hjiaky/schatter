@@ -440,6 +440,7 @@ impl App {
                 .iter()
                 .copied()
                 .chain(self.desktop.is_some().then_some("desktop"))
+                .filter(|f| self.cfg.lists(f))
                 .collect(),
             limits: proto::limits(&self.cfg),
             icon: hub.icon.clone(),

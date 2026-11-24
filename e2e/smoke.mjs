@@ -13,21 +13,10 @@
 // client built (pnpm --dir client build). SCHATTER_BIN picks the binary;
 // by default the release build is used if there is one, else the debug build.
 
-import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { fan, mix, sentence, typing, wav } from '../client/scripts/sounds.mjs';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
-
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const binary =
-  process.env.SCHATTER_BIN ??
-  ['release', 'debug'].map((profile) => join(root, 'target', profile, 'schatter')).find(existsSync);
-if (!binary) throw new Error('No server binary found. Run `cargo build` first.');
+import { mkdirSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fan, mix, sentence, typing } from '../client/scripts/sounds.mjs';
+import { askForHandle, chromium, connected, enter, hears, loudness, messageRow, microphone, say, soundDir, startServer, step, steps, waitFor } from './common.mjs';
 
 const shotsAt = process.argv.indexOf('--shots');
 const shots = shotsAt > 0 ? resolve(process.argv[shotsAt + 1]) : null;
@@ -43,54 +32,17 @@ const wearTheme = (context) =>
     if (!localStorage.getItem('schatter.settings')) localStorage.setItem('schatter.settings', JSON.stringify({ theme: id }));
   }, theme);
 
-// The app puts a handle on itself (`window.__schatter`) only on a page that asks for it before
-// it loads. The pages this test reads state from ask; the others show that nobody else gets one.
-const askForHandle = (context) =>
-  context.addInitScript(() => {
-    window.__schatterTest = true;
-  });
+const server = startServer(['--name', 'Still Water']);
+const { port } = server;
 
-const port = 20000 + Math.floor(Math.random() * 20000);
-const dataDir = mkdtempSync(join(tmpdir(), 'schatter-e2e-'));
-const server = spawn(
-  binary,
-  ['--listen', `127.0.0.1:${port}`, '--data-dir', dataDir, '--name', 'Still Water'],
-  { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, NO_COLOR: '1' } },
-);
-let serverLog = '';
-server.stdout.on('data', (d) => (serverLog += d));
-server.stderr.on('data', (d) => (serverLog += d));
-
-// What the browsers hear as their microphone. Chromium's own stand-in is a
-// beep, and the voice gate rightly takes a beep for noise; so one browser gets
-// made-up speech (with pauses too short for anyone to count as silent) and
-// another one made-up typing in a room with a fan.
-const soundDir = mkdtempSync(join(tmpdir(), 'schatter-e2e-sound-'));
-const microphone = (name, samples) => {
-  const file = join(soundDir, name);
-  writeFileSync(file, wav(samples));
-  return ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${file}`];
-};
+// One browser gets made-up speech for its microphone (with pauses too short
+// for anyone to count as silent) and another one made-up typing in a room
+// with a fan.
 const speaking = microphone('speech.wav', sentence(-26, 1, 0.2).samples);
 const typingKeys = microphone('typing.wav', mix(typing(12, 6, -20), fan(12, -55)));
 
 let browser;
 let typist;
-const steps = [];
-const step = (name) => {
-  steps.push(name);
-  console.log(`  ✓ ${name}`);
-};
-
-async function waitFor(what, fn, timeout = 15000) {
-  const start = Date.now();
-  for (;;) {
-    const value = await fn();
-    if (value) return value;
-    if (Date.now() - start > timeout) throw new Error(`Timed out waiting for ${what}`);
-    await new Promise((r) => setTimeout(r, 100));
-  }
-}
 
 async function person(name, url, viewport = { width: 1280, height: 800 }, from = browser) {
   const context = await from.newContext({
@@ -100,65 +52,9 @@ async function person(name, url, viewport = { width: 1280, height: 800 }, from =
     // A picture shows things as they come to rest, not halfway through a fade.
     reducedMotion: shots ? 'reduce' : 'no-preference',
   });
-  // Headless browsers have no screen to capture; stand in a moving picture
-  // with sound for it.
-  await context.addInitScript(fakeScreenCapture);
-  await askForHandle(context);
   await wearTheme(context);
-  const page = await context.newPage();
-  // What the page sends the server, to tell what it asks for and when.
-  page.sent = [];
-  page.on('websocket', (ws) => ws.on('framesent', (f) => page.sent.push(String(f.payload))));
-  page.on('pageerror', (e) => {
-    throw new Error(`[${name}] page error: ${e.message}`);
-  });
-  await page.goto(url);
-  await page.getByTestId('name-input').fill(name);
-  await page.getByTestId('name-submit').click();
-  await page.getByTestId('composer').waitFor();
-  return page;
+  return enter(context, name, url);
 }
-
-function fakeScreenCapture() {
-  navigator.mediaDevices.getDisplayMedia = async () => {
-    const canvas = document.createElement('canvas');
-    canvas.width = 1280;
-    canvas.height = 720;
-    const g = canvas.getContext('2d');
-    let frame = 0;
-    setInterval(() => {
-      frame++;
-      g.fillStyle = '#2b3a36';
-      g.fillRect(0, 0, 1280, 720);
-      g.fillStyle = '#d9d2bf';
-      g.beginPath();
-      g.arc(640 + 260 * Math.cos(frame / 40), 330 + 90 * Math.sin(frame / 40), 70, 0, 7);
-      g.fill();
-      g.font = '40px system-ui, sans-serif';
-      g.fillText('a shared screen', 500, 600);
-    }, 33);
-    const stream = canvas.captureStream(30);
-    // The sound is on the left only, to tell whether both channels arrive.
-    const audio = new AudioContext();
-    const tone = audio.createOscillator();
-    const left = audio.createChannelMerger(2);
-    const out = audio.createMediaStreamDestination();
-    out.channelCount = 2;
-    tone.connect(left, 0, 0);
-    left.connect(out);
-    tone.start();
-    stream.addTrack(out.stream.getAudioTracks()[0]);
-    return stream;
-  };
-}
-
-async function say(page, text) {
-  await page.getByTestId('composer').fill(text);
-  await page.getByTestId('composer').press('Enter');
-}
-
-const messageRow = (page, text) =>
-  page.locator('[data-testid="message"]', { hasText: text }).first();
 
 async function shot(page, name) {
   if (shots) await page.screenshot({ path: join(shots, `${name}.png`) });
@@ -167,11 +63,11 @@ async function shot(page, name) {
 try {
   const claimLink = await waitFor(
     'the claim link',
-    () => serverLog.match(/https?:\/\/\S+#claim=\S+/)?.[0],
+    () => server.log.match(/https?:\/\/\S+#claim=\S+/)?.[0],
   );
   browser = await chromium.launch({ args: speaking });
 
-  // --- claiming and inviting -------------------------------------------
+  // Claiming and inviting.
   const olivia = await person('Olivia', claimLink);
   step('first visitor claims the server with the link from the log');
 
@@ -244,7 +140,7 @@ try {
   const gus = await person('Gus', inviteLink);
   step('a guest joins through the invite link');
 
-  // --- text --------------------------------------------------------------
+  // Text.
   await say(olivia, 'Morning. The water is calm today.');
   await messageRow(gus, 'The water is calm today').waitFor();
   await say(gus, 'Then let us not disturb it.');
@@ -313,7 +209,7 @@ try {
   await messageRow(gus, 'Noted.').getByTestId('reply-quote').filter({ hasText: 'Olivia: Some plain words.' }).waitFor();
   step('an edit replaces the text everywhere and verifies');
 
-  // --- files --------------------------------------------------------------
+  // Files.
   const png = Buffer.from(
     await olivia.evaluate(async () => {
       const c = document.createElement('canvas');
@@ -427,7 +323,7 @@ try {
   await messageRow(gus, 'Once.').getByTestId('file-tile').waitFor();
   step('the same file added twice is attached once');
 
-  // --- file browser -------------------------------------------------------
+  // File browser.
   await gus.getByTestId('server-menu').click();
   await gus.getByTestId('menu-notifications').waitFor();
   if ((await gus.getByTestId('open-files').count()) !== 0) throw new Error('a plain member is offered the file browser');
@@ -599,7 +495,7 @@ try {
   const userId = (page) => page.evaluate(() => window.__schatter.identity.pub);
   const [oliviaId, gusId] = [await userId(olivia), await userId(gus)];
 
-  // --- a server that lies -------------------------------------------------
+  // A server that lies.
   // Gus in another window, with what the server sends changed on the way. `lie` gets every
   // frame and rewrites it, and may take its time; the client has to tell by itself.
   const liedTo = async (lie) => {
@@ -715,7 +611,7 @@ try {
   await inflated.context().close();
   step('reactions a server made up are marked as its word, and gone once the signed ones are counted');
 
-  // --- a private channel --------------------------------------------------
+  // A private channel.
   await olivia.getByTestId('server-menu').click();
   await olivia.getByTestId('menu-groups').click();
   await olivia.getByTestId('group-name').fill('crew');
@@ -766,7 +662,11 @@ try {
   await messageRow(olivia, 'Held back for').locator('.at.me').waitFor();
   step('a mention picked in a draft is still one after a message sent in another channel');
 
-  // --- a direct message ---------------------------------------------------
+  // A direct message.
+  // A third person is there before it is written, connected like the two: what they say to
+  // each other must not reach her.
+  const mei = await person('Mei', inviteLink);
+  const meiId = await userId(mei);
   await gus.getByTestId(`member-${oliviaId}`).click();
   await gus.getByTestId('member-message').click();
   await gus.getByTestId('channel-title').filter({ hasText: 'Olivia' }).waitFor();
@@ -782,10 +682,22 @@ try {
   await messageRow(gus, 'Heard.').waitFor();
   await olivia.getByTestId('dm-badge').waitFor({ state: 'detached' });
   await shot(gus, 'direct-message');
+  // Mei asks the server something now. Its answer comes after everything it sent her before,
+  // so by then whatever she was sent because of the conversation has arrived.
+  const conversation = await gus.evaluate(() => window.__schatter.active.activeChannel);
+  const answers = () => mei.received.filter((frame) => JSON.parse(frame).t === 'members').length;
+  const answersBefore = answers();
+  await mei.evaluate(() => window.__schatter.active.send({ t: 'members_get', ids: [] }));
+  await waitFor('the server to answer Mei', () => answers() > answersBefore);
+  const leaked = mei.received.find((frame) => [conversation, 'Psst, only for you.', 'Heard.'].some((part) => frame.includes(part)));
+  if (leaked) throw new Error(`a direct message between two others was sent to a third: ${leaked.slice(0, 300)}`);
+  if ((await mei.locator('[data-testid^="dm-"]').count()) > 0 || (await messageRow(mei, 'Psst, only for you.').count()) > 0) {
+    throw new Error('a third person is shown a conversation between two others');
+  }
   for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
-  step('a direct message reaches the other person and nobody else is shown it');
+  step('a direct message reaches the other person; a third who is connected is sent nothing of it and shown nothing of it');
 
-  // --- putting conversations away, and folding the lists ------------------
+  // Putting conversations away, and folding the lists.
   const gusRow = olivia.getByTestId(`dm-${gusId}`);
   const dmsFold = olivia.getByTestId('dms-fold');
   const archiveFold = olivia.getByTestId('archive-fold');
@@ -869,13 +781,7 @@ try {
   for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
   step('the archive is kept over a reload, open as it was left, and a conversation is taken out of it by hand');
 
-  // --- voice -------------------------------------------------------------
-  const connected = (page) =>
-    page.locator('[data-testid="voice-panel"][data-status="connected"]').waitFor();
-  const hears = (page, id) =>
-    page.locator(`[data-testid="voice-user-${id}"][data-speaking="true"]`).waitFor();
-
-  // --- pictures and who is connected how ---------------------------------
+  // Pictures and who is connected how.
   const dot = {
     name: 'dot.png',
     mimeType: 'image/png',
@@ -1124,7 +1030,7 @@ try {
   await hears(olivia, gusId);
   step('the voice gate cuts what is below the threshold and lets speech through');
 
-  // --- soundboard ----------------------------------------------------------
+  // Soundboard.
   // A few seconds of a 440 Hz tone as a WAV file.
   const tone = (name, seconds) => {
     const rate = 8000;
@@ -1182,8 +1088,6 @@ try {
   await hears(olivia, gusId);
   step('a sound of one\'s own, kept in the browser, plays the same way');
 
-  const mei = await person('Mei', inviteLink);
-  const meiId = await userId(mei);
   await mei.getByTestId('channel-Lounge').click();
   await connected(mei);
   await hears(mei, oliviaId);
@@ -1197,7 +1101,7 @@ try {
   await shot(olivia, 'main');
   await shot(mei, 'main-member');
 
-  // --- screen sharing ---------------------------------------------------
+  // Screen sharing.
   const tile = (page, id) => page.getByTestId(`screen-tile-${id}`);
   const playing = (page, id) =>
     waitFor('the shared screen to play', () =>
@@ -1449,7 +1353,7 @@ try {
   await olivia.getByTestId('share-preview').waitFor({ state: 'detached' });
   step('stopping the share removes it for everyone; voice continues');
 
-  // --- listen only --------------------------------------------------------
+  // Listen only.
   // Mei shares; then only the crew may speak in the Lounge, and she is not in it.
   const speakIn = async (testId) => {
     await olivia.getByTestId('channel-Lounge').hover();
@@ -1495,11 +1399,27 @@ try {
   if ((await tabIcon(mei)) !== '/favicon-live.svg') throw new Error('no red dot on the tab icon when allowed to speak again');
   step('someone a channel lets only listen is told so, as are the others; their share ends and nothing pretends to send');
 
+  // What the two others receive of Gus, counted by their browsers where his voice is decoded.
+  // The mark at his name is no measure: it goes quiet on the server's word that he is muted,
+  // whether or not his voice still arrives.
+  const fromGus = (ms) => Promise.all([olivia, mei].map((page) => loudness(page, gusId, ms)));
+  const spoken = await waitFor('Gus to be heard before he mutes', async () => {
+    const levels = await fromGus(1500);
+    return levels.every((level) => level > 0.05) ? levels : null;
+  });
   await gus.getByTestId('voice-mute').click();
   await olivia
     .locator(`[data-testid="voice-user-${gusId}"][data-speaking="false"]`)
     .waitFor();
   if ((await tabIcon(gus)) !== '/favicon.svg') throw new Error('red dot on the tab icon while muted');
+  // A second for what was on its way, then two in which nothing may arrive but silence: his
+  // track is still there and still played, a thousand times quieter than speech at the most.
+  await olivia.waitForTimeout(1000);
+  const muted = await fromGus(2000);
+  if (muted.includes(null)) throw new Error(`Gus is muted and one of the others no longer plays his track at all, so nothing was measured: ${muted}`);
+  if (muted.some((level) => level > 0.001)) {
+    throw new Error(`Gus is muted and the others still receive sound from him: ${muted} (speaking: ${spoken})`);
+  }
   step('muting stops the audio for everyone else');
 
   await mei.getByTestId('voice-leave').click();
@@ -1515,7 +1435,7 @@ try {
   await mei.getByTestId('composer').waitFor({ state: 'detached' });
   step('leaving the server ends the membership; the others see it');
 
-  // --- moderation ---------------------------------------------------------
+  // Moderation.
   await say(gus, 'please delete me');
   const doomed = messageRow(olivia, 'please delete me');
   await doomed.waitFor();
@@ -1544,7 +1464,28 @@ try {
   await olivia.getByTestId('mod-submit').click();
   await gus.getByTestId('timed-out').waitFor();
   await gus.getByTestId(`voice-user-${gusId}`).waitFor({ state: 'detached' });
-  step('a timed-out person is told so, cannot write and is out of voice');
+  // The place to write is put away, and the way to attach a file with it.
+  for (const control of ['composer', 'attach', 'send']) {
+    if (await gus.getByTestId(control).isVisible()) throw new Error(`a timed-out person is still offered "${control}"`);
+  }
+  // A message sent all the same, on the page's own connection and past what the page offers:
+  // the server refuses it, the page says so at the message, and Olivia is not shown it.
+  const toldBefore = gus.received.length;
+  await gus.evaluate(() => {
+    const conn = window.__schatter.active;
+    conn.sendMessage(conn.activeChannel, 'Written while timed out.');
+  });
+  const answer = await waitFor('the server to answer a message from someone timed out', () =>
+    gus.received
+      .slice(toldBefore)
+      .map((frame) => JSON.parse(frame))
+      .find((frame) => frame.t === 'error' || (frame.t === 'message' && frame.m.content === 'Written while timed out.')),
+  );
+  if (answer.code !== 'timed_out') throw new Error(`a timed-out person wrote, and the server answered ${JSON.stringify(answer)}`);
+  await gus.locator('[data-testid="message"].failed', { hasText: 'Written while timed out.' }).waitFor();
+  await olivia.waitForTimeout(300);
+  if ((await messageRow(olivia, 'Written while timed out.').count()) > 0) throw new Error('the message of a timed-out person reached someone else');
+  step('a timed-out person is told so, has no place to write, is refused by the server when writing all the same, and is out of voice');
 
   await olivia.getByTestId('server-menu').click();
   await olivia.getByTestId('menu-moderation').click();
@@ -1859,12 +1800,11 @@ try {
   console.log(`\nAll ${steps.length} steps passed.`);
 } catch (error) {
   console.error(`\nFAILED after "${steps.at(-1) ?? 'start'}":\n${error.stack ?? error}`);
-  console.error(`\n--- server log ---\n${serverLog}`);
+  console.error(`\n--- server log ---\n${server.log}`);
   process.exitCode = 1;
 } finally {
   await browser?.close();
   await typist?.close();
-  server.kill();
-  rmSync(dataDir, { recursive: true, force: true });
+  server.stop();
   rmSync(soundDir, { recursive: true, force: true });
 }

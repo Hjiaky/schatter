@@ -241,7 +241,13 @@ lost.
 A server lists its
 capabilities in `features` (in `/api/info` and the handshake) and a client
 offers only what is listed, because one client talks to servers of many
-versions. Next to them, `limits` says what the server holds everyone to, so
+versions. To test a client against an older server there is an option that
+is not in the help, `--only-features` (names separated by commas, or
+`none`): the server then lists only those. It says less and does the same,
+so it is not an older server: a request for something it did not list is
+answered as ever, and the unsigned frames from before `act` stay refused.
+`e2e/older.mjs` therefore tells from the frames a page sends whether the
+client kept to the list. Next to them, `limits` says what the server holds everyone to, so
 that no client has to have it compiled in: the characters of a message, of
 the names of people, channels and the server, of a topic and of a reason,
 and the sizes of pictures, uploads and a screen share.

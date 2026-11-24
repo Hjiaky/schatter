@@ -127,6 +127,19 @@ pub struct Config {
     /// Refuse all file uploads.
     #[arg(long, env = "SCHATTER_NO_UPLOADS")]
     pub no_uploads: bool,
+
+    /// For testing a client against an older server, and for nothing else:
+    /// list only these of the server's features (separated by commas, or
+    /// `none`), as a server from before the others would. It changes what
+    /// the server says and nothing of what it does: every request is taken
+    /// and checked as always, also one for a feature that is not listed,
+    /// and the unsigned frames from before `act` stay refused. So this is
+    /// not an older server, and it switches nothing off; whether a client
+    /// keeps to the list is for the test to see, from what the client
+    /// sends. Not in the help and not in the environment, so that no
+    /// server runs like this by accident.
+    #[arg(long, value_delimiter = ',', hide = true)]
+    pub only_features: Option<Vec<String>>,
 }
 
 /// A public URL as it is used: scheme and host in lower case, the port
@@ -227,6 +240,20 @@ impl Config {
         if let Some(bad) = self.domain.iter().find(|d| !fine(d)) {
             anyhow::bail!("--domain must be a name like chat.example.org, not {bad:?}");
         }
+        if let Some(only) = self.only_features.take() {
+            let only: Vec<String> = only
+                .iter()
+                .map(|f| f.trim().to_owned())
+                .filter(|f| !f.is_empty() && f != "none")
+                .collect();
+            // A name with a typing error would leave the test it was meant
+            // for testing nothing.
+            let known = |f: &str| crate::proto::FEATURES.contains(&f) || f == "desktop";
+            if let Some(bad) = only.iter().find(|f| !known(f)) {
+                anyhow::bail!("--only-features names a feature this server does not have: {bad:?}");
+            }
+            self.only_features = Some(only);
+        }
         Ok(self)
     }
 
@@ -255,7 +282,22 @@ impl Config {
         if self.open && self.max_joins_per_hour == 0 {
             out.push("--open with --max-joins-per-hour 0: nobody new can join.".to_owned());
         }
+        if self.only_features.is_some() {
+            out.push(
+                "--only-features: this server tells clients it has fewer features than it has, \
+                 so they offer less. That is for testing a client and switches nothing off."
+                    .to_owned(),
+            );
+        }
         out
+    }
+
+    /// Whether the server tells clients that it has `feature`. Always,
+    /// except under `--only-features`.
+    pub fn lists(&self, feature: &str) -> bool {
+        self.only_features
+            .as_ref()
+            .is_none_or(|only| only.iter().any(|f| f == feature))
     }
 
     /// Most connections at once, within what the machinery can count.
