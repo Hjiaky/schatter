@@ -6164,7 +6164,7 @@ dependencies = [
 
 [[package]]
 name = "schatter-game"
-version = "0.1.0-rc.2"
+version = "0.1.0"
 dependencies = [
  "getrandom 0.4.3",
  "hex",
@@ -8427,7 +8427,7 @@ dependencies = [
  "bumpalo",
  "leb128fmt",
  "memchr",
- "unicode-width 0.2.2",
+ "unicode-width",
  "wasm-encoder",
 ]
 
