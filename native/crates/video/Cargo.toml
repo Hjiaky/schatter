@@ -14,7 +14,7 @@ log = "0.4"
 x11rb = { version = "0.13", features = ["shm", "randr", "xfixes"] }
 # Wayland: the screen comes through the desktop portal as a PipeWire stream.
 ashpd = { version = "0.11", default-features = false, features = ["async-std"] }
-pipewire = "0.8"
+pipewire = "0.9"
 pollster = "0.2"
 
 [target.'cfg(windows)'.dependencies]
