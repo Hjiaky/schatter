@@ -690,6 +690,14 @@ impl App {
     }
 
     /// Who may view a channel; `None` if everyone may.
+    ///
+    /// This is the rule of [`App::allowed`] for viewing, written a second
+    /// time: `allowed` asked of each member in turn would read the channel's
+    /// list again for every one of them, at every frame. Here it is read
+    /// once and held against all members. Whoever changes one changes the
+    /// other; the test
+    /// `what_is_said_in_a_channel_goes_to_exactly_those_who_may_view_it`
+    /// in `tests/protocol.rs` fails if they come apart.
     // ponytail: two queries over all members per frame of a restricted
     // channel; cache per channel, dropped on resync, if a server has
     // thousands of members.

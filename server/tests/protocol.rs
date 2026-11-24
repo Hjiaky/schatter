@@ -1745,6 +1745,150 @@ async fn private_channels_are_seen_only_by_their_audience() {
     );
 }
 
+/// Who may view a channel is decided in two places: `App::allowed` answers
+/// for one member at each request, and what is said in a channel goes to a
+/// list of people that is read in one go. This holds the two to each other,
+/// for every kind of entry a list can have.
+#[tokio::test]
+async fn what_is_said_in_a_channel_goes_to_exactly_those_who_may_view_it() {
+    use schatter_server::app::Perm;
+
+    // Started here and not with `start`: this test looks into the server.
+    let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    let bound = Server::bind(Config::parse_from([
+        "schatter".to_owned(),
+        "--listen=127.0.0.1:0".to_owned(),
+        "--voice-port=0".to_owned(),
+        "--voice-ip=127.0.0.1".to_owned(),
+        format!("--data-dir={}", dir.display()),
+    ]))
+    .await
+    .unwrap();
+    let app = bound.app.clone();
+    let server = TestServer {
+        addr: bound.addr,
+        claim: bound.claim_token.clone().unwrap(),
+        dir,
+    };
+    tokio::spawn(bound.serve(std::future::pending()));
+
+    let (mut owner, ready) = Client::connect(
+        &server,
+        new_key(),
+        Join {
+            name: "Olivia",
+            claim: Some(&server.claim),
+            ..Default::default()
+        },
+    )
+    .await;
+    let open = ready["channels"].as_array().unwrap().len();
+    owner.act(json!({"k": "invite_create"})).await;
+    let code = owner.recv_t("invite").await["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut people = Vec::new();
+    for name in ["Mia", "Max", "Mo", "Ada", "Ben"] {
+        let join = Join {
+            name,
+            invite: Some(&code),
+            ..Default::default()
+        };
+        let (client, verdict) = Client::connect(&server, new_key(), join).await;
+        assert_eq!(verdict["t"], "ready");
+        people.push(client);
+    }
+    let [mia, max, mo, ada, _ben] = &mut people[..] else {
+        unreachable!()
+    };
+
+    // One of every rank, one in a group, one named, one who is none of it.
+    owner
+        .acted(json!({"k": "role", "user": mo.id, "role": "mod"}))
+        .await;
+    owner
+        .acted(json!({"k": "role", "user": ada.id, "role": "admin"}))
+        .await;
+    owner
+        .acted(json!({"k": "group_create", "name": "raid"}))
+        .await;
+    let group = app.db.groups().unwrap()[0].id.clone();
+    owner
+        .acted(json!({"k": "group_member", "group": group, "user": mia.id, "on": true}))
+        .await;
+    for (name, view) in [
+        ("by-group", format!("g:{group}")),
+        ("by-user", format!("u:{}", max.id)),
+        ("by-rank", "r:mod".to_owned()),
+        ("by-admin", "r:admin".to_owned()),
+    ] {
+        owner
+            .acted(json!({"k": "channel_create", "name": name, "kind": "text", "view": [view]}))
+            .await;
+    }
+    mia.send(json!({"t": "dm_open", "user": max.id})).await;
+    let dm = mia.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // How many members are sent what is said in a channel and how many are
+    // not, over all channels; each of them asked both ways.
+    let olivia = owner.id.clone();
+    let compare = || {
+        let members = app.db.users().unwrap();
+        assert_eq!(members.len(), 6);
+        let mut channels: Vec<String> = app
+            .db
+            .channels(&olivia)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(channels.len(), open + 4);
+        channels.push(dm.clone());
+        let (mut sent, mut kept) = (0, 0);
+        for channel in &channels {
+            let audience = app.audience(channel);
+            for member in &members {
+                let told = audience.as_ref().is_none_or(|a| a.contains(&member.id));
+                assert_eq!(
+                    told,
+                    app.allowed(member, Perm::View, channel),
+                    "{} and channel {channel}",
+                    member.name
+                );
+                if told {
+                    sent += 1;
+                } else {
+                    kept += 1;
+                }
+            }
+        }
+        (sent, kept)
+    };
+
+    // Every list lets in whom it names and the two who run the server; the
+    // conversation is its two members', whatever anyone's rank.
+    assert_eq!(compare(), (6 * open + 3 + 3 + 3 + 2 + 2, 3 + 3 + 3 + 4 + 4));
+
+    // With a list for the whole server, a channel without one of its own
+    // is no longer everyone's.
+    owner
+        .acted(json!({"k": "acl_set", "channel": "", "perm": "view", "subjects": ["r:mod"]}))
+        .await;
+    assert_eq!(
+        compare(),
+        (3 * open + 3 + 3 + 3 + 2 + 2, 3 * open + 3 + 3 + 3 + 4 + 4)
+    );
+
+    // The one place where they differ, and are meant to: of a channel that
+    // is not there nobody is told, while `allowed` is only ever asked about
+    // channels a request has found.
+    assert!(app.audience("nosuchchannel").is_some_and(|a| a.is_empty()));
+}
+
 #[tokio::test]
 async fn direct_message_peer_who_left_is_still_named() {
     let (server, _owner, _, mut others) = server_with(&["Mia", "Max"]).await;
