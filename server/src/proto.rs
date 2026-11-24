@@ -1090,6 +1090,10 @@ pub enum ServerMsg {
     Audit {
         entries: Vec<AuditEntry>,
         more: bool,
+        /// The `before` to ask for older entries with. Not the last entry's
+        /// when the server stopped reading among entries it does not show.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        next: Option<i64>,
     },
     MemberInfo {
         info: MemberInfo,

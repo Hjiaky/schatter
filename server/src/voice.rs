@@ -488,10 +488,40 @@ struct TrackOut {
     /// Sequence number of the first forwarded packet, to rebase onto a stream
     /// that starts near zero for this receiver.
     seq_base: Option<u64>,
+    /// The highest number of the sender that was forwarded.
+    seq_last: Option<u64>,
     /// How this viewer's own keyframe requests are rationed (video).
     asks: Asks,
     /// The sharer was told that this viewer cannot take its codec.
     told: bool,
+}
+
+impl TrackOut {
+    /// The number a packet of the sender goes out under: gaps are kept (so
+    /// the receiver notices loss), but the stream starts near zero.
+    fn number(&mut self, seq_in: u64) -> Option<u64> {
+        let mut base = *self.seq_base.get_or_insert(seq_in);
+        // A pause in forwarding (the receiver was deafened or not connected)
+        // or a sender that skips ahead is not loss to make up for. A receiver
+        // counts in 16 bits: past a jump of 65536 it decrypts nothing of the
+        // stream again. So after a long gap the count goes on where it was.
+        if let Some(last) = self.seq_last
+            && let Some(jump) = seq_in.checked_sub(last)
+            && jump > Self::LONGEST_GAP
+        {
+            base = base.saturating_add(jump - 1);
+            self.seq_base = Some(base);
+        }
+        // Older than the first packet we forwarded, or than the pause.
+        let offset = seq_in.checked_sub(base)?;
+        self.seq_last = Some(self.seq_last.map_or(seq_in, |last| last.max(seq_in)));
+        // The number is the sender's to choose, all 64 bits of it.
+        offset.checked_add(1)
+    }
+
+    /// The longest gap passed on as one, in packets: well under the 32768 a
+    /// receiver can tell from going backwards.
+    const LONGEST_GAP: u64 = 10_000;
 }
 
 /// Rations the keyframe requests of one viewer. A keyframe costs every
@@ -1141,6 +1171,7 @@ impl TrackOut {
             state: OutState::ToOpen,
             pt: None,
             seq_base: None,
+            seq_last: None,
             asks: Asks::default(),
             told: false,
         }
@@ -1605,15 +1636,7 @@ impl Peer {
             }
         };
 
-        // Keep gaps (so the receiver notices loss) but start near zero.
-        let seq_in: u64 = *packet.seq_no;
-        let base = *out.seq_base.get_or_insert(seq_in);
-        let Some(offset) = seq_in.checked_sub(base) else {
-            return None; // older than the first packet we forwarded
-        };
-        // The number is the sender's to choose, all 64 bits of it.
-        let next = offset.checked_add(1)?;
-        let seq_no: SeqNo = next.into();
+        let seq_no: SeqNo = out.number(*packet.seq_no)?.into();
 
         // Only the audio level survives the hop; transport extensions are
         // specific to each connection.
@@ -1969,6 +1992,36 @@ mod tests {
         assert!(outs.iter().any(|o| o.epoch == again.epoch
             && o.seq_base.is_none()
             && matches!(o.state, OutState::Negotiating(_))));
+    }
+
+    /// While someone is deafened they are sent no sound, and the sender's
+    /// numbers run on. A receiver that sees them jump by 65536 or more
+    /// decrypts nothing of that stream again (its count of wraps is off), so
+    /// the one who talked through the pause stays silent for good.
+    #[tokio::test]
+    async fn a_long_pause_is_no_jump_in_the_numbers() {
+        let (mut engine, _seen) = engine_with_events().await;
+        engine.join(2, "b".into(), "c".into(), OFFER).unwrap();
+        let published = Published {
+            session: 2,
+            epoch: engine.peers[0].epoch,
+            user: "b".into(),
+            channel: "c".into(),
+            voice: true,
+            screen: None,
+        };
+        let mut out = TrackOut::new(&published, Kind::Voice);
+        assert_eq!(out.number(5_000), Some(1));
+        assert_eq!(out.number(5_001), Some(2));
+        // Loss stays visible as a gap.
+        assert_eq!(out.number(5_004), Some(5));
+        // An hour of talk that was not forwarded.
+        assert_eq!(out.number(185_004), Some(6));
+        assert_eq!(out.number(185_005), Some(7));
+        // What is older than the pause is not sent after it.
+        assert_eq!(out.number(5_003), None);
+        // A sender that makes every packet a jump gets a plain count.
+        assert_eq!(out.number(u64::MAX), Some(8));
     }
 
     #[tokio::test]

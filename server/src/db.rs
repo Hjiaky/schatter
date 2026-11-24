@@ -270,6 +270,19 @@ ALTER TABLE dm_members ADD COLUMN archived INTEGER;
 "#,
 ];
 
+/// What an audited change was about is not there (any more). Returned from
+/// inside the transaction, it undoes the log entry too.
+#[derive(Debug)]
+pub struct Gone(pub &'static str);
+
+impl std::fmt::Display for Gone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} not found", self.0)
+    }
+}
+
+impl std::error::Error for Gone {}
+
 /// Entries of the audit log read at most to fill one page of it.
 const AUDIT_SCAN: i64 = 5_000;
 
@@ -877,19 +890,21 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Up to `limit` entries older than `before`, newest first, and whether
-    /// older ones exist.
+    /// Up to `limit` entries older than `before`, newest first, and where to
+    /// go on from if older ones may exist.
     ///
     /// Only entries `shown` lets through are returned: not every reader may
     /// know of everything that was done. To find them at most
     /// [`AUDIT_SCAN`] entries are read, so that a reader who is shown
-    /// little cannot make the server walk the whole log.
+    /// little cannot make the server walk the whole log. Where to go on
+    /// from is then the last entry read, shown or not: else a run of
+    /// entries the reader is not shown would hide everything before it.
     pub fn audit_log(
         &self,
         before: Option<i64>,
         limit: u32,
         shown: impl Fn(&AuditEntry) -> bool,
-    ) -> Result<(Vec<AuditEntry>, bool)> {
+    ) -> Result<(Vec<AuditEntry>, Option<i64>)> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT seq, id, actor, ts, at, act, sig, scope FROM audit_log
@@ -898,6 +913,7 @@ impl Db {
         let mut rows = stmt.query(params![before.unwrap_or(i64::MAX), AUDIT_SCAN])?;
         let mut entries = Vec::new();
         let mut read = 0;
+        let mut last = None;
         while let Some(r) = rows.next()? {
             read += 1;
             let entry = AuditEntry {
@@ -911,17 +927,19 @@ impl Db {
                 scope: r.get(7)?,
             };
             if !shown(&entry) {
+                last = Some(entry.seq);
                 continue;
             }
             if entries.len() == limit as usize {
-                return Ok((entries, true));
+                return Ok((entries, last));
             }
+            last = Some(entry.seq);
             entries.push(entry);
         }
         // Stopped by the limit on reading, not by the end of the log: there
-        // may be more, and whoever has an entry to go on from can ask.
-        let more = read == AUDIT_SCAN && !entries.is_empty();
-        Ok((entries, more))
+        // may be more.
+        let next = if read == AUDIT_SCAN { last } else { None };
+        Ok((entries, next))
     }
 
     /// Appends `entry` to the audit log and runs `apply` in the same
@@ -1964,10 +1982,12 @@ pub fn drop_dead_invites(conn: &Connection, user: &str) -> Result<()> {
     Ok(())
 }
 
-/// Says nothing about whether there was one: the caller has looked, with
-/// [`Db::invite_exists`], before anything was logged.
+/// Fails with [`Gone`] if there is none (any more): two who revoke the same
+/// invite at once must not both log having done it.
 pub fn delete_invite(conn: &Connection, code: &str) -> Result<()> {
-    conn.execute("DELETE FROM invites WHERE code = ?1", [code])?;
+    if conn.execute("DELETE FROM invites WHERE code = ?1", [code])? == 0 {
+        return Err(Gone("Invite").into());
+    }
     Ok(())
 }
 
@@ -2554,6 +2574,62 @@ mod tests {
             .unwrap();
         assert_eq!(name, "Ada");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn hidden_audit_entries_hide_nothing_before_them() {
+        let db = Db::in_memory().unwrap();
+        for i in 0..2 {
+            let id = format!("shown{i}");
+            db.audited(&audit_entry(&id), |_| Ok(())).unwrap();
+        }
+        // More entries the reader is not shown than are read for one page.
+        db.conn()
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                 INSERT INTO audit_log (id, actor, ts, at, act) SELECT 'h' || i, 'u', 1, 1, 'hidden' FROM n",
+                [AUDIT_SCAN],
+            )
+            .unwrap();
+        let shown = |e: &AuditEntry| e.act != "hidden";
+        let (entries, next) = db.audit_log(None, 10, shown).unwrap();
+        assert!(entries.is_empty());
+        let (entries, next) = db.audit_log(next, 10, shown).unwrap();
+        let ids: Vec<_> = entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["shown1", "shown0"]);
+        assert_eq!(next, None);
+        // A page that fills up goes on after its last entry.
+        let (entries, next) = db.audit_log(None, 1, |_| true).unwrap();
+        assert_eq!(next, Some(entries[0].seq));
+        let (entries, _) = db.audit_log(next, 1, |_| true).unwrap();
+        assert_eq!(entries[0].id, format!("h{}", AUDIT_SCAN - 1));
+    }
+
+    fn audit_entry(id: &str) -> Audit<'_> {
+        Audit {
+            id,
+            actor: "u",
+            ts: 1,
+            act: "{}",
+            sig: None,
+            scope: None,
+            free: true,
+        }
+    }
+
+    #[test]
+    fn an_invite_revoked_twice_is_logged_once() {
+        let db = Db::in_memory().unwrap();
+        db.audited(&audit_entry("made"), |tx| {
+            insert_invite(tx, "code", "u", None, None)
+        })
+        .unwrap();
+        // Both looked before either deleted: the second finds nothing.
+        let first = db.audited(&audit_entry("r1"), |tx| delete_invite(tx, "code"));
+        assert!(first.unwrap().is_some());
+        let second = db.audited(&audit_entry("r2"), |tx| delete_invite(tx, "code"));
+        assert!(second.unwrap_err().is::<Gone>());
+        assert_eq!(db.audit_entry("r2").unwrap(), None);
     }
 
     #[test]

@@ -846,8 +846,16 @@ impl Conn {
                     }
                 }
                 let shown = |entry: &AuditEntry| all || audit_shown(entry, &seen);
-                let (entries, more) = app.db.audit_log(before, limit, shown)?;
-                app.send_to(self.session, &ServerMsg::Audit { entries, more });
+                let (entries, next) = app.db.audit_log(before, limit, shown)?;
+                let more = next.is_some();
+                app.send_to(
+                    self.session,
+                    &ServerMsg::Audit {
+                        entries,
+                        more,
+                        next,
+                    },
+                );
                 Ok(())
             }
 
@@ -1452,7 +1460,13 @@ impl Conn {
         if !audit.free {
             self.count_text(audit.act, None, 1)?;
         }
-        let done = self.app.db.audited(audit, change)?;
+        let done = match self.app.db.audited(audit, change) {
+            Err(e) => match e.downcast_ref::<db::Gone>() {
+                Some(db::Gone(what)) => return Err(Reject::not_found(what)),
+                None => return Err(e.into()),
+            },
+            Ok(done) => done,
+        };
         let done = done.map(|(out, gone)| {
             self.app.files.remove(&self.app.db, &gone);
             out

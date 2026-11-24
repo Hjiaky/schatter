@@ -322,6 +322,8 @@ export class ServerConn {
   private readTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Cursor of the audit log page being loaded; null for the first page. */
   private auditBefore: number | null = null;
+  /** Where the server says to go on from: past entries it did not show. */
+  private auditNext: number | null = null;
   /** Uploads waiting for the server's ticket, by the id of their `file_begin`. */
   private tickets = new Map<string, { ok(url: string): void; fail(e: Error): void }>();
   /** Uploads running now, and those waiting for one of them to end. */
@@ -861,6 +863,7 @@ export class ServerConn {
         const entries = msg.entries.map((e) => ({ ...e, verified: this.verifyAudit(serverId, e) }));
         for (const e of entries) this.wantName(e.actor);
         const older = this.auditBefore !== null;
+        this.auditNext = msg.next ?? null;
         this.audit = { entries: older ? [...this.audit.entries, ...entries] : entries, more: msg.more };
         break;
       }
@@ -2114,8 +2117,9 @@ export class ServerConn {
 
   /** The newest page of the audit log, or with `older` the next one. */
   loadAudit(older = false): void {
-    const last = this.audit.entries.at(-1);
-    this.auditBefore = older && last ? last.seq : null;
+    // Servers from before `next` go on after the last entry.
+    const from = this.auditNext ?? this.audit.entries.at(-1)?.seq ?? null;
+    this.auditBefore = older ? from : null;
     const msg: ClientMsg = { t: 'audit_get' };
     if (this.auditBefore !== null) msg.before = this.auditBefore;
     this.send(msg);

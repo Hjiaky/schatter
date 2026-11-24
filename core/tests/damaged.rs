@@ -95,7 +95,7 @@ fn frames() -> Vec<String> {
             r##"{{"t":"bans","bans":[{{"user":"{user}","name":"n","by":"{user}","at":1,"until":null,"reason":"r"}}]}}"##
         ),
         format!(
-            r##"{{"t":"audit","entries":[{{"seq":1,"id":"a","actor":"{user}","ts":1,"at":2,"act":"{{}}","sig":null}}],"more":false}}"##
+            r##"{{"t":"audit","entries":[{{"seq":1,"id":"a","actor":"{user}","ts":1,"at":2,"act":"{{}}","sig":null}}],"more":true,"next":7}}"##
         ),
         format!(
             r##"{{"t":"member_info","info":{{"user":"{user}","name":"n","status":"member","joined_at":1,"invite":"c","invited_by":null}}}}"##
