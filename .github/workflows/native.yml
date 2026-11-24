@@ -35,7 +35,7 @@ jobs:
             libwayland-dev libvulkan-dev libfontconfig-dev libxcb1-dev libasound2-dev \
             libpipewire-0.3-dev clang dbus pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils \
             xdg-desktop-portal gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-tools \
-            sway grim xvfb openbox xdotool imagemagick mesa-vulkan-drivers
+            sway grim xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils xvfb openbox xdotool imagemagick mesa-vulkan-drivers
       # --locked everywhere: GPUI builds only with the versions in native/Cargo.lock.
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
         working-directory: native
@@ -52,6 +52,11 @@ jobs:
       # the compositor's backend.
       - run: ./wayland.sh
         working-directory: native
+      # Several monitors and twice the scale, on Xorg's dummy driver.
+      - run: ./screens.sh
+        working-directory: native
+        env:
+          SUDO: sudo
       - run: cargo build --release --locked
         working-directory: native
       - name: AppImage
