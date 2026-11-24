@@ -6278,8 +6278,10 @@ dependencies = [
  "openh264",
  "pipewire",
  "pollster",
+ "serde_json",
  "windows-sys 0.59.0",
  "x11rb",
+ "zbus",
 ]
 
 [[package]]
