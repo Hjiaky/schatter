@@ -18,9 +18,14 @@ use crate::files::Refused;
 use crate::proto::*;
 use crate::voice::SessionId;
 
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
+/// What a client has for logging in, from opening the WebSocket to its
+/// `auth`. The TLS handshake before it has a limit of its own in `limits.rs`.
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(20);
 const PING_INTERVAL: Duration = Duration::from_secs(25);
-const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+/// The longest a connection may go without a frame from the client. The
+/// idle time in `limits.rs` is shorter but counts bytes in either direction,
+/// and the pings written here keep it from running out.
+const SILENCE_TIMEOUT: Duration = Duration::from_secs(90);
 
 type Sink = SplitSink<WebSocket, WsMessage>;
 type Stream = SplitStream<WebSocket>;
@@ -96,7 +101,7 @@ const MAX_REF_LEN: usize = 64;
 pub async fn handle(app: Arc<App>, socket: WebSocket, ip: Option<IpAddr>) {
     let (mut sink, mut stream) = socket.split();
 
-    let asked = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(&app, &mut sink, &mut stream));
+    let asked = tokio::time::timeout(LOGIN_TIMEOUT, handshake(&app, &mut sink, &mut stream));
     let Ok(Ok(Some(asking))) = asked.await else {
         let _ = sink.close().await;
         return;
@@ -295,7 +300,7 @@ enum Incoming {
 async fn next_frame(stream: &mut Stream) -> Option<Incoming> {
     // Clients answer our pings, so silence this long means the peer is
     // gone and the connection is only holding resources.
-    let frame = tokio::time::timeout(IDLE_TIMEOUT, stream.next())
+    let frame = tokio::time::timeout(SILENCE_TIMEOUT, stream.next())
         .await
         .ok()?;
     match frame? {
