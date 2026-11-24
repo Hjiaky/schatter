@@ -1452,7 +1452,13 @@ impl Conn {
         if !audit.free {
             self.count_text(audit.act, None, 1)?;
         }
-        let done = self.app.db.audited(audit, change)?;
+        let done = match self.app.db.audited(audit, change) {
+            Err(e) => match e.downcast_ref::<db::Gone>() {
+                Some(db::Gone(what)) => return Err(Reject::not_found(what)),
+                None => return Err(e.into()),
+            },
+            Ok(done) => done,
+        };
         let done = done.map(|(out, gone)| {
             self.app.files.remove(&self.app.db, &gone);
             out

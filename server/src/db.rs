@@ -270,6 +270,19 @@ ALTER TABLE dm_members ADD COLUMN archived INTEGER;
 "#,
 ];
 
+/// What an audited change was about is not there (any more). Returned from
+/// inside the transaction, it undoes the log entry too.
+#[derive(Debug)]
+pub struct Gone(pub &'static str);
+
+impl std::fmt::Display for Gone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} not found", self.0)
+    }
+}
+
+impl std::error::Error for Gone {}
+
 /// Entries of the audit log read at most to fill one page of it.
 const AUDIT_SCAN: i64 = 5_000;
 
@@ -1964,10 +1977,12 @@ pub fn drop_dead_invites(conn: &Connection, user: &str) -> Result<()> {
     Ok(())
 }
 
-/// Says nothing about whether there was one: the caller has looked, with
-/// [`Db::invite_exists`], before anything was logged.
+/// Fails with [`Gone`] if there is none (any more): two who revoke the same
+/// invite at once must not both log having done it.
 pub fn delete_invite(conn: &Connection, code: &str) -> Result<()> {
-    conn.execute("DELETE FROM invites WHERE code = ?1", [code])?;
+    if conn.execute("DELETE FROM invites WHERE code = ?1", [code])? == 0 {
+        return Err(Gone("Invite").into());
+    }
     Ok(())
 }
 
@@ -2554,6 +2569,33 @@ mod tests {
             .unwrap();
         assert_eq!(name, "Ada");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn audit_entry(id: &str) -> Audit<'_> {
+        Audit {
+            id,
+            actor: "u",
+            ts: 1,
+            act: "{}",
+            sig: None,
+            scope: None,
+            free: true,
+        }
+    }
+
+    #[test]
+    fn an_invite_revoked_twice_is_logged_once() {
+        let db = Db::in_memory().unwrap();
+        db.audited(&audit_entry("made"), |tx| {
+            insert_invite(tx, "code", "u", None, None)
+        })
+        .unwrap();
+        // Both looked before either deleted: the second finds nothing.
+        let first = db.audited(&audit_entry("r1"), |tx| delete_invite(tx, "code"));
+        assert!(first.unwrap().is_some());
+        let second = db.audited(&audit_entry("r2"), |tx| delete_invite(tx, "code"));
+        assert!(second.unwrap_err().is::<Gone>());
+        assert_eq!(db.audit_entry("r2").unwrap(), None);
     }
 
     #[test]
