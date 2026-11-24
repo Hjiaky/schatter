@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Schatter
+Comment=Self-hosted voice and text chat
+Exec=schatter-native
+Icon=schatter-native
+Categories=Network;Chat;InstantMessaging;AudioVideo;
+Terminal=false
+StartupWMClass=schatter-native

@@ -1,0 +1,737 @@
+//! What travels beside the WebSocket, over plain HTTP: pictures of members
+//! and servers, thumbnails and files, sounds, and uploads.
+//!
+//! The server is held here to what the author signed: a file named in a
+//! message by its SHA-256 is checked against it before it is shown or
+//! kept. Pictures are decoded on a thread of their own, no larger than
+//! 8192 pixels a side and no more than 256 MB while decoding, and made no
+//! larger than they are drawn. At most [`AT_ONCE`] requests run at a time
+//! and [`QUEUED`] wait; what finds the queue full is not fetched.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use gpui::RenderImage;
+use schatter_core::http::{self, Limits};
+use sha2::{Digest, Sha256};
+
+/// Requests running at once.
+pub const AT_ONCE: usize = 4;
+/// Requests waiting, at most.
+pub const QUEUED: usize = 256;
+
+/// A picture to fetch, which is also what it is known by.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Wanted {
+    /// A member's picture or a server's icon (`/api/avatar/{hash}`).
+    Avatar { server: String, hash: String },
+    /// The thumbnail of a file in a message: its hash is signed.
+    Thumb { server: String, hash: String },
+    /// A picture in a message, whole, for looking at.
+    Original {
+        server: String,
+        hash: String,
+        name: String,
+    },
+}
+
+impl Wanted {
+    pub fn server(&self) -> &str {
+        match self {
+            Wanted::Avatar { server, .. }
+            | Wanted::Thumb { server, .. }
+            | Wanted::Original { server, .. } => server,
+        }
+    }
+
+    /// The largest side it is drawn at, in pixels on a screen of twice the
+    /// density: more would only fill the graphics card.
+    fn side(&self) -> u32 {
+        match self {
+            Wanted::Avatar { .. } => 160,
+            Wanted::Thumb { .. } => 960,
+            Wanted::Original { .. } => 4096,
+        }
+    }
+
+    fn max_bytes(&self) -> usize {
+        match self {
+            Wanted::Avatar { .. } => 2 << 20,
+            Wanted::Thumb { .. } => 4 << 20,
+            Wanted::Original { .. } => 64 << 20,
+        }
+    }
+
+    /// Whether the bytes must have this hash: those named in a signed
+    /// message must. An avatar's hash is the server's name for it.
+    fn signed(&self) -> Option<&str> {
+        match self {
+            Wanted::Avatar { .. } => None,
+            Wanted::Thumb { hash, .. } | Wanted::Original { hash, .. } => Some(hash),
+        }
+    }
+
+    fn path(&self, file_key: &str) -> Option<String> {
+        let hex = |h: &str| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit());
+        match self {
+            Wanted::Avatar { hash, .. } if hex(hash) => Some(format!("/api/avatar/{hash}")),
+            Wanted::Thumb { hash, .. } if hex(hash) && !file_key.is_empty() => {
+                Some(format!("/f/{hash}/thumb?k={}", http::encode(file_key)))
+            }
+            Wanted::Original { hash, name, .. } if hex(hash) && !file_key.is_empty() => {
+                Some(format!(
+                    "/f/{hash}/{}?k={}",
+                    http::encode(&cut_name(name)),
+                    http::encode(file_key)
+                ))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A picture ready to draw.
+#[derive(Clone)]
+pub struct Picture {
+    pub image: Arc<RenderImage>,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Picture({}×{})", self.width, self.height)
+    }
+}
+
+fn cut_name(name: &str) -> String {
+    let name: String = name.chars().filter(|c| !c.is_control()).take(200).collect();
+    if name.is_empty() { "file".into() } else { name }
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    hex(&Sha256::digest(data))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Fetches pictures, a few at a time.
+#[derive(Clone)]
+pub struct Fetcher {
+    gate: Arc<tokio::sync::Semaphore>,
+    waiting: Arc<AtomicUsize>,
+}
+
+impl Default for Fetcher {
+    fn default() -> Self {
+        Self {
+            gate: Arc::new(tokio::sync::Semaphore::new(AT_ONCE)),
+            waiting: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+impl Fetcher {
+    /// Fetches `wanted` from the server at `address` and calls `done` with
+    /// the picture, or with `None` when there is none to be had. Must be
+    /// called within the runtime. `false`: the queue is full, nothing was
+    /// started.
+    pub fn picture(
+        &self,
+        address: String,
+        file_key: String,
+        wanted: Wanted,
+        done: impl FnOnce(Wanted, Option<Picture>) + Send + 'static,
+    ) -> bool {
+        if self.waiting.fetch_add(1, Ordering::Relaxed) >= QUEUED {
+            self.waiting.fetch_sub(1, Ordering::Relaxed);
+            return false;
+        }
+        let gate = self.gate.clone();
+        let waiting = self.waiting.clone();
+        tokio::spawn(async move {
+            let picture = async {
+                let _turn = gate.acquire().await.ok()?;
+                let path = wanted.path(&file_key)?;
+                let limits = Limits::new(wanted.max_bytes(), Duration::from_secs(60));
+                let response = http::get(&address, &path, &limits).await.ok()?;
+                if !response.ok() {
+                    return None;
+                }
+                if let Some(hash) = wanted.signed()
+                    && sha256_hex(&response.body) != hash.to_ascii_lowercase()
+                {
+                    log::warn!("a file did not have the hash its message gave");
+                    return None;
+                }
+                let side = wanted.side();
+                tokio::task::spawn_blocking(move || decode(&response.body, side))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            .await;
+            waiting.fetch_sub(1, Ordering::Relaxed);
+            done(wanted, picture);
+        });
+        true
+    }
+}
+
+/// A picture made of a file's bytes, no larger than `side` a side; `None`
+/// for what is no picture, or one too large to decode.
+pub fn decode(bytes: &[u8], side: u32) -> Option<Picture> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(256 << 20);
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
+    let image = if image.width() > side || image.height() > side {
+        image.thumbnail(side, side)
+    } else {
+        image
+    };
+    let mut rgba = image.into_rgba8();
+    // GPUI draws BGRA out of what the image crate calls RGBA.
+    for px in rgba.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    let (width, height) = rgba.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some(Picture {
+        image: Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])),
+        width,
+        height,
+    })
+}
+
+// ------------------------------------------------------------ uploads
+
+/// A file to send, as the window hands it over.
+#[derive(Debug, Clone)]
+pub struct Upload {
+    /// The window's number for it.
+    pub local: u64,
+    pub server: String,
+    pub channel: String,
+    pub path: PathBuf,
+    /// Take where a photo was taken out of it before it is sent.
+    pub strip_location: bool,
+}
+
+/// What the window is told of an upload.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Progress {
+    /// Read and hashed; this much of how much is sent.
+    Sending {
+        sent: u64,
+        total: u64,
+    },
+    /// On the server: what goes into the message's `meta`.
+    Done(MetaFile),
+    Failed(String),
+}
+
+/// A file as a message names it (`meta.files`): its hash, name, size,
+/// type, picture size and thumbnail. Signed with the message.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MetaFile {
+    pub h: String,
+    pub n: String,
+    pub s: u64,
+    pub m: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub w: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ht: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sp: bool,
+}
+
+/// A file read and made ready to send: the bytes as they go out, and the
+/// thumbnail of a picture.
+pub struct Prepared {
+    pub data: Vec<u8>,
+    pub name: String,
+    pub mime: String,
+    pub size: (Option<u32>, Option<u32>),
+    pub thumb: Option<Vec<u8>>,
+}
+
+/// The longest side of a thumbnail, and its largest size.
+const THUMB_SIDE: u32 = 480;
+const THUMB_BYTES: usize = 64 * 1024;
+
+/// Reads a file of at most `max` bytes and makes it ready to send.
+pub fn prepare(path: &std::path::Path, max: u64, strip: bool) -> Result<Prepared, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if meta.len() == 0 {
+        return Err("empty".into());
+    }
+    if meta.len() > max {
+        return Err("too large".into());
+    }
+    let mut data = std::fs::read(path).map_err(|e| e.to_string())?;
+    let name = safe_name(
+        &path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    );
+    let mime = mime_of(&data, &name);
+    if strip {
+        data = strip_location(&data, &mime);
+    }
+    let mut size = (None, None);
+    let mut thumb = None;
+    if mime.starts_with("image/")
+        && let Ok(reader) =
+            image::ImageReader::new(std::io::Cursor::new(&data)).with_guessed_format()
+    {
+        let mut reader = reader;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(16384);
+        limits.max_image_height = Some(16384);
+        limits.max_alloc = Some(512 << 20);
+        reader.limits(limits);
+        if let Ok(image) = reader.decode() {
+            size = (Some(image.width()), Some(image.height()));
+            thumb = thumbnail(&image);
+        }
+    }
+    Ok(Prepared {
+        data,
+        name,
+        mime,
+        size,
+        thumb,
+    })
+}
+
+/// A JPEG of at most [`THUMB_SIDE`] a side and [`THUMB_BYTES`] bytes.
+fn thumbnail(image: &image::DynamicImage) -> Option<Vec<u8>> {
+    let small = image.thumbnail(THUMB_SIDE, THUMB_SIDE).into_rgb8();
+    for quality in [85u8, 70, 50, 30] {
+        let mut out = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
+        if encoder.encode_image(&small).is_ok() && out.len() <= THUMB_BYTES {
+            return Some(out);
+        }
+    }
+    None
+}
+
+/// A name a server takes for a file: no path, no control characters, at
+/// most 200 characters.
+pub fn safe_name(name: &str) -> String {
+    let name: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let name = name.trim().trim_start_matches('.');
+    let mut out: String = name.chars().take(200).collect();
+    if out.is_empty() {
+        out = "file".into();
+    }
+    out
+}
+
+/// What a file is, by its first bytes, else by its name.
+pub fn mime_of(data: &[u8], name: &str) -> String {
+    let starts = |magic: &[u8]| data.starts_with(magic);
+    let sniffed = if starts(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if starts(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if starts(b"GIF87a") || starts(b"GIF89a") {
+        Some("image/gif")
+    } else if data.len() > 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else if starts(b"%PDF-") {
+        Some("application/pdf")
+    } else if starts(b"OggS") {
+        Some("audio/ogg")
+    } else if starts(b"ID3") || starts(b"\xff\xfb") {
+        Some("audio/mpeg")
+    } else if data.len() > 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WAVE" {
+        Some("audio/wav")
+    } else if data.len() > 12 && &data[4..8] == b"ftyp" {
+        Some("video/mp4")
+    } else if starts(b"\x1a\x45\xdf\xa3") {
+        Some("video/webm")
+    } else {
+        None
+    };
+    if let Some(mime) = sniffed {
+        return mime.into();
+    }
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "txt" | "md" | "log" => "text/plain",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        "svg" => "image/svg+xml",
+        _ => "application/octet-stream",
+    }
+    .into()
+}
+
+/// The file without where a photo was taken: in a JPEG the APP1 (EXIF,
+/// XMP) and APP13 segments go, except that the orientation is kept by
+/// writing a small EXIF of its own; in a PNG the text and eXIf chunks.
+/// Anything else, or anything that does not read as its type says, is
+/// sent as it is.
+pub fn strip_location(data: &[u8], mime: &str) -> Vec<u8> {
+    match mime {
+        "image/jpeg" => strip_jpeg(data).unwrap_or_else(|| data.to_vec()),
+        "image/png" => strip_png(data).unwrap_or_else(|| data.to_vec()),
+        _ => data.to_vec(),
+    }
+}
+
+fn strip_jpeg(data: &[u8]) -> Option<Vec<u8>> {
+    if !data.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    let mut kept = Vec::new();
+    let mut at = 2;
+    let mut orientation: Option<u16> = None;
+    loop {
+        if data.get(at) != Some(&0xff) {
+            return None;
+        }
+        let marker = *data.get(at + 1)?;
+        // Start of scan: the rest is the picture. The orientation goes
+        // first, where EXIF belongs.
+        if marker == 0xda {
+            let mut out = vec![0xff, 0xd8];
+            if let Some(o) = orientation.filter(|o| (2..=8).contains(o)) {
+                out.extend_from_slice(&orientation_exif(o));
+            }
+            out.extend_from_slice(&kept);
+            out.extend_from_slice(&data[at..]);
+            return Some(out);
+        }
+        let len = usize::from(u16::from_be_bytes([*data.get(at + 2)?, *data.get(at + 3)?]));
+        if len < 2 {
+            return None;
+        }
+        let segment = data.get(at..at + 2 + len)?;
+        match marker {
+            0xe1 => {
+                if orientation.is_none() {
+                    orientation = exif_orientation(&segment[4..]);
+                }
+            }
+            0xed => {}
+            _ => kept.extend_from_slice(segment),
+        }
+        at += 2 + len;
+    }
+}
+
+/// The orientation an EXIF block gives, if it gives one.
+fn exif_orientation(app1: &[u8]) -> Option<u16> {
+    let tiff = app1.strip_prefix(b"Exif\0\0")?;
+    let big = match tiff.get(..2)? {
+        b"MM" => true,
+        b"II" => false,
+        _ => return None,
+    };
+    let u16_at = |at: usize| -> Option<u16> {
+        let b = tiff.get(at..at + 2)?;
+        Some(if big {
+            u16::from_be_bytes([b[0], b[1]])
+        } else {
+            u16::from_le_bytes([b[0], b[1]])
+        })
+    };
+    let u32_at = |at: usize| -> Option<u32> {
+        let b = tiff.get(at..at + 4)?;
+        Some(if big {
+            u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+        } else {
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+        })
+    };
+    let ifd = usize::try_from(u32_at(4)?).ok()?;
+    let count = usize::from(u16_at(ifd)?).min(512);
+    for i in 0..count {
+        let entry = ifd + 2 + i * 12;
+        if u16_at(entry)? == 0x0112 {
+            return u16_at(entry + 8);
+        }
+    }
+    None
+}
+
+/// An APP1 segment that says nothing but the orientation.
+fn orientation_exif(orientation: u16) -> Vec<u8> {
+    let mut tiff = Vec::new();
+    tiff.extend_from_slice(b"MM\0\x2a\0\0\0\x08");
+    tiff.extend_from_slice(&1u16.to_be_bytes());
+    tiff.extend_from_slice(&0x0112u16.to_be_bytes());
+    tiff.extend_from_slice(&3u16.to_be_bytes());
+    tiff.extend_from_slice(&1u32.to_be_bytes());
+    tiff.extend_from_slice(&orientation.to_be_bytes());
+    tiff.extend_from_slice(&[0, 0]);
+    tiff.extend_from_slice(&0u32.to_be_bytes());
+    let mut body = b"Exif\0\0".to_vec();
+    body.extend_from_slice(&tiff);
+    let len = u16::try_from(body.len() + 2).unwrap_or(u16::MAX);
+    let mut out = vec![0xff, 0xe1];
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
+fn strip_png(data: &[u8]) -> Option<Vec<u8>> {
+    const SIG: &[u8] = b"\x89PNG\r\n\x1a\n";
+    if !data.starts_with(SIG) {
+        return None;
+    }
+    let mut out = SIG.to_vec();
+    let mut at = SIG.len();
+    while at < data.len() {
+        let len =
+            usize::try_from(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?)).ok()?;
+        let kind = data.get(at + 4..at + 8)?;
+        let whole = data.get(at..at.checked_add(12)?.checked_add(len)?)?;
+        if !matches!(kind, b"tEXt" | b"iTXt" | b"zTXt" | b"eXIf") {
+            out.extend_from_slice(whole);
+        }
+        at += whole.len();
+        if kind == b"IEND" {
+            break;
+        }
+    }
+    Some(out)
+}
+
+/// The path of an upload ticket the server gave, on the server this
+/// client talks to: whatever host it names, the file goes to the server
+/// it was meant for or nowhere.
+pub fn ticket_path(url: &str) -> Option<String> {
+    let path = match url.find("://") {
+        Some(at) => {
+            let rest = &url[at + 3..];
+            &rest[rest.find('/')?..]
+        }
+        None => url,
+    };
+    let ticket = path.strip_prefix("/api/upload/")?;
+    let ok = !ticket.is_empty()
+        && ticket.len() <= 128
+        && ticket
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    ok.then(|| path.to_owned())
+}
+
+/// Sends `data` to the server in pieces of `chunk` bytes to the ticket's
+/// `path`, telling `progress` how far it got. `cancel` stops it.
+pub async fn send_pieces(
+    address: &str,
+    path: &str,
+    data: &[u8],
+    chunk: usize,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(u64),
+) -> Result<(), String> {
+    let chunk = chunk.clamp(16 * 1024, 4 << 20);
+    let limits = Limits::new(4096, Duration::from_secs(120));
+    let mut at = 0usize;
+    let mut tries = 0u32;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        let end = (at + chunk).min(data.len());
+        let piece = &data[at..end];
+        let answer = http::put(
+            address,
+            &format!("{path}?at={at}"),
+            "application/octet-stream",
+            piece,
+            &limits,
+        )
+        .await;
+        match answer {
+            Ok(r) if r.status == 201 => {
+                progress(data.len() as u64);
+                return Ok(());
+            }
+            Ok(r) if r.status == 204 => {
+                at = end;
+                tries = 0;
+                progress(at as u64);
+                if at >= data.len() {
+                    return Err("the server did not take the last piece".into());
+                }
+            }
+            Ok(r) if r.status == 409 => {
+                // The server says where it is.
+                let said = serde_json::from_slice::<serde_json::Value>(&r.body)
+                    .ok()
+                    .and_then(|v| v.get("at").and_then(|a| a.as_u64()))
+                    .and_then(|a| usize::try_from(a).ok())
+                    .filter(|a| *a <= data.len());
+                tries += 1;
+                match said {
+                    Some(a) if tries <= 5 => at = a,
+                    _ => return Err("the server lost its place".into()),
+                }
+            }
+            Ok(r) if r.status == 404 => return Err("interrupted".into()),
+            Ok(r) if r.status == 422 => return Err("damaged on the way".into()),
+            other => {
+                tries += 1;
+                if tries > 5 {
+                    return Err(match other {
+                        Ok(r) => format!("the server answered {}", r.status),
+                        Err(e) => e.to_string(),
+                    });
+                }
+                tokio::time::sleep(Duration::from_millis(500) * tries).await;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_are_built_with_care() {
+        let thumb = Wanted::Thumb {
+            server: "s".into(),
+            hash: "a".repeat(64),
+        };
+        assert_eq!(
+            thumb.path("k y").unwrap(),
+            format!("/f/{}/thumb?k=k%20y", "a".repeat(64))
+        );
+        assert!(thumb.path("").is_none());
+        let evil = Wanted::Avatar {
+            server: "s".into(),
+            hash: "../../etc/passwd".into(),
+        };
+        assert!(evil.path("k").is_none());
+        let original = Wanted::Original {
+            server: "s".into(),
+            hash: "b".repeat(64),
+            name: "a b/c\n.png".into(),
+        };
+        assert!(original.path("k").unwrap().contains("a%20b%2Fc.png"));
+    }
+
+    #[test]
+    fn tickets_go_to_the_server_they_came_from() {
+        assert_eq!(
+            ticket_path("/api/upload/abc").as_deref(),
+            Some("/api/upload/abc")
+        );
+        assert_eq!(
+            ticket_path("https://elsewhere.org/api/upload/abc").as_deref(),
+            Some("/api/upload/abc")
+        );
+        for bad in [
+            "/api/upload/",
+            "/f/x",
+            "/api/upload/a b",
+            "/api/upload/../x",
+            "https://x",
+        ] {
+            assert!(ticket_path(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn names_and_types() {
+        assert_eq!(safe_name("../a/b\n.png"), "_a_b_.png");
+        assert_eq!(safe_name(""), "file");
+        assert_eq!(mime_of(b"\x89PNG\r\n\x1a\nxxxx", "x"), "image/png");
+        assert_eq!(mime_of(b"hello", "notes.txt"), "text/plain");
+        assert_eq!(mime_of(b"", "x"), "application/octet-stream");
+    }
+
+    #[test]
+    fn location_is_taken_out_of_photos() {
+        // A JPEG with an EXIF that holds an orientation, an APP13, a
+        // quantisation table and the start of a scan.
+        let mut exif = b"Exif\0\0MM\0\x2a\0\0\0\x08".to_vec();
+        exif.extend_from_slice(&[0, 2]);
+        exif.extend_from_slice(&[0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0]);
+        exif.extend_from_slice(&[0x88, 0x25, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0x40]);
+        exif.extend_from_slice(&[0, 0, 0, 0]);
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe1];
+        jpeg.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+        jpeg.extend_from_slice(&exif);
+        jpeg.extend_from_slice(&[0xff, 0xed, 0, 4, 1, 2]);
+        jpeg.extend_from_slice(&[0xff, 0xdb, 0, 4, 9, 9]);
+        jpeg.extend_from_slice(&[0xff, 0xda, 1, 2, 3]);
+        let out = strip_location(&jpeg, "image/jpeg");
+        assert!(!out.windows(2).any(|w| w == [0x88, 0x25]), "GPS gone");
+        assert!(!out.windows(2).any(|w| w == [0xff, 0xed]), "APP13 gone");
+        assert!(
+            out.windows(4).any(|w| w == [0xff, 0xdb, 0, 4]),
+            "tables kept"
+        );
+        assert_eq!(exif_orientation(&out[6..]), Some(6), "orientation kept");
+        // Damaged files are sent as they are, and nothing panics.
+        for n in 0..jpeg.len() {
+            let _ = strip_location(&jpeg[..n], "image/jpeg");
+        }
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        for (kind, body) in [
+            (&b"IHDR"[..], &b"0123456789abc"[..]),
+            (b"tEXt", b"where"),
+            (b"IEND", b""),
+        ] {
+            png.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            png.extend_from_slice(kind);
+            png.extend_from_slice(body);
+            png.extend_from_slice(&[0, 0, 0, 0]);
+        }
+        let out = strip_location(&png, "image/png");
+        assert!(!out.windows(4).any(|w| w == b"tEXt"));
+        assert!(out.windows(4).any(|w| w == b"IHDR"));
+        for n in 0..png.len() {
+            let _ = strip_location(&png[..n], "image/png");
+        }
+    }
+
+    #[test]
+    fn pictures_are_decoded_within_bounds() {
+        let mut png = Vec::new();
+        let image = image::RgbaImage::from_pixel(2000, 10, image::Rgba([255, 0, 0, 255]));
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let picture = decode(&png, 160).unwrap();
+        assert!(picture.width <= 160 && picture.height >= 1);
+        assert!(decode(b"not a picture", 160).is_none());
+        for n in (0..png.len()).step_by(7) {
+            let _ = decode(&png[..n], 160);
+        }
+    }
+}

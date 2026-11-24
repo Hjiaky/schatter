@@ -1,0 +1,4 @@
+#!/bin/sh
+# The AppImage's entry: the program, next to this file.
+here="$(dirname "$(readlink -f "$0")")"
+exec "$here/usr/bin/schatter-native" "$@"

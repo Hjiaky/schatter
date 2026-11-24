@@ -19,6 +19,8 @@ import {
   type InviteInfo,
   type MemberInfo,
   type Presence,
+  type Reaction,
+  type ReactionCount,
   type Soundboard,
   type MetaFields,
   type NotifyLevel,
@@ -53,6 +55,34 @@ export interface UiMessage extends Message {
   verified: boolean | null;
   /** Id of the message this one replies to. */
   re?: string;
+  reactions?: ShownReaction[];
+  /**
+   * Whether `reactions` is counted from reactions we checked ourselves, each signed by who gave
+   * it. Until then the counts are what the server says, and are shown as that.
+   */
+  reactionsChecked?: boolean;
+}
+
+/** One emoji under a message: how many, and from whom once that was checked. */
+export interface ShownReaction extends ReactionCount {
+  by?: string[];
+}
+
+/** The signed reactions of one message, from asking for them until they are counted. */
+interface ReactionJob {
+  channel: string;
+  id: string;
+  /** What the server answered; null while it has not. */
+  items: Reaction[] | null;
+  /** How far the answer is checked. */
+  at: number;
+  /** Who reacted, by emoji, as far as checked. */
+  by: { e: string; users: string[] }[];
+  /** Reactions that arrived by themselves since we asked; the answer may or may not know them. */
+  live: { user: string; emoji: string; on: boolean }[];
+  /** The message went away while we were asking. */
+  gone: boolean;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 /** A file of a message as it is shown: what the author signed, joined with what the server holds. */
@@ -173,8 +203,11 @@ function decodeMeta(meta: string | undefined): MetaFields {
   }
 }
 
-/** What is shown of a message someone replied to; null if it is gone. */
-export type Preview = { author: string; content: string; meta?: string } | null;
+/**
+ * What is shown of a message someone replied to; null if it is gone, `unsigned` if what the
+ * server sent for it is not what its author signed.
+ */
+export type Preview = { author: string; content: string; meta?: string } | 'unsigned' | null;
 
 type Cursor = 'newest' | 'before' | 'after' | 'around';
 
@@ -197,6 +230,10 @@ export interface ConnHooks {
   identity(): Identity;
   isViewing(conn: ServerConn, channelId: string): boolean;
   onReady(conn: ServerConn): void;
+  /**
+   * The connection broke, or it gave up. It tries again by itself unless its `status` is
+   * `error` or `needs_invite` by now: then nothing more comes of it until the user acts.
+   */
   onDisconnected(conn: ServerConn): void;
   onInfo(conn: ServerConn): void;
   /** An ephemeral message arrived in a channel we are not looking at. */
@@ -219,6 +256,16 @@ export interface ConnHooks {
 const PINS_KEY = 'schatter.pins';
 const PENDING_SEQ = Number.MAX_SAFE_INTEGER;
 const SEND_TIMEOUT_MS = 15000;
+// Asking who reacted draws on the member's budget for reading (twenty requests at once, eight
+// more a second, shared with history and by every window the person has open). It is kept to a
+// fraction of that: a few at once, then two a second.
+const REACT_BURST = 5;
+const REACT_EVERY_MS = 500;
+const REACT_TIMEOUT_MS = 10000;
+/** Different emoji one message is shown with; what the server allows. */
+const REACT_EMOJI = 20;
+/** How many of those who gave a reaction are named. */
+export const REACT_NAMES = 12;
 
 /** A conversation, in the shape everything else knows channels by. */
 const dmChannel = (dm: Dm): Channel => ({
@@ -229,6 +276,7 @@ const dmChannel = (dm: Dm): Channel => ({
   last_seq: dm.last_seq,
   read_seq: dm.read_seq,
   peer: dm.peer,
+  archived: dm.archived,
   can: ['view', 'send', 'react'],
 });
 
@@ -241,7 +289,7 @@ export class ServerConn {
   readonly host: string;
 
   status = $state<ConnStatus>('offline');
-  /** Human readable reason for `error` / `needs_invite` / `offline`. */
+  /** Why the status is `error` or `needs_invite`, for the person. `offline` has no reason: it is being tried again. */
   error = $state<string | null>(null);
   errorCode = $state<string | null>(null);
   /** Transient, non-fatal error from the server (shown as a toast). */
@@ -315,6 +363,11 @@ export class ServerConn {
   private ws: WebSocket | null = null;
   private phase: 'hello' | 'auth' | 'ready' = 'hello';
   private clientNonce = '';
+  /**
+   * The server's id as the challenge of this connection proved it. `info` only ever carries this
+   * id: it is what the address is pinned to and what every signature we make or check is bound to.
+   */
+  private provenId: string | null = null;
   private retry = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
@@ -329,12 +382,26 @@ export class ServerConn {
   private buffered = new Map<string, Message[]>();
   /** Which page the history request in flight asked for, per channel. */
   private historyCursor = new Map<string, Cursor>();
-  private askedPreviews = new Set<string>();
+  /** The messages we asked for to show above a reply, with the channel we asked in. */
+  private askedPreviews = new Map<string, string>();
   private previewQueue = new Map<string, string[]>();
+  /** Answers to that, waiting for their signature to be checked. */
+  private previewChecks: Message[] = [];
   private jumpTarget: string | null = null;
   private verifyQueue: { channel: string; id: string }[] = [];
   private verifyScheduled = false;
   private sendTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** The messages on screen whose reaction counts are still the server's word, the first one first. */
+  private reactWanted: { channel: string; ids: string[] } = { channel: '', ids: [] };
+  /** The one whose signed reactions are being fetched or checked; one at a time. */
+  private reactJob: ReactionJob | null = null;
+  /** Fetches that came to nothing, by message: after two it is left as it is. */
+  private reactTries = new Map<string, number>();
+  /** Fetches in a row that got no answer; after three the server is not asked again on this connection. */
+  private reactSilent = 0;
+  private reactTokens = REACT_BURST;
+  private reactStamp = 0;
+  private reactTimer: ReturnType<typeof setTimeout> | null = null;
   /** Ids whose name we already asked the server for. */
   private askedNames = new Set<string>();
   private nameQueue: string[] = [];
@@ -377,9 +444,23 @@ export class ServerConn {
     return this.channels.filter((c) => c.kind === 'text');
   }
 
-  /** Conversations, the most recently active first. */
+  /** Conversations in the list, the most recently active first. */
   get dmChannels(): Channel[] {
-    return this.channels.filter((c) => c.kind === 'dm').sort((a, b) => b.last_seq - a.last_seq);
+    return this.channels.filter((c) => c.kind === 'dm' && !this.isArchived(c)).sort((a, b) => b.last_seq - a.last_seq);
+  }
+
+  /** Conversations that were put away. */
+  get archivedDms(): Channel[] {
+    return this.channels.filter((c) => this.isArchived(c)).sort((a, b) => b.last_seq - a.last_seq);
+  }
+
+  /**
+   * A conversation is archived for as long as nothing was written in it since it was put away.
+   * This is the one place that decides it: a message from either side moves `last_seq` past the
+   * mark and so brings the conversation back, here and on every other device.
+   */
+  isArchived(c: Channel): boolean {
+    return c.kind === 'dm' && typeof c.archived === 'number' && c.last_seq <= c.archived;
   }
 
   /** What to call a channel: its name, or for a conversation the other person's. */
@@ -392,6 +473,7 @@ export class ServerConn {
     return this.channels.filter((c) => c.kind === 'voice');
   }
 
+  /** We are an admin or the owner. Whatever asks "admin or above" asks this. */
   get canManage(): boolean {
     return this.me?.role === 'owner' || this.me?.role === 'admin';
   }
@@ -484,6 +566,15 @@ export class ServerConn {
     return out.sort((a, b) => this.memberName(a.user).localeCompare(this.memberName(b.user)));
   }
 
+  /** Why nobody hears this person in voice, if so: the channel lets them only listen, or a moderator muted them. */
+  silenced(st: VoiceState): 'channel' | 'moderator' | null {
+    // A server from before `listen_only` says `gagged` for both. For ourselves, what the
+    // channel lets us do tells them apart.
+    const ours = st.user === this.me?.id && st.channel !== null && !this.can(st.channel, 'speak');
+    if (st.listen_only || ours) return 'channel';
+    return st.gagged ? 'moderator' : null;
+  }
+
   /** Address of the picture with this hash on this server. */
   pictureUrl(hash: string | undefined): string | undefined {
     return hash ? `${this.base}/api/avatar/${hash}` : undefined;
@@ -506,12 +597,16 @@ export class ServerConn {
     return this.members[id]?.name ?? this.formerNames[id] ?? `${id.slice(0, 8)}…`;
   }
 
-  /** Whether the server offers a capability beyond protocol v1. */
+  /**
+   * Whether the server offers a capability beyond protocol v1. Replies, mentions and files
+   * travel in a message's signed `meta`, which is what `msg2` stands for: a server that lists
+   * one of them without it could not take what they send, so there they are not offered.
+   */
   has(feature: string): boolean {
-    return this.info?.features?.includes(feature) ?? false;
+    const features = this.info?.features;
+    if (!features?.includes(feature)) return false;
+    return features.includes('msg2') || !['reply', 'mention', 'files'].includes(feature);
   }
-
-  // ---------------------------------------------------------------- lifecycle
 
   connect(): void {
     if (this.disposed) return;
@@ -621,7 +716,6 @@ export class ServerConn {
     if (wasReady) this.hooks.onDisconnected(this);
     if (this.disposed || this.status === 'needs_invite' || this.status === 'error') return;
     this.status = 'offline';
-    this.error = t('core.conn.unreachable');
     const delay = Math.min(30000, 1000 * 2 ** this.retry) * (0.75 + Math.random() * 0.5);
     this.retry = Math.min(this.retry + 1, 6);
     this.timer = setTimeout(() => this.connect(), delay);
@@ -633,9 +727,9 @@ export class ServerConn {
     this.error = message;
     this.clearTimer();
     this.closeSocket();
+    // Also when this ends an attempt to come back: whoever waits for that has to hear of it.
+    this.hooks.onDisconnected(this);
   }
-
-  // ------------------------------------------------------------------ sending
 
   get connected(): boolean {
     return this.phase === 'ready' && this.ws?.readyState === WebSocket.OPEN;
@@ -658,8 +752,6 @@ export class ServerConn {
     }
   }
 
-  // ----------------------------------------------------------------- receiving
-
   private handle(msg: ServerMsg): void {
     if (this.phase === 'hello') {
       if (msg.t === 'challenge') this.onChallenge(msg);
@@ -679,7 +771,6 @@ export class ServerConn {
           );
         } else if (msg.code === 'rate_limited') {
           // Not final: stay quiet and let the usual reconnect try again.
-          this.error = msg.message;
         } else if (this.claim) {
           // A claim link works once and for a day. Trying again with it
           // would be refused again; without it, whoever already is a
@@ -763,8 +854,16 @@ export class ServerConn {
         else delete this.prefs[msg.scope];
         break;
       case 'messages':
-        for (const m of msg.messages) this.previews[m.id] = { author: m.author, content: m.content, meta: m.meta };
-        for (const id of msg.gone) this.previews[id] = null;
+        // Shown as the author's words, so each is checked like a message in the log first; until
+        // then the reply shows that its original is on the way. Only what was asked for is taken,
+        // and only for the channel it was asked in.
+        for (const m of msg.messages) {
+          if (this.askedPreviews.get(m.id) !== msg.channel || Object.hasOwn(this.previews, m.id)) continue;
+          if (this.previewChecks.some((x) => x.id === m.id)) continue;
+          this.previewChecks.push({ ...m, channel: msg.channel });
+        }
+        this.scheduleVerify();
+        for (const id of msg.gone) if (this.askedPreviews.get(id) === msg.channel) this.previews[id] = null;
         break;
       case 'edited': {
         const item = this.logs[msg.channel]?.items.find((x) => x.id === msg.id);
@@ -775,7 +874,18 @@ export class ServerConn {
           item.verified = null;
           this.queueVerify(msg.channel, msg.id);
         }
-        if (this.previews[msg.id]) this.previews[msg.id] = { ...this.previews[msg.id]!, content: msg.content, meta: msg.meta };
+        // A preview follows the edit only if its author signed the new text; the frame does not
+        // name the author, the preview does.
+        const shown = this.previews[msg.id];
+        if (shown && shown !== 'unsigned') {
+          const payload = editPayload(this.info?.id ?? '', msg.channel, msg.id, msg.edit.ts, msg.meta ?? '', msg.content);
+          this.previews[msg.id] = verify(shown.author, payload, msg.edit.sig)
+            ? { author: shown.author, content: msg.content, meta: msg.meta }
+            : 'unsigned';
+        }
+        // One whose check has not run yet is checked as edited.
+        const waiting = this.previewChecks.find((x) => x.id === msg.id);
+        if (waiting) Object.assign(waiting, { content: msg.content, meta: msg.meta, edit: msg.edit });
         this.edits.delete(msg.id);
         break;
       }
@@ -785,10 +895,19 @@ export class ServerConn {
         if (!verify(msg.user, payload, msg.sig)) break;
         const item = this.logs[msg.channel]?.items.find((x) => x.id === msg.id);
         if (!item) break;
+        if (this.reactJob?.id === msg.id) this.reactJob.live.push({ user: msg.user, emoji: msg.emoji, on: msg.on });
+        // Where the server asserted nothing, the list is made of what we check ourselves.
+        if (!item.reactions?.length) {
+          item.reactions = [];
+          item.reactionsChecked = true;
+        }
+        if (item.reactionsChecked) {
+          this.applyReaction(item, msg.user, msg.emoji, msg.on);
+          break;
+        }
+        // A count that is still the server's word goes up or down by this one, and stays marked as that.
         const mine = msg.user === this.me?.id;
-        // Read back after assigning: the stored array is a reactive copy.
-        item.reactions ??= [];
-        const list = item.reactions;
+        const list = item.reactions ?? [];
         const at = list.findIndex((r) => r.e === msg.emoji);
         if (msg.on) {
           if (at < 0) list.push({ e: msg.emoji, n: 1, me: mine });
@@ -799,6 +918,9 @@ export class ServerConn {
         }
         break;
       }
+      case 'reactions':
+        this.onReactions(msg.id, msg.items);
+        break;
       case 'member':
         if (msg.member.gone) {
           this.formerNames[msg.member.id] = msg.member.name;
@@ -823,6 +945,7 @@ export class ServerConn {
       case 'deleted': {
         const log = this.logs[msg.channel];
         if (log) log.items = log.items.filter((x) => x.id !== msg.id);
+        if (this.reactJob?.id === msg.id) this.reactJob.gone = true;
         if (msg.id in this.previews) this.previews[msg.id] = null;
         // Its files went with it.
         this.refreshFiles(msg.channel);
@@ -891,6 +1014,7 @@ export class ServerConn {
         break;
       }
       case 'server':
+        if (!this.sameServer(msg.server)) break;
         this.info = msg.server;
         this.cachedName = msg.server.name;
         this.hooks.onInfo(this);
@@ -931,11 +1055,20 @@ export class ServerConn {
           break;
         }
         if (msg.ref && msg.ref === this.leaveId) this.leaveId = null;
+        // The server refuses a fetch of reactions with an error that names nothing. While one is
+        // unanswered: "not found" after the message went away is that fetch, and nobody needs
+        // telling; "slow down" may be meant for it, so it steps back and comes again later.
+        if (!msg.ref && this.reactJob && this.reactJob.items === null) {
+          if (msg.code === 'not_found' && this.reactJob.gone) {
+            this.endReactionJob();
+            break;
+          }
+          if (msg.code === 'rate_limited') this.endReactionJob(true);
+        }
         // Removed by a moderator: the server ends the connection next, and
         // coming back by itself would only be refused.
         if (msg.code === 'kicked' || msg.code === 'banned') {
           this.fatal(msg.code, msg.message);
-          this.hooks.onDisconnected(this);
           break;
         }
         if (msg.ref && msg.ref === this.jumpTarget) {
@@ -982,6 +1115,7 @@ export class ServerConn {
       this.fatal('version', t('core.conn.protocolVersion', { server: msg.v, client: PROTOCOL_VERSION }));
       return;
     }
+    this.provenId = null;
     const proof = serverProofPayload(this.clientNonce, msg.nonce);
     if (!verify(msg.server.id, proof, msg.sig)) {
       this.fatal('server_proof', t('core.conn.serverProof'));
@@ -996,6 +1130,7 @@ export class ServerConn {
       );
       return;
     }
+    this.provenId = msg.server.id;
     this.info = msg.server;
     this.cachedName = msg.server.name;
     const id = this.hooks.identity();
@@ -1007,7 +1142,21 @@ export class ServerConn {
     this.sendRaw(auth);
   }
 
+  /**
+   * Whether a frame after the challenge names the server the challenge proved. One that names
+   * another would have us pin that id and sign under it, which no honest server asks for: the
+   * connection ends there and the person is told, instead of the frame being passed over quietly.
+   */
+  private sameServer(server: ServerInfo | undefined): boolean {
+    const proven = this.provenId;
+    if (proven !== null && server?.id === proven) return true;
+    this.fatal('identity_mismatch', t('core.conn.identityMismatch'));
+    return false;
+  }
+
   private onReady(msg: Extract<ServerMsg, { t: 'ready' }>, resync = false): void {
+    const proven = this.provenId;
+    if (!this.sameServer(msg.server) || proven === null) return;
     this.phase = 'ready';
     this.retry = 0;
     this.error = null;
@@ -1015,9 +1164,10 @@ export class ServerConn {
     this.invite = undefined;
     this.claim = undefined;
 
+    // Pinned once the login went through, and under the id that was proven.
     const pins = loadJson<Record<string, string>>(PINS_KEY, {});
-    if (pins[this.base] !== msg.server.id) {
-      pins[this.base] = msg.server.id;
+    if (pins[this.base] !== proven) {
+      pins[this.base] = proven;
       saveJson(PINS_KEY, pins);
     }
 
@@ -1058,6 +1208,11 @@ export class ServerConn {
       this.nameQueue = [];
       this.askedPreviews.clear();
       this.previewQueue.clear();
+      this.previewChecks = [];
+      this.reactWanted = { channel: '', ids: [] };
+      this.endReactionJob();
+      this.reactTries.clear();
+      this.reactSilent = 0;
       this.previews = {};
       this.jumpTarget = null;
       this.leaveId = null;
@@ -1116,8 +1271,6 @@ export class ServerConn {
     if (!resync) this.hooks.onReady(this);
   }
 
-  // ------------------------------------------------------------------ messages
-
   private toUi(m: Message, verified: boolean | null = null): UiMessage {
     this.wantName(m.author);
     const meta = decodeMeta(m.meta);
@@ -1129,15 +1282,20 @@ export class ServerConn {
   /** What to show for the message `id` that something in `channel` replies to. */
   preview(channel: string, id: string): Preview | undefined {
     const loaded = this.logs[channel]?.items.find((x) => x.id === id);
-    if (loaded) return { author: loaded.author, content: loaded.content, meta: loaded.meta };
-    if (id in this.previews) return this.previews[id];
+    if (loaded) {
+      // What is loaded is checked in the log, where a wrong signature is flagged on the message itself.
+      if (loaded.verified === false) return 'unsigned';
+      return { author: loaded.author, content: loaded.content, meta: loaded.meta };
+    }
+    // `in` is what the view follows; an id can also be a name every object knows, which is no preview.
+    if (id in this.previews && Object.hasOwn(this.previews, id)) return this.previews[id];
     this.wantPreview(channel, id);
     return undefined;
   }
 
   private wantPreview(channel: string, id: string): void {
     if (this.askedPreviews.has(id)) return;
-    this.askedPreviews.add(id);
+    this.askedPreviews.set(id, channel);
     const queue = this.previewQueue.get(channel) ?? [];
     this.previewQueue.set(channel, queue);
     if (queue.push(id) > 1) return;
@@ -1287,6 +1445,10 @@ export class ServerConn {
 
   /** Load one more page of older messages. */
   loadOlder(channelId: string): void {
+    // ponytail: a page that was loaded stays loaded, and on the page: reading far back in a
+    // channel holds every message passed on the way, fifty a page, until the channel is left
+    // by a jump or the connection is made anew. The way up is to let go of the newest pages
+    // while old ones are read and to set `moreAfter`, which `loadNewer` already fills again.
     const log = this.logs[channelId];
     if (!log || !log.loaded || log.loading || !log.more) return;
     const first = log.items.find((x) => !x.pending && !x.failed);
@@ -1677,8 +1839,12 @@ export class ServerConn {
     return new Blob([bytes], { type: pictureType(bytes) });
   }
 
-  /** A checked `blob:` address of a thumbnail, kept while connected: thumbnails are small and shown again and again. */
+  /** A checked `blob:` address of a thumbnail, fetched and checked once: thumbnails are small and shown again and again. */
   checkedUrl(hash: string, name: string): Promise<string> {
+    // ponytail: never let go of. Every thumbnail seen stays in memory until the page is closed,
+    // also after the connection ended: up to 64 KB each as this app makes them, and whatever
+    // another client chose to call a thumbnail. The way up is to revoke the address when the
+    // last message that shows it is no longer loaded, and to refuse a thumbnail above a size.
     let p = this.checked.get(hash);
     if (!p) {
       p = this.checkedBlob(hash, name).then((blob) => URL.createObjectURL(blob));
@@ -1937,13 +2103,149 @@ export class ServerConn {
     this.sendTimers.clear();
   }
 
-  // ------------------------------------------------------- signature checking
+  /**
+   * The view says which messages with unchecked reaction counts are on screen, the most
+   * important first. Their signed reactions are fetched one message after the other and counted
+   * here; what is not on screen is not asked for, and nothing is asked for twice.
+   */
+  watchReactions(channel: string, ids: string[]): void {
+    this.reactWanted = { channel, ids };
+    this.pumpReactions();
+  }
+
+  // ponytail: one request per message, so a screen full of reactions takes a few seconds to be
+  // checked. A request that takes several ids would do a page in one; that needs the server.
+  private pumpReactions(): void {
+    if (this.reactJob || this.reactTimer || this.reactSilent >= 3 || !this.connected || !this.has('react')) return;
+    const { channel, ids } = this.reactWanted;
+    const items = this.logs[channel]?.items ?? [];
+    const id = ids.find((id) => {
+      const item = items.find((x) => x.id === id);
+      return !!item?.reactions?.length && !item.reactionsChecked && (this.reactTries.get(id) ?? 0) < 2;
+    });
+    if (id === undefined) return;
+    const now = performance.now();
+    this.reactTokens = Math.min(REACT_BURST, this.reactTokens + (now - this.reactStamp) / REACT_EVERY_MS);
+    this.reactStamp = now;
+    if (this.reactTokens < 1) {
+      this.pauseReactions((1 - this.reactTokens) * REACT_EVERY_MS);
+      return;
+    }
+    if (!this.send({ t: 'reactions_get', id })) return;
+    this.reactTokens -= 1;
+    const timer = setTimeout(() => {
+      // No answer: a server that does not know the request, or one that keeps the answer back.
+      if (this.connected) this.reactSilent += 1;
+      this.endReactionJob(true);
+    }, REACT_TIMEOUT_MS);
+    this.reactJob = { channel, id, items: null, at: 0, by: [], live: [], gone: false, timer };
+  }
+
+  private pauseReactions(ms: number): void {
+    if (this.reactTimer) clearTimeout(this.reactTimer);
+    this.reactTimer = setTimeout(() => {
+      this.reactTimer = null;
+      this.pumpReactions();
+    }, ms);
+  }
+
+  /** The fetch under way is over. `failed`: it came to nothing, and the next one waits a while. */
+  private endReactionJob(failed = false): void {
+    const job = this.reactJob;
+    if (!job) return;
+    clearTimeout(job.timer);
+    this.reactJob = null;
+    if (failed) {
+      this.reactTries.set(job.id, (this.reactTries.get(job.id) ?? 0) + 1);
+      this.pauseReactions(5000);
+    } else {
+      this.pumpReactions();
+    }
+  }
+
+  private onReactions(id: string, items: Reaction[]): void {
+    const job = this.reactJob;
+    // Only the answer to what was asked, and only once.
+    if (!job || job.id !== id || job.items !== null) return;
+    clearTimeout(job.timer);
+    this.reactSilent = 0;
+    job.items = Array.isArray(items) ? items : [];
+    this.scheduleVerify();
+  }
+
+  /** Checks the reactions of the fetch under way until the time `until`; true when none are left. */
+  private checkReactions(serverId: string, until: number): boolean {
+    const job = this.reactJob;
+    if (!job || job.items === null) return true;
+    while (job.at < job.items.length) {
+      if (performance.now() >= until) return false;
+      const r = job.items[job.at++];
+      if (typeof r?.emoji !== 'string' || r.emoji.length > 64 || typeof r.user !== 'string') continue;
+      let entry = job.by.find((x) => x.e === r.emoji);
+      // The same reaction twice counts once, so the second need not be checked.
+      if (entry?.users.includes(r.user) || (!entry && job.by.length >= REACT_EMOJI)) continue;
+      if (!verify(r.user, reactPayload(serverId, job.channel, job.id, r.ts, true, r.emoji), r.sig)) continue;
+      if (!entry) job.by.push((entry = { e: r.emoji, users: [] }));
+      entry.users.push(r.user);
+    }
+    const item = this.logs[job.channel]?.items.find((x) => x.id === job.id);
+    if (item) {
+      // Chips keep their places; what the server counted and nobody signed is gone.
+      const before = Array.isArray(item.reactions) ? item.reactions.map((r) => r?.e) : [];
+      item.reactions = [...new Set([...before, ...job.by.map((x) => x.e)])]
+        .map((e) => this.chip(e, job.by.find((x) => x.e === e)?.users ?? []))
+        .filter((r) => r.n > 0);
+      item.reactionsChecked = true;
+      // What arrived by itself in the meantime, in the order it came: the answer may be older.
+      for (const l of job.live) this.applyReaction(item, l.user, l.emoji, l.on);
+      for (const r of item.reactions) for (const user of (r.by ?? []).slice(0, REACT_NAMES)) this.wantName(user);
+    }
+    this.endReactionJob();
+    return true;
+  }
+
+  private chip(e: string, by: string[]): ShownReaction {
+    return { e, n: by.length, me: by.includes(this.me?.id ?? ''), by };
+  }
+
+  /** One checked reaction, given or taken back, on a message whose reactions are all checked. */
+  private applyReaction(item: UiMessage, user: string, emoji: string, on: boolean): void {
+    // Read back after assigning: the stored array is a reactive copy.
+    item.reactions ??= [];
+    const list = item.reactions;
+    const at = list.findIndex((r) => r.e === emoji);
+    const by = (list[at]?.by ?? []).filter((u) => u !== user);
+    if (on) by.push(user);
+    if (by.length === 0) {
+      if (at >= 0) list.splice(at, 1);
+    } else if (at >= 0) {
+      list[at] = this.chip(emoji, by);
+    } else {
+      list.push(this.chip(emoji, by));
+    }
+  }
 
   private queueVerify(channel: string, id: string): void {
     this.verifyQueue.push({ channel, id });
+    this.scheduleVerify();
+  }
+
+  private scheduleVerify(): void {
     if (this.verifyScheduled) return;
     this.verifyScheduled = true;
     setTimeout(() => this.runVerify(), 0);
+  }
+
+  /** Whether the author signed this message as it stands: the original, or its last edit. */
+  private signed(serverId: string, m: Message): boolean {
+    if (m.edit) {
+      return verify(m.author, editPayload(serverId, m.channel, m.id, m.edit.ts, m.meta ?? '', m.content), m.edit.sig);
+    }
+    const payload =
+      m.meta === undefined
+        ? messagePayload(serverId, m.channel, m.id, m.ts, m.content)
+        : messagePayloadV2(serverId, m.channel, m.id, m.ts, m.meta, m.content);
+    return verify(m.author, payload, m.sig);
   }
 
   /** Verify signatures in small time slices so long histories never block the UI. */
@@ -1954,25 +2256,20 @@ export class ServerConn {
       const job = this.verifyQueue.pop()!; // newest (visible) first
       const item = this.logs[job.channel]?.items.find((x) => x.id === job.id);
       if (!item || item.verified !== null) continue;
-      if (item.edit) {
-        const payload = editPayload(serverId, item.channel, item.id, item.edit.ts, item.meta ?? '', item.content);
-        item.verified = verify(item.author, payload, item.edit.sig);
-        continue;
-      }
-      const payload =
-        item.meta === undefined
-          ? messagePayload(serverId, item.channel, item.id, item.ts, item.content)
-          : messagePayloadV2(serverId, item.channel, item.id, item.ts, item.meta, item.content);
-      item.verified = verify(item.author, payload, item.sig);
+      item.verified = this.signed(serverId, item);
     }
-    if (serverId && this.verifyQueue.length > 0) {
+    // The originals of replies come after what is in the log itself.
+    while (serverId && this.previewChecks.length > 0 && performance.now() - start < 8) {
+      const m = this.previewChecks.shift()!;
+      this.previews[m.id] = this.signed(serverId, m) ? { author: m.author, content: m.content, meta: m.meta } : 'unsigned';
+    }
+    const reactionsDone = !serverId || this.checkReactions(serverId, start + 8);
+    if (serverId && (this.verifyQueue.length + this.previewChecks.length > 0 || !reactionsDone)) {
       setTimeout(() => this.runVerify(), 0);
     } else {
       this.verifyScheduled = false;
     }
   }
-
-  // --------------------------------------------------------------- read state
 
   private get readKey(): string {
     return `schatter.read.${this.info?.id ?? this.base}`;
@@ -2012,8 +2309,6 @@ export class ServerConn {
     this.ensureHistory(channelId);
     if (this.hooks.isViewing(this, channelId)) this.markRead(channelId);
   }
-
-  // ------------------------------------------------------------------ actions
 
   setName(name: string): void {
     this.send({ t: 'set_name', name });
@@ -2098,15 +2393,15 @@ export class ServerConn {
    * nothing here knows how often the last one was used.
    */
   createInvite(opts: { maxUses?: number; expiresIn?: number } = {}): void {
-    // Asked for already and on its way (a dialog opening sets its options, which asks again).
+    // Asked for already and on its way (a second press on the button asks again).
     const pending = `${opts.expiresIn ?? 0}|${opts.maxUses ?? 0}`;
     if (this.invitePending === pending && this.connected) return;
     this.inviteError = null;
     const key = `${opts.expiresIn ?? 0}`;
-    const made = opts.maxUses ? undefined : this.invitesMade.get(key);
     const life = (opts.expiresIn ?? 0) * 1000;
-    if (made && (life === 0 || made.until - Date.now() > life / 2)) {
-      this.lastInvite = made.code;
+    const made = this.madeInvite(opts);
+    if (made) {
+      this.lastInvite = made;
       return;
     }
     this.lastInvite = null;
@@ -2120,11 +2415,16 @@ export class ServerConn {
     if (!this.inviteAct && this.has('act')) this.invitePending = null;
   }
 
+  /** The link `createInvite` would hand out again for these options, if there is one. Asks for nothing. */
+  madeInvite(opts: { maxUses?: number; expiresIn?: number } = {}): string | null {
+    const made = opts.maxUses ? undefined : this.invitesMade.get(`${opts.expiresIn ?? 0}`);
+    const life = (opts.expiresIn ?? 0) * 1000;
+    return made && (life === 0 || made.until - Date.now() > life / 2) ? made.code : null;
+  }
+
   setRole(user: string, role: Role): void {
     this.act({ k: 'role', user, role }, { t: 'set_role', user, role });
   }
-
-  // --------------------------------------------------------------- moderation
 
   /** Whether the actor really signed this entry; null if it carries no signature. */
   private verifyAudit(serverId: string, e: AuditEntry): boolean | null {
@@ -2210,8 +2510,6 @@ export class ServerConn {
     this.send({ t: 'member_info', user });
   }
 
-  // ---------------------------------------------------------- direct messages
-
   /** Show the conversation with a member, starting it if there is none. */
   openDm(user: string): void {
     const existing = this.channels.find((c) => c.kind === 'dm' && c.peer === user);
@@ -2223,6 +2521,16 @@ export class ServerConn {
     this.send({ t: 'dm_open', user });
   }
 
+  /**
+   * Put a conversation away, or take it out of the archive again. The server answers with `dm`.
+   * It is put away up to the newest message we have: one that is on its way to us is newer, and
+   * brings the conversation straight back.
+   */
+  setArchived(channelId: string, on: boolean): void {
+    const seq = this.channel(channelId)?.last_seq;
+    this.send(on && seq !== undefined ? { t: 'dm_archive', channel: channelId, on, seq } : { t: 'dm_archive', channel: channelId, on });
+  }
+
   block(user: string, on: boolean): void {
     this.send({ t: 'block', user, on });
   }
@@ -2230,8 +2538,6 @@ export class ServerConn {
   setDmOpen(open: boolean): void {
     this.send({ t: 'dm_policy', allow: open ? 'everyone' : 'nobody' });
   }
-
-  // ------------------------------------------------- channels, lists, groups
 
   updateChannel(id: string, change: { name?: string; topic?: string; position?: number }): void {
     this.act({ k: 'channel_update', id, ...change });

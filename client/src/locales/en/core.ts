@@ -4,7 +4,6 @@ export default {
   'core.conn.httpsOnly': 'This page is served over HTTPS and cannot connect to a server without HTTPS.',
   'core.conn.badAddress': 'The server address is not valid.',
   'core.conn.lostMessage': 'Connection lost before the server confirmed this message.',
-  'core.conn.unreachable': 'Server unreachable. Reconnecting…',
   'core.conn.inviteInvalid': 'That invite is not valid (anymore).',
   'core.conn.inviteOnly': 'This server is invite-only.',
   'core.conn.rejectedLogin': 'The server rejected the login.',
@@ -12,6 +11,8 @@ export default {
   'core.conn.serverProof': 'The server could not prove its identity. Not connecting.',
   'core.conn.identityChanged':
     'The identity of this server has changed since you last connected. This happens when a server is reinstalled, but it can also mean someone is impersonating it.',
+  'core.conn.identityMismatch':
+    'This server proved to be one server and then called itself another. No honest server does that, so the connection was ended.',
   'core.conn.notConnected': 'Not connected to the server.',
   'core.conn.noResponse': 'The server did not respond.',
   'core.conn.brokeOff': 'The connection to the server broke off.',
@@ -45,6 +46,12 @@ export default {
   // Identity files
   'core.identity.notFile': 'This is not a Schatter identity file.',
   'core.identity.damaged': 'The identity file is damaged.',
+
+  // Names of people, channels, groups, sounds and the server
+  'core.name.empty': 'A name needs at least one character.',
+  'core.name.long': 'This name is too long: at most {max} characters.',
+  'core.name.invisible':
+    'This name contains a character that cannot be seen, and names may not. Some emoji are several joined by one (a family, a person at work), and some scripts use them.',
 
   // Days
   'core.day.today': 'Today',

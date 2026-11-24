@@ -32,7 +32,7 @@ fn frames() -> Vec<String> {
     let user = "ab".repeat(32);
     let sig = "cd".repeat(64);
     let server = format!(
-        r##"{{"id":"{user}","name":"S","open":false,"version":"0.1.0","build":"abc","features":["act","msg2"],"limits":{{"content":4000,"meta":4096,"name":32,"channel_name":48,"avatar":262144,"avatar_side":1024,"upload":100000000,"upload_chunk":524288,"files_per_msg":10,"screen_mbit":8}},"member_invites":false,"icon":"aa","desktop":{{"version":"1.0.0"}}}}"##
+        r##"{{"id":"{user}","name":"S","open":false,"version":"0.1.0","build":"abc","features":["act","msg2"],"limits":{{"content":4000,"meta":4096,"name":32,"channel_name":48,"avatar":262144,"avatar_side":1024,"upload":100000000,"upload_chunk":524288,"files_per_msg":10,"screen_mbit":8}},"member_invites":false,"icon":"aa","desktop":{{"version":"1.0.0"}},"native":{{"version":"0.2.0","linux":{{"url":"/desktop/schatter-native-0.2.0-x86_64.AppImage","sha256":"ab","size":3}}}}}}"##
     );
     let member = format!(
         r##"{{"id":"{user}","name":"Mo","role":"mod","online":true,"muted_until":5,"groups":["g1"],"avatar":"aa"}}"##
@@ -42,7 +42,7 @@ fn frames() -> Vec<String> {
         r##"{{"seq":3,"id":"msg0000000000000001","channel":"c1","author":"{user}","content":"hi\nthere","meta":"{{\"reply\":\"x\"}}","ts":5,"at":6,"sig":"{sig}","edit":{{"ts":7,"sig":"{sig}"}},"reactions":[{{"e":"👍","n":2,"me":true}}],"ping":true,"files":[{{"id":"f","h":"h","n":"n"}}]}}"##
     );
     let voice = format!(
-        r##"{{"user":"{user}","channel":"v1","muted":false,"deafened":true,"screen":true,"gagged":true,"viewers":["{user}"]}}"##
+        r##"{{"user":"{user}","channel":"v1","muted":false,"deafened":true,"screen":true,"gagged":true,"listen_only":true,"viewers":["{user}"]}}"##
     );
     vec![
         format!(r##"{{"t":"challenge","v":1,"server":{server},"nonce":"abcd","sig":"{sig}"}}"##),

@@ -11,6 +11,7 @@ pub use schatter_proto::{MAX_TIME_MS, PROTOCOL_VERSION};
 
 pub const MAX_NAME_LEN: usize = 32;
 pub const MAX_CHANNEL_NAME_LEN: usize = 48;
+pub const MAX_SERVER_NAME_LEN: usize = 48;
 pub const MAX_CONTENT_LEN: usize = 4000;
 pub const HISTORY_PAGE: u32 = 50;
 /// Longest `meta` of a message and `act` of an action, in bytes.
@@ -32,7 +33,7 @@ pub const MAX_FRAME_LEN: usize = MAX_AVATAR_LEN / 3 * 4 + 4096;
 /// any age. One tag per capability that ships by itself.
 pub const FEATURES: &[&str] = &[
     "msg2", "act", "mod", "edit", "reply", "react", "read", "mention", "acl", "dm", "presence",
-    "avatar", "sound", "files", "codecs", "eph",
+    "avatar", "sound", "files", "codecs", "archive", "eph",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -74,6 +75,9 @@ pub const MAX_LIST: usize = 1000;
 
 /// Longest timeout a moderator can give, in milliseconds.
 pub const MAX_TIMEOUT_MS: i64 = 28 * 24 * 3600 * 1000;
+/// How far past that the end of a timeout may lie: it is named by the
+/// moderator's clock, which may run ahead of the server's.
+pub const TIMEOUT_SLACK_MS: i64 = 3600 * 1000;
 pub const MAX_REASON_LEN: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +158,9 @@ pub struct ServerInfo {
     /// Desktop app packages this server hands out (`desktop.rs`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub desktop: Option<serde_json::Value>,
+    /// The native client's packages, the same way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native: Option<serde_json::Value>,
 }
 
 /// Limits a client has to respect, sent instead of compiled into it.
@@ -165,6 +172,12 @@ pub struct Limits {
     pub meta: usize,
     pub name: usize,
     pub channel_name: usize,
+    /// Characters in the server's name.
+    pub server_name: usize,
+    /// Characters in a channel's topic.
+    pub topic: usize,
+    /// Characters in the reason given with a timeout, a kick or a ban.
+    pub reason: usize,
     /// Bytes of an avatar file.
     pub avatar: usize,
     /// Pixels of its longer side.
@@ -194,6 +207,9 @@ pub fn limits(cfg: &Config) -> Limits {
         meta: MAX_META_LEN,
         name: MAX_NAME_LEN,
         channel_name: MAX_CHANNEL_NAME_LEN,
+        server_name: MAX_SERVER_NAME_LEN,
+        topic: MAX_TOPIC_LEN,
+        reason: MAX_REASON_LEN,
         avatar: MAX_AVATAR_LEN,
         avatar_side: MAX_AVATAR_SIDE,
         upload: if cfg.no_uploads {
@@ -336,6 +352,11 @@ pub struct Dm {
     pub peer: String,
     pub last_seq: i64,
     pub read_seq: Option<i64>,
+    /// Set while the member has put the conversation away: the newest
+    /// message they had of it at that moment. A newer one brings it back,
+    /// which a client tells by comparing with `last_seq`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived: Option<i64>,
 }
 
 /// A named set of members. It grants nothing by itself; it exists to be
@@ -535,6 +556,10 @@ pub struct VoiceState {
     /// Muted by a moderator: nothing they send is passed on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub gagged: bool,
+    /// The channel lets them listen, not speak: nothing they send is passed
+    /// on. Apart from `gagged`, because a moderator can lift only that.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub listen_only: bool,
     /// Who chose to watch this user's screen, by user id.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub viewers: Vec<String>,
@@ -704,6 +729,17 @@ pub enum ClientMsg {
     /// Who may start a conversation with me: `everyone` or `nobody`.
     DmPolicy {
         allow: String,
+    },
+    /// Put one of my conversations away, or take it out again (feature
+    /// `archive`). `seq` is the newest message I have of it, so that one
+    /// that arrives meanwhile brings it back at once; without it, the
+    /// newest there is. Answered with `dm` to all my devices if it changed;
+    /// the other person is not told.
+    DmArchive {
+        channel: String,
+        on: bool,
+        #[serde(default)]
+        seq: Option<i64>,
     },
     /// The access lists of a channel (`""`: the server's defaults). Admins.
     AclGet {

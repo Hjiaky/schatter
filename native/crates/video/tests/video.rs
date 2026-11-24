@@ -654,6 +654,7 @@ fn hostile_frames_do_not_panic() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn no_display_is_a_plain_error() {
     // Only this test touches the environment, and only when there is no
@@ -759,4 +760,103 @@ fn speed() {
         bytes / shown.max(1),
         pictures.len()
     );
+}
+
+/// The Windows capturer (GDI): a window of one colour over the whole
+/// screen is what the screen, and that window, are captured as. Run under
+/// Wine on a virtual X display by `native/windows.sh`, or on Windows.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs a desktop to put a window on"]
+fn a_painted_window_is_captured() {
+    use schatter_video::capture::{Capturer, Target, targets};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, UpdateWindow};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        unsafe { DefWindowProcW(h, m, w, l) }
+    }
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (class, title) = (wide("schatter-test"), wide("painted for the test"));
+    // #336699, as Windows has colours: 0x00bbggrr.
+    let colour = 0x0099_6633u32;
+    // SAFETY: a window of this test's own, made and shown on this thread.
+    let window = unsafe {
+        let instance = GetModuleHandleW(std::ptr::null());
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(proc_),
+            hInstance: instance,
+            lpszClassName: class.as_ptr(),
+            hbrBackground: CreateSolidBrush(colour),
+            ..std::mem::zeroed()
+        };
+        assert!(RegisterClassW(&wc) != 0);
+        let (w, h) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+        let window = CreateWindowExW(
+            WS_EX_TOPMOST,
+            class.as_ptr(),
+            title.as_ptr(),
+            WS_POPUP | WS_VISIBLE,
+            0,
+            0,
+            w,
+            h,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        );
+        assert!(!window.is_null());
+        UpdateWindow(window);
+        window
+    };
+    // Its painting, through the messages that ask for it.
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(800);
+    while std::time::Instant::now() < until {
+        // SAFETY: the usual message loop of this thread.
+        unsafe {
+            let mut msg: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let share = |picture: &schatter_video::Picture| {
+        let painted = picture
+            .bgra
+            .chunks_exact(4)
+            .filter(|p| (p[2], p[1], p[0], p[3]) == (0x33, 0x66, 0x99, 255))
+            .count();
+        painted as f32 / (picture.width * picture.height).max(1) as f32
+    };
+    let mut capturer = Capturer::new().unwrap();
+    let screen = capturer.grab().unwrap();
+    println!(
+        "the screen: {}x{}, {:.0} % painted",
+        screen.width,
+        screen.height,
+        share(&screen) * 100.0
+    );
+    assert!(share(&screen) > 0.9);
+    // The window is offered by its title, and captured alone.
+    let offered = targets().into_iter().find_map(|t| match t {
+        Target::Window { id, title } if title == "painted for the test" => Some(id),
+        _ => None,
+    });
+    let id = offered.expect("the window is offered");
+    capturer.aim(&format!("window:{id}"), false);
+    let alone = capturer.grab().unwrap();
+    println!(
+        "the window: {}x{}, {:.0} % painted",
+        alone.width,
+        alone.height,
+        share(&alone) * 100.0
+    );
+    assert!(share(&alone) > 0.9);
+    // SAFETY: the window made above.
+    unsafe { DestroyWindow(window) };
 }

@@ -8,12 +8,22 @@ Automated, and not repeated here: `cargo test --workspace` (in `core/tests`: the
 the real server, against a server that lies and stalls, and against damaged input; in `server/tests`: rules of the protocol,
 permissions, direct messages, moderation; in `server/tests/rtc.rs` two Rust WebRTC clients talk
 and share a screen with sound through the server, once with marked bytes and once with real Opus
-and H.264 that are decoded and compared with what was sent; the codecs build from source, so the
-first build takes a minute longer), `node client/scripts/gate.check.mjs` (the voice gate
-with made-up sounds), `node client/scripts/desktop.check.mjs` (the desktop offer and version rules), `pnpm --dir client check`
+and H.264 that are decoded and compared with what was sent), `pnpm --dir client test` (the five checks in
+`client/scripts/` that are not part of `check`: `markup.check.mjs`, how a message is formatted;
+`names.check.mjs`, which names are refused and why, as the server does; `files.check.mjs`, file names and what is taken out of a photo; `desktop.check.mjs`, the desktop
+offer and version rules; `gate.check.mjs`, the voice gate with made-up sounds), `pnpm --dir client check`
 (types; no style outside the design tokens; every theme readable with any accent; every text
-translated, none written into markup) and
-`node e2e/smoke.mjs` (62 steps in two to three browsers, with fake microphone and screen).
+translated, none written into markup),
+`node e2e/smoke.mjs` (86 steps in two to three browsers, with fake microphone and screen) and
+`node e2e/older.mjs` (13 steps: the same client against a server that lists only `act` of its
+features, and one that lists none, as older servers would; nothing is offered or asked for that
+such a server does not list, and claiming, inviting, joining, writing, what was read, voice and a
+shared screen still work).
+
+The browser test needs Playwright and its Chromium, once: `pnpm --dir e2e install
+--frozen-lockfile`, then `pnpm --dir e2e exec playwright install chromium`. `e2e/package.json`
+names the version. It also needs the client and the server built (`pnpm --dir client build`,
+`cargo build`).
 
 **Setup:** two people, or two browser profiles (a private window counts as a second person). "A" is
 the owner, "B" a plain member, "C" a third member where one is needed. Reload the page once after
@@ -77,7 +87,8 @@ Nothing here can be checked by a program on the real server.
   poor reception). C's picture freezes now and then; A's and B's does not get coarser every
   few seconds because of it.
 - [ ] **Mute by a moderator.** A: member menu of B → "Mute in voice". Nobody hears B, B cannot
-  undo it. A: "Allow to speak again" → B is heard again.
+  undo it: B's voice panel says "Muted by a moderator", B's microphone and share buttons are off,
+  and a screen B was sharing is gone for everyone. A: "Allow to speak again" → B is heard again.
 - [ ] **Voice survives a server restart.** While in a call, the server is deployed. Both are back in
   the call within a few seconds without clicking.
 - [ ] **Second device.** B joins voice on a phone while in the call on a desktop. The desktop says
@@ -232,8 +243,10 @@ Built 2026-11-17, not deployed. A program played a test tone; nobody has heard i
 - [ ] **Read-only channel.** A limits "write" to moderators. B sees the messages and a note instead
   of the input box.
 - [ ] **Listen only.** A denies B "speak" on the voice channel. B can join and hear, nobody hears B.
-  Never tried anywhere.
-- [ ] **No sharing.** A denies B "share screen". B's attempt to share is refused with a message.
+  B's voice panel says "May not speak here" and B's microphone and share buttons are off; A sees
+  the same on B in the voice list, and A's member menu of B offers "Mute in voice", not "Allow to
+  speak again". The automated test covers what is shown in Chromium; never tried by ear.
+- [ ] **No sharing.** A denies B "share screen". B's share button is off and says why.
 - [ ] **Losing access during a call.** B is in a voice channel; A removes B's "view". B is out of
   the call and the channel is gone from B's list.
 - [ ] **Server-wide defaults.** Groups and access → defaults: change who may mention everyone; the
@@ -256,7 +269,8 @@ Built 2026-11-17, not deployed. A program played a test tone; nobody has heard i
 - [ ] **System notification.** B allows notifications, puts the tab in the background. A mentions
   B: the operating system shows a notification; clicking it opens the channel. Never tested.
 - [ ] **Formatting.** `**bold**`, `*italic*`, `` `code` ``, a fenced code block, a `> quote`, a
-  link, a list. Each looks right; the link opens in a new tab.
+  `||spoiler||`, a link. Each looks right; the spoiler shows its text when pressed; the link
+  opens in a new tab. There are no lists: a line that starts with `-` stays as typed.
 - [ ] **Jump to an old message.** Click the quoted line of a reply whose original is far up. The
   view jumps there and marks it; "jump to present" brings the newest messages back.
 - [ ] **Edit by keyboard.** Arrow up in an empty input box opens the last own message for editing;
@@ -271,9 +285,13 @@ Built 2026-11-17, not deployed. A program played a test tone; nobody has heard i
 - [ ] **Who may write to me.** B switches off "members may start a direct message with me". C
   cannot open a conversation with B; an existing one keeps working.
 - [ ] **Hidden from the owner.** B and C write to each other. A, the owner, finds the conversation
-  nowhere: not in the list, not in the log, not by search.
+  nowhere: not in the list, not in the log.
 - [ ] **Notice.** The start of a conversation says that it is private from members and readable by
   whoever runs the server.
+- [ ] **Archive on two devices.** B is logged in twice (app and browser, or two browsers) and
+  archives the conversation with C in one: it moves under "Archived" in both, C notices nothing.
+  C writes: it is back in the list in both. On a phone the archive button is on the row without
+  pressing anything, and both lists fold and unfold while a conversation in them is open.
 
 ## Files
 
@@ -443,16 +461,19 @@ Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm ins
 
 ## Known and not worth reporting
 
-No notification sound, no list of who reacted, no button to hand over ownership, channels are
-reordered with buttons instead of dragging, a listen-only member shows the "muted by moderator"
-icon, the share button is shown to someone who may not share (the server refuses).
+No notification sound, no button to hand over ownership, channels are reordered with buttons
+instead of dragging. On a server from before `listen_only`, a listen-only member other than
+yourself still shows the "muted by moderator" icon.
 
 ## The native client (`native/`)
 
 Automated: `native/e2e.sh` (the program on a virtual display against a real server and a second
-participant: text, voice, mute, watching and sharing a screen, a server restart, a second start)
-and `native/interop.sh` (the same with the web client in a browser). Neither has a sound card, a
-graphics card or a person. By hand, on a real desktop:
+participant: text, voice, mute, the microphone test, watching and sharing a screen and its
+sound's volume, a server restart, a second start; then `tests/look.rs`: formatting, replies,
+mentions, reactions, editing, settings, a second server, the file browser and the soundboard;
+and a click on a notification against a stand-in daemon) and `native/interop.sh` (the same with
+the web client in a browser). Neither has a sound card, a graphics card or a person. By hand, on
+a real desktop:
 
 - [ ] **It starts.** `cargo run --release` in `native/`: the form appears; name, address and invite
   can be typed, pasted and corrected; Connect goes to the server, a wrong address says why.
@@ -494,13 +515,28 @@ graphics card or a person. By hand, on a real desktop:
 
   Cost 0.15 ms a frame of 20 ms (0.75 % of one core, release), nothing allocated per frame;
   delay 30 ms.
+- [ ] **Echo, with speakers.** A and B in a call, A without headphones, speakers loud: B does
+  not hear themselves back from A. A and B talk at once: both are heard. Echo cancellation off
+  in A's settings: B hears the echo; on again: it is gone within a few seconds.
 - [ ] **No microphone, no speakers.** Unplugged or denied: the call works one way and the window
   says what is missing.
 - [ ] **Watching.** B shares a screen from the browser (text, then a video): the picture is sharp
   after a second, follows without tearing, and the colours are B's. B stops: the picture goes.
-- [ ] **Sharing.** Share from the native client: B sees the whole screen, readable, at about ten
-  pictures a second. On a second monitor, and under Wayland (expected: not captured; say what
-  is shown).
+- [ ] **Sharing.** Share from the native client: B sees the whole screen, readable, at the
+  rate chosen in the settings. Then one monitor of two, then one window, with and without the
+  pointer. Under Wayland the desktop's dialog asks what to share, and B sees that.
+- [ ] **The screen's sound.** On Linux with PipeWire, share with sound while a video plays: B
+  hears the video and not A's voice twice; A's own soundboard is not in it. Then
+  `native/share-sound.sh` on that machine.
+- [ ] **The desktop.** The tray icon shows mute and deafen; closing the window keeps it in the
+  tray when that is chosen; the keys for mute and deafen work while a game is in front; a
+  notification of a mention opens its channel when clicked.
+- [ ] **Files.** Attach a photo from a phone by the desktop's file dialog: it shows upright,
+  without where it was taken. Upload into a folder from the file browser.
+- [ ] **Windows.** Install with the installer from `native.yml`, start it, and go through this
+  list there: sound, sharing with the screen's sound, keys outside the window. What is
+  kept lands in `%APPDATA%\Schatter\native`. Uninstall.
+- [ ] **The AppImage** starts on another distribution than the one it was built on.
 - [ ] **Speed.** With a graphics card, a channel of a few thousand messages scrolls without
   stutter while a screen is watched.
 - [ ] **Coming back.** Network off for a minute, then on: "Connection lost" shows, then it is

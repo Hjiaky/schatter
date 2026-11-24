@@ -6,9 +6,15 @@
 //! - `--tls-cert` / `--tls-key`: bring your own, e.g. from a private CA.
 //! - `--tls-self-signed`: generated on first start, for LAN use and testing.
 //!
-//! The key exchange prefers the hybrid post-quantum group X25519MLKEM768, so
+//! TLS 1.3 only: a client that has nothing newer than 1.2 is refused. The
+//! key exchange prefers the hybrid post-quantum group X25519MLKEM768, so
 //! traffic recorded today cannot be decrypted by a future quantum computer.
 //! Certificates themselves still use classical signatures.
+//!
+//! One handshake is not ours: with `--domain`, the one by which the
+//! certificate authority checks the domain (ALPN `acme-tls/1`) is answered by
+//! rustls-acme with its own settings, which include TLS 1.2. It shows a
+//! certificate made for that check and ends there; no request is read on it.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -38,6 +44,10 @@ fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
+/// What the server speaks. TLS 1.2 has no hybrid key exchange, so what a
+/// client sent over it could be read later by whoever recorded it.
+const VERSIONS: &[&rustls::SupportedProtocolVersion] = &[&rustls::version::TLS13];
+
 fn alpn() -> Vec<Vec<u8>> {
     vec![b"http/1.1".to_vec()]
 }
@@ -66,7 +76,7 @@ fn load(cert: &Path, key: &Path) -> Result<RustlsConfig> {
     let key = PrivateKeyDer::from_pem_file(key)
         .with_context(|| format!("reading private key {}", key.display()))?;
     let mut config = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()?
+        .with_protocol_versions(VERSIONS)?
         .with_no_client_auth()
         .with_single_cert(chain, key)
         .context("certificate and key do not fit together")?;
@@ -112,7 +122,7 @@ fn acme(cfg: &Config) -> Result<AxumAcceptor> {
         .state();
 
     let mut config = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()?
+        .with_protocol_versions(VERSIONS)?
         .with_no_client_auth()
         .with_cert_resolver(state.resolver());
     config.alpn_protocols = alpn();

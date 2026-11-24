@@ -14,18 +14,13 @@
     menu: 'M4 6h16M4 12h16M4 18h16',
     x: 'M6 6l12 12M18 6 6 18',
     copy: 'M9 11a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2v-7zM5 15V6a2 2 0 0 1 2-2h8',
-    link: 'M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.3l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.7l1-1',
     warning: 'M12 3.5 2.5 20h19L12 3.5zM12 10v4.5M12 17.2v.3',
-    check: 'M5 12.5l4.5 4.5L19 7.5',
     trash: 'M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13',
+    archive: 'M4 5h16v4H4zM5.5 9v10h13V9M10 13h4',
+    unarchive: 'M4 5h16v4H4zM5.5 9v10h13V9M12 17v-5M9.5 14.5 12 12l2.5 2.5',
     download: 'M12 4v11M7 11l5 5 5-5M5 20h14',
     upload: 'M12 16V5M7 9l5-5 5 5M5 20h14',
     send: 'M4 12 20 4l-6 16-3-7-7-1z',
-    crown: 'M4 18.5h16M4.5 18.5 3 8l5 4 4-7 4 7 5-4-1.5 10.5',
-    shield: 'M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6l8-3z',
-    retry: 'M4 12a8 8 0 0 1 13.7-5.6L20 9M20 4v5h-5M20 12a8 8 0 0 1-13.7 5.6L4 15M4 20v-5h5',
-    signal: 'M5 19v-3M10 19v-7M15 19V8M20 19V4',
-    key: 'M14 9a4.5 4.5 0 1 1-4.2 6.1L3 15v-3h3v-2h3l.9-.9A4.5 4.5 0 0 1 14 9zM15.5 12.5v.1',
     screen: 'M4 5h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM8 21h8M12 17v4',
     expand: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
     tiles: 'M4 5h7v14H4zM13 5h7v14h-7z',
@@ -39,7 +34,6 @@
     timer: 'M12 21a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM12 9v4l2.5 2.5M10 2.5h4',
     clip: 'M20 11.5 12 19.5a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.5 17a1.7 1.7 0 0 1-2.4-2.4l7.5-7.5',
     file: 'M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM14 3v5h5',
-    logout: 'M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9',
   } as const;
   export type IconName = keyof typeof paths;
   /** Every icon there is, for the specimen page. */

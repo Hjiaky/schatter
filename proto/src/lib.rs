@@ -94,13 +94,16 @@ pub fn act_payload(server_id: &str, id: &str, ts: i64, act: &str) -> String {
     format!("schatter-act-v1\n{server_id}\n{id}\n{ts}\n{act}")
 }
 
+/// Hex digits in the id of a direct-message channel.
+pub const DM_CHANNEL_ID_LEN: usize = 24;
+
 /// The id of the direct-message channel of two members: the same for both,
 /// and nothing has to be created or looked up to know it.
 pub fn dm_channel_id(server_id: &str, a: &str, b: &str) -> String {
     use sha2::Digest;
     let (low, high) = if a <= b { (a, b) } else { (b, a) };
     let digest = sha2::Sha256::digest(format!("schatter-dm-v1\n{server_id}\n{low}\n{high}"));
-    hex::encode(&digest[..12])
+    hex::encode(&digest[..DM_CHANNEL_ID_LEN / 2])
 }
 
 /// Exactly `len` lowercase hex digits.

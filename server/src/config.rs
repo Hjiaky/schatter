@@ -12,8 +12,10 @@ pub struct Config {
     #[arg(long, env = "SCHATTER_LISTEN")]
     pub listen: Option<SocketAddr>,
 
-    /// Domain name(s) of this server. Enables built-in HTTPS with a
-    /// certificate obtained automatically from Let's Encrypt.
+    /// Domain name(s) of this server, separated by commas. Enables built-in
+    /// HTTPS with one certificate for all of them, obtained automatically
+    /// from Let's Encrypt. Logins are taken through each of them; the links
+    /// the server makes name the first, unless --public-url names another.
     #[arg(long, env = "SCHATTER_DOMAIN", value_delimiter = ',')]
     pub domain: Vec<String>,
 
@@ -45,8 +47,9 @@ pub struct Config {
     #[arg(long, env = "SCHATTER_NAME")]
     pub name: Option<String>,
 
-    /// Public base URL, e.g. https://chat.example.org. Used for invite links
-    /// and to bind logins to this host.
+    /// Public base URL, e.g. https://chat.example.org. Used for the links
+    /// the server makes and to bind logins to this host. If it is none of
+    /// the --domain names, logins through those are refused.
     #[arg(long, env = "SCHATTER_PUBLIC_URL")]
     pub public_url: Option<String>,
 
@@ -124,6 +127,19 @@ pub struct Config {
     /// Refuse all file uploads.
     #[arg(long, env = "SCHATTER_NO_UPLOADS")]
     pub no_uploads: bool,
+
+    /// For testing a client against an older server, and for nothing else:
+    /// list only these of the server's features (separated by commas, or
+    /// `none`), as a server from before the others would. It changes what
+    /// the server says and nothing of what it does: every request is taken
+    /// and checked as always, also one for a feature that is not listed,
+    /// and the unsigned frames from before `act` stay refused. So this is
+    /// not an older server, and it switches nothing off; whether a client
+    /// keeps to the list is for the test to see, from what the client
+    /// sends. Not in the help and not in the environment, so that no
+    /// server runs like this by accident.
+    #[arg(long, value_delimiter = ',', hide = true)]
+    pub only_features: Option<Vec<String>>,
 }
 
 /// A public URL as it is used: scheme and host in lower case, the port
@@ -224,6 +240,20 @@ impl Config {
         if let Some(bad) = self.domain.iter().find(|d| !fine(d)) {
             anyhow::bail!("--domain must be a name like chat.example.org, not {bad:?}");
         }
+        if let Some(only) = self.only_features.take() {
+            let only: Vec<String> = only
+                .iter()
+                .map(|f| f.trim().to_owned())
+                .filter(|f| !f.is_empty() && f != "none")
+                .collect();
+            // A name with a typing error would leave the test it was meant
+            // for testing nothing.
+            let known = |f: &str| crate::proto::FEATURES.contains(&f) || f == "desktop";
+            if let Some(bad) = only.iter().find(|f| !known(f)) {
+                anyhow::bail!("--only-features names a feature this server does not have: {bad:?}");
+            }
+            self.only_features = Some(only);
+        }
         Ok(self)
     }
 
@@ -252,7 +282,22 @@ impl Config {
         if self.open && self.max_joins_per_hour == 0 {
             out.push("--open with --max-joins-per-hour 0: nobody new can join.".to_owned());
         }
+        if self.only_features.is_some() {
+            out.push(
+                "--only-features: this server tells clients it has fewer features than it has, \
+                 so they offer less. That is for testing a client and switches nothing off."
+                    .to_owned(),
+            );
+        }
         out
+    }
+
+    /// Whether the server tells clients that it has `feature`. Always,
+    /// except under `--only-features`.
+    pub fn lists(&self, feature: &str) -> bool {
+        self.only_features
+            .as_ref()
+            .is_none_or(|only| only.iter().any(|f| f == feature))
     }
 
     /// Most connections at once, within what the machinery can count.
@@ -352,6 +397,37 @@ impl Config {
         let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
         let host = rest.split('/').next().unwrap_or(rest);
         (!host.is_empty()).then_some(host)
+    }
+
+    /// Whether `host` (`name[:port]`, the address a client says it signed
+    /// its login for) is this server's own. Only asked where the server
+    /// knows its address ([`Self::public_host`]).
+    ///
+    /// That is the public host. Where that is one of several `--domain`
+    /// names, it is each of the others too, on the same port: the operator
+    /// named them all as this server's, the certificate covers them, and
+    /// a login made at one of them was made here. A public URL that is none
+    /// of them stays the one address.
+    pub fn is_own_host(&self, host: &str) -> bool {
+        let Some(expected) = self.public_host() else {
+            return false;
+        };
+        if host.eq_ignore_ascii_case(expected) {
+            return true;
+        }
+        // An address in brackets ends in `]` unless a port follows.
+        let (name, port) = match expected.rfind(':') {
+            Some(at) if !expected.ends_with(']') => expected.split_at(at),
+            _ => (expected, ""),
+        };
+        let same = |a: &str, b: &str| {
+            a.trim_end_matches('.')
+                .eq_ignore_ascii_case(b.trim_end_matches('.'))
+        };
+        let Some(asked) = host.strip_suffix(port) else {
+            return false;
+        };
+        self.domain.iter().any(|d| same(d, name)) && self.domain.iter().any(|d| same(d, asked))
     }
 }
 
@@ -524,5 +600,49 @@ mod tests {
         let own = Config::parse_from(["schatter", "--tls-self-signed"]);
         assert_eq!(own.tls_mode(), TlsMode::SelfSigned);
         assert_eq!(own.base_url(own.listen_addr()), "https://localhost");
+    }
+
+    #[test]
+    fn a_login_is_taken_through_each_domain_and_through_nothing_else() {
+        // As `Server::bind` leaves it: without a public URL, the first
+        // domain and the port the server listens on make one.
+        let with = |public_url: &str, domains: &str| {
+            let mut cfg =
+                Config::parse_from(["schatter", "--tls-self-signed", "--domain", domains])
+                    .checked()
+                    .unwrap();
+            cfg.public_url = Some(public_url.to_owned());
+            cfg
+        };
+        let cfg = with("https://one.example", "one.example,two.example");
+        for own in ["one.example", "two.example", "TWO.example", "two.example."] {
+            assert!(cfg.is_own_host(own), "{own}");
+        }
+        for other in [
+            "three.example",
+            "two.example:8443",
+            "two.example.evil.example",
+            "evil.example/two.example",
+            "",
+        ] {
+            assert!(!cfg.is_own_host(other), "{other}");
+        }
+        // On another port, the other names are this server's on that port.
+        let cfg = with("https://one.example:8443", "one.example,two.example");
+        assert!(cfg.is_own_host("two.example:8443"));
+        assert!(!cfg.is_own_host("two.example"));
+        assert!(!cfg.is_own_host("two.example:8444"));
+        // A public URL that is none of the domains is the one address.
+        let cfg = with("https://chat.example", "one.example,two.example");
+        assert!(cfg.is_own_host("chat.example"));
+        assert!(!cfg.is_own_host("one.example"));
+        assert!(!cfg.is_own_host("two.example"));
+        // No domains: exactly the public host, an address in brackets too.
+        let mut cfg = Config::parse_from(["schatter"]);
+        cfg.public_url = Some("http://[::1]:4747".to_owned());
+        assert!(cfg.is_own_host("[::1]:4747"));
+        assert!(!cfg.is_own_host("[::1]"));
+        cfg.public_url = None;
+        assert!(!cfg.is_own_host("anything"));
     }
 }

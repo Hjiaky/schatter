@@ -2,7 +2,7 @@ import { importIdentity, loadIdentity, saveIdentity, type Identity } from './ide
 import { filesLabel } from './files';
 import { t, tn } from './i18n.svelte';
 import { plainText } from './markup';
-import { MAX_NAME_LEN, desktopOffer, shouldNotice, type ChannelKind, type DesktopKey, type DesktopWord, type Ephemeral, type Message } from './protocol';
+import { MAX_NAME_LEN, desktopOffer, limitOf, nameProblem, shouldNotice, type ChannelKind, type DesktopKey, type DesktopWord, type Ephemeral, type Message } from './protocol';
 import { ServerConn, type ConnHooks } from './server.svelte';
 import { LocalSounds } from './sounds.svelte';
 import { Settings } from './settings.svelte';
@@ -23,7 +23,7 @@ export type Dialog =
   | { kind: 'add-server' }
   | { kind: 'invite'; conn: ServerConn }
   | { kind: 'create-channel'; conn: ServerConn; channelKind: ChannelKind }
-  | { kind: 'rename-server'; conn: ServerConn }
+  | { kind: 'server-settings'; conn: ServerConn }
   | { kind: 'moderate'; conn: ServerConn; user: string; action: 'timeout' | 'kick' | 'ban' }
   | { kind: 'moderation'; conn: ServerConn }
   | { kind: 'notifications'; conn: ServerConn }
@@ -49,8 +49,6 @@ export class App {
   focused = $state(typeof document !== 'undefined' ? document.hasFocus() : true);
   /** Which side panel is open as an overlay on narrow screens. */
   drawer = $state<'none' | 'nav' | 'members'>('none');
-  /** Whether the member list is shown on wide screens. */
-  membersOpen = $state(loadJson<boolean>('schatter.members', true));
   started = false;
 
   private hooks: ConnHooks = {
@@ -61,7 +59,7 @@ export class App {
     onReady: (conn) => {
       void this.checkUpdate();
       this.voice.onConnReady(conn);
-      // The picture goes with the identity: a server that has none of us yet gets it.
+      // The picture kept here is this identity's: a server that has none of us yet gets it.
       if (this.avatar && !conn.me?.avatar) conn.setAvatar(this.avatar);
     },
     onDisconnected: (conn) => this.voice.onConnDisconnected(conn),
@@ -189,7 +187,7 @@ export class App {
     $effect.root(() => {
       $effect(() => {
         const v = this.voice;
-        desktop.setVoiceState(!v.active ? 'off' : v.deafened ? 'deaf' : v.muted ? 'muted' : 'live');
+        desktop.setVoiceState(!v.active ? 'off' : v.deafened ? 'deaf' : v.muted || v.silenced ? 'muted' : 'live');
       });
       // Direct messages already count in mentionTotal: a message to us is always a ping.
       $effect(() => desktop.setUnread(this.mentionTotal));
@@ -321,12 +319,13 @@ export class App {
     this.drawer = 'none';
   }
 
+  /** On a narrow screen the member list is a drawer; on a wide one it folds away, and stays so (the settings keep it). */
   toggleMembers(): void {
     if (window.matchMedia('(max-width: 1040px)').matches) {
       this.drawer = this.drawer === 'members' ? 'none' : 'members';
     } else {
-      this.membersOpen = !this.membersOpen;
-      saveJson('schatter.members', this.membersOpen);
+      this.settings.data.membersFolded = !this.settings.data.membersFolded;
+      this.settings.save();
     }
   }
 
@@ -376,8 +375,24 @@ export class App {
   /** Our own soundboard buttons; they stay in this browser. */
   sounds = new LocalSounds();
 
-  /** Our own picture as a `data:` URL; kept here so every server we join gets it. */
+  /**
+   * Our own picture as a `data:` URL, as it was last chosen in this browser; kept so that a
+   * server we join later gets it too. It belongs to the identity it was chosen for and is
+   * dropped when another one is imported. The identity file does not carry it: the servers do.
+   */
   avatar = $state<string | null>(loadJson<string | null>(AVATAR_KEY, null));
+
+  /**
+   * Our picture as we are shown it: what the server looked at holds of us, which is what the
+   * others there see, also when it was chosen on another device. The copy kept here stands in
+   * where that server has none.
+   */
+  get picture(): string | undefined {
+    const conn = this.active;
+    // While reconnecting after an import, `me` is still who we were.
+    const held = conn?.me?.id === this.identity.pub ? conn.pictureUrl(conn.me.avatar) : undefined;
+    return held ?? this.avatar ?? undefined;
+  }
 
   /** Set or remove the picture here and on every connected server. Throws with the reason. */
   async setAvatar(file: File | null): Promise<void> {
@@ -405,10 +420,16 @@ export class App {
     for (const s of this.servers) s.active();
   }
 
-  /** Set the display name here and on every connected server. */
+  /** Characters a display name may have: one name goes to every server, so the least any of them allows. */
+  get nameLimit(): number {
+    const told = this.servers.map((s) => limitOf(s.info, 'name'));
+    return told.length > 0 ? Math.min(...told) : MAX_NAME_LEN;
+  }
+
+  /** Set the display name here and on every connected server. False for a name a server would refuse. */
   setName(raw: string): boolean {
-    const name = cleanName(raw, MAX_NAME_LEN);
-    if (!name) return false;
+    const name = cleanName(raw);
+    if (nameProblem(name, this.nameLimit)) return false;
     this.identity = { ...this.identity, name };
     saveIdentity(this.identity);
     if (!this.started) {
@@ -424,6 +445,11 @@ export class App {
     const next = importIdentity(text);
     if (!next.name) next.name = this.identity.name;
     this.voice.leave();
+    if (next.pub !== this.identity.pub) {
+      // The picture kept here was chosen for the identity that goes; it is not the new one's to wear.
+      this.avatar = null;
+      saveJson(AVATAR_KEY, null);
+    }
     this.identity = next;
     saveIdentity(next);
     if (this.started) {
@@ -436,6 +462,10 @@ export class App {
 
 export const app = new App();
 
-if (typeof window !== 'undefined') {
+// A handle on the app for the browser test (e2e/smoke.mjs), which reads state and drives a few
+// things no button reaches. It holds everything the page holds, the identity included, so it is
+// only put there on a page that was asked to before it loaded: the test sets the flag in an init
+// script. Nothing that comes later finds the app under a known name.
+if (typeof window !== 'undefined' && (window as unknown as { __schatterTest?: unknown }).__schatterTest === true) {
   (window as unknown as { __schatter: App }).__schatter = app;
 }
