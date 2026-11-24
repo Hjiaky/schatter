@@ -478,6 +478,145 @@ mod tests {
         }
     }
 
+    /// What shows trays, as far as this test needs: it takes the
+    /// registration of an item and says that it shows them.
+    struct Watcher {
+        items: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[zbus::interface(name = "org.kde.StatusNotifierWatcher")]
+    impl Watcher {
+        fn register_status_notifier_item(
+            &self,
+            service: String,
+            #[zbus(header)] header: zbus::message::Header<'_>,
+        ) {
+            // The item names its bus name or its path; the sender is the
+            // name it can be reached at either way.
+            let sender = header.sender().map(|s| s.to_string()).unwrap_or(service);
+            self.items.lock().unwrap().push(sender);
+        }
+
+        fn register_status_notifier_host(&self, _service: String) {}
+
+        #[zbus(property)]
+        fn registered_status_notifier_items(&self) -> Vec<String> {
+            self.items.lock().unwrap().clone()
+        }
+
+        #[zbus(property)]
+        fn is_status_notifier_host_registered(&self) -> bool {
+            true
+        }
+
+        #[zbus(property)]
+        fn protocol_version(&self) -> i32 {
+            0
+        }
+    }
+
+    /// Needs a session bus of its own, as the notifications' test.
+    #[test]
+    #[ignore]
+    fn the_tray_shows_and_its_menu_asks() {
+        let items: Arc<Mutex<Vec<String>>> = Arc::default();
+        let _watcher = zbus::blocking::connection::Builder::session()
+            .unwrap()
+            .name("org.kde.StatusNotifierWatcher")
+            .unwrap()
+            .serve_at(
+                "/StatusNotifierWatcher",
+                Watcher {
+                    items: items.clone(),
+                },
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+        let words = Words {
+            show: "Show".into(),
+            mute: "Mute".into(),
+            deafen: "Deafen".into(),
+            leave: "Leave".into(),
+            quit: "Quit".into(),
+            ..Words::default()
+        };
+        let (mut desk, mut asks) = Desk::start(words.clone());
+        assert!(desk.has_tray());
+        // In voice: mute, deafen and leave can be chosen.
+        desk.show(Voice::Live, false, &words);
+        let registered = std::time::Instant::now();
+        let item = loop {
+            if let Some(item) = items.lock().unwrap().first().cloned() {
+                break item;
+            }
+            assert!(
+                registered.elapsed().as_secs() < 5,
+                "the tray never registered"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let bus = zbus::blocking::Connection::session().unwrap();
+        // A click on the icon shows the window.
+        bus.call_method(
+            Some(item.as_str()),
+            "/StatusNotifierItem",
+            Some("org.kde.StatusNotifierItem"),
+            "Activate",
+            &(0i32, 0i32),
+        )
+        .unwrap();
+        // The menu, with the words given; each entry clicked.
+        let layout = bus
+            .call_method(
+                Some(item.as_str()),
+                "/MenuBar",
+                Some("com.canonical.dbusmenu"),
+                "GetLayout",
+                &(0i32, -1i32, Vec::<String>::new()),
+            )
+            .unwrap();
+        let text = format!(
+            "{:?}",
+            layout
+                .body()
+                .deserialize::<zbus::zvariant::Structure<'_>>()
+                .unwrap()
+        );
+        for word in ["Show", "Mute", "Deafen", "Leave", "Quit"] {
+            assert!(text.contains(word), "{word} is not in the menu: {text}");
+        }
+        for id in 1..=8i32 {
+            let _ = bus.call_method(
+                Some(item.as_str()),
+                "/MenuBar",
+                Some("com.canonical.dbusmenu"),
+                "Event",
+                &(id, "clicked", zbus::zvariant::Value::from(0i32), 0u32),
+            );
+        }
+        let mut heard = Vec::new();
+        let asked = std::time::Instant::now();
+        while heard.len() < 6 && asked.elapsed().as_secs() < 5 {
+            match asks.try_recv() {
+                Ok(ask) => heard.push(ask),
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+        assert_eq!(
+            heard,
+            [
+                Ask::Show,
+                Ask::Show,
+                Ask::Mute,
+                Ask::Deafen,
+                Ask::Leave,
+                Ask::Quit
+            ]
+        );
+    }
+
     /// Needs a session bus of its own: `dbus-run-session -- cargo test
     /// --bin schatter-native -- --ignored a_clicked`, as `e2e.sh` does.
     #[test]

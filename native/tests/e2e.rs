@@ -426,7 +426,11 @@ async fn the_program_from_the_outside() {
     // The theme the colours below are measured in, whatever the display
     // says of light and dark.
     std::fs::create_dir_all(&app_dir).unwrap();
-    std::fs::write(app_dir.join("settings.json"), r#"{"theme":"moss-dark"}"#).unwrap();
+    std::fs::write(
+        app_dir.join("settings.json"),
+        r#"{"theme":"moss-dark","global_mute":"ctrl+alt+KeyM"}"#,
+    )
+    .unwrap();
     let mut app = App::start(
         &[
             "--address",
@@ -493,7 +497,8 @@ async fn the_program_from_the_outside() {
     click(723, 563);
     let heard = app
         .expect(&mut bot, "the microphone's level", |l| {
-            l.starts_with("TRACE mic ")
+            // The first may come before any sound has.
+            l.starts_with("TRACE mic ") && !l.starts_with("TRACE mic -100 ")
         })
         .await;
     // The test's tone is loud, and the gate is off: all of it goes through.
@@ -584,6 +589,51 @@ async fn the_program_from_the_outside() {
     );
     xdotool(&["key", "ctrl+m"]);
     bot.until("Mo's voice again", |bot| {
+        bot.audio[&track].len() > before + 25
+    })
+    .await;
+
+    // The key for muting works while another program is in front.
+    let mut other = std::process::Command::new("xterm")
+        .args(["-title", "another program"])
+        .spawn()
+        .expect("xterm");
+    std::thread::sleep(Duration::from_secs(2));
+    xdotool(&[
+        "search",
+        "--sync",
+        "--class",
+        "xterm",
+        "windowactivate",
+        "--sync",
+    ]);
+    let front = std::process::Command::new("xdotool")
+        .args(["getactivewindow", "getwindowname"])
+        .output()
+        .unwrap();
+    let front = String::from_utf8_lossy(&front.stdout).trim().to_owned();
+    assert!(
+        !front.is_empty() && !front.contains("Schatter"),
+        "another program is in front, not {front:?}"
+    );
+    xdotool(&["key", "ctrl+alt+m"]);
+    bot.wait("Mo muted from another program", |f| match f {
+        Frame::VoiceState { state } if state.user == mo && state.muted => Some(()),
+        _ => None,
+    })
+    .await;
+    xdotool(&["key", "ctrl+alt+m"]);
+    bot.wait("Mo unmuted from another program", |f| match f {
+        Frame::VoiceState { state } if state.user == mo && !state.muted => Some(()),
+        _ => None,
+    })
+    .await;
+    let _ = other.kill();
+    let _ = other.wait();
+    xdotool(&["search", "--name", "^Schatter$", "windowactivate", "--sync"]);
+    std::thread::sleep(Duration::from_millis(500));
+    let before = bot.audio[&track].len();
+    bot.until("Mo's voice after the other program", |bot| {
         bot.audio[&track].len() > before + 25
     })
     .await;
