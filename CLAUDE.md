@@ -39,4 +39,5 @@ cargo test -p schatter-server
 pnpm --dir client check
 pnpm --dir client test
 node e2e/smoke.mjs   # needs `pnpm --dir client build` and `cargo build`
+node e2e/older.mjs   # the client against a server that lists fewer features; same needs
 ```
