@@ -2738,7 +2738,7 @@ impl Client {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.dialog = None;
                             this.go_to(k3.clone(), cx);
-                            this.jump(&k3, &channel, &msg);
+                            this.jump(&k3, &channel, &msg, cx);
                             cx.notify();
                         })),
                     )

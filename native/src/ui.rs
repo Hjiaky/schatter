@@ -814,7 +814,7 @@ impl Client {
         self.active = Some(key);
         self.menu = None;
         self.focused = false;
-        self.after_ready();
+        self.after_ready(cx);
         self.load_draft(cx);
         cx.notify();
     }
@@ -938,7 +938,7 @@ impl Client {
                     });
                 }
                 if self.active.as_deref() == Some(server.as_str()) {
-                    self.after_ready();
+                    self.after_ready(cx);
                 }
             }
             Update::Frame { server, frame } => self.frame(server, *frame, cx),
@@ -1127,7 +1127,7 @@ impl Client {
     }
 
     /// What is on screen after a server said what is there.
-    fn after_ready(&mut self) {
+    fn after_ready(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.active.clone() else {
             return;
         };
@@ -1149,7 +1149,7 @@ impl Client {
                 .map(|c| c.id.clone());
         }
         if let Some(channel) = self.server(&key).and_then(|s| s.selected.clone()) {
-            self.select(channel);
+            self.select(channel, cx);
         } else {
             self.rows = std::rc::Rc::new(Vec::new());
             self.rows_for = None;
@@ -1558,7 +1558,7 @@ impl Client {
         }
         if active {
             if changed.all {
-                self.after_ready();
+                self.after_ready(cx);
             } else if (changed.messages
                 || changed.members
                 || matches!(
@@ -1653,7 +1653,7 @@ impl Client {
         self.servers.retain(|s| s.key != key);
         if self.active.as_deref() == Some(key) {
             self.active = self.servers.first().map(|s| s.key.clone());
-            self.after_ready();
+            self.after_ready(cx);
         }
         self.dialog = None;
         cx.notify();
@@ -2158,7 +2158,7 @@ impl Render for Client {
                 this.next_field(window, cx);
             }))
             .on_action(cx.listener(|this, _: &NextChannel, _, cx| {
-                this.next_channel();
+                this.next_channel(cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &NextServer, _, cx| this.next_server(cx)))

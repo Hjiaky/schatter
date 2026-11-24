@@ -170,7 +170,7 @@ impl Client {
         cx: &mut Context<Self>,
     ) {
         self.stash_draft(cx);
-        self.select(channel);
+        self.select(channel, cx);
         self.load_draft(cx);
         self.menu = None;
         let composer = self.composer.read(cx).focus_handle(cx);
@@ -178,7 +178,7 @@ impl Client {
         cx.notify();
     }
 
-    pub(super) fn select(&mut self, channel: String) {
+    pub(super) fn select(&mut self, channel: String, cx: &mut Context<Self>) {
         let Some(key) = self.active.clone() else {
             return;
         };
@@ -206,8 +206,7 @@ impl Client {
         }
         if switched || self.rows_for.as_ref() != Some(&(key.clone(), channel.clone())) {
             if switched {
-                self.eph = false;
-                self.eph_picks.clear();
+                self.eph_off(cx);
             }
             self.rows = Rc::new(Vec::new());
             self.list.reset(0);
@@ -219,11 +218,20 @@ impl Client {
         self.rebuild();
     }
 
+    /// Writing ephemerally ends other than by its own switch: what was
+    /// written goes with it, or it would be sent as a message to be kept.
+    pub(super) fn eph_off(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.eph) {
+            self.composer.update(cx, |input, cx| input.set_text("", cx));
+        }
+        self.eph_picks.clear();
+    }
+
     /// The draft of the channel left is kept; the one of the channel come
-    /// to is put back.
+    /// to is put back. What is written ephemerally is no draft.
     pub(super) fn stash_draft(&mut self, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).text();
-        if self.editing.is_some() {
+        if self.editing.is_some() || self.eph {
             return;
         }
         if let Some((key, channel)) = self.rows_for.clone()
@@ -246,7 +254,7 @@ impl Client {
             .update(cx, |input, cx| input.set_text(&draft, cx));
     }
 
-    pub(super) fn next_channel(&mut self) {
+    pub(super) fn next_channel(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.active_server() else {
             return;
         };
@@ -257,7 +265,7 @@ impl Client {
             .collect();
         let at = ids.iter().position(|id| Some(id) == s.selected.as_ref());
         if let Some(next) = ids.get(at.map_or(0, |at| (at + 1) % ids.len().max(1))) {
-            self.select(next.clone());
+            self.select(next.clone(), cx);
         }
     }
 
@@ -785,7 +793,7 @@ impl Client {
         };
         // Back to the present, where the message will be.
         if s.newer_missing(&channel) {
-            self.jump_present(&key, &channel);
+            self.jump_present(&key, &channel, cx);
         }
         if let Some(s) = self.server_mut(&key) {
             s.pending.push(Pending {
@@ -980,8 +988,7 @@ impl Client {
         self.stash_draft(cx);
         self.editing = Some(id);
         self.replying = None;
-        self.eph = false;
-        self.eph_picks.clear();
+        self.eph_off(cx);
         self.composer
             .update(cx, |input, cx| input.set_text(&text, cx));
         let focus = self.composer.read(cx).focus_handle(cx);
@@ -996,7 +1003,7 @@ impl Client {
     }
 
     /// Jumps to a message: the log is read again around it.
-    pub(super) fn jump(&mut self, key: &str, channel: &str, id: &str) {
+    pub(super) fn jump(&mut self, key: &str, channel: &str, id: &str, cx: &mut Context<Self>) {
         let in_log = self
             .server(key)
             .and_then(|s| s.state.as_ref())
@@ -1032,10 +1039,10 @@ impl Client {
             self.list.scroll_to_reveal_item(at);
         }
         self.rows_for = None;
-        self.select(channel.to_owned());
+        self.select(channel.to_owned(), cx);
     }
 
-    pub(super) fn jump_present(&mut self, key: &str, channel: &str) {
+    pub(super) fn jump_present(&mut self, key: &str, channel: &str, cx: &mut Context<Self>) {
         if let Some(s) = self.server_mut(key)
             && let Some(state) = &mut s.state
         {
@@ -1052,7 +1059,7 @@ impl Client {
             },
         });
         self.rows_for = None;
-        self.select(channel.to_owned());
+        self.select(channel.to_owned(), cx);
     }
 
     /// Files chosen to go with the next message: sent at once, put into
@@ -1521,7 +1528,7 @@ impl Client {
                         },
                     ))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.jump_present(&k, &c);
+                        this.jump_present(&k, &c, cx);
                         cx.notify();
                     })),
             );
@@ -2595,7 +2602,7 @@ fn message(
                     let id = id.clone();
                     let _ = this.update(cx, |this, cx| {
                         if let Some((key, channel)) = this.rows_for.clone() {
-                            this.jump(&key, &channel, &id);
+                            this.jump(&key, &channel, &id, cx);
                         }
                         cx.notify();
                     });
@@ -2835,8 +2842,7 @@ fn message(
                 let _ = this.update(cx, |this, cx| {
                     this.editing = None;
                     this.replying = Some((id, true));
-                    this.eph = false;
-                    this.eph_picks.clear();
+                    this.eph_off(cx);
                     let focus = this.composer.read(cx).focus_handle(cx);
                     window.focus(&focus);
                     cx.notify();
