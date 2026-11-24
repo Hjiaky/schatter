@@ -13,21 +13,10 @@
 // client built (pnpm --dir client build). SCHATTER_BIN picks the binary;
 // by default the release build is used if there is one, else the debug build.
 
-import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { fan, mix, sentence, typing, wav } from '../client/scripts/sounds.mjs';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
-
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const binary =
-  process.env.SCHATTER_BIN ??
-  ['release', 'debug'].map((profile) => join(root, 'target', profile, 'schatter')).find(existsSync);
-if (!binary) throw new Error('No server binary found. Run `cargo build` first.');
+import { mkdirSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fan, mix, sentence, typing } from '../client/scripts/sounds.mjs';
+import { askForHandle, chromium, connected, enter, hears, messageRow, microphone, say, soundDir, startServer, step, steps, waitFor } from './common.mjs';
 
 const shotsAt = process.argv.indexOf('--shots');
 const shots = shotsAt > 0 ? resolve(process.argv[shotsAt + 1]) : null;
@@ -43,54 +32,17 @@ const wearTheme = (context) =>
     if (!localStorage.getItem('schatter.settings')) localStorage.setItem('schatter.settings', JSON.stringify({ theme: id }));
   }, theme);
 
-// The app puts a handle on itself (`window.__schatter`) only on a page that asks for it before
-// it loads. The pages this test reads state from ask; the others show that nobody else gets one.
-const askForHandle = (context) =>
-  context.addInitScript(() => {
-    window.__schatterTest = true;
-  });
+const server = startServer(['--name', 'Still Water']);
+const { port } = server;
 
-const port = 20000 + Math.floor(Math.random() * 20000);
-const dataDir = mkdtempSync(join(tmpdir(), 'schatter-e2e-'));
-const server = spawn(
-  binary,
-  ['--listen', `127.0.0.1:${port}`, '--data-dir', dataDir, '--name', 'Still Water'],
-  { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, NO_COLOR: '1' } },
-);
-let serverLog = '';
-server.stdout.on('data', (d) => (serverLog += d));
-server.stderr.on('data', (d) => (serverLog += d));
-
-// What the browsers hear as their microphone. Chromium's own stand-in is a
-// beep, and the voice gate rightly takes a beep for noise; so one browser gets
-// made-up speech (with pauses too short for anyone to count as silent) and
-// another one made-up typing in a room with a fan.
-const soundDir = mkdtempSync(join(tmpdir(), 'schatter-e2e-sound-'));
-const microphone = (name, samples) => {
-  const file = join(soundDir, name);
-  writeFileSync(file, wav(samples));
-  return ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${file}`];
-};
+// One browser gets made-up speech for its microphone (with pauses too short
+// for anyone to count as silent) and another one made-up typing in a room
+// with a fan.
 const speaking = microphone('speech.wav', sentence(-26, 1, 0.2).samples);
 const typingKeys = microphone('typing.wav', mix(typing(12, 6, -20), fan(12, -55)));
 
 let browser;
 let typist;
-const steps = [];
-const step = (name) => {
-  steps.push(name);
-  console.log(`  ✓ ${name}`);
-};
-
-async function waitFor(what, fn, timeout = 15000) {
-  const start = Date.now();
-  for (;;) {
-    const value = await fn();
-    if (value) return value;
-    if (Date.now() - start > timeout) throw new Error(`Timed out waiting for ${what}`);
-    await new Promise((r) => setTimeout(r, 100));
-  }
-}
 
 async function person(name, url, viewport = { width: 1280, height: 800 }, from = browser) {
   const context = await from.newContext({
@@ -100,65 +52,9 @@ async function person(name, url, viewport = { width: 1280, height: 800 }, from =
     // A picture shows things as they come to rest, not halfway through a fade.
     reducedMotion: shots ? 'reduce' : 'no-preference',
   });
-  // Headless browsers have no screen to capture; stand in a moving picture
-  // with sound for it.
-  await context.addInitScript(fakeScreenCapture);
-  await askForHandle(context);
   await wearTheme(context);
-  const page = await context.newPage();
-  // What the page sends the server, to tell what it asks for and when.
-  page.sent = [];
-  page.on('websocket', (ws) => ws.on('framesent', (f) => page.sent.push(String(f.payload))));
-  page.on('pageerror', (e) => {
-    throw new Error(`[${name}] page error: ${e.message}`);
-  });
-  await page.goto(url);
-  await page.getByTestId('name-input').fill(name);
-  await page.getByTestId('name-submit').click();
-  await page.getByTestId('composer').waitFor();
-  return page;
+  return enter(context, name, url);
 }
-
-function fakeScreenCapture() {
-  navigator.mediaDevices.getDisplayMedia = async () => {
-    const canvas = document.createElement('canvas');
-    canvas.width = 1280;
-    canvas.height = 720;
-    const g = canvas.getContext('2d');
-    let frame = 0;
-    setInterval(() => {
-      frame++;
-      g.fillStyle = '#2b3a36';
-      g.fillRect(0, 0, 1280, 720);
-      g.fillStyle = '#d9d2bf';
-      g.beginPath();
-      g.arc(640 + 260 * Math.cos(frame / 40), 330 + 90 * Math.sin(frame / 40), 70, 0, 7);
-      g.fill();
-      g.font = '40px system-ui, sans-serif';
-      g.fillText('a shared screen', 500, 600);
-    }, 33);
-    const stream = canvas.captureStream(30);
-    // The sound is on the left only, to tell whether both channels arrive.
-    const audio = new AudioContext();
-    const tone = audio.createOscillator();
-    const left = audio.createChannelMerger(2);
-    const out = audio.createMediaStreamDestination();
-    out.channelCount = 2;
-    tone.connect(left, 0, 0);
-    left.connect(out);
-    tone.start();
-    stream.addTrack(out.stream.getAudioTracks()[0]);
-    return stream;
-  };
-}
-
-async function say(page, text) {
-  await page.getByTestId('composer').fill(text);
-  await page.getByTestId('composer').press('Enter');
-}
-
-const messageRow = (page, text) =>
-  page.locator('[data-testid="message"]', { hasText: text }).first();
 
 async function shot(page, name) {
   if (shots) await page.screenshot({ path: join(shots, `${name}.png`) });
@@ -167,7 +63,7 @@ async function shot(page, name) {
 try {
   const claimLink = await waitFor(
     'the claim link',
-    () => serverLog.match(/https?:\/\/\S+#claim=\S+/)?.[0],
+    () => server.log.match(/https?:\/\/\S+#claim=\S+/)?.[0],
   );
   browser = await chromium.launch({ args: speaking });
 
@@ -844,12 +740,6 @@ try {
   await archiveFold.waitFor({ state: 'detached' });
   for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
   step('the archive is kept over a reload, open as it was left, and a conversation is taken out of it by hand');
-
-  // --- voice -------------------------------------------------------------
-  const connected = (page) =>
-    page.locator('[data-testid="voice-panel"][data-status="connected"]').waitFor();
-  const hears = (page, id) =>
-    page.locator(`[data-testid="voice-user-${id}"][data-speaking="true"]`).waitFor();
 
   // --- pictures and who is connected how ---------------------------------
   const dot = {
@@ -1776,12 +1666,11 @@ try {
   console.log(`\nAll ${steps.length} steps passed.`);
 } catch (error) {
   console.error(`\nFAILED after "${steps.at(-1) ?? 'start'}":\n${error.stack ?? error}`);
-  console.error(`\n--- server log ---\n${serverLog}`);
+  console.error(`\n--- server log ---\n${server.log}`);
   process.exitCode = 1;
 } finally {
   await browser?.close();
   await typist?.close();
-  server.kill();
-  rmSync(dataDir, { recursive: true, force: true });
+  server.stop();
   rmSync(soundDir, { recursive: true, force: true });
 }
