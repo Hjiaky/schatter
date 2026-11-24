@@ -1325,11 +1325,11 @@ try {
     if (!/^Watching: .+, .+$/.test(label)) throw new Error(`the viewers are not named: ${label}`);
   }
   // On hover the names show whole, however long: Mei takes a name as long as a name may be.
-  const longName = 'Mei of the Long and Winding Name';
-  await mei.evaluate((name) => window.__schatter.setName(name), longName);
+  const longViewerName = 'Mei of the Long and Winding Name';
+  await mei.evaluate((name) => window.__schatter.setName(name), longViewerName);
   const viewerNames = gus.getByTestId(`viewer-names-${oliviaId}`);
   await gus.getByTestId(`viewers-${oliviaId}`).hover();
-  await viewerNames.getByText(longName).waitFor();
+  await viewerNames.getByText(longViewerName).waitFor();
   const cutOff = await viewerNames.evaluate((el) => {
     const cut = [...el.children].filter((name) => name.scrollWidth > name.clientWidth).map((name) => name.textContent);
     const box = el.getBoundingClientRect();
