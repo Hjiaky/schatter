@@ -629,6 +629,13 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
 /// file or the new one, never half of one.
 fn write_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
+    write_private(&tmp, data)?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Writes a file only its owner can read, also where one was there
+/// before: for what holds a secret, like an exported identity.
+pub fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("{}: {e}", path.display());
     {
         use std::io::Write;
@@ -639,12 +646,13 @@ fn write_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut file = options.open(&tmp).map_err(fail)?;
+        let mut file = options.open(path).map_err(fail)?;
+        // A file that was there keeps its mode on open; it is taken first.
+        private(path, 0o600);
         file.write_all(data).map_err(fail)?;
         file.sync_all().map_err(fail)?;
     }
-    private(&tmp, 0o600);
-    std::fs::rename(&tmp, path).map_err(fail)
+    Ok(())
 }
 
 /// A file name of ours: no path, nothing that is not plain.
@@ -674,6 +682,28 @@ mod tests {
             std::env::temp_dir().join(format!("schatter-native-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_private_file_is_private_also_over_an_open_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("private");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("exported.json");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&path, b"secret").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "secret");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        write_private(&dir.join("new.json"), b"x").unwrap();
+        let mode = std::fs::metadata(dir.join("new.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
     }
 
     #[test]
