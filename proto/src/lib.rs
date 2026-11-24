@@ -1,0 +1,218 @@
+//! What the server and every client must agree on byte for byte.
+//!
+//! Users and servers are Ed25519 key pairs; an id is the lowercase hex public
+//! key. Everything that is signed is a newline separated UTF-8 string with a
+//! versioned domain prefix, so a signature made for one purpose can never be
+//! replayed for another. The server and the Rust client both take these
+//! strings from here, so neither can drift from the other.
+
+use ed25519_dalek::{Signature, VerifyingKey};
+
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// The latest time anyone may name (unix ms): the last one a JavaScript
+/// `Date` can hold, and well inside the integers a JSON number carries
+/// exactly. Beyond it a browser would show no date, and would round the
+/// number it then checks a signature over.
+pub const MAX_TIME_MS: i64 = 8_640_000_000_000_000;
+
+pub fn server_proof_payload(client_nonce: &str, server_nonce: &str) -> String {
+    format!("schatter-server-v1\n{client_nonce}\n{server_nonce}")
+}
+
+pub fn auth_payload(server_id: &str, host: &str, server_nonce: &str) -> String {
+    format!("schatter-auth-v1\n{server_id}\n{host}\n{server_nonce}")
+}
+
+/// `content` is last and may contain newlines; every other field is validated
+/// to never contain one, so the encoding is unambiguous.
+pub fn message_payload(server_id: &str, channel: &str, id: &str, ts: i64, content: &str) -> String {
+    format!("schatter-msg-v1\n{server_id}\n{channel}\n{id}\n{ts}\n{content}")
+}
+
+/// A message that carries `meta`. `meta` is compact JSON and validated to
+/// hold no newline, so `content` still starts at a known place.
+pub fn message_payload_v2(
+    server_id: &str,
+    channel: &str,
+    id: &str,
+    ts: i64,
+    meta: &str,
+    content: &str,
+) -> String {
+    format!("schatter-msg-v2\n{server_id}\n{channel}\n{id}\n{ts}\n{meta}\n{content}")
+}
+
+/// An edit replaces text and metadata; `meta` is empty when there is none.
+pub fn edit_payload(
+    server_id: &str,
+    channel: &str,
+    id: &str,
+    ts: i64,
+    meta: &str,
+    content: &str,
+) -> String {
+    format!("schatter-edit-v1\n{server_id}\n{channel}\n{id}\n{ts}\n{meta}\n{content}")
+}
+
+/// Adding (`on`) or taking back a reaction to a message.
+pub fn react_payload(
+    server_id: &str,
+    channel: &str,
+    id: &str,
+    ts: i64,
+    on: bool,
+    emoji: &str,
+) -> String {
+    let sign = if on { '+' } else { '-' };
+    format!("schatter-react-v1\n{server_id}\n{channel}\n{id}\n{ts}\n{sign}\n{emoji}")
+}
+
+/// Whoever deletes a message (its author or a moderator) states so.
+pub fn delete_payload(server_id: &str, channel: &str, id: &str, ts: i64) -> String {
+    format!("schatter-del-v1\n{server_id}\n{channel}\n{id}\n{ts}")
+}
+
+/// An action (`act` frame): the actor states `act`, once, to this server.
+pub fn act_payload(server_id: &str, id: &str, ts: i64, act: &str) -> String {
+    format!("schatter-act-v1\n{server_id}\n{id}\n{ts}\n{act}")
+}
+
+/// Hex digits in the id of a direct-message channel.
+pub const DM_CHANNEL_ID_LEN: usize = 24;
+
+/// The id of the direct-message channel of two members: the same for both,
+/// and nothing has to be created or looked up to know it.
+pub fn dm_channel_id(server_id: &str, a: &str, b: &str) -> String {
+    use sha2::Digest;
+    let (low, high) = if a <= b { (a, b) } else { (b, a) };
+    let digest = sha2::Sha256::digest(format!("schatter-dm-v1\n{server_id}\n{low}\n{high}"));
+    hex::encode(&digest[..DM_CHANNEL_ID_LEN / 2])
+}
+
+/// Exactly `len` lowercase hex digits.
+pub fn is_hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// How the id of a message, an action or an upload has to look: the client
+/// chooses it, the server holds it to this.
+pub fn valid_id(id: &str) -> bool {
+    (16..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// Verify `sig_hex` over `payload` by the key `pubkey_hex`.
+pub fn verify(pubkey_hex: &str, payload: &str, sig_hex: &str) -> bool {
+    if !is_hex(pubkey_hex, 64) || !is_hex(sig_hex, 128) {
+        return false;
+    }
+    let mut pk = [0u8; 32];
+    let mut sig = [0u8; 64];
+    if hex::decode_to_slice(pubkey_hex, &mut pk).is_err()
+        || hex::decode_to_slice(sig_hex, &mut sig).is_err()
+    {
+        return false;
+    }
+    let Ok(key) = VerifyingKey::from_bytes(&pk) else {
+        return false;
+    };
+    key.verify_strict(payload.as_bytes(), &Signature::from_bytes(&sig))
+        .is_ok()
+}
+
+/// The stream id of a user's screen in a voice connection: `screen-`
+/// followed by the user id as unpadded base64url. A stream id may only be
+/// 64 characters from a small alphabet, which a prefix plus the 64 hex
+/// digits of a user id would exceed, so the id is packed.
+pub fn screen_stream_id(user: &str) -> String {
+    let bytes = hex::decode(user).unwrap_or_else(|_| user.as_bytes().to_vec());
+    format!("screen-{}", base64url(&bytes))
+}
+
+/// The user whose screen a stream id names, if it names one.
+pub fn screen_stream_user(stream_id: &str) -> Option<String> {
+    let packed = stream_id.strip_prefix("screen-")?;
+    // 32 bytes are 43 characters.
+    if packed.len() != 43 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(33);
+    let mut acc = 0u32;
+    let mut bits = 0u32;
+    for c in packed.bytes() {
+        let v = ALPHABET.iter().position(|a| *a == c)? as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    // What is left over must be padding, or two ids would name one user.
+    (bytes.len() == 32 && acc == 0).then(|| hex::encode(bytes))
+}
+
+const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+pub fn base64url(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+        for i in 0..=chunk.len() {
+            out.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dm_channel_is_the_same_from_both_sides() {
+        let id = dm_channel_id("srv", "aa", "bb");
+        assert_eq!(id, dm_channel_id("srv", "bb", "aa"));
+        assert_eq!(id.len(), 24);
+        assert_ne!(id, dm_channel_id("other", "aa", "bb"));
+        assert_ne!(id, dm_channel_id("srv", "aa", "cc"));
+    }
+
+    #[test]
+    fn a_screen_stream_names_its_user_and_nobody_else() {
+        let user = "ab".repeat(32);
+        let id = screen_stream_id(&user);
+        assert_eq!(id, format!("screen-{}", base64url(&[0xab; 32])));
+        assert!(id.len() <= 64);
+        assert_eq!(screen_stream_user(&id), Some(user.clone()));
+        assert_eq!(screen_stream_user(&user), None);
+        assert_eq!(screen_stream_user("screen-"), None);
+        assert_eq!(screen_stream_user(&format!("{id}A")), None);
+        assert_eq!(screen_stream_user(&id.replace('q', "!")), None);
+        // The last character carries four bits of padding: only one spelling counts.
+        let mut other = id.clone();
+        other.pop();
+        other.push('z');
+        assert_eq!(screen_stream_user(&other), None);
+        // Every id comes back as it went in.
+        for n in 0..=255u8 {
+            let user = hex::encode([n; 32]);
+            assert_eq!(screen_stream_user(&screen_stream_id(&user)), Some(user));
+        }
+    }
+
+    #[test]
+    fn ids_have_one_form() {
+        assert!(valid_id("msg0000000000000001"));
+        assert!(!valid_id("short"));
+        assert!(!valid_id("msg-000000000000001"));
+        assert!(!valid_id(&"a".repeat(41)));
+        assert!(is_hex("0af9", 4));
+        assert!(!is_hex("0AF9", 4));
+        assert!(!is_hex("0af", 4));
+    }
+}

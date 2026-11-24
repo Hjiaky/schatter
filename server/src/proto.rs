@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 
-pub const PROTOCOL_VERSION: u32 = 1;
+pub use schatter_proto::{MAX_TIME_MS, PROTOCOL_VERSION};
 
 pub const MAX_NAME_LEN: usize = 32;
 pub const MAX_CHANNEL_NAME_LEN: usize = 48;
@@ -46,12 +46,6 @@ pub const MAX_MENTIONS: usize = 20;
 pub const MAX_MESSAGES_GET: usize = 50;
 /// Different emoji one message can carry as reactions.
 pub const MAX_REACTION_EMOJI: usize = 20;
-
-/// The latest time a client may name (unix ms): the last one a JavaScript
-/// `Date` can hold, and well inside the integers a JSON number carries
-/// exactly. Beyond it a browser would show no date, and would round the
-/// number it then checks a signature over.
-pub const MAX_TIME_MS: i64 = 8_640_000_000_000_000;
 
 /// People one member can block.
 pub const MAX_BLOCKS: usize = 1000;

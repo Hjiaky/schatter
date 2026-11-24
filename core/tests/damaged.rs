@@ -1,0 +1,408 @@
+//! Damaged input, a lot of it: frames and session descriptions of the right
+//! shape with something wrong in them, and plain noise. Nothing may panic,
+//! and what is damaged beyond reading has to be refused, not half-used.
+//!
+//! The damage is drawn from a fixed seed, so a failure can be run again.
+
+use std::net::SocketAddr;
+use std::time::Instant;
+
+use schatter_core::voice::{Output, Voice, VoiceEvent};
+use schatter_core::wire::{Frame, ScreenSlots};
+use schatter_core::{Address, Identity};
+use str0m::change::SdpOffer;
+use str0m::{Candidate, Rtc};
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+}
+
+/// One frame of every kind the server sends, as it sends them.
+fn frames() -> Vec<String> {
+    let user = "ab".repeat(32);
+    let sig = "cd".repeat(64);
+    let server = format!(
+        r##"{{"id":"{user}","name":"S","open":false,"version":"0.1.0","build":"abc","features":["act","msg2"],"limits":{{"content":4000,"meta":4096,"name":32,"channel_name":48,"avatar":262144,"avatar_side":1024,"upload":100000000,"upload_chunk":524288,"files_per_msg":10,"screen_mbit":8}},"member_invites":false,"icon":"aa","desktop":{{"version":"1.0.0"}}}}"##
+    );
+    let member = format!(
+        r##"{{"id":"{user}","name":"Mo","role":"mod","online":true,"muted_until":5,"groups":["g1"],"avatar":"aa"}}"##
+    );
+    let channel = r##"{"id":"c1","name":"general","kind":"text","position":1,"last_seq":4,"read_seq":2,"mentions":1,"topic":"t","can":["view","send"],"restricted":true}"##;
+    let message = format!(
+        r##"{{"seq":3,"id":"msg0000000000000001","channel":"c1","author":"{user}","content":"hi\nthere","meta":"{{\"reply\":\"x\"}}","ts":5,"at":6,"sig":"{sig}","edit":{{"ts":7,"sig":"{sig}"}},"reactions":[{{"e":"👍","n":2,"me":true}}],"ping":true,"files":[{{"id":"f","h":"h","n":"n"}}]}}"##
+    );
+    let voice = format!(
+        r##"{{"user":"{user}","channel":"v1","muted":false,"deafened":true,"screen":true,"gagged":true,"viewers":["{user}"]}}"##
+    );
+    vec![
+        format!(r##"{{"t":"challenge","v":1,"server":{server},"nonce":"abcd","sig":"{sig}"}}"##),
+        format!(
+            r##"{{"t":"ready","me":{member},"server":{server},"channels":[{channel}],"members":[{member}],"voice":[{voice}],"prefs":{{"server":"all"}},"groups":[{{"id":"g1","name":"crew","color":"#112233"}}],"dms":[{{"channel":"d","peer":"{user}","last_seq":1,"read_seq":null}}],"blocked":["{user}"],"dm_open":true,"soundboard":{{"slots":{{"member":4,"mod":8,"admin":16}},"sounds":[{{"id":"s","name":"n","color":"#112233","role":"member","file":"f"}}]}},"file_key":"k","storage":{{"used":1,"quota":2}}}}"##
+        ),
+        r##"{"t":"error","code":"bad_request","message":"no","ref":"msg0000000000000001"}"##.into(),
+        format!(r##"{{"t":"message","m":{message}}}"##),
+        format!(
+            r##"{{"t":"history","channel":"c1","messages":[{message},{message}],"more":true,"more_after":true}}"##
+        ),
+        format!(r##"{{"t":"messages","channel":"c1","messages":[{message}],"gone":["x"]}}"##),
+        format!(
+            r##"{{"t":"edited","channel":"c1","id":"m","content":"c","meta":"{{}}","edit":{{"ts":7,"sig":"{sig}"}}}}"##
+        ),
+        r##"{"t":"file_ticket","id":"f","url":"/api/upload/x"}"##.into(),
+        format!(
+            r##"{{"t":"files","channel":"c1","entries":[{{"id":"f","folder":"/","name":"n","hash":"h","thumb":"t","size":5,"mime":"image/png","uploader":"{user}","ts":5,"msg":"m"}}]}}"##
+        ),
+        r##"{"t":"file_changed","channel":"c1","msg":"m","files":[{"id":"f","h":"h","n":"n"}]}"##
+            .into(),
+        format!(
+            r##"{{"t":"reaction","channel":"c1","id":"m","user":"{user}","emoji":"👍","on":true,"ts":5,"sig":"{sig}"}}"##
+        ),
+        format!(
+            r##"{{"t":"reactions","id":"m","items":[{{"user":"{user}","emoji":"👍","ts":5,"sig":"{sig}"}}]}}"##
+        ),
+        format!(
+            r##"{{"t":"dm","dm":{{"channel":"d","peer":"{user}","last_seq":1,"read_seq":1}}}}"##
+        ),
+        format!(r##"{{"t":"dm_settings","blocked":["{user}"],"dm_open":false}}"##),
+        r##"{"t":"acl","channel":"c1","lists":{"view":["r:mod","u:x"]}}"##.into(),
+        r##"{"t":"read","channel":"c1","seq":4}"##.into(),
+        r##"{"t":"notify","scope":"server","level":null}"##.into(),
+        format!(r##"{{"t":"member","member":{member}}}"##),
+        format!(r##"{{"t":"channel","channel":{channel}}}"##),
+        r##"{"t":"channel_deleted","id":"c1"}"##.into(),
+        format!(r##"{{"t":"server","server":{server}}}"##),
+        r##"{"t":"invite","code":"abc"}"##.into(),
+        r##"{"t":"acted","id":"act0000000000000001"}"##.into(),
+        format!(r##"{{"t":"members","members":[{{"id":"{user}","name":"n","gone":true}}]}}"##),
+        format!(
+            r##"{{"t":"deleted","channel":"c1","id":"m","by":"{user}","ts":5,"sig":"{sig}"}}"##
+        ),
+        format!(r##"{{"t":"purged","user":"{user}","since_seq":3}}"##),
+        format!(
+            r##"{{"t":"invites","invites":[{{"code":"c","created_by":"{user}","created_at":1,"max_uses":2,"uses":1,"expires_at":null}}]}}"##
+        ),
+        format!(
+            r##"{{"t":"bans","bans":[{{"user":"{user}","name":"n","by":"{user}","at":1,"until":null,"reason":"r"}}]}}"##
+        ),
+        format!(
+            r##"{{"t":"audit","entries":[{{"seq":1,"id":"a","actor":"{user}","ts":1,"at":2,"act":"{{}}","sig":null}}],"more":false}}"##
+        ),
+        format!(
+            r##"{{"t":"member_info","info":{{"user":"{user}","name":"n","status":"member","joined_at":1,"invite":"c","invited_by":null}}}}"##
+        ),
+        format!(
+            r##"{{"t":"presence","presence":{{"user":"{user}","joined_at":1,"online_since":2,"active_at":3,"devices":2,"voice":{{"since":1,"rtt":12.5,"loss_up":0.1,"bytes_up":1,"bytes_down":2,"rate_up":3,"rate_down":4}}}}}}"##
+        ),
+        format!(r##"{{"t":"voice_state","state":{voice}}}"##),
+        r##"{"t":"voice_answer","sdp":"v=0\r\n"}"##.into(),
+        r##"{"t":"voice_offer","sdp":"v=0\r\n","screen":{"video":"3","audio":"4"}}"##.into(),
+        r##"{"t":"screen_codecs","accepts":["VP8","H264 42e01f 1"]}"##.into(),
+        r##"{"t":"voice_closed","reason":"renegotiate"}"##.into(),
+    ]
+}
+
+/// `text` with something wrong in it.
+fn damage(rng: &mut Rng, text: &str) -> Vec<u8> {
+    let mut bytes = text.as_bytes().to_vec();
+    const SPLICES: &[&str] = &[
+        "null",
+        "-1",
+        "1e999",
+        "99999999999999999999999",
+        "\"\"",
+        "[]",
+        "{}",
+        "true",
+        "\\u0000",
+        "\\ud800",
+        "\"t\":\"ready\",",
+        "[[[[[[[[[[[[[[[[",
+        "\n",
+        "\u{202e}",
+        "0.5",
+        "\"x\":",
+        "}",
+        "{",
+    ];
+    for _ in 0..1 + rng.below(4) {
+        if bytes.is_empty() {
+            break;
+        }
+        let at = rng.below(bytes.len());
+        match rng.below(7) {
+            0 => bytes[at] ^= 1 << rng.below(8),
+            1 => bytes.truncate(at),
+            2 => {
+                bytes.remove(at);
+            }
+            3 => {
+                let splice = SPLICES[rng.below(SPLICES.len())].as_bytes();
+                bytes.splice(at..at, splice.iter().copied());
+            }
+            4 => {
+                let end = (at + 1 + rng.below(40)).min(bytes.len());
+                let splice = SPLICES[rng.below(SPLICES.len())].as_bytes();
+                bytes.splice(at..end, splice.iter().copied());
+            }
+            5 => {
+                let end = (at + rng.below(60)).min(bytes.len());
+                let piece = bytes[at..end].to_vec();
+                bytes.splice(at..at, piece);
+            }
+            _ => bytes[at] = rng.next() as u8,
+        }
+    }
+    bytes
+}
+
+#[test]
+fn every_kind_of_frame_is_read() {
+    for text in frames() {
+        let frame = Frame::parse(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
+        assert_ne!(frame, Frame::Unknown, "{text}");
+    }
+    // What a later version adds is skipped, not refused.
+    assert_eq!(
+        Frame::parse(r#"{"t":"from_the_future","x":1}"#),
+        Ok(Frame::Unknown)
+    );
+    let with_more = r#"{"t":"invite","code":"abc","new_field":{"a":[1,2]}}"#;
+    assert_eq!(
+        Frame::parse(with_more),
+        Ok(Frame::Invite { code: "abc".into() })
+    );
+    // What must be there must be there.
+    assert!(Frame::parse(r#"{"t":"invite"}"#).is_err());
+    assert!(Frame::parse(r#"{"code":"abc"}"#).is_err());
+    assert!(Frame::parse("").is_err());
+}
+
+#[test]
+fn damaged_frames_are_refused_or_read_never_more() {
+    let mut rng = Rng(0x5eed_5eed_5eed_5eed);
+    let frames = frames();
+    let (mut read, mut refused) = (0u32, 0u32);
+    for n in 0..150_000 {
+        let text = &frames[n % frames.len()];
+        let damaged = damage(&mut rng, text);
+        // A WebSocket text frame is UTF-8; what is not never gets this far.
+        let Ok(damaged) = String::from_utf8(damaged) else {
+            continue;
+        };
+        match Frame::parse(&damaged) {
+            Ok(_) => read += 1,
+            Err(why) => {
+                assert!(why.len() <= 210, "an error of {} bytes", why.len());
+                refused += 1;
+            }
+        }
+    }
+    // Both happen: damage that leaves a frame whole, and damage that does not.
+    assert!(
+        read > 1000 && refused > 1000,
+        "{read} read, {refused} refused"
+    );
+    // Deep nesting ends in an error, not in the stack.
+    assert!(Frame::parse(&"[".repeat(1_000_000)).is_err());
+    assert!(
+        Frame::parse(&format!(
+            r#"{{"t":"invite","code":{}"#,
+            "{\"a\":".repeat(100_000)
+        ))
+        .is_err()
+    );
+}
+
+#[test]
+fn damaged_identities_and_addresses_are_refused() {
+    let mut rng = Rng(0x1d_1d_1d_1d);
+    let file = Identity::generate("Olivia").unwrap().export();
+    let id = Identity::import(&file).unwrap();
+    for _ in 0..20_000 {
+        if let Ok(text) = String::from_utf8(damage(&mut rng, &file))
+            && let Ok(other) = Identity::import(&text)
+        {
+            // Read at all, it is a whole identity that signs.
+            assert!(schatter_proto::verify(other.id(), "x", &other.sign("x")));
+            let _ = other.id() == id.id();
+        }
+    }
+    for base in [
+        "https://chat.example.org:4747/x",
+        "http://[::1]:80",
+        "ws://127.0.0.1:1",
+    ] {
+        for _ in 0..20_000 {
+            if let Ok(text) = String::from_utf8(damage(&mut rng, base))
+                && let Ok(address) = Address::parse(&text)
+            {
+                // Read at all, it names a host that fits on one line.
+                let host = address.host_header();
+                assert!(
+                    !host.is_empty() && !host.contains(['\n', '\r', ' ', '@', '/']),
+                    "{host:?}"
+                );
+            }
+        }
+    }
+}
+
+fn local() -> SocketAddr {
+    "127.0.0.1:40000".parse().unwrap()
+}
+
+/// What an honest server answers to `offer`, and the offer it then makes
+/// with one voice and a screen slot in it.
+fn honest(offer: &str) -> (String, String) {
+    str0m::crypto::from_feature_flags().install_process_default();
+    let mut server = Rtc::builder()
+        .set_ice_lite(true)
+        .set_rtp_mode(true)
+        .clear_codecs()
+        .enable_opus(true, false)
+        .enable_vp8(true)
+        .enable_h264(true)
+        .build(Instant::now());
+    server.add_local_candidate(Candidate::host("127.0.0.1:50000".parse().unwrap(), "udp").unwrap());
+    let answer = server
+        .sdp_api()
+        .accept_offer(SdpOffer::from_sdp_string(offer).unwrap())
+        .unwrap();
+    let mut change = server.sdp_api();
+    use str0m::media::{Direction, MediaKind};
+    change.add_media(
+        MediaKind::Audio,
+        Direction::SendOnly,
+        Some("ab".repeat(32)),
+        None,
+        None,
+    );
+    change.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
+    let (next, _pending) = change.apply().unwrap();
+    (answer.to_sdp_string(), next.to_sdp_string())
+}
+
+/// Runs a connection dry and says whether it ended.
+fn drain(voice: &mut Voice) -> bool {
+    let mut closed = false;
+    for _ in 0..10_000 {
+        match voice.poll() {
+            Output::Wait(_) => return closed,
+            Output::Event(VoiceEvent::Closed(why)) => {
+                assert!(why.len() <= 210);
+                assert!(!closed, "closed twice");
+                closed = true;
+            }
+            _ => {}
+        }
+    }
+    panic!("a connection that never comes to rest");
+}
+
+#[test]
+fn damaged_session_descriptions_end_the_call_and_nothing_else() {
+    let mut rng = Rng(0x0ff3_7000_0ff3_7001);
+    let mut engine_failures = 0;
+    let (mut accepted, mut ended) = (0u32, 0u32);
+    for n in 0..1500 {
+        let mut voice = Voice::new(local(), Instant::now()).unwrap();
+        let offer = voice.join_offer().unwrap();
+        let (answer, next) = honest(&offer);
+
+        // A damaged answer, or a good one and then a damaged offer.
+        let slots = ScreenSlots {
+            video: "é\n".repeat(rng.below(30)),
+            audio: Some("1".into()),
+        };
+        let result = if n % 2 == 0 {
+            match String::from_utf8(damage(&mut rng, &answer)) {
+                Ok(damaged) => voice.answer(&damaged),
+                Err(_) => continue,
+            }
+        } else {
+            voice.answer(&answer).unwrap();
+            match String::from_utf8(damage(&mut rng, &next)) {
+                Ok(damaged) => voice.offer(&damaged, Some(&slots)).map(|_| ()),
+                Err(_) => continue,
+            }
+        };
+        let closed = drain(&mut voice);
+        match result {
+            Ok(()) => accepted += 1,
+            Err(e) => {
+                ended += 1;
+                assert!(closed, "refused without ending: {e}");
+                if e.to_string().contains("engine failed") {
+                    engine_failures += 1;
+                }
+                // Dead is dead: everything after is refused, quietly.
+                assert!(voice.send_voice(Instant::now(), b"x", 960).is_err());
+                assert!(voice.offer(&next, None).is_err());
+                assert!(!voice.is_connected());
+                assert!(!drain(&mut voice));
+            }
+        }
+        // Noise on the socket, from anyone, changes nothing.
+        for _ in 0..20 {
+            let len = rng.below(200);
+            let noise: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
+            voice.receive(Instant::now(), "203.0.113.9:9".parse().unwrap(), &noise);
+        }
+        voice.tick(Instant::now());
+        drain(&mut voice);
+        // Media before anything is connected is dropped, not an end.
+        let _ = voice.send_voice(Instant::now(), b"frame", 960);
+        let _ = voice.send_screen_audio(Instant::now(), b"frame", 960);
+        drain(&mut voice);
+    }
+    assert!(
+        accepted > 50 && ended > 50,
+        "{accepted} accepted, {ended} ended"
+    );
+    // The engine underneath may fail on what it is fed; that is contained,
+    // and worth knowing: the server feeds the same engine.
+    eprintln!(
+        "{accepted} accepted, {ended} ended, {engine_failures} of them by a failure of the engine"
+    );
+}
+
+#[test]
+fn an_honest_exchange_still_works() {
+    let mut voice = Voice::new(local(), Instant::now()).unwrap();
+    let offer = voice.join_offer().unwrap();
+    assert!(voice.join_offer().is_err(), "joining twice");
+    let (answer, next) = honest(&offer);
+    voice.answer(&answer).unwrap();
+    let slots = ScreenSlots {
+        video: "2".into(),
+        audio: None,
+    };
+    let reply = voice.offer(&next, Some(&slots)).unwrap();
+    assert!(reply.contains("m=video"));
+    let mut events = Vec::new();
+    loop {
+        match voice.poll() {
+            Output::Wait(_) => break,
+            Output::Event(event) => events.push(event),
+            Output::Transmit { .. } => {}
+        }
+    }
+    assert!(
+        events.contains(&VoiceEvent::ScreenReady { audio: false }),
+        "{events:?}"
+    );
+    // The tracks themselves are told once media flows; `tests/voice.rs`
+    // does that against a real server.
+    voice.close();
+    assert!(drain(&mut voice));
+}

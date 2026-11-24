@@ -1,0 +1,56 @@
+name: native
+
+# The native client: its tests, the whole program on a virtual display, and
+# the binary as an artifact. Started by hand or by a tag `native-v<version>`;
+# the tag must match native/Cargo.toml.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['native-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tag must match native/Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/native-v')
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"$/\1/p' native/Cargo.toml | head -1)
+          test "${GITHUB_REF_NAME#native-v}" = "$v" || { echo "::error::tag $GITHUB_REF_NAME does not match native/Cargo.toml version $v"; exit 1; }
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libvulkan-dev libfontconfig-dev libxcb1-dev libasound2-dev \
+            xvfb openbox xdotool imagemagick mesa-vulkan-drivers
+      # --locked everywhere: GPUI builds only with the versions in native/Cargo.lock.
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        working-directory: native
+      - run: cargo test --workspace --locked
+        working-directory: native
+        env:
+          SCHATTER_AUDIO_EXPECT_NONE: 1
+      - run: ./e2e.sh "$RUNNER_TEMP/shots"
+        working-directory: native
+      - run: cargo build --release --locked
+        working-directory: native
+      - run: |
+          v=$(sed -n 's/^version = "\(.*\)"$/\1/p' native/Cargo.toml | head -1)
+          mkdir out && cp native/target/release/schatter-native "out/schatter-native-$v-linux-x86_64"
+          (cd out && sha256sum * > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-linux
+          path: out/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: e2e-screenshots
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore

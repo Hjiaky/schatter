@@ -8,6 +8,7 @@ use anyhow::Result;
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
+use schatter_proto::valid_id;
 use tokio::sync::mpsc;
 
 use crate::app::{App, Out, Outbox, Perm};
@@ -2681,11 +2682,6 @@ fn check_ts(ts: i64) -> Reply {
         return Err(Reject::bad("Invalid timestamp."));
     }
     Ok(())
-}
-
-/// Client-chosen ids of messages and actions.
-fn valid_id(id: &str) -> bool {
-    (16..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 /// A message needs text unless it carries files.

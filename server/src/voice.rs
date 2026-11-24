@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use schatter_proto::screen_stream_id;
 use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
 use str0m::config::DtlsCert;
 use str0m::format::{Codec, PayloadParams};
@@ -1667,20 +1668,6 @@ fn codec_name(params: &PayloadParams) -> Option<String> {
     }
 }
 
-/// The stream id of a user's screen: `screen-` followed by the user id as
-/// unpadded base64url. A stream id may only be 64 characters from a small
-/// alphabet, which a prefix plus the 64 hex digits of a user id would
-/// exceed, so the id is packed.
-fn screen_stream_id(user: &str) -> String {
-    let bytes = hex::decode(user).unwrap_or_else(|_| user.as_bytes().to_vec());
-    format!("screen-{}", base64url(&bytes))
-}
-
-fn base64url(bytes: &[u8]) -> String {
-    use base64::Engine as _;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-}
-
 /// The payload type the remote side expects Opus on for the given m-line.
 fn opus_pt(rtc: &Rtc, mid: Mid) -> Option<Pt> {
     let media = rtc.media(mid)?;
@@ -2068,6 +2055,7 @@ mod tests {
 
     #[test]
     fn screen_stream_ids_are_legal_and_reversible() {
+        use schatter_proto::base64url;
         assert_eq!(base64url(b"foobar"), "Zm9vYmFy");
         assert_eq!(base64url(b"fo"), "Zm8");
         assert_eq!(base64url(&[0xfb, 0xff]), "-_8");

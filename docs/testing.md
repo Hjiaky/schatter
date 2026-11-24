@@ -4,8 +4,11 @@ What a person still has to try in a browser, because no automated test covers it
 cannot be automated (sound, pictures, system notifications). Tick a line when it worked on the
 hosted server; write the date and what went wrong under it when it did not.
 
-Automated, and not repeated here: `cargo test -p schatter-server` (rules of the protocol,
-permissions, direct messages, moderation), `pnpm --dir client test` (the five checks in
+Automated, and not repeated here: `cargo test --workspace` (in `core/tests`: the Rust core against
+the real server, against a server that lies and stalls, and against damaged input; in `server/tests`: rules of the protocol,
+permissions, direct messages, moderation; in `server/tests/rtc.rs` two Rust WebRTC clients talk
+and share a screen with sound through the server, once with marked bytes and once with real Opus
+and H.264 that are decoded and compared with what was sent), `pnpm --dir client test` (the five checks in
 `client/scripts/` that are not part of `check`: `markup.check.mjs`, how a message is formatted;
 `names.check.mjs`, which names are refused and why, as the server does; `files.check.mjs`, file names and what is taken out of a photo; `desktop.check.mjs`, the desktop
 offer and version rules; `gate.check.mjs`, the voice gate with made-up sounds), `pnpm --dir client check`
@@ -461,3 +464,64 @@ Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm ins
 No notification sound, no button to hand over ownership, channels are reordered with buttons
 instead of dragging. On a server from before `listen_only`, a listen-only member other than
 yourself still shows the "muted by moderator" icon.
+
+## The native client (`native/`)
+
+Automated: `native/e2e.sh` (the program on a virtual display against a real server and a second
+participant: text, voice, mute, watching and sharing a screen, a server restart, a second start)
+and `native/interop.sh` (the same with the web client in a browser). Neither has a sound card, a
+graphics card or a person. By hand, on a real desktop:
+
+- [ ] **It starts.** `cargo run --release` in `native/`: the form appears; name, address and invite
+  can be typed, pasted and corrected; Connect goes to the server, a wrong address says why.
+- [ ] **Sound.** With B in the browser in the same voice channel: each hears the other without
+  echo, crackling or a delay that grows. Mute: B hears nothing and sees it. Deafen: nothing is
+  heard. Ten minutes: the delay is what it was at the start.
+- [ ] **Voice gate, by ear.** With B in the browser and headphones on B's side. "Sends when I
+  speak" (the default): A types, a fan runs, music plays quietly — B hears nothing between
+  A's sentences beyond a rare short burst, and A's dot lights only while A speaks. A says
+  words that start with a hiss after a pause ("so", "five", "she", "two"): the first sound is
+  there in a quiet room (measured on a machine voice: nothing lost); in noise it is often
+  shortened. The end of a sentence is not cut off; A's voice reaches B 30 ms later than with
+  "Sends always". Sensitivity − and +: a soft voice at 0 is kept out, at 10 let in.
+  "Noise filter off": the fan is heard under A's voice again. The settings survive a
+  restart.
+- [ ] **The bus.** The case this was made for: on a bus (or a recording of one played loud
+  from speakers next to the microphone), A speaks quietly. B hears A's words, not the roar
+  between them; if words are lost, raise the sensitivity and note at which setting they come
+  through and whether the roar then comes through too. Measured on a modelled bus and Flite's
+  voices: speech about 3 dB under the bus (A-weighted) got through (92 to 99 % of it), the
+  first 70 to 170 ms of a phrase did not; 6 dB under it, 73 to 96 %. Nobody has heard it.
+- [ ] **Long call with the gate.** Ten minutes with pauses: B's delay of A does not grow (the
+  gate sends nothing in pauses, and the browser has to cope with the gaps).
+  What the gate was measured on, 2026-11-24 (`cargo test --release -p schatter-gate --
+  --nocapture`; made-up sound and Flite's voices, no recordings, nobody listening), against a
+  gate by loudness alone (-45 dBFS) on the same sound:
+
+  | default settings | by loudness | this gate |
+  | --- | --- | --- |
+  | bus -20 dBFS, fan, hiss, typing, each alone: gate open | 99.9 to 100 % | 0 % |
+  | music alone: gate open | 100 % | 26 % (not promised) |
+  | a crowd of voices alone | 98 % | 98 % (voices: meant to open) |
+  | made-up speech 15 dB under the bus unweighted (4 dB A-weighted): speech sent | 100 % | 99.3 % |
+  | same: open in the pauses (from 0.75 s after a syllable) | 99.9 % | 0 % |
+  | Flite's four voices 3 dB(A) under the bus: speech sent / phrase starts late (median) | 100 % / 0 ms | 92 to 99 % / 68 to 172 ms |
+  | Flite's voices in a quiet room: phrase starts late | 6 to 12 ms | 0 ms |
+  | hiss before a vowel after a pause, in noise: cut (median) | 0 | 0 to 120 ms of 50 to 120 |
+  | noise when sent always and cleaned | — | 13 to 20 dB less |
+
+  Cost 0.15 ms a frame of 20 ms (0.75 % of one core, release), nothing allocated per frame;
+  delay 30 ms.
+- [ ] **No microphone, no speakers.** Unplugged or denied: the call works one way and the window
+  says what is missing.
+- [ ] **Watching.** B shares a screen from the browser (text, then a video): the picture is sharp
+  after a second, follows without tearing, and the colours are B's. B stops: the picture goes.
+- [ ] **Sharing.** Share from the native client: B sees the whole screen, readable, at about ten
+  pictures a second. On a second monitor, and under Wayland (expected: not captured; say what
+  is shown).
+- [ ] **Speed.** With a graphics card, a channel of a few thousand messages scrolls without
+  stutter while a screen is watched.
+- [ ] **Coming back.** Network off for a minute, then on: "Connection lost" shows, then it is
+  back, in voice, with the messages written meanwhile.
+- [ ] **A second start** goes to the same server as the same person; the identity file imports
+  into the web client and the other way round.

@@ -1,0 +1,12 @@
+[package]
+name = "schatter-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+opus = "0.4"
+cpal = "0.15"
+log = "0.4"

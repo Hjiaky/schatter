@@ -1,0 +1,742 @@
+//! Everyone else's sound: a jitter queue per source and their mix.
+
+use crate::codec::{MAX_PACKET_SAMPLES, packet_samples};
+use crate::{RATE, lock};
+use opus::{Channels, Decoder};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// The most sources kept. A frame of a source beyond these is ignored,
+/// unless one of the kept ones has gone stale and can make room.
+const MAX_SOURCES: usize = 64;
+/// A source that got nothing for this long may be dropped for a new one.
+const STALE: Duration = Duration::from_secs(5);
+/// The most a queue holds, in samples per channel: 200 ms.
+const QUEUE_MAX: usize = RATE as usize / 5;
+/// What a queue is cut down to when it runs over: 100 ms. Cutting to less
+/// than the limit means one gap instead of one at every frame when a
+/// sender's clock runs a little fast.
+const QUEUE_CUT: usize = RATE as usize / 10;
+/// A queue starts to play once it holds this much: 60 ms.
+const QUEUE_START: usize = RATE as usize * 60 / 1000;
+/// A queue that holds something but has not reached [`QUEUE_START`] after
+/// this much playing time (120 ms) plays anyway, so that the last syllable
+/// of a sentence is heard and not kept for the start of the next.
+const START_WAIT: usize = RATE as usize * 120 / 1000;
+/// How long a level stands after the last frame of a source.
+const LEVEL_HOLD: Duration = Duration::from_millis(300);
+/// Above this the mix is bent towards 1 instead of cut off.
+const KNEE: f32 = 0.8;
+
+/// Everyone else's sound. Frames go in with [`push`](Self::push), sound
+/// comes out with [`mix`](Self::mix). Cloning is cheap and gives another
+/// handle to the same mixer; it may be used from any thread.
+#[derive(Clone)]
+pub struct Mixer {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    sources: Mutex<HashMap<u64, Arc<Source>>>,
+    silent: AtomicBool,
+}
+
+/// One source. Decoder and queue have a lock each, so that decoding never
+/// holds up the sound card's thread.
+struct Source {
+    decoder: Mutex<Decoding>,
+    queue: Mutex<Queue>,
+}
+
+struct Decoding {
+    decoder: Decoder,
+    /// Room for the longest packet, stereo.
+    pcm: Vec<f32>,
+}
+
+struct Queue {
+    /// Interleaved stereo.
+    pcm: VecDeque<f32>,
+    playing: bool,
+    /// Samples per channel that were mixed while this queue was filling.
+    waited: usize,
+    level: f32,
+    last_push: Instant,
+}
+
+impl Mixer {
+    /// A mixer without sources.
+    pub fn new() -> Self {
+        Mixer {
+            inner: Arc::new(Inner {
+                sources: Mutex::new(HashMap::new()),
+                silent: AtomicBool::new(false),
+            }),
+        }
+    }
+
+    /// One received Opus frame (mono or stereo, 2.5 to 120 ms) of `source`,
+    /// an id the caller picks per track. It is decoded into that source's
+    /// jitter queue. `contiguous == false` means packets before it were
+    /// lost: one frame's worth of them is recovered from the forward error
+    /// correction in this packet, or guessed.
+    ///
+    /// The bytes are not trusted. A frame that is empty, too large or does
+    /// not decode is dropped, and so is the frame of a new source when
+    /// there are 64 already. A queue never holds more than 200 ms: when it
+    /// runs over, the oldest sound goes.
+    pub fn push(&self, source: u64, opus: &[u8], contiguous: bool) {
+        let Some(samples) = packet_samples(opus) else {
+            return;
+        };
+        let Some(source) = self.source(source) else {
+            return;
+        };
+        let mut decoding = lock(&source.decoder);
+        let Decoding { decoder, pcm } = &mut *decoding;
+        if !contiguous
+            && let Some(room) = pcm.get_mut(..samples * 2)
+            && let Ok(got) = decoder.decode_float(opus, room, true)
+            && let Some(lost) = room.get(..got * 2)
+        {
+            source.enqueue(lost);
+        }
+        if let Ok(got) = decoder.decode_float(opus, pcm, false)
+            && let Some(decoded) = pcm.get(..got * 2)
+        {
+            source.enqueue(decoded);
+        }
+    }
+
+    /// Forgets `source` and what is queued for it.
+    pub fn remove(&self, source: u64) {
+        let removed = lock(&self.inner.sources).remove(&source);
+        drop(removed);
+    }
+
+    /// Forgets all sources.
+    pub fn clear(&self) {
+        let removed = std::mem::take(&mut *lock(&self.inner.sources));
+        drop(removed);
+    }
+
+    /// Fills `out` (interleaved stereo, 48 kHz) with the mix of all
+    /// sources, overwriting it. Made for the sound card's thread: it
+    /// allocates nothing and holds locks only for as long as copying
+    /// takes. The result stays within [-1, 1]: loud mixes are bent, not cut.
+    ///
+    /// A source plays once 60 ms of it are queued. When its queue runs dry
+    /// it is silent and fills up again first.
+    pub fn mix(&self, out: &mut [f32]) {
+        out.fill(0.0);
+        let frames = out.len() / 2;
+        let silent = self.inner.silent.load(Ordering::Relaxed);
+        {
+            let sources = lock(&self.inner.sources);
+            for source in sources.values() {
+                let mut queue = lock(&source.queue);
+                let have = queue.pcm.len() / 2;
+                if !queue.playing {
+                    if have >= QUEUE_START || (have > 0 && queue.waited >= START_WAIT) {
+                        queue.playing = true;
+                        queue.waited = 0;
+                    } else {
+                        if have > 0 {
+                            queue.waited = queue.waited.saturating_add(frames);
+                        }
+                        continue;
+                    }
+                }
+                let take = have.min(frames);
+                let taken = queue.pcm.drain(..take * 2);
+                if silent {
+                    drop(taken);
+                } else {
+                    for (to, from) in out.iter_mut().zip(taken) {
+                        *to += from;
+                    }
+                }
+                if take < frames {
+                    queue.playing = false;
+                }
+            }
+        }
+        if !silent {
+            for sample in out.iter_mut() {
+                *sample = soften(*sample);
+            }
+        }
+    }
+
+    /// Recent loudness (RMS, 0 to 1) of one source as it arrived, for a
+    /// "speaking" indicator. 0 for a source that is not known, and 0 again
+    /// 300 ms after its last frame.
+    pub fn level(&self, source: u64) -> f32 {
+        let Some(source) = lock(&self.inner.sources).get(&source).cloned() else {
+            return 0.0;
+        };
+        let queue = lock(&source.queue);
+        if queue.last_push.elapsed() > LEVEL_HOLD {
+            0.0
+        } else {
+            queue.level
+        }
+    }
+
+    /// Deafen: while silent, [`mix`](Self::mix) gives silence. The queues
+    /// keep draining, so nothing old is heard afterwards.
+    pub fn set_silent(&self, silent: bool) {
+        self.inner.silent.store(silent, Ordering::Relaxed);
+    }
+
+    /// How many sources are kept.
+    pub fn sources(&self) -> usize {
+        lock(&self.inner.sources).len()
+    }
+
+    /// How much sound is queued for `source`, in milliseconds: the delay
+    /// the jitter queue adds right now. 0 for a source that is not known.
+    pub fn queued_ms(&self, source: u64) -> u32 {
+        let Some(source) = lock(&self.inner.sources).get(&source).cloned() else {
+            return 0;
+        };
+        let frames = lock(&source.queue).pcm.len() / 2;
+        (frames * 1000 / RATE as usize) as u32
+    }
+
+    /// The source of this id, made if there is room for it.
+    fn source(&self, id: u64) -> Option<Arc<Source>> {
+        if let Some(source) = lock(&self.inner.sources).get(&id) {
+            return Some(source.clone());
+        }
+        // Made outside the lock: this allocates, and `mix` waits for the lock.
+        let fresh = Arc::new(Source::new()?);
+        let mut stale = Vec::new();
+        let mut sources = lock(&self.inner.sources);
+        if sources.len() >= MAX_SOURCES && !sources.contains_key(&id) {
+            sources.retain(|_, source| {
+                let keep = lock(&source.queue).last_push.elapsed() < STALE;
+                if !keep {
+                    stale.push(source.clone());
+                }
+                keep
+            });
+            if sources.len() >= MAX_SOURCES {
+                return None;
+            }
+        }
+        let source = sources.entry(id).or_insert(fresh).clone();
+        drop(sources);
+        // Freed here, not under the lock.
+        drop(stale);
+        Some(source)
+    }
+}
+
+impl Default for Mixer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Source {
+    fn new() -> Option<Source> {
+        let decoder = Decoder::new(RATE, Channels::Stereo)
+            .map_err(|e| log::warn!("no opus decoder: {e}"))
+            .ok()?;
+        Some(Source {
+            decoder: Mutex::new(Decoding {
+                decoder,
+                pcm: vec![0.0; MAX_PACKET_SAMPLES * 2],
+            }),
+            queue: Mutex::new(Queue {
+                // Room for a full queue and the longest packet on top, so
+                // that it never grows.
+                pcm: VecDeque::with_capacity((QUEUE_MAX + MAX_PACKET_SAMPLES) * 2),
+                playing: false,
+                waited: 0,
+                level: 0.0,
+                last_push: Instant::now(),
+            }),
+        })
+    }
+
+    /// Decoded sound (interleaved stereo) into the queue.
+    fn enqueue(&self, pcm: &[f32]) {
+        if pcm.is_empty() {
+            return;
+        }
+        let mut queue = lock(&self.queue);
+        let mut power = 0f32;
+        for sample in pcm {
+            let sample = if sample.is_finite() {
+                sample.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
+            power += sample * sample;
+            queue.pcm.push_back(sample);
+        }
+        if queue.pcm.len() > QUEUE_MAX * 2 {
+            let over = queue.pcm.len() - QUEUE_CUT * 2;
+            queue.pcm.drain(..over);
+        }
+        let rms = (power / pcm.len() as f32).sqrt().min(1.0);
+        queue.level = if queue.last_push.elapsed() > LEVEL_HOLD {
+            rms
+        } else {
+            rms.max(queue.level * 0.5)
+        };
+        queue.last_push = Instant::now();
+    }
+}
+
+/// Straight up to [`KNEE`], then bent so that it never passes 1.
+fn soften(sample: f32) -> f32 {
+    if !sample.is_finite() {
+        return 0.0;
+    }
+    let size = sample.abs();
+    if size <= KNEE {
+        return sample;
+    }
+    let room = 1.0 - KNEE;
+    (KNEE + room * ((size - KNEE) / room).tanh()).copysign(sample)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{Tone, Voice, noise, rms};
+    use crate::{FRAME, purity};
+
+    /// 20 ms of the mix.
+    fn listen(mixer: &Mixer) -> Vec<f32> {
+        let mut out = vec![9.0; FRAME * 2];
+        mixer.mix(&mut out);
+        out
+    }
+
+    fn left(stereo: &[f32]) -> Vec<f32> {
+        stereo.iter().step_by(2).copied().collect()
+    }
+
+    fn right(stereo: &[f32]) -> Vec<f32> {
+        stereo.iter().skip(1).step_by(2).copied().collect()
+    }
+
+    /// Pushes a frame of every voice and listens for 20 ms, `rounds` times.
+    fn talk(mixer: &Mixer, voices: &mut [(u64, &mut Voice)], rounds: usize) -> Vec<f32> {
+        let mut heard = Vec::new();
+        for _ in 0..rounds {
+            for (id, voice) in voices.iter_mut() {
+                mixer.push(*id, &voice.frame(), true);
+            }
+            heard.extend(listen(mixer));
+        }
+        heard
+    }
+
+    /// The last half second of what was heard.
+    fn settled(heard: &[f32]) -> &[f32] {
+        &heard[heard.len() - 48_000..]
+    }
+
+    #[test]
+    fn it_is_shared_between_threads() {
+        fn shared<T: Send + Sync + Clone>() {}
+        shared::<Mixer>();
+    }
+
+    #[test]
+    fn a_tone_comes_out_as_it_went_in() {
+        let mixer = Mixer::new();
+        let mut voice = Voice::new(440.0);
+        let heard = talk(&mixer, &mut [(1, &mut voice)], 60);
+        // Nothing plays before 60 ms are queued.
+        assert!(heard[..FRAME * 2 * 2].iter().all(|s| *s == 0.0));
+        for side in [left(settled(&heard)), right(settled(&heard))] {
+            assert!(purity(&side, 440.0) > 0.9, "{}", purity(&side, 440.0));
+            assert!(purity(&side, 1000.0) < 0.01);
+            assert!((0.15..0.28).contains(&rms(&side)), "{}", rms(&side));
+        }
+        // The queue adds its 60 ms and no more.
+        assert!(
+            (40..=80).contains(&mixer.queued_ms(1)),
+            "{}",
+            mixer.queued_ms(1)
+        );
+    }
+
+    #[test]
+    fn two_sources_mix_and_one_can_be_removed() {
+        let mixer = Mixer::new();
+        let (mut low, mut high) = (Voice::new(440.0), Voice::new(1000.0));
+        let heard = talk(&mixer, &mut [(1, &mut low), (2, &mut high)], 60);
+        let both = left(settled(&heard));
+        let (p_low, p_high) = (purity(&both, 440.0), purity(&both, 1000.0));
+        assert!(p_low > 0.3 && p_high > 0.3, "{p_low} {p_high}");
+        assert!(p_low + p_high > 0.9, "{p_low} {p_high}");
+        assert!(rms(&both) > 0.25, "two are louder than one: {}", rms(&both));
+        assert_eq!(mixer.sources(), 2);
+
+        mixer.remove(1);
+        assert_eq!(mixer.sources(), 1);
+        let heard = talk(&mixer, &mut [(2, &mut high)], 60);
+        let one = left(settled(&heard));
+        assert!(purity(&one, 440.0) < 0.01);
+        assert!(purity(&one, 1000.0) > 0.9);
+
+        mixer.remove(2);
+        mixer.remove(2);
+        mixer.remove(99);
+        assert!(listen(&mixer).iter().all(|s| *s == 0.0));
+        assert_eq!(mixer.sources(), 0);
+    }
+
+    #[test]
+    fn clear_forgets_everyone() {
+        let mixer = Mixer::new();
+        let (mut a, mut b) = (Voice::new(440.0), Voice::new(1000.0));
+        talk(&mixer, &mut [(1, &mut a), (2, &mut b)], 10);
+        mixer.clear();
+        assert_eq!(mixer.sources(), 0);
+        assert_eq!(mixer.queued_ms(1), 0);
+        assert_eq!(mixer.level(1), 0.0);
+        assert!(listen(&mixer).iter().all(|s| *s == 0.0));
+    }
+
+    #[test]
+    fn silent_gives_silence_and_keeps_draining() {
+        let mixer = Mixer::new();
+        let mut voice = Voice::new(440.0);
+        mixer.set_silent(true);
+        let heard = talk(&mixer, &mut [(1, &mut voice)], 100);
+        assert!(heard.iter().all(|s| *s == 0.0));
+        assert!(mixer.queued_ms(1) <= 80, "{}", mixer.queued_ms(1));
+        // The level is of what arrives, deaf or not.
+        assert!(mixer.level(1) > 0.1);
+
+        mixer.set_silent(false);
+        let heard = talk(&mixer, &mut [(1, &mut voice)], 60);
+        assert!(purity(&left(settled(&heard)), 440.0) > 0.9);
+    }
+
+    #[test]
+    fn stereo_and_short_frames_play_too() {
+        let mixer = Mixer::new();
+        let mut encoder =
+            opus::Encoder::new(RATE, Channels::Stereo, opus::Application::Audio).unwrap();
+        let (mut l, mut r) = (Tone::new(440.0), Tone::new(1000.0));
+        let mut heard = Vec::new();
+        for _ in 0..60 {
+            let pcm: Vec<f32> = l
+                .frame()
+                .into_iter()
+                .zip(r.frame())
+                .flat_map(|(l, r)| [l, r])
+                .collect();
+            mixer.push(1, &encoder.encode_vec_float(&pcm, 1500).unwrap(), true);
+            heard.extend(listen(&mixer));
+        }
+        let (l, r) = (left(settled(&heard)), right(settled(&heard)));
+        assert!(purity(&l, 440.0) > 0.8, "{}", purity(&l, 440.0));
+        assert!(purity(&r, 1000.0) > 0.8, "{}", purity(&r, 1000.0));
+
+        // Frames of 10 ms and of 60 ms, mono.
+        for (id, size) in [(2u64, 480usize), (3, 2880)] {
+            let mut encoder =
+                opus::Encoder::new(RATE, Channels::Mono, opus::Application::Voip).unwrap();
+            let mut tone = Tone::new(440.0);
+            let mut pcm = Vec::new();
+            let mixer = Mixer::new();
+            let mut heard = Vec::new();
+            while heard.len() < 2 * 96_000 {
+                while pcm.len() < size {
+                    pcm.extend(tone.frame());
+                }
+                let frame: Vec<f32> = pcm.drain(..size).collect();
+                mixer.push(id, &encoder.encode_vec_float(&frame, 1500).unwrap(), true);
+                let mut out = vec![0.0; size * 2];
+                mixer.mix(&mut out);
+                heard.extend(out);
+            }
+            let l = left(settled(&heard));
+            assert!(purity(&l, 440.0) > 0.9, "{size}: {}", purity(&l, 440.0));
+        }
+    }
+
+    #[test]
+    fn what_is_not_a_frame_is_dropped() {
+        let mixer = Mixer::new();
+        mixer.push(1, &[], true);
+        mixer.push(1, &[], false);
+        mixer.push(1, &noise(1_000_000, 3), true);
+        mixer.push(1, &noise(MAX_PACKET_SAMPLES * 4, 4), false);
+        // None of these made a source.
+        assert_eq!(mixer.sources(), 0);
+
+        let mut voice = Voice::new(440.0);
+        for seed in 0..2000u64 {
+            let len = 1 + (seed as usize * 13) % 600;
+            mixer.push(seed % 5, &noise(len, seed), seed % 3 != 0);
+            // A real frame, cut short or with bytes turned over.
+            let mut frame = voice.frame();
+            let at = seed as usize % frame.len();
+            if seed % 2 == 0 {
+                frame.truncate(at);
+            } else {
+                frame[at] ^= 0xff;
+            }
+            mixer.push(7, &frame, seed % 4 != 0);
+            let out = listen(&mixer);
+            assert!(out.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+            for id in 0..8 {
+                assert!(mixer.queued_ms(id) <= 200);
+                assert!((0.0..=1.0).contains(&mixer.level(id)));
+            }
+        }
+        assert!(mixer.sources() <= 6);
+
+        // An honest voice is still heard afterwards.
+        mixer.clear();
+        let mut voice = Voice::new(440.0);
+        let heard = talk(&mixer, &mut [(1, &mut voice)], 60);
+        assert!(purity(&left(settled(&heard)), 440.0) > 0.9);
+    }
+
+    #[test]
+    fn a_queue_does_not_grow_past_its_end() {
+        let mixer = Mixer::new();
+        let mut voice = Voice::new(440.0);
+        // Ten seconds arrive at once and nobody listens.
+        for _ in 0..500 {
+            mixer.push(1, &voice.frame(), true);
+            assert!(mixer.queued_ms(1) <= 200, "{}", mixer.queued_ms(1));
+        }
+        // Five frames arrive for every one that is played.
+        for _ in 0..200 {
+            for _ in 0..5 {
+                mixer.push(1, &voice.frame(), true);
+            }
+            listen(&mixer);
+            assert!(mixer.queued_ms(1) <= 200, "{}", mixer.queued_ms(1));
+        }
+        // What is left is at most 200 ms of sound, then silence.
+        let mut sounding = 0;
+        for _ in 0..50 {
+            if rms(&listen(&mixer)) > 0.0 {
+                sounding += 1;
+            }
+        }
+        assert!((1..=10).contains(&sounding), "{sounding}");
+        assert_eq!(mixer.queued_ms(1), 0);
+    }
+
+    #[test]
+    fn an_empty_queue_is_silent_and_fills_up_again() {
+        let mixer = Mixer::new();
+        let mut voice = Voice::new(440.0);
+        let heard = talk(&mixer, &mut [(1, &mut voice)], 30);
+        assert!(rms(settled_ms(&heard, 100)) > 0.1);
+
+        // Nothing arrives: the 60 ms that were queued play, then nothing.
+        let mut heard = Vec::new();
+        for _ in 0..20 {
+            heard.extend(listen(&mixer));
+        }
+        assert!(settled_ms(&heard, 300).iter().all(|s| *s == 0.0));
+        assert_eq!(mixer.queued_ms(1), 0);
+
+        // 40 ms are not enough to start again; 80 are.
+        mixer.push(1, &voice.frame(), true);
+        mixer.push(1, &voice.frame(), true);
+        assert!(listen(&mixer).iter().all(|s| *s == 0.0));
+        mixer.push(1, &voice.frame(), true);
+        mixer.push(1, &voice.frame(), true);
+        assert!(rms(&listen(&mixer)) > 0.05);
+        let heard = talk(&mixer, &mut [(1, &mut voice)], 60);
+        assert!(purity(&left(settled(&heard)), 440.0) > 0.9);
+    }
+
+    fn settled_ms(heard: &[f32], ms: usize) -> &[f32] {
+        &heard[heard.len() - ms * 96..]
+    }
+
+    #[test]
+    fn the_end_of_a_sentence_is_not_kept_back() {
+        let mixer = Mixer::new();
+        let mut voice = Voice::new(440.0);
+        // Warm the codec up elsewhere so that these two frames are loud.
+        for _ in 0..10 {
+            voice.frame();
+        }
+        mixer.push(1, &voice.frame(), true);
+        mixer.push(1, &voice.frame(), true);
+        let mut heard = Vec::new();
+        for _ in 0..15 {
+            heard.extend(listen(&mixer));
+        }
+        assert!(rms(&heard) > 0.01, "40 ms were played after a wait");
+        assert_eq!(mixer.queued_ms(1), 0);
+    }
+
+    #[test]
+    fn a_lost_frame_is_made_up_for() {
+        let mixer = Mixer::new();
+        let mut voice = Voice::new(440.0);
+        mixer.push(1, &voice.frame(), true);
+        assert_eq!(mixer.queued_ms(1), 20);
+        let _lost = voice.frame();
+        mixer.push(1, &voice.frame(), false);
+        assert_eq!(mixer.queued_ms(1), 60);
+        // And with it the tone goes on.
+        let mut heard = Vec::new();
+        for round in 0..100 {
+            let frame = voice.frame();
+            if round % 10 == 9 {
+                continue;
+            }
+            mixer.push(1, &frame, round % 10 != 0);
+            heard.extend(listen(&mixer));
+        }
+        let l = left(settled(&heard));
+        assert!(purity(&l, 440.0) > 0.7, "{}", purity(&l, 440.0));
+    }
+
+    #[test]
+    fn sources_have_an_end() {
+        let mixer = Mixer::new();
+        let mut voice = Voice::new(440.0);
+        let frame = voice.frame();
+        for id in 0..1000u64 {
+            mixer.push(id, &frame, true);
+        }
+        assert_eq!(mixer.sources(), MAX_SOURCES);
+        assert_eq!(mixer.queued_ms(0), 20);
+        assert_eq!(mixer.queued_ms(MAX_SOURCES as u64), 0);
+        // Those that are in go on.
+        mixer.push(0, &frame, true);
+        assert_eq!(mixer.queued_ms(0), 40);
+        // 64 at full loudness stay within bounds.
+        for _ in 0..10 {
+            for id in 0..64 {
+                mixer.push(id, &voice.frame(), true);
+            }
+            let out = listen(&mixer);
+            assert!(out.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+        }
+        // Room is made by removing.
+        mixer.remove(0);
+        mixer.push(5000, &frame, true);
+        assert_eq!(mixer.queued_ms(5000), 20);
+        assert_eq!(mixer.sources(), MAX_SOURCES);
+    }
+
+    #[test]
+    fn a_stale_source_makes_room() {
+        let mixer = Mixer::new();
+        let frame = Voice::new(440.0).frame();
+        for id in 0..MAX_SOURCES as u64 {
+            mixer.push(id, &frame, true);
+        }
+        // Source 3 heard nothing for a long time.
+        let long_ago = Instant::now().checked_sub(STALE * 2);
+        let Some(long_ago) = long_ago else {
+            return; // A machine that has been up for less than ten seconds.
+        };
+        let old = lock(&mixer.inner.sources).get(&3).cloned().unwrap();
+        lock(&old.queue).last_push = long_ago;
+        mixer.push(777, &frame, true);
+        assert_eq!(mixer.queued_ms(777), 20);
+        assert_eq!(mixer.queued_ms(3), 0);
+        assert_eq!(mixer.sources(), MAX_SOURCES);
+    }
+
+    #[test]
+    fn the_level_follows_the_voice() {
+        let mixer = Mixer::new();
+        assert_eq!(mixer.level(1), 0.0);
+        let mut voice = Voice::new(440.0);
+        // Read right after a push; tried again should the machine stall
+        // for 300 ms in between.
+        let mut level = 0.0;
+        for _ in 0..20 {
+            for _ in 0..10 {
+                mixer.push(1, &voice.frame(), true);
+            }
+            level = mixer.level(1);
+            if level > 0.0 {
+                break;
+            }
+        }
+        assert!((0.15..0.28).contains(&level), "{level}");
+        assert_eq!(mixer.level(2), 0.0);
+        std::thread::sleep(LEVEL_HOLD + Duration::from_millis(50));
+        assert_eq!(mixer.level(1), 0.0);
+    }
+
+    #[test]
+    fn loud_is_bent_not_broken() {
+        assert_eq!(soften(0.5), 0.5);
+        assert_eq!(soften(-0.8), -0.8);
+        assert!(soften(1.0) < 1.0 && soften(1.0) > 0.9);
+        assert!(soften(100.0) <= 1.0);
+        assert!(soften(-100.0) >= -1.0);
+        assert!(soften(f32::MAX) <= 1.0);
+        assert_eq!(soften(f32::NAN), 0.0);
+        assert_eq!(soften(f32::INFINITY), 0.0);
+        let mut last = -1.0;
+        for step in 0..400 {
+            let now = soften(step as f32 / 100.0);
+            assert!(now >= last);
+            last = now;
+        }
+    }
+
+    #[test]
+    fn odd_and_empty_buffers_are_filled() {
+        let mixer = Mixer::new();
+        let mut voice = Voice::new(440.0);
+        for _ in 0..5 {
+            mixer.push(1, &voice.frame(), true);
+        }
+        mixer.mix(&mut []);
+        let mut one = [9.0];
+        mixer.mix(&mut one);
+        assert_eq!(one, [0.0]);
+        let mut odd = [9.0; 101];
+        mixer.mix(&mut odd);
+        assert_eq!(odd[100], 0.0);
+        assert!(odd.iter().all(|s| s.abs() <= 1.0));
+    }
+
+    #[test]
+    fn many_threads_push_while_one_listens() {
+        let mixer = Mixer::new();
+        let pushers: Vec<_> = (0..4u64)
+            .map(|id| {
+                let mixer = mixer.clone();
+                std::thread::spawn(move || {
+                    let mut voice = Voice::new(300.0 + 100.0 * id as f32);
+                    for round in 0..200 {
+                        mixer.push(id, &voice.frame(), true);
+                        if round % 50 == 49 {
+                            mixer.remove(id);
+                        }
+                    }
+                })
+            })
+            .collect();
+        for _ in 0..200 {
+            let out = listen(&mixer);
+            assert!(out.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+        }
+        for pusher in pushers {
+            pusher.join().unwrap();
+        }
+        assert!(mixer.sources() <= 4);
+    }
+}
