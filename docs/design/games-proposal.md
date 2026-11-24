@@ -4,9 +4,9 @@ Status: **proposal, 2026-11-24.** Written against commit `7bc3edd`.
 Every statement about this repository names the file and line it was checked against; every
 statement about a library names where it was checked; what could not be checked says so.
 
-> **On the branch `pool-poc`: the first step, without the relay.** The owner decided that games
-> ship with the client only, and has not yet decided on the relay (§4.4), so nothing in
-> `server/` or `core/` changed. What exists:
+> **On the branch `pool-poc`: the first step, with the relay.** The owner decided (§9): the
+> relay may be built, switchable at run time by the owner or an admin and kept off by the
+> operator's flag; games ship with the client only; werewolf is still open. What exists:
 >
 > - `games/pool`: eight-ball for two, simplified (rules in and out in `games/pool/README.md`),
 >   physics in integers, a 22 kB module with no floats, built by `games/pool/build.sh`; two
@@ -16,17 +16,26 @@ statement about a library names where it was checked; what could not be checked 
 >   stops the game, not twice). The interface as built is in `native/crates/game/src/lib.rs`;
 >   `seats(…)`, `commit` and `reveal` of R.4 are not in it yet.
 > - `proto::game_payload`, the string of R.3; the host signs and checks every game message.
-> - The seam for the transport is one trait, `Link`, with a loopback; the window plays
->   hot-seat (Ctrl+Shift+P): two games, two identities made for the game, in lockstep.
+> - **The relay** in the server (§4.4, R.1, with the differences listed under "As built" there),
+>   off on a new server, switched by a signed action `{"k":"tables","on":…}` of the owner or an
+>   admin, kept off by `--no-tables`; tested by breaking it in `server/tests/protocol.rs`.
+> - The table frames in `core/` (`wire.rs`, and the session keeps which tables it sits at),
+>   tested against a server that lies about tables, floods them and sends frames for tables
+>   never joined.
+> - In the native client: invitations as messages carrying `meta.game` (§7.1), joining from the
+>   channel (Ctrl+Shift+O invites, Ctrl+Shift+G joins), the game started with the seats the
+>   server named and the person's identity, a plain line where the game button would be when
+>   tables are off; hot-seat at one window (Ctrl+Shift+P) stays. `native/tests/e2e.rs` plays
+>   the program against the core with the same host and module over a real server, with the
+>   same hash after every shot, and switches tables off mid-game.
 >
 > Measured: wasmi takes about 130 000 units of fuel for the dearest millisecond of a break
 > (about 28 µs in a release build here); a call may take 20 million (about 4 ms). The native
 > release binary grew by 1.9 MB (31.9 → 33.9 MB), more than §5.2 expected.
 >
-> Not there: the relay and table frames (§4.4, R.1), invitations (§7.1), watchers over a
-> server, catching up from a log (§7.4: a gap in a sender's numbers stops the game), the
-> commit-and-reveal helper, the web client. The relay plugs in as a `Link` whose `send` is
-> `table_send` and whose `table_data` frames go to `Inlet::deliver`.
+> Not there: watchers who come late and catching up from a log (§7.4: a gap in a sender's
+> numbers stops the game, and so does a lost connection), a clock per turn, the
+> commit-and-reveal helper, posting the result (§7.5), the web client.
 
 ## 0. In short
 
@@ -263,6 +272,28 @@ How each rule of "Clients are not trusted" (`docs/ARCHITECTURE.md:440-476`) appl
    member; a fifth table; flooding past both budgets; joining from two connections; being removed
    from a channel's list while at its table; being timed out; a client that never reads; `from`
    that cannot be set by the client.
+
+**As built** (`server/src/tables.rs`, `ws.rs`), where it differs from the above:
+
+- `table_data` goes to everyone at the table, **the sender included**. Lockstep needs one order
+  that every client applies, its own messages among the others (§5.3, §6.1); without the echo
+  a sender cannot know where its message fell between two others. A table of 16 then sends 16
+  frames, not 15.
+- A connection that is no longer at a table is told with `table` and `users` empty: one frame,
+  as in R.1, for leaving, being taken off, a seat moved to another connection, and tables being
+  switched off. Those still there get the new list; a moved seat tells only the connection it
+  moved to, since who sits there did not change.
+- Base64 is taken in its one spelling only (padded, no stray bits), so every client reads the
+  same bytes from it; anything else is `bad_request`.
+- Joining is taking part: a member who is timed out may not join either, and stays at the
+  tables they sit at, as a watcher.
+- Deleting the channel ends its tables, and closing the connection a seat is on gets that
+  member up.
+- The switch (§9, question 1): tables are off on a new server; `{"k":"tables","on":…}` by the
+  owner or an admin switches them, written to the audit log with the setting; `table` is listed
+  in `features` only while they are on, `table_switch` while they can be switched; off ends every
+  table at once and refuses `table_join` and `table_send` with `tables_off`. `--no-tables` keeps
+  them off whatever the setting says.
 
 What it does not do, deliberately: no private message to one person at the table (a game that
 needs one encrypts it for that person and sends it to all, §6.3; the server then cannot read it
@@ -701,7 +732,26 @@ modules in its web view; the interface is the same.
 
 ## 9. Decisions for the owner
 
-Each as a question, with what I recommend.
+**Decided by the owner (2026-11-24):**
+
+1. **The relay: yes**, and the server must be able to switch it off without a restart. Built so:
+   a setting in the database, changed only by a signed action of the owner or an admin
+   (`{"k":"tables","on":…}`, its own kind rather than a field of `server_update`, which is the
+   owner's alone and which an older server would have answered with "nothing to change"),
+   checked at every request and written to the audit log in the same transaction; `--no-tables`
+   (`SCHATTER_NO_TABLES`) keeps tables off against it; switching off ends every table at once.
+   **Off on a new server**, and on a server that is updated: the owner leans towards safety,
+   and the relay, however small, is a new way for members to make the server send to each
+   other, on a budget but still a cost and a surface (Known gap 19 in the architecture
+   document). That a server has games should be its admins' decision, one action away, not a
+   side effect of an update; and a server that never plays loses nothing. The cost is one
+   action before the first game, which the client says plainly ("Games with others are
+   switched off on this server.").
+2. **Only games that ship with the client.** Nothing changes for that: no module is ever
+   taken from a message.
+3. **Werewolf: still open.** The narrator (below) is recommended.
+
+The questions as they were put, each with what I recommend:
 
 1. **May the server have a generic relay for tables (~300 lines, feature `table`, off with
    `--no-tables`)?** Recommended: yes. The alternative that adds nothing (messages) stores every

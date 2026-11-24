@@ -30,6 +30,15 @@ tried", and that list is what stands between this and 0.1.0.
   second). H.264 in both directions.
 - **Coming back.** A lost connection is made again by itself, and the
   voice channel is joined again.
+- **Pool.** Eight-ball for two, in a panel beside everything else: at one
+  window (Ctrl+Shift+P), or with someone else over the server, where an
+  admin has switched tables on: invite the channel on screen (Ctrl+Shift+O
+  or the button), and whoever has this program joins from the invitation
+  (the button under it, or Ctrl+Shift+G). Only shots travel; both programs
+  compute the same table and compare its hash after every shot. The game
+  is a WebAssembly module run in a box that cannot reach files, the
+  network or the identity; the program signs what it sends. Where tables
+  are off it says so, and a game under way ends with the reason.
 - **With the web client.** Both in one voice channel hear each other and
   watch each other's screens (`interop.sh`, against Chromium). A browser
   that shares in VP8 is told by the server to change to H.264, and does.
@@ -53,6 +62,11 @@ Compared with the web client, in the order people will miss it:
 - No tray icon and no keys that work in other programs (the GPUI spike has
   both, `spikes/gpui/`).
 - At most the newest 2000 messages of a channel can be scrolled back to.
+- Games: pool only, for two; no switching tables on or off from here; a
+  lost connection or a missed message ends the game (nothing catches up
+  yet); someone who joins after the two players watches only from what
+  arrives after them, and stops at the first gap; no result posted, no
+  clock per turn. The web client has no games.
 - Times are shown in UTC.
 - Linux only. Nothing here is known to be Linux-only except screen
   capture and the names of the sound system; Windows was not built.

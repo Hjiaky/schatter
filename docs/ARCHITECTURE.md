@@ -265,6 +265,51 @@ server it came from at the start, whenever a connection comes up and every five
 minutes; a different value means the server now serves another client, and the
 page offers a reload. The settings show version and build.
 
+### Tables
+
+A table is the relay games are played through
+([design/games-proposal.md](design/games-proposal.md) §4.4): a set of
+connections, at most one per member, bound to one channel, that pass
+opaque bytes to each other through the server. It lives in memory only.
+
+```
+client → table_join  {id, channel}       sits down; makes the table if there is none
+client → table_leave {id}
+client → table_send  {id, data}          data: base64, 1 to 4096 bytes decoded
+server → table       {id, channel, users}
+server → table_data  {id, from, data}
+```
+
+- `id` is chosen by whoever makes the table (`valid_id`, as message ids).
+  Joining a table that exists needs the channel it is bound to; joining
+  from another connection of the same member moves the seat there.
+- `table` goes to everyone at the table when who sits there changes, in
+  the order they sat down. A connection that is no longer at the table
+  (it left, was taken off, the seat moved away from it, tables were
+  switched off) is sent the table with `users` empty: for it, the table is
+  over. The last one out ends the table.
+- `table_data` goes to everyone at the table, the sender included, so
+  that all of them have one order, which games played in lockstep need.
+  `from` is the server's word. Nothing is stored; nothing about what the
+  bytes mean is known here.
+- Refusals: `tables_off`, `not_found` (a table that is not there, is bound
+  to another channel or to one the member may not see, all in the same
+  words), `full`, `rate_limited`, `bad_request`, `timed_out`.
+
+Tables are switched on and off by the owner or an admin, with a signed
+action (`{"k":"tables","on":true}`); the setting is kept in the database
+and written to the audit log with it, and a new server has tables off.
+`features` lists `table` while they are on and `table_switch` while they
+can be switched, so every client learns of a change from the `server`
+frame that follows it. Switching off ends every table at once. The
+operator can keep them off whatever the setting says (`--no-tables`).
+
+What the bytes are is the client's business. The native client's games
+seal each message (`schatter-game-v1`, signed by the player's identity,
+numbered per sender) and post an invitation as an ordinary message whose
+`meta` carries `{"game": {"v", "name", "wasm", "table", "channel",
+"seats"}}`, so that a client without games shows its text.
+
 ### Desktop app download
 
 The operator puts `Schatter-<n.n.n>.AppImage` and `Schatter-<n.n.n>-setup.exe`
@@ -443,6 +488,12 @@ It holds the server to what the server holds clients to:
   kept up by applying frames: members, channels, who is in voice, and a
   log of at most 2000 messages per channel. An edit is checked here,
   against the author of the message it edits.
+- **Tables.** The session keeps the tables it asked to sit at (16 at
+  most) and who the server last said sits there. A frame about any other
+  table is dropped; data from someone the server did not seat is reported
+  as forged; data that does not decode to 1 to 4096 bytes, and a table of
+  more than 16 people, of something that is no key or of someone twice,
+  as unreadable. What is passed on is decoded.
 
 Not in it: reconnecting, files, and everything that makes or plays media.
 Those are the program's around it (see [The native client](#the-native-client)). A core that trusts the server's key in place of its
@@ -470,7 +521,8 @@ system libraries and exact versions the server does not
      │ Input, sealed messages  ▲ shapes, events
      ▼                         │
   game thread: wasmi, the module in its box, signing and checking
-     │ Link (loopback today; the relay later)
+     │ Link: a loopback at one window; over the server, table_send
+     ▼ out, table_data in (started by net.rs, which holds the identity)
 ```
 
 - **One thread owns the connection.** The window sends it commands and is
@@ -547,8 +599,18 @@ system libraries and exact versions the server does not
   made for the game when two play at one window; what arrives is checked
   (a seat, its signature, the next number) before the game sees it, and a
   gap in the numbers stops the game. Messages reach the table through one
-  trait, `Link`; today there is a loopback only, so games are played at
-  one window (Ctrl+Shift+P), not yet between clients.
+  trait, `Link`: a loopback for two at one window (Ctrl+Shift+P), or the
+  server's relay ([Tables](#tables)). A game at a table is started by the
+  connection's thread, which holds the identity: when two sit at the
+  table it starts the game thread with the first two the server named as
+  the seats and the person's identity for their own seat, hands
+  `table_data` straight to the game's queue (never through the window),
+  and sends what the game sealed with `table_send`. An invitation is a
+  message carrying `meta.game`; only one its author signed is offered, and
+  every field is held to what it can be. With tables off, the window says
+  so instead of offering a game, and a game under way ends saying why.
+  A lost connection ends a game at a table: what was missed meanwhile
+  cannot be caught up yet.
 - **What is kept.** `identity.json` (the web client's format, readable by
   its owner only) and `server.json`: the key of every server that was
   reached (64 at most), under one spelling of its address, and which one
@@ -559,7 +621,9 @@ threads, 8 screens on the stage, 64 voices in the mixer, 16 frames waiting
 between a media thread and the connection, 1024 updates between the
 connection and the window (when they are not taken, frames wait and the
 core stops reading: a flood stays at the server's end), one game thread
-with a queue of 256 in and 64 events out (dropped when full). The voice gate holds
+with a queue of 256 in and 64 events out (dropped when full), 64 sealed
+messages between the game thread and the connection (dropped when full),
+and one table at a time. The voice gate holds
 30 ms of sound and a fixed state of a few kilobytes per call, starts no
 thread, and reads nothing from the server.
 
@@ -574,8 +638,8 @@ acts on a person by their role acts only on someone below them.
   see. By default moderators also delete other people's messages, sort and
   delete the files of a channel, and ping everyone in it.
 - An **admin** also makes, changes and deletes channels and groups, sets who
-  may do what in a channel, makes members moderators, and looks after the
-  server's sounds. Admins see every channel, and no direct message but
+  may do what in a channel, makes members moderators, looks after the
+  server's sounds, and switches tables (games) on and off. Admins see every channel, and no direct message but
   their own.
 - The **owner** also renames the server, sets its picture, decides whether
   members may create invites and how many sounds of their own each role may
@@ -703,9 +767,28 @@ What the rules above amount to today:
   someone cannot be removed, or cannot go. At
   most `--max-bans` bans are in force (10 000 unless set), since any key
   can be banned; one that ran out is forgotten when the next is made.
+- **Tables.** At most 16 people at a table, 4 tables per member, 1024 on
+  the server, 4096 bytes in a frame; base64 is checked for length before
+  it is decoded and taken in its one spelling only. Every `table_join` and
+  `table_send` asks the database whether the member may still see the
+  channel and is not timed out; whoever cannot is taken off and told. When
+  what someone may see changes (the resync), when they are removed, when
+  the channel is deleted or the connection that sits closes, they are taken
+  off at once. A member's table frames have a budget of their own (`tables`:
+  20 at once, 10 a second, joins and leaves included) and so do the bytes
+  they pass on (`table_bytes`: 32 kB at once, 8 kB a second, decoded), on
+  top of `requests`; at a full table that is at most about 130 kB a second
+  going out for one member. Nothing of a table is queued for a connection
+  with more than 1 MB unread: it misses frames rather than being cut off,
+  and a game finds the gap in its numbers. Joining a table one sits at
+  from the same connection, leaving one one is not at, and switching
+  tables to what they are tell nobody and write nothing.
 - **Set by the operator only.** These limits are start flags or environment
   variables. Nothing in the protocol reads or changes them, so no client and
-  no role can loosen them.
+  no role can loosen them. `--no-tables` (`SCHATTER_NO_TABLES`) is one of
+  them in the same sense: while it is given, tables are off whatever an
+  admin set, the `tables` action is refused, and the server does not list
+  `table_switch`.
 - **Memory.** Unsent data per connection is capped at 8 MB; a client that
   does not read what it is sent is disconnected. One with more than 1 MB
   unread is given nothing more that it has to ask for (history, lists), so
@@ -874,6 +957,19 @@ and are smaller, or would need a change of design:
     `--domain`, the handshake by which the certificate authority checks the
     domain is answered by the ACME library, which also takes TLS 1.2 there;
     it carries a certificate made for the check and nothing else.
+19. Tables (see [Tables](#tables)), checked against the rules above, leave
+    these open. Every relayed frame waits for the server's one turn like
+    any request, so a full table adds to gap 12 (10 frames a second per
+    member at most). The 1024 tables of a server are shared: 256 members
+    at four tables each fill them, and nobody else can make one until
+    tables go. Whoever can see a channel and learns a table's id (every
+    invitation names it) can sit down at it; which seats play is the
+    game's business, and the native client takes the first two who sat
+    down, so someone who joins before the one invited takes their seat.
+    Every resync checks every seat against the database, up to 16 384 of
+    them. A client that misses frames (more than 1 MB unread, a full
+    queue) cannot catch up yet: the native client stops the game at the
+    gap, as it does after a lost connection.
 
 ## Encryption
 

@@ -17,7 +17,7 @@ talking to the server, and five small crates of its own:
 | `crates/video` | H.264 in and out (OpenH264), a decoder guarded against hostile streams, screen capture (X11) |
 | `crates/input` | a text field for GPUI, after GPUI's own example |
 | `crates/gate` | what of the microphone is sent: a high-pass, noise suppression (RNNoise, compiled in), a voice gate and a level control; and the made-up sounds it is measured with |
-| `crates/game` | the game host: a game module (WebAssembly) in wasmi on a thread of its own, with fuel, a memory limit and the ends of `docs/design/games-proposal.md` §5.4; signing what a game sends and checking what arrives; pool, built from `../games/pool`, included as `modules/pool.wasm` |
+| `crates/game` | the game host: a game module (WebAssembly) in wasmi on a thread of its own, with fuel, a memory limit and the ends of `docs/design/games-proposal.md` §5.4; signing what a game sends and checking what arrives; pool, built from `../games/pool`, included as `modules/pool.wasm`. Over the server it is wired to a table (`src/net.rs`), at one window to a loopback |
 
 ## Build and run
 
@@ -52,9 +52,21 @@ is taken out (`clean`). The voice bar has buttons for all three.
 | Ctrl+Shift+W | watch the screen someone shares, or stop |
 | Ctrl+Tab | next text channel |
 | Ctrl+Shift+P | a game of pool for two at this window, or close it (in the game: the pointer aims, a drag back shoots; ← → aim, ↑ ↓ power, space shoots) |
+| Ctrl+Shift+O | invite this channel to a game of pool over the server, or close the game (and get up from its table) |
+| Ctrl+Shift+G | join the newest game someone invited to in this channel (or the button under the invitation) |
 | Ctrl+Q | quit |
 
 Everything is also a button.
+
+**Pool with someone else** needs a server that has tables on: an owner or
+admin switches them on (a signed action; the web client and this program
+do not have a button for it yet, the core's `Action::Tables` does), and the
+operator can keep them off with `--no-tables`. Where they are off, the
+program says so in place of the invite button and under every invitation.
+An invitation is an ordinary message; clients without games show its text.
+The one who invites breaks and whoever joins first plays; a third who sits
+down before the first shot watches, and one who comes later cannot catch
+up yet (the game stops at the first message it missed).
 
 ## This is its own workspace, with a lockfile that matters
 
@@ -80,7 +92,12 @@ cargo test --workspace          # crates and store; no display needed
 `e2e.sh` starts a real server, the real binary on a virtual display, and a
 second participant made of the core, and presses keys: messages both ways
 (signed), a game of pool at the window (two shots, both games saying the
-same hash after each), voice both ways (the program's microphone is replaced by a tone
+same hash after each), pool over the server against the second
+participant, who runs the same game host and module (an invitation the
+program joins from the channel, shots from both with the same hash on both
+sides after every one, the owner switching tables off mid-game, which the
+program says and survives, and an invitation from the program that the
+other reads and joins), voice both ways (the program's microphone is replaced by a tone
 of 1000 Hz, which has to arrive; the other's voice has to be heard and
 played), muting, watching a screen that turns from red to blue, sharing
 its own screen (which the other decodes and finds the program's window
