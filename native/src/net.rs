@@ -2364,7 +2364,7 @@ impl Worker {
                     self.forget_voice();
                     // As the web client says it (`CLOSED_ON_PURPOSE`); a ban
                     // ends the whole connection, which says so itself.
-                    use crate::ui::i18n::{t, tp};
+                    use crate::ui::i18n::t;
                     let notice = match why.as_str() {
                         "moved" => Some(t("voice.closed.moved")),
                         "channel_deleted" => Some(t("voice.closed.channelDeleted")),
@@ -2373,10 +2373,13 @@ impl Worker {
                         "no_access" => Some(t("voice.closed.noAccess")),
                         "banned" => None,
                         "timeout" => Some(t("voice.err.connectFailed")),
-                        _ => {
-                            let reason: String = why.chars().take(80).collect();
-                            Some(tp("voice.err.closed", &[("reason", &reason)]))
-                        }
+                        // A fault, by the web client's words for it; anything
+                        // else the server only gets the plain sentence for.
+                        "connection_lost" => Some(t("voice.err.lost")),
+                        "negotiation_failed" | "protocol_error" => Some(t("voice.err.setup")),
+                        "renegotiate" => Some(t("voice.err.afresh")),
+                        "server_error" => Some(t("voice.err.server")),
+                        _ => Some(t("voice.err.ended")),
                     };
                     if let Some(notice) = notice {
                         self.tell(Update::Notice(notice));

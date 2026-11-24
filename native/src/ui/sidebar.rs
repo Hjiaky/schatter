@@ -151,7 +151,7 @@ impl Client {
                     .py(S1)
                     .text_size(FS_S)
                     .text_color(th.danger)
-                    .child(t("core.conn.unreachable")),
+                    .child(tp("sidebar.conn.offline", &[("name", &cut(&s.name(), 48))])),
             );
         }
         let Some(state) = &s.state else { return list };
@@ -462,12 +462,21 @@ impl Client {
                         .text_ellipsis()
                         .child(SharedString::from(name.clone())),
                 );
-            if v.gagged {
+            // Silenced by a moderator, or in a channel where they may not
+            // speak: either way nothing of theirs is passed on.
+            let quiet = if v.gagged {
+                Some(t("sidebar.occupant.mutedByModerator"))
+            } else if v.listen_only {
+                Some(t("sidebar.occupant.listenOnly"))
+            } else {
+                None
+            };
+            if let Some(why) = quiet {
                 row = row.child(
                     div()
                         .id(SharedString::from(format!("gag-{user}")))
                         .text_color(th.danger)
-                        .tooltip(tip(t("sidebar.occupant.mutedByModerator")))
+                        .tooltip(tip(why))
                         .child(icon("mic-off", px(14.), th.danger)),
                 );
             } else if v.deafened {
@@ -547,8 +556,27 @@ impl Client {
         let channel = self.voice.channel.clone()?;
         let server = self.voice.server.clone()?;
         let th = theme(cx).clone();
+        // Whether the server passes on nothing of this person, and why.
+        let me = self.me.clone();
+        let silenced = self
+            .server(&server)
+            .and_then(|s| s.state.as_ref())
+            .and_then(|st| st.voice.get(&me))
+            .and_then(|v| {
+                if v.gagged {
+                    Some(t("sidebar.occupant.mutedByModerator"))
+                } else if v.listen_only {
+                    Some(t("sidebar.voice.listenOnly"))
+                } else {
+                    None
+                }
+            });
         let (status, live) = if self.voice.sharing {
             (t("sidebar.voice.sharing"), true)
+        } else if self.voice.connected
+            && let Some(why) = silenced.clone()
+        {
+            (why, true)
         } else if self.voice.connected {
             (t("sidebar.voice.connected"), true)
         } else if self
@@ -613,10 +641,11 @@ impl Client {
                     .gap(S1)
                     .child(
                         parts::icon_btn("mute", if muted { "mic-off" } else { "mic" }, muted, cx)
-                            .tooltip(tip(if muted {
-                                t("sidebar.voice.unmute")
-                            } else {
-                                t("sidebar.voice.mute")
+                            .tooltip(tip(match &silenced {
+                                // While nobody can hear us the button says so.
+                                Some(why) => why.clone(),
+                                None if muted => t("sidebar.voice.unmute"),
+                                None => t("sidebar.voice.mute"),
                             }))
                             .on_click(cx.listener(|_, _, window, cx| {
                                 window.dispatch_action(Box::new(super::ToggleMute), cx)

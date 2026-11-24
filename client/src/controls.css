@@ -3,8 +3,6 @@
  * like is decided here, once. docs/design/identity.md, section 8.
  */
 
-/* ---- controls ---------------------------------------------------------- */
-
 .btn {
   display: inline-flex;
   align-items: center;
@@ -106,6 +104,31 @@
   outline-color: var(--accent);
 }
 
+/* Two fields side by side. */
+.pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s4);
+}
+
+/* A checkbox and the sentence it belongs to; the whole line switches it. */
+.check {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-height: var(--h-icon);
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.check input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 .hint {
   font-size: var(--fs-s);
   color: var(--text-3);
@@ -127,8 +150,6 @@
   white-space: nowrap;
   min-width: 0;
 }
-
-/* ---- floating surfaces -------------------------------------------------- */
 
 /* Whatever floats over the page looks the same: one corner, a hairline ring
    and a shadow. Dark themes are held by the ring, light ones by the shadow.
@@ -175,8 +196,6 @@
 .menu-item.danger {
   color: var(--danger);
 }
-
-/* ---- small parts --------------------------------------------------------- */
 
 /* How many: unread mentions on a server or a channel. */
 .count {
@@ -289,8 +308,6 @@
   color: var(--text);
 }
 
-/* ---- edge controls ------------------------------------------------------- */
-
 /* A small control that belongs to something rides its edge: centred on the
    edge, solid, and cut out of what lies behind it by a ring in that colour. Where it
    sits is the component's business; --ground names what is behind it where
@@ -304,8 +321,6 @@
 .toolbar.rides {
   box-shadow: 0 0 0 1px var(--ring);
 }
-
-/* ---- explained terms ----------------------------------------------------- */
 
 /* A word that needs explaining (components/Term.svelte): a dotted line under
    it, and its explanation on hover, on keyboard focus and on tap. */

@@ -725,6 +725,7 @@ mod tests {
                 deafened: false,
                 screen: true,
                 gagged: false,
+                listen_only: false,
                 viewers: vec![],
             },
         };

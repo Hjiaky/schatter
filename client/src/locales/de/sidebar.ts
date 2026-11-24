@@ -24,6 +24,12 @@ const de: Record<keyof typeof en, string> = {
 
   // Sections and channels.
   'sidebar.section.directMessages': 'Direktnachrichten',
+  'sidebar.section.archived': 'Archiviert',
+  'sidebar.section.archivedDms': 'Archivierte Direktnachrichten',
+  'sidebar.dm.archive': 'Unterhaltung mit {name} archivieren',
+  'sidebar.dm.archiveShort': 'Archivieren',
+  'sidebar.dm.unarchive': 'Unterhaltung mit {name} aus dem Archiv holen',
+  'sidebar.dm.unarchiveShort': 'Aus dem Archiv holen',
   'sidebar.section.text': 'Textkanäle',
   'sidebar.section.textChannels': 'Textkanäle',
   'sidebar.section.voice': 'Sprachkanäle',
@@ -44,6 +50,7 @@ const de: Record<keyof typeof en, string> = {
   // People in a voice channel.
   'sidebar.occupant.adjustVolume': 'Lautstärke anpassen',
   'sidebar.occupant.mutedByModerator': 'Von einem Moderator stummgeschaltet',
+  'sidebar.occupant.listenOnly': 'Darf hier nicht sprechen',
   'sidebar.occupant.deafened': 'Ton ausgeschaltet',
   'sidebar.occupant.muted': 'Stumm',
   'sidebar.occupant.sharing': 'Teilt einen Bildschirm',
@@ -56,6 +63,7 @@ const de: Record<keyof typeof en, string> = {
   // The voice panel.
   'sidebar.voice.sharing': 'Bildschirm wird geteilt',
   'sidebar.voice.connected': 'Sprachchat verbunden',
+  'sidebar.voice.listenOnly': 'Du darfst hier nicht sprechen',
   'sidebar.voice.connecting': 'Verbindung wird hergestellt',
   'sidebar.voice.reconnecting': 'Verbindung wird wiederhergestellt',
   'sidebar.voice.unavailable': 'Sprachchat nicht verfügbar',
@@ -65,6 +73,7 @@ const de: Record<keyof typeof en, string> = {
   'sidebar.voice.undeafen': 'Ton einschalten',
   'sidebar.voice.soundboard': 'Soundboard',
   'sidebar.voice.share': 'Bildschirm teilen',
+  'sidebar.voice.noShare': 'Du darfst hier keinen Bildschirm teilen',
   'sidebar.voice.stopShare': 'Bildschirmübertragung beenden',
   'sidebar.voice.stopShareShort': 'Teilen beenden',
   'sidebar.voice.leave': 'Sprachkanal verlassen',

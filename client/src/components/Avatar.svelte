@@ -15,7 +15,7 @@
     size?: number;
     speaking?: boolean;
     dim?: boolean;
-    /** Their picture; without one, or if it does not load, the initials show. */
+    /** Their picture; without one, or if it does not load, a face shows, or the initials where faces are switched off. */
     src?: string;
   } = $props();
 

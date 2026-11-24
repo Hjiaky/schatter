@@ -1,7 +1,32 @@
 # Design: everyday completeness (roadmap step 2)
 
-Status: **proposal, 2026-11-16.** Nothing here is implemented. Written against commit `abf4c43`.
-Roadmap entry ([ARCHITECTURE.md](../ARCHITECTURE.md#roadmap)):
+Status: **phases 0 to 6 are built, 7 to 9 are not.** Written as a proposal on 2026-11-16 against
+commit `abf4c43`. The text below is still that proposal, with a note "as built" in the places
+where the code was known to have gone another way; it was not rewritten after the fact.
+
+| # | Phase ([§11](#11-build-order)) | Status | Feature tags | Where the code differs from this text |
+|---|---|---|---|---|
+| 0 | Foundations (§2) | built | `msg2`, `act` | The unsigned admin frames of §2.4 are not accepted for older clients: the server refuses them as `unsupported`. |
+| 1 | Moderation (§3, §4.2) | built | `mod` | |
+| 2 | Message actions (§4.1, §4.3–4.5) | built | `edit`, `reply`, `react` | |
+| 3 | Read state, mentions, notifications while a client is open (§5.1–5.3, first half of §5.4) | built | `read`, `mention` | |
+| 4 | Files and images (§6) | built | `files` | Built to [files.md](files.md), which replaces §6 where the two differ and adds a file browser. |
+| 5 | Channel permissions, groups, rename, topic, order (§7) | built | `acl` | Channels are moved up and down with buttons, not dragged. |
+| 6 | Direct messages (§8) | built | `dm` | The client asks the server for a conversation instead of computing its id (§8.2). |
+| 7 | Camera (§9) | not built | | |
+| 8 | Simulcast (§10) | not built | | |
+| 9 | Web Push (second half of §5.4) | not built | | Not part of step 2 ([decision 1](#decisions)). |
+
+Checked on 2026-11-23 against `FEATURES`, the frames and the actions in `server/src/proto.rs` and
+against what the client does with them. "Built" means that the feature is offered by the server
+and used by the client; not every sentence of a section was held against the code.
+
+Built since, and not described here: pictures of members and of the server (`avatar`; §14 still
+lists avatars as waiting), who is connected and for how long (`presence`), the soundboard
+(`sound`), the codec a screen share falls back to for a viewer who cannot show it (`codecs`), and
+the desktop app ([desktop.md](desktop.md)).
+
+Roadmap entry, as it read when this was written ([ARCHITECTURE.md](../ARCHITECTURE.md#roadmap)):
 
 > Message edit/delete/replies/reactions, file and image upload, mentions and notifications,
 > direct messages, per-channel permissions, moderation (kick/ban), camera video, simulcast for
@@ -65,13 +90,12 @@ Today `db.rs` runs one `CREATE TABLE IF NOT EXISTS` script; a column cannot be a
 - `MIGRATIONS: &[&str]`, applied in order inside one transaction each at startup.
 - A database **newer** than the binary: the server refuses to start with a clear message
   (today it would run and misbehave).
-- **Step 2 migrations are additive only**: new tables, new nullable or defaulted columns. An
-  older binary still starts on a migrated database, which is what makes
-  `schatter-rollback` in the ops runbook safe. What an old binary does *not* do on a newer
-  database is enforce newer rules (bans, channel visibility); a rollback is a short emergency
-  measure, and §13 says so.
+- An older binary does **not** start on a migrated database: it refuses it like any database
+  newer than itself. A rollback therefore means restoring the copy described next, and loses
+  what was written after the migration; §13 says so.
 - Before migrating, the server copies the database file to `schatter.db.pre-v{n}` once
-  (`VACUUM INTO`). One file, removed by the operator when satisfied.
+  (`VACUUM INTO`), next to the database; `n` is the schema version it migrates to. One file,
+  removed by the operator when satisfied.
 
 ### 2.2 Feature negotiation
 
@@ -794,8 +818,8 @@ real server; `e2e/smoke.mjs` drives Chromium. Per phase:
 - **Protocol tests** for every new frame: the happy path, wrong signature, wrong author, wrong
   role, target above actor, rate limit, oversized input, replayed `id`.
 - **Migration test:** a fixture database written by the *current* release (checked in) is
-  opened by the new binary; every row survives; then the *old* binary opens the migrated file
-  (the rollback promise of §2.1).
+  opened by the new binary; every row survives; then the *old* binary refuses the migrated file
+  and opens the `pre-v{n}` copy (the rollback of §2.1).
 - **Audience tests** (phase 5 on): for every frame type, a session that must not receive it is
   connected and asserted to stay silent. One table-driven test over all `ServerMsg` variants so
   a future variant cannot be forgotten — the test fails on an unlisted variant.
@@ -827,10 +851,10 @@ repo):
   `backup.sh` and restore cell need a second step from phase 4 on.
 - **Disk:** `--storage-quota-gb` exists because the box is at 90 % (2026-10-29). Pick it
   deliberately before enabling uploads.
-- **Deploys:** each phase migrates the schema on first start. Migrations are additive, so
-  `schatter-rollback` still works, with the stated loss: an older binary does not enforce
-  newer rules (bans from phase 1 on, private channels from phase 5 on). Roll back for minutes,
-  not days.
+- **Deploys:** each phase migrates the schema on first start. The previous binary refuses the
+  migrated database, so `schatter-rollback` has to put `schatter.db.pre-v{n}` back in the place
+  of `schatter.db` before it starts that binary. What was written since the deploy is lost, so
+  decide within minutes, not days.
 - **New flags:** `--trust-proxy`, `--max-joins-per-hour`, `--reset-owner`, `--max-upload-mb`,
   `--storage-quota-gb`, `--upload-daily-mb`, `--no-uploads`, `--camera-max-mbit`,
   `--max-video-publishers`, `--web-push`. All with environment equivalents, as today.

@@ -2,6 +2,7 @@
   import { app } from '../lib/app.svelte';
   import { t } from '../lib/i18n.svelte';
   import type { ServerConn } from '../lib/server.svelte';
+  import { MAX_VOLUME } from '../lib/settings.svelte';
   import Icon from './Icon.svelte';
   import Viewers from './Viewers.svelte';
 
@@ -21,7 +22,7 @@
   const voice = app.voice;
   const stream = $derived(voice.screens[user]);
   const hasAudio = $derived(!!voice.screenHasAudio[user]);
-  const volume = $derived(app.settings.screenVolumeOf(user));
+  const percent = $derived(Math.round(app.settings.screenVolumeOf(user) * 100));
   const name = $derived(conn.memberName(user));
 
   let tile = $state<HTMLElement>();
@@ -38,11 +39,9 @@
     if (next) void el.play().catch(() => {});
   });
 
-  // Deafening silences shared sound as well as voices.
+  // How loud it plays is the call's business: past 100 % the sound does not come from the element.
   $effect(() => {
-    if (!video) return;
-    video.muted = muted || voice.deafened;
-    video.volume = volume;
+    if (video) voice.playScreen(user, video, muted);
   });
 
   // The controls lie over the picture, so they go away when the pointer rests.
@@ -87,14 +86,17 @@
     <span class="truncate">{name}</span>
     <span class="controls">
       {#if hasAudio}
+        <span class="percent" aria-hidden="true">{t('voice.tile.percent', { percent })}</span>
         <input
           class="vol"
           type="range"
           min="0"
-          max="100"
-          step="1"
-          aria-label={t('voice.tile.volume', { name })}
-          value={Math.round(volume * 100)}
+          max={MAX_VOLUME * 100}
+          step="5"
+          data-testid="screen-volume-{user}"
+          aria-label={t('voice.tile.volume', { name, percent })}
+          title={t('voice.tile.volume', { name, percent })}
+          value={percent}
           oninput={(e) => {
             muted = false;
             voice.setScreenVolume(user, Number(e.currentTarget.value) / 100);
@@ -187,6 +189,7 @@
     background: linear-gradient(transparent, var(--media-scrim));
     opacity: 0;
     transition: opacity var(--dur) var(--ease);
+    container-type: inline-size;
   }
 
   .tile.active figcaption,
@@ -208,6 +211,20 @@
   .vol {
     width: 88px;
     accent-color: var(--on-media);
+  }
+
+  /* How loud in a number, where the tile is wide enough to keep the name beside it. The slider
+     says it too, to the pointer that rests on it. */
+  .percent {
+    display: none;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  @container (min-width: 440px) {
+    .percent {
+      display: block;
+    }
   }
 
   /* On the full screen (alone, or with the others) the picture fills its place.

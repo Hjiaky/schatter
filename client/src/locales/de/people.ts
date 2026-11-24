@@ -5,7 +5,7 @@ const de: Record<keyof typeof en, string> = {
   'people.group.offline': 'Offline',
   'people.role.owner': 'Besitzer',
   'people.role.admin': 'Admin',
-  'people.role.mod': 'Mod',
+  'people.role.mod': 'Moderator',
   'people.role.member': 'Mitglied',
   'people.timedOut': 'Auszeit',
   'people.nameYou': '{name} (du)',
@@ -46,6 +46,7 @@ const de: Record<keyof typeof en, string> = {
   'people.soundboardVolume': 'Lautstärke des Soundboards',
   'people.closeSoundboard': 'Soundboard schließen',
   'people.sound.noMix': 'Dieser Browser kann Sounds nicht in deine Stimme mischen.',
+  'people.sound.silenced': 'Hier hört dich gerade niemand, deshalb lassen sich keine Sounds abspielen.',
   'people.sound.join':
     'Tritt hier einem Sprachkanal bei, um Sounds abzuspielen. Die anderen hören sie wie deine Stimme.',
   'people.sound.serverTooLarge': 'Ein Sound auf dem Server darf höchstens {kb} KB groß sein.',

@@ -73,6 +73,40 @@ fn icons(here: &Path, out_dir: &Path) {
         );
         let _ = writeln!(out, "    ({name:?}, {svg:?}),");
     }
+    // Drawn only here: the web client's check boxes are the browser's, and
+    // these it took out once it drew them nowhere (where it had them).
+    for (name, path) in [
+        ("check", "M5 12.5l4.5 4.5L19 7.5"),
+        (
+            "link",
+            "M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.3l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.7l1-1",
+        ),
+        ("crown", "M4 18.5h16M4.5 18.5 3 8l5 4 4-7 4 7 5-4-1.5 10.5"),
+        (
+            "shield",
+            "M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6l8-3z",
+        ),
+        (
+            "retry",
+            "M4 12a8 8 0 0 1 13.7-5.6L20 9M20 4v5h-5M20 12a8 8 0 0 1-13.7 5.6L4 15M4 20v-5h5",
+        ),
+        ("signal", "M5 19v-3M10 19v-7M15 19V8M20 19V4"),
+        (
+            "key",
+            "M14 9a4.5 4.5 0 1 1-4.2 6.1L3 15v-3h3v-2h3l.9-.9A4.5 4.5 0 0 1 14 9zM15.5 12.5v.1",
+        ),
+        (
+            "logout",
+            "M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9",
+        ),
+    ] {
+        if !out.contains(&format!("({name:?},")) {
+            let svg = format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#000\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"{path}\"/></svg>"
+            );
+            let _ = writeln!(out, "    ({name:?}, {svg:?}),");
+        }
+    }
     out.push_str("];\n");
     std::fs::write(out_dir.join("icons.rs"), out).expect("icons.rs written");
 }
