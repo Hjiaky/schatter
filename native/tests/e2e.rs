@@ -620,12 +620,19 @@ async fn the_program_from_the_outside() {
         }
         xdotool(&["key", "space"]);
         // The cue is heard as the shot is played, loud at full power, and
-        // then the balls meet. With sounds off, nothing is heard.
+        // then the break's klack (the second shot goes where the cue
+        // points: a ball or a cushion). With sounds off, nothing is heard.
         let off = if shot == 2 { " off" } else { "" };
         let cue = format!("TRACE game sound cue 1000{off}");
         app.expect(&mut bot, "the cue's sound", |l| l == cue).await;
-        app.expect(&mut bot, "a klack", |l| {
-            l.starts_with("TRACE game sound ball ") && l.ends_with(off)
+        app.expect(&mut bot, "what the cue ball met", |l| {
+            let met = if shot == 1 {
+                l.starts_with("TRACE game sound ball ")
+            } else {
+                l.starts_with("TRACE game sound ball ")
+                    || l.starts_with("TRACE game sound cushion ")
+            };
+            met && l.ends_with(off)
         })
         .await;
         let mut hashes = Vec::new();
