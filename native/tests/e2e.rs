@@ -350,6 +350,30 @@ async fn next_voice(call: &mut Option<Call>) -> Option<VoiceEvent> {
     }
 }
 
+/// `seconds` of a tone of `hz` as a WAV: 48 kHz, mono, 16 bits.
+fn wav_of(hz: f32, seconds: u32) -> Vec<u8> {
+    let pcm: Vec<u8> = (0..48_000 * seconds)
+        .flat_map(|i| {
+            (((i as f32 * hz * std::f32::consts::TAU / 48_000.0).sin() * 16_000.0) as i16)
+                .to_le_bytes()
+        })
+        .collect();
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&48_000u32.to_le_bytes());
+    out.extend_from_slice(&96_000u32.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
+    out.extend_from_slice(&pcm);
+    out
+}
+
 /// How many of these Opus frames decode to a clean tone of `hz`.
 fn clean_frames(frames: &[Arc<[u8]>], hz: f32) -> usize {
     let mut decoder = MonoDecoder::new();
@@ -426,9 +450,14 @@ async fn the_program_from_the_outside() {
     // The theme the colours below are measured in, whatever the display
     // says of light and dark.
     std::fs::create_dir_all(&app_dir).unwrap();
+    // In a PipeWire session (`share-sound.sh`), the screen is shared with
+    // its sound.
+    let with_sound = std::env::var_os("SCHATTER_E2E_SOUND").is_some();
     std::fs::write(
         app_dir.join("settings.json"),
-        r#"{"theme":"moss-dark","global_mute":"ctrl+alt+KeyM"}"#,
+        format!(
+            r#"{{"theme":"moss-dark","global_mute":"ctrl+alt+KeyM","share_sound":{with_sound}}}"#
+        ),
     )
     .unwrap();
     let mut app = App::start(
@@ -735,6 +764,22 @@ async fn the_program_from_the_outside() {
             .is_some_and(|frames| frames.len() >= 15)
     })
     .await;
+    if with_sound {
+        // Another program plays 700 Hz: the other side hears it as the
+        // sound of Mo's screen.
+        let wav = app_dir.join("tone.wav");
+        std::fs::write(&wav, wav_of(700.0, 6)).unwrap();
+        let mut player = Command::new("pw-play").arg(&wav).spawn().expect("pw-play");
+        bot.until("the sound of Mo's screen, a clean 700 Hz", |bot| {
+            bot.track(TrackKind::Audio, &mo_screen)
+                .and_then(|t| bot.audio.get(&t))
+                .is_some_and(|frames| clean_frames(frames, 700.0) >= 25)
+        })
+        .await;
+        let _ = player.kill();
+        let _ = player.wait();
+        println!("  the screen's sound arrived as a clean 700 Hz");
+    }
     let track = bot.track(TrackKind::Video, &mo_screen).unwrap();
     let mut decoder = Decoder::new().unwrap();
     let pictures: Vec<Picture> = bot.video[&track]
