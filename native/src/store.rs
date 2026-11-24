@@ -74,6 +74,9 @@ pub struct Prefs {
     pub join_muted: bool,
     /// What the speakers play is taken out of the microphone.
     pub echo_cancellation: bool,
+    /// The newest version of this program each server offered that was
+    /// noticed, by server.
+    pub noticed: BTreeMap<String, String>,
     /// How loud each voice is played, 0..2, by user.
     pub volumes: BTreeMap<String, f32>,
     pub screen_volumes: BTreeMap<String, f32>,
@@ -128,6 +131,7 @@ impl Default for Prefs {
             notify_preview: true,
             join_muted: false,
             echo_cancellation: true,
+            noticed: BTreeMap::new(),
             volumes: BTreeMap::new(),
             screen_volumes: BTreeMap::new(),
             push_to_talk: false,
@@ -202,6 +206,11 @@ impl Prefs {
             while map.len() > MAX_VOLUMES {
                 map.pop_last();
             }
+        }
+        self.noticed
+            .retain(|server, v| server.len() <= 300 && v.len() <= 32);
+        while self.noticed.len() > 64 {
+            self.noticed.pop_last();
         }
         self.ptt_key = short(&self.ptt_key, 32);
         for key in [&mut self.global_mute, &mut self.global_deafen] {

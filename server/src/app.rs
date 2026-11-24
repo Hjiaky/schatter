@@ -306,6 +306,8 @@ pub struct App {
     pub db: Db,
     pub files: crate::files::Store,
     pub desktop: Option<crate::desktop::Desktop>,
+    /// The native client's packages, listed the same way.
+    pub native: Option<crate::desktop::Desktop>,
     pub tickets: crate::files::Tickets,
     pub key: ServerKey,
     pub voice: VoiceHandle,
@@ -351,6 +353,8 @@ impl App {
         });
         let icon = db.meta("icon").ok().flatten();
         let desktop = crate::desktop::scan(&cfg.data_dir.join("desktop"));
+        let native =
+            crate::desktop::scan_kind(&cfg.data_dir.join("desktop"), crate::desktop::Kind::Native);
         Self {
             ws_limits,
             blocked: Mutex::new(HashMap::new()),
@@ -359,6 +363,7 @@ impl App {
             db,
             files,
             desktop,
+            native,
             tickets: crate::files::Tickets::default(),
             key,
             voice,
@@ -430,10 +435,12 @@ impl App {
                 .iter()
                 .copied()
                 .chain(self.desktop.is_some().then_some("desktop"))
+                .chain(self.native.is_some().then_some("native"))
                 .collect(),
             limits: proto::limits(&self.cfg),
             icon: hub.icon.clone(),
             desktop: self.desktop.as_ref().map(|d| d.info()),
+            native: self.native.as_ref().map(|d| d.info()),
         }
     }
 

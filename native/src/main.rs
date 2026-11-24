@@ -14,6 +14,7 @@
 mod desktop;
 mod fetch;
 mod net;
+mod offer;
 #[cfg(target_os = "linux")]
 mod share_sound;
 #[cfg(windows)]

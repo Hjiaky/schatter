@@ -131,6 +131,16 @@ async fn the_window_with_something_in_it() {
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).unwrap();
     let (url, claim) = server(scratch.join("server"), "Harbour").await;
+    // Lighthouse hands out a newer version of this program.
+    std::fs::create_dir_all(scratch.join("server2").join("desktop")).unwrap();
+    std::fs::write(
+        scratch
+            .join("server2")
+            .join("desktop")
+            .join("schatter-native-9.0.0-x86_64.AppImage"),
+        b"not really a program",
+    )
+    .unwrap();
     let (url2, claim2) = server(scratch.join("server2"), "Lighthouse").await;
 
     let olivia = Identity::generate("Olivia").unwrap();
@@ -289,8 +299,18 @@ async fn the_window_with_something_in_it() {
         l.starts_with("TRACE online Lighthouse")
     })
     .await;
+    app.expect("the offer of a newer version", |l| {
+        l == format!("TRACE offer 9.0.0 {url2}/desktop/schatter-native-9.0.0-x86_64.AppImage")
+    })
+    .await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     screenshot("look-8-two-servers");
+    // Dismissed, it is not offered again, also not after a restart.
+    click(1223, 98);
+    app.expect("the offer noticed", |l| l == "TRACE noticed 9.0.0")
+        .await;
+    let settings = std::fs::read_to_string(app_dir.join("settings.json")).unwrap();
+    assert!(settings.contains("\"9.0.0\""), "{settings}");
 
     // Its menu: Mo owns it.
     click(300, 104);

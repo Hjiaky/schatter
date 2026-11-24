@@ -418,6 +418,8 @@ pub struct Client {
     /// now, as on the web: the volume is what is kept).
     screen_sound: std::collections::BTreeSet<String>,
     screen_muted: std::collections::BTreeSet<String>,
+    /// The offer last traced, so that it is traced once.
+    offer_traced: Option<String>,
 }
 
 impl Client {
@@ -611,6 +613,7 @@ impl Client {
             board_open: false,
             title_count: 0,
             screen_sound: Default::default(),
+            offer_traced: None,
             screen_muted: Default::default(),
             notes: std::collections::VecDeque::new(),
             next_note: 0,
@@ -1949,9 +1952,97 @@ impl Client {
             .flex()
             .flex_col()
             .bg(theme(cx).surface)
+            .children(self.offer_view(cx))
             .children(self.stage_view(cx))
             .child(body)
             .into_any_element()
+    }
+
+    /// A newer version of this program that a server offers, not yet
+    /// noticed: the desktop app's notice (`App.svelte`).
+    fn offer(&self) -> Option<(Key, crate::offer::Offer)> {
+        let own = env!("CARGO_PKG_VERSION");
+        self.servers.iter().find_map(|s| {
+            let info = s.state.as_ref().map(|st| &st.server)?;
+            let offer = crate::offer::offer(info.native.as_ref(), &s.key)?;
+            let noticed = self.prefs.noticed.get(&s.key).map_or("", String::as_str);
+            crate::offer::should_notice(&offer.version, own, noticed)
+                .then(|| (s.key.clone(), offer))
+        })
+    }
+
+    fn offer_view(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (key, offer) = self.offer()?;
+        let th = theme(cx).clone();
+        // The words around the link, and the link's, as the web has them.
+        let text = tp(
+            "sidebar.app.desktopNotice",
+            &[("version", &offer.version), ("server", &offer.host)],
+        );
+        let (before, rest) = text.split_once("<link>").unwrap_or((&text, ""));
+        let (link, after) = rest.split_once("</link>").unwrap_or((rest, ""));
+        let (k1, k2, v1, v2, href) = (
+            key.clone(),
+            key,
+            offer.version.clone(),
+            offer.version.clone(),
+            offer.href.clone(),
+        );
+        let line = format!("offer {} {}", offer.version, offer.href);
+        if self.offer_traced.as_ref() != Some(&line) {
+            self.trace(|| line.clone());
+            self.offer_traced = Some(line);
+        }
+        Some(
+            div()
+                .id("offer")
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(theme::S3)
+                .px(theme::S4)
+                .py(theme::S2)
+                .bg(th.fill)
+                .text_size(theme::FS_S)
+                .child(div().flex_1().min_w_0().child(SharedString::from(
+                    format!("{before}{after}").trim().to_owned(),
+                )))
+                .child(
+                    parts::small_btn(
+                        "offer-get",
+                        link.trim().to_owned(),
+                        parts::Kind::Primary,
+                        cx,
+                    )
+                    .tooltip(parts::tip(format!("sha256 {}", offer.sha256)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.open_url(&href);
+                        this.noticed(&k1, &v1);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    parts::small_btn(
+                        "offer-dismiss",
+                        t("sidebar.dismiss"),
+                        parts::Kind::Plain,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.noticed(&k2, &v2);
+                        cx.notify();
+                    })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn noticed(&mut self, server: &str, version: &str) {
+        self.trace(|| format!("noticed {version}"));
+        self.prefs
+            .noticed
+            .insert(server.to_owned(), version.to_owned());
+        self.save_prefs();
     }
 
     fn next_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {

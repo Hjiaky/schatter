@@ -227,13 +227,20 @@ object is shared, so the field also travels in the WebSocket handshake and
 `server` frames. `GET
 /desktop/{file}` streams a listed file as an attachment, without login; any
 other name is a bare 404, so nothing outside the directory is ever opened.
+The native client's packages are listed the same way beside them
+(`schatter-native-<n.n.n>-x86_64.AppImage`,
+`schatter-native-<n.n.n>-windows-x86_64-setup.exe`, as its workflow names
+them) under `native`, with the feature `native`; a pre-release is not
+listed.
 
 Trust: whoever runs a server can hand its visitors any program under that
 name. In the browser a server can only touch its own page; the app holds the
 user's identity key for every server. So the browser client offers the
 download only from the server whose page it was loaded from, the app's notice
 ("Version x of the app is available from <host>") names the host of the
-server that offers the version (never the name the server gives itself), and the app never downloads or installs by itself. A `desktop` field
+server that offers the version (never the name the server gives itself), and the app never downloads or installs by itself.
+The native client does the same with `native`: the link opens in the
+browser. A `desktop` field
 with a foreign or malformed `url`, or a version that is not `n.n.n`, is
 ignored. The Windows installer is unsigned until there is a certificate.
 

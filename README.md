@@ -151,6 +151,12 @@ A server offers the app to its users when the two files are in
 `data/desktop/` next to its database, under exactly these names. The server
 reads that directory at start only: restart it after copying new files.
 
+The native client (`native/`) is offered the same way: its workflow
+(`native.yml`, on a tag `native-v<version>`) makes
+`schatter-native-<version>-x86_64.AppImage` and
+`schatter-native-<version>-windows-x86_64-setup.exe`; put them in the same
+directory. Only releases (`n.n.n`) are offered, not release candidates.
+
 Distributions that forbid unprivileged user namespaces (Ubuntu 24.04 and
 later) may refuse to start the AppImage, because Electron's sandbox needs
 them. Allow it for this one program (an AppArmor profile for the AppImage) or

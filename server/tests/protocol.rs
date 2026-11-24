@@ -3258,6 +3258,36 @@ async fn desktop_download_serves_only_listed() {
     }
 }
 
+/// The native client's packages are listed beside the desktop app's, in a
+/// field of their own; a name that is not a release (`-rc.1`) is neither
+/// listed nor served, whoever asks for it.
+#[tokio::test]
+async fn info_lists_the_native_client_apart_and_serves_only_releases() {
+    let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    std::fs::create_dir_all(dir.join("desktop")).unwrap();
+    let native = "schatter-native-0.2.0-windows-x86_64-setup.exe";
+    let candidate = "schatter-native-0.3.0-rc.1-x86_64.AppImage";
+    std::fs::write(dir.join("desktop").join(native), b"abc").unwrap();
+    std::fs::write(dir.join("desktop").join(candidate), b"abc").unwrap();
+    let server = start_in(dir, &[]).await;
+    let (_, body) = http_get(&server, "/api/info").await;
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    assert!(info.get("desktop").is_none());
+    assert_eq!(info["native"]["version"], "0.2.0");
+    assert_eq!(
+        info["native"]["windows"]["url"],
+        json!(format!("/desktop/{native}"))
+    );
+    assert!(info["native"].get("linux").is_none());
+    let features = info["features"].as_array().unwrap();
+    assert!(features.contains(&json!("native")) && !features.contains(&json!("desktop")));
+    let (head, body) = http_get(&server, &format!("/desktop/{native}")).await;
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+    assert_eq!(body, b"abc");
+    let (head, _) = http_get(&server, &format!("/desktop/{candidate}")).await;
+    assert!(head.starts_with("http/1.1 404"), "{head}");
+}
+
 #[tokio::test]
 async fn info_without_packages_has_no_desktop() {
     let server = start(&[]).await;

@@ -93,8 +93,10 @@ Nothing the web client does is missing. Where they differ:
 - A channel is held 2000 messages at a time: scrolling back past that
   lets the newest go and pages them in again on the way down, where the
   web client keeps all it loaded. Both reach the first message.
-- It does not update itself, as the desktop app does: a new version is a
-  new AppImage or installer.
+- Neither updates itself. As the desktop app does, it says when a server
+  it is on hands out a newer release of it (servers list the native
+  client's packages beside the desktop app's), and the link opens in the
+  browser.
 
 ## Known to be wrong
 
