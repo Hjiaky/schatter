@@ -600,8 +600,8 @@ impl Db {
 
     // ---- users ----
 
-    /// A current member. People who left are not members, see
-    /// [`Db::user_status`].
+    /// A current member. People who left are not members;
+    /// [`Db::member_info`] says what became of them.
     pub fn user(&self, id: &str) -> Result<Option<Member>> {
         Ok(self
             .conn()
@@ -610,15 +610,6 @@ impl Db {
                 [id],
                 row_to_member,
             )
-            .optional()?)
-    }
-
-    /// `member`, or why someone who once joined is not one anymore.
-    /// `None`: never seen.
-    pub fn user_status(&self, id: &str) -> Result<Option<String>> {
-        Ok(self
-            .conn()
-            .query_row("SELECT status FROM users WHERE id = ?1", [id], |r| r.get(0))
             .optional()?)
     }
 
@@ -1592,16 +1583,6 @@ impl Db {
         Ok(usize::try_from(n).unwrap_or(0))
     }
 
-    pub fn insert_invite(
-        &self,
-        code: &str,
-        created_by: &str,
-        max_uses: Option<u32>,
-        expires_at: Option<i64>,
-    ) -> Result<()> {
-        insert_invite(&self.conn(), code, created_by, max_uses, expires_at)
-    }
-
     /// Atomically consumes one use of an invite. Returns whether it was valid.
     pub fn redeem_invite(&self, code: &str) -> Result<bool> {
         let n = self.conn().execute(
@@ -2517,7 +2498,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.user("u").unwrap().unwrap().name, "Ada");
-        assert_eq!(db.user_status("u").unwrap().as_deref(), Some("member"));
+        assert_eq!(db.member_info("u").unwrap().unwrap().status, "member");
         let version: u32 = db
             .conn()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -2643,15 +2624,14 @@ mod tests {
     #[test]
     fn invites_respect_use_limits_and_expiry() {
         let db = Db::in_memory().unwrap();
-        db.insert_invite("once", "u", Some(1), None).unwrap();
+        insert_invite(&db.conn(), "once", "u", Some(1), None).unwrap();
         assert!(db.redeem_invite("once").unwrap());
         assert!(!db.redeem_invite("once").unwrap());
 
-        db.insert_invite("expired", "u", None, Some(now_ms() - 1))
-            .unwrap();
+        insert_invite(&db.conn(), "expired", "u", None, Some(now_ms() - 1)).unwrap();
         assert!(!db.redeem_invite("expired").unwrap());
 
-        db.insert_invite("forever", "u", None, None).unwrap();
+        insert_invite(&db.conn(), "forever", "u", None, None).unwrap();
         assert!(db.redeem_invite("forever").unwrap());
         assert!(db.redeem_invite("forever").unwrap());
         assert!(!db.redeem_invite("nope").unwrap());
