@@ -2306,7 +2306,6 @@ impl Render for Client {
         root.child(self.rail(cx))
             .child(self.sidebar(window, cx))
             .child(main)
-            .children(self.game_panel(window, cx))
             .when(show_members, |d| d.child(self.members(cx)))
             .children(self.menu_view(window, cx))
             .children(self.dialog_view(window, cx))
@@ -2378,7 +2377,11 @@ impl Client {
             .flex_col()
             .bg(theme(cx).surface)
             .children(self.offer_view(cx))
-            .children(self.stage_view(cx))
+            // With a channel open, the chat shows them under its header.
+            .when(!has_channel, |d| {
+                d.children(self.stage_view(cx))
+                    .children(self.game_panel(window, cx))
+            })
             .child(body)
             .into_any_element()
     }

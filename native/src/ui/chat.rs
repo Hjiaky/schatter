@@ -1397,6 +1397,10 @@ impl Client {
         })
         .flex_1()
         .w_full();
+        // Watched screens and a game stand under the header, above the
+        // messages, as on the web (`ScreenStage`).
+        let stage = self.stage_view(cx);
+        let game = self.game_panel(window, cx);
         let footer = self.footer(
             &key, &channel, &label, can_send, can_attach, timed_out, window, cx,
         );
@@ -1413,6 +1417,8 @@ impl Client {
                 }),
             )
             .child(header)
+            .children(stage)
+            .children(game)
             .child(messages)
             .child(footer)
             .into_any_element()

@@ -81,7 +81,6 @@ impl Client {
         if self.watching.is_empty() {
             return None;
         }
-        let th = theme(cx).clone();
         let users: Vec<String> = match &self.stage_focus {
             Some(user) if self.watching.contains(user) => vec![user.clone()],
             _ => self.watching.clone(),
@@ -93,11 +92,12 @@ impl Client {
         }
         Some(
             div()
+                // `.stage`: the tiles, with the channel's margins.
                 .flex_none()
-                .h(px(480.))
+                .h(STAGE)
                 .w_full()
-                .bg(th.surface_rail)
-                .p(S3)
+                .px(S5)
+                .pb(S2)
                 .child(tiles)
                 .into_any_element(),
         )

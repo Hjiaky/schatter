@@ -43,6 +43,8 @@ pub const H_COUNT: Pixels = px(18.);
 pub const RAIL: Pixels = px(64.);
 pub const SIDEBAR: Pixels = px(256.);
 pub const MEMBERS: Pixels = px(224.);
+/// The stage above the messages: watched screens, or a game.
+pub const STAGE: Pixels = px(480.);
 
 /// The strongest accent a person may choose for themselves.
 pub const MAX_CHROMA: f32 = 0.15;

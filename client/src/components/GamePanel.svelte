@@ -1,6 +1,7 @@
 <script lang="ts">
-  // The game being played, drawn from its newest picture on a canvas: as
-  // wide as the panel, its view scaled to fit. Pointer, wheel and keys go
+  // The game being played, drawn from its newest picture on a canvas, where a
+  // watched screen stands (ScreenStage): above the messages, as wide as the
+  // channel and no taller than a stage, its view scaled to fit. Pointer, wheel and keys go
   // to the game in its own units while the panel has the focus.
   import { onMount } from 'svelte';
   import { app } from '../lib/app.svelte';
@@ -14,18 +15,25 @@
   let panel: HTMLElement;
   let box: HTMLDivElement;
   let canvas: HTMLCanvasElement;
-  let width = $state(0);
+  /** The width there is for the table, and the window's height. */
+  let room = $state(0);
+  let innerHeight = $state(0);
   let area = { ox: 0, oy: 0, scale: 0 };
   /** Pixels of smooth scrolling not yet a step of the wheel. */
   let wheelRest = 0;
 
   const view = $derived(game.picture?.view ?? [1200, 720]);
+  // A stage takes at most 72% of the window; the header and the line of
+  // status take some of it, the table the rest.
+  const width = $derived(
+    Math.max(0, Math.min(room, Math.round(((innerHeight * 0.72 - 96) * view[0]) / Math.max(1, view[1])))),
+  );
   const height = $derived(Math.round((width * view[1]) / Math.max(1, view[0])));
 
   onMount(() => {
-    const observer = new ResizeObserver(() => (width = box.clientWidth));
+    const observer = new ResizeObserver(() => (room = box.clientWidth));
     observer.observe(box);
-    width = box.clientWidth;
+    room = box.clientWidth;
     panel.focus();
     return () => observer.disconnect();
   });
@@ -115,6 +123,8 @@
   });
 </script>
 
+<svelte:window bind:innerHeight />
+
 <!-- A game takes its own keys while it has the focus: an application to assistive technology. -->
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <section
@@ -156,15 +166,28 @@
 </section>
 
 <style>
+  /* As a screen tile on the stage: the stage's margins, a tile's corner and ground. */
   .game {
+    flex: none;
     display: flex;
     flex-direction: column;
     gap: var(--s2);
-    height: 100%;
-    min-height: 0;
+    margin: 0 var(--s5) var(--s2);
     padding: var(--s3);
-    background: var(--surface-side);
+    border-radius: var(--radius);
+    background: var(--surface-rail);
     outline: none;
+    animation: settle var(--dur) var(--ease);
+  }
+
+  .game:focus-visible {
+    box-shadow: 0 0 0 2px var(--accent-soft);
+  }
+
+  @media (max-width: 760px) {
+    .game {
+      margin: 0 var(--s4) var(--s2);
+    }
   }
   header {
     display: flex;
@@ -184,6 +207,8 @@
   }
   .table {
     width: 100%;
+    display: flex;
+    justify-content: center;
   }
   canvas {
     display: block;

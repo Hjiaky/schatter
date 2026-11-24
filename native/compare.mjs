@@ -2,7 +2,7 @@
 // same things in it: Gus in Chromium, Mo here, scene by scene (the chat, a
 // hovered message, the emoji picker, every page of the settings and a
 // word explained in them, the
-// server's menu, adding a server, a call, a member's card). For each scene
+// server's menu, adding a server, a call, a game, a member's card). For each scene
 // <scene>-web.png, <scene>-native.png and the two side by side, <scene>.png.
 // Nothing is compared: a person looks. Run by compare.sh, which gives it a
 // display; NATIVE_AT='{"olivia":[x,y],...}' moves where it clicks.
@@ -199,6 +199,17 @@ const scenes = [
     await nkey('ctrl+j');
     await sleep(1500);
     await nmove(W - 2, H - 2);
+  }],
+  // A game stands where a watched screen does: above the messages.
+  ['game', async () => {
+    await gus.keyboard.press('Escape');
+    await gus.getByTestId('games-menu').click();
+    await gus.getByTestId('game-here').click();
+    await sleep(1500);
+  }, async () => {
+    await nkey('Escape');
+    await nkey('ctrl+shift+p');
+    await sleep(1500);
   }],
   ['card', async () => {
     await gus.locator('[data-testid^="member-"]', { hasText: 'Olivia' }).first().click();

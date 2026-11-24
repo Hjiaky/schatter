@@ -480,17 +480,16 @@ async fn the_window_with_something_in_it() {
     tokio::time::sleep(Duration::from_millis(800)).await;
     screenshot("look-21b-game");
     // With a game on, the button offers its sounds and closing it; the
-    // game's panel narrows the chat, and the button moves with its header.
-    let games_now = || click(700, 104);
-    games_now();
+    // game stands above the messages, where a watched screen would.
+    games();
     tokio::time::sleep(Duration::from_millis(600)).await;
     screenshot("look-22-game-menu");
-    click(576, 175);
+    click(1057, 175);
     app.expect("its sounds off", |l| l == "TRACE game sounds off")
         .await;
-    games_now();
+    games();
     tokio::time::sleep(Duration::from_millis(400)).await;
-    click(576, 211);
+    click(1057, 211);
     app.expect("the game closed", |l| l == "TRACE game closed")
         .await;
 }

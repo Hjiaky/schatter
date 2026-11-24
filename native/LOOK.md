@@ -41,6 +41,11 @@ purpose, and what still differs.
   game's sounds, closing it, and where tables are off, why, and switching
   them on for whoever may. The server's settings have "Tables for games"
   here too.
+- **The stage**, in both clients: watched screens and a game stand in the
+  same place, under the channel's header and above its messages, with the
+  channel's margins; a game is a tile with round corners, its table as
+  large as the stage allows (a game had taken the members' column before,
+  in both). Here the stage was a strip above the header, edge to edge.
 - **Composer**: says "Message #general", as the web does.
 - **Channel header**: "#general" with the sign quiet and close, not an icon;
   the members button quiet, as on the web. Code blocks in 14 px with the

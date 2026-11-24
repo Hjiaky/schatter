@@ -1097,12 +1097,12 @@ async fn the_program_from_the_outside() {
     .await;
     std::thread::sleep(Duration::from_millis(500));
     screenshot("4-watching-red");
-    click(1130, 516);
+    click(1119, 577);
     app.expect(&mut bot, "her screen muted", |l| {
         l == format!("TRACE screen-volume {olivia8} 0.0")
     })
     .await;
-    click(1163, 516);
+    click(1151, 577);
     app.expect(&mut bot, "her screen softer, and heard again", |l| {
         l == format!("TRACE screen-volume {olivia8} 0.9")
     })

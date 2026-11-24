@@ -98,7 +98,7 @@ tried", and that list is what stands between this and 0.1.0.
   program is in front.
 - **Coming back.** A lost connection is made again by itself, and the
   voice channel is joined again.
-- **Pool.** Eight-ball for two, in a panel beside everything else, all of
+- **Pool.** Eight-ball for two, above the messages where a watched screen stands, all of
   it behind the Games button in the channel's header: at one window
   (Ctrl+Shift+P), or with someone else over the server, where an admin has
   switched tables on (from the same button, or the server's settings):

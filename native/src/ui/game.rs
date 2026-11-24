@@ -1,5 +1,6 @@
-//! A game in the window: the bar in the sidebar that starts one, the panel
-//! on the right that draws it, and the invitation under a message. The
+//! A game in the window: the Games button in the channel's header that
+//! starts one, the tile above the messages that draws it (where a watched
+//! screen stands), and the invitation under a message. The
 //! game itself runs on a thread of its own (`play.rs`, `crates/game`):
 //! two players at this window, or a table on a server that someone invited
 //! to with a message. The window only takes its newest picture when it
@@ -456,9 +457,10 @@ impl Client {
         items
     }
 
-    /// The game being played, drawn from its newest picture: as large as
-    /// the window allows next to the rail, the sidebar and a column to read
-    /// the channel in.
+    /// The game being played, drawn from its newest picture, where a watched
+    /// screen stands (`stage_view`): above the messages, as wide as the
+    /// channel and as tall as the stage, the table as large as fits in it.
+    /// The channel goes on below, and the members stay beside it.
     pub(super) fn game_panel(
         &mut self,
         window: &Window,
@@ -471,13 +473,16 @@ impl Client {
         let (view_w, view_h) = picture.as_ref().map_or((1200, 720), |p| p.view);
         let aspect = view_h.max(1) as f32 / view_w.max(1) as f32;
         let viewport = window.viewport_size();
-        let mut others = f32::from(RAIL) + f32::from(SIDEBAR) + 380.0;
+        let mut others = f32::from(RAIL) + f32::from(SIDEBAR);
         if self.prefs.members_open {
             others += f32::from(MEMBERS);
         }
-        let by_width = f32::from(viewport.width) - others - 24.0;
-        let by_height = (f32::from(viewport.height) - 120.0) / aspect;
-        let width = by_width.min(by_height).clamp(480.0, 1440.0);
+        // The stage's height, less its padding, the header, the line of
+        // status and the gaps between them.
+        let by_width =
+            f32::from(viewport.width) - others - 2.0 * f32::from(S5) - 2.0 * f32::from(S3);
+        let by_height = (f32::from(STAGE) - 2.0 * f32::from(S3) - 40.0 - 22.0 - 16.0) / aspect;
+        let width = by_width.min(by_height).max(160.0);
         let height = width * aspect;
         let aim = t("native.game.aim");
         let name = |server: Option<&str>, user: &str| {
@@ -563,10 +568,12 @@ impl Client {
                         cx.stop_propagation();
                     }
                 }))
-                .w(px(width + 24.))
+                // A tile on the stage: its margins, a tile's corner and ground.
                 .flex_none()
-                .h_full()
-                .bg(th.surface_side)
+                .mx(S5)
+                .mb(S2)
+                .rounded(RADIUS)
+                .bg(th.surface_rail)
                 .p(S3)
                 .flex()
                 .flex_col()
@@ -609,45 +616,47 @@ impl Client {
                         ),
                 )
                 .child(
-                    div()
-                        .id("game-table")
-                        .w(px(width))
-                        .h(px(height))
-                        .flex_none()
-                        .cursor_crosshair()
-                        .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, _| {
-                            moved(this, e.position.x.into(), e.position.y.into());
-                        }))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                                window.focus(&this.play_focus);
-                                pressed(this, e.position.x.into(), e.position.y.into());
-                                cx.stop_propagation();
-                            }),
-                        )
-                        .on_mouse_up(
-                            MouseButton::Left,
-                            cx.listener(move |this, e: &MouseUpEvent, _, _| {
-                                released(this, e.position.x.into(), e.position.y.into());
-                            }),
-                        )
-                        .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, _| {
-                            if let Some(play) = &this.play {
-                                play.wheel(e.delta);
-                            }
-                        }))
-                        .child(
-                            canvas(
-                                |_, _, _| {},
-                                move |bounds, (), window, cx| {
-                                    if let Some(picture) = &picture {
-                                        play::paint(picture, bounds, &area, window, cx);
-                                    }
-                                },
+                    div().flex().justify_center().child(
+                        div()
+                            .id("game-table")
+                            .w(px(width))
+                            .h(px(height))
+                            .flex_none()
+                            .cursor_crosshair()
+                            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, _| {
+                                moved(this, e.position.x.into(), e.position.y.into());
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                                    window.focus(&this.play_focus);
+                                    pressed(this, e.position.x.into(), e.position.y.into());
+                                    cx.stop_propagation();
+                                }),
                             )
-                            .size_full(),
-                        ),
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(move |this, e: &MouseUpEvent, _, _| {
+                                    released(this, e.position.x.into(), e.position.y.into());
+                                }),
+                            )
+                            .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, _| {
+                                if let Some(play) = &this.play {
+                                    play.wheel(e.delta);
+                                }
+                            }))
+                            .child(
+                                canvas(
+                                    |_, _, _| {},
+                                    move |bounds, (), window, cx| {
+                                        if let Some(picture) = &picture {
+                                            play::paint(picture, bounds, &area, window, cx);
+                                        }
+                                    },
+                                )
+                                .size_full(),
+                            ),
+                    ),
                 )
                 .child(
                     div()
