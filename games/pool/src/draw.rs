@@ -99,6 +99,21 @@ impl Shapes {
         );
     }
 
+    /// A filled polygon of at most 64 points; more are left out.
+    pub fn polygon(&mut self, points: &[(i32, i32)], colour: u32) {
+        const MAX: usize = 64;
+        let n = points.len().min(MAX);
+        let mut words = [0u32; 3 + 2 * MAX];
+        words[0] = POLYGON;
+        words[1] = colour;
+        words[2] = n as u32;
+        for (k, (x, y)) in points.iter().take(n).enumerate() {
+            words[3 + 2 * k] = *x as u32;
+            words[4 + 2 * k] = *y as u32;
+        }
+        self.shape(&words[..3 + 2 * n], &[]);
+    }
+
     pub fn text(&mut self, x: i32, y: i32, size: i32, colour: u32, text: &str) {
         let bytes = text.as_bytes();
         let n = bytes.len().min(512);

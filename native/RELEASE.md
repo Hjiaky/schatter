@@ -38,7 +38,10 @@ tried", and that list is what stands between this and 0.1.0.
   compute the same table and compare its hash after every shot. The game
   is a WebAssembly module run in a box that cannot reach files, the
   network or the identity; the program signs what it sends. Where tables
-  are off it says so, and a game under way ends with the reason.
+  are off it says so, and a game under way ends with the reason. The
+  balls klack, the cushions thud, a ball dropping in rattles: sounds made
+  on this machine and heard only here (Ctrl+Shift+K or the button switches
+  them off; deafened, they are silent too).
 - **With the web client.** Both in one voice channel hear each other and
   watch each other's screens (`interop.sh`, against Chromium). A browser
   that shares in VP8 is told by the server to change to H.264, and does.

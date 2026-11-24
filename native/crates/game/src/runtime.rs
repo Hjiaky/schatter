@@ -12,6 +12,7 @@ use wasmi::{
 };
 
 use crate::shapes::{self, Shape};
+use crate::sound::Sound;
 
 /// The ends on a game (`docs/design/games-proposal.md` §5.4).
 pub mod ends {
@@ -36,6 +37,10 @@ pub mod ends {
     pub const LOGS_PER_SECOND: u32 = 5;
     pub const FINISH: usize = 256;
     pub const RANDOM: usize = 256;
+    /// Sounds a game may ask for: so many at once, so many a second. A
+    /// break in pool asks for one or two a frame for a second or so.
+    pub const SOUNDS_BURST: u32 = 16;
+    pub const SOUNDS_PER_SECOND: u32 = 60;
     /// The view a game declares, either way.
     pub const VIEW: i32 = 4096;
 }
@@ -51,6 +56,9 @@ pub struct Ends {
     /// people do would otherwise lose some, and not the same in every game.
     pub logs_burst: u32,
     pub logs_per_second: u32,
+    /// Sounds, which go by the clock too.
+    pub sounds_burst: u32,
+    pub sounds_per_second: u32,
 }
 
 impl Default for Ends {
@@ -61,6 +69,8 @@ impl Default for Ends {
             messages_per_second: ends::MESSAGES_PER_SECOND,
             logs_burst: ends::LOGS_BURST,
             logs_per_second: ends::LOGS_PER_SECOND,
+            sounds_burst: ends::SOUNDS_BURST,
+            sounds_per_second: ends::SOUNDS_PER_SECOND,
         }
     }
 }
@@ -68,7 +78,10 @@ impl Default for Ends {
 /// The version of the interface this host speaks.
 pub const ABI: i32 = 1;
 
-/// Input as the host hands it to a game: kinds, and keys as numbers.
+/// Input as the host hands it to a game: kinds, and keys as numbers. The
+/// pointer's kinds come with `x` and `y` in the game's units; a key with
+/// `key`, and the wheel with `key` as steps (a notch each, away from the
+/// person positive) and no place.
 pub mod input {
     pub const MOVE: i32 = 1;
     pub const DOWN: i32 = 2;
@@ -133,6 +146,8 @@ struct State {
     sends: Bucket,
     logs: Vec<String>,
     log_rate: Bucket,
+    sounds: Vec<Sound>,
+    sound_rate: Bucket,
     finished: Option<String>,
     /// The rule the module broke inside an import, if it broke one.
     fault: Option<String>,
@@ -146,6 +161,8 @@ pub struct Output {
     /// Messages for the table, each at most [`ends::MESSAGE`] bytes.
     pub messages: Vec<Vec<u8>>,
     pub logs: Vec<String>,
+    /// Sounds to be heard, at most [`ends::SOUNDS_BURST`] a call.
+    pub sounds: Vec<Sound>,
     pub finished: Option<String>,
     /// What `game_frame` answered.
     pub flags: i32,
@@ -197,12 +214,13 @@ fn config() -> Config {
 }
 
 /// The imports a game may have: module `schatter`, these names, these types.
-const IMPORTS: [(&str, &[ValType], &[ValType]); 5] = [
+const IMPORTS: [(&str, &[ValType], &[ValType]); 6] = [
     ("draw", &[ValType::I32, ValType::I32], &[]),
     ("send", &[ValType::I32, ValType::I32], &[ValType::I32]),
     ("log", &[ValType::I32, ValType::I32], &[]),
     ("finish", &[ValType::I32, ValType::I32], &[]),
     ("random", &[ValType::I32, ValType::I32], &[]),
+    ("sound", &[ValType::I32, ValType::I32], &[]),
 ];
 
 /// Copies `len` bytes at `ptr` out of the caller's memory, at most `max`.
@@ -290,6 +308,20 @@ fn linker(engine: &Engine) -> Result<Linker<State>, wasmi::Error> {
                 state.logs.push(printable(&bytes));
             }
             Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        "schatter",
+        "sound",
+        |mut caller: Caller<'_, State>, kind: i32, volume: i32| {
+            // A kind there is not, or no volume, is nothing to hear; a
+            // later host may have more kinds, so it is not a fault.
+            let state = caller.data_mut();
+            if let Some(sound) = Sound::asked(kind, volume)
+                && state.sound_rate.take()
+            {
+                state.sounds.push(sound);
+            }
         },
     )?;
     linker.func_wrap(
@@ -391,6 +423,8 @@ impl Game {
             sends: Bucket::new(ends.messages_burst, ends.messages_per_second),
             logs: Vec::new(),
             log_rate: Bucket::new(ends.logs_burst, ends.logs_per_second),
+            sounds: Vec::new(),
+            sound_rate: Bucket::new(ends.sounds_burst, ends.sounds_per_second),
             finished: None,
             fault: None,
         };
@@ -493,10 +527,12 @@ impl Game {
         if self.dead.is_none() {
             out.messages = std::mem::take(&mut state.outbox);
             out.logs = std::mem::take(&mut state.logs);
+            out.sounds = std::mem::take(&mut state.sounds);
             out.finished = state.finished.take();
         } else {
             state.outbox.clear();
             state.logs.clear();
+            state.sounds.clear();
         }
         out
     }

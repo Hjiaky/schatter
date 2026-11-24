@@ -18,6 +18,8 @@ const TICK: Duration = Duration::from_millis(20);
 const TOO_LATE: Duration = Duration::from_secs(1);
 /// How long [`Devices::open`] waits for the sound card to answer.
 const OPEN_WAIT: Duration = Duration::from_secs(3);
+/// What the input says when only playback was opened.
+const NOT_ASKED: &str = "not asked for";
 /// Ticks without a call from the sound card after which the timer drains
 /// the mixer in its place: 100 ms.
 const QUIET_TICKS: u32 = 5;
@@ -124,6 +126,17 @@ impl Devices {
     /// played; without an output device it is drained in real time all the
     /// same.
     pub fn open(mixer: Mixer, on_frame: OnFrame, backend: Backend) -> Devices {
+        Self::open_with(mixer, Some(on_frame), backend)
+    }
+
+    /// Opens playback only, as [`open`](Self::open) does: the microphone
+    /// is not opened at all (nothing is asked of it, and no light comes
+    /// on). [`input`](Self::input) says "not asked for".
+    pub fn open_output(mixer: Mixer, backend: Backend) -> Devices {
+        Self::open_with(mixer, None, backend)
+    }
+
+    fn open_with(mixer: Mixer, on_frame: Option<OnFrame>, backend: Backend) -> Devices {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             capture: AtomicBool::new(true),
@@ -150,20 +163,26 @@ impl Devices {
         devices.threads.extend(drains);
         match backend {
             Backend::Tone(hz) => {
-                let thread = {
-                    let shared = shared.clone();
-                    spawn("schatter-audio-tone", move || tone(&shared, hz, on_frame))
-                };
-                *lock(&shared.input) = match thread {
-                    Some(_) => Status::Ok("test tone".into()),
-                    None => Status::Missing("no thread for the test tone".into()),
-                };
+                *lock(&shared.input) = Status::Missing(NOT_ASKED.into());
+                if let Some(on_frame) = on_frame {
+                    let thread = {
+                        let shared = shared.clone();
+                        spawn("schatter-audio-tone", move || tone(&shared, hz, on_frame))
+                    };
+                    *lock(&shared.input) = match thread {
+                        Some(_) => Status::Ok("test tone".into()),
+                        None => Status::Missing("no thread for the test tone".into()),
+                    };
+                    devices.threads.extend(thread);
+                }
                 *lock(&shared.output) = Status::Ok("test output (no sound)".into());
-                devices.threads.extend(thread);
             }
             Backend::Null => {
+                *lock(&shared.input) = match on_frame {
+                    Some(_) => Status::Ok("null".into()),
+                    None => Status::Missing(NOT_ASKED.into()),
+                };
                 drop(on_frame);
-                *lock(&shared.input) = Status::Ok("null".into());
                 *lock(&shared.output) = Status::Ok("null".into());
             }
             Backend::System => devices.open_card(mixer, on_frame),
@@ -177,27 +196,38 @@ impl Devices {
     /// The system's default devices. Their streams live on a thread of
     /// their own: they may not be moved between threads on every system,
     /// and a sound server that hangs then holds up that thread only.
-    fn open_card(&mut self, mixer: Mixer, on_frame: OnFrame) {
+    fn open_card(&mut self, mixer: Mixer, on_frame: Option<OnFrame>) {
         let shared = &self.shared;
-        *lock(&shared.input) = Status::Missing("still opening".into());
         *lock(&shared.output) = Status::Missing("still opening".into());
-        let (frames, captured) = mpsc::sync_channel::<Vec<f32>>(CAPTURE_QUEUE);
-        let delivers = {
-            let shared = shared.clone();
-            spawn("schatter-audio-capture", move || {
-                deliver(&shared, &captured, on_frame)
-            })
+        let capture = match on_frame {
+            Some(on_frame) => {
+                *lock(&shared.input) = Status::Missing("still opening".into());
+                let (frames, captured) = mpsc::sync_channel::<Vec<f32>>(CAPTURE_QUEUE);
+                let delivers = {
+                    let shared = shared.clone();
+                    spawn("schatter-audio-capture", move || {
+                        deliver(&shared, &captured, on_frame)
+                    })
+                };
+                let capture = match delivers {
+                    Some(_) => Capture::To(frames),
+                    None => Capture::NoThread,
+                };
+                self.threads.extend(delivers);
+                capture
+            }
+            None => {
+                *lock(&shared.input) = Status::Missing(NOT_ASKED.into());
+                Capture::NotAsked
+            }
         };
-        let delivered = delivers.is_some();
-        self.threads.extend(delivers);
 
         let (card_stop, stopped) = mpsc::channel::<()>();
         let (ready, is_ready) = mpsc::channel::<()>();
         let card = {
             let shared = shared.clone();
             spawn("schatter-audio-card", move || {
-                let frames = delivered.then_some(frames);
-                let streams = catch_unwind(AssertUnwindSafe(|| card(&shared, mixer, frames)));
+                let streams = catch_unwind(AssertUnwindSafe(|| card(&shared, mixer, capture)));
                 if streams.is_err() {
                     let why = "the sound card's driver failed";
                     *lock(&shared.input) = Status::Missing(why.into());
@@ -379,12 +409,21 @@ fn deliver(shared: &Shared, captured: &Receiver<Vec<f32>>, mut on_frame: OnFrame
     }
 }
 
+/// Whether to capture, and where to.
+enum Capture {
+    /// Playback only: the microphone is left alone.
+    NotAsked,
+    /// Asked for, but there was no thread to take what it captures.
+    NoThread,
+    To(SyncSender<Vec<f32>>),
+}
+
 /// Opens the default devices and says in `shared` how that went. The
 /// streams play until they are dropped.
 fn card(
     shared: &Arc<Shared>,
     mixer: Mixer,
-    frames: Option<SyncSender<Vec<f32>>>,
+    capture: Capture,
 ) -> (Option<cpal::Stream>, Option<cpal::Stream>) {
     let host = cpal::default_host();
     let output = match open_output(&host, shared, mixer) {
@@ -398,9 +437,10 @@ fn card(
             None
         }
     };
-    let input = match frames {
-        Some(frames) => open_input(&host, shared, frames),
-        None => Err("no thread for the capture".into()),
+    let input = match capture {
+        Capture::To(frames) => open_input(&host, shared, frames),
+        Capture::NoThread => Err("no thread for the capture".into()),
+        Capture::NotAsked => return (output, None),
     };
     let input = match input {
         Ok((stream, name)) => {
@@ -970,6 +1010,26 @@ mod tests {
         eventually("drained", || mixer.queued_ms(1) == 0);
         devices.set_capture(true);
         assert_eq!(lock(&heard).frames, 0);
+    }
+
+    #[test]
+    fn playback_alone_leaves_the_microphone_be() {
+        for backend in [Backend::Null, Backend::Tone(440.0), Backend::System] {
+            let mixer = Mixer::new();
+            let devices = Devices::open_output(mixer.clone(), backend);
+            assert_eq!(
+                devices.input(),
+                Status::Missing(NOT_ASKED.into()),
+                "{backend:?}"
+            );
+            // Played, or drained where there is no device: either way the
+            // mixer is taken from, and what it played is metered.
+            let clip: std::sync::Arc<[f32]> = vec![0.3; RATE as usize / 2].into();
+            mixer.play(clip, 1.0);
+            eventually("played", || devices.output_level() > 0.05);
+            eventually("done", || mixer.clips() == 0);
+            drop(devices);
+        }
     }
 
     #[test]

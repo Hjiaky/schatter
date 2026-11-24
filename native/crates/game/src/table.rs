@@ -22,10 +22,12 @@ use sha2::{Digest, Sha256};
 use crate::runtime::{FRAME_AGAIN, FRAME_YOUR_TURN, Game, Output};
 use crate::seal::{self, Checker, Context, MAX_SEALED, Refused};
 use crate::shapes::Shape;
+use crate::sound::Sound;
 
 /// Commands and messages waiting for the game thread, at most.
 pub const QUEUE: usize = 256;
-/// Events waiting for the window, at most; more are dropped.
+/// Events waiting for the window, at most; more are dropped, except the
+/// end of the game (see [`Ending`]).
 pub const EVENTS: usize = 64;
 /// Frames a second at most.
 const FRAME: Duration = Duration::from_millis(16);
@@ -98,6 +100,10 @@ pub enum Event {
     Stopped(String),
     /// Something that arrived was not given to the game.
     Refused(String),
+    /// A sound to be heard. At one window both seats' games compute the
+    /// same table, and only the first is heard: not the one shown, which
+    /// changes as a shot ends, and the two may end it a frame apart.
+    Sound(Sound),
 }
 
 /// One table: the module, where it is played, who sits where, and which
@@ -117,7 +123,33 @@ pub struct GameHandle {
     inlet: Inlet,
     newest: Arc<Mutex<Option<Arc<Picture>>>>,
     events: Receiver<Event>,
+    ending: Ending,
     stop: Arc<AtomicBool>,
+}
+
+/// How a game ended, kept aside from the other events: a crowd of
+/// refusals or log lines that fills their queue must not take away the
+/// line that says the game is over, or the window would show a game that
+/// no longer moves and not say why. A game finishes once and stops once,
+/// so this holds two at most.
+#[derive(Clone, Default)]
+struct Ending(Arc<Mutex<Vec<Event>>>);
+
+impl Ending {
+    fn keep(&self, event: Event) {
+        if let Ok(mut ends) = self.0.lock()
+            && ends.len() < 2
+        {
+            ends.push(event);
+        }
+    }
+
+    fn take(&self) -> Vec<Event> {
+        self.0
+            .lock()
+            .map(|mut ends| std::mem::take(&mut *ends))
+            .unwrap_or_default()
+    }
 }
 
 impl GameHandle {
@@ -129,12 +161,14 @@ impl GameHandle {
         let inlet = Inlet(tx);
         let link = link(inlet.clone());
         let newest = Arc::new(Mutex::new(None));
+        let ending = Ending::default();
         let stop = Arc::new(AtomicBool::new(false));
         let thread = Thread {
             setup,
             link,
             rx,
             events: events_tx,
+            ending: ending.clone(),
             newest: newest.clone(),
             stop: stop.clone(),
         };
@@ -145,6 +179,7 @@ impl GameHandle {
             inlet,
             newest,
             events,
+            ending,
             stop,
         };
         if spawned.is_err() {
@@ -168,8 +203,12 @@ impl GameHandle {
         self.newest.lock().ok().and_then(|p| p.clone())
     }
 
+    /// What happened since the last look: what fitted in the queue, then
+    /// how the game ended, if it has.
     pub fn events(&self) -> Vec<Event> {
-        self.events.try_iter().collect()
+        let mut events: Vec<Event> = self.events.try_iter().collect();
+        events.append(&mut self.ending.take());
+        events
     }
 
     /// Whether the thread is still there.
@@ -263,13 +302,19 @@ struct Thread {
     link: Box<dyn Link>,
     rx: Receiver<Cmd>,
     events: SyncSender<Event>,
+    ending: Ending,
     newest: Arc<Mutex<Option<Arc<Picture>>>>,
     stop: Arc<AtomicBool>,
 }
 
 impl Thread {
     fn event(&self, event: Event) {
-        let _ = self.events.try_send(event);
+        match event {
+            Event::Finished(_) | Event::Stopped(_) => self.ending.keep(event),
+            _ => {
+                let _ = self.events.try_send(event);
+            }
+        }
     }
 
     fn run(mut self) {
@@ -348,15 +393,15 @@ impl Thread {
                         if let Some(p) = players.get_mut(to) {
                             let out = p.game.input(input.kind, input.x, input.y, input.key);
                             p.dirty = true;
-                            self.took(p, out, &context, &mut finished);
+                            self.took(p, out, &context, &mut finished, to == 0);
                         }
                     }
                     Cmd::Arrived { from, sealed } => match checker.open(&from, &sealed) {
                         Ok((seat, data)) => {
-                            for p in players.iter_mut() {
+                            for (at, p) in players.iter_mut().enumerate() {
                                 let out = p.game.message(seat, data);
                                 p.dirty = true;
-                                self.took(p, out, &context, &mut finished);
+                                self.took(p, out, &context, &mut finished, at == 0);
                             }
                         }
                         Err(gap @ Refused::Gap { .. }) => {
@@ -369,12 +414,12 @@ impl Thread {
             if last_frame.elapsed() >= FRAME {
                 last_frame = Instant::now();
                 let now_ms = started.elapsed().as_millis() as i64;
-                for p in players.iter_mut() {
+                for (at, p) in players.iter_mut().enumerate() {
                     if p.dirty || p.flags & FRAME_AGAIN != 0 {
                         p.dirty = false;
                         let out = p.game.frame(now_ms);
                         p.flags = out.flags;
-                        self.took(p, out, &context, &mut finished);
+                        self.took(p, out, &context, &mut finished, at == 0);
                     }
                 }
                 if let Some(at) = players.iter().position(|p| p.flags & FRAME_YOUR_TURN != 0) {
@@ -404,7 +449,14 @@ impl Thread {
         }
     }
 
-    fn took(&mut self, p: &mut Seat, out: Output, context: &Context, finished: &mut bool) {
+    fn took(
+        &mut self,
+        p: &mut Seat,
+        out: Output,
+        context: &Context,
+        finished: &mut bool,
+        heard: bool,
+    ) {
         if p.game.dead().is_some() {
             p.flags = 0;
         }
@@ -413,6 +465,11 @@ impl Thread {
         }
         for text in out.logs {
             self.event(Event::Log { seat: p.seat, text });
+        }
+        if heard {
+            for sound in out.sounds {
+                self.event(Event::Sound(sound));
+            }
         }
         if let Some(text) = out.finished
             && !*finished

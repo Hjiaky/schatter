@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use schatter_core::Identity;
 use schatter_game::table::{GameHandle, Loopback, Setup};
 use schatter_game::{
-    Ends, Event, FRAME_AGAIN, FRAME_YOUR_TURN, Game, Input, POOL, POOL_SHA256, input,
+    Ends, Event, FRAME_AGAIN, FRAME_YOUR_TURN, Game, Input, Kind, POOL, POOL_SHA256, hot_seat,
+    input,
 };
 use sha2::Digest;
 
@@ -233,16 +234,19 @@ fn two_game_threads_play_a_whole_game_over_a_loopback() {
     }
     let mut logs: [Vec<String>; 2] = Default::default();
     let mut finished: [Option<String>; 2] = Default::default();
+    let mut sounds = [0usize; 2];
     let mut rng = Lcg(11);
     let mut shots = 0;
     let collect = |handles: &[GameHandle],
                    logs: &mut [Vec<String>; 2],
-                   finished: &mut [Option<String>; 2]| {
+                   finished: &mut [Option<String>; 2],
+                   sounds: &mut [usize; 2]| {
         for (k, h) in handles.iter().enumerate() {
             for event in h.events() {
                 match event {
                     Event::Log { text, .. } => logs[k].push(text),
                     Event::Finished(text) => finished[k] = Some(text),
+                    Event::Sound(_) => sounds[k] += 1,
                     other => panic!("{other:?}"),
                 }
             }
@@ -253,7 +257,7 @@ fn two_game_threads_play_a_whole_game_over_a_loopback() {
         // Whoever's picture says it is their turn shoots.
         let mut turn = None;
         wait_for("someone's turn, or the end", || {
-            collect(&handles, &mut logs, &mut finished);
+            collect(&handles, &mut logs, &mut finished, &mut sounds);
             turn = handles
                 .iter()
                 .position(|h| h.newest().is_some_and(|p| p.your_turn));
@@ -284,7 +288,7 @@ fn two_game_threads_play_a_whole_game_over_a_loopback() {
         // Until that shot has settled at both.
         let want = format!("settled {shots} ");
         wait_for("the shot settled at both", || {
-            collect(&handles, &mut logs, &mut finished);
+            collect(&handles, &mut logs, &mut finished, &mut sounds);
             logs.iter().all(|l| l.iter().any(|t| t.starts_with(&want)))
         });
     }
@@ -294,5 +298,57 @@ fn two_game_threads_play_a_whole_game_over_a_loopback() {
     assert_eq!(finished[0], finished[1]);
     let end = finished[0].clone().unwrap();
     assert!(end.contains("wins") || end.contains("draw"), "{end}");
-    println!("{shots} shots; {end}; last {}", a.last().unwrap());
+    // Both heard the game: at least the cue at every shot.
+    assert!(sounds.iter().all(|n| *n >= shots), "{sounds:?}");
+    println!(
+        "{shots} shots; {end}; last {}; sounds {sounds:?}",
+        a.last().unwrap()
+    );
+}
+
+#[test]
+fn at_one_window_every_sound_of_a_shot_is_heard() {
+    // Two shots at full power, as `e2e.rs` plays them: the break, which
+    // scratches, and then from the head spot straight into the corner. As
+    // the second ends, the game shown turns from one seat's to the other's,
+    // and the two may get there a frame apart: the pocket must be heard
+    // all the same.
+    let handle = hot_seat(Arc::from(POOL)).unwrap();
+    let key = |key| Input {
+        kind: input::KEY,
+        x: 0,
+        y: 0,
+        key,
+    };
+    for shot in 1..=2 {
+        wait_for("a turn", || handle.newest().is_some_and(|p| p.your_turn));
+        for _ in 0..8 {
+            handle.input(key(input::UP_KEY));
+        }
+        handle.input(key(input::SPACE));
+        let (mut heard, mut settled) = (Vec::new(), 0);
+        let want = format!("settled {shot} ");
+        wait_for("the shot settled", || {
+            for event in handle.events() {
+                match event {
+                    Event::Sound(sound) => heard.push(sound.kind),
+                    Event::Log { text, .. } if text.starts_with(&want) => settled += 1,
+                    _ => {}
+                }
+            }
+            settled == 2
+        });
+        // What the last frame asked for comes with it; a moment more.
+        std::thread::sleep(Duration::from_millis(100));
+        for event in handle.events() {
+            if let Event::Sound(sound) = event {
+                heard.push(sound.kind);
+            }
+        }
+        assert_eq!(heard.first(), Some(&Kind::Cue), "{shot}: {heard:?}");
+        assert_eq!(heard.iter().filter(|k| **k == Kind::Cue).count(), 1);
+        if shot == 2 {
+            assert_eq!(heard, [Kind::Cue, Kind::Pocket]);
+        }
+    }
 }

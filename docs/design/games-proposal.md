@@ -9,7 +9,7 @@ statement about a library names where it was checked; what could not be checked 
 > operator's flag; games ship with the client only; werewolf is still open. What exists:
 >
 > - `games/pool`: eight-ball for two, simplified (rules in and out in `games/pool/README.md`),
->   physics in integers, a 22 kB module with no floats, built by `games/pool/build.sh`; two
+>   physics in integers, a 30 kB module with no floats, built by `games/pool/build.sh`; two
 >   builds from nothing give the same bytes (rustc 1.97.0).
 > - `native/crates/game`: the host on wasmi 2.0.2 (`libm` 0.2.15 → 0.2.16, `libc` unchanged),
 >   on a thread of its own, with the ends of §5.4 (one difference: running out of fuel once
@@ -116,7 +116,7 @@ Fixed points taken from that:
 - Fast real-time games where milliseconds matter (air hockey, shooters). See §4.6.
 - Games across servers (federation), games over a mesh.
 - A store, ratings, rankings, saved games.
-- Sound from a game.
+- Sound from a game beyond the host's few (§7.3).
 
 **Anti-goals** (would make it a failure even if it works)
 
@@ -657,7 +657,9 @@ except what is encrypted for someone else.
 ### 7.3 Beside voice
 
 The panel is part of the window, like the stage of watched screens, and voice goes on as it is. A
-game makes no sound in the first versions.
+game makes no sound of its own: it may name one of a few sounds the native host makes (a ball on a
+ball, a cushion, a pocket, a cue) and how loud, and they are heard on this machine only, never in
+the call (`native/crates/game/src/sound.rs`).
 
 ### 7.4 Leaving, dropping out, coming late, coming back
 

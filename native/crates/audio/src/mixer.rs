@@ -1,4 +1,5 @@
-//! Everyone else's sound: a jitter queue per source and their mix.
+//! Everyone else's sound: a jitter queue per source and their mix; and
+//! short clips made on this machine (a game's sounds), mixed in once each.
 
 use crate::codec::{MAX_PACKET_SAMPLES, packet_samples};
 use crate::{RATE, lock};
@@ -29,6 +30,15 @@ const START_WAIT: usize = RATE as usize * 120 / 1000;
 const LEVEL_HOLD: Duration = Duration::from_millis(300);
 /// Above this the mix is bent towards 1 instead of cut off.
 const KNEE: f32 = 0.8;
+/// The most clips played at once. A new one beyond these takes the place
+/// of the one with the least left to play.
+const MAX_CLIPS: usize = 16;
+/// The longest clip taken: 2 s.
+const MAX_CLIP: usize = RATE as usize * 2;
+/// A clip not begun this long after it was given is not played: late, it
+/// would belong to something long past (the sound card was still being
+/// opened, or nothing drains the mixer).
+const CLIP_LATE: Duration = Duration::from_millis(150);
 
 /// Everyone else's sound. Frames go in with [`push`](Self::push), sound
 /// comes out with [`mix`](Self::mix). Cloning is cheap and gives another
@@ -40,7 +50,16 @@ pub struct Mixer {
 
 struct Inner {
     sources: Mutex<HashMap<u64, Arc<Source>>>,
+    clips: Mutex<Vec<Clip>>,
     silent: AtomicBool,
+}
+
+/// A clip being played: mono samples, how far it is, how loud.
+struct Clip {
+    pcm: Arc<[f32]>,
+    at: usize,
+    gain: f32,
+    given: Instant,
 }
 
 /// One source. Decoder and queue have a lock each, so that decoding never
@@ -72,6 +91,7 @@ impl Mixer {
         Mixer {
             inner: Arc::new(Inner {
                 sources: Mutex::new(HashMap::new()),
+                clips: Mutex::new(Vec::with_capacity(MAX_CLIPS)),
                 silent: AtomicBool::new(false),
             }),
         }
@@ -108,6 +128,51 @@ impl Mixer {
         {
             source.enqueue(decoded);
         }
+    }
+
+    /// Plays `pcm` (mono, 48 kHz, at most 2 s) once, at `gain` (0 to 1),
+    /// on both channels, from the next mix on. Made for sounds of this
+    /// machine's own: a clip with a sample that is not a number is not
+    /// played. At most 16 play at once; one that has not begun 150 ms
+    /// after it was given is dropped.
+    pub fn play(&self, pcm: Arc<[f32]>, gain: f32) {
+        let gain = if gain.is_finite() {
+            gain.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if gain == 0.0
+            || pcm.is_empty()
+            || pcm.len() > MAX_CLIP
+            || pcm.iter().any(|s| !s.is_finite())
+        {
+            return;
+        }
+        let clip = Clip {
+            pcm,
+            at: 0,
+            gain,
+            given: Instant::now(),
+        };
+        let mut clips = lock(&self.inner.clips);
+        if clips.len() >= MAX_CLIPS {
+            let nearest_end = clips
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, c)| c.pcm.len().saturating_sub(c.at))
+                .map(|(at, _)| at);
+            if let Some(at) = nearest_end {
+                // Its samples are freed by whoever holds the clip too, not
+                // here under the lock: this only lets go of one reference.
+                clips.swap_remove(at);
+            }
+        }
+        clips.push(clip);
+    }
+
+    /// Clips playing or waiting to.
+    pub fn clips(&self) -> usize {
+        lock(&self.inner.clips).len()
     }
 
     /// Forgets `source` and what is queued for it.
@@ -163,6 +228,22 @@ impl Mixer {
                 }
             }
         }
+        lock(&self.inner.clips).retain_mut(|clip| {
+            if clip.at == 0 && clip.given.elapsed() > CLIP_LATE {
+                return false;
+            }
+            let left = clip.pcm.get(clip.at..).unwrap_or_default();
+            let take = left.len().min(frames);
+            if !silent {
+                for (frame, sample) in out.chunks_exact_mut(2).zip(&left[..take]) {
+                    let sample = sample * clip.gain;
+                    frame[0] += sample;
+                    frame[1] += sample;
+                }
+            }
+            clip.at += take;
+            clip.at < clip.pcm.len()
+        });
         if !silent {
             for sample in out.iter_mut() {
                 *sample = soften(*sample);
@@ -711,6 +792,83 @@ mod tests {
         mixer.mix(&mut odd);
         assert_eq!(odd[100], 0.0);
         assert!(odd.iter().all(|s| s.abs() <= 1.0));
+    }
+
+    #[test]
+    fn a_clip_plays_once_on_both_sides_at_its_gain() {
+        let mixer = Mixer::new();
+        let clip: Arc<[f32]> = (0..FRAME + 100)
+            .map(|i| if i % 2 == 0 { 0.5 } else { -0.5 })
+            .collect();
+        mixer.play(clip.clone(), 0.5);
+        assert_eq!(mixer.clips(), 1);
+        let first = listen(&mixer);
+        assert_eq!(
+            (first[0], first[1], first[2], first[3]),
+            (0.25, 0.25, -0.25, -0.25)
+        );
+        // What is left plays in the next mix, then the clip is gone.
+        let second = listen(&mixer);
+        assert!(second[..200].iter().all(|s| s.abs() == 0.25));
+        assert!(second[200..].iter().all(|s| *s == 0.0));
+        assert_eq!(mixer.clips(), 0);
+        assert!(listen(&mixer).iter().all(|s| *s == 0.0));
+        // Deafened: not heard, and gone all the same.
+        mixer.set_silent(true);
+        mixer.play(clip.clone(), 1.0);
+        assert!(listen(&mixer).iter().all(|s| *s == 0.0));
+        listen(&mixer);
+        assert_eq!(mixer.clips(), 0);
+        mixer.set_silent(false);
+        // With a voice, both are heard, and the sum stays within bounds.
+        let mut voice = Voice::new(440.0);
+        for _ in 0..5 {
+            mixer.push(1, &voice.frame(), true);
+            mixer.play(clip.clone(), 1.0);
+            let out = listen(&mixer);
+            assert!(out.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+        }
+    }
+
+    #[test]
+    fn clips_that_cannot_be_are_not_played_and_there_is_an_end() {
+        let mixer = Mixer::new();
+        let ok: Arc<[f32]> = vec![0.1; 100].into();
+        for (clip, gain) in [
+            (ok.clone(), 0.0),
+            (ok.clone(), -1.0),
+            (ok.clone(), f32::NAN),
+            (Arc::from(Vec::new()), 1.0),
+            (vec![0.1, f32::NAN].into(), 1.0),
+            (vec![f32::INFINITY].into(), 1.0),
+            (vec![0.1; MAX_CLIP + 1].into(), 1.0),
+        ] {
+            mixer.play(clip, gain);
+        }
+        assert_eq!(mixer.clips(), 0);
+        // More than may play at once: the newest are kept.
+        let long: Arc<[f32]> = vec![0.01; RATE as usize].into();
+        for _ in 0..MAX_CLIPS {
+            mixer.play(long.clone(), 1.0);
+        }
+        mixer.play(ok.clone(), 1.0);
+        listen(&mixer);
+        assert_eq!(mixer.clips(), MAX_CLIPS - 1, "the short one ended");
+        for _ in 0..1000 {
+            mixer.play(long.clone(), f32::MAX);
+        }
+        assert_eq!(mixer.clips(), MAX_CLIPS);
+        let out = listen(&mixer);
+        assert!(out.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+    }
+
+    #[test]
+    fn a_clip_too_late_is_not_played() {
+        let mixer = Mixer::new();
+        mixer.play(vec![0.5; 100].into(), 1.0);
+        std::thread::sleep(CLIP_LATE + Duration::from_millis(50));
+        assert!(listen(&mixer).iter().all(|s| *s == 0.0));
+        assert_eq!(mixer.clips(), 0);
     }
 
     #[test]

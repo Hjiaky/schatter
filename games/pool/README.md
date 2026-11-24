@@ -2,7 +2,7 @@
 
 Eight-ball for two as a Schatter game module
 (`docs/design/games-proposal.md`). Built for `wasm32-unknown-unknown` into a
-module of about 22 kB that the native client includes
+module of about 30 kB that the native client includes
 (`native/crates/game/modules/pool.wasm`):
 
 ```bash
@@ -67,6 +67,46 @@ the cue ball behind the head string after a scratch; push-outs, three
 fouls, a clock per turn; spin (top, back and side) and swerve; balls that
 jump; a ball rolling rather than sliding (one rolling resistance for all).
 
+## At the table
+
+The cue ball is aimed with the pointer, or ← and →. Pressing and pulling
+back gives the power: how far the pointer goes back along the cue
+(sideways counts for nothing), all of it at 250 units of the game's view;
+letting go shoots, and letting go without a pull, or Escape, gives the
+power back as it was. ↑ and ↓ change the power by 5 %, the wheel by 2.5 %
+a notch; space or Enter shoots.
+
+Whoever shoots sees a guide: a line to the first ball or cushion the cue
+ball would meet, a ghost of the cue ball there, and from a ball the way it
+would go (longer the fuller the hit) and the way the cue ball would glance
+off, from a cushion the way back. It is only drawn, in integers like
+everything else, and knows nothing of friction or of the balls behind the
+first.
+
+Along the bottom: whose turn it is and what the last shot did, in words
+(a foul says which: the cue ball in, no ball hit, or the ball hit first);
+each player with their group, the balls of it still on the table and the
+eight once it is theirs to play, "(you)" by this client's seat; the power,
+for whoever shoots; and the shot. The end says how: the eight down after
+the group, or potted early or on a foul by the other.
+
+## What it sounds like
+
+The host has a few sounds a game may name (`native/crates/game/src/sound.rs`);
+pool asks for them by what its table did, never as part of it:
+
+- the cue, when a shot is played: louder the harder it is;
+- for each frame, the hardest meeting of each kind in it: two balls coming
+  together (by their speed along the line of their centres), a ball into a
+  cushion (by its speed into it), a ball dropping into a pocket (by its
+  speed, never quieter than 0.3). Loudness goes by the square root of the
+  speed's part of the fastest a ball is struck, so that a soft touch is
+  still heard; nothing below 2 cm/s.
+
+A full break asks for some 20 sounds, most in its first second. Both
+players' tables are the same, so both hear the same. Nothing of this is
+in the state hash.
+
 ## Shots on the wire
 
 The game's own bytes, signed and numbered by the host around them:
@@ -83,5 +123,6 @@ not to shoot, or with the wrong number, is left aside.
 
 A millisecond of table early in a full break, the dearest there is, takes
 about 130 000 units of fuel in wasmi (some 28 µs in a release build here);
-a frame simulates at most 50 such milliseconds, about 6.5 million of the
-20 million a call may take. A whole break costs about 120 million in all.
+a frame simulates at most 50 such milliseconds and draws the table, about
+6.9 million of the 20 million a call may take. A whole break costs about
+130 million in all.
