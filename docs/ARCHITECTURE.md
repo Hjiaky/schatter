@@ -242,7 +242,8 @@ sender                     server                          everyone here now
 - The web client checks the signature, the time (an `eph` signed more than
   ten minutes ago plus its `ttl`, or more than ten minutes ahead, is
   dropped: a server cannot hand an old one out again later), the files'
-  hashes, and holds at most 64 MB of incoming files. It keeps everything in
+  hashes, and holds at most 64 MB of incoming files, 128 MB of files in all,
+  200 messages and 20 from any one author. It keeps everything in
   the tab's memory, counts the time down, and forgets it when the time is up,
   when it is dismissed, or when the page is reloaded. A notification for one
   never says what it says: the system keeps notifications longer.

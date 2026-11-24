@@ -744,6 +744,18 @@ try {
   await olivia.getByTestId('eph-mode').waitFor({ state: 'detached' });
   step('an ephemeral message and its file reach whoever is here, as signed, and are stored nowhere');
 
+  // What was typed to be ephemeral is not kept as a draft: back in the channel, it would be sent
+  // as an ordinary message.
+  await olivia.getByTestId('eph-toggle').click();
+  await olivia.getByTestId('composer').fill('The safe opens with 0815.');
+  await olivia.getByTestId('channel-hideout').click();
+  await olivia.getByTestId('channel-general').click();
+  await olivia.getByTestId('composer').waitFor();
+  if ((await olivia.getByTestId('composer').inputValue()) !== '' || (await olivia.getByTestId('eph-mode').count()) !== 0) {
+    throw new Error('what was typed to be ephemeral came back as a draft');
+  }
+  step('what was typed to be ephemeral is not kept as a draft');
+
   // Putting conversations away, and folding the lists.
   const gusRow = olivia.getByTestId(`dm-${gusId}`);
   const dmsFold = olivia.getByTestId('dms-fold');

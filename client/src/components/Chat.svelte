@@ -384,10 +384,12 @@
     draft = kept?.text ?? '';
     picks = kept?.picks ?? [];
     return () => {
-      // An edit under way is not the draft: what was there before it is.
-      const left = editing ? { text: beforeEdit, picks: picksBeforeEdit } : { text: draft, picks };
-      if (left.text) drafts.set(key, left);
+      // An edit under way is not the draft: what was there before it is. What was typed to be
+      // ephemeral is kept by nobody, and would come back as an ordinary message.
+      const left = eph ? null : editing ? { text: beforeEdit, picks: picksBeforeEdit } : { text: draft, picks };
+      if (left?.text) drafts.set(key, left);
       else drafts.delete(key);
+      eph = false;
     };
   });
 
@@ -455,7 +457,6 @@
       for (const c of chips) c.stop.abort();
       chips = [];
       ephChips = [];
-      eph = false;
     };
   });
 
@@ -548,9 +549,12 @@
     if (eph && !editing) {
       // Nobody is pinged: it is only for whoever is here anyway.
       const kept = { draft, ephChips, picks };
+      const from = { conn, channel: channel.id };
       conn.sendEphemeral(channel.id, content, ephChips, ttl).catch((e) => {
-        // Refused before it went anywhere: what was typed comes back.
-        if (!draft && !ephChips.length) ({ draft, ephChips, picks } = kept);
+        // Refused before it went anywhere: what was typed comes back, but only where it was
+        // typed and as ephemeral still, never into an ordinary message.
+        const still = conn === from.conn && channel.id === from.channel && eph;
+        if (still && !draft && !ephChips.length) ({ draft, ephChips, picks } = kept);
         conn.notice = e instanceof Error ? e.message : t('chat.message.notSent');
       });
       ephChips = [];
