@@ -24,7 +24,7 @@ impl TokenBucket {
     }
 
     pub fn take(&self) -> bool {
-        self.try_take().is_ok()
+        self.take_n(1.0)
     }
 
     /// Takes `n` tokens at once, or none.
@@ -109,6 +109,12 @@ pub struct Budgets {
     /// Asking for what is large to put together and to send: a page of
     /// history, the files of a channel, the audit log, who reacted.
     pub reads: TokenBucket,
+    /// Frames about tables (`table_join`, `table_leave`, `table_send`):
+    /// each goes out to everyone at the table, up to sixteen people.
+    pub tables: TokenBucket,
+    /// Bytes passed on at tables, decoded, before they are multiplied by
+    /// the people there.
+    pub table_bytes: TokenBucket,
     /// Connections opened. Each one costs a full `ready`, and the first and
     /// the last tell everyone that the member came or went.
     pub logins: TokenBucket,
@@ -148,6 +154,11 @@ impl Budgets {
             relay: TokenBucket::new(512.0 * 1024.0 * 1024.0, 256.0 * 1024.0),
             // Opening a few channels in a row and scrolling back in one.
             reads: TokenBucket::new(20.0, 8.0),
+            // A turn of a game is a few small frames; ten a second is far
+            // above what pool or werewolf send. So is 8 kB a second, which
+            // at a full table is about 130 kB a second going out.
+            tables: TokenBucket::new(20.0, 10.0),
+            table_bytes: TokenBucket::new(32.0 * 1024.0, 8.0 * 1024.0),
             // A browser restoring its tabs, or a bad link: twenty at once,
             // then one every two seconds. The client backs off by itself.
             logins: TokenBucket::new(20.0, 0.5),
@@ -172,6 +183,8 @@ impl Budgets {
             &self.pokes,
             &self.relay,
             &self.reads,
+            &self.tables,
+            &self.table_bytes,
             &self.logins,
         ]
         .iter()
@@ -197,6 +210,15 @@ mod tests {
         assert!(!bucket.is_full());
         assert!(bucket.take());
         assert!(bucket.take());
+        assert!(!bucket.take());
+    }
+
+    #[test]
+    fn bytes_are_taken_all_or_nothing() {
+        let bucket = TokenBucket::new(100.0, 0.0);
+        assert!(bucket.take_n(60.0));
+        assert!(!bucket.take_n(60.0));
+        assert!(bucket.take_n(40.0));
         assert!(!bucket.take());
     }
 

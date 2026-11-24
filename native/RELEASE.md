@@ -88,6 +88,18 @@ tried", and that list is what stands between this and 0.1.0.
   program is in front.
 - **Coming back.** A lost connection is made again by itself, and the
   voice channel is joined again.
+- **Pool.** Eight-ball for two, in a panel beside everything else: at one
+  window (Ctrl+Shift+P), or with someone else over the server, where an
+  admin has switched tables on: invite the channel on screen (Ctrl+Shift+O
+  or the button), and whoever has this program joins from the invitation
+  (the button under it, or Ctrl+Shift+G). Only shots travel; both programs
+  compute the same table and compare its hash after every shot. The game
+  is a WebAssembly module run in a box that cannot reach files, the
+  network or the identity; the program signs what it sends. Where tables
+  are off it says so, and a game under way ends with the reason. The
+  balls klack, the cushions thud, a ball dropping in rattles: sounds made
+  on this machine and heard only here (Ctrl+Shift+K or the button switches
+  them off; deafened, they are silent too).
 - **With the web client.** Both in one voice channel hear each other and
   watch each other's screens (`interop.sh`, against Chromium, 20 checks).
 - **Packages.** An AppImage, and a Windows installer for the current user
@@ -104,6 +116,11 @@ Nothing the web client does is missing. Where they differ:
   it is on hands out a newer release of it (servers list the native
   client's packages beside the desktop app's), and the link opens in the
   browser.
+- Games: pool only, for two; no switching tables on or off from here; a
+  lost connection or a missed message ends the game (nothing catches up
+  yet); someone who joins after the two players watches only from what
+  arrives after them, and stops at the first gap; no result posted, no
+  clock per turn. The web client has no games.
 
 ## Known to be wrong
 

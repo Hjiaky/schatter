@@ -31,9 +31,32 @@ pub const MAX_FRAME_LEN: usize = MAX_AVATAR_LEN / 3 * 4 + 4096;
 /// What this server can do beyond protocol version 1. A client offers a
 /// feature only if the server lists it, so one client works with servers of
 /// any age. One tag per capability that ships by itself.
+///
+/// Two are listed only some of the time: `table` while tables are on (an
+/// admin's setting, `--no-tables` the operator's), and `table_switch`
+/// unless the operator keeps tables off, since only then can the `tables`
+/// action switch anything.
 pub const FEATURES: &[&str] = &[
-    "msg2", "act", "mod", "edit", "reply", "react", "read", "mention", "acl", "dm", "presence",
-    "avatar", "sound", "files", "codecs", "archive", "eph", "poke",
+    "msg2",
+    "act",
+    "mod",
+    "edit",
+    "reply",
+    "react",
+    "read",
+    "mention",
+    "acl",
+    "dm",
+    "presence",
+    "avatar",
+    "sound",
+    "files",
+    "codecs",
+    "archive",
+    "eph",
+    "poke",
+    "table",
+    "table_switch",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -856,6 +879,22 @@ pub enum ClientMsg {
         user: String,
         watch: bool,
     },
+    /// Sit down at table `id` (feature `table`), making it if there is
+    /// none, bound to `channel`. Answered with `table` to everyone there.
+    TableJoin {
+        id: String,
+        channel: String,
+    },
+    /// Get up from table `id`.
+    TableLeave {
+        id: String,
+    },
+    /// Pass `data` (base64 of at most 4096 bytes) to everyone at table
+    /// `id`, oneself included, as `table_data`. Never stored.
+    TableSend {
+        id: String,
+        data: String,
+    },
 }
 
 /// What an `act` frame can state, tagged by `k`. Fields this version does
@@ -984,6 +1023,11 @@ pub enum Action {
         /// Who may create invites: `mod` (and above) or `member`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         invites_by: Option<String>,
+    },
+    /// Switches tables (the relay of games) on or off. Owner and admins;
+    /// refused while the operator keeps them off (`--no-tables`).
+    Tables {
+        on: bool,
     },
 }
 
@@ -1231,5 +1275,22 @@ pub enum ServerMsg {
     /// The voice connection of this session ended.
     VoiceClosed {
         reason: String,
+    },
+    /// Who sits at table `id`, in the order they sat down: to everyone
+    /// there when that changes. To a connection that is no longer there
+    /// (it left, was taken off, sat down from another connection, or
+    /// tables were switched off) `users` is empty: for it, the table is
+    /// over.
+    Table {
+        id: String,
+        channel: String,
+        users: Vec<String>,
+    },
+    /// What `from` sent to table `id`. `from` is the server's, never the
+    /// client's word; `data` is base64.
+    TableData {
+        id: String,
+        from: String,
+        data: String,
     },
 }

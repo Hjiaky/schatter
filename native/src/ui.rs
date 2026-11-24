@@ -10,6 +10,7 @@
 pub mod chat;
 pub mod dialogs;
 pub mod emoji;
+pub mod game;
 pub mod i18n;
 pub mod icons;
 pub mod markup;
@@ -63,6 +64,10 @@ actions!(
         Cancel,
         EditLast,
         OpenSettings,
+        TogglePool,
+        InvitePool,
+        JoinGame,
+        ToggleGameSound,
         Quit
     ]
 );
@@ -490,6 +495,18 @@ pub struct Client {
     screen_muted: std::collections::BTreeSet<String>,
     /// The offer last traced, so that it is traced once.
     offer_traced: Option<String>,
+    /// A game, and which one it is (a new game ends the look at the one
+    /// before); whether one that came from the network wants the focus.
+    play: Option<crate::play::Play>,
+    focus_game: bool,
+    play_focus: FocusHandle,
+    play_count: u64,
+    /// Whose turn the window last said it was, for `--trace`.
+    play_turn: Option<(Option<u32>, bool)>,
+    /// Whether each server had tables when the window last looked.
+    tables: HashMap<Key, bool>,
+    /// Whether games are heard (for this run of the program).
+    game_sound: bool,
 }
 
 impl Client {
@@ -687,6 +704,13 @@ impl Client {
             title_count: 0,
             screen_sound: Default::default(),
             offer_traced: None,
+            play: None,
+            focus_game: false,
+            play_focus: cx.focus_handle(),
+            play_count: 0,
+            play_turn: None,
+            tables: HashMap::new(),
+            game_sound: true,
             screen_muted: Default::default(),
             notes: std::collections::VecDeque::new(),
             next_note: 0,
@@ -930,8 +954,18 @@ impl Client {
                 if self.active.as_deref() == Some(server.as_str()) {
                     self.after_ready();
                 }
+                self.tables_now(&server);
             }
-            Update::Frame { server, frame } => self.frame(server, *frame, cx),
+            Update::Frame { server, frame } => {
+                // Whether the server has tables shows in these.
+                let tables = matches!(*frame, Frame::Server { .. } | Frame::Ready(_));
+                self.frame(server.clone(), *frame, cx);
+                if tables {
+                    self.tables_now(&server);
+                }
+            }
+            Update::Game(started) => self.game_started(*started, cx),
+            Update::GameOver { server, table, why } => self.game_over(&server, &table, &why),
             Update::Voice(voice) => {
                 if !voice.connected {
                     self.levels.clear();
@@ -1266,6 +1300,16 @@ impl Client {
                         if m.verified { "signed" } else { "UNSIGNED" },
                         m.content.replace('\n', " ")
                     );
+                    if let Some(invitation) =
+                        m.meta.as_deref().and_then(crate::play::Invitation::read)
+                    {
+                        println!(
+                            "TRACE invitation {} from {} table={}",
+                            invitation.name.to_lowercase(),
+                            state.name_of(&m.author),
+                            invitation.table
+                        );
+                    }
                 }
             }
             Frame::Read { channel, seq } => {
@@ -2151,6 +2195,22 @@ impl Render for Client {
             .on_action(cx.listener(|this, _: &NextServer, _, cx| this.next_server(cx)))
             .on_action(cx.listener(|this, _: &Cancel, window, cx| this.cancel(window, cx)))
             .on_action(cx.listener(|this, _: &EditLast, window, cx| this.edit_last(window, cx)))
+            .on_action(cx.listener(|this, _: &TogglePool, window, cx| {
+                this.toggle_pool(window, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &InvitePool, window, cx| {
+                this.invite_pool(window, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &JoinGame, _, cx| {
+                this.join_newest_game();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleGameSound, _, cx| {
+                this.toggle_game_sound();
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 let dialog = settings::SettingsDialog::new(this, window, cx);
                 this.open(Dialog::Settings(dialog), cx);
@@ -2200,18 +2260,24 @@ impl Render for Client {
             && self
                 .active_server()
                 .is_some_and(|s| s.state.is_some() && s.status == ConnStatus::Online);
+        if std::mem::take(&mut self.focus_game) && self.play.is_some() {
+            window.focus(&self.play_focus);
+        }
         if self.dialog.is_none()
             && !self.focused
             && self.active_server().is_some_and(|s| s.state.is_some())
         {
             self.focused = true;
-            let composer = self.composer.read(cx).focus_handle(cx);
-            window.focus(&composer);
+            if self.play.is_none() {
+                let composer = self.composer.read(cx).focus_handle(cx);
+                window.focus(&composer);
+            }
         }
         let main = self.main_view(window, cx);
         root.child(self.rail(cx))
             .child(self.sidebar(window, cx))
             .child(main)
+            .children(self.game_panel(window, cx))
             .when(show_members, |d| d.child(self.members(cx)))
             .children(self.menu_view(window, cx))
             .children(self.dialog_view(window, cx))
@@ -2426,6 +2492,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-tab", NextChannel, None),
         KeyBinding::new("ctrl-pagedown", NextServer, None),
         KeyBinding::new("ctrl-,", OpenSettings, None),
+        KeyBinding::new("ctrl-shift-p", TogglePool, None),
+        KeyBinding::new("ctrl-shift-o", InvitePool, None),
+        KeyBinding::new("ctrl-shift-g", JoinGame, None),
+        KeyBinding::new("ctrl-shift-k", ToggleGameSound, None),
         KeyBinding::new("tab", NextField, None),
         KeyBinding::new("escape", Cancel, None),
         KeyBinding::new("ctrl-q", Quit, None),

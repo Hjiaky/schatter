@@ -790,3 +790,110 @@ fn pem_to_der(pem: &str) -> Vec<u8> {
         .decode(body)
         .unwrap()
 }
+
+#[tokio::test]
+async fn games_are_played_at_a_table_until_tables_are_switched_off() {
+    let (server, olivia, mut owner, ready) = with_owner().await;
+    let general = channel(&ready, ChannelKind::Text);
+    let (mo, mut mo_session, ready) = join(&server, &mut owner, "Mo").await;
+    let table = "table000000000001";
+
+    // A new server has tables off, and can switch them.
+    assert!(!ready.server.has("table"));
+    assert!(ready.server.has("table_switch"));
+    mo_session.table_join(table, &general).await.unwrap();
+    let refused = wait(&mut mo_session, |f| match f {
+        Frame::Error {
+            code, reference, ..
+        } => Some((code.clone(), reference.clone())),
+        _ => None,
+    })
+    .await;
+    assert_eq!(refused, ("tables_off".into(), Some(table.into())));
+    // A member may not switch them on.
+    let id = mo_session.act(&Action::Tables { on: true }).await.unwrap();
+    let refused = wait(&mut mo_session, |f| match f {
+        Frame::Error {
+            code, reference, ..
+        } if reference.as_deref() == Some(id.as_str()) => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(refused, "forbidden");
+
+    // The owner does; everyone hears of it.
+    let id = owner.act(&Action::Tables { on: true }).await.unwrap();
+    wait(&mut owner, |f| match f {
+        Frame::Acted { id: done } if *done == id => Some(()),
+        _ => None,
+    })
+    .await;
+    let info = wait(&mut mo_session, |f| match f {
+        Frame::Server { server } => Some(server.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(info.has("table"));
+
+    // Both sit down; each is told who sits there, in order.
+    owner.table_join(table, &general).await.unwrap();
+    let seats = |f: &Frame| match f {
+        Frame::Table { id, users, .. } if id == "table000000000001" => Some(users.clone()),
+        _ => None,
+    };
+    assert_eq!(wait(&mut owner, seats).await, [olivia.id()]);
+    mo_session.table_join(table, &general).await.unwrap();
+    let both = vec![olivia.id().to_owned(), mo.id().to_owned()];
+    assert_eq!(wait(&mut owner, seats).await, both);
+    assert_eq!(wait(&mut mo_session, seats).await, both);
+
+    // What one sends reaches both, decoded, with the sender the server
+    // names.
+    owner.table_send(table, b"break").await.unwrap();
+    mo_session.table_send(table, &[0u8; 4096]).await.unwrap();
+    for client in [&mut owner, &mut mo_session] {
+        let data = |f: &Frame| match f {
+            Frame::TableData { from, bytes, .. } => Some((from.clone(), bytes.clone())),
+            _ => None,
+        };
+        assert_eq!(
+            wait(client, data).await,
+            (olivia.id().to_owned(), b"break".to_vec())
+        );
+        assert_eq!(
+            wait(client, data).await,
+            (mo.id().to_owned(), vec![0u8; 4096])
+        );
+    }
+
+    // Mo gets up and comes back.
+    mo_session.table_leave(table).await.unwrap();
+    assert_eq!(wait(&mut owner, seats).await, [olivia.id()]);
+    mo_session.table_join(table, &general).await.unwrap();
+    assert_eq!(wait(&mut mo_session, seats).await, both);
+    assert_eq!(wait(&mut owner, seats).await, both);
+
+    // Switched off mid-game: the table is over for both, and the server
+    // says it has no tables.
+    let id = owner.act(&Action::Tables { on: false }).await.unwrap();
+    wait(&mut owner, |f| match f {
+        Frame::Acted { id: done } if *done == id => Some(()),
+        _ => None,
+    })
+    .await;
+    for client in [&mut owner, &mut mo_session] {
+        assert!(wait(client, seats).await.is_empty());
+        wait(client, |f| match f {
+            Frame::Server { server } if !server.has("table") => Some(()),
+            _ => None,
+        })
+        .await;
+    }
+    owner.table_send(table, b"more").await.unwrap();
+    let refused = wait(&mut owner, |f| match f {
+        Frame::Error { code, .. } => Some(code.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(refused, "tables_off");
+}

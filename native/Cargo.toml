@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = [".", "crates/audio", "crates/video", "crates/input", "crates/gate"]
+members = [".", "crates/audio", "crates/video", "crates/input", "crates/gate", "crates/game"]
 
 [workspace.package]
 version = "0.1.0-rc.2"
@@ -31,8 +31,10 @@ schatter-audio = { path = "crates/audio" }
 schatter-video = { path = "crates/video" }
 schatter-input = { path = "crates/input" }
 schatter-gate = { path = "crates/gate" }
+schatter-game = { path = "crates/game" }
 gpui = { workspace = true }
 image = { version = "0.25", default-features = false }
+getrandom = "0.4"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -70,6 +72,19 @@ opt-level = 3
 [profile.dev.package.realfft]
 opt-level = 3
 [profile.dev.package.rustfft]
+opt-level = 3
+
+# The game host interprets a game's code: unoptimised, wasmi is some ten
+# times slower, and a game's fuel per call would be worth that much less.
+[profile.dev.package.wasmi]
+opt-level = 3
+[profile.dev.package.wasmi_core]
+opt-level = 3
+[profile.dev.package.wasmi_ir]
+opt-level = 3
+[profile.dev.package.wasmi_collections]
+opt-level = 3
+[profile.dev.package.wasmparser]
 opt-level = 3
 
 [dev-dependencies]

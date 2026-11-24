@@ -7,6 +7,7 @@
 //! this ends at worst in [`Event::Closed`], never in a panic, and never
 //! holds more than its queues allow.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -24,7 +25,7 @@ use crate::address::Address;
 use crate::error::{Error, Result, brief};
 use crate::identity::{Identity, random_hex};
 use crate::verify;
-use crate::wire::{Action, Frame, MAX_POKE_TEXT, Ready, Request};
+use crate::wire::{Action, Frame, MAX_POKE_TEXT, MAX_TABLE_DATA, MAX_TABLE_USERS, Ready, Request};
 
 /// How to connect.
 #[derive(Debug, Clone)]
@@ -524,6 +525,123 @@ impl Handle {
     }
 }
 
+impl Handle {
+    /// Sits down at table `id` (made if there is none), bound to
+    /// `channel`. The server answers with `table`; from then on, until a
+    /// `table` with nobody in it, this session takes the table's frames.
+    pub async fn table_join(&self, id: &str, channel: &str) -> Result<()> {
+        if !proto::valid_id(id) {
+            return Err(Error::Invalid("a table id"));
+        }
+        self.request(Request::TableJoin {
+            id: id.to_owned(),
+            channel: channel.to_owned(),
+        })
+        .await
+    }
+
+    /// Gets up from table `id`. Nothing more of it is passed on.
+    pub async fn table_leave(&self, id: &str) -> Result<()> {
+        self.request(Request::TableLeave { id: id.to_owned() })
+            .await
+    }
+
+    /// Sends `data` to everyone at table `id`, this session included.
+    pub async fn table_send(&self, id: &str, data: &[u8]) -> Result<()> {
+        if data.is_empty() || data.len() > MAX_TABLE_DATA {
+            return Err(Error::Invalid("table data of 1 to 4096 bytes"));
+        }
+        use base64::Engine as _;
+        self.request(Request::TableSend {
+            id: id.to_owned(),
+            data: base64::engine::general_purpose::STANDARD.encode(data),
+        })
+        .await
+    }
+}
+
+/// Tables a session may hear of at once. A server seats a member at four.
+const MAX_TABLES: usize = 16;
+/// The longest base64 that decodes to [`MAX_TABLE_DATA`] bytes.
+const MAX_TABLE_BASE64: usize = MAX_TABLE_DATA.div_ceil(3) * 4;
+
+/// The tables this session asked to sit at, and who the server last said
+/// sits there. Of any other table nothing is passed on, and data is
+/// passed on only from someone the server said sits at it.
+#[derive(Debug, Default)]
+struct Tables {
+    seats: HashMap<String, Vec<String>>,
+}
+
+impl Tables {
+    /// What this side asks for, before it goes out.
+    fn asked(&mut self, request: &Request) {
+        match request {
+            Request::TableJoin { id, .. } => {
+                if self.seats.len() < MAX_TABLES || self.seats.contains_key(id) {
+                    self.seats.entry(id.clone()).or_default();
+                }
+            }
+            Request::TableLeave { id } => {
+                self.seats.remove(id);
+            }
+            _ => {}
+        }
+    }
+
+    /// A table frame from the server: passed on, reported, or (`None`)
+    /// dropped without a word, for a table this session is not at.
+    fn heard(&mut self, frame: Frame) -> Option<Event> {
+        match frame {
+            Frame::Table { id, channel, users } => {
+                let seats = self.seats.get_mut(&id)?;
+                let mut seen = std::collections::HashSet::new();
+                let sound = users.len() <= MAX_TABLE_USERS
+                    && users
+                        .iter()
+                        .all(|u| proto::is_hex(u, 64) && seen.insert(u.as_str()));
+                if !sound {
+                    return Some(Event::Unreadable("a table that cannot be".into()));
+                }
+                if users.is_empty() {
+                    self.seats.remove(&id);
+                } else {
+                    seats.clone_from(&users);
+                }
+                Some(Event::Frame(Frame::Table { id, channel, users }))
+            }
+            Frame::TableData { id, from, data, .. } => {
+                let seats = self.seats.get(&id)?;
+                if !seats.contains(&from) {
+                    return Some(Event::Forged {
+                        what: "table_data",
+                        user: brief(&from, 64),
+                    });
+                }
+                use base64::Engine as _;
+                let bytes = (data.len() <= MAX_TABLE_BASE64)
+                    .then(|| {
+                        base64::engine::general_purpose::STANDARD
+                            .decode(data.as_bytes())
+                            .ok()
+                    })
+                    .flatten()
+                    .filter(|b| !b.is_empty() && b.len() <= MAX_TABLE_DATA);
+                match bytes {
+                    Some(bytes) => Some(Event::Frame(Frame::TableData {
+                        id,
+                        from,
+                        data: String::new(),
+                        bytes,
+                    })),
+                    None => Some(Event::Unreadable("table data that does not read".into())),
+                }
+            }
+            other => Some(Event::Frame(other)),
+        }
+    }
+}
+
 /// An id for a message or an action: 20 hex digits nobody else will pick.
 pub fn new_id() -> Result<String> {
     random_hex::<10>()
@@ -640,6 +758,7 @@ async fn run(
     let mut ping = tokio::time::interval(t.ping);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut unreadable = 0u32;
+    let mut tables = Tables::default();
     // When the server was last heard from: anything counts, a pong too.
     let mut heard = tokio::time::Instant::now();
     let closed = loop {
@@ -661,6 +780,13 @@ async fn run(
                 };
                 let event = match Frame::parse(text.as_str()) {
                     Ok(Frame::Unknown) => continue,
+                    Ok(frame @ (Frame::Table { .. } | Frame::TableData { .. })) => {
+                        unreadable = 0;
+                        match tables.heard(frame) {
+                            Some(event) => event,
+                            None => continue,
+                        }
+                    }
                     Ok(frame) => {
                         unreadable = 0;
                         check(&shared.server_id, shared.identity.id(), frame, now_ms())
@@ -680,6 +806,7 @@ async fn run(
             request = requests.recv() => {
                 // Every handle is gone: nobody is left to speak or listen.
                 let Some(request) = request else { break Closed::Local };
+                tables.asked(&request);
                 let Ok(text) = serde_json::to_string(&request) else { continue };
                 if let Err(closed) = write(&mut ws, WsMessage::Text(text.into()), t.idle).await {
                     break closed;

@@ -94,6 +94,21 @@ pub fn act_payload(server_id: &str, id: &str, ts: i64, act: &str) -> String {
     format!("schatter-act-v1\n{server_id}\n{id}\n{ts}\n{act}")
 }
 
+/// A message of a game at a table (`docs/design/games-proposal.md`, R.3).
+/// The client's game host signs it, never the game: the game hands over
+/// bytes, and only their SHA-256 (`data_sha256`, hex) is in what is
+/// signed, so no choice of bytes makes this read as anything else. `n`
+/// counts the sender's messages at this table from 1.
+pub fn game_payload(
+    server_id: &str,
+    table_id: &str,
+    module_sha256: &str,
+    n: u64,
+    data_sha256: &str,
+) -> String {
+    format!("schatter-game-v1\n{server_id}\n{table_id}\n{module_sha256}\n{n}\n{data_sha256}")
+}
+
 /// A poke: the sender asks `to` for their attention, once, on this server,
 /// with a line of text that may be empty. Naming `to` keeps a server from
 /// handing one person's poke to another.
@@ -225,6 +240,33 @@ mod tests {
         for n in 0..=255u8 {
             let user = hex::encode([n; 32]);
             assert_eq!(screen_stream_user(&screen_stream_id(&user)), Some(user));
+        }
+    }
+
+    #[test]
+    fn a_game_message_is_signed_under_its_own_prefix() {
+        let p = game_payload(
+            "srv",
+            "table0000000001",
+            &"ab".repeat(32),
+            3,
+            &"cd".repeat(32),
+        );
+        assert_eq!(
+            p,
+            format!(
+                "schatter-game-v1\nsrv\ntable0000000001\n{}\n3\n{}",
+                "ab".repeat(32),
+                "cd".repeat(32)
+            )
+        );
+        // No other signed string starts this way.
+        for other in [
+            message_payload("srv", "c", "i", 0, ""),
+            act_payload("srv", "i", 0, ""),
+            auth_payload("srv", "h", "n"),
+        ] {
+            assert!(!other.starts_with("schatter-game-"));
         }
     }
 

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use schatter_core::voice::{Call, VoiceEvent};
-use schatter_core::wire::Frame;
+use schatter_core::wire::{Frame, Request};
 use schatter_core::{Closed, Error, Event, Identity, Options, Session};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
@@ -793,4 +793,208 @@ async fn paging_back_and_forth_keeps_the_log_within_its_bound() {
             }
         }
     }
+}
+
+// ------------------------------------------------------------------ tables
+
+const TABLE: &str = "table000000000001";
+
+fn b64(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// Waits for the client to ask for a table frame of kind `t`.
+async fn asked(ws: &mut Ws, t: &str) -> Value {
+    loop {
+        let frame = hear(ws).await;
+        if frame["t"] == t || frame.is_null() {
+            return frame;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_lies_about_tables_is_not_believed() {
+    let alice = me();
+    let alice_id = alice.id().to_owned();
+    let mallory = me().id().to_owned();
+    let (a, m) = (alice_id.clone(), mallory.clone());
+    let options = server(move |mut ws| async move {
+        let user = handshake(&mut ws, &me()).await;
+        let table = |users: Value| json!({"t": "table", "id": TABLE, "channel": "c1", "users": users});
+        let data = |from: &str, data: Value| {
+            json!({"t": "table_data", "id": TABLE, "from": from, "data": data})
+        };
+        // Before anyone asked to sit there: not passed on.
+        asked(&mut ws, "active").await;
+        say(&mut ws, table(json!([user, a]))).await;
+        say(&mut ws, data(&a, json!(b64(b"early")))).await;
+        say(&mut ws, json!({"t": "invite", "code": "go"})).await;
+        let join = asked(&mut ws, "table_join").await;
+        assert_eq!(join["id"], TABLE);
+        // Data before the server said who sits there.
+        say(&mut ws, data(&a, json!(b64(b"too soon")))).await;
+        // Tables that cannot be: seventeen people, someone who is no key,
+        // someone twice.
+        let seventeen: Vec<String> = (0..17).map(|n| format!("{n:064x}")).collect();
+        say(&mut ws, table(json!(seventeen))).await;
+        say(&mut ws, table(json!([user, "not a key"]))).await;
+        say(&mut ws, table(json!([user, a, a]))).await;
+        say(&mut ws, table(json!([user, a]))).await;
+        // Data from someone who does not sit there: forged.
+        say(&mut ws, data(&m, json!(b64(b"mallory")))).await;
+        // Data that does not read: huge, past 4096 bytes, not base64,
+        // empty, not a string.
+        say(&mut ws, data(&a, json!("A".repeat(1_000_000)))).await;
+        say(&mut ws, data(&a, json!(b64(&[1u8; 4097])))).await;
+        say(&mut ws, data(&a, json!("!!!!"))).await;
+        say(&mut ws, data(&a, json!(""))).await;
+        say(&mut ws, data(&a, json!(5))).await;
+        // Data for another table, while at this one.
+        say(
+            &mut ws,
+            json!({"t": "table_data", "id": "table000000000002", "from": a, "data": b64(b"x")}),
+        )
+        .await;
+        // At last something true.
+        say(&mut ws, data(&a, json!(b64(&[9u8; 4096])))).await;
+        // The table is over: what comes after is not passed on.
+        say(&mut ws, table(json!([]))).await;
+        say(&mut ws, data(&a, json!(b64(b"late")))).await;
+        say(&mut ws, json!({"t": "invite", "code": "end"})).await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, ready) = connect(&options).await.unwrap();
+    session.request(Request::Active).await.unwrap();
+    assert_eq!(
+        next(&mut session).await,
+        Event::Frame(Frame::Invite { code: "go".into() })
+    );
+    session.table_join(TABLE, "c1").await.unwrap();
+    let me_id = ready.me.id.clone();
+    let mut events = Vec::new();
+    loop {
+        match next(&mut session).await {
+            Event::Frame(Frame::Invite { code }) if code == "end" => break,
+            event => events.push(event),
+        }
+    }
+    let unreadable = |e: &Event| matches!(e, Event::Unreadable(why) if why.len() < 300);
+    assert_eq!(events.len(), 13, "{events:#?}");
+    // Data before the server said who sits there is from nobody seated.
+    assert_eq!(
+        events[0],
+        Event::Forged {
+            what: "table_data",
+            user: alice_id.clone(),
+        }
+    );
+    assert!(events[1..4].iter().all(unreadable), "{events:#?}");
+    assert_eq!(
+        events[4],
+        Event::Frame(Frame::Table {
+            id: TABLE.into(),
+            channel: "c1".into(),
+            users: vec![me_id, alice_id.clone()],
+        })
+    );
+    assert_eq!(
+        events[5],
+        Event::Forged {
+            what: "table_data",
+            user: mallory,
+        }
+    );
+    // The one whose data is no string does not parse at all.
+    assert!(events[6..11].iter().all(unreadable), "{events:#?}");
+    match &events[11] {
+        Event::Frame(Frame::TableData {
+            id, from, bytes, ..
+        }) => {
+            assert_eq!((id.as_str(), from.as_str()), (TABLE, alice_id.as_str()));
+            assert_eq!(bytes, &[9u8; 4096]);
+        }
+        other => panic!("{other:?}"),
+    }
+    // Over, and nothing of it after that.
+    assert!(matches!(&events[12], Event::Frame(Frame::Table { users, .. }) if users.is_empty()));
+}
+
+#[tokio::test]
+async fn a_flood_at_a_table_is_taken_in_order_and_holds_nothing_back() {
+    let alice = me().id().to_owned();
+    let a = alice.clone();
+    let options = server(move |mut ws| async move {
+        let user = handshake(&mut ws, &me()).await;
+        asked(&mut ws, "table_join").await;
+        say(
+            &mut ws,
+            json!({"t": "table", "id": TABLE, "channel": "c1", "users": [user, a]}),
+        )
+        .await;
+        // Ten thousand frames for a table never joined, ten thousand for
+        // the one joined, all at once.
+        for n in 0..10_000u32 {
+            say(
+                &mut ws,
+                json!({"t": "table_data", "id": "table000000000009", "from": a, "data": b64(&n.to_le_bytes())}),
+            )
+            .await;
+        }
+        for n in 0..10_000u32 {
+            say(
+                &mut ws,
+                json!({"t": "table_data", "id": TABLE, "from": a, "data": b64(&n.to_le_bytes())}),
+            )
+            .await;
+        }
+        say(&mut ws, json!({"t": "invite", "code": "end"})).await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, _) = connect(&options).await.unwrap();
+    session.table_join(TABLE, "c1").await.unwrap();
+    assert!(matches!(
+        next(&mut session).await,
+        Event::Frame(Frame::Table { .. })
+    ));
+    for n in 0..10_000u32 {
+        match next(&mut session).await {
+            Event::Frame(Frame::TableData { id, bytes, .. }) => {
+                assert_eq!((id.as_str(), bytes), (TABLE, n.to_le_bytes().to_vec()));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(
+        next(&mut session).await,
+        Event::Frame(Frame::Invite { code: "end".into() })
+    );
+}
+
+#[tokio::test]
+async fn what_is_sent_to_a_table_has_an_end_here_too() {
+    let options = server(|mut ws| async move {
+        handshake(&mut ws, &me()).await;
+        let sent = asked(&mut ws, "table_send").await;
+        assert_eq!(sent["data"], b64(&[1u8; 4096]));
+        say(&mut ws, json!({"t": "invite", "code": "end"})).await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, _) = connect(&options).await.unwrap();
+    assert_eq!(
+        session.table_send(TABLE, &[1u8; 4097]).await,
+        Err(Error::Invalid("table data of 1 to 4096 bytes"))
+    );
+    assert!(session.table_send(TABLE, &[]).await.is_err());
+    assert!(session.table_join("short", "c1").await.is_err());
+    assert!(session.table_join("table\n0000000001", "c1").await.is_err());
+    session.table_send(TABLE, &[1u8; 4096]).await.unwrap();
+    assert_eq!(
+        next(&mut session).await,
+        Event::Frame(Frame::Invite { code: "end".into() })
+    );
 }

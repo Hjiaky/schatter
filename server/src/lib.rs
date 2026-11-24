@@ -12,6 +12,7 @@ pub mod files;
 pub mod limits;
 pub mod media;
 pub mod proto;
+pub mod tables;
 pub mod tls;
 pub mod voice;
 pub mod web;

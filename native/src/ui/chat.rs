@@ -110,6 +110,8 @@ pub struct MsgRow {
     pub names: BTreeMap<String, String>,
     pub me: String,
     pub revealed: Vec<String>,
+    /// An invitation to a game, and what can be done about it here.
+    pub game: Option<super::game::RowGame>,
     /// Stands for all of the above, to tell rows that changed.
     pub sig: u64,
 }
@@ -560,6 +562,11 @@ impl Client {
                 names,
                 me: me.clone(),
                 revealed,
+                game: if pend.is_none() {
+                    self.row_game(&key, m, m.verified)
+                } else {
+                    None
+                },
                 sig: 0,
             };
             built.push(Row::Msg(Rc::new(row)));
@@ -1907,6 +1914,7 @@ impl MsgRow {
             names: m.names.clone(),
             me: m.me.clone(),
             revealed: m.revealed.clone(),
+            game: m.game.clone(),
             sig: m.sig,
         }
     }
@@ -1945,6 +1953,7 @@ impl MsgRow {
         self.expanded.hash(&mut h);
         self.names.hash(&mut h);
         self.revealed.hash(&mut h);
+        self.game.hash(&mut h);
         h.finish()
     }
 }
@@ -2023,6 +2032,7 @@ impl Client {
                 .filter(|r| r.starts_with(&e.id))
                 .cloned()
                 .collect(),
+            game: None,
             sig: 0,
         };
         let files: Vec<EphFileRow> = e
@@ -2674,6 +2684,9 @@ fn message(
         }
         if !m.files.is_empty() {
             body = body.child(super::rich::files(&m, this.clone(), cx));
+        }
+        if let Some(game) = &m.game {
+            body = body.child(super::game::invitation(&m.id, game, this.clone(), cx));
         }
     }
     if let Some(edited) = &m.edited {

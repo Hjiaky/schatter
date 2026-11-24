@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,7 @@ use crate::proto::{
     self, Channel, Member, Presence, Role, ScreenSlots, ServerInfo, ServerMsg, VoiceLink,
     VoiceState,
 };
+use crate::tables::{self, Change, Tables};
 use crate::voice::{self, SessionId, VoiceHandle};
 
 /// What a connection's writer task is asked to do.
@@ -336,9 +337,17 @@ pub struct App {
     /// What each member may still ask for, by user id. Outlives their
     /// connections; see [`App::forget_idle_budgets`].
     budgets: Mutex<HashMap<String, Arc<Budgets>>>,
+    /// Whether tables are on: the setting in the database, unless the
+    /// operator keeps them off (`--no-tables`).
+    tables_on: AtomicBool,
+    tables: Mutex<Tables>,
     next_session: AtomicU64,
     next_voice: AtomicU64,
 }
+
+/// The key in `meta` of whether tables are on: `on`, or anything else
+/// (and nothing, on a new server) for off.
+pub const TABLES_SETTING: &str = "tables";
 
 fn frame(msg: &ServerMsg) -> Arc<str> {
     serde_json::to_string(msg)
@@ -364,6 +373,8 @@ impl App {
             )
         });
         let icon = db.meta("icon").ok().flatten();
+        let tables_on =
+            !cfg.no_tables && db.meta(TABLES_SETTING).ok().flatten().as_deref() == Some("on");
         let desktop = crate::desktop::scan(&cfg.data_dir.join("desktop"));
         let native =
             crate::desktop::scan_kind(&cfg.data_dir.join("desktop"), crate::desktop::Kind::Native);
@@ -391,6 +402,8 @@ impl App {
             }),
             serial: tokio::sync::Mutex::new(()),
             budgets: Mutex::new(HashMap::new()),
+            tables_on: AtomicBool::new(tables_on),
+            tables: Mutex::new(Tables::default()),
             next_session: AtomicU64::new(1),
             next_voice: AtomicU64::new(1),
         }
@@ -436,6 +449,7 @@ impl App {
     }
 
     pub fn server_info(&self) -> ServerInfo {
+        let tables_on = self.tables_on();
         let hub = self.hub();
         ServerInfo {
             id: self.key.id().to_owned(),
@@ -449,6 +463,11 @@ impl App {
                 .copied()
                 .chain(self.desktop.is_some().then_some("desktop"))
                 .chain(self.native.is_some().then_some("native"))
+                .filter(|f| match *f {
+                    "table" => tables_on,
+                    "table_switch" => !self.cfg.no_tables,
+                    _ => true,
+                })
                 .filter(|f| self.cfg.lists(f))
                 .collect(),
             limits: proto::limits(&self.cfg),
@@ -608,6 +627,7 @@ impl App {
         if !self.voice_leave(session) {
             self.voice.send(voice::Cmd::Leave { session });
         }
+        self.tables_take_off(|_, _, seat| seat.session == session);
         let mut hub = self.hub();
         let Some(removed) = hub.sessions.remove(&session) else {
             return false;
@@ -813,6 +833,9 @@ impl App {
     /// Ends every connection of someone who is no longer a member, after
     /// what is already queued for them and `reason`.
     pub fn close_user(&self, user: &str, reason: Option<&ServerMsg>) {
+        // Off every table at once: the others are told now, not once the
+        // connections have finished closing.
+        self.tables_take_off(|_, _, seat| seat.user == user);
         let reason = reason.map(frame);
         self.tickets.close_user(&self.files, user);
         let mut hub = self.hub();
@@ -1355,6 +1378,141 @@ impl App {
                 }
             }
         }
+    }
+
+    // ---------------------------------------------------------- tables
+
+    pub fn tables_on(&self) -> bool {
+        self.tables_on.load(Ordering::Relaxed)
+    }
+
+    fn tables(&self) -> MutexGuard<'_, Tables> {
+        self.tables.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Tells everyone at the tables in `changes` who sits there now, and
+    /// those taken off that the table is over for them.
+    fn tell_tables(&self, changes: Vec<Change>) {
+        for change in changes {
+            let now = frame(&ServerMsg::Table {
+                id: change.id.clone(),
+                channel: change.channel.clone(),
+                users: change.users(),
+            });
+            let over = frame(&ServerMsg::Table {
+                id: change.id.clone(),
+                channel: change.channel.clone(),
+                users: Vec::new(),
+            });
+            let hub = self.hub();
+            for session in &change.off {
+                if let Some(s) = hub.sessions.get(session) {
+                    s.out.push(over.clone());
+                }
+            }
+            for session in &change.told {
+                if let Some(s) = hub.sessions.get(session) {
+                    s.out.push(now.clone());
+                }
+            }
+        }
+    }
+
+    /// `user` sits down at `id` from `session`. Whether they may see
+    /// `channel` is the caller's to have checked.
+    pub fn table_join(
+        &self,
+        id: &str,
+        channel: &str,
+        user: &str,
+        session: SessionId,
+    ) -> std::result::Result<(), tables::Refused> {
+        let change = self.tables().join(id, channel, user, session)?;
+        self.tell_tables(change.into_iter().collect());
+        Ok(())
+    }
+
+    /// Whether `user` sat at `id` and got up.
+    pub fn table_leave(&self, id: &str, user: &str) -> bool {
+        let change = self.tables().leave(id, user);
+        let left = change.is_some();
+        self.tell_tables(change.into_iter().collect());
+        left
+    }
+
+    /// The channel `id` is bound to, if `user` sits there.
+    pub fn table_of(&self, id: &str, user: &str) -> Option<String> {
+        self.tables().seated(id, user).map(|(channel, _)| channel)
+    }
+
+    /// Passes `data` from `user` to everyone at `id`, the sender included,
+    /// so that all of them have the same order. Not to a connection with
+    /// more than `max_unread` waiting for it: it would rather miss a frame
+    /// than be cut off. False if `user` does not sit there.
+    pub fn table_send(&self, id: &str, user: &str, data: String, max_unread: usize) -> bool {
+        let Some((_, sessions)) = self.tables().seated(id, user) else {
+            return false;
+        };
+        let out = frame(&ServerMsg::TableData {
+            id: id.to_owned(),
+            from: user.to_owned(),
+            data,
+        });
+        let hub = self.hub();
+        for session in sessions {
+            if let Some(s) = hub.sessions.get(&session)
+                && s.out.backlog() <= max_unread
+            {
+                s.out.push(out.clone());
+            }
+        }
+        true
+    }
+
+    /// Takes off every seat for which `off(table, channel, seat)` holds,
+    /// and tells.
+    pub fn tables_take_off(&self, off: impl Fn(&str, &str, &tables::Seat) -> bool) {
+        let changes = self.tables().take_off(off);
+        self.tell_tables(changes);
+    }
+
+    /// After access lists, groups, roles or channels changed: whoever sits
+    /// at a table of a channel they may no longer see, or that is gone, is
+    /// taken off it.
+    pub fn tables_reconcile(&self) {
+        let seats = self.tables().all_seats();
+        let mut gone: HashSet<(String, String)> = HashSet::new();
+        let mut members: HashMap<String, Option<Member>> = HashMap::new();
+        for (id, channel, user) in seats {
+            let member = members
+                .entry(user.clone())
+                .or_insert_with(|| self.db.user(&user).ok().flatten());
+            let may = self.db.channel_exists(&channel).unwrap_or(false)
+                && member
+                    .as_ref()
+                    .is_some_and(|m| self.allowed(m, Perm::View, &channel));
+            if !may {
+                gone.insert((id, user));
+            }
+        }
+        if !gone.is_empty() {
+            self.tables_take_off(|id, _, seat| gone.contains(&(id.to_owned(), seat.user.clone())));
+        }
+    }
+
+    /// Tables were switched on or off (the setting is already written).
+    /// Off ends every table at once, and everyone at one is told; on
+    /// starts from none. Everyone is told what the server can do now.
+    pub fn tables_switched(&self, on: bool) {
+        let on = on && !self.cfg.no_tables;
+        self.tables_on.store(on, Ordering::Relaxed);
+        if !on {
+            let changes = self.tables().clear();
+            self.tell_tables(changes);
+        }
+        self.broadcast(&ServerMsg::Server {
+            server: self.server_info(),
+        });
     }
 
     pub fn shutdown(&self) {

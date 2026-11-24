@@ -1,6 +1,7 @@
 //! The program as a person uses it, from the outside: a real server, the
 //! real binary in a window on a (virtual) display, keys pressed into it,
-//! and a second participant made of the core, who checks what arrives.
+//! and a second participant made of the core, who checks what arrives
+//! and plays pool against it with the game host the program uses.
 //!
 //! It needs a display with a window manager and `xdotool`, so it is not
 //! part of `cargo test`: run `./e2e.sh`, which sets those up.
@@ -18,6 +19,7 @@ use schatter_audio::{FRAME, MonoDecoder, VoiceEncoder, purity};
 use schatter_core::voice::{Call, Source, TrackId, TrackKind, VideoCodec, VoiceEvent};
 use schatter_core::wire::{Action, ChannelKind, Frame, Message};
 use schatter_core::{Event, Identity, Options, Session, State};
+use schatter_game::{GameHandle, Inlet, Input, Link, POOL, POOL_SHA256, Setup, input};
 use schatter_server::Server;
 use schatter_server::config::Config;
 use schatter_video::{Decoder, Encoder, Picture};
@@ -135,6 +137,16 @@ impl App {
         }
     }
 
+    /// Whether a line that `fits` was printed, without waiting for one.
+    fn saw(&mut self, fits: impl Fn(&str) -> bool) -> Option<String> {
+        while let Ok(line) = self.lines.try_recv() {
+            println!("  app: {line}");
+            self.seen.push(line);
+        }
+        let at = self.seen.iter().position(|l| fits(l))?;
+        Some(self.seen.remove(at))
+    }
+
     /// What was printed since the last call, kept from `expect` too.
     fn take(&mut self) -> Vec<String> {
         while let Ok(line) = self.lines.try_recv() {
@@ -209,6 +221,35 @@ struct Bot {
     seed: u32,
     held: std::collections::VecDeque<(Vec<u8>, u64)>,
     spoken: u64,
+    /// The table it sits at, and the game there once two sit at it.
+    table: Option<String>,
+    game: Option<BotGame>,
+}
+
+/// The bot's game: the same host and module as the program's.
+struct BotGame {
+    handle: GameHandle,
+    inlet: Inlet,
+    sealed: tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+    seat: u32,
+    /// What its game said, in order: "settled <n> <hash>" and the like.
+    logs: Vec<String>,
+}
+
+/// What the bot's game sends, to be sent on its session.
+struct ToSession(tokio::sync::mpsc::UnboundedSender<Vec<u8>>);
+
+impl Link for ToSession {
+    fn send(&mut self, _from: &str, sealed: Vec<u8>) {
+        let _ = self.0.send(sealed);
+    }
+}
+
+async fn next_sealed(game: &mut Option<BotGame>) -> Option<Vec<u8>> {
+    match game {
+        Some(game) => game.sealed.recv().await,
+        None => std::future::pending().await,
+    }
 }
 
 const BOT_TONE: f32 = 600.0;
@@ -232,11 +273,69 @@ impl Bot {
             screen_ready: false,
             keyframe: true,
             ticks: 0,
+            table: None,
+            game: None,
             rough: false,
             seed: 12_345,
             held: std::collections::VecDeque::new(),
             spoken: 0,
         }
+    }
+
+    /// Starts its game at the table once two sit there, as the program
+    /// does: the first two are the seats.
+    fn start_game(&mut self, me: &Identity, users: &[String]) {
+        let seats: Vec<String> = users.iter().take(2).cloned().collect();
+        let seat = seats.iter().position(|u| u == me.id()).unwrap() as u32;
+        let (tx, sealed) = tokio::sync::mpsc::unbounded_channel();
+        let setup = Setup {
+            wasm: Arc::from(POOL),
+            server: self.session.server_id().to_owned(),
+            table: self.table.clone().unwrap(),
+            seats,
+            locals: vec![(seat, me.clone())],
+        };
+        let handle = GameHandle::spawn(setup, move |_| Box::new(ToSession(tx)));
+        self.game = Some(BotGame {
+            inlet: handle.inlet(),
+            handle,
+            sealed,
+            seat,
+            logs: Vec::new(),
+        });
+    }
+
+    /// Whether its game waits for it to shoot.
+    fn to_shoot(&self) -> bool {
+        self.game
+            .as_ref()
+            .and_then(|g| g.handle.newest())
+            .is_some_and(|p| p.your_turn)
+    }
+
+    /// A shot at full power, with keys, as a person would.
+    fn shoot(&self) {
+        let game = self.game.as_ref().unwrap();
+        let key = |key| Input {
+            kind: input::KEY,
+            x: 0,
+            y: 0,
+            key,
+        };
+        for _ in 0..8 {
+            game.handle.input(key(input::UP_KEY));
+        }
+        game.handle.input(key(input::SPACE));
+    }
+
+    /// The hash its game said after shot `n`.
+    fn settled(&self, n: u32) -> Option<String> {
+        let prefix = format!("settled {n} ");
+        self.game
+            .as_ref()?
+            .logs
+            .iter()
+            .find_map(|l| l.strip_prefix(&prefix).map(str::to_owned))
     }
 
     async fn run(&mut self, time: Duration) {
@@ -246,6 +345,14 @@ impl Bot {
             tokio::select! {
                 _ = tokio::time::sleep_until(end) => return,
                 event = self.session.next() => match event {
+                    // What arrives at the table goes to its game.
+                    Some(Event::Frame(Frame::TableData { id, from, bytes, .. })) => {
+                        if self.table.as_deref() == Some(id.as_str())
+                            && let Some(game) = &self.game
+                        {
+                            game.inlet.deliver(&from, bytes);
+                        }
+                    }
                     Some(Event::Frame(frame)) => {
                         if !self.call.as_ref().is_some_and(|call| call.signal(&frame)) {
                             self.state.apply(&frame);
@@ -284,7 +391,24 @@ impl Bot {
                         self.connected = false;
                     }
                 },
-                _ = tick.tick() => self.produce(),
+                Some(sealed) = next_sealed(&mut self.game) => {
+                    if let Some(table) = &self.table {
+                        self.session.table_send(table, &sealed).await.unwrap();
+                    }
+                }
+                _ = tick.tick() => {
+                    self.produce();
+                    if let Some(game) = &mut self.game {
+                        for event in game.handle.events() {
+                            if let schatter_game::Event::Log { text, .. } = event {
+                                println!("  bot game: {text}");
+                                game.logs.push(text);
+                            } else {
+                                println!("  bot game: {event:?}");
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -552,6 +676,81 @@ async fn the_program_from_the_outside() {
     .await;
     screenshot("2-text");
 
+    // ---- pool for two at this window: two games on the game thread, in
+    // lockstep, each saying the hash of its table after every shot
+    xdotool(&["key", "ctrl+shift+p"]);
+    app.expect(&mut bot, "a game of pool", |l| {
+        l == "TRACE game started pool hot-seat"
+    })
+    .await;
+    for shot in 1..=2 {
+        let turn = app
+            .expect(&mut bot, "someone's turn", |l| {
+                l.starts_with("TRACE game turn seat=")
+            })
+            .await;
+        // The window draws what the game thread drew a moment later.
+        bot.run(Duration::from_millis(500)).await;
+        screenshot(&format!("8-pool-shot-{shot}"));
+        // The second shot without sound.
+        if shot == 2 {
+            xdotool(&["key", "ctrl+shift+k"]);
+            app.expect(&mut bot, "game sounds off", |l| {
+                l == "TRACE game sounds off"
+            })
+            .await;
+        }
+        // Full power for the break, then the pointer's aim as it is.
+        for _ in 0..8 {
+            xdotool(&["key", "Up"]);
+        }
+        xdotool(&["key", "space"]);
+        // The cue is heard as the shot is played, loud at full power, and
+        // then the break's klack. The second shot goes where that player's
+        // cue points: from the head spot, as it happens, straight into the
+        // corner pocket. With sounds off, nothing is heard.
+        let off = if shot == 2 { " off" } else { "" };
+        let cue = format!("TRACE game sound cue 1000{off}");
+        app.expect(&mut bot, "the cue's sound", |l| l == cue).await;
+        app.expect(&mut bot, "what the cue ball met", |l| {
+            let met = if shot == 1 {
+                l.starts_with("TRACE game sound ball ")
+            } else {
+                l.starts_with("TRACE game sound ") && !l.starts_with("TRACE game sound cue ")
+            };
+            met && l.ends_with(off)
+        })
+        .await;
+        let mut hashes = Vec::new();
+        for seat in 0..2 {
+            let line = app
+                .expect(&mut bot, "the table after the shot", |l| {
+                    l.starts_with(&format!("TRACE game log seat={seat} settled {shot} "))
+                })
+                .await;
+            hashes.push(line.rsplit(' ').next().unwrap().to_owned());
+        }
+        assert_eq!(hashes[0], hashes[1], "the two games differ after {turn}");
+    }
+    bot.run(Duration::from_millis(500)).await;
+    screenshot("9-pool-after-two-shots");
+    xdotool(&["key", "ctrl+shift+k"]);
+    app.expect(&mut bot, "game sounds on", |l| l == "TRACE game sounds on")
+        .await;
+    xdotool(&["key", "ctrl+shift+p"]);
+    app.expect(&mut bot, "the game closed", |l| l == "TRACE game closed")
+        .await;
+    // The line to write in has the focus again.
+    xdotool(&["type", "--delay", "20", "back from pool"]);
+    xdotool(&["key", "Return"]);
+    bot.wait("a message after the game", |f| match f {
+        Frame::Message { m } if m.author == mo && m.content == "back from pool" => Some(()),
+        _ => None,
+    })
+    .await;
+
+    // ---- pool over the server
+    pool_at_a_table(&mut app, &mut bot, &olivia, &mo, &general).await;
     // ---- an ephemeral message both ways, with a file in pieces, kept by
     // nobody
     let data: Vec<u8> = (0..300 * 1024u32).map(|i| (i * 7 % 251) as u8).collect();
@@ -1204,4 +1403,223 @@ async fn app_expect_alone(app: &mut App, what: &str, fits: impl Fn(&str) -> bool
         assert!(Instant::now() < deadline, "the program never said: {what}");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// Pool between the program and the bot over the server: tables on, an
+/// invitation from the bot that the program joins from the channel, shots
+/// from both until each has shot, the same hash on both sides after every
+/// one; tables switched off by the owner mid-game, which the program says
+/// and survives; and an invitation from the program that the bot reads and
+/// joins.
+async fn pool_at_a_table(app: &mut App, bot: &mut Bot, olivia: &Identity, mo: &str, general: &str) {
+    app.forget();
+    bot.session.act(&Action::Tables { on: true }).await.unwrap();
+    app.expect(bot, "tables on", |l| l == "TRACE tables on")
+        .await;
+
+    // Olivia sits down at a table and invites the channel.
+    let table = format!("e2etable{:024x}", std::process::id());
+    bot.session.table_join(&table, general).await.unwrap();
+    bot.table = Some(table.clone());
+    bot.wait("Olivia at her table", |f| match f {
+        Frame::Table { id, users, .. } if *id == table && users.len() == 1 => Some(()),
+        _ => None,
+    })
+    .await;
+    let meta = serde_json::json!({"game": {"v": 1, "name": "Pool", "wasm": POOL_SHA256.trim(),
+        "table": table, "channel": general, "seats": 2}})
+    .to_string();
+    bot.session
+        .say(
+            general,
+            "Olivia invites you to a game of pool (2 players).",
+            Some(&meta),
+        )
+        .await
+        .unwrap();
+    app.expect(bot, "the invitation", |l| {
+        l == format!("TRACE invitation pool from Olivia table={table}")
+    })
+    .await;
+    bot.run(Duration::from_millis(300)).await;
+    screenshot("10-invitation");
+
+    // Mo joins from it; both games start, Olivia's at seat 0.
+    xdotool(&["key", "ctrl+shift+g"]);
+    app.expect(bot, "the game at the table", |l| {
+        l == "TRACE game started pool table seat=1"
+    })
+    .await;
+    let users = bot
+        .wait("both at the table", |f| match f {
+            Frame::Table { id, users, .. } if *id == table && users.len() == 2 => {
+                Some(users.clone())
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(users, [olivia.id(), mo]);
+    bot.start_game(olivia, &users);
+    assert_eq!(bot.game.as_ref().unwrap().seat, 0);
+
+    // Shots, from whoever is to shoot, until each has shot at least once.
+    let mut shooters = Vec::new();
+    for shot in 1..=6u32 {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let whose = loop {
+            if bot.to_shoot() {
+                break 0;
+            }
+            if app.saw(|l| l == "TRACE game turn seat=1").is_some() {
+                break 1;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "nobody's turn before shot {shot}"
+            );
+            bot.run(Duration::from_millis(100)).await;
+        };
+        shooters.push(whose);
+        // The window draws what the game thread drew a moment later.
+        bot.run(Duration::from_millis(300)).await;
+        if whose == 0 {
+            bot.shoot();
+        } else {
+            for _ in 0..8 {
+                xdotool(&["key", "Up"]);
+            }
+            xdotool(&["key", "space"]);
+        }
+        let line = app
+            .expect(bot, "the program's table after the shot", |l| {
+                l.starts_with(&format!("TRACE game log seat=1 settled {shot} "))
+            })
+            .await;
+        let theirs = line.rsplit(' ').next().unwrap().to_owned();
+        bot.until("the bot's table after the shot", |bot| {
+            bot.settled(shot).is_some()
+        })
+        .await;
+        assert_eq!(
+            bot.settled(shot).unwrap(),
+            theirs,
+            "the games differ after shot {shot}"
+        );
+        println!("  shot {shot} by seat {whose}: both at {theirs}");
+        if shot >= 3 && shooters.contains(&0) && shooters.contains(&1) {
+            break;
+        }
+    }
+    assert!(
+        shooters.contains(&0) && shooters.contains(&1),
+        "{shooters:?}"
+    );
+    screenshot("11-pool-over-the-server");
+
+    // The owner switches tables off mid-game: the program says so, and
+    // goes on as before.
+    app.forget();
+    bot.session
+        .act(&Action::Tables { on: false })
+        .await
+        .unwrap();
+    app.expect(bot, "the game ended", |l| {
+        l.starts_with("TRACE game ended Games were switched off")
+    })
+    .await;
+    app.expect(bot, "tables off", |l| l == "TRACE tables off")
+        .await;
+    bot.wait("the table over for Olivia", |f| match f {
+        Frame::Table { id, users, .. } if *id == table && users.is_empty() => Some(()),
+        _ => None,
+    })
+    .await;
+    bot.game = None;
+    bot.table = None;
+    bot.run(Duration::from_millis(300)).await;
+    screenshot("12-tables-off");
+    // Inviting is refused here, in the window, and nothing is sent.
+    xdotool(&["key", "ctrl+shift+o"]);
+    app.expect(bot, "the game closed", |l| l == "TRACE game closed")
+        .await;
+    xdotool(&["key", "ctrl+shift+o"]);
+    bot.run(Duration::from_millis(500)).await;
+    assert!(
+        app.saw(|l| l.starts_with("TRACE table invite")).is_none(),
+        "it invited to a game while tables are off"
+    );
+    xdotool(&["type", "--delay", "20", "still here"]);
+    xdotool(&["key", "Return"]);
+    bot.wait("a message after tables went off", |f| match f {
+        Frame::Message { m } if m.author == mo && m.content == "still here" => Some(()),
+        _ => None,
+    })
+    .await;
+
+    // On again: the program invites, and the bot joins from what it read.
+    bot.session.act(&Action::Tables { on: true }).await.unwrap();
+    app.expect(bot, "tables on again", |l| l == "TRACE tables on")
+        .await;
+    xdotool(&["key", "ctrl+shift+o"]);
+    let invitation = bot
+        .wait("Mo's invitation", |f| match f {
+            Frame::Message { m } if m.author == mo && m.meta.is_some() => Some(m.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(invitation.verified);
+    let meta: serde_json::Value =
+        serde_json::from_str(invitation.meta.as_deref().unwrap()).unwrap();
+    let game = &meta["game"];
+    assert_eq!(game["name"], "Pool");
+    assert_eq!(game["wasm"], POOL_SHA256.trim());
+    assert_eq!(game["channel"], general);
+    assert_eq!(game["seats"], 2);
+    let table = game["table"].as_str().unwrap().to_owned();
+    bot.session.table_join(&table, general).await.unwrap();
+    bot.table = Some(table.clone());
+    let users = bot
+        .wait("both at Mo's table", |f| match f {
+            Frame::Table { id, users, .. } if *id == table && users.len() == 2 => {
+                Some(users.clone())
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(users, [mo, olivia.id()]);
+    bot.start_game(olivia, &users);
+    app.expect(bot, "the program's game at its own table", |l| {
+        l == "TRACE game started pool table seat=0"
+    })
+    .await;
+    // Mo breaks.
+    app.expect(bot, "Mo to break", |l| l == "TRACE game turn seat=0")
+        .await;
+    bot.run(Duration::from_millis(300)).await;
+    for _ in 0..8 {
+        xdotool(&["key", "Up"]);
+    }
+    xdotool(&["key", "space"]);
+    let line = app
+        .expect(bot, "the break settled", |l| {
+            l.starts_with("TRACE game log seat=0 settled 1 ")
+        })
+        .await;
+    bot.until("the bot's table after the break", |bot| {
+        bot.settled(1).is_some()
+    })
+    .await;
+    assert_eq!(bot.settled(1).unwrap(), line.rsplit(' ').next().unwrap());
+    // Mo closes the game: he gets up, and Olivia is told.
+    xdotool(&["key", "ctrl+shift+o"]);
+    app.expect(bot, "the game closed", |l| l == "TRACE game closed")
+        .await;
+    bot.wait("Mo gone from the table", |f| match f {
+        Frame::Table { id, users, .. } if *id == table && users.len() == 1 => Some(()),
+        _ => None,
+    })
+    .await;
+    bot.session.table_leave(&table).await.unwrap();
+    bot.game = None;
+    bot.table = None;
 }

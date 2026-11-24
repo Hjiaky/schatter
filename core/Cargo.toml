@@ -29,5 +29,4 @@ hex = "0.4"
 clap = { version = "4", features = ["derive", "env"] }
 tokio = { version = "1", features = ["rt-multi-thread", "test-util"] }
 opus = "0.4"
-base64 = "0.22"
 tokio-tungstenite = "0.30"
