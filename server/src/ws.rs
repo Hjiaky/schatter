@@ -475,6 +475,11 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Member> {
     };
 
     if claims_ownership {
+        // The link was looked at above and letting someone in is one turn,
+        // so no other login can have used it since. Only `--reset-owner`,
+        // which is another process, can have replaced it in between: then
+        // a newcomer is refused here and has been admitted above (see
+        // "Known gaps" in the architecture document).
         if !app
             .db
             .claim_ownership(user, claim.as_deref().unwrap_or_default())?

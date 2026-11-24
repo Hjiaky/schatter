@@ -1230,6 +1230,81 @@ async fn a_lost_owner_key_is_replaced_with_the_data_directory() {
         .await;
 }
 
+/// Letting someone in is one turn, from the look at the claim link to the
+/// row that makes them the owner. Were it not, whoever comes second would
+/// be refused as the owner after they were written down as a member, and
+/// stay one whom nobody invited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_who_present_the_claim_link_at_once_leave_one_owner_and_no_member() {
+    let server = start(&["--max-connects-per-minute=0"]).await;
+    let cfg = Config::parse_from([
+        "schatter".to_owned(),
+        format!("--data-dir={}", server.dir.display()),
+    ]);
+    let host = server.addr.to_string();
+    let mut token = server.claim.clone();
+    for round in 0..5 {
+        // Everyone gets as far as the challenge, then all answer together.
+        let mut ready_to_claim = Vec::new();
+        for n in 0..12 {
+            let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{}/ws", server.addr))
+                .await
+                .unwrap();
+            let key = new_key();
+            let mut client = Client {
+                ws,
+                id: hex::encode(key.verifying_key().to_bytes()),
+                key,
+                server_id: String::new(),
+            };
+            let nonce = auth::random_hex::<32>();
+            client.send(json!({"t": "hello", "nonce": nonce})).await;
+            let challenge = client.recv().await;
+            let server_id = challenge["server"]["id"].as_str().unwrap();
+            let server_nonce = challenge["nonce"].as_str().unwrap();
+            let sig = client.sign(&auth::auth_payload(server_id, &host, server_nonce));
+            let claim = json!({
+                "t": "auth", "user": client.id, "sig": sig, "name": format!("Eve {n}"),
+                "host": host, "claim": token,
+            });
+            ready_to_claim.push((client, claim));
+        }
+        let together = std::sync::Arc::new(tokio::sync::Barrier::new(ready_to_claim.len()));
+        let claims = ready_to_claim.into_iter().map(|(mut client, claim)| {
+            let together = together.clone();
+            tokio::spawn(async move {
+                together.wait().await;
+                client.send(claim).await;
+                let verdict = client.recv().await;
+                (client, verdict)
+            })
+        });
+        let answered: Vec<(Client, Value)> = futures_util::future::join_all(claims)
+            .await
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+
+        let owners = answered.iter().filter(|(_, v)| v["t"] == "ready").count();
+        assert_eq!(owners, 1, "round {round}");
+        for (client, verdict) in answered {
+            if verdict["t"] == "ready" {
+                assert_eq!(verdict["me"]["role"], "owner", "round {round}");
+                continue;
+            }
+            assert_eq!(verdict["code"], "forbidden", "round {round}: {verdict}");
+            let join = Join {
+                name: "Eve",
+                ..Default::default()
+            };
+            let (_, verdict) = Client::connect(&server, client.key.clone(), join).await;
+            assert_eq!(verdict["code"], "invite_required", "round {round}");
+        }
+
+        token = schatter_server::reset_owner(&cfg).unwrap();
+    }
+}
+
 #[tokio::test]
 async fn open_servers_take_in_new_people_slowly() {
     let server = start(&["--open"]).await;
