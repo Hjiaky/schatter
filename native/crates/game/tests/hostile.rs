@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use schatter_core::Identity;
 use schatter_game::seal::{self, Context};
-use schatter_game::table::{GameHandle, Loopback, Setup};
+use schatter_game::table::{EVENTS, GameHandle, Loopback, Setup};
 use schatter_game::{Event, Game, POOL, Shape, ends};
 use sha2::Digest;
 
@@ -606,6 +606,39 @@ fn messages_that_are_not_right_are_refused_and_the_game_goes_on() {
         assert!(Instant::now() < deadline, "the thread did not end");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn the_end_of_a_game_is_not_lost_in_a_crowd_of_events() {
+    let t = table();
+    t.alive();
+    let inlet = t.handle.inlet();
+    // Twice as many refusals as the window's queue of events holds, and
+    // nobody looking at it.
+    let deliver = |bytes: Vec<u8>| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !inlet.deliver(t.other.id(), bytes.clone()) {
+            assert!(Instant::now() < deadline, "the queue never drained");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    for _ in 0..2 * EVENTS {
+        deliver(vec![7; 200]);
+    }
+    // Then a message from further on: the game stops, and says why.
+    deliver(seal::seal(&t.context, &t.other, 9, &[1]));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while t.handle.running() {
+        assert!(Instant::now() < deadline, "the thread did not end");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let events = t.handle.events();
+    assert!(events.len() <= EVENTS + 2, "{}", events.len());
+    assert!(
+        matches!(events.last(), Some(Event::Stopped(why)) if why.contains("lost")),
+        "{events:?}"
+    );
+    assert!(t.handle.events().is_empty());
 }
 
 #[test]

@@ -621,7 +621,9 @@ threads, 8 screens on the stage, 64 voices in the mixer, 16 frames waiting
 between a media thread and the connection, 1024 updates between the
 connection and the window (when they are not taken, frames wait and the
 core stops reading: a flood stays at the server's end), one game thread
-with a queue of 256 in and 64 events out (dropped when full), 64 sealed
+with a queue of 256 in and 64 events out (dropped when full; the line
+that says a game finished, and the one that says it stopped, are kept
+aside and never dropped), 64 sealed
 messages between the game thread and the connection (dropped when full),
 and one table at a time. The voice gate holds
 30 ms of sound and a fixed state of a few kilobytes per call, starts no

@@ -25,7 +25,8 @@ use crate::shapes::Shape;
 
 /// Commands and messages waiting for the game thread, at most.
 pub const QUEUE: usize = 256;
-/// Events waiting for the window, at most; more are dropped.
+/// Events waiting for the window, at most; more are dropped, except the
+/// end of the game (see [`Ending`]).
 pub const EVENTS: usize = 64;
 /// Frames a second at most.
 const FRAME: Duration = Duration::from_millis(16);
@@ -117,7 +118,33 @@ pub struct GameHandle {
     inlet: Inlet,
     newest: Arc<Mutex<Option<Arc<Picture>>>>,
     events: Receiver<Event>,
+    ending: Ending,
     stop: Arc<AtomicBool>,
+}
+
+/// How a game ended, kept aside from the other events: a crowd of
+/// refusals or log lines that fills their queue must not take away the
+/// line that says the game is over, or the window would show a game that
+/// no longer moves and not say why. A game finishes once and stops once,
+/// so this holds two at most.
+#[derive(Clone, Default)]
+struct Ending(Arc<Mutex<Vec<Event>>>);
+
+impl Ending {
+    fn keep(&self, event: Event) {
+        if let Ok(mut ends) = self.0.lock()
+            && ends.len() < 2
+        {
+            ends.push(event);
+        }
+    }
+
+    fn take(&self) -> Vec<Event> {
+        self.0
+            .lock()
+            .map(|mut ends| std::mem::take(&mut *ends))
+            .unwrap_or_default()
+    }
 }
 
 impl GameHandle {
@@ -129,12 +156,14 @@ impl GameHandle {
         let inlet = Inlet(tx);
         let link = link(inlet.clone());
         let newest = Arc::new(Mutex::new(None));
+        let ending = Ending::default();
         let stop = Arc::new(AtomicBool::new(false));
         let thread = Thread {
             setup,
             link,
             rx,
             events: events_tx,
+            ending: ending.clone(),
             newest: newest.clone(),
             stop: stop.clone(),
         };
@@ -145,6 +174,7 @@ impl GameHandle {
             inlet,
             newest,
             events,
+            ending,
             stop,
         };
         if spawned.is_err() {
@@ -168,8 +198,12 @@ impl GameHandle {
         self.newest.lock().ok().and_then(|p| p.clone())
     }
 
+    /// What happened since the last look: what fitted in the queue, then
+    /// how the game ended, if it has.
     pub fn events(&self) -> Vec<Event> {
-        self.events.try_iter().collect()
+        let mut events: Vec<Event> = self.events.try_iter().collect();
+        events.append(&mut self.ending.take());
+        events
     }
 
     /// Whether the thread is still there.
@@ -263,13 +297,19 @@ struct Thread {
     link: Box<dyn Link>,
     rx: Receiver<Cmd>,
     events: SyncSender<Event>,
+    ending: Ending,
     newest: Arc<Mutex<Option<Arc<Picture>>>>,
     stop: Arc<AtomicBool>,
 }
 
 impl Thread {
     fn event(&self, event: Event) {
-        let _ = self.events.try_send(event);
+        match event {
+            Event::Finished(_) | Event::Stopped(_) => self.ending.keep(event),
+            _ => {
+                let _ = self.events.try_send(event);
+            }
+        }
     }
 
     fn run(mut self) {
