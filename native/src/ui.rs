@@ -316,6 +316,16 @@ impl Server {
         self.ephemeral.iter_mut().find(|e| e.id == id)
     }
 
+    /// The file `file` of the message `id` by `author`: its bytes are only
+    /// ever its author's, whoever reuses the id later.
+    pub fn eph_file(&mut self, id: &str, author: &str, file: usize) -> Option<&mut EphFile> {
+        self.ephemeral
+            .iter_mut()
+            .find(|e| e.id == id && e.author == author)?
+            .files
+            .get_mut(file)
+    }
+
     /// The peer of a conversation between two, if `channel` is one.
     pub fn dm_peer(&self, channel: &str) -> Option<String> {
         self.state
@@ -828,7 +838,7 @@ impl Client {
         self.active = Some(key);
         self.menu = None;
         self.focused = false;
-        self.after_ready();
+        self.after_ready(cx);
         self.load_draft(cx);
         cx.notify();
     }
@@ -952,7 +962,7 @@ impl Client {
                     });
                 }
                 if self.active.as_deref() == Some(server.as_str()) {
-                    self.after_ready();
+                    self.after_ready(cx);
                 }
                 self.tables_now(&server);
             }
@@ -1054,6 +1064,7 @@ impl Client {
             Update::EphFile {
                 server,
                 id,
+                author,
                 file,
                 data,
             } => {
@@ -1067,8 +1078,9 @@ impl Client {
                 let trace = self.trace;
                 if let Some(f) = self
                     .server_mut(&server)
-                    .and_then(|s| s.eph_mut(&id))
-                    .and_then(|e| e.files.get_mut(file))
+                    .and_then(|s| s.eph_file(&id, &author, file))
+                    // Once whole it stays what it was.
+                    && f.data.is_none()
                 {
                     f.got = f.size;
                     if held.saturating_add(data.len()) > EPH_BYTES {
@@ -1085,13 +1097,13 @@ impl Client {
             Update::EphGot {
                 server,
                 id,
+                author,
                 file,
                 got,
             } => {
                 if let Some(f) = self
                     .server_mut(&server)
-                    .and_then(|s| s.eph_mut(&id))
-                    .and_then(|e| e.files.get_mut(file))
+                    .and_then(|s| s.eph_file(&id, &author, file))
                 {
                     f.got = got.min(f.size);
                 }
@@ -1100,13 +1112,14 @@ impl Client {
             Update::EphBroken {
                 server,
                 id,
+                author,
                 file,
                 why,
             } => {
                 if let Some(f) = self
                     .server_mut(&server)
-                    .and_then(|s| s.eph_mut(&id))
-                    .and_then(|e| e.files.get_mut(file))
+                    .and_then(|s| s.eph_file(&id, &author, file))
+                    && f.data.is_none()
                 {
                     f.error = Some(t(match why {
                         crate::net::EphWhy::Damaged => "chat.eph.damaged",
@@ -1148,7 +1161,7 @@ impl Client {
     }
 
     /// What is on screen after a server said what is there.
-    fn after_ready(&mut self) {
+    fn after_ready(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.active.clone() else {
             return;
         };
@@ -1170,7 +1183,7 @@ impl Client {
                 .map(|c| c.id.clone());
         }
         if let Some(channel) = self.server(&key).and_then(|s| s.selected.clone()) {
-            self.select(channel);
+            self.select(channel, cx);
         } else {
             self.rows = std::rc::Rc::new(Vec::new());
             self.rows_for = None;
@@ -1589,7 +1602,7 @@ impl Client {
         }
         if active {
             if changed.all {
-                self.after_ready();
+                self.after_ready(cx);
             } else if (changed.messages
                 || changed.members
                 || matches!(
@@ -1684,7 +1697,7 @@ impl Client {
         self.servers.retain(|s| s.key != key);
         if self.active.as_deref() == Some(key) {
             self.active = self.servers.first().map(|s| s.key.clone());
-            self.after_ready();
+            self.after_ready(cx);
         }
         self.dialog = None;
         cx.notify();
@@ -2189,7 +2202,7 @@ impl Render for Client {
                 this.next_field(window, cx);
             }))
             .on_action(cx.listener(|this, _: &NextChannel, _, cx| {
-                this.next_channel();
+                this.next_channel(cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &NextServer, _, cx| this.next_server(cx)))
@@ -2500,4 +2513,38 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Cancel, None),
         KeyBinding::new("ctrl-q", Quit, None),
     ]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_files_of_an_ephemeral_message_are_only_its_authors() {
+        let mut s = Server::new("https://s".into(), String::new());
+        s.ephemeral.push(EphItem {
+            id: "x".into(),
+            channel: "c".into(),
+            author: "alice".into(),
+            content: String::new(),
+            at: 0,
+            until: Instant::now(),
+            files: vec![EphFile {
+                name: "key.bin".into(),
+                size: 1,
+                spoiler: false,
+                got: 0,
+                data: None,
+                error: None,
+            }],
+            mine: false,
+            to: None,
+            sending: false,
+            failed: None,
+        });
+        // Mallory reusing Alice's id once her transfer ended.
+        assert!(s.eph_file("x", "mallory", 0).is_none());
+        assert!(s.eph_file("x", "alice", 0).is_some());
+        assert!(s.eph_file("x", "alice", 1).is_none());
+    }
 }

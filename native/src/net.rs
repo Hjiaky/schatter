@@ -476,9 +476,12 @@ pub enum Update {
     },
     /// A file of an ephemeral message is whole and is what its author
     /// signed. Held in memory only.
+    /// `author` signed the message, which with `id` names it: an id can
+    /// come again from someone else once a transfer ended.
     EphFile {
         server: Key,
         id: String,
+        author: String,
         file: usize,
         data: Arc<Vec<u8>>,
     },
@@ -487,6 +490,7 @@ pub enum Update {
     EphGot {
         server: Key,
         id: String,
+        author: String,
         file: usize,
         got: u64,
     },
@@ -494,6 +498,7 @@ pub enum Update {
     EphBroken {
         server: Key,
         id: String,
+        author: String,
         file: usize,
         why: EphWhy,
     },
@@ -785,8 +790,9 @@ struct Worker {
     picture_tx: mpsc::UnboundedSender<(Wanted, Option<fetch::Picture>)>,
     picture_rx: mpsc::UnboundedReceiver<(Wanted, Option<fetch::Picture>)>,
     sending: BTreeMap<u64, Sending>,
-    /// Ephemeral files on their way in (with what they will hold), and out.
-    eph_in: HashMap<(Key, String), (Incoming, u64)>,
+    /// Ephemeral files on their way in (with what they will hold and who
+    /// sent them), and out.
+    eph_in: HashMap<(Key, String), (Incoming, u64, String)>,
     eph_held: u64,
     eph_out: HashMap<(Key, String), EphOut>,
     /// The picture of this person, as it goes to servers (base64).
@@ -1375,7 +1381,7 @@ impl Worker {
                     Frame::EphEnd { id, .. } => {
                         let k = (server.clone(), id.clone());
                         self.eph_out.remove(&k);
-                        if let Some((_, total)) = self.eph_in.remove(&k) {
+                        if let Some((_, total, _)) = self.eph_in.remove(&k) {
                             self.eph_held = self.eph_held.saturating_sub(total);
                         }
                     }
@@ -2376,6 +2382,7 @@ impl Worker {
             self.tell(Update::EphGot {
                 server: server.clone(),
                 id: id.to_owned(),
+                author: self.identity.id().to_owned(),
                 file,
                 got,
             });
@@ -2430,7 +2437,8 @@ impl Worker {
             && self.eph_in.len() < EPH_TRANSFERS
             && !self.eph_in.contains_key(&k);
         if room {
-            self.eph_in.insert(k, (Incoming::new(files), total));
+            self.eph_in
+                .insert(k, (Incoming::new(files), total, author.to_owned()));
             self.eph_held += total;
             return;
         }
@@ -2438,6 +2446,7 @@ impl Worker {
             self.tell(Update::EphBroken {
                 server: server.clone(),
                 id: id.to_owned(),
+                author: author.to_owned(),
                 file,
                 why: EphWhy::TooMuch,
             });
@@ -2446,7 +2455,7 @@ impl Worker {
 
     fn eph_piece(&mut self, server: &Key, id: &str, file: u32, at: u64, data: &str) {
         let k = (server.clone(), id.to_owned());
-        let Some((incoming, total)) = self.eph_in.get_mut(&k) else {
+        let Some((incoming, total, author)) = self.eph_in.get_mut(&k) else {
             return;
         };
         let update = match incoming.take(file, at, data) {
@@ -2455,6 +2464,7 @@ impl Worker {
                 Update::EphGot {
                     server: server.clone(),
                     id: id.to_owned(),
+                    author: author.clone(),
                     file,
                     got: incoming.got(file),
                 }
@@ -2462,12 +2472,14 @@ impl Worker {
             Ok(Piece::Whole { file, data }) => Update::EphFile {
                 server: server.clone(),
                 id: id.to_owned(),
+                author: author.clone(),
                 file,
                 data: Arc::new(data),
             },
             Err((file, broken)) => Update::EphBroken {
                 server: server.clone(),
                 id: id.to_owned(),
+                author: author.clone(),
                 file,
                 why: match broken {
                     Broken::OutOfOrder => EphWhy::Damaged,
@@ -2486,7 +2498,7 @@ impl Worker {
     /// What was on its way to or from `server` is not coming.
     fn eph_forget(&mut self, server: &Key) {
         let mut freed = 0u64;
-        self.eph_in.retain(|(s, _), (_, total)| {
+        self.eph_in.retain(|(s, _), (_, total, _)| {
             let keep = s != server;
             if !keep {
                 freed += *total;
