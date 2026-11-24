@@ -23,7 +23,7 @@ export type Dialog =
   | { kind: 'add-server' }
   | { kind: 'invite'; conn: ServerConn }
   | { kind: 'create-channel'; conn: ServerConn; channelKind: ChannelKind }
-  | { kind: 'rename-server'; conn: ServerConn }
+  | { kind: 'server-settings'; conn: ServerConn }
   | { kind: 'moderate'; conn: ServerConn; user: string; action: 'timeout' | 'kick' | 'ban' }
   | { kind: 'moderation'; conn: ServerConn }
   | { kind: 'notifications'; conn: ServerConn }

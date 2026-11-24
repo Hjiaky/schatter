@@ -267,7 +267,7 @@
               class="menu-item"
               role="menuitem"
               data-testid="menu-rename"
-              onclick={() => menu(() => (app.dialog = { kind: 'rename-server', conn }))}
+              onclick={() => menu(() => (app.dialog = { kind: 'server-settings', conn }))}
             >
               {t('sidebar.menu.serverSettings')}
             </button>

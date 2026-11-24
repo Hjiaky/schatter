@@ -36,7 +36,7 @@
     untrack(() => {
       error = null;
       copied = false;
-      text = d?.kind === 'rename-server' ? d.conn.name : '';
+      text = d?.kind === 'server-settings' ? d.conn.name : '';
       if (d?.kind === 'create-channel') kind = d.channelKind;
       if (d?.kind === 'invite') {
         // A link that never expires is a standing door; a week is the default.
@@ -65,7 +65,7 @@
   const nameLimit = $derived(
     dialog?.kind === 'create-channel'
       ? limitOf(dialog.conn.info, 'channel_name')
-      : dialog?.kind === 'rename-server'
+      : dialog?.kind === 'server-settings'
         ? limitOf(dialog.conn.info, 'server_name')
         : dialog?.kind === 'groups'
           ? limitOf(dialog.conn.info, 'name')
@@ -85,7 +85,7 @@
 
   function renameServer(e: SubmitEvent) {
     e.preventDefault();
-    if (dialog?.kind !== 'rename-server') return;
+    if (dialog?.kind !== 'server-settings') return;
     const name = cleanName(text);
     if (!name || nameProblem) return;
     dialog.conn.renameServer(name);
@@ -98,7 +98,7 @@
     const input = e.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     input.value = '';
-    if (!file || dialog?.kind !== 'rename-server') return;
+    if (!file || dialog?.kind !== 'server-settings') return;
     try {
       error = null;
       dialog.conn.setIcon(await preparePicture(file, ...dialog.conn.pictureLimits, 'keep'));
@@ -271,7 +271,7 @@
       </div>
     </form>
   </Modal>
-{:else if dialog?.kind === 'rename-server'}
+{:else if dialog?.kind === 'server-settings'}
   <Modal title={t('dialogs.serverSettings.title')} onclose={close}>
     {#if dialog.conn.has('avatar')}
       <div class="field">
