@@ -45,11 +45,7 @@ import {
   type VoiceState,
 } from './protocol';
 import { parseMetaFiles, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
-<<<<<<< HEAD
-import { forgetJson, loadJson, randomHex, saveJson, ulid } from './util';
-=======
-import { formatBytes, loadJson, randomHex, saveJson, ulid } from './util';
->>>>>>> origin/main
+import { forgetJson, formatBytes, loadJson, randomHex, saveJson, ulid } from './util';
 import { t, tn } from './i18n.svelte';
 
 export interface UiMessage extends Message {
