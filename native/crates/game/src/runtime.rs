@@ -47,6 +47,10 @@ pub struct Ends {
     pub fuel: u64,
     pub messages_burst: u32,
     pub messages_per_second: u32,
+    /// Log lines, which go by the clock: a test that plays faster than
+    /// people do would otherwise lose some, and not the same in every game.
+    pub logs_burst: u32,
+    pub logs_per_second: u32,
 }
 
 impl Default for Ends {
@@ -55,6 +59,8 @@ impl Default for Ends {
             fuel: ends::FUEL,
             messages_burst: ends::MESSAGES_BURST,
             messages_per_second: ends::MESSAGES_PER_SECOND,
+            logs_burst: ends::LOGS_BURST,
+            logs_per_second: ends::LOGS_PER_SECOND,
         }
     }
 }
@@ -384,7 +390,7 @@ impl Game {
             outbox: Vec::new(),
             sends: Bucket::new(ends.messages_burst, ends.messages_per_second),
             logs: Vec::new(),
-            log_rate: Bucket::new(ends::LOGS_BURST, ends::LOGS_PER_SECOND),
+            log_rate: Bucket::new(ends.logs_burst, ends.logs_per_second),
             finished: None,
             fault: None,
         };

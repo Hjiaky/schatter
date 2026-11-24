@@ -4,8 +4,10 @@
 //!
 //! It keeps a [`State`] built from what the network thread passes on, and
 //! draws from that. A game, when one is played, is a panel on the right
-//! (`play.rs`), its own thread behind it. Every action has a key, so the program can be driven
-//! (and tested) without a mouse.
+//! (`play.rs`), its own thread behind it: two players at this window, or a
+//! table on the server that someone invited to with a message. Every
+//! action has a key, so the program can be driven (and tested) without a
+//! mouse.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -39,6 +41,8 @@ actions!(
         NextVoice,
         NextField,
         TogglePool,
+        InvitePool,
+        JoinGame,
         Quit
     ]
 );
@@ -67,7 +71,17 @@ enum Row {
         text: SharedString,
         verified: bool,
         edited: bool,
+        /// An invitation to a game, and what can be done about it here.
+        game: Option<RowGame>,
     },
+}
+
+#[derive(Clone, PartialEq)]
+struct RowGame {
+    table: String,
+    channel: String,
+    /// What the row says instead of a button, when there is no joining.
+    note: Option<SharedString>,
 }
 
 pub struct Client {
@@ -102,13 +116,17 @@ pub struct Client {
     /// Whether the line to write in was given the focus since the server
     /// came into view.
     focused: bool,
-    /// A game of pool at this window, and which one it is (a new game
-    /// ends the watch on the one before).
+    /// A game, and which one it is (a new game ends the watch on the one
+    /// before).
     play: Option<Play>,
+    /// Whether a game that came from the network wants the focus.
+    focus_game: bool,
     play_focus: FocusHandle,
     play_count: u64,
     /// Whose turn the window last said it was, for `--trace`.
     play_turn: Option<(Option<u32>, bool)>,
+    /// Whether the server had tables when the window last looked.
+    tables: Option<bool>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -205,9 +223,11 @@ impl Client {
             notice: None,
             focused: false,
             play: None,
+            focus_game: false,
             play_focus: cx.focus_handle(),
             play_count: 0,
             play_turn: None,
+            tables: None,
             _subscriptions: subscriptions,
         };
         if start.go {
@@ -317,11 +337,63 @@ impl Client {
                 self.trace(|| format!("notice {text}"));
                 self.notice = Some((cut(&text, 300).into(), Instant::now()));
             }
+            Update::Game(started) => {
+                let started = *started;
+                self.trace(|| {
+                    format!(
+                        "game started pool table seat={}",
+                        started.seat.map_or(-1, i64::from)
+                    )
+                });
+                let kind = play::Kind::Table {
+                    table: started.table,
+                    seat: started.seat,
+                    seats: started.seats,
+                };
+                self.open_game(Play::new(kind, started.handle), cx);
+            }
+            Update::GameOver { table, why } => {
+                let ends = self
+                    .play
+                    .as_ref()
+                    .is_some_and(|p| p.table() == Some(table.as_str()) && !p.over);
+                if ends {
+                    self.trace(|| format!("game ended {why}"));
+                    if let Some(play) = &mut self.play {
+                        play.end(&why);
+                    }
+                    self.rebuild();
+                }
+            }
         }
         cx.notify();
     }
 
+    /// Says when the server starts or stops having tables; a game at one
+    /// ends with them.
+    fn tables_now(&mut self) {
+        let Some(state) = &self.state else { return };
+        let on = state.server.has("table");
+        if self.tables == Some(on) {
+            return;
+        }
+        self.tables = Some(on);
+        self.trace(|| format!("tables {}", if on { "on" } else { "off" }));
+        // Said in these words even if the table's end came first: it is
+        // the reason.
+        let at_table = self.play.as_ref().is_some_and(|p| p.table().is_some());
+        if !on && at_table {
+            self.trace(|| format!("game ended {}", crate::net::GAMES_OFF));
+            if let Some(play) = &mut self.play {
+                play.end(crate::net::GAMES_OFF);
+            }
+        }
+        // Invitations say whether they can be taken up.
+        self.rebuild();
+    }
+
     fn after_ready(&mut self) {
+        self.tables_now();
         let Some(state) = &self.state else { return };
         self.trace(|| {
             format!(
@@ -382,6 +454,22 @@ impl Client {
             }
             _ => {}
         }
+        if let Frame::Message { m } = &frame
+            && let Some(invitation) = m.meta.as_deref().and_then(play::Invitation::read)
+            && let Some(state) = &self.state
+        {
+            self.trace(|| {
+                format!(
+                    "invitation {} from {} table={}",
+                    invitation.name.to_lowercase(),
+                    state.name_of(&m.author),
+                    invitation.table
+                )
+            });
+        }
+        if matches!(frame, Frame::Server { .. }) {
+            self.tables_now();
+        }
         if changed.all {
             self.after_ready();
         } else if changed.messages && touches(&frame, self.selected.as_deref()) {
@@ -434,7 +522,39 @@ impl Client {
             {
                 rows.push(Row::Older { before: oldest.seq });
             }
+            let tables = state.server.has("table");
+            let at = self
+                .play
+                .as_ref()
+                .filter(|p| !p.over)
+                .and_then(|p| p.table())
+                .map(str::to_owned);
             for m in &log.messages {
+                // Only an invitation its author signed is one: the server
+                // could otherwise invite in anyone's name.
+                let game = m
+                    .meta
+                    .as_deref()
+                    .filter(|_| m.verified)
+                    .and_then(play::Invitation::read)
+                    .map(|invitation| {
+                        let note: Option<SharedString> = if !tables {
+                            Some("Games are switched off on this server.".into())
+                        } else if !invitation.playable() {
+                            Some("This program does not have that game.".into())
+                        } else if m.author == state.me.id {
+                            Some("Your invitation.".into())
+                        } else if at.as_deref() == Some(invitation.table.as_str()) {
+                            Some("You are at this table.".into())
+                        } else {
+                            None
+                        };
+                        RowGame {
+                            table: invitation.table,
+                            channel: invitation.channel,
+                            note,
+                        }
+                    });
                 rows.push(Row::Message {
                     author: cut(&state.name_of(&m.author), 64).into(),
                     colour: colour_of(&m.author),
@@ -442,6 +562,7 @@ impl Client {
                     text: cut(&m.content, 8000).into(),
                     verified: m.verified,
                     edited: m.edit.is_some(),
+                    game,
                 });
             }
         }
@@ -559,39 +680,109 @@ impl Client {
     /// Starts a game of pool for two at this window, or ends the one there
     /// is.
     fn toggle_pool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.play.take().is_some() {
-            self.trace(|| "game closed".into());
-            self.play_turn = None;
-            let composer = self.composer.read(cx).focus_handle(cx);
-            window.focus(&composer);
+        if self.play.is_some() {
+            self.close_game(window, cx);
             return;
         }
         match Play::hot_seat() {
             Ok(play) => {
-                self.play = Some(play);
-                self.play_count += 1;
                 self.trace(|| "game started pool hot-seat".into());
+                self.open_game(play, cx);
                 window.focus(&self.play_focus);
-                let count = self.play_count;
-                // The game draws on its own thread: look at it as often as
-                // the screen is drawn, while it is there.
-                cx.spawn(async move |this, cx| {
-                    loop {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(16))
-                            .await;
-                        let go_on = this
-                            .update(cx, |this, cx| this.look_at_game(count, cx))
-                            .unwrap_or(false);
-                        if !go_on {
-                            return;
-                        }
-                    }
-                })
-                .detach();
             }
             Err(why) => {
                 self.notice = Some((cut(&why, 300).into(), Instant::now()));
+            }
+        }
+    }
+
+    /// Ends the game on screen; one at a table is left.
+    fn close_game(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(play) = self.play.take() {
+            if play.table().is_some() {
+                self.send(Cmd::LeaveTable);
+            }
+            self.trace(|| "game closed".into());
+            self.play_turn = None;
+            let composer = self.composer.read(cx).focus_handle(cx);
+            window.focus(&composer);
+            self.rebuild();
+        }
+    }
+
+    /// Shows `play` in the panel, in place of a game there was.
+    fn open_game(&mut self, play: Play, cx: &mut Context<Self>) {
+        if let Some(old) = self.play.replace(play)
+            && old
+                .table()
+                .is_some_and(|t| Some(t) != self.play.as_ref().and_then(|p| p.table()))
+        {
+            self.send(Cmd::LeaveTable);
+        }
+        self.play_turn = None;
+        self.play_count += 1;
+        self.focus_game = true;
+        let count = self.play_count;
+        // The game draws on its own thread: look at it as often as the
+        // screen is drawn, while it is there.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let go_on = this
+                    .update(cx, |this, cx| this.look_at_game(count, cx))
+                    .unwrap_or(false);
+                if !go_on {
+                    return;
+                }
+            }
+        })
+        .detach();
+        self.rebuild();
+    }
+
+    /// Invites the channel on screen to a game of pool at a table, or
+    /// closes the game there is.
+    fn invite_pool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.play.is_some() {
+            self.close_game(window, cx);
+            return;
+        }
+        let (Some(state), Some(channel)) = (&self.state, self.selected.clone()) else {
+            return;
+        };
+        if !state.server.has("table") {
+            self.notice = Some((
+                "Games with others are switched off on this server.".into(),
+                Instant::now(),
+            ));
+            return;
+        }
+        self.send(Cmd::Invite { channel });
+    }
+
+    /// Joins the game of `table`, from an invitation.
+    fn join_game(&mut self, table: String, channel: String) {
+        if self.play.as_ref().and_then(|p| p.table()) == Some(table.as_str()) {
+            return;
+        }
+        self.trace(|| format!("game joining {table}"));
+        self.send(Cmd::JoinTable { table, channel });
+    }
+
+    /// Joins the newest game in the channel on screen that can be joined.
+    fn join_newest_game(&mut self) {
+        let newest = self.rows.iter().rev().find_map(|row| match row {
+            Row::Message {
+                game: Some(game), ..
+            } if game.note.is_none() => Some((game.table.clone(), game.channel.clone())),
+            _ => None,
+        });
+        match newest {
+            Some((table, channel)) => self.join_game(table, channel),
+            None => {
+                self.notice = Some(("No game to join in this channel.".into(), Instant::now()));
             }
         }
     }
@@ -805,12 +996,23 @@ impl Render for Client {
                 this.toggle_pool(window, cx);
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &InvitePool, window, cx| {
+                this.invite_pool(window, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &JoinGame, _, cx| {
+                this.join_newest_game();
+                cx.notify();
+            }))
             .size_full()
             .flex()
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
             .text_size(px(14.));
 
+        if std::mem::take(&mut self.focus_game) && self.play.is_some() {
+            window.focus(&self.play_focus);
+        }
         if self.state.is_none() {
             self.focused = false;
             return root.child(self.form(cx)).children(self.game_panel(cx));
@@ -999,6 +1201,7 @@ impl Client {
         let Some(state) = &self.state else {
             return div().into_any_element();
         };
+        let tables = state.server.has("table");
         let mut column = div()
             .id("sidebar")
             .w(px(240.))
@@ -1069,24 +1272,23 @@ impl Client {
                 let user = voice.user.clone();
                 let me = user == state.me.id;
                 let speaking = self.levels.get(&user).copied().unwrap_or(0.0) > 0.02;
-                let mut line =
-                    div()
-                        .px_3()
-                        .pl_6()
-                        .py_0p5()
-                        .flex()
-                        .gap_2()
-                        .items_center()
-                        .child(div().size(px(9.)).rounded_full().bg(
-                            if voice.muted || voice.gagged || voice.listen_only {
-                                rgb(DANGER)
-                            } else if speaking {
-                                rgb(ACCENT)
-                            } else {
-                                rgb(0x4a4f5c)
-                            },
-                        ))
-                        .child(SharedString::from(cut(&state.name_of(&user), 64)));
+                let mut line = div()
+                    .px_3()
+                    .pl_6()
+                    .py_0p5()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().size(px(9.)).rounded_full().bg(
+                        if voice.muted || voice.gagged || voice.listen_only {
+                            rgb(DANGER)
+                        } else if speaking {
+                            rgb(ACCENT)
+                        } else {
+                            rgb(0x4a4f5c)
+                        },
+                    ))
+                    .child(SharedString::from(cut(&state.name_of(&user), 64)));
                 if voice.screen && !me && here {
                     let watching = self.watching.as_ref() == Some(&user);
                     line = line.child(
@@ -1214,23 +1416,44 @@ impl Client {
             }
             column = column.child(bar);
         }
-        column
-            .child(div().flex_1())
-            .child(
-                button(
-                    "pool",
-                    if self.play.is_some() {
-                        "Close the game"
-                    } else {
-                        "Play pool (two at this window)"
-                    },
-                    self.play.is_some(),
-                )
-                .text_size(px(12.))
-                .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
-                    window.dispatch_action(Box::new(TogglePool), cx)
-                })),
+        let playing = self.play.is_some();
+        column = column.child(div().flex_1());
+        column = if playing {
+            column.child(
+                button("pool", "Close the game", true)
+                    .text_size(px(12.))
+                    .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
+                        window.dispatch_action(Box::new(TogglePool), cx)
+                    })),
             )
+        } else {
+            column
+                .child(if tables {
+                    button("invite-pool", "Invite this channel to pool", false)
+                        .text_size(px(12.))
+                        .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
+                            window.dispatch_action(Box::new(InvitePool), cx)
+                        }))
+                        .into_any_element()
+                } else {
+                    // Said, not hidden: someone who was invited elsewhere
+                    // should learn why there is no way to play here.
+                    div()
+                        .px_3()
+                        .text_size(px(12.))
+                        .text_color(rgb(DIM))
+                        .child("Games with others are switched off on this server.")
+                        .into_any_element()
+                })
+                .child(
+                    button("pool", "Play pool (two at this window)", false)
+                        .text_size(px(12.))
+                        .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
+                            window.dispatch_action(Box::new(TogglePool), cx)
+                        })),
+                )
+        };
+        column
             .child(
                 button("forget", "Use another server", false)
                     .text_size(px(12.))
@@ -1306,7 +1529,7 @@ impl Client {
                                 ))
                                 .into_any_element()
                         }
-                        Some(row) => message(row).into_any_element(),
+                        Some(row) => message(row, this.clone()).into_any_element(),
                         None => div().into_any_element(),
                     }
                 })
@@ -1383,14 +1606,44 @@ impl Client {
         let area = play.area.clone();
         let (view_w, view_h) = picture.as_ref().map_or((1200, 720), |p| p.view);
         let height = WIDTH * view_h.max(1) as f32 / view_w.max(1) as f32;
-        let status = match (&play.status, &picture) {
-            (Some(status), _) => status.clone(),
-            (None, Some(p)) if p.your_turn => format!(
-                "Player {} to shoot: aim with the pointer and drag back, or ← → to aim, ↑ ↓ for power, space to shoot.",
-                p.seat.map_or(0, |s| s + 1)
+        let aim =
+            "aim with the pointer and drag back, or ← → to aim, ↑ ↓ for power, space to shoot.";
+        let name = |user: &str| {
+            self.state
+                .as_ref()
+                .map_or_else(String::new, |s| cut(&s.name_of(user), 32))
+        };
+        let (title, status) = match &play.kind {
+            play::Kind::HotSeat => (
+                "Pool: two players at this window".to_owned(),
+                match (&play.status, &picture) {
+                    (Some(status), _) => status.clone(),
+                    (None, Some(p)) if p.your_turn => {
+                        format!("Player {} to shoot: {aim}", p.seat.map_or(0, |s| s + 1))
+                    }
+                    (None, Some(_)) => "The balls are rolling…".into(),
+                    (None, None) => "Starting the game…".into(),
+                },
             ),
-            (None, Some(_)) => "The balls are rolling…".into(),
-            (None, None) => "Starting the game…".into(),
+            play::Kind::Table { seat, seats, .. } => {
+                let others: Vec<String> = seats
+                    .iter()
+                    .enumerate()
+                    .filter(|(at, _)| Some(*at as u32) != *seat)
+                    .map(|(_, user)| name(user))
+                    .collect();
+                let title = match seat {
+                    Some(_) => format!("Pool with {}", others.join(", ")),
+                    None => format!("Watching pool: {}", others.join(" and ")),
+                };
+                let status = match (&play.status, &picture) {
+                    (Some(status), _) => status.clone(),
+                    (None, Some(p)) if p.your_turn => format!("Your shot: {aim}"),
+                    (None, Some(_)) => "Waiting for the other player…".into(),
+                    (None, None) => "Starting the game…".into(),
+                };
+                (title, status)
+            }
         };
         let pointer = |kind: i32| {
             move |this: &mut Self, x: f32, y: f32| {
@@ -1438,7 +1691,7 @@ impl Client {
                             div()
                                 .flex_1()
                                 .text_color(rgb(DIM))
-                                .child("Pool: two players at this window"),
+                                .child(SharedString::from(title)),
                         )
                         .child(
                             button("close-game", "Close", false)
@@ -1492,7 +1745,7 @@ impl Client {
     }
 }
 
-fn message(row: &Row) -> impl IntoElement {
+fn message(row: &Row, this: gpui::WeakEntity<Client>) -> impl IntoElement {
     let Row::Message {
         author,
         colour,
@@ -1500,10 +1753,36 @@ fn message(row: &Row) -> impl IntoElement {
         text,
         verified,
         edited,
+        game,
     } = row
     else {
         return div();
     };
+    let game = game.as_ref().map(|game| match &game.note {
+        Some(note) => div()
+            .text_size(px(12.))
+            .text_color(rgb(DIM))
+            .child(note.clone())
+            .into_any_element(),
+        None => {
+            let (table, channel) = (game.table.clone(), game.channel.clone());
+            div()
+                .flex()
+                .child(
+                    button("join-game", "Join the game", false)
+                        .id(SharedString::from(format!("join-{table}")))
+                        .text_size(px(12.))
+                        .on_click(move |_, _, cx| {
+                            let (table, channel) = (table.clone(), channel.clone());
+                            let _ = this.update(cx, |this, cx| {
+                                this.join_game(table, channel);
+                                cx.notify();
+                            });
+                        }),
+                )
+                .into_any_element()
+        }
+    });
     div()
         .w_full()
         .px_4()
@@ -1553,7 +1832,8 @@ fn message(row: &Row) -> impl IntoElement {
                             )
                         }),
                 )
-                .child(text.clone()),
+                .child(text.clone())
+                .children(game),
         )
 }
 
@@ -1570,6 +1850,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-w", ToggleWatch, None),
         KeyBinding::new("ctrl-tab", NextChannel, None),
         KeyBinding::new("ctrl-shift-p", TogglePool, None),
+        KeyBinding::new("ctrl-shift-o", InvitePool, None),
+        KeyBinding::new("ctrl-shift-g", JoinGame, None),
         KeyBinding::new("tab", NextField, None),
         KeyBinding::new("ctrl-q", Quit, None),
     ]);

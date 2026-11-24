@@ -52,10 +52,13 @@ struct Two {
 
 impl Two {
     fn new() -> Self {
-        // No rate on messages: the test plays faster than people do.
+        // No rate on messages or log lines: the test plays faster than
+        // people do, and the rate goes by the clock.
         let ends = Ends {
             messages_burst: 1000,
             messages_per_second: 1000,
+            logs_burst: 100_000,
+            logs_per_second: 100_000,
             ..Ends::default()
         };
         let games = [

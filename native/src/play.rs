@@ -2,6 +2,10 @@
 //! is handed. The game itself runs on its own thread (`schatter-game`);
 //! the window only takes the newest picture when it draws, and never
 //! waits for the game.
+//!
+//! Also what an invitation is: an ordinary signed message whose `meta`
+//! carries `{"game": …}` (`docs/design/games-proposal.md` §7.1), so that a
+//! client without games shows its text, and one with games a way to join.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -13,8 +17,24 @@ use gpui::{
 };
 use schatter_game::{Event, GameHandle, Input, Picture, Shape, input};
 
+/// Where a game is played.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Two players at this window.
+    HotSeat,
+    /// At a table on the server, with the people there.
+    Table {
+        table: String,
+        /// This client's seat; `None` for someone who watches.
+        seat: Option<u32>,
+        /// Identity keys, in seat order.
+        seats: Vec<String>,
+    },
+}
+
 /// A game being played here.
 pub struct Play {
+    pub kind: Kind,
     pub handle: GameHandle,
     pub picture: Option<Arc<Picture>>,
     /// The line under the panel: whose turn, how it ended, why it stopped.
@@ -56,13 +76,33 @@ pub struct Looked {
 impl Play {
     pub fn hot_seat() -> Result<Self, String> {
         let handle = schatter_game::hot_seat(Arc::from(schatter_game::POOL))?;
-        Ok(Self {
+        Ok(Self::new(Kind::HotSeat, handle))
+    }
+
+    pub fn new(kind: Kind, handle: GameHandle) -> Self {
+        Self {
+            kind,
             handle,
             picture: None,
             status: None,
             over: false,
             area: Rc::new(Cell::new(Area::default())),
-        })
+        }
+    }
+
+    /// The table this game is played at, if it is played at one.
+    pub fn table(&self) -> Option<&str> {
+        match &self.kind {
+            Kind::Table { table, .. } => Some(table),
+            Kind::HotSeat => None,
+        }
+    }
+
+    /// The game ended from outside: the table is gone, or games were
+    /// switched off. What was drawn last stays.
+    pub fn end(&mut self, why: &str) {
+        self.status = Some(why.to_owned());
+        self.over = true;
     }
 
     /// Takes what the game thread has for the window.
@@ -111,6 +151,91 @@ impl Play {
             key,
         });
     }
+}
+
+/// The one game there is, as an invitation names it.
+pub const POOL_NAME: &str = "Pool";
+/// Seats at a game of pool.
+pub const POOL_SEATS: u32 = 2;
+
+/// An invitation to a game: what `meta.game` of a message says.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Invitation {
+    pub v: u32,
+    pub name: String,
+    /// SHA-256 of the module, hex: the game and its version.
+    pub wasm: String,
+    pub table: String,
+    pub channel: String,
+    pub seats: u32,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Meta {
+    game: Invitation,
+}
+
+impl Invitation {
+    /// An invitation to pool, as this client plays it, at `table`.
+    pub fn pool(table: &str, channel: &str) -> Self {
+        Self {
+            v: 1,
+            name: POOL_NAME.into(),
+            wasm: schatter_game::POOL_SHA256.trim().into(),
+            table: table.into(),
+            channel: channel.into(),
+            seats: POOL_SEATS,
+        }
+    }
+
+    /// The `meta` of the message that carries it.
+    pub fn meta(&self) -> String {
+        serde_json::to_string(&Meta { game: self.clone() }).unwrap_or_default()
+    }
+
+    /// The text of that message, for clients without games.
+    pub fn text(&self, from: &str) -> String {
+        format!(
+            "{from} invites you to a game of pool ({} players). Join it from the Schatter desktop program.",
+            self.seats
+        )
+    }
+
+    /// The invitation in a message's `meta`, if it carries one that reads.
+    /// What a message says is the author's, signed, but not to be trusted
+    /// for that: every field is held to what an invitation can be.
+    pub fn read(meta: &str) -> Option<Self> {
+        let value: serde_json::Value = serde_json::from_str(meta).ok()?;
+        let game: Invitation = serde_json::from_value(value.get("game")?.clone()).ok()?;
+        let sound = game.v == 1
+            && !game.name.is_empty()
+            && game.name.chars().count() <= 32
+            && !game.name.chars().any(char::is_control)
+            && game.wasm.len() == 64
+            && game
+                .wasm
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            && schatter_proto::valid_id(&game.table)
+            && !game.channel.is_empty()
+            && game.channel.len() <= 64
+            && game.channel.bytes().all(|b| b.is_ascii_alphanumeric())
+            && (1..=16).contains(&game.seats);
+        sound.then_some(game)
+    }
+
+    /// Whether this client has the game the invitation is for.
+    pub fn playable(&self) -> bool {
+        self.name == POOL_NAME && self.wasm == schatter_game::POOL_SHA256.trim()
+    }
+}
+
+/// A new table's id: 32 hex digits nobody else will pick, or `None` if the
+/// system has no random numbers.
+pub fn new_table_id() -> Option<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// The keys a game gets, by GPUI's names.
@@ -270,4 +395,48 @@ pub fn paint(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_invitation_says_what_it_says_and_nothing_else() {
+        let id = new_table_id().unwrap();
+        assert!(schatter_proto::valid_id(&id));
+        let invitation = Invitation::pool(&id, "c0ffee");
+        let meta = invitation.meta();
+        assert!(!meta.contains('\n'));
+        assert_eq!(Invitation::read(&meta), Some(invitation.clone()));
+        assert!(invitation.playable());
+        assert!(invitation.text("Mo").starts_with("Mo invites you"));
+
+        // What does not read as an invitation is none.
+        for bad in [
+            "",
+            "{}",
+            r#"{"game":null}"#,
+            r#"{"game":{"v":1}}"#,
+            r#"{"reply":"x"}"#,
+        ] {
+            assert_eq!(Invitation::read(bad), None, "{bad}");
+        }
+        let with = |change: &dyn Fn(&mut Invitation)| {
+            let mut i = invitation.clone();
+            change(&mut i);
+            Invitation::read(&i.meta())
+        };
+        assert_eq!(with(&|i| i.v = 2), None);
+        assert_eq!(with(&|i| i.name = "x".repeat(33)), None);
+        assert_eq!(with(&|i| i.name = "Po\nol".into()), None);
+        assert_eq!(with(&|i| i.wasm = "AB".repeat(32)), None);
+        assert_eq!(with(&|i| i.table = "short".into()), None);
+        assert_eq!(with(&|i| i.channel = "../x".into()), None);
+        assert_eq!(with(&|i| i.seats = 0), None);
+        assert_eq!(with(&|i| i.seats = 17), None);
+        // Another version of pool reads, and is not playable here.
+        let other = with(&|i| i.wasm = "0".repeat(64)).unwrap();
+        assert!(!other.playable());
+    }
 }

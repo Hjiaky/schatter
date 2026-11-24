@@ -6,6 +6,13 @@
 //! this side adds that nothing it sends starts more threads, queues or
 //! decoders than a call can have tracks, and that whatever fails ends the
 //! call or the connection, which are then made again, and nothing else.
+//!
+//! A game over the server is started here too, because the identity that
+//! signs what the game sends is here: this side sits at the table, starts
+//! the game thread with the seats the server named and the person's
+//! identity (which only the host on that thread uses, never the module),
+//! hands what arrives from the table straight to the game, and passes the
+//! window a handle to draw from.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -17,6 +24,7 @@ use schatter_audio::{Backend, Devices, Mixer, Status, VoiceEncoder};
 use schatter_core::voice::{Call, Source, TrackId, TrackKind, VideoCodec, VoiceEvent};
 use schatter_core::wire::{Frame, Ready, Request};
 use schatter_core::{Closed, Error, Event, Identity, Options, Session};
+use schatter_game::{GameHandle, Inlet, Link, Setup};
 use schatter_gate::{Gate, Settings};
 use schatter_video::capture::Capturer;
 use schatter_video::{Decoder, Encoder};
@@ -61,6 +69,18 @@ pub enum Cmd {
         user: String,
         on: bool,
     },
+    /// Make a table in this channel, sit down at it and post an invitation
+    /// there.
+    Invite {
+        channel: String,
+    },
+    /// Sit down at a table someone invited to.
+    JoinTable {
+        table: String,
+        channel: String,
+    },
+    /// Get up from the table, if this client sits at one.
+    LeaveTable,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -101,7 +121,57 @@ pub enum Update {
     Levels(Vec<(String, f32)>),
     /// Something the person should read.
     Notice(String),
+    /// A game at a table started: the window draws it.
+    Game(Box<Started>),
+    /// The game at the table ended from outside, and why.
+    GameOver {
+        table: String,
+        why: String,
+    },
 }
+
+/// A game at a table, as the window gets it.
+pub struct Started {
+    pub handle: GameHandle,
+    pub table: String,
+    pub seat: Option<u32>,
+    pub seats: Vec<String>,
+}
+
+impl std::fmt::Debug for Started {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Started({}, seat {:?})", self.table, self.seat)
+    }
+}
+
+/// The table this client sits at: one at a time.
+struct AtTable {
+    id: String,
+    /// Who the server last said sits there.
+    users: Vec<String>,
+    /// Where what arrives goes, once the game runs.
+    inlet: Option<Inlet>,
+}
+
+/// What a game sends on its way to the table: handed from the game thread
+/// to this one, never waited for. A full queue drops it, and the others'
+/// games stop at the gap rather than go on without it.
+struct TableLink {
+    table: String,
+    out: mpsc::Sender<(String, Vec<u8>)>,
+}
+
+impl Link for TableLink {
+    fn send(&mut self, _from: &str, sealed: Vec<u8>) {
+        let _ = self.out.try_send((self.table.clone(), sealed));
+    }
+}
+
+/// Sealed messages waiting between the game thread and the connection.
+const SEALED: usize = 64;
+
+/// Why a game at a table ended when the server stopped listing tables.
+pub const GAMES_OFF: &str = "Games were switched off on this server. The game ended.";
 
 /// The widest and highest a shared screen is sent.
 const SHARE_MAX: (u32, u32) = (1280, 720);
@@ -244,6 +314,9 @@ struct Worker {
     gate: Arc<AtomicU32>,
     speaking: Arc<AtomicBool>,
     told_speaking: bool,
+    table: Option<AtTable>,
+    sealed_tx: mpsc::Sender<(String, Vec<u8>)>,
+    sealed_rx: mpsc::Receiver<(String, Vec<u8>)>,
 }
 
 async fn next_event(session: &mut Option<Session>) -> Option<Event> {
@@ -285,6 +358,7 @@ impl Worker {
         // Media from the threads beside this one: a few frames may wait,
         // more are dropped where they are made.
         let (side_tx, side_rx) = mpsc::channel(16);
+        let (sealed_tx, sealed_rx) = mpsc::channel(SEALED);
         Self {
             identity,
             store,
@@ -313,6 +387,9 @@ impl Worker {
             gate: Arc::new(AtomicU32::new(gate.pack())),
             speaking: Arc::new(AtomicBool::new(false)),
             told_speaking: false,
+            table: None,
+            sealed_tx,
+            sealed_rx,
         }
     }
 
@@ -363,6 +440,7 @@ impl Worker {
                 event = next_event(&mut self.session) => self.event(event).await,
                 event = next_voice(&mut self.call) => self.voice_event(event).await,
                 Some(side) = self.side_rx.recv() => self.side(side),
+                Some((table, sealed)) = self.sealed_rx.recv() => self.sealed(table, sealed).await,
                 _ = until(self.retry_at) => self.connect().await,
                 _ = until(self.rejoin_at) => {
                     self.rejoin_at = None;
@@ -493,6 +571,22 @@ impl Worker {
                     self.voice_status();
                 }
             }
+            Cmd::Invite { channel } => self.invite(channel).await,
+            Cmd::JoinTable { table, channel } => {
+                self.leave_table().await;
+                let Some(session) = &self.session else { return };
+                if let Err(e) = session.table_join(&table, &channel).await {
+                    self.tell(Update::Notice(format!("Not joined: {e}")));
+                    return;
+                }
+                self.trace(|| format!("table join {table}"));
+                self.table = Some(AtTable {
+                    id: table,
+                    users: Vec::new(),
+                    inlet: None,
+                });
+            }
+            Cmd::LeaveTable => self.leave_table().await,
             Cmd::Watch { user, on } => {
                 if let Some(call) = &self.call {
                     let _ = call.call.watch(&user, on).await;
@@ -589,6 +683,45 @@ impl Worker {
                 match &frame {
                     Frame::Ready(ready) => {
                         self.screen_mbit = ready.server.limits.screen_mbit.max(1);
+                        if !ready.server.has("table") {
+                            self.table_gone(GAMES_OFF);
+                        }
+                    }
+                    Frame::Server { server } if !server.has("table") => {
+                        self.table_gone(GAMES_OFF);
+                    }
+                    // What arrives at the table goes to the game, not
+                    // through the window.
+                    Frame::TableData {
+                        id, from, bytes, ..
+                    } => {
+                        if let Some(table) = &self.table
+                            && table.id == *id
+                            && let Some(inlet) = &table.inlet
+                        {
+                            inlet.deliver(from, bytes.clone());
+                        }
+                        return;
+                    }
+                    Frame::Table { id, users, .. } => {
+                        if self.table.as_ref().is_some_and(|t| t.id == *id) {
+                            if users.is_empty() {
+                                self.table_gone("The table is closed.");
+                            } else {
+                                if let Some(table) = &mut self.table {
+                                    table.users.clone_from(users);
+                                }
+                                self.start_game();
+                            }
+                        }
+                    }
+                    Frame::Error {
+                        reference, message, ..
+                    } if reference.is_some()
+                        && self.table.as_ref().map(|t| &t.id) == reference.as_ref() =>
+                    {
+                        let why = message.clone();
+                        self.table_gone(&why);
                     }
                     // A join the server refuses is said like this, not
                     // with `voice_closed`: nothing is coming, and asking
@@ -630,6 +763,9 @@ impl Worker {
     async fn lost(&mut self, why: Closed) {
         self.trace(|| format!("closed {why:?}"));
         self.session = None;
+        // A table is forgotten with the connection: messages missed while
+        // away cannot be caught up yet, and the game would stop at the gap.
+        self.table_gone("The connection was lost, and the game with it.");
         // What was asked for stays asked for: voice, and the share in it.
         self.rejoin_at = None;
         self.end_call().await;
@@ -638,6 +774,116 @@ impl Worker {
             self.retry_at = Some(tokio::time::Instant::now() + self.retry_wait);
             self.retry_wait = (self.retry_wait * 2).min(Duration::from_secs(30));
             self.tell(Update::Status(ConnStatus::Reconnecting));
+        }
+    }
+
+    // ----------------------------------------------------------- tables
+
+    /// Makes a table in `channel`, sits down and invites the channel.
+    async fn invite(&mut self, channel: String) {
+        self.leave_table().await;
+        let Some(session) = &self.session else { return };
+        let Some(id) = crate::play::new_table_id() else {
+            self.tell(Update::Notice("This system has no random numbers.".into()));
+            return;
+        };
+        let invitation = crate::play::Invitation::pool(&id, &channel);
+        // Seated before the invitation goes out: the one who invites
+        // breaks.
+        let joined = session.table_join(&id, &channel).await;
+        let said = match joined {
+            Ok(()) => {
+                session
+                    .say(
+                        &channel,
+                        &invitation.text(&self.identity.name),
+                        Some(&invitation.meta()),
+                    )
+                    .await
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = said {
+            self.tell(Update::Notice(format!("No game: {e}")));
+            return;
+        }
+        self.trace(|| format!("table invite {id}"));
+        self.table = Some(AtTable {
+            id,
+            users: Vec::new(),
+            inlet: None,
+        });
+    }
+
+    async fn leave_table(&mut self) {
+        if let Some(table) = self.table.take()
+            && let Some(session) = &self.session
+        {
+            let _ = session.table_leave(&table.id).await;
+            self.trace(|| format!("table left {}", table.id));
+        }
+    }
+
+    /// The table is over for this client, from outside.
+    fn table_gone(&mut self, why: &str) {
+        if let Some(table) = self.table.take() {
+            self.trace(|| format!("table gone {}", table.id));
+            self.tell(Update::GameOver {
+                table: table.id,
+                why: why.to_owned(),
+            });
+        }
+    }
+
+    /// Starts the game once two sit at the table: the first two the server
+    /// named, in the order they sat down, are the seats; anyone after them
+    /// watches.
+    fn start_game(&mut self) {
+        let (Some(table), Some(session)) = (&mut self.table, &self.session) else {
+            return;
+        };
+        let seats = crate::play::POOL_SEATS as usize;
+        if table.inlet.is_some() || table.users.len() < seats {
+            return;
+        }
+        let players: Vec<String> = table.users.iter().take(seats).cloned().collect();
+        let seat = players
+            .iter()
+            .position(|p| p == self.identity.id())
+            .map(|s| s as u32);
+        let setup = Setup {
+            wasm: Arc::from(schatter_game::POOL),
+            server: session.server_id().to_owned(),
+            table: table.id.clone(),
+            seats: players.clone(),
+            locals: seat
+                .map(|s| vec![(s, self.identity.clone())])
+                .unwrap_or_default(),
+        };
+        let link = TableLink {
+            table: table.id.clone(),
+            out: self.sealed_tx.clone(),
+        };
+        let handle = GameHandle::spawn(setup, move |_| Box::new(link));
+        table.inlet = Some(handle.inlet());
+        let started = Started {
+            handle,
+            table: table.id.clone(),
+            seat,
+            seats: players,
+        };
+        self.trace(|| format!("table game {} seat={seat:?}", started.table));
+        self.tell(Update::Game(Box::new(started)));
+    }
+
+    /// What the game sent, to the table it was sent at, if this client
+    /// still sits there.
+    async fn sealed(&mut self, table: String, sealed: Vec<u8>) {
+        if let (Some(at), Some(session)) = (&self.table, &self.session)
+            && at.id == table
+            && session.table_send(&table, &sealed).await.is_err()
+        {
+            self.tell(Update::Notice("The connection is gone.".into()));
         }
     }
 
