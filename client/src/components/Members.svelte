@@ -188,7 +188,7 @@
                     {t('people.removeAdmin')}
                   </button>
                 {/if}
-                {#if conn.has('mod') && myRank >= 2 && m.id !== conn.me?.id && rankOf(m.role) < myRank}
+                {#if conn.has('mod') && conn.canManage && m.id !== conn.me?.id && rankOf(m.role) < myRank}
                   {#if m.role === 'member'}
                     <button class="menu-item" role="menuitem" data-testid="make-mod" onclick={() => setRole(m, 'mod')}>
                       {t('people.makeMod')}

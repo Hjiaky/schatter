@@ -380,6 +380,7 @@ export class ServerConn {
     return this.channels.filter((c) => c.kind === 'voice');
   }
 
+  /** We are an admin or the owner. Whatever asks "admin or above" asks this. */
   get canManage(): boolean {
     return this.me?.role === 'owner' || this.me?.role === 'admin';
   }
