@@ -1,7 +1,9 @@
 <script lang="ts">
+  import type { Action, Role } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
-  import { t, tn } from '../lib/i18n.svelte';
+  import { t, tn, type Key } from '../lib/i18n.svelte';
   import { formatFull } from '../lib/util';
+  import { PERMS } from './ChannelSettings.svelte';
   import Modal from './Modal.svelte';
 
   let { conn, onclose }: { conn: ServerConn; onclose: () => void } = $props();
@@ -40,22 +42,48 @@
     return t('dialogs.modInvites.line', { name: conn.memberName(i.created_by), uses, expiry });
   }
 
-  /** One line saying what an audit log entry did. */
+  /** What the log can hold: everything an `act` frame can state, and a moderator's deletion of a message. */
+  type Logged = Action['k'] | 'message_delete';
+
+  const ROLE_GIVEN: Record<Role, Key> = {
+    owner: 'dialogs.audit.roleOwner',
+    admin: 'dialogs.audit.roleAdmin',
+    mod: 'dialogs.audit.roleMod',
+    member: 'dialogs.audit.roleMember',
+  };
+
+  /**
+   * One line saying what an audit log entry did. Entries come from every client there is and
+   * from servers newer than this page, so nothing in one is taken for granted: what is not
+   * understood is said to be that, in words, and never shown as it came.
+   */
   function describe(act: string): string {
-    let a: Record<string, unknown>;
+    let a: Record<string, unknown> | null = null;
     try {
-      a = JSON.parse(act);
+      const parsed: unknown = JSON.parse(act);
+      if (parsed && typeof parsed === 'object') a = parsed as Record<string, unknown>;
     } catch {
-      return act;
+      /* not JSON: nothing this page knows */
     }
+    if (!a) return t('dialogs.audit.unknown');
+    const given = (v: unknown) => v !== undefined && v !== null;
     const who = typeof a.user === 'string' ? conn.memberName(a.user) : '';
     // A reason, when there is one, goes after the sentence.
     const reason = typeof a.reason === 'string' ? a.reason : null;
-    switch (a.k) {
+    // The name of a channel or a group that is still there; the log outlives both.
+    const channelOf = (id: unknown) => {
+      const ch = typeof id === 'string' ? conn.channel(id) : undefined;
+      return ch && ch.kind !== 'dm' ? ch.name : null;
+    };
+    const groupOf = (id: unknown) => conn.groups.find((g) => g.id === id)?.name ?? null;
+    const k = a.k as Logged;
+    switch (k) {
       case 'leave':
         return t('dialogs.audit.leave');
-      case 'role':
-        return t('dialogs.audit.role', { name: who, role: String(a.role) });
+      case 'role': {
+        const role = typeof a.role === 'string' && Object.hasOwn(ROLE_GIVEN, a.role) ? (a.role as Role) : null;
+        return t(role ? ROLE_GIVEN[role] : 'dialogs.audit.roleOther', { name: who });
+      }
       case 'timeout':
         if (!a.until) return t('dialogs.audit.timeoutEnded', { name: who });
         return reason === null
@@ -84,13 +112,68 @@
       case 'channel_create':
         if (a.kind === 'text') return t('dialogs.audit.channelText', { name: String(a.name) });
         if (a.kind === 'voice') return t('dialogs.audit.channelVoice', { name: String(a.name) });
-        return t('dialogs.audit.channelOther', { kind: String(a.kind), name: String(a.name) });
+        return t('dialogs.audit.channelOther', { name: String(a.name) });
       case 'channel_delete':
         return t('dialogs.audit.channelDelete');
+      case 'channel_update': {
+        // One entry can change several things. The sentences are for what this app sends in
+        // one; any other mix is said in general.
+        const changed = [a.name, a.topic, a.position].filter(given).length;
+        const channel = channelOf(a.id);
+        if (given(a.name) && changed === 1) return t('dialogs.audit.channelRename', { name: String(a.name) });
+        if (given(a.name) && given(a.topic) && changed === 2) {
+          return t('dialogs.audit.channelRenameTopic', { name: String(a.name) });
+        }
+        if (given(a.topic) && changed === 1) {
+          return channel === null ? t('dialogs.audit.channelTopicGone') : t('dialogs.audit.channelTopic', { channel });
+        }
+        if (given(a.position) && changed === 1) {
+          return channel === null ? t('dialogs.audit.channelMoveGone') : t('dialogs.audit.channelMove', { channel });
+        }
+        return t('dialogs.audit.channelChange');
+      }
+      case 'acl_set': {
+        const list = PERMS.find((p) => p.perm === a.perm);
+        if (!list) return t('dialogs.audit.aclOther');
+        const subjects = Array.isArray(a.subjects) ? a.subjects.filter((s): s is string => typeof s === 'string') : [];
+        const named = subjects.map((s) => conn.subjectName(s)).join(', ');
+        const perm = t(list.label);
+        // The list for all channels taken away: who may is what the app starts with.
+        const start = list.everyone ? t('dialogs.acl.everyone') : t('dialogs.acl.modsAndUp');
+        if (a.channel === '') return t('dialogs.audit.aclDefaults', { perm, who: named || start });
+        const channel = channelOf(a.channel);
+        const may = named || t('dialogs.audit.aclBackToDefault');
+        return channel === null
+          ? t('dialogs.audit.aclChannelGone', { perm, who: may })
+          : t('dialogs.audit.aclChannel', { channel, perm, who: may });
+      }
+      case 'group_create':
+        return t('dialogs.audit.groupCreate', { name: String(a.name) });
+      case 'group_update': {
+        const group = groupOf(a.id);
+        if (given(a.name) && given(a.color)) return t('dialogs.audit.groupRenameColour', { name: String(a.name) });
+        if (given(a.name)) return t('dialogs.audit.groupRename', { name: String(a.name) });
+        if (!given(a.color)) return t('dialogs.audit.groupChange');
+        return group === null ? t('dialogs.audit.groupColourGone') : t('dialogs.audit.groupColour', { group });
+      }
+      case 'group_delete':
+        return t('dialogs.audit.groupDelete');
+      case 'group_member': {
+        const group = groupOf(a.group);
+        if (a.on) {
+          return group === null
+            ? t('dialogs.audit.groupAddGone', { name: who })
+            : t('dialogs.audit.groupAdd', { name: who, group });
+        }
+        return group === null
+          ? t('dialogs.audit.groupRemoveGone', { name: who })
+          : t('dialogs.audit.groupRemove', { name: who, group });
+      }
       case 'server_update':
-        return a.name
-          ? t('dialogs.audit.renameServer', { server: String(a.name) })
-          : t('dialogs.audit.invitesBy', { who: String(a.invites_by) });
+        if (given(a.name) && !given(a.invites_by)) return t('dialogs.audit.renameServer', { server: String(a.name) });
+        if (!given(a.name) && a.invites_by === 'member') return t('dialogs.audit.invitesByMember');
+        if (!given(a.name) && a.invites_by === 'mod') return t('dialogs.audit.invitesByMod');
+        return t('dialogs.audit.serverChange');
       case 'file_move':
         return t('dialogs.audit.fileMove', {
           from: String(a.from),
@@ -103,7 +186,9 @@
           ? t('dialogs.audit.messageDelete', { name: conn.memberName(a.author) })
           : t('dialogs.audit.messageDeleteSomeone');
       default:
-        return String(a.k ?? act);
+        // For the compiler: an action added to the protocol has no sentence here yet.
+        k satisfies never;
+        return t('dialogs.audit.unknown');
     }
   }
 </script>
