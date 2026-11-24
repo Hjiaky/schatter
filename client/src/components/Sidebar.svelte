@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
+  import { t, tn } from '../lib/i18n.svelte';
   import { dismissable } from '../lib/actions';
   import type { Channel } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
@@ -36,22 +37,24 @@
   const ready = $derived(conn?.status === 'ready');
   const voiceChannelName = $derived(voice.conn?.channel(voice.channelId)?.name ?? '');
   const voiceLine = $derived(
-    voice.status === 'connected'
-      ? voice.sharing
-        ? 'Sharing your screen'
-        : 'Voice connected'
-      : voice.status === 'connecting'
-        ? 'Connecting'
-        : voice.status === 'reconnecting'
-          ? 'Reconnecting'
-          : 'Voice unavailable',
+    t(
+      voice.status === 'connected'
+        ? voice.sharing
+          ? 'sidebar.voice.sharing'
+          : 'sidebar.voice.connected'
+        : voice.status === 'connecting'
+          ? 'sidebar.voice.connecting'
+          : voice.status === 'reconnecting'
+            ? 'sidebar.voice.reconnecting'
+            : 'sidebar.voice.unavailable',
+    ),
   );
 
   // A passing remark (e.g. sharing failed) leaves on its own.
   $effect(() => {
     if (!voice.notice) return;
-    const t = setTimeout(() => (voice.notice = null), 6000);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => (voice.notice = null), 6000);
+    return () => clearTimeout(timer);
   });
 
   function menu(run: () => void) {
@@ -64,12 +67,9 @@
     const target = conn;
     app.dialog = {
       kind: 'confirm',
-      title: `Delete ${c.kind === 'text' ? '#' : ''}${c.name}?`,
-      body:
-        c.kind === 'text'
-          ? 'The channel and all of its messages are removed for everyone.'
-          : 'Everyone in the channel is disconnected.',
-      action: 'Delete',
+      title: t('sidebar.confirm.deleteTitle', { name: `${c.kind === 'text' ? '#' : ''}${c.name}` }),
+      body: c.kind === 'text' ? t('sidebar.confirm.deleteTextBody') : t('sidebar.confirm.deleteVoiceBody'),
+      action: t('common.delete'),
       danger: true,
       run: () => target.deleteChannel(c.id),
     };
@@ -80,9 +80,9 @@
     const target = conn;
     app.dialog = {
       kind: 'confirm',
-      title: `Leave ${target.name}?`,
-      body: 'You stop being a member and need an invite to come back. Your messages stay, with your name.',
-      action: 'Leave',
+      title: t('sidebar.confirm.leaveTitle', { name: target.name }),
+      body: t('sidebar.confirm.leaveBody'),
+      action: t('sidebar.confirm.leave'),
       danger: true,
       run: () => target.leave(),
     };
@@ -93,9 +93,9 @@
     const target = conn;
     app.dialog = {
       kind: 'confirm',
-      title: `Remove ${target.name}?`,
-      body: 'It disappears from your list. Your membership on the server stays, and you can add it again any time.',
-      action: 'Remove',
+      title: t('sidebar.confirm.removeTitle', { name: target.name }),
+      body: t('sidebar.confirm.removeBody'),
+      action: t('common.remove'),
       danger: true,
       run: () => app.removeServer(target.base),
     };
@@ -124,7 +124,7 @@
               data-testid="menu-invite"
               onclick={() => menu(() => (app.dialog = { kind: 'invite', conn }))}
             >
-              Invite people
+              {t('sidebar.menu.invite')}
             </button>
           {/if}
           {#if ready && conn.managedChannels.length}
@@ -134,7 +134,7 @@
               data-testid="open-files"
               onclick={() => menu(() => (app.dialog = { kind: 'files', conn }))}
             >
-              Files
+              {t('sidebar.menu.files')}
             </button>
           {/if}
           {#if ready && conn.canManage && conn.has('acl')}
@@ -144,7 +144,7 @@
               data-testid="menu-groups"
               onclick={() => menu(() => (app.dialog = { kind: 'groups', conn }))}
             >
-              Groups and access
+              {t('sidebar.menu.groups')}
             </button>
           {/if}
           {#if ready && conn.has('read')}
@@ -154,7 +154,7 @@
               data-testid="menu-notifications"
               onclick={() => menu(() => (app.dialog = { kind: 'notifications', conn }))}
             >
-              Notifications
+              {t('sidebar.menu.notifications')}
             </button>
           {/if}
           {#if ready && conn.canModerate}
@@ -164,7 +164,7 @@
               data-testid="menu-moderation"
               onclick={() => menu(() => (app.dialog = { kind: 'moderation', conn }))}
             >
-              Moderation
+              {t('sidebar.menu.moderation')}
             </button>
           {/if}
           {#if ready && conn.canManage}
@@ -174,7 +174,7 @@
               data-testid="menu-new-text"
               onclick={() => menu(() => (app.dialog = { kind: 'create-channel', conn, channelKind: 'text' }))}
             >
-              New text channel
+              {t('sidebar.channel.newText')}
             </button>
             <button
               class="menu-item"
@@ -182,7 +182,7 @@
               data-testid="menu-new-voice"
               onclick={() => menu(() => (app.dialog = { kind: 'create-channel', conn, channelKind: 'voice' }))}
             >
-              New voice channel
+              {t('sidebar.channel.newVoice')}
             </button>
           {/if}
           {#if ready && conn.me?.role === 'owner'}
@@ -192,19 +192,19 @@
               data-testid="menu-rename"
               onclick={() => menu(() => (app.dialog = { kind: 'rename-server', conn }))}
             >
-              Server settings
+              {t('sidebar.menu.serverSettings')}
             </button>
           {/if}
           <button class="menu-item" role="menuitem" onclick={() => menu(() => void copyText(conn.base))}>
-            Copy address
+            {t('sidebar.menu.copyAddress')}
           </button>
           {#if conn.canLeave}
             <button class="menu-item danger" role="menuitem" data-testid="menu-leave" onclick={() => menu(confirmLeave)}>
-              Leave server
+              {t('sidebar.menu.leaveServer')}
             </button>
           {/if}
           <button class="menu-item danger" role="menuitem" onclick={() => menu(confirmRemove)}>
-            Remove from list
+            {t('sidebar.menu.removeFromList')}
           </button>
         </div>
       {/if}
@@ -221,8 +221,8 @@
       class:folded
       data-testid="server-banner"
       aria-expanded={!folded}
-      aria-label={folded ? 'Show the server picture' : 'Hide the server picture'}
-      title={folded ? 'Show the server picture' : 'Hide the server picture'}
+      aria-label={folded ? t('sidebar.banner.show') : t('sidebar.banner.hide')}
+      title={folded ? t('sidebar.banner.show') : t('sidebar.banner.hide')}
       onclick={() => {
         app.settings.data.bannerFolded = !folded;
         app.settings.save();
@@ -238,9 +238,9 @@
   <div class="channels scroll">
     {#if conn && ready}
       {#if conn.dmChannels.length > 0}
-        <section aria-label="Direct messages">
+        <section aria-label={t('sidebar.section.directMessages')}>
           <div class="section-head">
-            <span class="label">Direct messages</span>
+            <span class="label">{t('sidebar.section.directMessages')}</span>
           </div>
           {#each conn.dmChannels as c (c.id)}
             <div class="row" class:active={c.id === conn.activeChannel} class:unread={conn.isUnread(c)}>
@@ -254,19 +254,19 @@
                 <span class="truncate">{conn.channelLabel(c)}</span>
                 {#if conn.mentions[c.id]}
                   <span class="count" data-testid="dm-badge">{conn.mentions[c.id]}</span>
-                {:else if conn.isUnread(c)}<span class="dot" aria-label="Unread"></span>{/if}
+                {:else if conn.isUnread(c)}<span class="dot" aria-label={t('sidebar.unread')}></span>{/if}
               </button>
             </div>
           {/each}
         </section>
       {/if}
-      <section aria-label="Text channels">
+      <section aria-label={t('sidebar.section.textChannels')}>
         <div class="section-head">
-          <span class="label">Text</span>
+          <span class="label">{t('sidebar.section.text')}</span>
           {#if conn.canManage}
             <button
               class="icon-btn reveal"
-              aria-label="New text channel"
+              aria-label={t('sidebar.channel.newText')}
               onclick={() => (app.dialog = { kind: 'create-channel', conn, channelKind: 'text' })}
             >
               <Icon name="plus" size={16} />
@@ -284,15 +284,15 @@
               <span class="glyph"><Icon name={c.restricted ? 'lock' : 'hash'} size={16} /></span>
               <span class="truncate">{c.name}</span>
               {#if conn.mentions[c.id]}
-                <span class="count" data-testid="mention-badge" aria-label="{conn.mentions[c.id]} mentions">
+                <span class="count" data-testid="mention-badge" aria-label={tn('sidebar.mentions', conn.mentions[c.id])}>
                   {conn.mentions[c.id]}
                 </span>
-              {:else if conn.isUnread(c)}<span class="dot" aria-label="Unread"></span>{/if}
+              {:else if conn.isUnread(c)}<span class="dot" aria-label={t('sidebar.unread')}></span>{/if}
             </button>
             {#if conn.managedChannels.some((x) => x.id === c.id)}
               <button
                 class="icon-btn reveal"
-                aria-label="Files of {c.name}"
+                aria-label={t('sidebar.channel.files', { name: c.name })}
                 data-testid="open-files-{c.name}"
                 onclick={() => (app.dialog = { kind: 'files', conn, channel: c.id })}
               >
@@ -302,7 +302,7 @@
             {#if conn.canManage && conn.has('acl')}
               <button
                 class="icon-btn reveal"
-                aria-label="Settings of {c.name}"
+                aria-label={t('sidebar.channel.settings', { name: c.name })}
                 data-testid="channel-settings-{c.name}"
                 onclick={() => (app.dialog = { kind: 'channel-settings', conn, channel: c.id })}
               >
@@ -310,7 +310,7 @@
               </button>
             {/if}
             {#if conn.canManage}
-              <button class="icon-btn reveal" aria-label="Delete {c.name}" onclick={() => confirmDelete(c)}>
+              <button class="icon-btn reveal" aria-label={t('sidebar.channel.delete', { name: c.name })} onclick={() => confirmDelete(c)}>
                 <Icon name="trash" size={16} />
               </button>
             {/if}
@@ -318,13 +318,13 @@
         {/each}
       </section>
 
-      <section aria-label="Voice channels">
+      <section aria-label={t('sidebar.section.voiceChannels')}>
         <div class="section-head">
-          <span class="label">Voice</span>
+          <span class="label">{t('sidebar.section.voice')}</span>
           {#if conn.canManage}
             <button
               class="icon-btn reveal"
-              aria-label="New voice channel"
+              aria-label={t('sidebar.channel.newVoice')}
               onclick={() => (app.dialog = { kind: 'create-channel', conn, channelKind: 'voice' })}
             >
               <Icon name="plus" size={16} />
@@ -346,7 +346,7 @@
             {#if conn.canManage && conn.has('acl')}
               <button
                 class="icon-btn reveal"
-                aria-label="Settings of {c.name}"
+                aria-label={t('sidebar.channel.settings', { name: c.name })}
                 data-testid="channel-settings-{c.name}"
                 onclick={() => (app.dialog = { kind: 'channel-settings', conn, channel: c.id })}
               >
@@ -354,7 +354,7 @@
               </button>
             {/if}
             {#if conn.canManage}
-              <button class="icon-btn reveal" aria-label="Delete {c.name}" onclick={() => confirmDelete(c)}>
+              <button class="icon-btn reveal" aria-label={t('sidebar.channel.delete', { name: c.name })} onclick={() => confirmDelete(c)}>
                 <Icon name="trash" size={16} />
               </button>
             {/if}
@@ -370,7 +370,7 @@
                     data-testid="voice-user-{o.user}"
                     data-speaking={here && voice.speaking[o.user] ? 'true' : 'false'}
                     disabled={self || !here}
-                    title={self || !here ? undefined : 'Adjust volume'}
+                    title={self || !here ? undefined : t('sidebar.occupant.adjustVolume')}
                     onclick={() => (volumeFor = volumeFor === key ? null : key)}
                   >
                     <Avatar
@@ -382,11 +382,11 @@
                     />
                     <span class="truncate">{conn.memberName(o.user)}</span>
                     {#if o.gagged}
-                      <span class="state" title="Muted by a moderator"><Icon name="mic-off" size={14} /></span>
+                      <span class="state" title={t('sidebar.occupant.mutedByModerator')}><Icon name="mic-off" size={14} /></span>
                     {:else if o.deafened}
-                      <span class="state" title="Deafened"><Icon name="headphones-off" size={14} /></span>
+                      <span class="state" title={t('sidebar.occupant.deafened')}><Icon name="headphones-off" size={14} /></span>
                     {:else if o.muted}
-                      <span class="state" title="Muted"><Icon name="mic-off" size={14} /></span>
+                      <span class="state" title={t('sidebar.occupant.muted')}><Icon name="mic-off" size={14} /></span>
                     {/if}
                   </button>
                   {#if o.screen && here && !self}
@@ -397,9 +397,9 @@
                       data-testid="screen-watch-{o.user}"
                       aria-pressed={watching}
                       aria-label={watching
-                        ? `Stop watching the screen of ${conn.memberName(o.user)}`
-                        : `Watch the screen of ${conn.memberName(o.user)}`}
-                      title={watching ? 'Stop watching' : 'Watch screen'}
+                        ? t('sidebar.screen.stopWatching', { name: conn.memberName(o.user) })
+                        : t('sidebar.screen.watch', { name: conn.memberName(o.user) })}
+                      title={watching ? t('sidebar.screen.stopWatchingShort') : t('sidebar.screen.watchShort')}
                       onclick={() => {
                         const open = !watching;
                         voice.watch(o.user, open);
@@ -410,7 +410,7 @@
                       <Icon name="screen" size={16} />
                     </button>
                   {:else if o.screen}
-                    <span class="screen quiet" title="Sharing a screen" data-testid="screen-on-{o.user}">
+                    <span class="screen quiet" title={t('sidebar.occupant.sharing')} data-testid="screen-on-{o.user}">
                       <Icon name="screen" size={16} />
                     </span>
                   {/if}
@@ -419,7 +419,7 @@
                   <div class="popover volume" use:dismissable={() => (volumeFor = null)}>
                     <label class="field">
                       <span class="label">
-                        Volume of {conn.memberName(o.user)}: {Math.round(app.settings.volumeOf(o.user) * 100)} %
+                        {t('sidebar.volume.label', { name: conn.memberName(o.user), percent: Math.round(app.settings.volumeOf(o.user) * 100) })}
                       </span>
                       <input
                         type="range"
@@ -467,9 +467,9 @@
             class="icon-btn"
             class:on={voice.muted}
             data-testid="voice-mute"
-            aria-label={voice.muted ? 'Unmute' : 'Mute'}
+            aria-label={voice.muted ? t('sidebar.voice.unmute') : t('sidebar.voice.mute')}
             aria-pressed={voice.muted}
-            title={voice.muted ? 'Unmute' : 'Mute'}
+            title={voice.muted ? t('sidebar.voice.unmute') : t('sidebar.voice.mute')}
             onclick={() => voice.setMuted(!voice.muted)}
           >
             <Icon name={voice.muted ? 'mic-off' : 'mic'} />
@@ -478,9 +478,9 @@
             class="icon-btn"
             class:on={voice.deafened}
             data-testid="voice-deafen"
-            aria-label={voice.deafened ? 'Undeafen' : 'Deafen'}
+            aria-label={voice.deafened ? t('sidebar.voice.undeafen') : t('sidebar.voice.deafen')}
             aria-pressed={voice.deafened}
-            title={voice.deafened ? 'Undeafen' : 'Deafen'}
+            title={voice.deafened ? t('sidebar.voice.undeafen') : t('sidebar.voice.deafen')}
             onclick={() => voice.setDeafened(!voice.deafened)}
           >
             <Icon name={voice.deafened ? 'headphones-off' : 'headphones'} />
@@ -491,9 +491,9 @@
               class:sharing={!!voice.playing}
               class:on={app.soundboard}
               data-testid="open-soundboard"
-              aria-label="Soundboard"
+              aria-label={t('sidebar.voice.soundboard')}
               aria-expanded={app.soundboard}
-              title="Soundboard"
+              title={t('sidebar.voice.soundboard')}
               onclick={() => (app.soundboard = !app.soundboard)}
             >
               <Icon name="music" />
@@ -506,11 +506,11 @@
               class:on={shareMenu}
               bind:this={shareButton}
               data-testid="screen-share"
-              aria-label={voice.sharing ? 'Stop sharing your screen' : 'Share your screen'}
+              aria-label={voice.sharing ? t('sidebar.voice.stopShare') : t('sidebar.voice.share')}
               aria-pressed={voice.sharing}
               aria-haspopup={voice.sharing ? undefined : 'menu'}
               aria-expanded={voice.sharing ? undefined : shareMenu}
-              title={voice.sharing ? 'Stop sharing' : 'Share your screen'}
+              title={voice.sharing ? t('sidebar.voice.stopShareShort') : t('sidebar.voice.share')}
               disabled={voice.status !== 'connected'}
               onclick={() => {
                 if (voice.sharing) voice.stopShare();
@@ -524,21 +524,21 @@
         <button
           class="icon-btn"
           data-testid="voice-leave"
-          aria-label={voice.status === 'failed' ? 'Dismiss' : 'Leave voice'}
-          title={voice.status === 'failed' ? 'Dismiss' : 'Leave voice'}
+          aria-label={voice.status === 'failed' ? t('sidebar.dismiss') : t('sidebar.voice.leave')}
+          title={voice.status === 'failed' ? t('sidebar.dismiss') : t('sidebar.voice.leave')}
           onclick={() => voice.leave()}
         >
           <Icon name={voice.status === 'failed' ? 'x' : 'hangup'} />
         </button>
       </div>
       {#if shareMenu && !voice.sharing && voice.status === 'connected'}
-        <div class="popover share-menu" role="menu" aria-label="What you share" use:dismissable={closeShareMenu}>
-          <span class="label">What do you share?</span>
+        <div class="popover share-menu" role="menu" aria-label={t('sidebar.share.menu')} use:dismissable={closeShareMenu}>
+          <span class="label">{t('sidebar.share.question')}</span>
           <button class="menu-item" role="menuitem" data-testid="screen-share-detail" onclick={() => share('detail')}>
-            Text and code, kept sharp
+            {t('sidebar.share.detail')}
           </button>
           <button class="menu-item" role="menuitem" data-testid="screen-share-motion" onclick={() => share('motion')}>
-            A game or video, kept smooth
+            {t('sidebar.share.motion')}
           </button>
           <div class="share-sound"><ShareSound /></div>
         </div>
@@ -548,12 +548,12 @@
       {/if}
     </div>
   {:else if voice.error}
-    <button class="voice note" onclick={() => (voice.error = null)} title="Dismiss">
+    <button class="voice note" onclick={() => (voice.error = null)} title={t('sidebar.dismiss')}>
       <span class="hint">{voice.error}</span>
     </button>
   {/if}
 
-  <button class="me" aria-label="Settings" data-testid="open-settings" onclick={() => (app.dialog = { kind: 'settings' })}>
+  <button class="me" aria-label={t('sidebar.user.settings')} data-testid="open-settings" onclick={() => (app.dialog = { kind: 'settings' })}>
     <Avatar
       id={app.identity.pub}
       name={app.identity.name}

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
+  import { t } from '../lib/i18n.svelte';
   import ScreenTile from './ScreenTile.svelte';
 
   const voice = app.voice;
@@ -15,7 +16,7 @@
     class:many={users.length > 1}
     bind:this={stage}
     data-testid="screen-stage"
-    aria-label="Shared screens"
+    aria-label={t('voice.stage.label')}
   >
     {#each users as user (user)}
       <ScreenTile

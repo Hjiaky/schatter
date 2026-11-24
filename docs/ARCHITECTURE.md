@@ -63,6 +63,49 @@ server. All servers are connected at once; one identity spans them. How it
 looks (the mark, the design rules, tokens, themes, and the checks that hold
 them) is in [`docs/design/identity.md`](design/identity.md).
 
+## Languages
+
+The client speaks English and German; English is the source. The words live in
+`client/src/locales/<language>/<area>.ts`, one flat table of `key: text` for each
+part of the app (`chat`, `settings`, …; `common` holds words every part uses),
+and `client/src/lib/i18n.svelte.ts` looks them up:
+
+- `t('chat.send')`, with `{name}` placeholders filled from a second argument;
+- `tn('chat.reactions', n)` for counted things, from the keys `…_one`,
+  `…_other` and whatever forms a language counts with (`Intl.PluralRules`);
+- `<T k="…">` (`components/T.svelte`) for a sentence with markup inside it: the
+  text names the place (`Read <link>the rules</link> first.`) and the caller
+  gives a snippet of that name. A translation can move the link; no text is
+  ever read as HTML.
+
+The language is a setting (`language`: an id, or `system` for the first of the
+browser's languages there are words for, else English). It changes while the
+app runs: `t` reads reactive state, so a text is looked up where it is shown
+and tables in code hold keys, not texts. Dates, numbers and plurals follow the
+chosen language, not the browser's.
+
+`node client/scripts/i18n.check.mjs` (part of `pnpm --dir client check`) holds
+it together: every language has the keys of English with the same placeholders
+and tags and every plural form it needs; every key is used; and no words stand
+in markup outside `t` (an exception is written where it is, with its reason:
+`<!-- i18n-check: an address, not words -->`). A wrong key is a type error.
+
+To add a language: copy `locales/en` to `locales/<id>`, translate the texts,
+type each table like `locales/de/*.ts`, and add it to `LOCALES` and `TABLES`
+in `i18n.svelte.ts`. The check says what is missing.
+
+What is not translated:
+
+- **What a server says.** An `error` carries a `code` and an English `message`
+  written by the server, which does not know the reader's language; the client
+  shows the message as it came. Translating these needs a code for every
+  distinct message, which is a protocol change.
+- What people wrote: names, messages, channel and group names, reasons.
+- The desktop shell before the page has loaded. After that the page hands the
+  shell its few words (`setWords`: tray menu, tooltip), checked like everything
+  else the page sends.
+- The specimen page (`/#specimen`), which exists in a development build only.
+
 ## Protocol v1
 
 JSON text frames over a WebSocket at `/ws`; every frame is an object tagged by
@@ -200,7 +243,7 @@ ignored. The Windows installer is unsigned until there is a certificate.
 files from `app://schatter/` (with the server's CSP) and runs the page with
 `nodeIntegration` off, `contextIsolation` on and the sandbox on. The page's
 only way out is `window.schatterDesktop`: `version`, `setVoiceState`,
-`setUnread`, `setKeys`, `notify`, `onKey`, `onOpen`. Main treats every
+`setUnread`, `setKeys`, `setWords`, `notify`, `onKey`, `onOpen`. Main treats every
 argument as untrusted: states and keys are checked against fixed sets, text is
 cut short, and only `app://schatter` gets the microphone, screen capture,
 notification, full screen and clipboard-write permissions. Other links open

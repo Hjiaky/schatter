@@ -36,6 +36,10 @@ Renderer to main:
 - `setBackground('#rrggbb')` — the theme's main surface. The window takes it as its background and
   keeps it in `look.json` in its data directory, so the next start is not white before the page has
   loaded ([identity.md](identity.md), section 7.4).
+- `setWords({show, mute, deafen, leave, quit, off, live, muted, deaf, tray})` — the tray's menu, its
+  tooltip by voice state, and the note the first time the window closes to the tray, in the language
+  the page is in. Main takes only these names, only text, without control characters and cut short
+  (40 characters, 200 for `tray`), and keeps English for whatever it did not get.
 
 Main to renderer:
 

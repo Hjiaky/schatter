@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { app } from '../lib/app.svelte';
   import { autofocus } from '../lib/actions';
+  import { t, tn, type Key } from '../lib/i18n.svelte';
   import { MAX_CHANNEL_NAME_LEN, MAX_NAME_LEN, type ChannelKind, type NotifyLevel } from '../lib/protocol';
   import { cleanName, copyText, preparePicture, settle } from '../lib/util';
   import Modal from './Modal.svelte';
@@ -100,6 +101,13 @@
 
   let groupColor = $state('#5b8c5a');
 
+  // The roles that get a soundboard slot count, each with its name in the table.
+  const SLOT_ROLES: { role: 'member' | 'mod' | 'admin'; label: Key }[] = [
+    { role: 'member', label: 'dialogs.sound.members' },
+    { role: 'mod', label: 'dialogs.sound.mods' },
+    { role: 'admin', label: 'dialogs.sound.admins' },
+  ];
+
   function createGroup(e: SubmitEvent) {
     e.preventDefault();
     if (dialog?.kind !== 'groups') return;
@@ -123,15 +131,15 @@
 {#if dialog?.kind === 'settings'}
   <SettingsDialog onclose={close} />
 {:else if dialog?.kind === 'add-server'}
-  <Modal title="Add a server" onclose={close}>
+  <Modal title={t('dialogs.addServer.title')} onclose={close}>
     <form onsubmit={addServer}>
       <label class="field">
-        <span class="label">Address or invite link</span>
-        <input
+        <span class="label">{t('dialogs.addServer.label')}</span>
+        <!-- i18n-check: an address, not words --><input
+          placeholder="chat.example.org"
           class="input"
           data-testid="add-server-input"
           bind:value={text}
-          placeholder="chat.example.org"
           autocomplete="off"
           autocapitalize="off"
           spellcheck="false"
@@ -140,29 +148,29 @@
       </label>
       {#if error}<p class="error-text" role="alert">{error}</p>{/if}
       <div class="actions">
-        <button class="btn primary" data-testid="add-server-submit" disabled={!text.trim()}>Add</button>
+        <button class="btn primary" data-testid="add-server-submit" disabled={!text.trim()}>{t('common.add')}</button>
       </div>
     </form>
   </Modal>
 {:else if dialog?.kind === 'invite'}
   {@const code = dialog.conn.lastInvite}
   {@const link = code ? dialog.conn.inviteLink(code) : ''}
-  <Modal title="Invite people" onclose={close}>
+  <Modal title={t('dialogs.invite.title')} onclose={close}>
     <div class="form">
       <div class="field">
-        <span class="label">Anyone with this link can join {dialog.conn.name}</span>
+        <span class="label">{t('dialogs.invite.lead', { name: dialog.conn.name })}</span>
         <div class="copy-row">
           <input
             class="input mono"
             data-testid="invite-link"
             readonly
             value={link}
-            placeholder={dialog.conn.inviteError ? 'No link' : 'Creating a link'}
-            aria-label="Invite link"
+            placeholder={dialog.conn.inviteError ? t('dialogs.invite.noLink') : t('dialogs.invite.creating')}
+            aria-label={t('dialogs.invite.linkLabel')}
             onfocus={(e) => e.currentTarget.select()}
           />
           <button class="btn primary" data-testid="invite-copy" disabled={!code} onclick={() => copyInvite(link)}>
-            {copied ? 'Copied' : 'Copy'}
+            {copied ? t('common.copied') : t('common.copy')}
           </button>
         </div>
         {#if dialog.conn.inviteError}
@@ -171,36 +179,38 @@
       </div>
       <div class="pair">
         <label class="field">
-          <span class="label">Expires</span>
+          <span class="label">{t('dialogs.invite.expiresLabel')}</span>
           <select class="select" bind:value={expires} onchange={regenerate}>
-            <option value={3600}>In an hour</option>
-            <option value={86400}>In a day</option>
-            <option value={604800}>In a week</option>
-            <option value={0}>Never</option>
+            <option value={3600}>{t('dialogs.invite.expiresHour')}</option>
+            <option value={86400}>{t('dialogs.invite.expiresDay')}</option>
+            <option value={604800}>{t('dialogs.invite.expiresWeek')}</option>
+            <option value={0}>{t('dialogs.invite.expiresNever')}</option>
           </select>
         </label>
         <label class="field">
-          <span class="label">Can be used</span>
+          <span class="label">{t('dialogs.invite.usesLabel')}</span>
           <select class="select" bind:value={uses} onchange={regenerate}>
-            <option value={0}>Any number of times</option>
-            <option value={1}>Once</option>
-            <option value={10}>Ten times</option>
+            <option value={0}>{t('dialogs.invite.usesAny')}</option>
+            <option value={1}>{t('dialogs.invite.usesOnce')}</option>
+            <option value={10}>{t('dialogs.invite.usesTen')}</option>
           </select>
         </label>
       </div>
     </div>
   </Modal>
 {:else if dialog?.kind === 'create-channel'}
-  <Modal title="New channel" onclose={close}>
+  <Modal title={t('dialogs.newChannel.title')} onclose={close}>
     <form onsubmit={createChannel}>
-      <div class="seg" role="radiogroup" aria-label="Channel type">
-        <button type="button" role="radio" aria-checked={kind === 'text'} onclick={() => (kind = 'text')}>Text</button>
+      <div class="seg" role="radiogroup" aria-label={t('dialogs.newChannel.typeLabel')}>
+        <button type="button" role="radio" aria-checked={kind === 'text'} onclick={() => (kind = 'text')}>
+          {t('dialogs.newChannel.text')}
+        </button>
         <button type="button" role="radio" aria-checked={kind === 'voice'} onclick={() => (kind = 'voice')}>
-          Voice
+          {t('dialogs.newChannel.voice')}
         </button>
       </div>
       <label class="field">
-        <span class="label">Name</span>
+        <span class="label">{t('common.name')}</span>
         <input
           class="input"
           data-testid="channel-name-input"
@@ -211,25 +221,27 @@
         />
       </label>
       <div class="actions">
-        <button class="btn primary" data-testid="channel-create-submit" disabled={!text.trim()}>Create</button>
+        <button class="btn primary" data-testid="channel-create-submit" disabled={!text.trim()}>
+          {t('common.create')}
+        </button>
       </div>
     </form>
   </Modal>
 {:else if dialog?.kind === 'rename-server'}
-  <Modal title="Server settings" onclose={close}>
+  <Modal title={t('dialogs.serverSettings.title')} onclose={close}>
     {#if dialog.conn.has('avatar')}
       <div class="field">
-        <span class="label">Picture</span>
+        <span class="label">{t('dialogs.serverSettings.picture')}</span>
         <div class="icon-row">
           {#if dialog.conn.iconUrl}
             <img class="server-icon" src={dialog.conn.iconUrl} alt="" />
           {/if}
           <button type="button" class="btn" data-testid="icon-choose" onclick={() => iconInput?.click()}>
-            Choose a picture
+            {t('dialogs.serverSettings.choosePicture')}
           </button>
           {#if dialog.conn.iconUrl}
             <button type="button" class="btn quiet" data-testid="icon-remove" onclick={() => dialog.conn.setIcon(null)}>
-              Remove
+              {t('common.remove')}
             </button>
           {/if}
           <input
@@ -246,21 +258,21 @@
     {/if}
     <form onsubmit={renameServer}>
       <label class="field">
-        <span class="label">Name</span>
+        <span class="label">{t('common.name')}</span>
         <input class="input" bind:value={text} maxlength={MAX_NAME_LEN} autocomplete="off" use:autofocus />
       </label>
       <div class="actions">
-        <button class="btn primary" disabled={!text.trim()}>Save</button>
+        <button class="btn primary" disabled={!text.trim()}>{t('common.save')}</button>
       </div>
     </form>
     {#if dialog.conn.has('sound')}
       {@const c = dialog.conn}
       <div class="field">
-        <span class="label">Soundboard: sounds of their own per role</span>
+        <span class="label">{t('dialogs.sound.lead')}</span>
         <div class="slots">
-          {#each [['member', 'Members'], ['mod', 'Moderators'], ['admin', 'Admins']] as const as [role, label] (role)}
+          {#each SLOT_ROLES as { role, label } (role)}
             <label class="field">
-              <span class="hint">{label}</span>
+              <span class="hint">{t(label)}</span>
               <input
                 class="input"
                 type="number"
@@ -277,7 +289,7 @@
             </label>
           {/each}
         </div>
-        <p class="hint">The sounds stay in each member's browser; the owner has as many as an admin.</p>
+        <p class="hint">{t('dialogs.sound.note')}</p>
       </div>
     {/if}
   </Modal>
@@ -285,51 +297,51 @@
   <ChannelSettings conn={dialog.conn} channel={dialog.channel} onclose={close} />
 {:else if dialog?.kind === 'groups'}
   {@const c = dialog.conn}
-  <Modal title="Groups" onclose={close}>
+  <Modal title={t('dialogs.groups.title')} onclose={close}>
     <div class="form">
       <p class="body">
-        A group is a named set of members. It gives nobody any power; it exists to be put on the access list of a
-        channel. Add members to a group from the member list.
+        {t('dialogs.groups.lead')}
       </p>
       {#each c.groups as g (g.id)}
         <div class="copy-row">
           <span class="swatch" style:background={g.color}></span>
           <span class="truncate grow">{g.name}</span>
-          <span class="hint">{Object.values(c.members).filter((m) => m.groups?.includes(g.id)).length} members</span>
-          <button class="btn danger" onclick={() => c.deleteGroup(g.id)}>Delete</button>
+          <span class="hint">
+            {tn('dialogs.groups.members', Object.values(c.members).filter((m) => m.groups?.includes(g.id)).length)}
+          </span>
+          <button class="btn danger" onclick={() => c.deleteGroup(g.id)}>{t('common.delete')}</button>
         </div>
       {:else}
-        <p class="hint">No groups yet.</p>
+        <p class="hint">{t('dialogs.groups.empty')}</p>
       {/each}
       <form class="copy-row" onsubmit={createGroup}>
-        <input type="color" bind:value={groupColor} aria-label="Colour" />
+        <input type="color" bind:value={groupColor} aria-label={t('dialogs.groups.colour')} />
         <input
           class="input"
           data-testid="group-name"
           bind:value={text}
           maxlength={MAX_NAME_LEN}
-          placeholder="New group"
-          aria-label="Name of the new group"
+          placeholder={t('dialogs.groups.newPlaceholder')}
+          aria-label={t('dialogs.groups.newLabel')}
         />
-        <button class="btn primary" data-testid="group-create" disabled={!text.trim()}>Create</button>
+        <button class="btn primary" data-testid="group-create" disabled={!text.trim()}>{t('common.create')}</button>
       </form>
       <div class="actions">
         <button class="btn" onclick={() => (app.dialog = { kind: 'channel-settings', conn: c, channel: '' })}>
-          Access defaults for all channels
+          {t('dialogs.accessDefaults')}
         </button>
       </div>
     </div>
   </Modal>
 {:else if dialog?.kind === 'notifications'}
   {@const c = dialog.conn}
-  <Modal title="Notifications" onclose={close}>
+  <Modal title={t('dialogs.notify.title')} onclose={close}>
     <div class="form">
       <p class="body">
-        When to tell you about new messages on {c.name}. This follows your identity to your other devices. System
-        notifications themselves are switched on per device, in the settings.
+        {t('dialogs.notify.lead', { name: c.name })}
       </p>
       <label class="field">
-        <span class="label">This server</span>
+        <span class="label">{t('dialogs.notify.serverLabel')}</span>
         <select
           class="select"
           data-testid="notify-server"
@@ -339,9 +351,9 @@
             settle(e.currentTarget, () => c.prefs.server ?? 'mentions');
           }}
         >
-          <option value="all">Every message</option>
-          <option value="mentions">Only when I am mentioned</option>
-          <option value="none">Nothing</option>
+          <option value="all">{t('dialogs.notify.all')}</option>
+          <option value="mentions">{t('dialogs.notify.mentions')}</option>
+          <option value="none">{t('dialogs.notify.none')}</option>
         </select>
       </label>
       {#if c.has('dm')}
@@ -355,7 +367,7 @@
               settle(e.currentTarget, () => c.dmOpen);
             }}
           />
-          <span>Members may start a direct message with me</span>
+          <span>{t('dialogs.notify.dmOpen')}</span>
         </label>
       {/if}
       {#each c.textChannels as ch (ch.id)}
@@ -369,10 +381,10 @@
               settle(e.currentTarget, () => c.prefs[ch.id] ?? '');
             }}
           >
-            <option value="">Same as the server</option>
-            <option value="all">Every message</option>
-            <option value="mentions">Only when I am mentioned</option>
-            <option value="none">Nothing</option>
+            <option value="">{t('dialogs.notify.sameAsServer')}</option>
+            <option value="all">{t('dialogs.notify.all')}</option>
+            <option value="mentions">{t('dialogs.notify.mentions')}</option>
+            <option value="none">{t('dialogs.notify.none')}</option>
           </select>
         </label>
       {/each}
@@ -386,63 +398,71 @@
   {@const who = dialog.conn.memberName(dialog.user)}
   {@const info = dialog.conn.memberInfo[dialog.user]}
   <Modal
-    title={dialog.action === 'timeout' ? `Time out ${who}` : dialog.action === 'kick' ? `Kick ${who}` : `Ban ${who}`}
+    title={dialog.action === 'timeout'
+      ? t('dialogs.moderate.titleTimeout', { name: who })
+      : dialog.action === 'kick'
+        ? t('dialogs.moderate.titleKick', { name: who })
+        : t('dialogs.moderate.titleBan', { name: who })}
     onclose={close}
   >
     <form onsubmit={moderate}>
       <p class="body">
         {#if dialog.action === 'timeout'}
-          They can still read, but not write, speak or share until it ends.
+          {t('dialogs.moderate.timeoutLead')}
         {:else if dialog.action === 'kick'}
-          They stop being a member and need an invite to come back.
+          {t('dialogs.moderate.kickLead')}
         {:else}
-          They are removed and cannot come back with this identity. A new identity needs a new invite, so check
-          which invite let them in.
+          {t('dialogs.moderate.banLead')}
         {/if}
       </p>
       {#if dialog.action === 'ban' && info?.invite}
         <p class="hint">
-          Joined through an invite{info.invited_by ? ` by ${dialog.conn.memberName(info.invited_by)}` : ''}. You can
-          revoke it under Moderation → Invites.
+          {info.invited_by
+            ? t('dialogs.moderate.viaInviteBy', { name: dialog.conn.memberName(info.invited_by) })
+            : t('dialogs.moderate.viaInvite')}
         </p>
       {/if}
       {#if dialog.action !== 'kick'}
         <label class="field">
-          <span class="label">For how long</span>
+          <span class="label">{t('dialogs.moderate.forLabel')}</span>
           <select class="select" bind:value={duration}>
-            {#if dialog.action === 'ban'}<option value={0}>Until lifted</option>{/if}
-            {#if dialog.action === 'timeout'}<option value={600}>10 minutes</option>{/if}
-            <option value={3600}>1 hour</option>
-            <option value={86400}>1 day</option>
-            <option value={604800}>1 week</option>
-            {#if dialog.action === 'timeout'}<option value={2419200}>4 weeks</option>{/if}
+            {#if dialog.action === 'ban'}<option value={0}>{t('dialogs.moderate.untilLifted')}</option>{/if}
+            {#if dialog.action === 'timeout'}<option value={600}>{t('dialogs.moderate.tenMinutes')}</option>{/if}
+            <option value={3600}>{t('dialogs.moderate.hour')}</option>
+            <option value={86400}>{t('dialogs.moderate.day')}</option>
+            <option value={604800}>{t('dialogs.moderate.week')}</option>
+            {#if dialog.action === 'timeout'}<option value={2419200}>{t('dialogs.moderate.fourWeeks')}</option>{/if}
           </select>
         </label>
       {/if}
       {#if dialog.action === 'ban'}
         <label class="field">
-          <span class="label">Delete their messages from</span>
+          <span class="label">{t('dialogs.moderate.purgeLabel')}</span>
           <select class="select" bind:value={purge}>
-            <option value={0}>Nothing</option>
-            <option value={3600}>The last hour</option>
-            <option value={86400}>The last day</option>
-            <option value={604800}>The last week</option>
-            <option value={3153600000}>All time</option>
+            <option value={0}>{t('dialogs.moderate.purgeNothing')}</option>
+            <option value={3600}>{t('dialogs.moderate.purgeHour')}</option>
+            <option value={86400}>{t('dialogs.moderate.purgeDay')}</option>
+            <option value={604800}>{t('dialogs.moderate.purgeWeek')}</option>
+            <option value={3153600000}>{t('dialogs.moderate.purgeAll')}</option>
           </select>
         </label>
         <label class="check">
           <input type="checkbox" bind:checked={blockAddr} />
-          <span>Also refuse their network address for 24 hours</span>
+          <span>{t('dialogs.moderate.blockAddr')}</span>
         </label>
       {/if}
       <label class="field">
-        <span class="label">Reason (shown to them and kept in the audit log)</span>
+        <span class="label">{t('dialogs.moderate.reasonLabel')}</span>
         <input class="input" data-testid="mod-reason" bind:value={text} maxlength={200} autocomplete="off" use:autofocus />
       </label>
       <div class="actions">
-        <button type="button" class="btn quiet" onclick={close}>Cancel</button>
+        <button type="button" class="btn quiet" onclick={close}>{t('common.cancel')}</button>
         <button class="btn danger" data-testid="mod-submit">
-          {dialog.action === 'timeout' ? 'Time out' : dialog.action === 'kick' ? 'Kick' : 'Ban'}
+          {dialog.action === 'timeout'
+            ? t('dialogs.moderate.actionTimeout')
+            : dialog.action === 'kick'
+              ? t('dialogs.moderate.actionKick')
+              : t('dialogs.moderate.actionBan')}
         </button>
       </div>
     </form>
@@ -452,7 +472,7 @@
     <div class="form">
       <p class="body">{dialog.body}</p>
       <div class="actions">
-        <button class="btn quiet" onclick={close}>Cancel</button>
+        <button class="btn quiet" onclick={close}>{t('common.cancel')}</button>
         <button
           class="btn"
           class:danger={dialog.danger}

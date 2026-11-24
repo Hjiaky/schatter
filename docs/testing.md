@@ -11,8 +11,9 @@ and share a screen with sound through the server, once with marked bytes and onc
 and H.264 that are decoded and compared with what was sent; the codecs build from source, so the
 first build takes a minute longer), `node client/scripts/gate.check.mjs` (the voice gate
 with made-up sounds), `node client/scripts/desktop.check.mjs` (the desktop offer and version rules), `pnpm --dir client check`
-(types; no style outside the design tokens; every theme readable with any accent) and
-`node e2e/smoke.mjs` (58 steps in two to three browsers, with fake microphone and screen).
+(types; no style outside the design tokens; every theme readable with any accent; every text
+translated, none written into markup) and
+`node e2e/smoke.mjs` (62 steps in two to three browsers, with fake microphone and screen).
 
 **Setup:** two people, or two browser profiles (a private window counts as a second person). "A" is
 the owner, "B" a plain member, "C" a third member where one is needed. Reload the page once after

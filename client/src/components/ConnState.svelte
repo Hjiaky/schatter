@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
+  import { t } from '../lib/i18n.svelte';
   import type { ServerConn } from '../lib/server.svelte';
   import { extractInviteCode } from '../lib/util';
   import Icon from './Icon.svelte';
@@ -19,7 +20,7 @@
 </script>
 
 <header>
-  <button class="icon-btn nav-toggle" aria-label="Open navigation" onclick={() => (app.drawer = 'nav')}>
+  <button class="icon-btn nav-toggle" aria-label={t('sidebar.nav.open')} onclick={() => (app.drawer = 'nav')}>
     <Icon name="menu" />
   </button>
 </header>
@@ -28,37 +29,37 @@
 
 <div class="state">
   {#if !conn}
-    <p>Add a server to begin.</p>
-    <button class="btn primary" onclick={() => (app.dialog = { kind: 'add-server' })}>Add a server</button>
+    <p>{t('sidebar.conn.addToBegin')}</p>
+    <button class="btn primary" onclick={() => (app.dialog = { kind: 'add-server' })}>{t('sidebar.addServer')}</button>
   {:else if conn.status === 'needs_invite'}
     <form onsubmit={submitInvite}>
-      <p>{conn.error ?? 'This server is invite-only.'}</p>
+      <p>{conn.error ?? t('sidebar.conn.inviteOnly')}</p>
       <input
         class="input"
         data-testid="invite-input"
         bind:value={invite}
-        placeholder="Invite link or code"
-        aria-label="Invite link or code"
+        placeholder={t('sidebar.conn.inviteField')}
+        aria-label={t('sidebar.conn.inviteField')}
         autocomplete="off"
         spellcheck="false"
       />
-      <button class="btn primary" data-testid="invite-submit" disabled={!invite.trim()}>Join</button>
+      <button class="btn primary" data-testid="invite-submit" disabled={!invite.trim()}>{t('sidebar.conn.join')}</button>
     </form>
   {:else if conn.status === 'error'}
     <p>{conn.error}</p>
     {#if conn.errorCode === 'identity_changed'}
-      <button class="btn danger" onclick={() => conn.trustNewIdentity()}>Trust the new identity</button>
+      <button class="btn danger" onclick={() => conn.trustNewIdentity()}>{t('sidebar.conn.trustIdentity')}</button>
     {:else}
-      <button class="btn" onclick={() => conn.reconnect()}>Try again</button>
+      <button class="btn" onclick={() => conn.reconnect()}>{t('sidebar.conn.tryAgain')}</button>
     {/if}
   {:else if conn.status === 'offline'}
-    <p>{conn.name} is out of reach. Trying again quietly.</p>
-    <button class="btn" onclick={() => conn.reconnect()}>Try now</button>
+    <p>{t('sidebar.conn.offline', { name: conn.name })}</p>
+    <button class="btn" onclick={() => conn.reconnect()}>{t('sidebar.conn.tryNow')}</button>
   {:else if conn.status === 'ready'}
-    <p>No text channels here yet.</p>
+    <p>{t('sidebar.conn.noChannels')}</p>
   {:else}
     <span class="breath" aria-hidden="true"></span>
-    <p>Connecting to {conn.name}</p>
+    <p>{t('sidebar.conn.connecting', { name: conn.name })}</p>
   {/if}
 </div>
 
