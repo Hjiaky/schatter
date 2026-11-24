@@ -318,7 +318,7 @@ impl Bot {
                 if roll >= 26 {
                     self.held.push_back((frame.clone(), at));
                 }
-                if self.held.len() >= 1 + (roll % 5) as usize {
+                if self.held.len() > (roll % 5) as usize {
                     for (frame, at) in self.held.drain(..) {
                         call.send_voice_at(&frame, FRAME as u32, at);
                     }
