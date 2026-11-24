@@ -840,6 +840,7 @@ impl Client {
                     ],
                 ),
                 Target::Window { title, .. } => title.clone(),
+                Target::Portal => t("native.share.portal"),
             };
             let chosen = p.share_target == value;
             targets_list = targets_list.child(

@@ -2334,6 +2334,21 @@ fn decode_on_a_thread(
     Some(tx)
 }
 
+/// Where a shared screen comes from.
+enum Screen {
+    X11(Capturer),
+    Portal(schatter_video::wayland::Portal),
+}
+
+impl Screen {
+    fn grab(&mut self) -> Result<schatter_video::Picture, String> {
+        match self {
+            Screen::X11(capturer) => capturer.grab(),
+            Screen::Portal(portal) => portal.grab(),
+        }
+    }
+}
+
 /// A thread that looks at the screen ten times a second and hands over
 /// each look as an encoded picture, until its [`Share`] is dropped.
 fn share_on_a_thread(side: mpsc::Sender<Side>, bitrate: u32, options: ShareOptions) -> Share {
@@ -2350,17 +2365,30 @@ fn share_on_a_thread(side: mpsc::Sender<Side>, bitrate: u32, options: ShareOptio
             let fail = |why: String| {
                 let _ = side.blocking_send(Side::ShareFailed(why));
             };
-            let mut capturer = match Capturer::new() {
-                Ok(capturer) => capturer,
-                Err(why) => return fail(why),
+            // Under Wayland (or when asked for) the desktop's portal lets
+            // the person choose; elsewhere the X11 screen, a monitor or a
+            // window, as the settings say.
+            let wayland = options.target == "portal" || schatter_video::wayland::is_wayland();
+            let mut screen = if wayland {
+                match schatter_video::wayland::Portal::start(options.pointer) {
+                    Ok(portal) => Screen::Portal(portal),
+                    Err(why) => return fail(why),
+                }
+            } else {
+                match Capturer::new() {
+                    Ok(mut capturer) => {
+                        capturer.aim(&options.target, options.pointer);
+                        Screen::X11(capturer)
+                    }
+                    Err(why) => return fail(why),
+                }
             };
-            capturer.aim(&options.target, options.pointer);
             let fps = options.fps.clamp(1, 60);
             let mut encoder: Option<Encoder> = None;
             let began = Instant::now();
             let mut n = 0u32;
             while !stop.load(Ordering::Relaxed) {
-                let picture = match capturer.grab() {
+                let picture = match screen.grab() {
                     Ok(picture) => schatter_video::fit(&picture, options.max.0, options.max.1),
                     Err(why) => return fail(why),
                 };

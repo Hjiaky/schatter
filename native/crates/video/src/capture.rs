@@ -27,6 +27,8 @@ pub enum Target {
         id: u32,
         title: String,
     },
+    /// What the desktop's portal lets the person choose (Wayland).
+    Portal,
 }
 
 impl Target {
@@ -37,6 +39,7 @@ impl Target {
             Target::Screen => "screen".into(),
             Target::Monitor { n, .. } => format!("monitor:{n}"),
             Target::Window { id, .. } => format!("window:{id}"),
+            Target::Portal => "portal".into(),
         }
     }
 }
@@ -60,6 +63,10 @@ pub fn targets() -> Vec<Target> {
 }
 
 fn look() -> Result<Vec<Target>, String> {
+    // Under Wayland the desktop asks: X11 sees only what runs on XWayland.
+    if crate::wayland::is_wayland() {
+        return Ok(vec![Target::Portal]);
+    }
     if std::env::var_os("DISPLAY").is_none_or(|d| d.is_empty()) {
         return Ok(vec![Target::Screen]);
     }
@@ -237,7 +244,7 @@ impl Capturer {
         let (sw, sh) = (width as i32, height as i32);
         // The part of the screen the target stands on, cut to the screen.
         let (x, y, w, h) = match &self.target {
-            Target::Screen => (0, 0, sw, sh),
+            Target::Screen | Target::Portal => (0, 0, sw, sh),
             Target::Monitor {
                 x,
                 y,
