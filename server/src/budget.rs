@@ -79,7 +79,8 @@ pub struct Budgets {
     pub voice_state: TokenBucket,
     pub profile: TokenBucket,
     /// Settings that are told to nobody else: notifications, blocks, who
-    /// may start a conversation. Changing a handful in a row is ordinary.
+    /// may start a conversation, which conversations are put away. Changing
+    /// a handful in a row is ordinary.
     pub prefs: TokenBucket,
     /// Asking to upload a file. A picture is two (itself and its small
     /// version); how much may be uploaded is counted elsewhere, per day.

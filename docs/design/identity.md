@@ -283,7 +283,8 @@ components. A component's own `<style>` holds layout: grid, flex, gaps, position
 | Part | Class or component |
 |---|---|
 | Button, icon button | `.btn` (`.primary`, `.danger`, `.quiet`), `.icon-btn` |
-| Field | `.field`, `.label`, `.input`, `.select`, `.hint`, `.error-text` |
+| Field | `.field`, `.label`, `.input`, `.select`, `.hint`, `.error-text`; `.pair`: two fields side by side |
+| Checkbox | `.check`: a checkbox and the sentence it belongs to |
 | Menu | `.popover` with `.menu-item` |
 | Float | `.float`: one corner, a ring and a shadow. A menu stands on `--fill`; a float that holds controls of its own (`.float.ground`: the emoji picker; a dialog) stands on `--surface` |
 | Count | `.count`: unread mentions, on a server and on a channel |

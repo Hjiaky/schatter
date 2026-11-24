@@ -23,6 +23,12 @@ export default {
 
   // Sections and channels.
   'sidebar.section.directMessages': 'Direct messages',
+  'sidebar.section.archived': 'Archived',
+  'sidebar.section.archivedDms': 'Archived direct messages',
+  'sidebar.dm.archive': 'Archive the conversation with {name}',
+  'sidebar.dm.archiveShort': 'Archive',
+  'sidebar.dm.unarchive': 'Take the conversation with {name} out of the archive',
+  'sidebar.dm.unarchiveShort': 'Unarchive',
   'sidebar.section.text': 'Text',
   'sidebar.section.textChannels': 'Text channels',
   'sidebar.section.voice': 'Voice',
@@ -43,6 +49,7 @@ export default {
   // People in a voice channel.
   'sidebar.occupant.adjustVolume': 'Adjust volume',
   'sidebar.occupant.mutedByModerator': 'Muted by a moderator',
+  'sidebar.occupant.listenOnly': 'May not speak here',
   'sidebar.occupant.deafened': 'Deafened',
   'sidebar.occupant.muted': 'Muted',
   'sidebar.occupant.sharing': 'Sharing a screen',
@@ -55,6 +62,7 @@ export default {
   // The voice panel.
   'sidebar.voice.sharing': 'Sharing your screen',
   'sidebar.voice.connected': 'Voice connected',
+  'sidebar.voice.listenOnly': 'May not speak here',
   'sidebar.voice.connecting': 'Connecting',
   'sidebar.voice.reconnecting': 'Reconnecting',
   'sidebar.voice.unavailable': 'Voice unavailable',
@@ -64,6 +72,7 @@ export default {
   'sidebar.voice.undeafen': 'Undeafen',
   'sidebar.voice.soundboard': 'Soundboard',
   'sidebar.voice.share': 'Share your screen',
+  'sidebar.voice.noShare': 'You may not share your screen here',
   'sidebar.voice.stopShare': 'Stop sharing your screen',
   'sidebar.voice.stopShareShort': 'Stop sharing',
   'sidebar.voice.leave': 'Leave voice',

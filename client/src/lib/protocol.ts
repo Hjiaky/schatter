@@ -15,13 +15,34 @@ export interface ServerInfo {
   build?: string;
   /** What the server can do beyond protocol v1. Absent on older servers. */
   features?: string[];
-  limits?: { content: number; meta: number; name: number; channel_name: number; avatar?: number; avatar_side?: number; upload?: number; upload_chunk?: number; files_per_msg?: number; screen_mbit?: number };
+  limits?: Limits;
   /** Whether every member may create invites, not only moderators. */
   member_invites?: boolean;
   /** The server's picture: `/api/avatar/{icon}`. */
   icon?: string;
   /** Desktop app packages this server hands out. */
   desktop?: { version: string; linux?: DesktopPackage; windows?: DesktopPackage };
+}
+
+/** What a server allows, as it says so itself. The optional ones are missing on older servers. */
+export interface Limits {
+  /** Characters in a message. */
+  content: number;
+  /** Bytes of a message's `meta`. */
+  meta: number;
+  /** Characters in the name of a person, a group or a sound. */
+  name: number;
+  channel_name: number;
+  /** Characters in the server's name, in a channel's topic, in a moderator's reason. */
+  server_name?: number;
+  topic?: number;
+  reason?: number;
+  avatar?: number;
+  avatar_side?: number;
+  upload?: number;
+  upload_chunk?: number;
+  files_per_msg?: number;
+  screen_mbit?: number;
 }
 
 export interface DesktopPackage {
@@ -183,6 +204,7 @@ export type Action =
   | { k: 'channel_update'; id: string; name?: string; topic?: string; position?: number }
   | { k: 'acl_set'; channel: string; perm: Perm; subjects: string[] | null }
   | { k: 'group_create'; name: string; color?: string }
+  /** Not sent from here, where a group is made and deleted but not renamed; another client may, and the audit log reads it. */
   | { k: 'group_update'; id: string; name?: string; color?: string }
   | { k: 'group_delete'; id: string }
   | { k: 'group_member'; group: string; user: string; on: boolean }
@@ -208,6 +230,8 @@ export interface Channel {
   restricted?: boolean;
   /** For a direct-message conversation (`kind: 'dm'`): the other member. */
   peer?: string;
+  /** For a conversation we put away: the newest message there was in it then. */
+  archived?: number;
 }
 
 /** A direct-message conversation as the server lists it. */
@@ -216,6 +240,7 @@ export interface Dm {
   peer: string;
   last_seq: number;
   read_seq: number | null;
+  archived?: number;
 }
 
 export type Perm = 'view' | 'send' | 'react' | 'mention_everyone' | 'manage_messages' | 'speak' | 'share' | 'attach';
@@ -322,8 +347,13 @@ export interface VoiceState {
   deafened: boolean;
   /** Whether the user is sharing their screen in this channel. */
   screen: boolean;
-  /** Muted by a moderator: nothing they send is passed on. */
+  /**
+   * Muted by a moderator: nothing they send is passed on. A server from before `listen_only`
+   * says this for both.
+   */
   gagged?: boolean;
+  /** The channel lets them listen, not speak: nothing they send is passed on. */
+  listen_only?: boolean;
   /** Who chose to watch this user's screen, by user id. Absent when nobody does. */
   viewers?: string[];
 }
@@ -358,6 +388,7 @@ export type ClientMsg =
   | { t: 'dm_open'; user: string }
   | { t: 'block'; user: string; on: boolean }
   | { t: 'dm_policy'; allow: 'everyone' | 'nobody' }
+  | { t: 'dm_archive'; channel: string; on: boolean; seq?: number }
   | { t: 'notify_set'; scope: string; level: NotifyLevel | null }
   | { t: 'set_name'; name: string }
   | { t: 'presence_get'; user: string }
@@ -439,6 +470,85 @@ export const MAX_NAME_LEN = 32;
 export const MAX_CHANNEL_NAME_LEN = 48;
 export const MAX_CONTENT_LEN = 4000;
 export const HISTORY_PAGE = 50;
+
+/** The lengths, in characters, that a server allows where it does not say: those of the servers from before they said. */
+const LENGTHS = {
+  content: MAX_CONTENT_LEN,
+  name: MAX_NAME_LEN,
+  channel_name: MAX_CHANNEL_NAME_LEN,
+  server_name: 48,
+  topic: 200,
+  reason: 200,
+} as const;
+
+/** How long something may be on the server that sent `info`: what it says, or else what servers allowed before they said. */
+export function limitOf(info: ServerInfo | null | undefined, what: keyof typeof LENGTHS): number {
+  const told: unknown = info?.limits?.[what];
+  return typeof told === 'number' && Number.isInteger(told) && told > 0 ? told : LENGTHS[what];
+}
+
+export type NameProblem = 'empty' | 'long' | 'invisible';
+
+// The server's `clean_name` (ws.rs) trims a name, counts its characters and refuses control
+// characters and what its `is_invisible` lists: characters that change how a name reads
+// without being seen, among them the joiner inside many emoji. This is the same rule, so that
+// someone is told what is wrong with a name here, in their language, before it is sent. The
+// lists are code points, in ranges, in the order the server has them.
+type Ranges = [from: number, to: number][];
+const within = (ranges: Ranges, c: number) => ranges.some(([from, to]) => c >= from && c <= to);
+
+/** What the server trims from the ends of a name: Unicode's white space. */
+const NAME_SPACE: Ranges = [
+  [0x09, 0x0d],
+  [0x20, 0x20],
+  [0x85, 0x85],
+  [0xa0, 0xa0],
+  [0x1680, 0x1680],
+  [0x2000, 0x200a],
+  [0x2028, 0x2029],
+  [0x202f, 0x202f],
+  [0x205f, 0x205f],
+  [0x3000, 0x3000],
+];
+
+const NOT_IN_NAMES: Ranges = [
+  // Control characters.
+  [0x00, 0x1f],
+  [0x7f, 0x9f],
+  // Soft hyphen, direction marks and overrides, zero-width characters (the joiner is 0x200d).
+  [0xad, 0xad],
+  [0x61c, 0x61c],
+  [0x180e, 0x180e],
+  [0x200b, 0x200f],
+  [0x202a, 0x202e],
+  [0x2060, 0x2069],
+  [0xfeff, 0xfeff],
+  // Line and paragraph separators.
+  [0x2028, 0x2029],
+  // Fillers that are letters to Unicode and blank to the eye.
+  [0x115f, 0x1160],
+  [0x2800, 0x2800],
+  [0x3164, 0x3164],
+  [0xffa0, 0xffa0],
+  // Tags, variation selectors beyond the emoji one, interlinear marks.
+  [0xe0000, 0xe0fff],
+  [0xfff9, 0xfffb],
+  // Half of a surrogate pair: no character at all, and it cannot be sent.
+  [0xd800, 0xdfff],
+];
+
+/** Why a server that allows `max` characters refuses this name, or null where it takes it. */
+export function nameProblem(name: string, max: number): NameProblem | null {
+  // Characters as the server counts them: an emoji outside the basic plane is one, not two.
+  const chars = [...name].map((c) => c.codePointAt(0) ?? 0);
+  let from = 0;
+  let to = chars.length;
+  while (from < to && within(NAME_SPACE, chars[from])) from++;
+  while (to > from && within(NAME_SPACE, chars[to - 1])) to--;
+  if (to === from) return 'empty';
+  if (to - from > max) return 'long';
+  return chars.slice(from, to).some((c) => within(NOT_IN_NAMES, c)) ? 'invisible' : null;
+}
 
 export const serverProofPayload = (clientNonce: string, serverNonce: string) =>
   `schatter-server-v1\n${clientNonce}\n${serverNonce}`;

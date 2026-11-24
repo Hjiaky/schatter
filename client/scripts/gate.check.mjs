@@ -81,7 +81,6 @@ function lateBy(r, at) {
 
 const percent = (x) => `${(100 * x).toFixed(1)} %`;
 
-// ---------------------------------------------------------------------------
 // The gate that goes by loudness alone.
 
 // Noise under the threshold never gets through.
@@ -146,7 +145,6 @@ for (const detector of [null, new VoiceDetector(wasm)]) {
   assert.equal(rms(out, 0, BLOCK / RATE), 0);
 }
 
-// ---------------------------------------------------------------------------
 // The gate with the voice detector. Threshold -45 dBFS and 0.3 s hold, as shipped.
 
 const speech = sentence(-26);

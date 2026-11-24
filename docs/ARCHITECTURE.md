@@ -41,13 +41,18 @@ where it is going. Sections marked **planned** are not implemented.
               │  WebRTC, Opus over SRTP on one UDP port (voice)
               ▼
   ┌──────────────────────────── schatter (server/, Rust) ──────────────────┐
+  │ config.rs   start flags and environment variables, checked at start    │
+  │ limits.rs   how many connections, in total and from one address        │
   │ web.rs    embedded client, /ws upgrade, /api/info                      │
   │ desktop.rs  desktop app packages from data/desktop (scanned at start)  │
+  │ proto.rs  every frame of the protocol, the features, the fixed limits  │
   │ ws.rs     handshake, request dispatch, permissions, every check        │
   │ budget.rs what one member may ask for in a given time                  │
   │ app.rs    sessions, presence, voice membership, broadcast              │
   │ voice.rs  SFU: forwards Opus packets between participants (str0m)      │
   │ db.rs     SQLite: members, channels, messages, invites                 │
+  │ files.rs  uploaded files on disk, named by the hash of their content   │
+  │ media.rs  which format a picture or a sound is, without decoding it    │
   │ tls.rs    built-in HTTPS: ACME, own or self-signed certificates        │
   │ auth.rs   keys, signatures, the exact byte strings that get signed     │
   └────────────────────────────────────────────────────────────────────────┘
@@ -116,20 +121,33 @@ JSON text frames over a WebSocket at `/ws`; every frame is an object tagged by
 ```
 client                                   server
   hello {nonce: Nc}              ─────▶
-                                 ◀─────  challenge {server{id,name,open}, nonce: Ns, sig}
+                                 ◀─────  challenge {v, server, nonce: Ns, sig}
   auth {user, sig, name, host,   ─────▶
         invite?, claim?}
-                                 ◀─────  ready {me, server, channels, members, voice}
+                                 ◀─────  ready {me, server, channels, members, voice,
+                                                prefs, groups, dms, blocked, dm_open,
+                                                soundboard, file_key, storage?}
                                           or error {code, message}
 ```
 
+- `server` is the same object in `challenge`, in `ready` and at `/api/info`:
+  the server's id and name, whether it is open, its version, its `features`
+  and the `limits` a client has to keep to.
+- `ready` is everything this member may see, and no more: the channels they
+  may view, the members, who is in voice, their own notification settings
+  (`prefs`), the groups, their conversations that have messages (`dms`), whom
+  they blocked, whether others may start a conversation with them
+  (`dm_open`), the sounds their role may play (`soundboard`), the key that
+  goes into the address of every file they fetch (`file_key`) and, for
+  admins, how much room the files take and how much there is (`storage`).
 - `challenge.sig` is the server's signature over
   `schatter-server-v1\n{Nc}\n{Ns}`. The client verifies it and pins the server
   id for that address (trust on first use); a changed id is refused.
 - `auth.sig` is the user's signature over
   `schatter-auth-v1\n{server_id}\n{host}\n{Ns}`, where `host` is the address the
-  client believes it is talking to. With `--public-url` set, the server only
-  accepts its own host, so a rogue server cannot relay a login to another one.
+  client believes it is talking to. With `--public-url` or `--domain` set,
+  the server only accepts its own host (with several domains, each of them),
+  so a rogue server cannot relay a login to another one.
 - New identities need an invite code unless the server is `--open`. On first
   start the server prints a one-time claim link; whoever opens it becomes the
   owner (TeamSpeak's privilege key, as a link).
@@ -145,7 +163,7 @@ receipt, so a compromised or malicious server can withhold or reorder messages
 but not put words in anyone's mouth.
 
 A message may carry `meta`: a compact JSON string with structured data next to
-the text (what it replies to, later its attachments and mentions). It is then
+the text (what it replies to, whom it pings, which files it carries). It is then
 signed as `schatter-msg-v2\n{server_id}\n{channel_id}\n{msg_id}\n{ts}\n{meta}\n{content}`
 and stored and passed on byte for byte, so no rules for canonical JSON are
 needed.
@@ -158,7 +176,10 @@ tombstone, so the id stays taken and the original cannot be replayed. A
 reaction is signed by the reactor
 (`schatter-react-v1\n{server_id}\n{channel_id}\n{msg_id}\n{ts}\n{+|-}\n{emoji}`).
 A server can still withhold any of these or show an older signed state; it
-cannot invent one.
+cannot invent one. For reactions that holds for what the client has counted
+itself: the counts that come with history are the server's word, and the
+client shows them as unchecked until it has fetched the signed reactions of
+the messages on screen (`reactions_get`) and counted those.
 
 Formatting (bold, italic, code, quotes, spoilers) is a matter of display only:
 the client parses the text into a tree and renders elements, never HTML.
@@ -200,13 +221,41 @@ not reach into it. It is still stored in plain text on the server, and the
 client says so where the conversation starts; that changes with end-to-end
 encryption (step 4).
 
+Either of the two can put the conversation away for themselves (`dm_archive`,
+feature `archive`). The server keeps it with their membership of the
+conversation, as the `seq` of the newest message they had of it at that
+moment (the client names it, and the server lets it be no later than the
+newest message the conversation has), so it adds no row and follows the
+person to their other devices; only those are told, with a `dm` frame, and
+only when something changed. A conversation counts as archived for as long as
+nothing newer than that mark is in it (`dm.archived` against `dm.last_seq`):
+a message from either side brings it back without the server writing
+anything, one that crossed with the request included.
+
 ### Versions
 
-The schema version lives in SQLite's `user_version`; migrations only ever add,
-so the previous binary still starts on a migrated database. A server lists its
+The schema version lives in SQLite's `user_version`. A binary migrates an
+older database when it starts and refuses a newer one, so the previous binary
+does not start on a migrated database. Before migrating a database that holds
+anything, the server copies it to `schatter.db.pre-v{n}` next to it (`n` is
+the version it migrates to; an existing copy is kept). Going back means
+stopping the server, putting that copy in the place of `schatter.db` (and
+removing `schatter.db-wal` and `schatter.db-shm`, should they be left over)
+and starting the previous binary; what was written after the migration is
+lost.
+A server lists its
 capabilities in `features` (in `/api/info` and the handshake) and a client
 offers only what is listed, because one client talks to servers of many
-versions.
+versions. To test a client against an older server there is an option that
+is not in the help, `--only-features` (names separated by commas, or
+`none`): the server then lists only those. It says less and does the same,
+so it is not an older server: a request for something it did not list is
+answered as ever, and the unsigned frames from before `act` stay refused.
+`e2e/older.mjs` therefore tells from the frames a page sends whether the
+client kept to the list. Next to them, `limits` says what the server holds everyone to, so
+that no client has to have it compiled in: the characters of a message, of
+the names of people, channels and the server, of a topic and of a reason,
+and the sizes of pictures, uploads and a screen share.
 
 The web client knows which build it is: the commit, which `git archive` writes
 into `client/build-id` (a checkout asks git; a build with neither is told apart
@@ -284,6 +333,12 @@ port to open. Behind NAT, set `--voice-ip` to the public address.
 Loss concealment, jitter buffering, echo cancellation and noise suppression
 happen in the clients (Opus in-band FEC and DTX are enabled).
 
+Two things silence someone in a channel, and `voice_state` says which:
+`listen_only`, when the channel does not let them speak, and `gagged`, when a
+moderator muted them. They are told apart because a moderator can lift only
+the second. Either way the server passes on nothing that person sends, a
+screen included: `screen_start` is refused, and a share that is running ends.
+
 ### Screen sharing
 
 A screen share is two more tracks on the sharer's existing voice connection:
@@ -291,6 +346,10 @@ video (VP8 or H.264, the sharer's choice) and, where the browser can capture
 it, the screen's audio in stereo. The server forwards them like voice, with
 these differences:
 
+- **Who may share.** Sharing takes the `share` permission of the channel
+  and the `speak` one as well, and nobody silenced (timed out, muted by a
+  moderator, in a channel where they may only listen) can start a share;
+  a share ends when its owner is silenced.
 - **Opt-in.** Video is only sent to participants who asked to watch
   (`screen_watch`). Server bandwidth is bitrate × viewers, not × channel size.
   A watch ends with the share: the next share of the same person starts with
@@ -477,14 +536,36 @@ thread, and reads nothing from the server.
 
 ## Roles
 
-`owner` > `admin` > `member`. Admins manage channels and invites; the owner
-also renames the server and appoints admins. Fine-grained, per-channel
-permissions are **planned**.
+`owner` > `admin` > `mod` > `member`, and one rule for all of them: whoever
+acts on a person by their role acts only on someone below them.
+
+- A **moderator** times people out, kicks and bans them, lifts bans, mutes
+  and disconnects them in voice, lists and revokes invites, and reads the
+  audit log as far as it is about people or about channels the moderator can
+  see. By default moderators also delete other people's messages, sort and
+  delete the files of a channel, and ping everyone in it.
+- An **admin** also makes, changes and deletes channels and groups, sets who
+  may do what in a channel, makes members moderators, and looks after the
+  server's sounds. Admins see every channel, and no direct message but
+  their own.
+- The **owner** also renames the server, sets its picture, decides whether
+  members may create invites and how many sounds of their own each role may
+  keep, appoints admins, and can hand the server over.
+
+Who creates invites is a setting of the server: moderators and above, or
+every member. What a member may do in one channel is not a role but a list
+for that channel, with eight things that can be listed: `view`, `send`,
+`react`, `attach`, `mention_everyone`, `manage_messages`, `speak`, `share`.
+See [Who may see what](#who-may-see-what). A plain member whom a channel's
+list lets manage messages deletes those of other plain members there, not
+those of anyone above. There are no roles a server defines for itself; a
+group is a named set of members that such a list can name, and gives no
+authority.
 
 ## Security notes
 
-- The server speaks HTTPS itself (TLS 1.3, or 1.2 with a client that has
-  nothing newer; certificate via ACME, your own, or
+- The server speaks HTTPS itself (TLS 1.3 only: a client that has nothing
+  newer than 1.2 is refused; certificate via ACME, your own, or
   self-signed) or sits behind a proxy that does. See [Encryption](#encryption).
 - Voice is encrypted hop by hop (DTLS-SRTP). The server can technically hear
   it, like every SFU without end-to-end encryption. Messages are stored in
@@ -494,8 +575,8 @@ permissions are **planned**.
   one addition is `wasm-unsafe-eval`, which lets the page compile the
   WebAssembly of the voice gate and does not allow `eval`). A
   server operator serving a modified client could still steal keys of people
-  who use *that* web client; the **planned** desktop app removes this by not
-  loading code from servers at all.
+  who use *that* web client; the desktop app (`desktop/`) removes this: it
+  carries its own copy of the client and loads no code from servers.
 - No cookies and no ambient credentials exist, so the WebSocket endpoint
   needs no origin checks: a connection is worth exactly the key that signed
   its handshake.
@@ -669,11 +750,11 @@ who gets in; five to eight are what many members at once can still cost
 the server; the rest were found reading the server against the rules above
 and are smaller, or would need a change of design:
 
-1. Members can be timed out, kicked and banned, and invites listed and
-   revoked. A ban holds a key, and keys are free: what keeps someone out is
+1. A ban holds a key, and keys are free. What keeps a banned person out is
    that a new key needs a new invite, which is why the server records which
-   invite each member came through. A ban can also refuse the person's
-   network address for a day (kept in memory only).
+   invite each member came through, and that a ban can also refuse the
+   person's network address for a day (kept in memory only). Whoever gets
+   hold of another invite from another address is back in.
 2. On `--open` servers that gate does not exist. New identities are
    throttled there (three per address per hour, `--max-joins-per-hour` in
    total), which slows a flood and does not stop a patient one. An unlimited
@@ -741,7 +822,10 @@ and are smaller, or would need a change of design:
     be passed by one upload when two finish at once, and does not count
     pictures of members (256 kB each). A moderator who is shown little of
     a long audit log cannot page past 5000 entries hidden from them in a
-    row.
+    row. Whoever presents a claim link in the very instant `--reset-owner`
+    replaces it is refused as the owner, but was written down as a member
+    first and stays one without an invite; they held a link that would
+    have made them the owner.
 16. Names may still be made of stacked combining marks, the emoji check
     lets through a few sequences that look alike or like nothing, and
     `meta` carries whatever else a client puts in it, up to its 4 kB.
@@ -757,7 +841,10 @@ and are smaller, or would need a change of design:
     whatever the base images and the package manager are that day (no
     digests, no pinned pnpm), and releases are not signed; `SHA256SUMS`
     lies next to what it sums, so it shows a broken download and not a
-    replaced one. A certificate given with `--tls-cert` is read once.
+    replaced one. A certificate given with `--tls-cert` is read once. With
+    `--domain`, the handshake by which the certificate authority checks the
+    domain is answered by the ACME library, which also takes TLS 1.2 there;
+    it carries a certificate made for the check and nothing else.
 
 ## Encryption
 
@@ -776,8 +863,9 @@ Notes:
   whole web, so a quantum attacker could impersonate a server in real time
   but not read what was recorded earlier.
 - A certificate authority is a third party, tolerated because browsers demand
-  it. It never sees traffic. The planned desktop app verifies the server key
-  directly and needs no authority at all.
+  it. It never sees traffic. The desktop app goes through the same
+  certificates today; that it verifies the server key directly and needs no
+  authority at all is **planned**.
 - Signatures hide nothing, so nothing signed today becomes readable later.
   The risk is forgery in the future; the answer is hybrid identities
   (Ed25519 + ML-DSA). Every signed string carries a version prefix so this
@@ -792,19 +880,31 @@ Notes:
 
 Roughly in order. Each step is usable on its own.
 
-1. **Now — the vertical slice.** Identity, multi-server client, invites,
+1. **The vertical slice — built.** Identity, multi-server client, invites,
    text channels with history, drop-in voice, screen sharing, roles,
    built-in HTTPS.
-2. **Everyday completeness.** Message edit/delete/replies/reactions, file and
-   image upload, mentions and notifications, direct messages, per-channel
-   permissions, moderation (kick/ban), camera video, simulcast for screen
-   shares.
-3. **Desktop and mobile apps.** A program that loads no code from
-   servers. Begun as `native/` (Rust, GPUI; 0.1.0-rc.1 has text, voice and
-   screen sharing on Linux). Still to come there: global push-to-talk
-   keys, the OS keychain for the identity key, server keys verified
-   directly instead of via certificate authorities (Known gap 17), and
-   everything else the web client can do.
+2. **Everyday completeness — built, except cameras.** There is: editing and
+   deleting messages, replies and reactions; mentions, read state kept on
+   the server and notifications while a client is open; files in messages
+   and a file browser; direct messages; per-channel permissions and groups;
+   moderation (timeout, kick, ban) with a signed audit log. Also built,
+   though this step did not name them: pictures of members and of the
+   server, the soundboard, and who is connected and for how long. Not
+   built: camera video, simulcast for screen shares, notifications while no
+   client is open. What was built of which phase is in
+   [design/everyday-completeness.md](design/everyday-completeness.md).
+3. **Desktop and mobile apps.** A desktop app for Linux and Windows exists
+   (`desktop/`, an Electron shell around the same client): a tray icon,
+   keys for mute and deafen that work in other programs, system
+   notifications, no code loaded from servers. Not built: push to talk
+   while another window has the focus, the OS keychain for the identity
+   key, server keys verified directly instead of via certificate
+   authorities, a macOS package, mobile apps. A program that loads no
+   code from servers and has no browser inside is begun as `native/` (Rust,
+   GPUI; 0.1.0-rc.1 has text, voice and screen sharing on Linux); still to
+   come there: global push-to-talk keys, the OS keychain, server keys
+   verified directly (Known gap 17), and everything else the web client
+   can do.
 4. **End-to-end encryption.** MLS (RFC 9420) group keys per channel with a
    hybrid post-quantum ciphersuite; SFrame for voice so the SFU forwards
    ciphertext. Opt-in per channel, because it

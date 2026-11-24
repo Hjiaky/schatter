@@ -973,7 +973,7 @@ impl Client {
                         .gap_2()
                         .items_center()
                         .child(div().size(px(9.)).rounded_full().bg(
-                            if voice.muted || voice.gagged {
+                            if voice.muted || voice.gagged || voice.listen_only {
                                 rgb(DANGER)
                             } else if speaking {
                                 rgb(ACCENT)
