@@ -406,6 +406,12 @@ system libraries and exact versions the server does not
      ▼              │        ▼              │
   audio: Mixer → sound card  decode thread → stage → window
          sound card → Opus   share thread: capture → H.264
+
+  play.rs    a game's panel: input in, newest picture out    (GPUI's thread)
+     │ Input, sealed messages  ▲ shapes, events
+     ▼                         │
+  game thread: wasmi, the module in its box, signing and checking
+     │ Link (loopback today; the relay later)
 ```
 
 - **One thread owns the connection.** The window sends it commands and is
@@ -462,6 +468,28 @@ system libraries and exact versions the server does not
 - **The screen is the person's.** Slots for a screen share that the server
   offers without having been asked are handed back, and nothing is
   captured.
+- **Games** (`native/crates/game`, `docs/design/games-proposal.md`). A game
+  is a WebAssembly module run by wasmi on a thread of its own, one game at a
+  time. The window hands it input through a queue of 256 (dropped when
+  full) and takes the newest list of shapes when it draws, looking every
+  16 ms while a game is open; it never waits for the game. A module gets
+  five imports (draw, send, log, finish, random) and nothing else; no
+  floats, no start function, no second memory, no SIMD or threads. Its ends:
+  2 MB of module, 16 MB of memory, 20 million units of fuel per call (about
+  4 ms here; out of fuel once stops the game), 10 000 shapes and 1 MB of
+  shapes a frame, messages of at most 4096 bytes, 10 at once and 10 a
+  second, log lines of 256 bytes, 5 a second, 60 frames a second. Whatever
+  the module returns is checked before it is used: a pointer and a length
+  outside its memory, a list of shapes that does not read, more than its
+  share, a trap or a loop stops the game with a line saying why; the
+  window, the connection and the call go on. What a game sends is numbered
+  and signed by the host (`schatter-game-v1`, `proto::game_payload`), never
+  by the game, with the player's identity at a table, or with identities
+  made for the game when two play at one window; what arrives is checked
+  (a seat, its signature, the next number) before the game sees it, and a
+  gap in the numbers stops the game. Messages reach the table through one
+  trait, `Link`; today there is a loopback only, so games are played at
+  one window (Ctrl+Shift+P), not yet between clients.
 - **What is kept.** `identity.json` (the web client's format, readable by
   its owner only) and `server.json`: the key of every server that was
   reached (64 at most), under one spelling of its address, and which one
@@ -471,7 +499,8 @@ It holds to the rules of the core, with these ends of its own: 4 decoder
 threads, 8 screens on the stage, 64 voices in the mixer, 16 frames waiting
 between a media thread and the connection, 1024 updates between the
 connection and the window (when they are not taken, frames wait and the
-core stops reading: a flood stays at the server's end). The voice gate holds
+core stops reading: a flood stays at the server's end), one game thread
+with a queue of 256 in and 64 events out (dropped when full). The voice gate holds
 30 ms of sound and a fixed state of a few kilobytes per call, starts no
 thread, and reads nothing from the server.
 

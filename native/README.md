@@ -8,7 +8,7 @@ What it does and does not do yet is in [RELEASE.md](RELEASE.md).
 ![The native client watching a screen shared from a browser](screenshot.png)
 
 It is a window (GPUI) on [`schatter-core`](../core), which does the
-talking to the server, and four small crates of its own:
+talking to the server, and five small crates of its own:
 
 | | |
 |---|---|
@@ -17,6 +17,7 @@ talking to the server, and four small crates of its own:
 | `crates/video` | H.264 in and out (OpenH264), a decoder guarded against hostile streams, screen capture (X11) |
 | `crates/input` | a text field for GPUI, after GPUI's own example |
 | `crates/gate` | what of the microphone is sent: a high-pass, noise suppression (RNNoise, compiled in), a voice gate and a level control; and the made-up sounds it is measured with |
+| `crates/game` | the game host: a game module (WebAssembly) in wasmi on a thread of its own, with fuel, a memory limit and the ends of `docs/design/games-proposal.md` §5.4; signing what a game sends and checking what arrives; pool, built from `../games/pool`, included as `modules/pool.wasm` |
 
 ## Build and run
 
@@ -50,6 +51,7 @@ is taken out (`clean`). The voice bar has buttons for all three.
 | Ctrl+Shift+S | share the screen, or stop |
 | Ctrl+Shift+W | watch the screen someone shares, or stop |
 | Ctrl+Tab | next text channel |
+| Ctrl+Shift+P | a game of pool for two at this window, or close it (in the game: the pointer aims, a drag back shoots; ← → aim, ↑ ↓ power, space shoots) |
 | Ctrl+Q | quit |
 
 Everything is also a button.
@@ -77,7 +79,8 @@ cargo test --workspace          # crates and store; no display needed
 
 `e2e.sh` starts a real server, the real binary on a virtual display, and a
 second participant made of the core, and presses keys: messages both ways
-(signed), voice both ways (the program's microphone is replaced by a tone
+(signed), a game of pool at the window (two shots, both games saying the
+same hash after each), voice both ways (the program's microphone is replaced by a tone
 of 1000 Hz, which has to arrive; the other's voice has to be heard and
 played), muting, watching a screen that turns from red to blue, sharing
 its own screen (which the other decodes and finds the program's window
@@ -93,6 +96,15 @@ shown and silent there, the browser's screen watched here in the colours
 it was sent in (it starts in VP8 and is told by the server to change to
 H.264, which this client can show), its sound played, this client's screen
 playing in the browser. It also needs Playwright with Chromium and `pnpm`.
+
+The pool module is built from `../games/pool` (its own cargo project, for
+`wasm32-unknown-unknown`) by `../games/pool/build.sh`, which copies it to
+`crates/game/modules/pool.wasm` with its SHA-256; the built file is
+committed, so `native/` builds without the wasm target. `build.sh --check`
+builds it twice from nothing and compares both with the committed file;
+`cargo test -p schatter-game` checks that the committed file is the one its
+hash names, runs pool in two instances and on two threads against each
+other, and runs hostile modules and messages against the host.
 
 Environment variables for tests: `SCHATTER_AUDIO=tone:<hz>` or `null`
 replaces the sound card; `SCHATTER_GATE=off` sends the microphone as it is
