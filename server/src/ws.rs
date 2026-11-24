@@ -2539,51 +2539,49 @@ fn check_sound(name: &str, color: Option<&str>, role: Role) -> Reply<(String, Ro
 
 /// An uploaded sound: its hash, media type and the file itself.
 fn check_sound_file(base64: &str) -> Reply<(String, &'static str, Vec<u8>)> {
-    use base64::Engine as _;
-    use sha2::Digest as _;
-    let refuse = || {
+    check_inline_file(base64, crate::media::audio, || {
         Reject::bad(format!(
             "A sound is an MP3, OGG, WAV, FLAC, M4A or WebM file of at most {} KB.",
             MAX_AVATAR_LEN / 1024
         ))
-    };
-    if base64.len() > MAX_AVATAR_LEN / 3 * 4 + 4 {
-        return Err(refuse());
-    }
-    let data = base64::engine::general_purpose::STANDARD
-        .decode(base64)
-        .map_err(|_| refuse())?;
-    match crate::media::audio(&data) {
-        Some(mime) if data.len() <= MAX_AVATAR_LEN => {
-            Ok((hex::encode(sha2::Sha256::digest(&data)), mime, data))
-        }
-        _ => Err(refuse()),
-    }
+    })
 }
 
 /// An uploaded picture: its hash, media type and the file itself, if it is
 /// a PNG, JPEG or GIF of acceptable size.
 fn check_image(base64: &str) -> Reply<(String, &'static str, Vec<u8>)> {
-    use base64::Engine as _;
-    use sha2::Digest as _;
-    let refuse = || {
+    let sides = 1..=MAX_AVATAR_SIDE;
+    let picture = |data: &[u8]| {
+        crate::media::probe(data)
+            .filter(|(_, w, h)| sides.contains(w) && sides.contains(h))
+            .map(|(mime, _, _)| mime)
+    };
+    check_inline_file(base64, picture, || {
         Reject::bad(format!(
             "A picture is a PNG, JPEG or GIF of at most {} KB and {MAX_AVATAR_SIDE} pixels a side.",
             MAX_AVATAR_LEN / 1024
         ))
-    };
+    })
+}
+
+/// A file that came as base64 inside a frame: its hash, its media type as
+/// `kind` finds it, and the file itself. If it is too large, not base64 or
+/// nothing `kind` knows, `refuse` says what would have been taken.
+fn check_inline_file(
+    base64: &str,
+    kind: impl FnOnce(&[u8]) -> Option<&'static str>,
+    refuse: impl Fn() -> Reject,
+) -> Reply<(String, &'static str, Vec<u8>)> {
+    use base64::Engine as _;
+    use sha2::Digest as _;
     if base64.len() > MAX_AVATAR_LEN / 3 * 4 + 4 {
         return Err(refuse());
     }
     let data = base64::engine::general_purpose::STANDARD
         .decode(base64)
         .map_err(|_| refuse())?;
-    match crate::media::probe(&data) {
-        Some((mime, w, h))
-            if data.len() <= MAX_AVATAR_LEN
-                && (1..=MAX_AVATAR_SIDE).contains(&w)
-                && (1..=MAX_AVATAR_SIDE).contains(&h) =>
-        {
+    match kind(&data) {
+        Some(mime) if data.len() <= MAX_AVATAR_LEN => {
             Ok((hex::encode(sha2::Sha256::digest(&data)), mime, data))
         }
         _ => Err(refuse()),
