@@ -288,9 +288,7 @@ mod tests {
         let mut file = b"RIFF".to_vec();
         file.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
         file.extend_from_slice(b"WAVEfmt ");
-        for v in [16u32] {
-            file.extend_from_slice(&v.to_le_bytes());
-        }
+        file.extend_from_slice(&16u32.to_le_bytes());
         file.extend_from_slice(&1u16.to_le_bytes());
         file.extend_from_slice(&1u16.to_le_bytes());
         file.extend_from_slice(&48_000u32.to_le_bytes());
@@ -304,6 +302,7 @@ mod tests {
         let mut player = Command::new("pw-play").arg(&wav).spawn().unwrap();
         std::thread::sleep(Duration::from_secs(4));
         let _ = player.kill();
+        let _ = player.wait();
         drop(sound);
         let got = frames.lock().unwrap().clone();
         // The left channel: loud, and crossing zero about 2000 times a second.

@@ -523,6 +523,7 @@ enum Side {
     /// An encoded picture of this screen.
     Picture(Vec<u8>),
     /// An encoded frame of the screen's sound (20 ms, stereo).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     ScreenSound(Vec<u8>),
     ShareFailed(String),
     /// A picture of this track did not decode.
@@ -2360,6 +2361,7 @@ fn decode_on_a_thread(
 /// Where a shared screen comes from.
 enum Screen {
     X11(Box<Capturer>),
+    #[cfg(target_os = "linux")]
     Portal(schatter_video::wayland::Portal),
 }
 
@@ -2367,6 +2369,7 @@ impl Screen {
     fn grab(&mut self) -> Result<schatter_video::Picture, String> {
         match self {
             Screen::X11(capturer) => capturer.grab(),
+            #[cfg(target_os = "linux")]
             Screen::Portal(portal) => portal.grab(),
         }
     }
@@ -2418,12 +2421,18 @@ fn share_on_a_thread(
             // Under Wayland (or when asked for) the desktop's portal lets
             // the person choose; elsewhere the X11 screen, a monitor or a
             // window, as the settings say.
+            #[cfg(target_os = "linux")]
             let wayland = options.target == "portal" || schatter_video::wayland::is_wayland();
+            #[cfg(not(target_os = "linux"))]
+            let wayland = false;
             let mut screen = if wayland {
+                #[cfg(target_os = "linux")]
                 match schatter_video::wayland::Portal::start(options.pointer) {
                     Ok(portal) => Screen::Portal(portal),
                     Err(why) => return fail(why),
                 }
+                #[cfg(not(target_os = "linux"))]
+                unreachable!("no portal here")
             } else {
                 match Capturer::new() {
                     Ok(mut capturer) => {

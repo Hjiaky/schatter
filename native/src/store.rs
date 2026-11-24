@@ -271,6 +271,12 @@ impl Store {
                     .map(|d| PathBuf::from(d).join("schatter-native"))
             })
             .or_else(|| {
+                // Windows: the user's roaming application data.
+                std::env::var_os("APPDATA")
+                    .filter(|d| !d.is_empty() && cfg!(windows))
+                    .map(|d| PathBuf::from(d).join("Schatter").join("native"))
+            })
+            .or_else(|| {
                 std::env::var_os("HOME")
                     .filter(|d| !d.is_empty())
                     .map(|d| PathBuf::from(d).join(".config").join("schatter-native"))

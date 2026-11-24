@@ -6265,6 +6265,7 @@ dependencies = [
  "openh264",
  "pipewire",
  "pollster",
+ "windows-sys 0.59.0",
  "x11rb",
 ]
 

@@ -8,6 +8,7 @@
 use std::sync::OnceLock;
 use std::sync::mpsc::{SyncSender, sync_channel};
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 struct Note {
     title: String,
     body: String,
@@ -88,10 +89,13 @@ use std::sync::{Arc, Mutex};
 
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+#[cfg(target_os = "linux")]
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 /// What the tray or a key outside the window asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub enum Ask {
     Show,
     Mute,

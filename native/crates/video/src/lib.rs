@@ -16,6 +16,9 @@
 
 #[cfg(target_os = "linux")]
 pub mod capture;
+#[cfg(windows)]
+#[path = "capture_windows.rs"]
+pub mod capture;
 mod codec;
 mod nal;
 #[cfg(target_os = "linux")]
