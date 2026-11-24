@@ -319,6 +319,23 @@
         </button>
       </div>
     </form>
+    {#if dialog.conn.canSwitchTables}
+      <div class="field">
+        <label class="check">
+          <input
+            type="checkbox"
+            data-testid="tables-switch"
+            checked={dialog.conn.has('table')}
+            onchange={(e) => {
+              dialog.conn.setTables(e.currentTarget.checked);
+              settle(e.currentTarget, () => dialog.conn.has('table'));
+            }}
+          />
+          <span>{t('dialogs.serverSettings.tables')}</span>
+        </label>
+        <p class="hint">{t('dialogs.serverSettings.tablesNote')}</p>
+      </div>
+    {/if}
     {#if dialog.conn.has('sound')}
       {@const c = dialog.conn}
       <div class="field">

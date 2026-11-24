@@ -376,11 +376,32 @@ can be switched, so every client learns of a change from the `server`
 frame that follows it. Switching off ends every table at once. The
 operator can keep them off whatever the setting says (`--no-tables`).
 
-What the bytes are is the client's business. The native client's games
-seal each message (`schatter-game-v1`, signed by the player's identity,
+What the bytes are is the client's business. Both clients' games seal
+each message (`schatter-game-v1`, signed by the player's identity,
 numbered per sender) and post an invitation as an ordinary message whose
 `meta` carries `{"game": {"v", "name", "wasm", "table", "channel",
-"seats"}}`, so that a client without games shows its text.
+"seats"}}`, so that a client without games shows its text. The web client
+and the native client sit at the same tables and play the same module.
+
+The web client's host (`client/src/lib/game/`) runs that module, the same
+bytes as the native client's (`games/pool/build.sh --check` compares the
+two copies), on the browser's own engine in a dedicated worker: a file of
+the client build, as the page's content security policy asks. The six
+imports are in TypeScript (`runtime.ts`) with the native host's ends but
+one: a browser has no fuel, so the worker tells the page it is there every
+250 ms, and the page ends a worker it has not heard from for 3 s, and the
+game with it. The identity stays on the page: the worker hands up what the
+game sends, the page signs it in the order it was sent and puts it on the
+table; what arrives goes to the worker, which checks the seat, the
+signature and the number (`seal.ts`) before the game sees it. Shapes are
+read with the native limits (`shapes.ts`) and drawn on a 2D canvas; sounds
+are made as the native host makes them (`sound.ts`), with Web Audio, and
+at one window only the first seat's are heard. The first two at a table
+play, as in the native client. Owners and admins switch tables in the
+server settings, or on from the games bar where they are off.
+`client/scripts/game.check.mjs` plays shots in Node and holds the hashes
+to wasmi's; `e2e/smoke.mjs` plays three browsers at one table and
+`native/interop.mjs` the browser against the program.
 
 ### Desktop app download
 
@@ -1168,8 +1189,14 @@ and are smaller, or would need a change of design:
     down, so someone who joins before the one invited takes their seat.
     Every resync checks every seat against the database, up to 16 384 of
     them. A client that misses frames (more than 1 MB unread, a full
-    queue) cannot catch up yet: the native client stops the game at the
-    gap, as it does after a lost connection.
+    queue) cannot catch up yet: both clients stop the game at the gap,
+    as they do after a lost connection. Neither ends a game when the
+    other player leaves the table: it waits for their shot. The web
+    client checks a module's imports and exports, not the instructions
+    the native host refuses (floats, SIMD, threads, a start function): it
+    runs only the module it was built with, which the native host takes.
+    A call that loops holds the browser's worker for up to 3 s before the
+    page ends it, where the native host stops one after about 4 ms.
 
 ## Encryption
 

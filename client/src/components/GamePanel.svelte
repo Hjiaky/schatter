@@ -1,0 +1,200 @@
+<script lang="ts">
+  // The game being played, drawn from its newest picture on a canvas: as
+  // wide as the panel, its view scaled to fit. Pointer, wheel and keys go
+  // to the game in its own units while the panel has the focus.
+  import { onMount } from 'svelte';
+  import { app } from '../lib/app.svelte';
+  import { t } from '../lib/i18n.svelte';
+  import { paint, REACH } from '../lib/game/shapes';
+  import { INPUT, KEY } from '../lib/game/runtime';
+  import type { GameSession } from '../lib/game/session.svelte';
+
+  let { game }: { game: GameSession } = $props();
+
+  let panel: HTMLElement;
+  let box: HTMLDivElement;
+  let canvas: HTMLCanvasElement;
+  let width = $state(0);
+  let area = { ox: 0, oy: 0, scale: 0 };
+  /** Pixels of smooth scrolling not yet a step of the wheel. */
+  let wheelRest = 0;
+
+  const view = $derived(game.picture?.view ?? [1200, 720]);
+  const height = $derived(Math.round((width * view[1]) / Math.max(1, view[0])));
+
+  onMount(() => {
+    const observer = new ResizeObserver(() => (width = box.clientWidth));
+    observer.observe(box);
+    width = box.clientWidth;
+    panel.focus();
+    return () => observer.disconnect();
+  });
+
+  $effect(() => {
+    const picture = game.picture;
+    const ctx = canvas?.getContext('2d');
+    if (!picture || !ctx || width === 0 || height === 0) return;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    area = paint(ctx, picture.shapes, picture.view, width, height);
+  });
+
+  /** A point of the canvas in the game's units. */
+  function inGame(e: PointerEvent | WheelEvent): [number, number] | null {
+    if (area.scale <= 0) return null;
+    const r = canvas.getBoundingClientRect();
+    const clamp = (v: number) => Math.max(-REACH, Math.min(REACH, Math.trunc(v)));
+    return [clamp((e.clientX - r.left - area.ox) / area.scale), clamp((e.clientY - r.top - area.oy) / area.scale)];
+  }
+
+  function pointer(kind: number, e: PointerEvent): void {
+    const at = inGame(e);
+    if (at) game.input(kind, at[0], at[1], 0);
+  }
+
+  function wheel(e: WheelEvent): void {
+    e.preventDefault();
+    // Away from the person is up. A notch is one step; smooth scrolling one
+    // for every 40 pixels.
+    let steps = 0;
+    if (e.deltaMode === WheelEvent.DOM_DELTA_PIXEL) {
+      wheelRest -= e.deltaY;
+      steps = Math.trunc(wheelRest / 40);
+      wheelRest -= steps * 40;
+    } else if (e.deltaY !== 0) {
+      steps = -Math.sign(e.deltaY);
+    }
+    if (steps !== 0) game.input(INPUT.WHEEL, 0, 0, Math.max(-10, Math.min(10, steps)));
+  }
+
+  const KEYS: Record<string, number> = {
+    ArrowLeft: KEY.LEFT,
+    ArrowRight: KEY.RIGHT,
+    ArrowUp: KEY.UP,
+    ArrowDown: KEY.DOWN,
+    ' ': KEY.SPACE,
+    Enter: KEY.ENTER,
+    Escape: KEY.ESCAPE,
+  };
+
+  function key(e: KeyboardEvent): void {
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    const code = KEYS[e.key] ?? (/^[A-Za-z0-9]$/.test(e.key) ? e.key.toLowerCase().charCodeAt(0) : undefined);
+    if (code === undefined) return;
+    e.preventDefault();
+    e.stopPropagation();
+    game.input(INPUT.KEY, 0, 0, code);
+  }
+
+  const names = (base: string, seats: string[], seat: number | null) => {
+    const conn = app.servers.find((s) => s.base === base);
+    return seats
+      .filter((_, at) => at !== seat)
+      .map((user) => (conn ? conn.memberName(user) : user.slice(0, 8)))
+      .join(', ');
+  };
+
+  const title = $derived.by(() => {
+    const where = game.where;
+    if (where.k === 'hot-seat') return t('games.hotSeat');
+    const others = names(where.base, where.seats, where.seat);
+    return where.seat === null ? t('games.watching', { names: others }) : t('games.with', { names: others });
+  });
+
+  const status = $derived.by(() => {
+    if (game.status !== null) return game.status;
+    const p = game.picture;
+    if (!p) return t('games.starting');
+    const aim = t('games.aim');
+    if (game.where.k === 'hot-seat') {
+      return p.yourTurn ? t('games.seatTurn', { n: (p.seat ?? 0) + 1, aim }) : t('games.rolling');
+    }
+    return p.yourTurn ? t('games.yourShot', { aim }) : t('games.waiting');
+  });
+</script>
+
+<!-- A game takes its own keys while it has the focus: an application to assistive technology. -->
+<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+<section
+  class="game"
+  bind:this={panel}
+  role="application"
+  tabindex="0"
+  aria-label={title}
+  data-testid="game-panel"
+  data-settled={game.settled ?? ''}
+  data-turn={game.picture?.yourTurn ? (game.picture.seat ?? -1) : ''}
+  data-over={game.over}
+  onkeydown={key}
+>
+  <header>
+    <span class="title">{title}</span>
+    <button class="btn quiet" class:off={!app.gameSound} data-testid="game-sound" onclick={() => app.toggleGameSound()}>
+      {app.gameSound ? t('games.soundOn') : t('games.soundOff')}
+    </button>
+    <button class="btn" data-testid="game-panel-close" onclick={() => app.closeGame()}>{t('common.close')}</button>
+  </header>
+  <div class="table" bind:this={box}>
+    <canvas
+      bind:this={canvas}
+      style:width="{width}px"
+      style:height="{height}px"
+      aria-label={t('games.table')}
+      onpointermove={(e) => pointer(INPUT.MOVE, e)}
+      onpointerdown={(e) => {
+        panel.focus();
+        canvas.setPointerCapture(e.pointerId);
+        pointer(INPUT.DOWN, e);
+      }}
+      onpointerup={(e) => pointer(INPUT.UP, e)}
+      onwheel={wheel}
+    ></canvas>
+  </div>
+  <p class="status" class:over={game.over} role="status" data-testid="game-status">{status}</p>
+</section>
+
+<style>
+  .game {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s2);
+    height: 100%;
+    min-height: 0;
+    padding: var(--s3);
+    background: var(--surface-side);
+    outline: none;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+  }
+  .title {
+    flex: 1;
+    min-width: 0;
+    color: var(--text-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .off {
+    color: var(--text-3);
+  }
+  .table {
+    width: 100%;
+  }
+  canvas {
+    display: block;
+    cursor: crosshair;
+    touch-action: none;
+  }
+  .status {
+    margin: 0;
+    font-size: var(--fs-s);
+  }
+  .status.over {
+    color: var(--accent);
+  }
+</style>

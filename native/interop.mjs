@@ -740,6 +740,76 @@ try {
   });
   nativeShot('6-end');
   await browserShot(olivia, '6-end');
+
+  // --- 7. pool at a table --------------------------------------------------------
+  // The same module in both, the browser's engine and the program's: what one
+  // shot does, both must work out alike, or the game stops.
+  const panel = olivia.getByTestId('game-panel');
+  const invited = await check('7a. the browser switches tables on and invites the channel; the program reads the invitation', async () => {
+    const from = trace.mark();
+    await olivia.getByTestId('channel-general').click();
+    await olivia.getByTestId('tables-on').click();
+    await trace.wait('tables on', /^tables on$/, { from });
+    await olivia.getByTestId('game-invite').click();
+    await olivia.getByTestId('game-waiting').waitFor();
+    return await trace.wait('the invitation', /^invitation pool from Olivia table=[0-9a-f]{32}$/, { from });
+  });
+  const seated =
+    invited &&
+    (await check('7b. the program joins from it: the browser breaks at seat 0, the program plays seat 1', async () => {
+      const from = trace.mark();
+      key('ctrl+shift+g');
+      await trace.wait('its game at the table', /^game started pool table seat=1$/, { from });
+      await olivia.getByText('Pool with Mo').waitFor({ timeout: 15000 });
+      await olivia.locator('[data-testid="game-panel"][data-turn="0"]').waitFor({ timeout: 15000 });
+      return 'the browser: "Pool with Mo", its turn';
+    }));
+  if (seated) {
+    await check('7c. shot by shot, the browser and the program bring the table to rest alike', async () => {
+      const shots = [];
+      let turnFrom = 0;
+      for (let shot = 1; shot <= 6; shot++) {
+        const whose = await waitFor(`someone to shoot before shot ${shot}`, async () => {
+          if ((await panel.getAttribute('data-turn')) === '0') return 'browser';
+          return trace.since(turnFrom, /^game turn seat=1$/).length ? 'program' : null;
+        }, 20000);
+        turnFrom = trace.mark();
+        if (whose === 'browser') {
+          await panel.focus();
+          for (let i = 0; i < 8; i++) await olivia.keyboard.press('ArrowUp');
+          await olivia.keyboard.press(' ');
+        } else {
+          for (let i = 0; i < 8; i++) key('Up');
+          key('space');
+        }
+        const line = await trace.wait(`its table after shot ${shot}`, new RegExp(`^game log seat=1 settled ${shot} \\S+$`), { from: turnFrom, timeout: 30000 });
+        const program = line.split(' ').at(-1);
+        const page = await waitFor(`the browser's table after shot ${shot}`, async () => {
+          const said = await panel.getAttribute('data-settled');
+          return said?.startsWith(`settled ${shot} `) ? said.split(' ').at(-1) : null;
+        }, 30000);
+        if (page !== program) throw new Error(`after shot ${shot} by the ${whose}: the browser ${page}, the program ${program}`);
+        shots.push(`${shot} by the ${whose}: ${page}`);
+        // Whose turn it is shows a moment after the table comes to rest.
+        await sleep(400);
+        if (shot >= 3 && shots.some((s) => s.includes('browser')) && shots.some((s) => s.includes('program'))) break;
+      }
+      if (!shots.some((s) => s.includes('program'))) throw new Error(`the program never shot: ${shots.join('; ')}`);
+      return shots.join('\n');
+    });
+    nativeShot('7-pool');
+    await browserShot(olivia, '7-pool');
+    await check('7d. the browser switches tables off: the game ends in both, and both say why', async () => {
+      const from = trace.mark();
+      await olivia.getByTestId('server-menu').click();
+      await olivia.getByTestId('menu-rename').click();
+      await olivia.getByTestId('tables-switch').uncheck();
+      await olivia.keyboard.press('Escape');
+      const ended = await trace.wait('the game ended', /^game ended Games were switched off/, { from });
+      await olivia.getByTestId('game-status').getByText('Games were switched off on this server. The game ended.').waitFor();
+      return ended;
+    });
+  }
 } catch (error) {
   failedHard = error;
   record('FAILED', 'the test could not go on', error.stack ?? String(error));

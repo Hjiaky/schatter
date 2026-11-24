@@ -1,0 +1,256 @@
+// Self-check for the game host (src/lib/game): `node scripts/game.check.mjs`.
+//
+// The pool module the client ships runs here in Node's own engine, as it runs
+// in a browser's, through the same thread the worker runs. Its tables have to
+// come out bit for bit as the native client's interpreter (wasmi) computes
+// them: the hashes below are what the native host said in its end-to-end
+// test after the same two shots.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { ed25519 } from '@noble/curves/ed25519.js';
+import { readShapes } from '../src/lib/game/shapes.ts';
+import { Checker, hex, seal, sha256 } from '../src/lib/game/seal.ts';
+import { GameThread } from '../src/lib/game/thread.ts';
+import { INPUT, KEY, RATES } from '../src/lib/game/runtime.ts';
+import { invitationMeta, newTableId, playable, poolInvitation, readInvitation } from '../src/lib/game/invitation.ts';
+import { make, VARIANTS } from '../src/lib/game/sound.ts';
+
+const wasm = new Uint8Array(readFileSync(new URL('../src/lib/game/pool.wasm', import.meta.url)));
+const poolHash = await sha256(wasm);
+
+// ---- the module is the native client's, byte for byte
+{
+  const native = readFileSync(new URL('../../native/crates/game/modules/pool.wasm', import.meta.url));
+  const named = readFileSync(new URL('../../native/crates/game/modules/pool.wasm.sha256', import.meta.url), 'utf8').trim();
+  assert.ok(Buffer.from(wasm).equals(native), 'run games/pool/build.sh: the web client has another pool.wasm');
+  assert.equal(poolHash, named);
+}
+
+// ---- shapes are read as hostile
+{
+  const words = (...w) => new Uint8Array(new Uint32Array(w).buffer);
+  const join = (...parts) => {
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let at = 0;
+    for (const p of parts) {
+      out.set(p, at);
+      at += p.length;
+    }
+    return out;
+  };
+  const read = readShapes(join(words(1, 0xff000000, 3, 10, 20, -5 >>> 0, 0xffffffff, 0), words(2, 0x7fffffff, 0x80000000, 5, 5, 1, 0, 0)), 100);
+  assert.equal(read.length, 3);
+  assert.deepEqual(read[1], { k: 'circle', x: 10, y: 20, r: 0, colour: 0xffffffff, outline: 0 });
+  assert.equal(read[2].x, 1 << 14);
+  assert.equal(read[2].y, -(1 << 14));
+  const text = join(words(6, 1, 2, 12, 7, 2), new TextEncoder().encode('hi\0\0'));
+  assert.equal(readShapes(text, 10)[0].text, 'hi');
+  for (const [bad, why] of [
+    [words(9), /no known kind/],
+    [words(3, 1, 2), /cut off/],
+    [new Uint8Array([1, 0, 0]), /cut off/],
+    [words(5, 0, 65), /points/],
+    [words(5, 0, 0xffffffff), /points/],
+    [words(6, 0, 0, 0, 0, 513), /characters/],
+    [join(words(6, 0, 0, 0, 0, 2), new Uint8Array([0xff, 0xfe, 0, 0])), /UTF-8/],
+    [join(words(6, 0, 0, 0, 0, 3), new TextEncoder().encode('abc')), /cut off/],
+  ]) {
+    assert.throws(() => readShapes(join(words(1, 0), bad), 100), why);
+  }
+  assert.throws(() => readShapes(words(1, 0, 1, 0, 1, 0), 2), /too many/);
+}
+
+// ---- what is sealed opens once, in order, from its seat
+const identity = () => {
+  const secret = ed25519.utils.randomSecretKey();
+  return { secret, pub: hex(ed25519.getPublicKey(secret)) };
+};
+const signer = (id) => (text) => hex(ed25519.sign(new TextEncoder().encode(text), id.secret));
+{
+  const context = { server: 'srv', table: 'table000000000001', module: 'ab'.repeat(32) };
+  const [a, b, c] = [identity(), identity(), identity()];
+  const checker = new Checker(context, [a.pub, b.pub]);
+  const m1 = await seal(context, signer(b), 1, new TextEncoder().encode('shot'));
+  const m2 = await seal(context, signer(b), 2, new TextEncoder().encode('again'));
+  const opened = await checker.open(b.pub, m1);
+  assert.equal(opened.seat, 1);
+  assert.equal(new TextDecoder().decode(opened.data), 'shot');
+  assert.deepEqual(await checker.open(b.pub, m1), { why: 'repeat' });
+  assert.equal((await checker.open(b.pub, m2)).seat, 1);
+  assert.equal((await checker.open(a.pub, await seal(context, signer(a), 1, new Uint8Array()))).seat, 0);
+  // Not from a seat; signed by another; another table; cut short; a gap.
+  assert.deepEqual(await checker.open(c.pub, await seal(context, signer(c), 1, new Uint8Array([1]))), { why: 'not-seated' });
+  assert.deepEqual(await checker.open(a.pub, await seal(context, signer(b), 2, new Uint8Array([1]))), { why: 'bad-signature' });
+  const elsewhere = await seal({ ...context, table: 'table000000000002' }, signer(a), 2, new Uint8Array([1]));
+  assert.deepEqual(await checker.open(a.pub, elsewhere), { why: 'bad-signature' });
+  assert.deepEqual(await checker.open(a.pub, m1.slice(0, 40)), { why: 'malformed' });
+  assert.deepEqual(await checker.open(a.pub, new Uint8Array(5000)), { why: 'malformed' });
+  const later = await checker.open(a.pub, await seal(context, signer(a), 9, new Uint8Array([1])));
+  assert.equal(later.why, 'gap');
+  assert.equal(later.expected, 2n);
+}
+
+// ---- invitations hold to what they can be
+{
+  const id = newTableId();
+  const invitation = poolInvitation(id, 'c0ffee', poolHash);
+  const meta = invitationMeta(invitation);
+  assert.deepEqual(readInvitation(meta), invitation);
+  assert.ok(playable(invitation, poolHash));
+  for (const bad of ['', '{}', '{"game":null}', '{"game":{"v":1}}', '{"reply":"x"}', 'not json']) {
+    assert.equal(readInvitation(bad), null, bad);
+  }
+  const With = (change) => readInvitation(invitationMeta({ ...invitation, ...change }));
+  assert.equal(With({ v: 2 }), null);
+  assert.equal(With({ name: 'x'.repeat(33) }), null);
+  assert.equal(With({ name: 'Po\nol' }), null);
+  assert.equal(With({ wasm: 'AB'.repeat(32) }), null);
+  assert.equal(With({ table: 'short' }), null);
+  assert.equal(With({ channel: '../x' }), null);
+  assert.equal(With({ seats: 0 }), null);
+  assert.equal(With({ seats: 17 }), null);
+  assert.equal(With({ seats: 1.5 }), null);
+  // Another version of pool reads, and is not playable here.
+  assert.equal(playable(With({ wasm: '0'.repeat(64) }), poolHash), false);
+}
+
+// ---- the sounds are short, quiet enough and not all alike
+for (const kind of ['ball', 'cushion', 'pocket', 'cue']) {
+  const [a, b] = [make(kind, 0), make(kind, 1)];
+  assert.ok(a.length > 0 && a.length <= 48000 * 0.3, kind);
+  assert.ok(a.every((s) => Number.isFinite(s) && Math.abs(s) < 0.9), kind);
+  assert.ok(Math.abs(a[a.length - 1]) < 0.01, kind);
+  assert.notDeepEqual(a, b, kind);
+}
+assert.equal(VARIANTS, 4);
+
+// ---- games through the thread the worker runs
+const fast = { ...RATES, messagesBurst: 1000, messagesPerSecond: 1e6, logsBurst: 1e5, logsPerSecond: 1e6, soundsBurst: 1e5, soundsPerSecond: 1e6 };
+
+/** Clients at one table, the relay played here: what any sends, all get, in one order. */
+class Table {
+  constructor(seats, clients) {
+    this.ids = seats;
+    this.clock = 0;
+    this.context = { server: 'srv', table: 'table0000000000000001', module: poolHash };
+    this.clients = clients.map((locals) => {
+      const client = { locals, events: [], logs: [], finished: null, stopped: null, picture: null, sounds: [] };
+      client.thread = new GameThread((m) => client.events.push(m), () => this.clock);
+      return client;
+    });
+  }
+  async start() {
+    for (const c of this.clients) {
+      await c.thread.handle({ t: 'start', wasm, server: 'srv', table: this.context.table, seats: this.ids.map((i) => i.pub), locals: c.locals, rates: fast });
+    }
+    await this.settle();
+  }
+  /** Takes what the threads said; seals and relays what they sent. */
+  async pump() {
+    let more = true;
+    while (more) {
+      more = false;
+      for (const c of this.clients) {
+        const events = c.events.splice(0);
+        for (const e of events) {
+          if (e.t === 'seal') {
+            more = true;
+            const sealed = await seal(this.context, signer(this.ids[e.seat]), e.n, e.data);
+            for (const to of this.clients) await to.thread.handle({ t: 'arrived', from: this.ids[e.seat].pub, sealed });
+          } else if (e.t === 'log') c.logs.push(e.text);
+          else if (e.t === 'finished') c.finished = e.text;
+          else if (e.t === 'stopped') c.stopped = e.why;
+          else if (e.t === 'picture') c.picture = e;
+          else if (e.t === 'sound') c.sounds.push(e.sound.kind);
+          else if (e.t === 'refused') assert.fail(e.why);
+        }
+      }
+    }
+  }
+  /** Frames until every table is still and nothing is in flight. */
+  async settle() {
+    for (let i = 0; i < 100_000; i++) {
+      this.clock += 1000;
+      for (const c of this.clients) await c.thread.tick();
+      await this.pump();
+      if (this.clients.every((c) => !c.thread.busy)) return;
+    }
+    assert.fail('a table that never stands still');
+  }
+  /** Whose picture says it is their shot. */
+  turn() {
+    return this.clients.findIndex((c) => c.picture?.yourTurn);
+  }
+  async shoot(k, keys) {
+    for (const key of keys) await this.clients[k].thread.handle({ t: 'input', kind: INPUT.KEY, x: 0, y: 0, key });
+    await this.pump();
+    await this.settle();
+  }
+}
+
+const settled = (logs) => logs.filter((l) => l.startsWith('settled '));
+const fullPower = [...Array(8).fill(KEY.UP), KEY.SPACE];
+
+// Two at one window, two shots at full power: the native host's tables.
+{
+  const [a, b] = [identity(), identity()];
+  const table = new Table([a, b], [[0, 1]]);
+  await table.start();
+  assert.equal(table.turn(), 0);
+  await table.shoot(0, fullPower);
+  await table.shoot(0, fullPower);
+  const logs = settled(table.clients[0].logs);
+  assert.deepEqual(logs, [
+    'settled 1 5131ca40ad22c0c7',
+    'settled 1 5131ca40ad22c0c7',
+    'settled 2 b67ef1d3552c5033',
+    'settled 2 b67ef1d3552c5033',
+  ]);
+  // Heard once: the first game's sounds; the second shot went into the corner.
+  const sounds = table.clients[0].sounds;
+  assert.equal(sounds.filter((s) => s === 'cue').length, 2);
+  assert.deepEqual(sounds.slice(-2), ['cue', 'pocket']);
+}
+
+// Two clients at a table play whole games, and agree on every table and the end.
+const lengths = [];
+for (const first of [11, 3, 7, 21, 42, 5]) {
+  const [a, b] = [identity(), identity()];
+  const table = new Table([a, b], [[0], [1]]);
+  await table.start();
+  let seed = first;
+  const rng = () => ((seed = (seed * 1103515245 + 12345) >>> 0) >>> 16);
+  let shots = 0;
+  while (!table.clients.every((c) => c.finished)) {
+    const k = table.turn();
+    assert.ok(k >= 0, 'nobody to shoot and no end');
+    const x = 40 + (rng() % 1120);
+    const y = 40 + (rng() % 560);
+    await table.clients[k].thread.handle({ t: 'input', kind: INPUT.MOVE, x, y, key: 0 });
+    await table.shoot(k, [...Array(rng() % 9).fill(KEY.UP), KEY.SPACE]);
+    shots += 1;
+    assert.ok(shots < 300, 'a game that does not end');
+  }
+  const [x, y] = table.clients;
+  assert.deepEqual(settled(x.logs), settled(y.logs));
+  assert.equal(settled(x.logs).length, shots);
+  assert.equal(x.finished, y.finished);
+  assert.match(x.finished, /wins|draw/);
+  assert.equal(x.stopped, null);
+  lengths.push(shots);
+}
+console.log(`game: shots per game ${lengths.join(', ')}`);
+assert.ok(Math.max(...lengths) >= 10, 'every game ended at once');
+
+// A message that skips a number stops the game, and says why.
+{
+  const [a, b] = [identity(), identity()];
+  const table = new Table([a, b], [[0]]);
+  await table.start();
+  const later = await seal(table.context, signer(b), 5, new Uint8Array([2]));
+  await table.clients[0].thread.handle({ t: 'arrived', from: b.pub, sealed: later });
+  await table.pump();
+  assert.match(table.clients[0].stopped, /lost \(1 expected, 5 came\)/);
+}
+
+console.log('game: ok');
