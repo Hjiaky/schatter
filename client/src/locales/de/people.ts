@@ -42,6 +42,16 @@ const de: Record<keyof typeof en, string> = {
   'people.kick': 'Rauswerfen…',
   'people.ban': 'Sperren…',
 
+  'people.poke': 'Anstupsen',
+  'people.poke.placeholder': 'Sag, warum (optional)',
+  'people.poke.send': 'Anstupsen',
+  'people.poke.sent': 'Du hast {name} angestupst.',
+  'people.poke.failed': '{name} konnte nicht angestupst werden: {reason}',
+  'people.poke.title': '{name} stupst dich an · {server}',
+  'people.poke.titleHere': '{name} stupst dich an',
+  'people.poke.titleOn': '{name} stupst dich an auf {server}',
+  'people.poke.noText': 'Jemand möchte deine Aufmerksamkeit.',
+
   'people.soundboard': 'Soundboard',
   'people.soundboardVolume': 'Lautstärke des Soundboards',
   'people.closeSoundboard': 'Soundboard schließen',

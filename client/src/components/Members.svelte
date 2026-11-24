@@ -2,7 +2,7 @@
   import { dismissable } from '../lib/actions';
   import { app } from '../lib/app.svelte';
   import { formatNumber, t, type Key } from '../lib/i18n.svelte';
-  import { rankOf, type Member, type Role } from '../lib/protocol';
+  import { MAX_POKE_LEN, rankOf, type Member, type Role } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
   import { ONE_DECIMAL, copyText, formatBytes, formatDay, formatSpan, settle, shortId } from '../lib/util';
   import Avatar from './Avatar.svelte';
@@ -18,6 +18,8 @@
 
   let openFor = $state<string | null>(null);
   let copied = $state(false);
+  /** The line of the poke being written, while its field is open. */
+  let pokeText = $state<string | null>(null);
 
   const sorted = $derived(
     Object.values(conn.members).sort(
@@ -47,7 +49,14 @@
 
   function toggle(id: string) {
     copied = false;
+    pokeText = null;
     openFor = openFor === id ? null : id;
+  }
+
+  function poke(m: Member) {
+    conn.poke(m.id, pokeText ?? '');
+    pokeText = null;
+    openFor = null;
   }
 
   async function copyId(id: string) {
@@ -161,6 +170,33 @@
                   >
                     {t('people.message')}
                   </button>
+                {/if}
+                {#if conn.has('poke') && m.online && m.id !== conn.me?.id}
+                  {#if pokeText === null}
+                    <button class="menu-item" role="menuitem" data-testid="member-poke" onclick={() => (pokeText = '')}>
+                      {t('people.poke')}
+                    </button>
+                  {:else}
+                    <form
+                      class="poke"
+                      onsubmit={(e) => {
+                        e.preventDefault();
+                        poke(m);
+                      }}
+                    >
+                      <!-- svelte-ignore a11y_autofocus -->
+                      <input
+                        class="input"
+                        data-testid="poke-text"
+                        maxlength={MAX_POKE_LEN}
+                        placeholder={t('people.poke.placeholder')}
+                        aria-label={t('people.poke.placeholder')}
+                        autofocus
+                        bind:value={pokeText}
+                      />
+                      <button class="btn primary" data-testid="poke-send">{t('people.poke.send')}</button>
+                    </form>
+                  {/if}
                 {/if}
                 <button class="menu-item" role="menuitem" onclick={() => copyId(m.id)}>
                   {copied ? t('common.copied') : t('people.copyIdentity')}
@@ -313,6 +349,12 @@
 
   .member.away {
     color: var(--text-3);
+  }
+
+  .poke {
+    display: flex;
+    gap: var(--s2);
+    padding: var(--s1) var(--s2);
   }
 
   .groups-head {

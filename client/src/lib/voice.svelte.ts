@@ -1586,16 +1586,32 @@ export class Voice {
     }, 50);
   }
 
-  /** Short tone for someone joining, leaving, or starting to share their screen. */
-  cue(kind: 'join' | 'leave' | 'stream'): void {
+  /** Short tone for someone joining, leaving, starting to share their screen, or poking us. */
+  cue(kind: 'join' | 'leave' | 'stream' | 'poke', at = 0): void {
     if (!this.settings.data.sounds) return;
     const ctx = this.ensureContext();
-    if (!ctx || ctx.state !== 'running') return;
+    if (!ctx) return;
+    // Outside a call the context may sleep until it is woken; a page someone used may wake it.
+    if (ctx.state === 'suspended' && kind === 'poke') {
+      void ctx
+        .resume()
+        .then(() => ctx.state === 'running' && this.cue(kind, at))
+        .catch(() => {});
+      return;
+    }
+    if (ctx.state !== 'running') return;
+    // A poke knocks twice.
+    if (kind === 'poke' && at === 0) this.cue(kind, 0.18);
     try {
-      const t0 = ctx.currentTime;
+      const t0 = ctx.currentTime + at;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      const [from, to, length] = { join: [520, 780, 0.16], leave: [600, 400, 0.16], stream: [440, 880, 0.26] }[kind];
+      const [from, to, length] = {
+        join: [520, 780, 0.16],
+        leave: [600, 400, 0.16],
+        stream: [440, 880, 0.26],
+        poke: [880, 1175, 0.12],
+      }[kind];
       // Not part of any voice or screen level: the tones have their own.
       const peak = Math.max(0.0002, CUE_PEAK * Math.min(1, Math.max(0, this.settings.data.cueVolume)));
       osc.type = 'sine';

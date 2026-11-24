@@ -87,6 +87,8 @@ pub struct Budgets {
     pub actions: TokenBucket,
     pub reactions: TokenBucket,
     pub new_dms: TokenBucket,
+    /// Pokes: each one rings on someone else's devices.
+    pub pokes: TokenBucket,
     /// Asking for what is large to put together and to send: a page of
     /// history, the files of a channel, the audit log, who reacted.
     pub reads: TokenBucket,
@@ -119,6 +121,11 @@ impl Budgets {
             reactions: TokenBucket::new(20.0, 2.0),
             // Five new conversations, then one more every two minutes.
             new_dms: TokenBucket::new(5.0, 1.0 / 120.0),
+            // Three in a row, then one every twenty seconds: enough to
+            // reach someone who did not hear the first, too little to make
+            // a noise of it. Whoever is poked by someone they do not want
+            // to hear from blocks them.
+            pokes: TokenBucket::new(3.0, 1.0 / 20.0),
             // Opening a few channels in a row and scrolling back in one.
             reads: TokenBucket::new(20.0, 8.0),
             // A browser restoring its tabs, or a bad link: twenty at once,
@@ -142,6 +149,7 @@ impl Budgets {
             &self.actions,
             &self.reactions,
             &self.new_dms,
+            &self.pokes,
             &self.reads,
             &self.logins,
         ]

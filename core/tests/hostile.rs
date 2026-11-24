@@ -387,6 +387,73 @@ async fn nobody_has_words_put_in_their_mouth() {
 }
 
 #[tokio::test]
+async fn a_poke_is_from_whoever_signed_it_and_for_whom_they_signed_it() {
+    let mia = Identity::generate("Mia").unwrap();
+    let mia_id = mia.id().to_owned();
+    let options = server(move |mut ws| async move {
+        let key = me();
+        let user = handshake(&mut ws, &key).await;
+        let poke = |from: &str, text: &str, sig: &str| {
+            json!({"t": "poke", "from": from, "id": "pok0000000000000001", "ts": 5,
+                   "text": text, "sig": sig})
+        };
+        let signed = |to: &str, text: &str| {
+            mia.sign(&schatter_proto::poke_payload(
+                key.id(),
+                to,
+                "pok0000000000000001",
+                5,
+                text,
+            ))
+        };
+        // In Mia's name, signed by the server; and Mia's, made for someone else.
+        let by_server = key.sign(&schatter_proto::poke_payload(
+            key.id(),
+            &user,
+            "pok0000000000000001",
+            5,
+            "hi",
+        ));
+        say(&mut ws, poke(mia.id(), "hi", &by_server)).await;
+        say(&mut ws, poke(mia.id(), "hi", &signed(key.id(), "hi"))).await;
+        // Mia's own, and for this user, but no line.
+        let long = "x".repeat(101);
+        say(&mut ws, poke(mia.id(), &long, &signed(&user, &long))).await;
+        say(
+            &mut ws,
+            poke(mia.id(), "two\nlines", &signed(&user, "two\nlines")),
+        )
+        .await;
+        // And one as it should be.
+        say(&mut ws, poke(mia.id(), "hi", &signed(&user, "hi"))).await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, _) = connect(&options).await.unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            next(&mut session).await,
+            Event::Forged {
+                what: "poke",
+                user: mia_id.clone()
+            }
+        );
+    }
+    for _ in 0..2 {
+        match next(&mut session).await {
+            Event::Unreadable(_) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    match next(&mut session).await {
+        Event::Frame(Frame::Poke { from, text, .. }) => {
+            assert_eq!((from, text), (mia_id, "hi".into()))
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn nonsense_after_the_login_is_dropped_until_it_is_all_there_is() {
     let options = server(|mut ws| async move {
         handshake(&mut ws, &me()).await;

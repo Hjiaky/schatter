@@ -5,9 +5,11 @@ import {
   deletePayload,
   editPayload,
   HISTORY_PAGE,
+  MAX_POKE_LEN,
   messagePayload,
   messagePayloadV2,
   PROTOCOL_VERSION,
+  pokePayload,
   rankOf,
   reactPayload,
   serverProofPayload,
@@ -130,9 +132,28 @@ export interface ConnHooks {
   /** The server would not let us into voice (`join`) or share a screen. */
   onVoiceRefused(conn: ServerConn, what: 'join' | 'share', message: string): void;
   onVoiceState(conn: ServerConn, state: VoiceState, prev: VoiceState | undefined): void;
+  /** Someone asks for our attention. */
+  onPoke(conn: ServerConn, poke: Poke): void;
   /** Whether photos lose their location data before an upload. */
   stripLocation(): boolean;
 }
+
+/** A poke that reached us, signed by `from` for us. */
+export interface Poke {
+  id: string;
+  from: string;
+  text: string;
+  /** When it arrived here. */
+  at: number;
+}
+
+/** Pokes shown at once; an older one gives way to a newer. */
+const MAX_POKES_SHOWN = 4;
+/** Poke ids remembered, so that one passed on again rings once. */
+const MAX_POKES_SEEN = 200;
+
+/** One line someone else wrote, to be shown on its own: no control characters, no turning around. */
+const POKE_TEXT_OK = /^[^\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]*$/u;
 
 const PINS_KEY = 'schatter.pins';
 const PENDING_SEQ = Number.MAX_SAFE_INTEGER;
@@ -622,6 +643,15 @@ export class ServerConn {
         this.blocked = msg.blocked;
         this.dmOpen = msg.dm_open;
         break;
+      case 'poke':
+        this.onPoke(msg);
+        break;
+      case 'poked': {
+        const to = this.pokesSent.get(msg.id);
+        this.pokesSent.delete(msg.id);
+        if (to !== undefined) this.notice = t('people.poke.sent', { name: this.memberName(to) });
+        break;
+      }
       case 'message':
         this.onMessage(msg.m);
         break;
@@ -817,6 +847,12 @@ export class ServerConn {
           break;
         }
         if (msg.ref && msg.ref === this.leaveId) this.leaveId = null;
+        if (msg.ref && this.pokesSent.has(msg.ref)) {
+          const to = this.pokesSent.get(msg.ref)!;
+          this.pokesSent.delete(msg.ref);
+          this.notice = t('people.poke.failed', { name: this.memberName(to), reason: msg.message || msg.code });
+          break;
+        }
         // Removed by a moderator: the server ends the connection next, and
         // coming back by itself would only be refused.
         if (msg.code === 'kicked' || msg.code === 'banned') {
@@ -1838,6 +1874,46 @@ export class ServerConn {
     }
     this.pendingDm = user;
     this.send({ t: 'dm_open', user });
+  }
+
+  // -------------------------------------------------------------------- pokes
+
+  /** Pokes that reached us and are not dismissed yet, newest last. */
+  pokes = $state<Poke[]>([]);
+  private pokesSeen = new Set<string>();
+  /** Pokes on their way, by id: whom they are for. */
+  private pokesSent = new Map<string, string>();
+
+  /** Asks `user` for their attention, with a line that may be empty. */
+  poke(user: string, text: string): void {
+    if (!this.info || !this.has('poke')) return;
+    const line = text.trim().slice(0, MAX_POKE_LEN);
+    const id = ulid();
+    const ts = Date.now();
+    const sig = sign(this.hooks.identity(), pokePayload(this.info.id, user, id, ts, line));
+    if (!this.send({ t: 'poke', to: user, id, ts, text: line, sig })) return;
+    // Answered with `poked` or an error; a connection that drops takes the rest along.
+    if (this.pokesSent.size >= 16) this.pokesSent.clear();
+    this.pokesSent.set(id, user);
+  }
+
+  dismissPoke(id: string): void {
+    this.pokes = this.pokes.filter((p) => p.id !== id);
+  }
+
+  private onPoke(msg: Extract<ServerMsg, { t: 'poke' }>): void {
+    const me = this.me?.id;
+    const serverId = this.info?.id;
+    if (!me || !serverId) return;
+    if (typeof msg.text !== 'string' || [...msg.text].length > MAX_POKE_LEN || !POKE_TEXT_OK.test(msg.text)) return;
+    // Signed by whoever it says, for us: the server cannot make one up or pass one on to someone else.
+    if (!verify(msg.from, pokePayload(serverId, me, msg.id, msg.ts, msg.text), msg.sig)) return;
+    if (this.blocked.includes(msg.from) || this.pokesSeen.has(msg.id)) return;
+    if (this.pokesSeen.size >= MAX_POKES_SEEN) this.pokesSeen.clear();
+    this.pokesSeen.add(msg.id);
+    const poke: Poke = { id: msg.id, from: msg.from, text: msg.text, at: Date.now() };
+    this.pokes = [...this.pokes, poke].slice(-MAX_POKES_SHOWN);
+    this.hooks.onPoke(this, poke);
   }
 
   block(user: string, on: boolean): void {

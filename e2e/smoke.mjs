@@ -589,6 +589,19 @@ try {
   for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
   step('a direct message reaches the other person and nobody else is shown it');
 
+  // --- a poke -------------------------------------------------------------
+  await gus.getByTestId(`member-${oliviaId}`).click();
+  await gus.getByTestId('member-poke').click();
+  await gus.getByTestId('poke-text').fill('The boat is here.');
+  await gus.getByTestId('poke-send').click();
+  const poke = olivia.getByTestId('poke');
+  await poke.filter({ hasText: 'Gus pokes you' }).getByTestId('poke-message').filter({ hasText: 'The boat is here.' }).waitFor();
+  if ((await gus.getByTestId('poke').count()) !== 0) throw new Error('the one who poked is shown the poke');
+  await shot(olivia, 'poke');
+  await poke.getByTestId('poke-dismiss').click();
+  await poke.waitFor({ state: 'detached' });
+  step('a poke reaches the one it is for, with its line, until dismissed');
+
   // --- voice -------------------------------------------------------------
   const connected = (page) =>
     page.locator('[data-testid="voice-panel"][data-status="connected"]').waitFor();

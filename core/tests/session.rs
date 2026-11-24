@@ -233,6 +233,9 @@ async fn what_would_break_a_signature_is_not_sent() {
         owner.edit(&general, "id\n", "x", None).await.err(),
         owner.react(&general, "id", "a\nb", true).await.err(),
         owner.delete(&general, "id\r").await.err(),
+        owner.poke("someone\n", "x").await.err(),
+        owner.poke("someone", "two\nlines").await.err(),
+        owner.poke("someone", &"x".repeat(101)).await.err(),
     ] {
         assert!(matches!(refused, Some(Error::Invalid(_))), "{refused:?}");
     }
@@ -501,6 +504,20 @@ async fn every_frame_both_ways() {
     })
     .await;
     assert!(m.verified);
+
+    // A poke: to the one it names, signed for them, and confirmed.
+    let poke = owner.poke(&user, "over here").await.unwrap();
+    let (from, text) = wait(&mut mo_session, |f| match f {
+        Frame::Poke { from, id, text, .. } if *id == poke => Some((from.clone(), text.clone())),
+        _ => None,
+    })
+    .await;
+    assert_eq!((from.as_str(), text.as_str()), (olivia.id(), "over here"));
+    wait(&mut owner, |f| {
+        matches!(f, Frame::Poked { id } if *id == poke).then_some(())
+    })
+    .await;
+
     mo_session
         .request(Request::Block {
             user: olivia.id().into(),

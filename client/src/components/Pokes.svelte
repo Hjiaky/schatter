@@ -1,0 +1,90 @@
+<script lang="ts">
+  import { app } from '../lib/app.svelte';
+  import { t } from '../lib/i18n.svelte';
+  import Avatar from './Avatar.svelte';
+
+  // Pokes of every server: someone wants our attention wherever we look.
+  const pokes = $derived(app.servers.flatMap((conn) => conn.pokes.map((poke) => ({ conn, poke }))));
+</script>
+
+{#if pokes.length > 0}
+  <div class="pokes">
+    {#each pokes as { conn, poke } (conn.base + poke.id)}
+      {@const member = conn.members[poke.from]}
+      <div class="poke" role="alert" data-testid="poke">
+        <Avatar id={poke.from} name={conn.memberName(poke.from)} size={32} src={conn.pictureUrl(member?.avatar)} />
+        <div class="words">
+          <p class="who truncate">
+            {app.servers.length > 1
+              ? t('people.poke.titleOn', { name: conn.memberName(poke.from), server: conn.name })
+              : t('people.poke.titleHere', { name: conn.memberName(poke.from) })}
+          </p>
+          {#if poke.text}
+            <p class="text" data-testid="poke-message">{poke.text}</p>
+          {/if}
+        </div>
+        <button class="btn quiet" data-testid="poke-dismiss" onclick={() => conn.dismissPoke(poke.id)}>
+          {t('sidebar.dismiss')}
+        </button>
+      </div>
+    {/each}
+  </div>
+{/if}
+
+<style>
+  .pokes {
+    position: fixed;
+    /* At the top, like the other notices: at the bottom it would lie on the message field. */
+    top: var(--s4);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: var(--z-drawer);
+    display: grid;
+    gap: var(--s2);
+    width: min(420px, calc(100vw - 2 * var(--s4)));
+  }
+
+  .poke {
+    display: flex;
+    align-items: center;
+    gap: var(--s3);
+    padding: var(--s3) var(--s3) var(--s3) var(--s4);
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow:
+      0 0 0 1px var(--ring),
+      var(--shadow);
+    animation: knock var(--dur) var(--ease);
+  }
+
+  .words {
+    display: grid;
+    gap: var(--s1);
+    min-width: 0;
+    flex: 1;
+  }
+
+  .who {
+    margin: 0;
+    font-weight: var(--w-strong);
+  }
+
+  .text {
+    margin: 0;
+    color: var(--text-2);
+    overflow-wrap: anywhere;
+  }
+
+  @keyframes knock {
+    from {
+      transform: translateY(-8px);
+      opacity: 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .poke {
+      animation: none;
+    }
+  }
+</style>

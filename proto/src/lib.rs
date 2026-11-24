@@ -78,6 +78,13 @@ pub fn act_payload(server_id: &str, id: &str, ts: i64, act: &str) -> String {
     format!("schatter-act-v1\n{server_id}\n{id}\n{ts}\n{act}")
 }
 
+/// A poke: the sender asks `to` for their attention, once, on this server,
+/// with a line of text that may be empty. Naming `to` keeps a server from
+/// handing one person's poke to another.
+pub fn poke_payload(server_id: &str, to: &str, id: &str, ts: i64, text: &str) -> String {
+    format!("schatter-poke-v1\n{server_id}\n{to}\n{id}\n{ts}\n{text}")
+}
+
 /// The id of the direct-message channel of two members: the same for both,
 /// and nothing has to be created or looked up to know it.
 pub fn dm_channel_id(server_id: &str, a: &str, b: &str) -> String {

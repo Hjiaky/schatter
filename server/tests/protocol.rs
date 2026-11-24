@@ -4039,6 +4039,9 @@ fn some_action(rng: &mut Rng, known: &Known) -> Value {
     }
 }
 
+/// Characters of a poke's text, as the server holds it.
+const MAX_POKE: usize = 100;
+
 fn db_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -4073,7 +4076,7 @@ fn some_frame(rng: &mut Rng, known: &Known, who: &Client) -> String {
     let text = |v: &Value, key: &str| v[key].as_str().map(str::to_owned);
     let sid = &known.server_id;
 
-    let mut frame = match rng.below(60) {
+    let mut frame = match rng.below(62) {
         0..=7 => {
             let mut f =
                 json!({"t": "send", "channel": channel, "id": id, "ts": ts, "content": "hello"});
@@ -4155,6 +4158,20 @@ fn some_frame(rng: &mut Rng, known: &Known, who: &Client) -> String {
             if let (Some(i), Some(t), Some(a)) = (text(&f, "id"), f["ts"].as_i64(), text(&f, "act"))
             {
                 f["sig"] = json!(who.sign(&auth::act_payload(sid, &i, t, &a)));
+            }
+            f
+        }
+        59 => {
+            let mut f = json!({"t": "poke", "to": user, "id": id, "ts": ts,
+                               "text": rng.pick(&["", "over here", "\u{202e}x"])});
+            spoiled(&mut f, rng);
+            if let (Some(to), Some(i), Some(t), Some(body)) = (
+                text(&f, "to"),
+                text(&f, "id"),
+                f["ts"].as_i64(),
+                text(&f, "text"),
+            ) {
+                f["sig"] = json!(who.sign(&auth::poke_payload(sid, &to, &i, t, &body)));
             }
             f
         }
@@ -4707,6 +4724,168 @@ async fn a_block_holds_for_edits_and_reactions_too() {
         .await;
     assert_eq!(mia.recv_t("error").await["code"], "blocked");
     max.expect_no("edited").await;
+}
+
+impl Client {
+    /// Pokes `to`, signing for `signed_for`; returns the poke's id.
+    async fn poke_as(&mut self, to: &str, signed_for: &str, text: &str) -> String {
+        let id = auth::random_hex::<10>();
+        let ts = 1_700_000_000_000i64;
+        let sig = self.sign(&auth::poke_payload(
+            &self.server_id,
+            signed_for,
+            &id,
+            ts,
+            text,
+        ));
+        self.send(json!({"t": "poke", "to": to, "id": id, "ts": ts, "text": text, "sig": sig}))
+            .await;
+        id
+    }
+
+    async fn poke(&mut self, to: &str, text: &str) -> String {
+        self.poke_as(to, to, text).await
+    }
+
+    /// The error that refers to `id`.
+    async fn refusal(&mut self, id: &str) -> String {
+        let error = self.recv_t("error").await;
+        assert_eq!(error["ref"], id, "{error}");
+        error["code"].as_str().unwrap().to_owned()
+    }
+}
+
+#[tokio::test]
+async fn a_poke_reaches_one_person_and_is_held_to_its_form() {
+    let (server, mut owner, _, mut others) = server_with(&["Mia", "Max", "Mo", "Ann"]).await;
+    let ann = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let (mut max_too, _) = again(&server, &max.key, "Max").await;
+
+    // It reaches every device of the one it names, signed, and nobody else.
+    let id = mia.poke(&max.id, "over here").await;
+    assert_eq!(mia.recv_t("poked").await["id"], id.as_str());
+    for device in [&mut max, &mut max_too] {
+        let poke = device.recv_t("poke").await;
+        assert_eq!(poke["from"], mia.id.as_str());
+        assert_eq!(poke["id"], id.as_str());
+        assert_eq!(poke["text"], "over here");
+        let payload = auth::poke_payload(
+            &device.server_id,
+            &device.id,
+            &id,
+            poke["ts"].as_i64().unwrap(),
+            "over here",
+        );
+        assert!(auth::verify(
+            &mia.id,
+            &payload,
+            poke["sig"].as_str().unwrap()
+        ));
+    }
+    mo.expect_no("poke").await;
+    owner.expect_no("poke").await;
+
+    // Text is not needed.
+    let id = mia.poke(&max.id, "").await;
+    assert_eq!(mia.recv_t("poked").await["id"], id.as_str());
+    assert_eq!(max.recv_t("poke").await["text"], "");
+
+    // What is not signed by the sender, or signed for someone else, is not
+    // passed on as theirs.
+    let id = mia.poke_as(&max.id, &mo.id, "hi").await;
+    assert_eq!(mia.refusal(&id).await, "bad_signature");
+    mia.send(
+        json!({"t": "poke", "to": max.id, "id": "pokepokepoke0001", "ts": 1_700_000_000_000i64,
+                    "text": "hi", "sig": "0".repeat(128)}),
+    )
+    .await;
+    assert_eq!(mia.refusal("pokepokepoke0001").await, "bad_signature");
+
+    // Nobody, oneself and what is no id are all no member.
+    for to in [
+        "f".repeat(64),
+        mia.id.clone(),
+        "MAX".to_owned(),
+        "a".repeat(10_000),
+    ] {
+        let id = mia.poke(&to, "hi").await;
+        assert_eq!(mia.refusal(&id).await, "not_found");
+    }
+
+    // One line, of an end, that reads as it is.
+    for text in [
+        "x".repeat(MAX_POKE + 1),
+        "two\nlines".to_owned(),
+        "\u{202e}gnp.exe".to_owned(),
+        "\u{200b}".to_owned(),
+        "nul\0".to_owned(),
+    ] {
+        let id = mia.poke(&max.id, &text).await;
+        assert_eq!(mia.refusal(&id).await, "bad_request", "{text:?}");
+    }
+    let id = mia.poke(&max.id, &"ä".repeat(MAX_POKE)).await;
+    assert_eq!(mia.recv_t("poked").await["id"], id.as_str());
+    max.recv_t("poke").await;
+
+    // Ids and times have the form they have everywhere.
+    let sig = mia.sign(&auth::poke_payload(&mia.server_id, &max.id, "short", 1, ""));
+    mia.send(json!({"t": "poke", "to": max.id, "id": "short", "ts": 1, "sig": sig}))
+        .await;
+    assert_eq!(mia.refusal("short").await, "bad_request");
+    let ts = 9_000_000_000_000_000i64;
+    let sig = mia.sign(&auth::poke_payload(
+        &mia.server_id,
+        &max.id,
+        "pokepokepoke0002",
+        ts,
+        "",
+    ));
+    mia.send(json!({"t": "poke", "to": max.id, "id": "pokepokepoke0002", "ts": ts, "sig": sig}))
+        .await;
+    assert_eq!(mia.refusal("pokepokepoke0002").await, "bad_request");
+
+    // Three were delivered; what was refused for its form cost nothing
+    // but the request. The budget is the member's, on every connection.
+    let (mut mia_too, _) = again(&server, &mia.key, "Mia").await;
+    let id = mia_too.poke(&max.id, "").await;
+    assert_eq!(mia_too.refusal(&id).await, "rate_limited");
+    max.expect_no("poke").await;
+
+    // Someone who is not online is told so; someone who blocked the sender
+    // is not reached.
+    let ann_id = ann.id.clone();
+    drop(ann);
+    loop {
+        let member = mo.recv_t("member").await;
+        if member["member"]["id"] == ann_id.as_str() && member["member"]["online"] == false {
+            break;
+        }
+    }
+    let id = mo.poke(&ann_id, "").await;
+    assert_eq!(mo.refusal(&id).await, "offline");
+    max.send(json!({"t": "block", "user": mo.id, "on": true}))
+        .await;
+    max.recv_t("dm_settings").await;
+    let id = mo.poke(&max.id, "hello?").await;
+    assert_eq!(mo.refusal(&id).await, "blocked");
+    max.expect_no("poke").await;
+
+    // Someone who is timed out does not take part.
+    let until = db_now() + 60_000;
+    owner
+        .acted(json!({"k": "timeout", "user": mo.id, "until": until}))
+        .await;
+    let id = mo.poke(&mia.id, "").await;
+    assert_eq!(mo.refusal(&id).await, "timed_out");
+    mia.expect_no("poke").await;
+
+    // Nothing of it is kept: not in the audit log.
+    owner.send(json!({"t": "audit_get"})).await;
+    let audit = owner.recv_t("audit").await;
+    assert!(!audit.to_string().contains("poke"), "{audit}");
 }
 
 #[tokio::test]

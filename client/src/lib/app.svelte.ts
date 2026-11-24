@@ -3,7 +3,7 @@ import { filesLabel } from './files';
 import { t, tn } from './i18n.svelte';
 import { plainText } from './markup';
 import { MAX_NAME_LEN, desktopOffer, shouldNotice, type ChannelKind, type DesktopKey, type DesktopWord, type Message } from './protocol';
-import { ServerConn, type ConnHooks } from './server.svelte';
+import { ServerConn, type ConnHooks, type Poke } from './server.svelte';
 import { LocalSounds } from './sounds.svelte';
 import { Settings } from './settings.svelte';
 import { cleanName, loadJson, parseHashParams, parseServerAddress, saveJson, preparePicture } from './util';
@@ -74,6 +74,7 @@ export class App {
     onVoiceClosed: (conn, reason) => this.voice.onClosed(conn, reason),
     onVoiceRefused: (conn, what, message) => this.voice.onRefused(conn, what, message),
     onVoiceState: (conn, state, prev) => this.voice.onState(conn, state, prev),
+    onPoke: (conn, poke) => this.poked(conn, poke),
   };
 
   constructor() {
@@ -264,6 +265,23 @@ export class App {
       window.focus();
       this.selectServer(conn.base);
       this.selectChannel(conn, m.channel);
+      n.close();
+    };
+  }
+
+  /** Someone wants our attention: a sound, and a notification if the window is not in front. */
+  private poked(conn: ServerConn, poke: Poke): void {
+    this.voice.cue('poke');
+    if (!this.settings.data.notifications || this.focused) return;
+    const desktop = window.schatterDesktop;
+    if (!desktop && (typeof Notification === 'undefined' || Notification.permission !== 'granted')) return;
+    const title = t('people.poke.title', { name: conn.memberName(poke.from), server: conn.name });
+    const body = poke.text || t('people.poke.noText');
+    if (desktop) return desktop.notify({ title, body, tag: poke.id, server: conn.base, channel: conn.activeChannel ?? '' });
+    const n = new Notification(title, { body, tag: poke.id });
+    n.onclick = () => {
+      window.focus();
+      this.selectServer(conn.base);
       n.close();
     };
   }

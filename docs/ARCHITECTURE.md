@@ -160,6 +160,19 @@ reaction is signed by the reactor
 A server can still withhold any of these or show an older signed state; it
 cannot invent one.
 
+A poke asks one person for their attention (feature `poke`): `poke {to, id,
+ts, text, sig}`, signed as
+`schatter-poke-v1\n{server_id}\n{to}\n{id}\n{ts}\n{text}`, where `text` is
+one line of at most 100 characters and may be empty. Naming `to` keeps a
+server from handing one person's poke to another. The server checks it like
+a message, passes it to every connection of `to` as `poke {from, id, ts,
+text, sig}` and answers the sender with `poked {id}`. It is not stored, not
+logged and told to nobody else. Only someone online can be poked; a
+receiver who blocked the sender is not reached, and the sender is told it
+cannot be delivered, as with a message. The client rings twice, shows the
+poke until it is dismissed and, with the window in the background, sends a
+system notification.
+
 Formatting (bold, italic, code, quotes, spoilers) is a matter of display only:
 the client parses the text into a tree and renders elements, never HTML.
 
@@ -568,7 +581,7 @@ What the rules above amount to today:
   the server stops reading from them, so a flood backs up into the sender's
   own buffers. Stricter budgets apply to what is stored or fans out to
   everyone: messages, reactions, renames, voice joins, muting, actions, new
-  conversations; and to what is large to put together: pages of history,
+  conversations, pokes (three, then one every twenty seconds); and to what is large to put together: pages of history,
   lists, the audit log. The budgets are the member's (`budget.rs`): their
   connections, at most 8, share them, and a new connection starts with what
   the last one left. Connecting has a budget too, because every arrival is
@@ -758,6 +771,10 @@ and are smaller, or would need a change of design:
     digests, no pinned pnpm), and releases are not signed; `SHA256SUMS`
     lies next to what it sums, so it shows a broken download and not a
     replaced one. A certificate given with `--tls-cert` is read once.
+19. A poke is signed but not bound to a time: a server can pass one on
+    again later. The web client rings once for an id while the page is
+    open; after a reload it would ring again. The native client receives
+    pokes (the core checks them) but does not show them or send any yet.
 
 ## Encryption
 

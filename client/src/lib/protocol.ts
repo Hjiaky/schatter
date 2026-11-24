@@ -358,6 +358,7 @@ export type ClientMsg =
   | { t: 'dm_open'; user: string }
   | { t: 'block'; user: string; on: boolean }
   | { t: 'dm_policy'; allow: 'everyone' | 'nobody' }
+  | { t: 'poke'; to: string; id: string; ts: number; text: string; sig: string }
   | { t: 'notify_set'; scope: string; level: NotifyLevel | null }
   | { t: 'set_name'; name: string }
   | { t: 'presence_get'; user: string }
@@ -414,6 +415,8 @@ export type ServerMsg =
   | { t: 'acl'; channel: string; lists: Partial<Record<Perm, string[]>> }
   | { t: 'dm'; dm: Dm }
   | { t: 'dm_settings'; blocked: string[]; dm_open: boolean }
+  | { t: 'poke'; from: string; id: string; ts: number; text: string; sig: string }
+  | { t: 'poked'; id: string }
   | { t: 'member'; member: Member }
   | { t: 'channel'; channel: Channel }
   | { t: 'channel_deleted'; id: string }
@@ -439,6 +442,8 @@ export const MAX_NAME_LEN = 32;
 export const MAX_CHANNEL_NAME_LEN = 48;
 export const MAX_CONTENT_LEN = 4000;
 export const HISTORY_PAGE = 50;
+/** Characters of the line a poke carries; the server holds everyone to it. */
+export const MAX_POKE_LEN = 100;
 
 export const serverProofPayload = (clientNonce: string, serverNonce: string) =>
   `schatter-server-v1\n${clientNonce}\n${serverNonce}`;
@@ -488,6 +493,10 @@ export const reactPayload = (
   on: boolean,
   emoji: string,
 ) => `schatter-react-v1\n${serverId}\n${channelId}\n${msgId}\n${ts}\n${on ? '+' : '-'}\n${emoji}`;
+
+/** A poke names who it is for, so a server cannot hand it to someone else. */
+export const pokePayload = (serverId: string, to: string, pokeId: string, ts: number, text: string) =>
+  `schatter-poke-v1\n${serverId}\n${to}\n${pokeId}\n${ts}\n${text}`;
 
 /** The bridge the Electron shell (`desktop/preload.js`) puts on `window`; absent in a browser. */
 export type DesktopKey = 'mute' | 'deafen';

@@ -1111,6 +1111,16 @@ impl Conn {
                 self.send_dm_settings()
             }
 
+            ClientMsg::Poke {
+                to,
+                id,
+                ts,
+                text,
+                sig,
+            } => self
+                .poke(&me, &to, &id, ts, &text, &sig)
+                .map_err(|r| r.with_ref(&id)),
+
             ClientMsg::DmPolicy { allow } => {
                 self.limit(&self.budgets.prefs)?;
                 let open = match allow.as_str() {
@@ -1350,6 +1360,53 @@ impl Conn {
     }
 
     /// A signed action: checked, applied and acknowledged with `acted`.
+    /// Passes a poke on to every device of its receiver. Nothing is kept,
+    /// logged or told to anyone else.
+    fn poke(&self, me: &Member, to: &str, id: &str, ts: i64, text: &str, sig: &str) -> Reply {
+        let app = &self.app;
+        active(me)?;
+        if !valid_id(id) {
+            return Err(Reject::bad("Invalid poke id."));
+        }
+        check_ts(ts)?;
+        check_poke_text(text)?;
+        if to == me.id || !auth::is_hex(to, 64) || app.db.user(to)?.is_none() {
+            return Err(Reject::not_found("Member"));
+        }
+        if !auth::verify(
+            &self.user,
+            &auth::poke_payload(app.key.id(), to, id, ts, text),
+            sig,
+        ) {
+            return Err(Reject::new("bad_signature", "Signature check failed."));
+        }
+        // What is malformed costs a request like any other; an attempt that
+        // could ring costs a poke, delivered or not.
+        if !self.budgets.pokes.take() {
+            return Err(Reject::new("rate_limited", "You are poking too often."));
+        }
+        // Whether someone is online is no secret: the member list says so.
+        if !app.is_online(to) {
+            return Err(Reject::new("offline", "This person is not online."));
+        }
+        // Not told why, as with a message: a block is the blocker's own business.
+        if app.db.blocked_by(to)?.contains(&self.user) {
+            return Err(Reject::new("blocked", "This poke cannot be delivered."));
+        }
+        app.send_to_user(
+            to,
+            &ServerMsg::Poke {
+                from: self.user.clone(),
+                id: id.to_owned(),
+                ts,
+                text: text.to_owned(),
+                sig: sig.to_owned(),
+            },
+        );
+        app.send_to(self.session, &ServerMsg::Poked { id: id.to_owned() });
+        Ok(())
+    }
+
     fn act(&self, me: &Member, id: &str, ts: i64, act: &str, sig: &str) -> Reply {
         self.limit(&self.budgets.actions)?;
         if !valid_id(id) {
@@ -2614,6 +2671,22 @@ fn check_reason(reason: Option<&str>) -> Reply {
         }
         _ => Ok(()),
     }
+}
+
+/// The line a poke carries is shown to its receiver on its own, as from
+/// its sender: one line, nothing that turns it around or hides in it. It
+/// is signed, so it is refused rather than mended.
+fn check_poke_text(text: &str) -> Reply {
+    if text.chars().count() > MAX_POKE_LEN
+        || text
+            .chars()
+            .any(|c| c.is_control() || is_invisible(c) || is_deceptive(c))
+    {
+        return Err(Reject::bad(format!(
+            "A poke says at most {MAX_POKE_LEN} characters on one line."
+        )));
+    }
+    Ok(())
 }
 
 /// A time a client names (unix ms): the author's clock in what they sign,

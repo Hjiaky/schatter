@@ -28,6 +28,10 @@ pub enum Role {
     Owner,
 }
 
+/// Characters of the line a poke may carry; the server holds senders to
+/// the same.
+pub const MAX_POKE_TEXT: usize = 100;
+
 // ------------------------------------------------------------------ sent
 
 /// A frame from the client. The signed ones are easier made with the
@@ -121,6 +125,14 @@ pub enum Request {
     },
     DmPolicy {
         allow: String,
+    },
+    /// Asks `to` for their attention; made with [`crate::Handle::poke`].
+    Poke {
+        to: String,
+        id: String,
+        ts: i64,
+        text: String,
+        sig: String,
     },
     SetName {
         name: String,
@@ -784,6 +796,21 @@ pub enum Frame {
     DmSettings {
         blocked: Vec<String>,
         dm_open: bool,
+    },
+    /// Someone asks for this user's attention. Only ever passed on with a
+    /// signature by `from` that names this user, and with a text of one
+    /// line and at most [`MAX_POKE_TEXT`] characters.
+    Poke {
+        from: String,
+        id: String,
+        ts: i64,
+        #[serde(default)]
+        text: String,
+        sig: String,
+    },
+    /// The poke with this id reached its receiver's devices.
+    Poked {
+        id: String,
     },
     Acl {
         channel: String,
