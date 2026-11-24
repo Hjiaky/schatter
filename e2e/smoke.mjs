@@ -67,7 +67,7 @@ try {
   );
   browser = await chromium.launch({ args: speaking });
 
-  // --- claiming and inviting -------------------------------------------
+  // Claiming and inviting.
   const olivia = await person('Olivia', claimLink);
   step('first visitor claims the server with the link from the log');
 
@@ -140,7 +140,7 @@ try {
   const gus = await person('Gus', inviteLink);
   step('a guest joins through the invite link');
 
-  // --- text --------------------------------------------------------------
+  // Text.
   await say(olivia, 'Morning. The water is calm today.');
   await messageRow(gus, 'The water is calm today').waitFor();
   await say(gus, 'Then let us not disturb it.');
@@ -209,7 +209,7 @@ try {
   await messageRow(gus, 'Noted.').getByTestId('reply-quote').filter({ hasText: 'Olivia: Some plain words.' }).waitFor();
   step('an edit replaces the text everywhere and verifies');
 
-  // --- files --------------------------------------------------------------
+  // Files.
   const png = Buffer.from(
     await olivia.evaluate(async () => {
       const c = document.createElement('canvas');
@@ -323,7 +323,7 @@ try {
   await messageRow(gus, 'Once.').getByTestId('file-tile').waitFor();
   step('the same file added twice is attached once');
 
-  // --- file browser -------------------------------------------------------
+  // File browser.
   await gus.getByTestId('server-menu').click();
   await gus.getByTestId('menu-notifications').waitFor();
   if ((await gus.getByTestId('open-files').count()) !== 0) throw new Error('a plain member is offered the file browser');
@@ -471,7 +471,7 @@ try {
   const userId = (page) => page.evaluate(() => window.__schatter.identity.pub);
   const [oliviaId, gusId] = [await userId(olivia), await userId(gus)];
 
-  // --- a server that lies -------------------------------------------------
+  // A server that lies.
   // Gus in another window, with what the server sends changed on the way. `lie` gets every
   // frame and rewrites it, and may take its time; the client has to tell by itself.
   const liedTo = async (lie) => {
@@ -587,7 +587,7 @@ try {
   await inflated.context().close();
   step('reactions a server made up are marked as its word, and gone once the signed ones are counted');
 
-  // --- a private channel --------------------------------------------------
+  // A private channel.
   await olivia.getByTestId('server-menu').click();
   await olivia.getByTestId('menu-groups').click();
   await olivia.getByTestId('group-name').fill('crew');
@@ -638,7 +638,7 @@ try {
   await messageRow(olivia, 'Held back for').locator('.at.me').waitFor();
   step('a mention picked in a draft is still one after a message sent in another channel');
 
-  // --- a direct message ---------------------------------------------------
+  // A direct message.
   // A third person is there before it is written, connected like the two: what they say to
   // each other must not reach her.
   const mei = await person('Mei', inviteLink);
@@ -673,7 +673,7 @@ try {
   for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
   step('a direct message reaches the other person; a third who is connected is sent nothing of it and shown nothing of it');
 
-  // --- putting conversations away, and folding the lists ------------------
+  // Putting conversations away, and folding the lists.
   const gusRow = olivia.getByTestId(`dm-${gusId}`);
   const dmsFold = olivia.getByTestId('dms-fold');
   const archiveFold = olivia.getByTestId('archive-fold');
@@ -757,7 +757,7 @@ try {
   for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
   step('the archive is kept over a reload, open as it was left, and a conversation is taken out of it by hand');
 
-  // --- pictures and who is connected how ---------------------------------
+  // Pictures and who is connected how.
   const dot = {
     name: 'dot.png',
     mimeType: 'image/png',
@@ -1006,7 +1006,7 @@ try {
   await hears(olivia, gusId);
   step('the voice gate cuts what is below the threshold and lets speech through');
 
-  // --- soundboard ----------------------------------------------------------
+  // Soundboard.
   // A few seconds of a 440 Hz tone as a WAV file.
   const tone = (name, seconds) => {
     const rate = 8000;
@@ -1077,7 +1077,7 @@ try {
   await shot(olivia, 'main');
   await shot(mei, 'main-member');
 
-  // --- screen sharing ---------------------------------------------------
+  // Screen sharing.
   const tile = (page, id) => page.getByTestId(`screen-tile-${id}`);
   const playing = (page, id) =>
     waitFor('the shared screen to play', () =>
@@ -1270,7 +1270,7 @@ try {
   await olivia.getByTestId('share-preview').waitFor({ state: 'detached' });
   step('stopping the share removes it for everyone; voice continues');
 
-  // --- listen only --------------------------------------------------------
+  // Listen only.
   // Mei shares; then only the crew may speak in the Lounge, and she is not in it.
   const speakIn = async (testId) => {
     await olivia.getByTestId('channel-Lounge').hover();
@@ -1352,7 +1352,7 @@ try {
   await mei.getByTestId('composer').waitFor({ state: 'detached' });
   step('leaving the server ends the membership; the others see it');
 
-  // --- moderation ---------------------------------------------------------
+  // Moderation.
   await say(gus, 'please delete me');
   const doomed = messageRow(olivia, 'please delete me');
   await doomed.waitFor();
