@@ -3,13 +3,17 @@
 # for the test: another program plays a tone, which has to come out of the
 # sink the share reads; then the whole program shares its screen with the
 # sound of another program, and the other participant of e2e.rs has to hear
-# that tone. Needs pipewire, pipewire-pulse, wireplumber, pulseaudio-utils,
+# that tone. Last, a room: the speakers play into the microphone (a virtual
+# sink and its monitor, through ALSA as a sound card is), and echo
+# cancellation has to take that out and keep a voice in the room. Needs
+# pipewire, pipewire-pulse, pipewire-alsa, wireplumber, pulseaudio-utils,
 # dbus, and what e2e.sh needs.
 set -euo pipefail
 cd "$(dirname "$0")"
 cargo test --bin schatter-native --no-run
 cargo build
 cargo test --test e2e --no-run
+cargo test -p schatter-audio --release --test room --no-run
 export XDG_RUNTIME_DIR=$(mktemp -d)
 # WirePlumber's Bluetooth part ends it where there is no logind (a
 # container): without it, the session manager runs and links streams.
@@ -30,4 +34,9 @@ dbus-run-session -- bash -c '
     sleep 1
     cargo test --test e2e -- --ignored --nocapture
   "
+  pactl load-module module-null-sink sink_name=room >/dev/null
+  pactl set-default-sink room
+  pactl set-default-source room.monitor
+  sleep 1
+  cargo test -p schatter-audio --release --test room -- --ignored --nocapture
 '
