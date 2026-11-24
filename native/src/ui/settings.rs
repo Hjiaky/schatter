@@ -9,7 +9,8 @@ use gpui::{
 use schatter_input::{InputEvent, TextInput};
 
 use super::i18n::{LOCALES, t, tp};
-use super::parts::{self, Kind, tip};
+use super::parts::{self, Kind};
+use super::rich::term;
 use super::theme::*;
 use super::{Client, Dialog, cut};
 use crate::net::{Cmd, Key};
@@ -309,9 +310,6 @@ impl Client {
         let name = cut(&self.my_name, 32);
         let picture = self.active.clone().and_then(|key| self.face(&key, &id));
         let has_picture = picture.is_some();
-        let about = t("settings.identity.about")
-            .replace("<key>", "")
-            .replace("</key>", "");
         let section = || div().flex().flex_col().gap(S3);
         div()
             .flex()
@@ -385,7 +383,13 @@ impl Client {
                             .text_color(th.text)
                             .child(t("settings.identity.title")),
                     )
-                    .child(parts::hint(about, cx))
+                    .child(div().text_size(FS_S).text_color(th.text_3).child(term(
+                        "key-term",
+                        &t("settings.identity.about"),
+                        t("settings.identity.keyTip"),
+                        FS_S,
+                        cx,
+                    )))
                     .child(
                         div()
                             .flex()
@@ -397,7 +401,13 @@ impl Client {
                                     .flex()
                                     .flex_col()
                                     .text_color(th.text_2)
-                                    .child(parts::hint(t("settings.identity.pubKey"), cx))
+                                    .child(div().text_size(FS_S).text_color(th.text_3).child(term(
+                                        "pubkey-term",
+                                        &t("settings.identity.pubKey"),
+                                        t("settings.identity.pubKeyTip"),
+                                        FS_S,
+                                        cx,
+                                    )))
                                     .child(
                                         div()
                                             .font_family(th.mono.clone())
@@ -598,13 +608,18 @@ impl Client {
             .child(self.global_keys(d, cx))
             .child(parts::section(t("settings.sound.title"), cx))
             .child(
-                parts::check(
+                parts::check_with(
                     "echo",
-                    t("settings.sound.echo"),
+                    term(
+                        "echo-term",
+                        &t("settings.sound.echo"),
+                        t("settings.sound.echoTip"),
+                        FS_M,
+                        cx,
+                    ),
                     self.prefs.echo_cancellation,
                     cx,
                 )
-                .tooltip(tip(t("settings.sound.echoTip")))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.prefs.echo_cancellation = !this.prefs.echo_cancellation;
                     this.save_prefs();
@@ -613,26 +628,46 @@ impl Client {
                 })),
             )
             .child(
-                parts::check("clean", t("settings.sound.noise"), gate.clean, cx)
-                    .tooltip(tip(t("settings.sound.noiseTip")))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_gate(schatter_gate::Settings {
-                            clean: !this.gate.clean,
-                            ..this.gate
-                        });
-                        cx.notify();
-                    })),
+                parts::check_with(
+                    "clean",
+                    term(
+                        "noise-term",
+                        &t("settings.sound.noise"),
+                        t("settings.sound.noiseTip"),
+                        FS_M,
+                        cx,
+                    ),
+                    gate.clean,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_gate(schatter_gate::Settings {
+                        clean: !this.gate.clean,
+                        ..this.gate
+                    });
+                    cx.notify();
+                })),
             )
             .child(
-                parts::check("gain", t("settings.sound.gain"), gate.level, cx)
-                    .tooltip(tip(t("settings.sound.gainTip")))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_gate(schatter_gate::Settings {
-                            level: !this.gate.level,
-                            ..this.gate
-                        });
-                        cx.notify();
-                    })),
+                parts::check_with(
+                    "gain",
+                    term(
+                        "gain-term",
+                        &t("settings.sound.gain"),
+                        t("settings.sound.gainTip"),
+                        FS_M,
+                        cx,
+                    ),
+                    gate.level,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_gate(schatter_gate::Settings {
+                        level: !this.gate.level,
+                        ..this.gate
+                    });
+                    cx.notify();
+                })),
             )
             .child(
                 parts::check(
@@ -761,6 +796,18 @@ impl Client {
                 self.prefs.global_deafen.clone(),
             ),
         ] {
+            // Deafen is explained, as on the web.
+            let label = if deafen {
+                term(
+                    "deafen-term",
+                    &label,
+                    t("settings.keys.deafenTip"),
+                    FS_M,
+                    cx,
+                )
+            } else {
+                label.into_any_element()
+            };
             let waiting = d.capturing_global == Some(deafen);
             let shown = if waiting {
                 t("settings.pressKey")
@@ -815,10 +862,18 @@ impl Client {
                     }),
             );
         }
-        parts::field(t("settings.keys.title"), row, cx).child(parts::hint(
-            super::i18n::untagged("settings.keys.rules"),
-            cx,
-        ))
+        parts::field(t("settings.keys.title"), row, cx).child(
+            div()
+                .text_size(FS_S)
+                .text_color(theme(cx).text_3)
+                .child(term(
+                    "super-term",
+                    &t("settings.keys.rules"),
+                    t("settings.keys.superTip"),
+                    FS_S,
+                    cx,
+                )),
+        )
     }
 
     /// A key pressed while the settings wait for one.
@@ -1027,10 +1082,39 @@ impl Client {
             .gap(S5)
             .child(parts::field(t("native.share.what"), targets_list, cx))
             .child(parts::field(t("sidebar.share.question"), hint, cx))
-            .child(parts::field(t("settings.screen.res"), res, cx))
-            .child(parts::field(t("settings.screen.fps"), fps, cx))
-            .child(parts::field(
-                format!("{} (Mbit/s)", t("settings.screen.bitrate")),
+            .child(parts::field_with(
+                term(
+                    "res-term",
+                    &t("settings.screen.res"),
+                    t("settings.screen.resTip"),
+                    FS_S,
+                    cx,
+                ),
+                res,
+                cx,
+            ))
+            .child(parts::field_with(
+                term(
+                    "fps-term",
+                    &t("settings.screen.fps"),
+                    t("settings.screen.fpsTip"),
+                    FS_S,
+                    cx,
+                ),
+                fps,
+                cx,
+            ))
+            .child(parts::field_with(
+                div()
+                    .flex()
+                    .child(term(
+                        "bitrate-term",
+                        &t("settings.screen.bitrate"),
+                        t("settings.screen.bitrateTip"),
+                        FS_S,
+                        cx,
+                    ))
+                    .child(" (Mbit/s)"),
                 mbit,
                 cx,
             ))
@@ -1308,9 +1392,15 @@ impl Client {
             .child(parts::field(t("settings.language.label"), languages, cx))
             .child(parts::field(t("settings.look.theme"), themes, cx))
             .child(
-                parts::check(
+                parts::check_with(
                     "own-accent",
-                    super::i18n::untagged("settings.look.accent"),
+                    term(
+                        "accent-term",
+                        &t("settings.look.accent"),
+                        t("settings.look.accentTip"),
+                        FS_M,
+                        cx,
+                    ),
                     own.is_some(),
                     cx,
                 )

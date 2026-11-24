@@ -151,6 +151,10 @@ fn paragraph(
     let base = window.text_style().font();
     let mut text_runs = Vec::new();
     let mut clicks: Vec<(Range<usize>, Click)> = Vec::new();
+    // Spoilers are drawn as the web draws them: a box with round corners,
+    // as tall as the letters (a run's own background fills the line and
+    // has square corners).
+    let mut boxes: Vec<(Range<usize>, gpui::Hsla)> = Vec::new();
     for (range, look) in &runs.pieces {
         let mut font = base.clone();
         if look.bold {
@@ -183,11 +187,12 @@ fn paragraph(
         }
         if let Some((key, revealed)) = &look.spoiler {
             if *revealed {
-                background = Some(th.fill);
+                boxes.push((range.clone(), th.fill));
             } else {
-                // Covered: the same colour for the writing and behind it.
-                color = th.text_3;
-                background = Some(th.text_3);
+                // Covered: the writing not drawn, the box over where it is.
+                color = parts_transparent();
+                background = None;
+                boxes.push((range.clone(), th.text_3));
                 underline = None;
                 clicks.retain(|(r, _)| r != range);
                 clicks.push((range.clone(), Click::Reveal(key.clone())));
@@ -202,14 +207,27 @@ fn paragraph(
             strikethrough: None,
         });
     }
+    let text = runs.text.clone();
     let styled = StyledText::new(SharedString::from(runs.text)).with_runs(text_runs);
+    let under = (!boxes.is_empty()).then(|| {
+        let layout = styled.layout().clone();
+        let font_size = window.text_style().font_size.to_pixels(window.rem_size());
+        spoiler_boxes(layout, text, boxes, font_size)
+    });
     if clicks.is_empty() {
-        return div().w_full().child(styled).into_any_element();
+        return div()
+            .relative()
+            .w_full()
+            .children(under)
+            .child(styled)
+            .into_any_element();
     }
     let ranges: Vec<Range<usize>> = clicks.iter().map(|(r, _)| r.clone()).collect();
     let actions: Vec<Click> = clicks.into_iter().map(|(_, c)| c).collect();
     div()
+        .relative()
         .w_full()
+        .children(under)
         .child(
             InteractiveText::new(id, styled).on_click(ranges, move |ix, _, cx| {
                 match actions.get(ix) {
@@ -227,6 +245,147 @@ fn paragraph(
             }),
         )
         .into_any_element()
+}
+
+fn parts_transparent() -> gpui::Hsla {
+    super::parts::transparent()
+}
+
+/// Where `range` of `text` lies in `layout`, a piece for each line: its
+/// top left and its right end. Asked while painting, once laid out.
+fn segments(
+    layout: &gpui::TextLayout,
+    text: &str,
+    range: &Range<usize>,
+    font_size: gpui::Pixels,
+) -> Vec<(gpui::Point<gpui::Pixels>, gpui::Pixels)> {
+    // Where a line ends, the last sign's own width is not known from
+    // positions: about half of the size.
+    let last = font_size * 0.55;
+    let ends = text
+        .get(range.clone())
+        .map(|s| s.char_indices().map(|(i, _)| range.start + i))
+        .into_iter()
+        .flatten()
+        .chain(std::iter::once(range.end));
+    let mut points = ends.filter_map(|i| layout.position_for_index(i));
+    let Some(mut from) = points.next() else {
+        return Vec::new();
+    };
+    let mut to = from;
+    let mut out = Vec::new();
+    for p in points {
+        if p.y != from.y {
+            out.push((from, to.x + last));
+            from = p;
+        }
+        to = p;
+    }
+    out.push((from, to.x));
+    out
+}
+
+/// Boxes with round corners behind `boxes`' ranges of `text`, laid out in
+/// `layout`: one for each line a range lies on, as tall as the letters and
+/// in the middle of the line. Painted before the text, so behind it.
+fn spoiler_boxes(
+    layout: gpui::TextLayout,
+    text: String,
+    boxes: Vec<(Range<usize>, gpui::Hsla)>,
+    font_size: gpui::Pixels,
+) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            let line = layout.line_height();
+            let height = (font_size * 1.34).min(line);
+            for (range, colour) in &boxes {
+                for (from, right) in segments(&layout, &text, range, font_size) {
+                    let top = from.y + (line - height) / 2.;
+                    let bounds = gpui::Bounds::new(
+                        gpui::point(from.x, top),
+                        gpui::size((right - from.x).max(px(2.)), height),
+                    );
+                    window.paint_quad(gpui::fill(bounds, *colour).corner_radii(RADIUS_XS));
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// Words that need explaining (`Term.svelte`): a dotted line under them,
+/// and their explanation while they are pointed at. `text` marks them as
+/// the web's words do, between `<name>` and `</name>`; without a mark, all
+/// of it is the term.
+pub fn term(
+    id: impl Into<gpui::ElementId>,
+    text: &str,
+    explanation: String,
+    font_size: gpui::Pixels,
+    cx: &App,
+) -> AnyElement {
+    let (plain, range) = marked(text);
+    let dots = theme(cx).text_3;
+    let styled = StyledText::new(SharedString::from(plain.clone()));
+    let layout = styled.layout().clone();
+    let tip_range = range.clone();
+    let explanation = SharedString::from(explanation);
+    div()
+        .relative()
+        .child(
+            InteractiveText::new(id, styled).tooltip(move |ix, window, cx| {
+                tip_range
+                    .contains(&ix)
+                    .then(|| super::parts::tip(explanation.clone())(window, cx))
+            }),
+        )
+        .child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    let line = layout.line_height();
+                    // Three pixels under the letters, a dot every three.
+                    let below = (line + font_size) / 2. + px(2.);
+                    for (from, right) in segments(&layout, &plain, &range, font_size) {
+                        let mut x = from.x;
+                        while x < right {
+                            let dot = gpui::Bounds::new(
+                                gpui::point(x, from.y + below),
+                                gpui::size(px(1.), px(1.)),
+                            );
+                            window.paint_quad(gpui::fill(dot, dots));
+                            x += px(3.);
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .into_any_element()
+}
+
+/// `text` without its mark, and where the marked words are in it.
+fn marked(text: &str) -> (String, Range<usize>) {
+    let found = text.find('<').and_then(|open| {
+        let close = open + text[open..].find('>')?;
+        let name = &text[open + 1..close];
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return None;
+        }
+        let end_tag = format!("</{name}>");
+        let end = close + 1 + text[close + 1..].find(&end_tag)?;
+        let plain = format!(
+            "{}{}{}",
+            &text[..open],
+            &text[close + 1..end],
+            &text[end + end_tag.len()..]
+        );
+        Some((plain, open..open + (end - close - 1)))
+    });
+    found.unwrap_or_else(|| (text.to_owned(), 0..text.len()))
 }
 
 #[derive(Clone)]
@@ -472,5 +631,22 @@ impl Client {
             }
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod term_tests {
+    use super::marked;
+
+    #[test]
+    fn a_term_is_found_by_its_mark() {
+        let (plain, range) = marked("You are a <key>key</key> kept here.");
+        assert_eq!(plain, "You are a key kept here.");
+        assert_eq!(&plain[range], "key");
+        let (plain, range) = marked("Public key");
+        assert_eq!(&plain[range], "Public key");
+        // Not a mark: kept as it is, all of it the term.
+        let (plain, range) = marked("a < b and c > d");
+        assert_eq!((plain.as_str(), range), ("a < b and c > d", 0..15));
     }
 }

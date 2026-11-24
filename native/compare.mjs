@@ -1,6 +1,7 @@
 // The web client and this program side by side, on one server with the
 // same things in it: Gus in Chromium, Mo here, scene by scene (the chat, a
-// hovered message, the emoji picker, every page of the settings, the
+// hovered message, the emoji picker, every page of the settings and a
+// word explained in them, the
 // server's menu, adding a server, a call, a member's card). For each scene
 // <scene>-web.png, <scene>-native.png and the two side by side, <scene>.png.
 // Nothing is compared: a person looks. Run by compare.sh, which gives it a
@@ -166,6 +167,8 @@ const scenes = [
     await nkey('Escape');
     await nkey('ctrl+comma');
   }],
+  // A word explained when pointed at (`Term.svelte`).
+  ['term', async () => gus.getByTestId('settings-panel').getByText('Public key').hover(), async () => nmove(575, 490)],
   ['settings-voice', async () => gus.getByTestId('settings-tab-voice').click(), async () => nclick(448, 206)],
   ['settings-screen', async () => gus.getByTestId('settings-tab-screen').click(), async () => nclick(448, 238)],
   ['settings-messages', async () => gus.getByTestId('settings-tab-messages').click(), async () => nclick(448, 270)],
@@ -183,7 +186,7 @@ const scenes = [
     await gus.getByTestId('add-server').click();
   }, async () => {
     await nkey('Escape');
-    await nclick(...(N.add ?? [32, 86]));
+    await nclick(...(N.add ?? [32, 76]));
   }],
   ['voice', async () => {
     await gus.keyboard.press('Escape');

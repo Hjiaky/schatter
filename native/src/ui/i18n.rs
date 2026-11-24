@@ -130,11 +130,6 @@ fn fill(text: &str, params: &[(&str, &str)]) -> String {
     out
 }
 
-/// The text under `key` with the markup it names left out, the words kept.
-pub fn untagged(key: &str) -> String {
-    parts(&t(key)).into_iter().map(|(_, text)| text).collect()
-}
-
 /// A text cut where it names markup, `Read <link>the rules</link>.`: the
 /// parts, each with the tag it stands in (`None`: plain words).
 pub fn parts(text: &str) -> Vec<(Option<String>, String)> {

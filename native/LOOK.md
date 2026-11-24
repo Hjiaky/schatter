@@ -23,6 +23,16 @@ purpose, and what still differs.
 - **Messages**: 16 px between authors (a list row keeps no margin, so the
   space is now padding around the row); a mention has the 3 px accent bar;
   the hover toolbar is the web's `.toolbar` with 32 px buttons.
+- **Rail, in both clients**: the server in view is a 40 px square with round
+  corners in the accent (the native client had it first and it was
+  preferred, so the web client took it over), the others round on the
+  fill; the first stands in line with the server's name beside it.
+- **Spoilers**: a box with round corners as tall as the letters, not a
+  square one filling the line.
+- **Words explained** (`Term.svelte`): a dotted line under them and the
+  explanation while pointed at: "key" and "Public key" (Profile), echo,
+  noise and level, Deafen and the Super key (Voice), resolution, frame rate
+  and bitrate (Screen sharing), the accent (Appearance).
 - **Composer**: says "Message #general", as the web does.
 - **Channel header**: "#general" with the sign quiet and close, not an icon;
   the members button quiet, as on the web. Code blocks in 14 px with the
@@ -67,10 +77,8 @@ or does something the web client cannot:
 - **Screen sharing** offers what is shown (screen, monitor, window), the
   pointer and the screen's sound, which a browser decides for itself; the
   bitrate is chosen from a row (the unit is in its label, so the row fits).
-- **Rail**: the server in view is a 44 px rounded square in the accent, the
-  others round on the fill, the unread dot to their left. The web client
-  has round 40 px buttons, on the fill only while open or pointed at; the
-  square was preferred.
+- **Unread dot** in the rail: to the left of a server here, at its top right
+  on the web.
 - **Language** is a segmented row instead of a select: there are three
   choices, all in view.
 - **About** names the program and what it is, where the web shows a build.
@@ -89,7 +97,8 @@ or does something the web client cannot:
 - **Small offsets**: the start of a channel ("This is where #general
   begins", "Today") stands about 9 px higher; the voice panel is 4 px
   taller; hints have about 1 px more between lines.
-- **A term's explanation** (the dotted words of the web client, such as
-  "key" in Settings → Profile) is plain text here.
+- **Your own reaction** looks the same in both (a tint and an accent ring);
+  in the pictures of `compare.sh` only Gus has reacted, so only the web's
+  chip wears it.
 - The emoji picker takes some seconds to appear the first time in a debug
   build on a software Vulkan driver (about 1900 glyphs are drawn).

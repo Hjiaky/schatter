@@ -66,6 +66,8 @@
     scrollbar-width: none;
   }
 
+  /* A server is round on the fill; the one in view is a square with round
+     corners in the accent, as in the native client. */
   .server {
     position: relative;
     display: grid;
@@ -74,20 +76,23 @@
     height: var(--h-control);
     flex: none;
     border-radius: 50%;
+    background: var(--fill);
     color: var(--text-2);
     transition:
       background var(--dur) var(--ease),
-      color var(--dur) var(--ease);
+      color var(--dur) var(--ease),
+      border-radius var(--dur) var(--ease);
   }
 
   .server:hover {
-    background: var(--fill);
+    background: var(--fill-hover);
     color: var(--text);
   }
 
   .server.active {
-    background: var(--fill);
-    color: var(--text);
+    border-radius: var(--radius-l);
+    background: var(--accent);
+    color: var(--on-accent);
   }
 
   .server.away .glyph {
@@ -95,7 +100,13 @@
   }
 
   .server.add {
+    background: none;
     color: var(--text-3);
+  }
+
+  .server.add:hover {
+    background: var(--fill);
+    color: var(--text);
   }
 
   .glyph {

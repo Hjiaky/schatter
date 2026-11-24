@@ -281,7 +281,7 @@ async fn the_window_with_something_in_it() {
     xdotool(&["key", "Escape"]);
 
     // The second server, by its claim, from the dialog for adding one.
-    click(131, 163);
+    click(131, 153);
     app.expect("the dialog", |l| l == "TRACE dialog add-server")
         .await;
     xdotool(&["type", "--delay", "10", &url2]);

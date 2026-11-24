@@ -94,6 +94,11 @@ pub fn icon_btn_c(
 
 /// `.field` with `.label`: words above what they name.
 pub fn field(label: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> Div {
+    field_with(label.into(), control, cx)
+}
+
+/// `field`, its label an element: a term, say.
+pub fn field_with(label: impl IntoElement, control: impl IntoElement, cx: &App) -> Div {
     div()
         .flex()
         .flex_col()
@@ -102,7 +107,7 @@ pub fn field(label: impl Into<SharedString>, control: impl IntoElement, cx: &App
             div()
                 .text_size(FS_S)
                 .text_color(theme(cx).text_3)
-                .child(label.into()),
+                .child(label),
         )
         .child(control)
 }
@@ -308,6 +313,16 @@ pub fn check(
     on: bool,
     cx: &App,
 ) -> Stateful<Div> {
+    check_with(id, label.into(), on, cx)
+}
+
+/// `check`, its sentence an element: one with a term in it, say.
+pub fn check_with(
+    id: impl Into<ElementId>,
+    label: impl IntoElement,
+    on: bool,
+    cx: &App,
+) -> Stateful<Div> {
     let th = theme(cx);
     // `.check`: the box and its sentence, which wraps beside it.
     div()
@@ -331,7 +346,7 @@ pub fn check(
                 .text_color(th.on_accent)
                 .when(on, |d| d.child(icon("check", px(12.), th.on_accent))),
         )
-        .child(div().flex_1().min_w_0().child(label.into()))
+        .child(div().flex_1().min_w_0().child(label))
 }
 
 /// The quiet line above a group of things in a list.

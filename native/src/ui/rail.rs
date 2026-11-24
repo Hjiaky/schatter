@@ -25,7 +25,7 @@ impl Client {
             .flex_col()
             .items_center()
             .gap(S2)
-            .py(S3)
+            .py(S2)
             .overflow_y_scroll();
         let keys: Vec<String> = self.servers.iter().map(|s| s.key.clone()).collect();
         for key in keys {
@@ -44,10 +44,12 @@ impl Client {
             });
             let go = key.clone();
             let menu_key = key.clone();
-            // Kept from before the web client's look (LOOK.md): the server
-            // in view is a rounded square in the accent, the others round.
+            // The server in view is a square with round corners in the
+            // accent, the others round; 40 pixels, so that the first stands
+            // in line with the server's name beside it (the web client has
+            // the same).
             let tile = div()
-                .size(px(44.))
+                .size(H_CONTROL)
                 .rounded(if active { RADIUS_L } else { px(22.) })
                 .overflow_hidden()
                 .flex()
@@ -85,7 +87,7 @@ impl Client {
                             div()
                                 .absolute()
                                 .left(px(-10.))
-                                .top(px(19.))
+                                .top(px(17.))
                                 .child(parts::dot(cx)),
                         )
                     })
@@ -107,7 +109,7 @@ impl Client {
             div()
                 .id("add-server")
                 .group("add-server")
-                .size(px(44.))
+                .size(H_CONTROL)
                 .rounded_full()
                 .flex()
                 .items_center()
