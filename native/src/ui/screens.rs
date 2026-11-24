@@ -1,6 +1,7 @@
-//! The screen being watched (`ScreenStage.svelte`, `ScreenTile.svelte`):
-//! over the messages, on black, with who it is, who watches, and a way to
-//! stop.
+//! The screens being watched (`ScreenStage.svelte`, `ScreenTile.svelte`):
+//! over the messages, on black, one large or several beside each other,
+//! each with who it is, who watches, and ways to make it large, to fill the
+//! screen and to stop.
 
 use std::time::{Duration, Instant};
 
@@ -9,28 +10,51 @@ use gpui::{
 };
 
 use super::i18n::{t, tp};
+use super::icons::icon;
 use super::parts::{self, tip};
 use super::theme::*;
 use super::{Client, cut};
 
 impl Client {
-    /// Before a frame is drawn: the newest picture of the watched screen,
-    /// and the pictures it replaced out of GPUI's atlas.
+    /// Before a frame is drawn: the newest picture of each watched screen,
+    /// and the pictures they replaced out of GPUI's atlas.
     pub(super) fn screens_frame(&mut self, window: &mut Window) {
-        if let Some(user) = &self.watching {
+        let own = crate::net::OWN_SCREEN;
+        let mut wanted = self.watching.clone();
+        if self.voice.sharing {
+            wanted.push(own.to_owned());
+        }
+        for user in &wanted {
             let newest = self.stage.newest(user);
-            let changed = match (&newest, &self.picture) {
+            let changed = match (&newest, self.shown.get(user)) {
                 (Some((new, ..)), Some((old, ..))) => new.id != old.id,
                 (None, None) => false,
                 _ => true,
             };
-            if changed && let Some((old, ..)) = std::mem::replace(&mut self.picture, newest) {
+            if changed {
+                let old = match newest {
+                    Some(picture) => self.shown.insert(user.clone(), picture),
+                    None => self.shown.remove(user),
+                };
+                if let Some((old, ..)) = old {
+                    self.retired.push_back((old, 0, Instant::now()));
+                }
+            }
+        }
+        let gone: Vec<String> = self
+            .shown
+            .keys()
+            .filter(|u| !wanted.contains(u))
+            .cloned()
+            .collect();
+        for user in gone {
+            if let Some((old, ..)) = self.shown.remove(&user) {
                 self.retired.push_back((old, 0, Instant::now()));
             }
+        }
+        if !wanted.is_empty() {
             // Pictures come without telling the window: look again soon.
             window.request_animation_frame();
-        } else if let Some((old, ..)) = self.picture.take() {
-            self.retired.push_back((old, 0, Instant::now()));
         }
         // A picture that was replaced is taken out of GPUI's atlas, or it
         // would stay there for good; but not at once. GPUI 0.2.2 panics
@@ -53,19 +77,42 @@ impl Client {
     }
 
     pub(super) fn stage_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let user = self.watching.clone()?;
+        if self.watching.is_empty() {
+            return None;
+        }
+        let th = theme(cx).clone();
+        let users: Vec<String> = match &self.stage_focus {
+            Some(user) if self.watching.contains(user) => vec![user.clone()],
+            _ => self.watching.clone(),
+        };
+        let several = self.watching.len() > 1;
+        let mut tiles = div().size_full().flex().gap(S2);
+        for user in users {
+            tiles = tiles.child(self.tile(&user, several, cx));
+        }
+        Some(
+            div()
+                .flex_none()
+                .h(px(480.))
+                .w_full()
+                .bg(th.surface_rail)
+                .p(S3)
+                .child(tiles)
+                .into_any_element(),
+        )
+    }
+
+    fn tile(&mut self, user: &str, several: bool, cx: &mut Context<Self>) -> AnyElement {
         let th = theme(cx).clone();
         let state = self.voice_server_state();
-        let name = state
-            .map(|s| cut(&s.name_of(&user), 64))
-            .unwrap_or_default();
+        let name = state.map(|s| cut(&s.name_of(user), 64)).unwrap_or_default();
         let viewers: Vec<String> = state
-            .and_then(|s| s.voice.get(&user))
-            .map(|v| {
+            .and_then(|s| s.voice.get(user).map(|v| (s, v)))
+            .map(|(s, v)| {
                 v.viewers
                     .iter()
                     .take(50)
-                    .map(|w| cut(&s_name(state, w), 32))
+                    .map(|w| cut(&s.name_of(w), 32))
                     .collect()
             })
             .unwrap_or_default();
@@ -74,100 +121,143 @@ impl Client {
         } else {
             tp("people.viewers.watching", &[("names", &viewers.join(", "))])
         };
-        let picture = self.picture.clone();
-        let screen: AnyElement = match picture {
-            Some((image, w, h)) => {
-                let ratio = w as f32 / (h as f32).max(1.0);
-                img(ImageSource::Render(image))
-                    .h_full()
-                    .w(px(480.0 * ratio))
-                    .max_w_full()
-                    .object_fit(gpui::ObjectFit::Contain)
-                    .into_any_element()
-            }
+        let screen: AnyElement = match self.shown.get(user) {
+            Some((image, ..)) => img(ImageSource::Render(image.clone()))
+                .size_full()
+                .object_fit(gpui::ObjectFit::Contain)
+                .into_any_element(),
             None => div()
                 .text_color(th.on_media)
                 .opacity(0.7)
                 .child(t("voice.tile.waiting"))
                 .into_any_element(),
         };
-        let u = user.clone();
-        Some(
+        let focused = self.stage_focus.as_deref() == Some(user);
+        let (u1, u2) = (user.to_owned(), user.to_owned());
+        let (scrim, on_media) = (th.media_scrim, th.on_media);
+        let badge = move |id: String| {
             div()
-                .flex_none()
-                .h(px(480.))
-                .w_full()
-                .bg(th.surface_rail)
-                .p(S3)
-                .child(
-                    div()
-                        .size_full()
-                        .relative()
-                        .rounded(RADIUS)
-                        .overflow_hidden()
-                        .bg(th.media)
+                .id(SharedString::from(id))
+                .px(S2)
+                .py(S1)
+                .rounded(RADIUS_S)
+                .bg(scrim)
+                .text_color(on_media)
+                .text_size(FS_S)
+        };
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .relative()
+            .rounded(RADIUS)
+            .overflow_hidden()
+            .bg(th.media)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(screen)
+            .child(
+                div()
+                    .absolute()
+                    .left(S3)
+                    .bottom(S3)
+                    .child(badge(format!("name-{user}")).child(SharedString::from(name.clone()))),
+            )
+            .child(
+                div().absolute().left(S3).top(S3).child(
+                    badge(format!("viewers-{user}"))
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .child(screen)
-                        .child(
-                            div()
-                                .absolute()
-                                .left(S3)
-                                .bottom(S3)
-                                .px(S2)
-                                .py(S1)
-                                .rounded(RADIUS_S)
-                                .bg(th.media_scrim)
-                                .text_color(th.on_media)
-                                .text_size(FS_S)
-                                .child(SharedString::from(name.clone())),
+                        .gap(S1)
+                        .tooltip(tip(viewers_tip))
+                        .child(icon("eye", px(14.), th.on_media))
+                        .child(SharedString::from(viewers.len().to_string())),
+                ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .right(S3)
+                    .top(S3)
+                    .flex()
+                    .gap(S1)
+                    .when(several || focused, |d| {
+                        d.child(
+                            parts::icon_btn_c(
+                                SharedString::from(format!("focus-{user}")),
+                                "tiles",
+                                th.on_media,
+                                cx,
+                            )
+                            .bg(th.media_scrim)
+                            .tooltip(tip(if focused {
+                                t("voice.tile.allFull")
+                            } else {
+                                t("voice.preview.open")
+                            }))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.stage_focus =
+                                        if this.stage_focus.as_deref() == Some(u1.as_str()) {
+                                            None
+                                        } else {
+                                            Some(u1.clone())
+                                        };
+                                    cx.notify();
+                                },
+                            )),
                         )
-                        .child(
-                            div()
-                                .id("viewers")
-                                .absolute()
-                                .left(S3)
-                                .top(S3)
-                                .px(S2)
-                                .py(S1)
-                                .rounded(RADIUS_S)
-                                .bg(th.media_scrim)
-                                .text_color(th.on_media)
-                                .text_size(FS_S)
-                                .flex()
-                                .items_center()
-                                .gap(S1)
-                                .tooltip(tip(viewers_tip))
-                                .child(super::icons::icon("eye", px(14.), th.on_media))
-                                .child(SharedString::from(viewers.len().to_string())),
+                    })
+                    .child(
+                        parts::icon_btn_c(
+                            SharedString::from(format!("full-{user}")),
+                            "expand",
+                            th.on_media,
+                            cx,
                         )
-                        .child(
-                            div().absolute().right(S3).top(S3).child(
-                                parts::btn(
-                                    "stop-watching",
-                                    t("voice.tile.stopWatching"),
-                                    parts::Kind::Plain,
-                                    cx,
-                                )
-                                .tooltip(tip(tp(
-                                    "voice.tile.stopWatchingLabel",
-                                    &[("name", &name)],
-                                )))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.toggle_watch(Some(u.clone()));
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                        ),
+                        .bg(th.media_scrim)
+                        .tooltip(tip(t("voice.tile.fullScreen")))
+                        .on_click(cx.listener(|_, _, window, _| window.toggle_fullscreen())),
+                    )
+                    .child(
+                        parts::icon_btn_c(
+                            SharedString::from(format!("stop-{user}")),
+                            "x",
+                            th.on_media,
+                            cx,
+                        )
+                        .bg(th.media_scrim)
+                        .tooltip(tip(tp("voice.tile.stopWatchingLabel", &[("name", &name)])))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_watch(Some(u2.clone()));
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// One's own share, small, in the voice panel.
+    pub(super) fn own_preview(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (image, w, h) = self.shown.get(crate::net::OWN_SCREEN)?.clone();
+        let th = theme(cx).clone();
+        let width = 216.0;
+        let height = (width * h as f32 / (w as f32).max(1.0)).min(160.0);
+        Some(
+            div()
+                .id("own-preview")
+                .rounded(RADIUS_S)
+                .overflow_hidden()
+                .bg(th.media)
+                .tooltip(tip(t("voice.preview.title")))
+                .child(
+                    img(ImageSource::Render(image))
+                        .w(px(width))
+                        .h(px(height))
+                        .object_fit(gpui::ObjectFit::Contain),
                 )
                 .into_any_element(),
         )
     }
-}
-
-fn s_name(state: Option<&schatter_core::State>, user: &str) -> String {
-    state.map(|s| s.name_of(user)).unwrap_or_default()
 }

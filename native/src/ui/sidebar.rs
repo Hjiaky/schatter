@@ -430,7 +430,7 @@ impl Client {
             let mine = user == me;
             let speaking = !v.muted && self.levels.get(&user).copied().unwrap_or(0.0) > 0.02;
             let face = self.face(key, &user);
-            let watching = self.watching.as_deref() == Some(user.as_str());
+            let watching = self.watching.contains(&user);
             let mut row = div()
                 .id(SharedString::from(format!("occupant-{user}")))
                 .flex()
@@ -683,6 +683,7 @@ impl Client {
                             })),
                     ),
             )
+            .children(self.own_preview(cx))
             .child(self.gate_bar(cx));
         for missing in [&self.voice.no_input, &self.voice.no_output]
             .into_iter()

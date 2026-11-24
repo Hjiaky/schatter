@@ -223,6 +223,8 @@ pub struct ShareOptions {
     pub mbit: u32,
     /// Text and code (sharp) or games and video (smooth).
     pub motion: bool,
+    /// The screen's sound too.
+    pub sound: bool,
 }
 
 impl Default for ShareOptions {
@@ -234,6 +236,7 @@ impl Default for ShareOptions {
             max: SHARE_MAX,
             mbit: 0,
             motion: false,
+            sound: false,
         }
     }
 }
@@ -341,6 +344,9 @@ pub enum Update {
         error: Option<String>,
     },
 }
+
+/// What one's own shared screen is known by on the stage, in small.
+pub const OWN_SCREEN: &str = "own";
 
 /// The widest and highest a shared screen is sent.
 const SHARE_MAX: (u32, u32) = (1280, 720);
@@ -485,6 +491,9 @@ struct Track {
 struct Share {
     stop: Arc<AtomicBool>,
     keyframe: Arc<AtomicBool>,
+    /// The screen's sound, while it is shared with it.
+    #[cfg(target_os = "linux")]
+    sound: Option<crate::share_sound::ShareSound>,
 }
 
 impl Drop for Share {
@@ -513,6 +522,8 @@ enum Side {
     Voice(Vec<u8>, u64),
     /// An encoded picture of this screen.
     Picture(Vec<u8>),
+    /// An encoded frame of the screen's sound (20 ms, stereo).
+    ScreenSound(Vec<u8>),
     ShareFailed(String),
     /// A picture of this track did not decode.
     NeedKeyframe(TrackId),
@@ -1330,8 +1341,7 @@ impl Worker {
                     && call.connected
                 {
                     let asked = if on {
-                        // Sound of the screen is not captured yet.
-                        call.call.start_screen(false).await
+                        call.call.start_screen(self.share_options.sound).await
                     } else {
                         call.share = None;
                         call.call.stop_screen().await
@@ -1981,6 +1991,7 @@ impl Worker {
             }
             self.mixer.clear();
             self.speaking.store(false, Ordering::Relaxed);
+            self.stage.remove(OWN_SCREEN);
             call.share = None;
             // Closing a sound card can take its time, and a driver that
             // hangs must not hang the connection with it.
@@ -1999,7 +2010,7 @@ impl Worker {
                 call.connected = true;
                 call.connected_at = Some(Instant::now());
                 if self.want_share {
-                    let _ = call.call.start_screen(false).await;
+                    let _ = call.call.start_screen(self.share_options.sound).await;
                 }
                 self.trace(|| "voice connected".into());
                 self.voice_status();
@@ -2095,13 +2106,19 @@ impl Worker {
                     .map_or(1, |c| c.limits.screen_mbit.max(1));
                 let options = self.share_options.clone();
                 let bitrate = options.bitrate(mbit);
-                call.share = Some(share_on_a_thread(self.side_tx.clone(), bitrate, options));
+                call.share = Some(share_on_a_thread(
+                    self.side_tx.clone(),
+                    bitrate,
+                    options,
+                    self.stage.clone(),
+                ));
                 self.pictures_sent = 0;
                 self.trace(|| "sharing on".into());
                 self.voice_status();
             }
             Some(VoiceEvent::ScreenEnded) => {
                 call.share = None;
+                self.stage.remove(OWN_SCREEN);
                 self.trace(|| "sharing off".into());
                 self.voice_status();
             }
@@ -2212,8 +2229,14 @@ impl Worker {
                     self.pictures_sent += 1;
                 }
             }
+            Side::ScreenSound(frame) => {
+                if call.share.is_some() {
+                    call.call.send_screen_audio(&frame, 960);
+                }
+            }
             Side::ShareFailed(why) => {
                 call.share = None;
+                self.stage.remove(OWN_SCREEN);
                 self.want_share = false;
                 self.tell(Update::Notice(format!(
                     "The screen cannot be shared: {why}"
@@ -2336,7 +2359,7 @@ fn decode_on_a_thread(
 
 /// Where a shared screen comes from.
 enum Screen {
-    X11(Capturer),
+    X11(Box<Capturer>),
     Portal(schatter_video::wayland::Portal),
 }
 
@@ -2351,14 +2374,41 @@ impl Screen {
 
 /// A thread that looks at the screen ten times a second and hands over
 /// each look as an encoded picture, until its [`Share`] is dropped.
-fn share_on_a_thread(side: mpsc::Sender<Side>, bitrate: u32, options: ShareOptions) -> Share {
+fn share_on_a_thread(
+    side: mpsc::Sender<Side>,
+    bitrate: u32,
+    options: ShareOptions,
+    stage: Stage,
+) -> Share {
     let stop = Arc::new(AtomicBool::new(false));
     // The first picture has to be a whole one.
     let keyframe = Arc::new(AtomicBool::new(true));
-    let share = Share {
+    #[allow(unused_mut)]
+    let mut share = Share {
         stop: stop.clone(),
         keyframe: keyframe.clone(),
+        #[cfg(target_os = "linux")]
+        sound: None,
     };
+    // The sound of the screen, encoded where it is read: stereo Opus.
+    #[cfg(target_os = "linux")]
+    if options.sound {
+        let to = side.clone();
+        let encoder = opus::Encoder::new(48_000, opus::Channels::Stereo, opus::Application::Audio);
+        if let Ok(mut encoder) = encoder {
+            let _ = encoder.set_bitrate(opus::Bitrate::Bits(128_000));
+            let mut out = vec![0u8; 4000];
+            let started = crate::share_sound::ShareSound::start(move |pcm| {
+                if let Ok(n) = encoder.encode_float(pcm, &mut out) {
+                    let _ = to.try_send(Side::ScreenSound(out[..n].to_vec()));
+                }
+            });
+            match started {
+                Ok(sound) => share.sound = Some(sound),
+                Err(why) => log::info!("the screen is shared without its sound: {why}"),
+            }
+        }
+    }
     let spawned = std::thread::Builder::new().name("share".into()).spawn({
         let side = side.clone();
         move || {
@@ -2378,12 +2428,15 @@ fn share_on_a_thread(side: mpsc::Sender<Side>, bitrate: u32, options: ShareOptio
                 match Capturer::new() {
                     Ok(mut capturer) => {
                         capturer.aim(&options.target, options.pointer);
-                        Screen::X11(capturer)
+                        Screen::X11(Box::new(capturer))
                     }
                     Err(why) => return fail(why),
                 }
             };
             let fps = options.fps.clamp(1, 60);
+            // A small picture of what is shared, for the window, once a second.
+            let live = AtomicBool::new(true);
+            let mut previewed: Option<Instant> = None;
             let mut encoder: Option<Encoder> = None;
             let began = Instant::now();
             let mut n = 0u32;
@@ -2392,6 +2445,10 @@ fn share_on_a_thread(side: mpsc::Sender<Side>, bitrate: u32, options: ShareOptio
                     Ok(picture) => schatter_video::fit(&picture, options.max.0, options.max.1),
                     Err(why) => return fail(why),
                 };
+                if previewed.is_none_or(|at| at.elapsed() > Duration::from_secs(1)) {
+                    previewed = Some(Instant::now());
+                    stage.show(OWN_SCREEN, schatter_video::fit(&picture, 432, 320), &live);
+                }
                 let size = (picture.width, picture.height);
                 if encoder.as_ref().map(Encoder::size) != Some(size) {
                     // The screen changed its size: a new encoder, which

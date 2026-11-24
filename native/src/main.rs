@@ -11,6 +11,8 @@
 mod desktop;
 mod fetch;
 mod net;
+#[cfg(target_os = "linux")]
+mod share_sound;
 mod sounds;
 mod stage;
 mod store;

@@ -254,6 +254,9 @@ enum Pic {
     Missing,
 }
 
+/// Screens watched at once: as many as there are decoders.
+pub const MAX_WATCHED: usize = 4;
+
 /// Pictures kept at once. Beyond that the one not drawn longest goes.
 const MAX_PICTURES: usize = 400;
 
@@ -359,8 +362,12 @@ pub struct Client {
     /// Who is in the voice channel this client is in, and whose screen is
     /// shared there, as last seen: to play a tone for what changes.
     heard: HashSet<String>,
-    watching: Option<String>,
-    picture: Option<(Arc<RenderImage>, u32, u32)>,
+    /// The screens being watched, at most [`MAX_WATCHED`], and the picture
+    /// of each that is drawn.
+    watching: Vec<String>,
+    shown: HashMap<String, (Arc<RenderImage>, u32, u32)>,
+    /// One screen large, the others left out of the stage.
+    stage_focus: Option<String>,
     /// Pictures that were replaced, with how many frames ago and when.
     retired: VecDeque<(Arc<RenderImage>, u8, Instant)>,
 
@@ -564,8 +571,9 @@ impl Client {
             want_share: false,
             levels: HashMap::new(),
             heard: HashSet::new(),
-            watching: None,
-            picture: None,
+            watching: Vec::new(),
+            shown: HashMap::new(),
+            stage_focus: None,
             retired: VecDeque::new(),
             dialog: None,
             menu: None,
@@ -809,11 +817,10 @@ impl Client {
                 }
                 // A call that was made again knows nothing of what was
                 // watched on the one before: ask again.
-                if voice.connected
-                    && !self.voice.connected
-                    && let Some(user) = self.watching.clone()
-                {
-                    self.send(Cmd::Watch { user, on: true });
+                if voice.connected && !self.voice.connected {
+                    for user in self.watching.clone() {
+                        self.send(Cmd::Watch { user, on: true });
+                    }
                 }
                 if voice.connected && !self.voice.connected {
                     self.cue(Cue::Join);
@@ -892,20 +899,30 @@ impl Client {
                 .next()
                 .map(|c| c.id.clone());
         }
-        // Someone watched who is gone, or whose share ended.
-        let watched_gone = self.watching.as_ref().is_some_and(|user| {
-            !self
-                .voice_server_state()
-                .is_some_and(|st| st.voice.get(user).is_some_and(|v| v.screen))
-        });
         if let Some(channel) = self.server(&key).and_then(|s| s.selected.clone()) {
             self.select(channel);
         } else {
             self.rows = std::rc::Rc::new(Vec::new());
             self.rows_for = None;
         }
-        if watched_gone {
-            self.unwatch();
+        // Someone watched who is gone, or whose share ended.
+        self.drop_gone_watches();
+    }
+
+    /// Stops watching the screens that are no longer shared.
+    fn drop_gone_watches(&mut self) {
+        let gone: Vec<String> = self
+            .watching
+            .iter()
+            .filter(|user| {
+                !self
+                    .voice_server_state()
+                    .is_some_and(|st| st.voice.get(*user).is_some_and(|v| v.screen))
+            })
+            .cloned()
+            .collect();
+        for user in gone {
+            self.unwatch_one(&user);
         }
     }
 
@@ -1181,14 +1198,7 @@ impl Client {
                 self.heard.remove(&screen);
             }
         }
-        let gone = self.watching.as_ref().is_some_and(|user| {
-            !self
-                .voice_server_state()
-                .is_some_and(|st| st.voice.get(user).is_some_and(|v| v.screen))
-        });
-        if gone {
-            self.unwatch();
-        }
+        self.drop_gone_watches();
     }
 
     fn cue(&self, cue: Cue) {
@@ -1226,6 +1236,7 @@ impl Client {
             max,
             mbit: p.screen_mbit,
             motion,
+            sound: p.share_sound,
         }
     }
 
@@ -1396,14 +1407,26 @@ impl Client {
         }
     }
 
+    /// Stops watching every screen.
     fn unwatch(&mut self) {
-        if let Some(user) = self.watching.take() {
+        for user in std::mem::take(&mut self.watching) {
             self.send(Cmd::Watch { user, on: false });
+        }
+        self.stage_focus = None;
+    }
+
+    fn unwatch_one(&mut self, user: &str) {
+        if let Some(at) = self.watching.iter().position(|w| w == user) {
+            let user = self.watching.remove(at);
+            self.send(Cmd::Watch { user, on: false });
+        }
+        if self.stage_focus.as_deref() == Some(user) {
+            self.stage_focus = None;
         }
     }
 
-    /// Watches `user`'s screen, or the first one shared in this channel;
-    /// again, stops.
+    /// Watches `user`'s screen beside the others, or stops; without a
+    /// user: the first screen shared in the channel, or stops watching all.
     fn toggle_watch(&mut self, user: Option<String>) {
         let Some(channel) = self.voice.channel.clone() else {
             return;
@@ -1412,22 +1435,29 @@ impl Client {
             return;
         };
         let me = state.me.id.clone();
-        let user = user.or_else(|| {
-            state
+        let user = match user {
+            Some(user) => user,
+            None if !self.watching.is_empty() => {
+                self.unwatch();
+                return;
+            }
+            None => match state
                 .voices_in(&channel)
                 .find(|v| v.screen && v.user != me)
                 .map(|v| v.user.clone())
-        });
-        let same = self.watching.is_some() && self.watching == user;
-        self.unwatch();
-        if let Some(user) = user
-            && !same
-        {
+            {
+                Some(user) => user,
+                None => return,
+            },
+        };
+        if self.watching.contains(&user) {
+            self.unwatch_one(&user);
+        } else if self.watching.len() < MAX_WATCHED {
             self.send(Cmd::Watch {
                 user: user.clone(),
                 on: true,
             });
-            self.watching = Some(user);
+            self.watching.push(user);
         }
     }
 
