@@ -11,6 +11,11 @@
   type Tab = 'bans' | 'invites' | 'audit';
   type Ban = ServerConn['bans'][number];
   type Invite = ServerConn['invites'][number];
+  const TABS: { id: Tab; label: Key }[] = [
+    { id: 'bans', label: 'dialogs.moderation.tabBans' },
+    { id: 'invites', label: 'dialogs.moderation.tabInvites' },
+    { id: 'audit', label: 'dialogs.moderation.tabAudit' },
+  ];
   let tab = $state<Tab>('bans');
 
   $effect(() => {
@@ -194,17 +199,22 @@
 </script>
 
 <Modal title={t('dialogs.moderation.title')} {onclose} wide>
-  <div class="seg" role="tablist">
-    <button role="tab" aria-selected={tab === 'bans'} data-testid="mod-tab-bans" onclick={() => (tab = 'bans')}>{t('dialogs.moderation.tabBans')}</button>
-    <button role="tab" aria-selected={tab === 'invites'} data-testid="mod-tab-invites" onclick={() => (tab = 'invites')}>
-      {t('dialogs.moderation.tabInvites')}
-    </button>
-    <button role="tab" aria-selected={tab === 'audit'} data-testid="mod-tab-audit" onclick={() => (tab = 'audit')}>
-      {t('dialogs.moderation.tabAudit')}
-    </button>
+  <div class="seg" role="tablist" aria-label={t('dialogs.moderation.title')}>
+    {#each TABS as entry (entry.id)}
+      <button
+        role="tab"
+        id="mod-tab-{entry.id}"
+        data-testid="mod-tab-{entry.id}"
+        aria-selected={tab === entry.id}
+        aria-controls="mod-panel"
+        onclick={() => (tab = entry.id)}
+      >
+        {t(entry.label)}
+      </button>
+    {/each}
   </div>
 
-  <div class="list scroll">
+  <div class="list scroll" role="tabpanel" id="mod-panel" aria-labelledby="mod-tab-{tab}">
     {#if tab === 'bans'}
       {#each conn.bans as b (b.user)}
         <div class="item">
@@ -300,10 +310,6 @@
   }
 
   .check {
-    display: flex;
-    align-items: center;
-    gap: var(--s2);
-    color: var(--text-2);
     padding-bottom: var(--s2);
   }
 </style>

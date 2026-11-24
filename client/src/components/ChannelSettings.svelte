@@ -213,10 +213,4 @@
     display: grid;
     gap: var(--s1);
   }
-
-  .check {
-    display: flex;
-    align-items: center;
-    gap: var(--s2);
-  }
 </style>

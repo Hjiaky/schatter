@@ -106,6 +106,31 @@
   outline-color: var(--accent);
 }
 
+/* Two fields side by side. */
+.pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s4);
+}
+
+/* A checkbox and the sentence it belongs to; the whole line switches it. */
+.check {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-height: var(--h-icon);
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.check input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 .hint {
   font-size: var(--fs-s);
   color: var(--text-3);

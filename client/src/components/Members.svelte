@@ -323,12 +323,6 @@
     padding: var(--s2) var(--s3) 0;
   }
 
-  .check {
-    display: flex;
-    align-items: center;
-    gap: var(--s2);
-  }
-
   .role {
     margin-left: auto;
     font-size: var(--fs-s);

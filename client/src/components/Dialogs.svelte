@@ -588,22 +588,9 @@
     flex: none;
   }
 
-  .check {
-    display: flex;
-    align-items: center;
-    gap: var(--s2);
-    color: var(--text-2);
-  }
-
   .copy-row {
     display: flex;
     gap: var(--s2);
-  }
-
-  .pair {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: var(--s4);
   }
 
   .icon-row {
