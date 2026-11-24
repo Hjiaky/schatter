@@ -16,7 +16,7 @@
 import { mkdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fan, mix, sentence, typing } from '../client/scripts/sounds.mjs';
-import { askForHandle, chromium, connected, enter, hears, messageRow, microphone, say, soundDir, startServer, step, steps, waitFor } from './common.mjs';
+import { askForHandle, chromium, connected, enter, hears, loudness, messageRow, microphone, say, soundDir, startServer, step, steps, waitFor } from './common.mjs';
 
 const shotsAt = process.argv.indexOf('--shots');
 const shots = shotsAt > 0 ? resolve(process.argv[shotsAt + 1]) : null;
@@ -639,6 +639,10 @@ try {
   step('a mention picked in a draft is still one after a message sent in another channel');
 
   // --- a direct message ---------------------------------------------------
+  // A third person is there before it is written, connected like the two: what they say to
+  // each other must not reach her.
+  const mei = await person('Mei', inviteLink);
+  const meiId = await userId(mei);
   await gus.getByTestId(`member-${oliviaId}`).click();
   await gus.getByTestId('member-message').click();
   await gus.getByTestId('channel-title').filter({ hasText: 'Olivia' }).waitFor();
@@ -654,8 +658,20 @@ try {
   await messageRow(gus, 'Heard.').waitFor();
   await olivia.getByTestId('dm-badge').waitFor({ state: 'detached' });
   await shot(gus, 'direct-message');
+  // Mei asks the server something now. Its answer comes after everything it sent her before,
+  // so by then whatever she was sent because of the conversation has arrived.
+  const conversation = await gus.evaluate(() => window.__schatter.active.activeChannel);
+  const answers = () => mei.received.filter((frame) => JSON.parse(frame).t === 'members').length;
+  const answersBefore = answers();
+  await mei.evaluate(() => window.__schatter.active.send({ t: 'members_get', ids: [] }));
+  await waitFor('the server to answer Mei', () => answers() > answersBefore);
+  const leaked = mei.received.find((frame) => [conversation, 'Psst, only for you.', 'Heard.'].some((part) => frame.includes(part)));
+  if (leaked) throw new Error(`a direct message between two others was sent to a third: ${leaked.slice(0, 300)}`);
+  if ((await mei.locator('[data-testid^="dm-"]').count()) > 0 || (await messageRow(mei, 'Psst, only for you.').count()) > 0) {
+    throw new Error('a third person is shown a conversation between two others');
+  }
   for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
-  step('a direct message reaches the other person and nobody else is shown it');
+  step('a direct message reaches the other person; a third who is connected is sent nothing of it and shown nothing of it');
 
   // --- putting conversations away, and folding the lists ------------------
   const gusRow = olivia.getByTestId(`dm-${gusId}`);
@@ -1048,8 +1064,6 @@ try {
   await hears(olivia, gusId);
   step('a sound of one\'s own, kept in the browser, plays the same way');
 
-  const mei = await person('Mei', inviteLink);
-  const meiId = await userId(mei);
   await mei.getByTestId('channel-Lounge').click();
   await connected(mei);
   await hears(mei, oliviaId);
@@ -1302,11 +1316,27 @@ try {
   if ((await tabIcon(mei)) !== '/favicon-live.svg') throw new Error('no red dot on the tab icon when allowed to speak again');
   step('someone a channel lets only listen is told so, as are the others; their share ends and nothing pretends to send');
 
+  // What the two others receive of Gus, counted by their browsers where his voice is decoded.
+  // The mark at his name is no measure: it goes quiet on the server's word that he is muted,
+  // whether or not his voice still arrives.
+  const fromGus = (ms) => Promise.all([olivia, mei].map((page) => loudness(page, gusId, ms)));
+  const spoken = await waitFor('Gus to be heard before he mutes', async () => {
+    const levels = await fromGus(1500);
+    return levels.every((level) => level > 0.05) ? levels : null;
+  });
   await gus.getByTestId('voice-mute').click();
   await olivia
     .locator(`[data-testid="voice-user-${gusId}"][data-speaking="false"]`)
     .waitFor();
   if ((await tabIcon(gus)) !== '/favicon.svg') throw new Error('red dot on the tab icon while muted');
+  // A second for what was on its way, then two in which nothing may arrive but silence: his
+  // track is still there and still played, a thousand times quieter than speech at the most.
+  await olivia.waitForTimeout(1000);
+  const muted = await fromGus(2000);
+  if (muted.includes(null)) throw new Error(`Gus is muted and one of the others no longer plays his track at all, so nothing was measured: ${muted}`);
+  if (muted.some((level) => level > 0.001)) {
+    throw new Error(`Gus is muted and the others still receive sound from him: ${muted} (speaking: ${spoken})`);
+  }
   step('muting stops the audio for everyone else');
 
   await mei.getByTestId('voice-leave').click();
@@ -1351,7 +1381,28 @@ try {
   await olivia.getByTestId('mod-submit').click();
   await gus.getByTestId('timed-out').waitFor();
   await gus.getByTestId(`voice-user-${gusId}`).waitFor({ state: 'detached' });
-  step('a timed-out person is told so, cannot write and is out of voice');
+  // The place to write is put away, and the way to attach a file with it.
+  for (const control of ['composer', 'attach', 'send']) {
+    if (await gus.getByTestId(control).isVisible()) throw new Error(`a timed-out person is still offered "${control}"`);
+  }
+  // A message sent all the same, on the page's own connection and past what the page offers:
+  // the server refuses it, the page says so at the message, and Olivia is not shown it.
+  const toldBefore = gus.received.length;
+  await gus.evaluate(() => {
+    const conn = window.__schatter.active;
+    conn.sendMessage(conn.activeChannel, 'Written while timed out.');
+  });
+  const answer = await waitFor('the server to answer a message from someone timed out', () =>
+    gus.received
+      .slice(toldBefore)
+      .map((frame) => JSON.parse(frame))
+      .find((frame) => frame.t === 'error' || (frame.t === 'message' && frame.m.content === 'Written while timed out.')),
+  );
+  if (answer.code !== 'timed_out') throw new Error(`a timed-out person wrote, and the server answered ${JSON.stringify(answer)}`);
+  await gus.locator('[data-testid="message"].failed', { hasText: 'Written while timed out.' }).waitFor();
+  await olivia.waitForTimeout(300);
+  if ((await messageRow(olivia, 'Written while timed out.').count()) > 0) throw new Error('the message of a timed-out person reached someone else');
+  step('a timed-out person is told so, has no place to write, is refused by the server when writing all the same, and is out of voice');
 
   await olivia.getByTestId('server-menu').click();
   await olivia.getByTestId('menu-moderation').click();

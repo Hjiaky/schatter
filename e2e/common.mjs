@@ -82,9 +82,14 @@ export async function enter(context, name, url) {
   await context.addInitScript(fakeScreenCapture);
   await askForHandle(context);
   const page = await context.newPage();
-  // What the page sends the server, to tell what it asks for and when.
+  // What the page sends the server and what it is sent, to tell what it asks for and when,
+  // and what it was told.
   page.sent = [];
-  page.on('websocket', (ws) => ws.on('framesent', (f) => page.sent.push(String(f.payload))));
+  page.received = [];
+  page.on('websocket', (ws) => {
+    ws.on('framesent', (f) => page.sent.push(String(f.payload)));
+    ws.on('framereceived', (f) => page.received.push(String(f.payload)));
+  });
   page.on('pageerror', (e) => {
     throw new Error(`[${name}] page error: ${e.message}`);
   });
@@ -140,3 +145,31 @@ export const connected = (page) =>
   page.locator('[data-testid="voice-panel"][data-status="connected"]').waitFor();
 export const hears = (page, id) =>
   page.locator(`[data-testid="voice-user-${id}"][data-speaking="true"]`).waitFor();
+
+// How loud the voice of `id` arrives at this page over the next `ms`, between 0 and 1: counted
+// by the browser where it decodes what it receives (the `inbound-rtp` statistics of that
+// person's track), and so whatever the app shows or was told about them. Null if nothing of
+// theirs was played in that time.
+export async function loudness(page, id, ms = 1500) {
+  return page.evaluate(
+    async ([id, ms]) => {
+      const voice = window.__schatter.voice;
+      const track = voice.remotes.get(id)?.stream.getAudioTracks()[0];
+      if (!track || !voice.pc) return null;
+      const counted = async () => {
+        for (const stat of (await voice.pc.getStats()).values()) {
+          if (stat.type === 'inbound-rtp' && stat.kind === 'audio' && stat.trackIdentifier === track.id) {
+            return { energy: stat.totalAudioEnergy ?? 0, seconds: stat.totalSamplesDuration ?? 0 };
+          }
+        }
+        return null;
+      };
+      const before = await counted();
+      await new Promise((r) => setTimeout(r, ms));
+      const after = await counted();
+      if (!before || !after || after.seconds <= before.seconds) return null;
+      return Math.sqrt(Math.max(0, after.energy - before.energy) / (after.seconds - before.seconds));
+    },
+    [id, ms],
+  );
+}
