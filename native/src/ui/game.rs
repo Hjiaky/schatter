@@ -298,22 +298,27 @@ impl Client {
         true
     }
 
-    /// What starts a game, above the soundboard in the sidebar: pool with
+    /// What starts a game, above the voice panel in the sidebar: pool with
     /// the channel on screen (where the server has tables), or two at this
-    /// window; or what closes the one there is.
-    pub(super) fn games_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// window; or what closes the one there is. Not while the soundboard
+    /// is open: it takes that place, and the channels need the rest.
+    pub(super) fn games_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.board_open {
+            return None;
+        }
         let th = theme(cx).clone();
-        let bar = div().flex().flex_col().gap(S1).px(S3).py(S2);
+        let bar = div().flex_none().flex().flex_col().gap(S1).px(S3).py(S2);
         if self.play.is_some() {
-            return bar
-                .child(
+            return Some(
+                bar.child(
                     parts::btn("pool", t("native.game.close"), Kind::Quiet, cx).on_click(
                         cx.listener(|_, _: &ClickEvent, window, cx| {
                             window.dispatch_action(Box::new(TogglePool), cx)
                         }),
                     ),
                 )
-                .into_any_element();
+                .into_any_element(),
+            );
         }
         let channel_here = self
             .active_server()
@@ -337,12 +342,16 @@ impl Client {
             ),
             None => bar,
         };
-        bar.child(
-            parts::btn("pool", t("native.game.playHere"), Kind::Quiet, cx).on_click(cx.listener(
-                |_, _: &ClickEvent, window, cx| window.dispatch_action(Box::new(TogglePool), cx),
-            )),
+        Some(
+            bar.child(
+                parts::btn("pool", t("native.game.playHere"), Kind::Quiet, cx).on_click(
+                    cx.listener(|_, _: &ClickEvent, window, cx| {
+                        window.dispatch_action(Box::new(TogglePool), cx)
+                    }),
+                ),
+            )
+            .into_any_element(),
         )
-        .into_any_element()
     }
 
     /// The game being played, drawn from its newest picture: as large as
