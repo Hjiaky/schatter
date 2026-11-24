@@ -530,6 +530,30 @@ try {
   await gus.getByTestId('jump-present').waitFor({ state: 'detached' });
   step('a reply jumps to an original outside the loaded history, and back');
 
+  // Scrolled up within what is loaded, the same line offers the way back. Until then a new
+  // message leaves the view where it is.
+  const newest = messageRow(gus, 'Back to the anchor.');
+  const place = async () =>
+    gus.evaluate((row) => {
+      const log = document.querySelector('[role="log"]');
+      return { row: row.getBoundingClientRect().top, fromEnd: log.scrollHeight - log.scrollTop - log.clientHeight };
+    }, await newest.elementHandle());
+  if ((await place()).fromEnd > 1) throw new Error('the view is not at the newest message to begin with');
+  await gus.evaluate(() => (document.querySelector('[role="log"]').scrollTop -= 300));
+  await gus.getByTestId('jump-present').waitFor();
+  const reading = await place();
+  await say(olivia, 'Anyone still here?');
+  await messageRow(gus, 'Anyone still here?').waitFor({ state: 'attached' });
+  await gus.waitForTimeout(300);
+  const stayed = await place();
+  if (stayed.row !== reading.row || stayed.fromEnd <= reading.fromEnd)
+    throw new Error(`a new message moved the view of someone reading older ones: ${JSON.stringify({ reading, stayed })}`);
+  await gus.getByTestId('jump-present').click();
+  await gus.getByTestId('jump-present').waitFor({ state: 'detached' });
+  const back = await place();
+  if (back.fromEnd > 1) throw new Error(`"jump to present" left the view ${back.fromEnd} px above the newest message`);
+  step('scrolled up, a line leads back to the newest message; until then new messages leave the view alone');
+
   const userId = (page) => page.evaluate(() => window.__schatter.identity.pub);
   const [oliviaId, gusId] = [await userId(olivia), await userId(gus)];
 
