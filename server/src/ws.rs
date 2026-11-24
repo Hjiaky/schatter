@@ -18,9 +18,14 @@ use crate::files::Refused;
 use crate::proto::*;
 use crate::voice::SessionId;
 
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
+/// What a client has for logging in, from opening the WebSocket to its
+/// `auth`. The TLS handshake before it has a limit of its own in `limits.rs`.
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(20);
 const PING_INTERVAL: Duration = Duration::from_secs(25);
-const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+/// The longest a connection may go without a frame from the client. The
+/// idle time in `limits.rs` is shorter but counts bytes in either direction,
+/// and the pings written here keep it from running out.
+const SILENCE_TIMEOUT: Duration = Duration::from_secs(90);
 
 type Sink = SplitSink<WebSocket, WsMessage>;
 type Stream = SplitStream<WebSocket>;
@@ -96,7 +101,7 @@ const MAX_REF_LEN: usize = 64;
 pub async fn handle(app: Arc<App>, socket: WebSocket, ip: Option<IpAddr>) {
     let (mut sink, mut stream) = socket.split();
 
-    let asked = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(&app, &mut sink, &mut stream));
+    let asked = tokio::time::timeout(LOGIN_TIMEOUT, handshake(&app, &mut sink, &mut stream));
     let Ok(Ok(Some(asking))) = asked.await else {
         let _ = sink.close().await;
         return;
@@ -295,7 +300,7 @@ enum Incoming {
 async fn next_frame(stream: &mut Stream) -> Option<Incoming> {
     // Clients answer our pings, so silence this long means the peer is
     // gone and the connection is only holding resources.
-    let frame = tokio::time::timeout(IDLE_TIMEOUT, stream.next())
+    let frame = tokio::time::timeout(SILENCE_TIMEOUT, stream.next())
         .await
         .ok()?;
     match frame? {
@@ -470,6 +475,11 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Member> {
     };
 
     if claims_ownership {
+        // The link was looked at above and letting someone in is one turn,
+        // so no other login can have used it since. Only `--reset-owner`,
+        // which is another process, can have replaced it in between: then
+        // a newcomer is refused here and has been admitted above (see
+        // "Known gaps" in the architecture document).
         if !app
             .db
             .claim_ownership(user, claim.as_deref().unwrap_or_default())?
@@ -2538,52 +2548,55 @@ fn check_sound(name: &str, color: Option<&str>, role: Role) -> Reply<(String, Ro
 }
 
 /// An uploaded sound: its hash, media type and the file itself.
+// ponytail: a sound of the soundboard comes the way a picture does: base64
+// in one frame, no larger than a picture (`MAX_AVATAR_LEN`), kept as a row
+// beside the pictures and outside the quota for files. Longer sounds
+// belong on the upload path of files (tickets, the store on disk, the
+// quota).
 fn check_sound_file(base64: &str) -> Reply<(String, &'static str, Vec<u8>)> {
-    use base64::Engine as _;
-    use sha2::Digest as _;
-    let refuse = || {
+    check_inline_file(base64, crate::media::audio, || {
         Reject::bad(format!(
             "A sound is an MP3, OGG, WAV, FLAC, M4A or WebM file of at most {} KB.",
             MAX_AVATAR_LEN / 1024
         ))
-    };
-    if base64.len() > MAX_AVATAR_LEN / 3 * 4 + 4 {
-        return Err(refuse());
-    }
-    let data = base64::engine::general_purpose::STANDARD
-        .decode(base64)
-        .map_err(|_| refuse())?;
-    match crate::media::audio(&data) {
-        Some(mime) if data.len() <= MAX_AVATAR_LEN => {
-            Ok((hex::encode(sha2::Sha256::digest(&data)), mime, data))
-        }
-        _ => Err(refuse()),
-    }
+    })
 }
 
 /// An uploaded picture: its hash, media type and the file itself, if it is
 /// a PNG, JPEG or GIF of acceptable size.
 fn check_image(base64: &str) -> Reply<(String, &'static str, Vec<u8>)> {
-    use base64::Engine as _;
-    use sha2::Digest as _;
-    let refuse = || {
+    let sides = 1..=MAX_AVATAR_SIDE;
+    let picture = |data: &[u8]| {
+        crate::media::probe(data)
+            .filter(|(_, w, h)| sides.contains(w) && sides.contains(h))
+            .map(|(mime, _, _)| mime)
+    };
+    check_inline_file(base64, picture, || {
         Reject::bad(format!(
             "A picture is a PNG, JPEG or GIF of at most {} KB and {MAX_AVATAR_SIDE} pixels a side.",
             MAX_AVATAR_LEN / 1024
         ))
-    };
+    })
+}
+
+/// A file that came as base64 inside a frame: its hash, its media type as
+/// `kind` finds it, and the file itself. If it is too large, not base64 or
+/// nothing `kind` knows, `refuse` says what would have been taken.
+fn check_inline_file(
+    base64: &str,
+    kind: impl FnOnce(&[u8]) -> Option<&'static str>,
+    refuse: impl Fn() -> Reject,
+) -> Reply<(String, &'static str, Vec<u8>)> {
+    use base64::Engine as _;
+    use sha2::Digest as _;
     if base64.len() > MAX_AVATAR_LEN / 3 * 4 + 4 {
         return Err(refuse());
     }
     let data = base64::engine::general_purpose::STANDARD
         .decode(base64)
         .map_err(|_| refuse())?;
-    match crate::media::probe(&data) {
-        Some((mime, w, h))
-            if data.len() <= MAX_AVATAR_LEN
-                && (1..=MAX_AVATAR_SIDE).contains(&w)
-                && (1..=MAX_AVATAR_SIDE).contains(&h) =>
-        {
+    match kind(&data) {
+        Some(mime) if data.len() <= MAX_AVATAR_LEN => {
             Ok((hex::encode(sha2::Sha256::digest(&data)), mime, data))
         }
         _ => Err(refuse()),

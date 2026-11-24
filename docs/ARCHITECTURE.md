@@ -669,7 +669,10 @@ and are smaller, or would need a change of design:
     be passed by one upload when two finish at once, and does not count
     pictures of members (256 kB each). A moderator who is shown little of
     a long audit log cannot page past 5000 entries hidden from them in a
-    row.
+    row. Whoever presents a claim link in the very instant `--reset-owner`
+    replaces it is refused as the owner, but was written down as a member
+    first and stays one without an invite; they held a link that would
+    have made them the owner.
 16. Names may still be made of stacked combining marks, the emoji check
     lets through a few sequences that look alike or like nothing, and
     `meta` carries whatever else a client puts in it, up to its 4 kB.

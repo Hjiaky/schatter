@@ -12,6 +12,12 @@ use crate::proto::{
     MemberInfo, MemberName, Message, Reaction, ReactionCount, Role, Sound,
 };
 
+// ponytail: one connection behind a lock, and every query runs where it is
+// called, on the threads that also serve the connections. A query is short,
+// but while one runs, every other waits and a thread is held: enough people
+// asking for history at once are felt by everyone. The way up is a second
+// connection for reading (the journal mode allows it) and
+// `spawn_blocking` around what takes long.
 pub struct Db {
     conn: Mutex<Connection>,
 }
@@ -460,8 +466,6 @@ impl Db {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    // ---- files ----
-
     /// Bytes of all complete files, for the storage quota.
     pub fn storage_used(&self) -> Result<i64> {
         Ok(self
@@ -579,8 +583,6 @@ impl Db {
             .collect::<Result<_, _>>()?)
     }
 
-    // ---- meta ----
-
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn()
@@ -598,10 +600,8 @@ impl Db {
         Ok(())
     }
 
-    // ---- users ----
-
-    /// A current member. People who left are not members, see
-    /// [`Db::user_status`].
+    /// A current member. People who left are not members;
+    /// [`Db::member_info`] says what became of them.
     pub fn user(&self, id: &str) -> Result<Option<Member>> {
         Ok(self
             .conn()
@@ -610,15 +610,6 @@ impl Db {
                 [id],
                 row_to_member,
             )
-            .optional()?)
-    }
-
-    /// `member`, or why someone who once joined is not one anymore.
-    /// `None`: never seen.
-    pub fn user_status(&self, id: &str) -> Result<Option<String>> {
-        Ok(self
-            .conn()
-            .query_row("SELECT status FROM users WHERE id = ?1", [id], |r| r.get(0))
             .optional()?)
     }
 
@@ -845,8 +836,6 @@ impl Db {
             .optional()?)
     }
 
-    // ---- bans ----
-
     /// The ban on `id` that is in force. One that has run out is removed.
     pub fn active_ban(&self, id: &str) -> Result<Option<Ban>> {
         let conn = self.conn();
@@ -885,8 +874,6 @@ impl Db {
         let rows = stmt.query_map(params![now_ms(), crate::proto::MAX_LIST as i64], row_to_ban)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
-
-    // ---- audit log ----
 
     /// Up to `limit` entries older than `before`, newest first, and whether
     /// older ones exist.
@@ -978,8 +965,6 @@ impl Db {
             .optional()?)
     }
 
-    // ---- channels ----
-
     /// The channels as `user` sees them: with how far they have read and
     /// how many unread messages ping them.
     pub fn channels(&self, user: &str) -> Result<Vec<Channel>> {
@@ -1008,8 +993,6 @@ impl Db {
             .query_row([id], row_to_channel)
             .optional()?)
     }
-
-    // ---- direct messages ----
 
     /// The two members of a direct-message channel; empty for any other.
     pub fn dm_members(&self, channel: &str) -> Result<Vec<String>> {
@@ -1143,8 +1126,6 @@ impl Db {
         Ok(())
     }
 
-    // ---- access lists and groups ----
-
     /// The subjects that may do `perm` in `channel`: the channel's own
     /// list, else the server's default list (channel `""`). Empty: neither
     /// is set, the built-in default applies.
@@ -1220,8 +1201,6 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    // ---- read state and notification settings ----
-
     /// Remembers how far `user` has read `channel`. It only moves forward,
     /// and not past what exists in that channel: the newest message of the
     /// whole server is nothing a member is told. Returns where it stands.
@@ -1268,8 +1247,6 @@ impl Db {
     pub fn insert_channel(&self, id: &str, name: &str, kind: ChannelKind) -> Result<Channel> {
         insert_channel(&self.conn(), id, name, kind)
     }
-
-    // ---- messages ----
 
     pub fn insert_message(&self, new: &NewMessage<'_>) -> Result<InsertMessage> {
         let at = now_ms();
@@ -1477,8 +1454,6 @@ impl Db {
         Ok(gone)
     }
 
-    // ---- reactions ----
-
     /// Adds or removes a reaction. `Ok(None)`: the message already has as
     /// many different emoji as it may. Otherwise whether anything changed.
     #[allow(clippy::too_many_arguments)]
@@ -1542,10 +1517,7 @@ impl Db {
         Ok(gone)
     }
 
-    // ---- invites ----
-
-    /// The invites: those that still work first, then newest first; at most
-    /// [`crate::proto::MAX_LIST`].
+    /// Whether there is an invite with this code, used up or not.
     pub fn invite_exists(&self, code: &str) -> Result<bool> {
         Ok(self
             .conn()
@@ -1590,16 +1562,6 @@ impl Db {
             |r| r.get(0),
         )?;
         Ok(usize::try_from(n).unwrap_or(0))
-    }
-
-    pub fn insert_invite(
-        &self,
-        code: &str,
-        created_by: &str,
-        max_uses: Option<u32>,
-        expires_at: Option<i64>,
-    ) -> Result<()> {
-        insert_invite(&self.conn(), code, created_by, max_uses, expires_at)
     }
 
     /// Atomically consumes one use of an invite. Returns whether it was valid.
@@ -2000,9 +1962,11 @@ pub fn drop_dead_invites(conn: &Connection, user: &str) -> Result<()> {
     Ok(())
 }
 
-/// Returns whether the invite existed.
-pub fn delete_invite(conn: &Connection, code: &str) -> Result<bool> {
-    Ok(conn.execute("DELETE FROM invites WHERE code = ?1", [code])? > 0)
+/// Says nothing about whether there was one: the caller has looked, with
+/// [`Db::invite_exists`], before anything was logged.
+pub fn delete_invite(conn: &Connection, code: &str) -> Result<()> {
+    conn.execute("DELETE FROM invites WHERE code = ?1", [code])?;
+    Ok(())
 }
 
 pub fn insert_channel(
@@ -2517,7 +2481,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.user("u").unwrap().unwrap().name, "Ada");
-        assert_eq!(db.user_status("u").unwrap().as_deref(), Some("member"));
+        assert_eq!(db.member_info("u").unwrap().unwrap().status, "member");
         let version: u32 = db
             .conn()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -2643,15 +2607,14 @@ mod tests {
     #[test]
     fn invites_respect_use_limits_and_expiry() {
         let db = Db::in_memory().unwrap();
-        db.insert_invite("once", "u", Some(1), None).unwrap();
+        insert_invite(&db.conn(), "once", "u", Some(1), None).unwrap();
         assert!(db.redeem_invite("once").unwrap());
         assert!(!db.redeem_invite("once").unwrap());
 
-        db.insert_invite("expired", "u", None, Some(now_ms() - 1))
-            .unwrap();
+        insert_invite(&db.conn(), "expired", "u", None, Some(now_ms() - 1)).unwrap();
         assert!(!db.redeem_invite("expired").unwrap());
 
-        db.insert_invite("forever", "u", None, None).unwrap();
+        insert_invite(&db.conn(), "forever", "u", None, None).unwrap();
         assert!(db.redeem_invite("forever").unwrap());
         assert!(db.redeem_invite("forever").unwrap());
         assert!(!db.redeem_invite("nope").unwrap());

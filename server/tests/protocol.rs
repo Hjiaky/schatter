@@ -1230,6 +1230,81 @@ async fn a_lost_owner_key_is_replaced_with_the_data_directory() {
         .await;
 }
 
+/// Letting someone in is one turn, from the look at the claim link to the
+/// row that makes them the owner. Were it not, whoever comes second would
+/// be refused as the owner after they were written down as a member, and
+/// stay one whom nobody invited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_who_present_the_claim_link_at_once_leave_one_owner_and_no_member() {
+    let server = start(&["--max-connects-per-minute=0"]).await;
+    let cfg = Config::parse_from([
+        "schatter".to_owned(),
+        format!("--data-dir={}", server.dir.display()),
+    ]);
+    let host = server.addr.to_string();
+    let mut token = server.claim.clone();
+    for round in 0..5 {
+        // Everyone gets as far as the challenge, then all answer together.
+        let mut ready_to_claim = Vec::new();
+        for n in 0..12 {
+            let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{}/ws", server.addr))
+                .await
+                .unwrap();
+            let key = new_key();
+            let mut client = Client {
+                ws,
+                id: hex::encode(key.verifying_key().to_bytes()),
+                key,
+                server_id: String::new(),
+            };
+            let nonce = auth::random_hex::<32>();
+            client.send(json!({"t": "hello", "nonce": nonce})).await;
+            let challenge = client.recv().await;
+            let server_id = challenge["server"]["id"].as_str().unwrap();
+            let server_nonce = challenge["nonce"].as_str().unwrap();
+            let sig = client.sign(&auth::auth_payload(server_id, &host, server_nonce));
+            let claim = json!({
+                "t": "auth", "user": client.id, "sig": sig, "name": format!("Eve {n}"),
+                "host": host, "claim": token,
+            });
+            ready_to_claim.push((client, claim));
+        }
+        let together = std::sync::Arc::new(tokio::sync::Barrier::new(ready_to_claim.len()));
+        let claims = ready_to_claim.into_iter().map(|(mut client, claim)| {
+            let together = together.clone();
+            tokio::spawn(async move {
+                together.wait().await;
+                client.send(claim).await;
+                let verdict = client.recv().await;
+                (client, verdict)
+            })
+        });
+        let answered: Vec<(Client, Value)> = futures_util::future::join_all(claims)
+            .await
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+
+        let owners = answered.iter().filter(|(_, v)| v["t"] == "ready").count();
+        assert_eq!(owners, 1, "round {round}");
+        for (client, verdict) in answered {
+            if verdict["t"] == "ready" {
+                assert_eq!(verdict["me"]["role"], "owner", "round {round}");
+                continue;
+            }
+            assert_eq!(verdict["code"], "forbidden", "round {round}: {verdict}");
+            let join = Join {
+                name: "Eve",
+                ..Default::default()
+            };
+            let (_, verdict) = Client::connect(&server, client.key.clone(), join).await;
+            assert_eq!(verdict["code"], "invite_required", "round {round}");
+        }
+
+        token = schatter_server::reset_owner(&cfg).unwrap();
+    }
+}
+
 #[tokio::test]
 async fn open_servers_take_in_new_people_slowly() {
     let server = start(&["--open"]).await;
@@ -1743,6 +1818,150 @@ async fn private_channels_are_seen_only_by_their_audience() {
         channel_named(&ready, "raids").unwrap()["topic"],
         "Thursdays"
     );
+}
+
+/// Who may view a channel is decided in two places: `App::allowed` answers
+/// for one member at each request, and what is said in a channel goes to a
+/// list of people that is read in one go. This holds the two to each other,
+/// for every kind of entry a list can have.
+#[tokio::test]
+async fn what_is_said_in_a_channel_goes_to_exactly_those_who_may_view_it() {
+    use schatter_server::app::Perm;
+
+    // Started here and not with `start`: this test looks into the server.
+    let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    let bound = Server::bind(Config::parse_from([
+        "schatter".to_owned(),
+        "--listen=127.0.0.1:0".to_owned(),
+        "--voice-port=0".to_owned(),
+        "--voice-ip=127.0.0.1".to_owned(),
+        format!("--data-dir={}", dir.display()),
+    ]))
+    .await
+    .unwrap();
+    let app = bound.app.clone();
+    let server = TestServer {
+        addr: bound.addr,
+        claim: bound.claim_token.clone().unwrap(),
+        dir,
+    };
+    tokio::spawn(bound.serve(std::future::pending()));
+
+    let (mut owner, ready) = Client::connect(
+        &server,
+        new_key(),
+        Join {
+            name: "Olivia",
+            claim: Some(&server.claim),
+            ..Default::default()
+        },
+    )
+    .await;
+    let open = ready["channels"].as_array().unwrap().len();
+    owner.act(json!({"k": "invite_create"})).await;
+    let code = owner.recv_t("invite").await["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut people = Vec::new();
+    for name in ["Mia", "Max", "Mo", "Ada", "Ben"] {
+        let join = Join {
+            name,
+            invite: Some(&code),
+            ..Default::default()
+        };
+        let (client, verdict) = Client::connect(&server, new_key(), join).await;
+        assert_eq!(verdict["t"], "ready");
+        people.push(client);
+    }
+    let [mia, max, mo, ada, _ben] = &mut people[..] else {
+        unreachable!()
+    };
+
+    // One of every rank, one in a group, one named, one who is none of it.
+    owner
+        .acted(json!({"k": "role", "user": mo.id, "role": "mod"}))
+        .await;
+    owner
+        .acted(json!({"k": "role", "user": ada.id, "role": "admin"}))
+        .await;
+    owner
+        .acted(json!({"k": "group_create", "name": "raid"}))
+        .await;
+    let group = app.db.groups().unwrap()[0].id.clone();
+    owner
+        .acted(json!({"k": "group_member", "group": group, "user": mia.id, "on": true}))
+        .await;
+    for (name, view) in [
+        ("by-group", format!("g:{group}")),
+        ("by-user", format!("u:{}", max.id)),
+        ("by-rank", "r:mod".to_owned()),
+        ("by-admin", "r:admin".to_owned()),
+    ] {
+        owner
+            .acted(json!({"k": "channel_create", "name": name, "kind": "text", "view": [view]}))
+            .await;
+    }
+    mia.send(json!({"t": "dm_open", "user": max.id})).await;
+    let dm = mia.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // How many members are sent what is said in a channel and how many are
+    // not, over all channels; each of them asked both ways.
+    let olivia = owner.id.clone();
+    let compare = || {
+        let members = app.db.users().unwrap();
+        assert_eq!(members.len(), 6);
+        let mut channels: Vec<String> = app
+            .db
+            .channels(&olivia)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(channels.len(), open + 4);
+        channels.push(dm.clone());
+        let (mut sent, mut kept) = (0, 0);
+        for channel in &channels {
+            let audience = app.audience(channel);
+            for member in &members {
+                let told = audience.as_ref().is_none_or(|a| a.contains(&member.id));
+                assert_eq!(
+                    told,
+                    app.allowed(member, Perm::View, channel),
+                    "{} and channel {channel}",
+                    member.name
+                );
+                if told {
+                    sent += 1;
+                } else {
+                    kept += 1;
+                }
+            }
+        }
+        (sent, kept)
+    };
+
+    // Every list lets in whom it names and the two who run the server; the
+    // conversation is its two members', whatever anyone's rank.
+    assert_eq!(compare(), (6 * open + 3 + 3 + 3 + 2 + 2, 3 + 3 + 3 + 4 + 4));
+
+    // With a list for the whole server, a channel without one of its own
+    // is no longer everyone's.
+    owner
+        .acted(json!({"k": "acl_set", "channel": "", "perm": "view", "subjects": ["r:mod"]}))
+        .await;
+    assert_eq!(
+        compare(),
+        (3 * open + 3 + 3 + 3 + 2 + 2, 3 * open + 3 + 3 + 3 + 4 + 4)
+    );
+
+    // The one place where they differ, and are meant to: of a channel that
+    // is not there nobody is told, while `allowed` is only ever asked about
+    // channels a request has found.
+    assert!(app.audience("nosuchchannel").is_some_and(|a| a.is_empty()));
 }
 
 #[tokio::test]
@@ -3642,7 +3861,7 @@ async fn desktop_download_refuses_a_replaced_file() {
     assert!(head.starts_with("http/1.1 404"), "{head}");
 }
 
-// ---- Clients are not trusted ----
+// Clients are not trusted.
 //
 // Anyone can write a client. What follows is what a client that does not
 // behave gets from the server.
@@ -4074,7 +4293,7 @@ async fn frames_that_say_nothing_still_count() {
     assert!(waited >= Duration::from_millis(1500), "{waited:?}");
 }
 
-// ---- What whoever runs the server sets, and no client can change ----
+// What whoever runs the server sets, and no client can change.
 
 impl Client {
     /// Sends `content` as message `id` and returns the server's answer.
@@ -4239,7 +4458,7 @@ async fn an_address_connects_only_so_often() {
     }
 }
 
-// ---- A crowd of clients that send whatever comes to mind ----
+// A crowd of clients that send whatever comes to mind.
 
 /// Small deterministic generator: a failing run can be run again.
 struct Rng(u64);
@@ -4783,7 +5002,7 @@ async fn a_crowd_of_broken_clients_breaks_nothing() {
     );
 }
 
-// ---- What a second reading of the server found ----
+// What a second reading of the server found.
 
 impl Client {
     async fn react_to(&mut self, channel: &str, id: &str, emoji: &str, on: bool, ts: i64) {
@@ -5764,7 +5983,7 @@ async fn the_voice_port_answers_no_stranger() {
     owner.recv_t("voice_answer").await;
 }
 
-// ---- What a third reading found ----
+// What a third reading found.
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn what_was_checked_still_holds_when_it_is_done() {
@@ -6074,7 +6293,7 @@ async fn what_lies_next_to_the_database_is_private_too() {
     assert!(dir.join("schatter.db-wal").exists(), "the journal is there");
 }
 
-// ---- What a fourth reading found ----
+// What a fourth reading found.
 
 #[tokio::test]
 async fn those_who_run_the_server_can_always_act_and_anyone_can_leave() {
