@@ -33,7 +33,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libvulkan-dev libfontconfig-dev libxcb1-dev libasound2-dev \
-            libpipewire-0.3-dev clang dbus xvfb openbox xdotool imagemagick mesa-vulkan-drivers
+            libpipewire-0.3-dev clang dbus pipewire pipewire-pulse wireplumber pulseaudio-utils xvfb openbox xdotool imagemagick mesa-vulkan-drivers
       # --locked everywhere: GPUI builds only with the versions in native/Cargo.lock.
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
         working-directory: native
@@ -42,6 +42,9 @@ jobs:
         env:
           SCHATTER_AUDIO_EXPECT_NONE: 1
       - run: ./e2e.sh "$RUNNER_TEMP/shots"
+        working-directory: native
+      # The sound of a shared screen, against a PipeWire made for the test.
+      - run: ./share-sound.sh
         working-directory: native
       - run: cargo build --release --locked
         working-directory: native

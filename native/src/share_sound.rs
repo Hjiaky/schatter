@@ -270,17 +270,17 @@ mod tests {
         let got = frames.clone();
         let sound = ShareSound::start(move |pcm| {
             let mut got = got.lock().unwrap();
-            if got.len() < 48_000 * 2 * 4 {
+            if got.len() < 48_000 * 2 * 8 {
                 got.extend_from_slice(pcm);
             }
         })
         .unwrap();
-        // A second of 1000 Hz, as a WAV, played by pw-play.
+        // Six seconds of 1000 Hz, as a WAV, played by pw-play.
         let dir = std::env::temp_dir().join(format!("schatter-share-sound-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join("tone.wav");
         let mut pcm = Vec::new();
-        for i in 0..48_000u32 * 3 {
+        for i in 0..48_000u32 * 6 {
             let s =
                 ((i as f32 * 1000.0 * std::f32::consts::TAU / 48_000.0).sin() * 16_000.0) as i16;
             pcm.extend_from_slice(&s.to_le_bytes());
@@ -300,7 +300,7 @@ mod tests {
         file.extend_from_slice(&pcm);
         std::fs::write(&wav, file).unwrap();
         let mut player = Command::new("pw-play").arg(&wav).spawn().unwrap();
-        std::thread::sleep(Duration::from_secs(4));
+        std::thread::sleep(Duration::from_secs(5));
         let _ = player.kill();
         let _ = player.wait();
         drop(sound);
@@ -314,7 +314,16 @@ mod tests {
             loud.len(),
             left.len()
         );
-        let window = &left[left.len() / 4..left.len() / 4 + 48_000];
+        // From a tenth of a second after it began (a program that starts
+        // playing is linked within two seconds), a second of it.
+        let first = left.iter().position(|s| s.abs() > 0.05).unwrap_or(0);
+        let from = (first + 4_800).min(left.len());
+        let window = &left[from..(from + 48_000).min(left.len())];
+        assert!(
+            window.len() == 48_000,
+            "{} samples of the tone",
+            window.len()
+        );
         let crossings = window
             .windows(2)
             .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
