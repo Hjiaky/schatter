@@ -290,11 +290,29 @@ impl State {
                     let oldest_before = log.messages.first().map(|m| m.seq);
                     let newest_before = log.messages.last().map(|m| m.seq);
                     let was_loaded = log.loaded;
-                    for m in messages {
-                        // A page belongs to the channel it was asked for.
-                        if m.channel == *channel {
-                            insert(log, m.clone());
+                    // A page belongs to the channel it was asked for.
+                    let mut page: Vec<&Message> =
+                        messages.iter().filter(|m| m.channel == *channel).collect();
+                    // Of a page longer than a log, what the bound below
+                    // would drop anyway is left out before: each message is
+                    // put in by itself, and a frame can hold hundreds of
+                    // thousands.
+                    let went_back = match (oldest_before, page.iter().map(|m| m.seq).min()) {
+                        (Some(oldest), Some(first)) => was_loaded && first < oldest,
+                        _ => false,
+                    };
+                    let mut cut = false;
+                    if page.len() > MAX_LOG {
+                        page.sort_by_key(|m| m.seq);
+                        cut = true;
+                        if went_back {
+                            page.truncate(MAX_LOG);
+                        } else {
+                            page.drain(..page.len() - MAX_LOG);
                         }
+                    }
+                    for m in page {
+                        insert(log, m.clone());
                     }
                     // `more` speaks of what lies before this page; it
                     // counts when the page reaches further back than what
@@ -313,12 +331,11 @@ impl State {
                     // Over the bound: a page from further back lets the
                     // newest go, any other the oldest. Either way the log
                     // says what is no longer in it.
-                    let went_back = was_loaded && oldest_now < oldest_before;
                     if went_back {
-                        if trim_newest(log) {
+                        if trim_newest(log) || cut {
                             log.more_after = true;
                         }
-                    } else if trim(log) {
+                    } else if trim(log) || cut {
                         log.more_before = true;
                     }
                     changed.messages = true;
