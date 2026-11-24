@@ -899,10 +899,12 @@ impl App {
         }
     }
 
-    /// Whether everyone the transfer `id` goes to has taken most of what
-    /// they were sent; `None` once it is over.
-    pub fn eph_caught_up(&self, id: &str) -> Option<bool> {
-        let to: Vec<SessionId> = self.relays.with(id, |t| t.to.keys().copied().collect())?;
+    /// Whether everyone the transfer `id` (numbered `serial`) goes to has
+    /// taken most of what they were sent; `None` once it is over.
+    pub fn eph_caught_up(&self, id: &str, serial: u64) -> Option<bool> {
+        let to: Vec<SessionId> = self
+            .relays
+            .with_serial(id, serial, |t| t.to.keys().copied().collect())?;
         Some(
             to.iter()
                 .all(|s| self.backlog_of(*s) <= crate::ephemeral::BEHIND),
@@ -911,9 +913,10 @@ impl App {
 
     /// The sender of `id` may go on: those who are still too far behind
     /// are left out of the rest of it. Ends the transfer if that leaves
-    /// nobody.
-    pub fn eph_go_on(&self, id: &str) {
-        let Some(to) = self.relays.with(id, |t| t.to.clone()) else {
+    /// nobody. Does nothing if `id` is no longer the transfer numbered
+    /// `serial`.
+    pub fn eph_go_on(&self, id: &str, serial: u64) {
+        let Some(to) = self.relays.with_serial(id, serial, |t| t.to.clone()) else {
             return;
         };
         let behind: Vec<SessionId> = to
@@ -928,7 +931,7 @@ impl App {
             };
             self.send_to_sessions(&behind, &msg);
         }
-        let left = self.relays.with(id, |t| {
+        let left = self.relays.with_serial(id, serial, |t| {
             t.to.retain(|s, _| !behind.contains(s));
             t.go_on();
             (t.session, t.to.is_empty())
@@ -936,7 +939,7 @@ impl App {
         match left {
             Some((sender, false)) => self.send_to(sender, &ServerMsg::EphAck { id: id.to_owned() }),
             Some((_, true)) => {
-                if let Some(t) = self.relays.remove(id) {
+                if let Some(t) = self.relays.remove_serial(id, serial) {
                     self.eph_end(id, &t, "nobody");
                 }
             }
