@@ -606,11 +606,28 @@ async fn the_program_from_the_outside() {
         // The window draws what the game thread drew a moment later.
         bot.run(Duration::from_millis(500)).await;
         screenshot(&format!("8-pool-shot-{shot}"));
+        // The second shot without sound.
+        if shot == 2 {
+            xdotool(&["key", "ctrl+shift+k"]);
+            app.expect(&mut bot, "game sounds off", |l| {
+                l == "TRACE game sounds off"
+            })
+            .await;
+        }
         // Full power for the break, then the pointer's aim as it is.
         for _ in 0..8 {
             xdotool(&["key", "Up"]);
         }
         xdotool(&["key", "space"]);
+        // The cue is heard as the shot is played, loud at full power, and
+        // then the balls meet. With sounds off, nothing is heard.
+        let off = if shot == 2 { " off" } else { "" };
+        let cue = format!("TRACE game sound cue 1000{off}");
+        app.expect(&mut bot, "the cue's sound", |l| l == cue).await;
+        app.expect(&mut bot, "a klack", |l| {
+            l.starts_with("TRACE game sound ball ") && l.ends_with(off)
+        })
+        .await;
         let mut hashes = Vec::new();
         for seat in 0..2 {
             let line = app
@@ -624,6 +641,9 @@ async fn the_program_from_the_outside() {
     }
     bot.run(Duration::from_millis(500)).await;
     screenshot("9-pool-after-two-shots");
+    xdotool(&["key", "ctrl+shift+k"]);
+    app.expect(&mut bot, "game sounds on", |l| l == "TRACE game sounds on")
+        .await;
     xdotool(&["key", "ctrl+shift+p"]);
     app.expect(&mut bot, "the game closed", |l| l == "TRACE game closed")
         .await;

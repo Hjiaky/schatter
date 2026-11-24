@@ -10,8 +10,8 @@
 use crate::draw::{Shapes, colour};
 use crate::fixed::{TURN, angle_of, cos_sin, isqrt};
 use crate::physics::{
-    BALLS, Ball, FOOT_SPOT, H, HEAD_SPOT, MM, MOUTH_CORNER, MOUTH_MIDDLE, POCKETS, R, Table, W,
-    in_long_mouth, in_short_mouth,
+    BALLS, Ball, FOOT_SPOT, H, HEAD_SPOT, MAX_SPEED, MM, MOUTH_CORNER, MOUTH_MIDDLE, POCKETS, R,
+    Table, W, in_long_mouth, in_short_mouth,
 };
 use crate::rules::{End, Foul, Group, MAX_SHOTS, Outcome, Rules, What};
 
@@ -22,7 +22,15 @@ pub trait Host {
     fn draw(&mut self, shapes: &[u8]);
     fn log(&mut self, text: &str);
     fn finish(&mut self, text: &str);
+    /// One of the host's sounds, 1 to 1000 loud.
+    fn sound(&mut self, kind: i32, volume: i32);
 }
+
+/// The host's sounds (`native/crates/game/src/sound.rs`).
+pub const SOUND_BALL: i32 = 1;
+pub const SOUND_CUSHION: i32 = 2;
+pub const SOUND_POCKET: i32 = 3;
+pub const SOUND_CUE: i32 = 4;
 
 /// The game's own space: the host scales it to the panel.
 pub const VIEW_W: i32 = 1200;
@@ -318,6 +326,7 @@ impl Game {
             }
             self.table.strike(shot.angle, shot.power);
             self.rolling = true;
+            host.sound(SOUND_CUE, 200 + i32::from(shot.power.min(1000)) * 4 / 5);
         }
     }
 
@@ -454,6 +463,19 @@ impl Game {
             if self.table.settled() {
                 self.settle(host);
                 self.next_shot(host);
+            }
+        }
+        // What the frame's milliseconds sounded like: the hardest of each,
+        // a ball going down first, should the host hear only so many.
+        let noise = self.table.noise.take();
+        for (kind, speed, least) in [
+            (SOUND_POCKET, noise.pocket, 300),
+            (SOUND_BALL, noise.ball, 0),
+            (SOUND_CUSHION, noise.cushion, 0),
+        ] {
+            let volume = loudness(speed);
+            if volume > 0 {
+                host.sound(kind, volume.max(least));
             }
         }
         self.draw(host);
@@ -637,6 +659,17 @@ impl Default for Game {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// How loud a meeting at `speed` (units per millisecond) sounds, 1 to
+/// 1000: by the square root of its part of the fastest a ball is struck,
+/// so that a soft touch is still heard. Nothing below 2 cm/s.
+fn loudness(speed: i64) -> i32 {
+    if speed < MM / 50 {
+        return 0;
+    }
+    let part = speed.min(MAX_SPEED) * 1_000_000 / MAX_SPEED;
+    (isqrt(part as u64) as i32).clamp(1, 1000)
 }
 
 /// "Player 1" for seat 0.

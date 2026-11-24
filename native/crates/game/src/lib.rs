@@ -6,6 +6,7 @@
 //! - `runtime`: the module in wasmi, with fuel, a memory limit and the
 //!   imports of the game interface, nothing else.
 //! - `shapes`: what a game draws, read as hostile.
+//! - `sound`: the sounds a game may ask for, and how they are made.
 //! - `seal`: signing what a game sends, checking what arrives.
 //! - `table`: the game thread, the [`Link`] a table is reached through,
 //!   and the two links there are today, a loopback and hot-seat.
@@ -30,14 +31,20 @@
 //! | `log(ptr, len)` | a line of at most 256 bytes, at most 5 a second |
 //! | `finish(ptr, len)` | the game is over; a line to show |
 //! | `random(ptr, len)` | at most 256 bytes this machine made up, for keys and commitments, never for shared state |
+//! | `sound(kind, volume)` | one of the host's sounds (`sound::Kind`: 1 ball on ball, 2 cushion, 3 pocket, 4 cue), volume 1 to 1000; at most 16 at once and 60 a second, the rest unheard; a kind there is not is nothing |
+//!
+//! A module needs none of the imports; `sound` came after the others, in
+//! the same version: a host without it refuses a module that asks for it.
 
 pub mod runtime;
 pub mod seal;
 pub mod shapes;
+pub mod sound;
 pub mod table;
 
 pub use runtime::{Ends, FRAME_AGAIN, FRAME_YOUR_TURN, Game, ends, input};
 pub use shapes::Shape;
+pub use sound::{Kind, Sound};
 pub use table::{Event, GameHandle, Inlet, Input, Link, Loopback, Picture, Setup, hot_seat};
 
 /// Eight-ball for two, built from `games/pool` by `games/pool/build.sh`.

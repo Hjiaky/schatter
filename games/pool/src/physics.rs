@@ -109,12 +109,39 @@ impl Events {
     }
 }
 
+/// How hard things met since the noise was last taken, for the sounds:
+/// the fastest meeting of each kind, in units per millisecond. Nothing on
+/// the table depends on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Noise {
+    /// Two balls coming together, along the line of their centres.
+    pub ball: i64,
+    /// A ball into a cushion.
+    pub cushion: i64,
+    /// A ball as it dropped into a pocket.
+    pub pocket: i64,
+}
+
+impl Noise {
+    pub const NONE: Noise = Noise {
+        ball: 0,
+        cushion: 0,
+        pocket: 0,
+    };
+
+    /// What was heard since the last time, and silence from now.
+    pub fn take(&mut self) -> Noise {
+        core::mem::replace(self, Noise::NONE)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Table {
     pub balls: [Ball; BALLS],
     pub events: Events,
     /// Milliseconds since the shot.
     pub time: u32,
+    pub noise: Noise,
 }
 
 /// The rack: rows from the apex at the foot spot away from the cue ball.
@@ -132,6 +159,7 @@ impl Table {
         balls: [Ball::OFF; BALLS],
         events: Events::NONE,
         time: 0,
+        noise: Noise::NONE,
     };
 
     pub fn racked() -> Table {
@@ -272,6 +300,8 @@ impl Table {
         // Speed along the line of centres; only balls coming together push.
         let dot = i128::from(rvx) * i128::from(dx) + i128::from(rvy) * i128::from(dy);
         if dot < 0 {
+            let speed = (-dot / i128::from(d)) as i64;
+            self.noise.ball = self.noise.ball.max(speed);
             let den = BALL_KEEP.1 * i128::from(d2);
             let kx = (dot * i128::from(dx) * BALL_KEEP.0 / den) as i64;
             let ky = (dot * i128::from(dy) * BALL_KEEP.0 / den) as i64;
@@ -295,10 +325,13 @@ impl Table {
             return;
         }
         let mut hit = false;
+        // How fast it went into the cushion, for the sound.
+        let mut into = 0;
         if !in_long_mouth(ball.x) {
             if ball.y < R {
                 ball.y = R;
                 if ball.vy < 0 {
+                    into = into.max(-ball.vy);
                     ball.vy = -ball.vy * RAIL_BACK.0 / RAIL_BACK.1;
                     ball.vx = ball.vx * RAIL_ALONG.0 / RAIL_ALONG.1;
                     hit = true;
@@ -306,6 +339,7 @@ impl Table {
             } else if ball.y > H - R {
                 ball.y = H - R;
                 if ball.vy > 0 {
+                    into = into.max(ball.vy);
                     ball.vy = -ball.vy * RAIL_BACK.0 / RAIL_BACK.1;
                     ball.vx = ball.vx * RAIL_ALONG.0 / RAIL_ALONG.1;
                     hit = true;
@@ -316,6 +350,7 @@ impl Table {
             if ball.x < R {
                 ball.x = R;
                 if ball.vx < 0 {
+                    into = into.max(-ball.vx);
                     ball.vx = -ball.vx * RAIL_BACK.0 / RAIL_BACK.1;
                     ball.vy = ball.vy * RAIL_ALONG.0 / RAIL_ALONG.1;
                     hit = true;
@@ -323,6 +358,7 @@ impl Table {
             } else if ball.x > W - R {
                 ball.x = W - R;
                 if ball.vx > 0 {
+                    into = into.max(ball.vx);
                     ball.vx = -ball.vx * RAIL_BACK.0 / RAIL_BACK.1;
                     ball.vy = ball.vy * RAIL_ALONG.0 / RAIL_ALONG.1;
                     hit = true;
@@ -331,6 +367,7 @@ impl Table {
         }
         if hit {
             self.events.rails = self.events.rails.saturating_add(1);
+            self.noise.cushion = self.noise.cushion.max(into);
         }
     }
 
@@ -352,6 +389,8 @@ impl Table {
             dx.abs() < *catch && dy.abs() < *catch && dx * dx + dy * dy < catch * catch
         });
         if out || caught {
+            let speed = isqrt((ball.vx * ball.vx + ball.vy * ball.vy) as u64) as i64;
+            self.noise.pocket = self.noise.pocket.max(speed);
             self.balls[i] = Ball::OFF;
             let n = usize::from(self.events.n_potted);
             if n < BALLS {

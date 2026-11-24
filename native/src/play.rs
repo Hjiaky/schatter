@@ -9,13 +9,15 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Hsla, PathBuilder, Pixels, ScrollDelta, TextRun, Window,
     point, px, quad, rgba, size,
 };
-use schatter_game::{Event, GameHandle, Input, Picture, Shape, input};
+use schatter_audio::{Backend, Devices, Mixer};
+use schatter_game::sound::Bank;
+use schatter_game::{Event, GameHandle, Input, Picture, Shape, Sound, input};
 
 /// Where a game is played.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +47,92 @@ pub struct Play {
     pub area: Rc<Cell<Area>>,
     /// Pixels the wheel was turned by that made no step yet (touchpads).
     wheel_rest: Cell<f32>,
+    pub sounds: GameSounds,
+}
+
+/// A game's sounds: made here once, and played on a sound card opened for
+/// playback only (the microphone is never touched) while the game is
+/// open. Making them and opening the card happen on a thread of their
+/// own, which ends when both are done: the sound card may take seconds to
+/// answer, and the window does not wait for it. Until then, and where
+/// there is no sound card, sounds go unheard.
+pub struct GameSounds {
+    ready: Arc<Mutex<Option<(Bank, Devices)>>>,
+    mixer: Mixer,
+    on: Cell<bool>,
+    played: Cell<usize>,
+}
+
+impl GameSounds {
+    pub fn open(on: bool, deafened: bool) -> Self {
+        let mixer = Mixer::new();
+        mixer.set_silent(deafened);
+        let ready = Arc::new(Mutex::new(None));
+        let opening = {
+            let (ready, mixer) = (ready.clone(), mixer.clone());
+            std::thread::Builder::new()
+                .name("schatter-game-sound".into())
+                .spawn(move || {
+                    let bank = Bank::new();
+                    let devices = Devices::open_output(mixer, Backend::from_env());
+                    let Ok(mut slot) = ready.lock() else { return };
+                    // The game may be gone already: then only this thread
+                    // still holds `ready`, and the card closes with it.
+                    *slot = Some((bank, devices));
+                })
+        };
+        if let Err(e) = opening {
+            log::warn!("no thread for a game's sounds: {e}");
+        }
+        Self {
+            ready,
+            mixer,
+            on: Cell::new(on),
+            played: Cell::new(0),
+        }
+    }
+
+    /// Plays `sound`, if sounds are on and the sound card is open.
+    pub fn play(&self, sound: Sound) {
+        if !self.on.get() {
+            return;
+        }
+        let Ok(ready) = self.ready.lock() else { return };
+        let Some((bank, _)) = ready.as_ref() else {
+            return;
+        };
+        let n = self.played.get().wrapping_add(1);
+        self.played.set(n);
+        self.mixer.play(bank.clip(sound.kind, n), sound.gain());
+    }
+
+    pub fn set_on(&self, on: bool) {
+        self.on.set(on);
+    }
+
+    pub fn on(&self) -> bool {
+        self.on.get()
+    }
+
+    /// Deafened, a game is not heard either.
+    pub fn set_deafened(&self, deafened: bool) {
+        self.mixer.set_silent(deafened);
+    }
+}
+
+impl Drop for GameSounds {
+    fn drop(&mut self) {
+        // Closing a sound card waits for its threads: not on the window's.
+        let open = self.ready.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(open) = open {
+            let closing = std::thread::Builder::new()
+                .name("schatter-game-sound".into())
+                .spawn(move || drop(open));
+            if let Err(e) = closing {
+                log::warn!("no thread to close a game's sounds: {e}");
+            }
+        }
+    }
 }
 
 /// Pixels of smooth scrolling that make one step of the wheel.
@@ -79,12 +167,12 @@ pub struct Looked {
 }
 
 impl Play {
-    pub fn hot_seat() -> Result<Self, String> {
+    pub fn hot_seat(sounds: GameSounds) -> Result<Self, String> {
         let handle = schatter_game::hot_seat(Arc::from(schatter_game::POOL))?;
-        Ok(Self::new(Kind::HotSeat, handle))
+        Ok(Self::new(Kind::HotSeat, handle, sounds))
     }
 
-    pub fn new(kind: Kind, handle: GameHandle) -> Self {
+    pub fn new(kind: Kind, handle: GameHandle, sounds: GameSounds) -> Self {
         Self {
             kind,
             handle,
@@ -93,6 +181,7 @@ impl Play {
             over: false,
             area: Rc::new(Cell::new(Area::default())),
             wheel_rest: Cell::new(0.0),
+            sounds,
         }
     }
 
@@ -137,6 +226,7 @@ impl Play {
                     self.over = true;
                     changed = true;
                 }
+                Event::Sound(sound) => self.sounds.play(*sound),
                 Event::Log { .. } | Event::Refused(_) => {}
             }
         }

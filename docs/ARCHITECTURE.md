@@ -584,12 +584,19 @@ system libraries and exact versions the server does not
   time. The window hands it input through a queue of 256 (dropped when
   full) and takes the newest list of shapes when it draws, looking every
   16 ms while a game is open; it never waits for the game. A module gets
-  five imports (draw, send, log, finish, random) and nothing else; no
+  six imports (draw, send, log, finish, random, sound) and nothing else; no
   floats, no start function, no second memory, no SIMD or threads. Its ends:
   2 MB of module, 16 MB of memory, 20 million units of fuel per call (about
   4 ms here; out of fuel once stops the game), 10 000 shapes and 1 MB of
   shapes a frame, messages of at most 4096 bytes, 10 at once and 10 a
-  second, log lines of 256 bytes, 5 a second, 60 frames a second. Whatever
+  second, log lines of 256 bytes, 5 a second, sounds 16 at once and 60 a
+  second, 60 frames a second. A game does not send sound: it names one of
+  the host's few sounds (a ball on a ball, a cushion, a pocket, a cue; made
+  on this machine, from tones and noise) and how loud, and only the game
+  that is shown is heard. They play on the speakers only, never into a
+  call, through a sound card opened for playback alone (never the
+  microphone) while a game is open, by a thread that ends once it is open;
+  silent while deafened, or switched off (Ctrl+Shift+K). Whatever
   the module returns is checked before it is used: a pointer and a length
   outside its memory, a list of shapes that does not read, more than its
   share, a trap or a loop stops the game with a line saying why; the
@@ -623,7 +630,9 @@ connection and the window (when they are not taken, frames wait and the
 core stops reading: a flood stays at the server's end), one game thread
 with a queue of 256 in and 64 events out (dropped when full; the line
 that says a game finished, and the one that says it stopped, are kept
-aside and never dropped), 64 sealed
+aside and never dropped), while a game is open the sound card for its
+sounds (playback only, with the threads a call's has for it) and 16
+sounds playing at once, 64 sealed
 messages between the game thread and the connection (dropped when full),
 and one table at a time. The voice gate holds
 30 ms of sound and a fixed state of a few kilobytes per call, starts no

@@ -333,6 +333,91 @@ fn a_flood_of_messages_or_lines_is_cut_to_the_rate() {
     assert_eq!(game.frame(0).finished.as_deref(), Some("abc"));
 }
 
+/// The imports of every test module, and `sound`.
+const WITH_SOUND: &str = r#"
+  (import "schatter" "draw" (func $draw (param i32 i32)))
+  (import "schatter" "send" (func $send (param i32 i32) (result i32)))
+  (import "schatter" "log" (func $log (param i32 i32)))
+  (import "schatter" "finish" (func $finish (param i32 i32)))
+  (import "schatter" "random" (func $random (param i32 i32)))
+  (import "schatter" "sound" (func $sound (param i32 i32)))"#;
+
+#[test]
+fn sounds_are_held_to_what_there_is_and_cut_to_the_rate() {
+    // A thousand calls, with kinds from -2 to 5 and volumes from far
+    // below nothing to far above full.
+    let mut game = Wat {
+        imports: WITH_SOUND,
+        frame: "(local $i i32) (loop $l local.get $i i32.const 8 i32.rem_u i32.const 2 i32.sub local.get $i i32.const 7919 i32.mul i32.const 3000000 i32.sub call $sound local.get $i i32.const 1 i32.add local.tee $i i32.const 1000 i32.lt_u br_if $l) i32.const 0".into(),
+        ..Wat::default()
+    }
+    .start()
+    .unwrap();
+    let out = game.frame(0);
+    assert!(game.dead().is_none(), "{:?}", game.dead());
+    assert!(!out.sounds.is_empty());
+    assert!(
+        out.sounds.len() <= ends::SOUNDS_BURST as usize,
+        "{}",
+        out.sounds.len()
+    );
+    for sound in &out.sounds {
+        assert!((1..=1000).contains(&sound.volume), "{sound:?}");
+    }
+    // The bucket is empty now: the next call right after hears little.
+    assert!(game.frame(1).sounds.len() < ends::SOUNDS_BURST as usize);
+    // Asked for with other types, `sound` is not what a game gets.
+    let err = Wat {
+        imports: r#"(import "schatter" "sound" (func $sound (param i64 i32)))"#,
+        frame: "i32.const 0".into(),
+        extra: String::new(),
+        ..Wat::default()
+    }
+    .start()
+    .err()
+    .unwrap();
+    assert!(err.contains("schatter.sound"), "{err}");
+}
+
+#[test]
+fn at_one_window_a_sound_is_heard_once() {
+    // Each seat's game says its seat in the volume: 1 for seat 0, 2 for 1.
+    let wasm = Wat {
+        imports: WITH_SOUND,
+        start: "local.get 1 global.set $me".into(),
+        frame: "i32.const 1 global.get $me i32.const 1 i32.add call $sound i32.const 0 i32.const 8 call $draw i32.const 1".into(),
+        extra: r#"(global $me (mut i32) (i32.const 0)) (data (i32.const 0) "\01\00\00\00\00\00\00\ff")"#.into(),
+        ..Wat::default()
+    }
+    .bytes();
+    let (a, b) = (
+        Identity::generate("a").unwrap(),
+        Identity::generate("b").unwrap(),
+    );
+    let handle = GameHandle::spawn(
+        Setup {
+            wasm: Arc::from(wasm),
+            server: "srv".into(),
+            table: "t".into(),
+            seats: vec![a.id().into(), b.id().into()],
+            locals: vec![(0, a), (1, b)],
+        },
+        |_| Box::new(Loopback::new().link()),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut heard = Vec::new();
+    while heard.len() < 10 {
+        assert!(Instant::now() < deadline, "{heard:?}");
+        for event in handle.events() {
+            if let Event::Sound(sound) = event {
+                heard.push(sound.volume);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(heard.iter().all(|v| *v == 1), "{heard:?}");
+}
+
 #[test]
 fn a_module_that_goes_too_deep_or_traps_is_stopped() {
     Wat {

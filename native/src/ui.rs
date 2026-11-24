@@ -43,6 +43,7 @@ actions!(
         TogglePool,
         InvitePool,
         JoinGame,
+        ToggleGameSound,
         Quit
     ]
 );
@@ -127,6 +128,8 @@ pub struct Client {
     play_turn: Option<(Option<u32>, bool)>,
     /// Whether the server had tables when the window last looked.
     tables: Option<bool>,
+    /// Whether games are heard (for this run of the program).
+    game_sound: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -228,6 +231,7 @@ impl Client {
             play_count: 0,
             play_turn: None,
             tables: None,
+            game_sound: true,
             _subscriptions: subscriptions,
         };
         if start.go {
@@ -350,7 +354,8 @@ impl Client {
                     seat: started.seat,
                     seats: started.seats,
                 };
-                self.open_game(Play::new(kind, started.handle), cx);
+                let sounds = play::GameSounds::open(self.game_sound, self.deafened);
+                self.open_game(Play::new(kind, started.handle, sounds), cx);
             }
             Update::GameOver { table, why } => {
                 let ends = self
@@ -684,7 +689,7 @@ impl Client {
             self.close_game(window, cx);
             return;
         }
-        match Play::hot_seat() {
+        match Play::hot_seat(play::GameSounds::open(self.game_sound, self.deafened)) {
             Ok(play) => {
                 self.trace(|| "game started pool hot-seat".into());
                 self.open_game(play, cx);
@@ -811,6 +816,12 @@ impl Client {
                 schatter_game::Event::Finished(text) => format!("game finished {}", cut(text, 256)),
                 schatter_game::Event::Stopped(why) => format!("game stopped {}", cut(why, 256)),
                 schatter_game::Event::Refused(why) => format!("game refused {}", cut(why, 256)),
+                schatter_game::Event::Sound(sound) => format!(
+                    "game sound {} {}{}",
+                    sound.kind.name(),
+                    sound.volume,
+                    if play.sounds.on() { "" } else { " off" }
+                ),
             });
         }
         if turn != self.play_turn {
@@ -952,6 +963,18 @@ impl Render for Client {
             .on_action(cx.listener(|this, _: &ToggleDeafen, _, cx| {
                 this.deafened = !this.deafened;
                 this.send(Cmd::SetDeafened(this.deafened));
+                if let Some(play) = &this.play {
+                    play.sounds.set_deafened(this.deafened);
+                }
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleGameSound, _, cx| {
+                this.game_sound = !this.game_sound;
+                if let Some(play) = &this.play {
+                    play.sounds.set_on(this.game_sound);
+                }
+                let on = this.game_sound;
+                this.trace(|| format!("game sounds {}", if on { "on" } else { "off" }));
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleGate, _, cx| {
@@ -1706,6 +1729,23 @@ impl Client {
                                 .child(SharedString::from(title)),
                         )
                         .child(
+                            button(
+                                "game-sound",
+                                if self.game_sound {
+                                    "Sound on"
+                                } else {
+                                    "Sound off"
+                                },
+                                !self.game_sound,
+                            )
+                            .text_size(px(12.))
+                            .on_click(cx.listener(
+                                |_, _: &ClickEvent, window, cx| {
+                                    window.dispatch_action(Box::new(ToggleGameSound), cx)
+                                },
+                            )),
+                        )
+                        .child(
                             button("close-game", "Close", false)
                                 .text_size(px(12.))
                                 .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
@@ -1869,6 +1909,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-p", TogglePool, None),
         KeyBinding::new("ctrl-shift-o", InvitePool, None),
         KeyBinding::new("ctrl-shift-g", JoinGame, None),
+        KeyBinding::new("ctrl-shift-k", ToggleGameSound, None),
         KeyBinding::new("tab", NextField, None),
         KeyBinding::new("ctrl-q", Quit, None),
     ]);

@@ -13,11 +13,11 @@ talking to the server, and five small crates of its own:
 | | |
 |---|---|
 | `src/` | the program: `ui.rs` the window, `net.rs` the thread with the connection, the call and the media, `store.rs` what is kept between runs, `stage.rs` the pictures of watched screens |
-| `crates/audio` | Opus, a mixer with a queue per voice, the sound card (or none) |
+| `crates/audio` | Opus, a mixer with a queue per voice and short clips played once, the sound card (or none, or playback alone) |
 | `crates/video` | H.264 in and out (OpenH264), a decoder guarded against hostile streams, screen capture (X11) |
 | `crates/input` | a text field for GPUI, after GPUI's own example |
 | `crates/gate` | what of the microphone is sent: a high-pass, noise suppression (RNNoise, compiled in), a voice gate and a level control; and the made-up sounds it is measured with |
-| `crates/game` | the game host: a game module (WebAssembly) in wasmi on a thread of its own, with fuel, a memory limit and the ends of `docs/design/games-proposal.md` §5.4; signing what a game sends and checking what arrives; pool, built from `../games/pool`, included as `modules/pool.wasm`. Over the server it is wired to a table (`src/net.rs`), at one window to a loopback |
+| `crates/game` | the game host: a game module (WebAssembly) in wasmi on a thread of its own, with fuel, a memory limit and the ends of `docs/design/games-proposal.md` §5.4; signing what a game sends and checking what arrives; the few sounds a game may ask for, made here (`cargo run -p schatter-game --example hear -- pool.wav` writes what a break sounds like); pool, built from `../games/pool`, included as `modules/pool.wasm`. Over the server it is wired to a table (`src/net.rs`), at one window to a loopback |
 
 ## Build and run
 
@@ -54,6 +54,7 @@ is taken out (`clean`). The voice bar has buttons for all three.
 | Ctrl+Shift+P | a game of pool for two at this window, or close it (in the game: the pointer aims, press and pull back to shoot, Escape lets go without shooting; ← → aim, ↑ ↓ or the wheel power, space shoots) |
 | Ctrl+Shift+O | invite this channel to a game of pool over the server, or close the game (and get up from its table) |
 | Ctrl+Shift+G | join the newest game someone invited to in this channel (or the button under the invitation) |
+| Ctrl+Shift+K | a game's sounds on or off (or the button above the game) |
 | Ctrl+Q | quit |
 
 Everything is also a button.

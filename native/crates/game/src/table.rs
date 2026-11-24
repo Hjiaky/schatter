@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use crate::runtime::{FRAME_AGAIN, FRAME_YOUR_TURN, Game, Output};
 use crate::seal::{self, Checker, Context, MAX_SEALED, Refused};
 use crate::shapes::Shape;
+use crate::sound::Sound;
 
 /// Commands and messages waiting for the game thread, at most.
 pub const QUEUE: usize = 256;
@@ -99,6 +100,9 @@ pub enum Event {
     Stopped(String),
     /// Something that arrived was not given to the game.
     Refused(String),
+    /// A sound to be heard, from the game that is shown (at one window,
+    /// both seats' games compute the same table; only one is heard).
+    Sound(Sound),
 }
 
 /// One table: the module, where it is played, who sits where, and which
@@ -388,15 +392,15 @@ impl Thread {
                         if let Some(p) = players.get_mut(to) {
                             let out = p.game.input(input.kind, input.x, input.y, input.key);
                             p.dirty = true;
-                            self.took(p, out, &context, &mut finished);
+                            self.took(p, out, &context, &mut finished, to == shown);
                         }
                     }
                     Cmd::Arrived { from, sealed } => match checker.open(&from, &sealed) {
                         Ok((seat, data)) => {
-                            for p in players.iter_mut() {
+                            for (at, p) in players.iter_mut().enumerate() {
                                 let out = p.game.message(seat, data);
                                 p.dirty = true;
-                                self.took(p, out, &context, &mut finished);
+                                self.took(p, out, &context, &mut finished, at == shown);
                             }
                         }
                         Err(gap @ Refused::Gap { .. }) => {
@@ -409,12 +413,12 @@ impl Thread {
             if last_frame.elapsed() >= FRAME {
                 last_frame = Instant::now();
                 let now_ms = started.elapsed().as_millis() as i64;
-                for p in players.iter_mut() {
+                for (at, p) in players.iter_mut().enumerate() {
                     if p.dirty || p.flags & FRAME_AGAIN != 0 {
                         p.dirty = false;
                         let out = p.game.frame(now_ms);
                         p.flags = out.flags;
-                        self.took(p, out, &context, &mut finished);
+                        self.took(p, out, &context, &mut finished, at == shown);
                     }
                 }
                 if let Some(at) = players.iter().position(|p| p.flags & FRAME_YOUR_TURN != 0) {
@@ -444,7 +448,14 @@ impl Thread {
         }
     }
 
-    fn took(&mut self, p: &mut Seat, out: Output, context: &Context, finished: &mut bool) {
+    fn took(
+        &mut self,
+        p: &mut Seat,
+        out: Output,
+        context: &Context,
+        finished: &mut bool,
+        heard: bool,
+    ) {
         if p.game.dead().is_some() {
             p.flags = 0;
         }
@@ -453,6 +464,11 @@ impl Thread {
         }
         for text in out.logs {
             self.event(Event::Log { seat: p.seat, text });
+        }
+        if heard {
+            for sound in out.sounds {
+                self.event(Event::Sound(sound));
+            }
         }
         if let Some(text) = out.finished
             && !*finished

@@ -233,16 +233,19 @@ fn two_game_threads_play_a_whole_game_over_a_loopback() {
     }
     let mut logs: [Vec<String>; 2] = Default::default();
     let mut finished: [Option<String>; 2] = Default::default();
+    let mut sounds = [0usize; 2];
     let mut rng = Lcg(11);
     let mut shots = 0;
     let collect = |handles: &[GameHandle],
                    logs: &mut [Vec<String>; 2],
-                   finished: &mut [Option<String>; 2]| {
+                   finished: &mut [Option<String>; 2],
+                   sounds: &mut [usize; 2]| {
         for (k, h) in handles.iter().enumerate() {
             for event in h.events() {
                 match event {
                     Event::Log { text, .. } => logs[k].push(text),
                     Event::Finished(text) => finished[k] = Some(text),
+                    Event::Sound(_) => sounds[k] += 1,
                     other => panic!("{other:?}"),
                 }
             }
@@ -253,7 +256,7 @@ fn two_game_threads_play_a_whole_game_over_a_loopback() {
         // Whoever's picture says it is their turn shoots.
         let mut turn = None;
         wait_for("someone's turn, or the end", || {
-            collect(&handles, &mut logs, &mut finished);
+            collect(&handles, &mut logs, &mut finished, &mut sounds);
             turn = handles
                 .iter()
                 .position(|h| h.newest().is_some_and(|p| p.your_turn));
@@ -284,7 +287,7 @@ fn two_game_threads_play_a_whole_game_over_a_loopback() {
         // Until that shot has settled at both.
         let want = format!("settled {shots} ");
         wait_for("the shot settled at both", || {
-            collect(&handles, &mut logs, &mut finished);
+            collect(&handles, &mut logs, &mut finished, &mut sounds);
             logs.iter().all(|l| l.iter().any(|t| t.starts_with(&want)))
         });
     }
@@ -294,5 +297,10 @@ fn two_game_threads_play_a_whole_game_over_a_loopback() {
     assert_eq!(finished[0], finished[1]);
     let end = finished[0].clone().unwrap();
     assert!(end.contains("wins") || end.contains("draw"), "{end}");
-    println!("{shots} shots; {end}; last {}", a.last().unwrap());
+    // Both heard the game: at least the cue at every shot.
+    assert!(sounds.iter().all(|n| *n >= shots), "{sounds:?}");
+    println!(
+        "{shots} shots; {end}; last {}; sounds {sounds:?}",
+        a.last().unwrap()
+    );
 }

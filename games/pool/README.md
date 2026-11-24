@@ -2,7 +2,7 @@
 
 Eight-ball for two as a Schatter game module
 (`docs/design/games-proposal.md`). Built for `wasm32-unknown-unknown` into a
-module of about 29 kB that the native client includes
+module of about 30 kB that the native client includes
 (`native/crates/game/modules/pool.wasm`):
 
 ```bash
@@ -89,6 +89,23 @@ each player with their group, the balls of it still on the table and the
 eight once it is theirs to play, "(you)" by this client's seat; the power,
 for whoever shoots; and the shot. The end says how: the eight down after
 the group, or potted early or on a foul by the other.
+
+## What it sounds like
+
+The host has a few sounds a game may name (`native/crates/game/src/sound.rs`);
+pool asks for them by what its table did, never as part of it:
+
+- the cue, when a shot is played: louder the harder it is;
+- for each frame, the hardest meeting of each kind in it: two balls coming
+  together (by their speed along the line of their centres), a ball into a
+  cushion (by its speed into it), a ball dropping into a pocket (by its
+  speed, never quieter than 0.3). Loudness goes by the square root of the
+  speed's part of the fastest a ball is struck, so that a soft touch is
+  still heard; nothing below 2 cm/s.
+
+A full break asks for some 20 sounds, most in its first second. Both
+players' tables are the same, so both hear the same. Nothing of this is
+in the state hash.
 
 ## Shots on the wire
 

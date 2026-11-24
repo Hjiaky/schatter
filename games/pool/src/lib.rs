@@ -33,6 +33,7 @@ mod abi {
         fn send(ptr: *const u8, len: usize) -> i32;
         fn log(ptr: *const u8, len: usize);
         fn finish(ptr: *const u8, len: usize);
+        fn sound(kind: i32, volume: i32);
     }
 
     struct Imports;
@@ -49,6 +50,9 @@ mod abi {
         }
         fn finish(&mut self, text: &str) {
             unsafe { finish(text.as_ptr(), text.len()) }
+        }
+        fn sound(&mut self, kind: i32, volume: i32) {
+            unsafe { sound(kind, volume) }
         }
     }
 

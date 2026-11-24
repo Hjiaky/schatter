@@ -15,6 +15,8 @@ struct Rec {
     draws: usize,
     /// The most bytes a frame's shapes took.
     most: usize,
+    /// Sounds asked for: kind and volume, and how many in the last frame.
+    sounds: Vec<(i32, i32)>,
 }
 
 impl Host for Rec {
@@ -31,6 +33,9 @@ impl Host for Rec {
     }
     fn finish(&mut self, text: &str) {
         self.finished.push(text.to_owned());
+    }
+    fn sound(&mut self, kind: i32, volume: i32) {
+        self.sounds.push((kind, volume));
     }
 }
 
@@ -412,5 +417,60 @@ fn the_guide_is_drawn_from_anywhere_at_every_angle() {
             g.frame(16, &mut h);
         }
         assert!(h.most < 12 * 1024, "{}", h.most);
+    }
+}
+
+#[test]
+fn a_break_klacks_the_same_on_both_sides_and_a_still_table_is_silent() {
+    let mut t = Table2::new();
+    t.settle();
+    assert!(
+        t.hosts.iter().all(|h| h.sounds.is_empty()),
+        "silence before"
+    );
+    let k = 0;
+    t.games[k].input(IN_KEY, 0, 0, KEY_UP, &mut t.hosts[k]);
+    t.games[k].input(IN_KEY, 0, 0, KEY_SPACE, &mut t.hosts[k]);
+    t.pump();
+    t.settle();
+    let heard = &t.hosts[0].sounds;
+    // The cue first, then balls on balls, cushions, maybe a pocket.
+    assert_eq!(heard.first().map(|s| s.0), Some(SOUND_CUE), "{heard:?}");
+    assert!(heard.iter().any(|s| s.0 == SOUND_BALL), "{heard:?}");
+    assert!(heard.iter().any(|s| s.0 == SOUND_CUSHION), "{heard:?}");
+    for (kind, volume) in heard {
+        assert!((1..=4).contains(kind), "{kind}");
+        assert!((1..=1000).contains(volume), "{volume}");
+    }
+    // A full break: its first klack is loud.
+    let first_ball = heard.iter().find(|s| s.0 == SOUND_BALL).unwrap();
+    assert!(first_ball.1 > 500, "{first_ball:?}");
+    // Both games computed the same table, so heard the same.
+    assert_eq!(t.hosts[0].sounds, t.hosts[1].sounds);
+    // Once it is still, nothing more.
+    let before = t.hosts[0].sounds.len();
+    for _ in 0..10 {
+        t.settle();
+    }
+    assert_eq!(t.hosts[0].sounds.len(), before);
+}
+
+#[test]
+fn a_frame_asks_for_few_sounds() {
+    // A break, frame by frame as a window draws it: at most one of each
+    // kind in a frame (the cue's comes with the shot).
+    let mut g = Box::new(Game::new());
+    let mut h = Rec::default();
+    g.start(2, 0);
+    g.frame(0, &mut h);
+    g.input(IN_KEY, 0, 0, KEY_SPACE, &mut h);
+    let shot = h.out.pop().unwrap();
+    g.message(0, &shot, &mut h);
+    let mut now = 0;
+    for _ in 0..2000 {
+        now += 16;
+        h.sounds.clear();
+        g.frame(now, &mut h);
+        assert!(h.sounds.len() <= 3, "{:?}", h.sounds);
     }
 }
