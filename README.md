@@ -251,6 +251,14 @@ node e2e/smoke.mjs
 The test runs `target/release/schatter` if there is one and the debug build
 otherwise; `SCHATTER_BIN` names another binary.
 
+A second, short browser test runs the same client against a server that
+lists fewer features, as an older server would, and checks that the client
+offers and asks for nothing such a server does not list:
+
+```bash
+node e2e/older.mjs
+```
+
 ## How it works
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) covers the identity model, the
