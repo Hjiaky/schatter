@@ -346,6 +346,10 @@ video (VP8 or H.264, the sharer's choice) and, where the browser can capture
 it, the screen's audio in stereo. The server forwards them like voice, with
 these differences:
 
+- **Who may share.** Sharing takes the `share` permission of the channel
+  and the `speak` one as well, and nobody silenced (timed out, muted by a
+  moderator, in a channel where they may only listen) can start a share;
+  a share ends when its owner is silenced.
 - **Opt-in.** Video is only sent to participants who asked to watch
   (`screen_watch`). Server bandwidth is bitrate × viewers, not × channel size.
   A watch ends with the share: the next share of the same person starts with

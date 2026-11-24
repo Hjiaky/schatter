@@ -42,7 +42,7 @@ fn frames() -> Vec<String> {
         r##"{{"seq":3,"id":"msg0000000000000001","channel":"c1","author":"{user}","content":"hi\nthere","meta":"{{\"reply\":\"x\"}}","ts":5,"at":6,"sig":"{sig}","edit":{{"ts":7,"sig":"{sig}"}},"reactions":[{{"e":"👍","n":2,"me":true}}],"ping":true,"files":[{{"id":"f","h":"h","n":"n"}}]}}"##
     );
     let voice = format!(
-        r##"{{"user":"{user}","channel":"v1","muted":false,"deafened":true,"screen":true,"gagged":true,"viewers":["{user}"]}}"##
+        r##"{{"user":"{user}","channel":"v1","muted":false,"deafened":true,"screen":true,"gagged":true,"listen_only":true,"viewers":["{user}"]}}"##
     );
     vec![
         format!(r##"{{"t":"challenge","v":1,"server":{server},"nonce":"abcd","sig":"{sig}"}}"##),

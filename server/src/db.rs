@@ -68,7 +68,9 @@ CREATE TABLE IF NOT EXISTS invites (
 
 /// Schema migrations, applied in order; `PRAGMA user_version` is the number
 /// of the last one applied. Only ever append: a script that has run
-/// somewhere is never changed. There is no way back through them. A binary
+/// somewhere is never changed. And only additive changes (new tables, new
+/// nullable or defaulted columns), so that what is kept means the same to
+/// every version that reads it. There is no way back through them. A binary
 /// refuses a database with a higher number than it knows (`migrate`), so
 /// going back to an older binary means putting back the copy the server
 /// made before it migrated (`backup_before_migration`), and losing what
