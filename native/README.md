@@ -106,6 +106,7 @@ cargo test --workspace          # crates and store; no display needed
 ./share-sound.sh                # a screen's sound and echo in a room, in a real PipeWire
 ./wayland.sh                    # sharing through the portal, and the window, under Wayland
 ./windows.sh                    # the Windows build under Wine
+./screens.sh                    # several monitors and twice the scale, on Xorg's dummy driver
 ```
 
 `e2e.sh` starts a real server, the real binary on a virtual display, and a

@@ -127,6 +127,15 @@ On Linux, with the real system services and no person:
   registered with a stand-in StatusNotifierWatcher on D-Bus, its menu read
   and clicked. A notification is clicked through a stand-in daemon.
 - `interop.sh`: the same with the web client in Chromium (20 checks).
+- A long call on a bad network (`SCHATTER_E2E_ROUGH_MINUTES`). The other
+  side loses one frame in ten and sends the rest up to 100 ms late, in
+  bursts. Over ten minutes the program played her at every one of 541
+  reports of her level, and sent its own voice every second.
+- `screens.sh`: Xorg on its dummy driver, with real RandR.
+  - Cut into two monitors, sharing offers both and captures each at its
+    size and place.
+  - At twice the scale the program's form is drawn twice as large (its
+    button covers 4.02 times the pixels).
 - `share-sound.sh`, in a real PipeWire session:
   - another program's tone comes out of the share's sink;
   - the whole program shares its screen with that sound, and the other
@@ -139,7 +148,8 @@ On Linux, with the real system services and no person:
     the PipeWire stream it is handed, every pixel as sent. A stand-in takes
     the compositor's place, since a compositor needs a GPU to hand the
     portal a screen.
-  - its window is drawn as a Wayland client into a headless Sway.
+  - its window is drawn as a native Wayland client (no X) into a headless
+    Sway, read back with grim.
 - `windows.sh`: the Windows build under Wine.
   - Every crate's tests and the program's own pass.
   - GDI captures a painted window as the whole screen and as that window.
@@ -149,13 +159,14 @@ On Linux, with the real system services and no person:
 ## Not tried
 
 - **On a real desktop, by a person:** a GPU (everything was drawn by
-  Vulkan on the CPU), a compositor's own screen-cast backend, several
-  monitors, HiDPI, input methods, and keyboards other than the one
-  `xdotool` types.
+  Vulkan on the CPU), a compositor's own screen-cast backend (it needs a
+  GPU), input methods, and keyboards other than the one `xdotool` types.
 - **Windows itself.** Under Wine, the window is not drawn, because GPUI
   draws through a DirectComposition swap chain, which Wine 9 stubs. The
   screen's sound (WASAPI's loopback) is refused by Wine; `tests/loopback.rs`
-  is for a real Windows. The installer was built, never run.
+  is for a real Windows. The Windows CI job is written to do the rest on a
+  real Windows: start the program and read its window back, then install
+  with the installer, start the installed program and uninstall.
 - **A real room and a real voice.** The echo canceller and the voice gate
   ran on sound played by programs, not on a person with speakers and a
   microphone. The gate was measured on made-up speech and noise and on
@@ -169,9 +180,11 @@ On Linux, with the real system services and no person:
   nothing is sent. The frame after a pause is stamped with when it was
   spoken (`core/tests/voice.rs`). How a browser's jitter buffer takes many
   such pauses in an hour's call was not measured.
-- **Long calls** (the longest in a test is under a minute), and **a bad
-  network** (everything ran on one machine without loss).
-- **The workflow** `.github/workflows/native.yml` has never run, nor have
-  the AppImage and the installer it makes been started.
+- **A bad network both ways.** The loss and lateness were made on the
+  other side's way in; the program's own sending only ran without loss.
+- **The workflow** `.github/workflows/native.yml` has never run: GitHub
+  starts it by hand only once it is on the default branch, or with a tag
+  `native-v0.1.0-rc.2`. Everything it runs on Linux ran here; its Windows
+  job has not run anywhere.
 
 `docs/testing.md` → "The native client" is the list to go through by hand.
