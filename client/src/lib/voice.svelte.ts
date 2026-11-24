@@ -872,7 +872,11 @@ export class Voice {
     this.syncMonitor();
   }
 
-  /** Called when the push-to-talk / voice-activity mode changed. */
+  /**
+   * Sets the microphone's track and the gate to what holds now. Called after anything that
+   * decides it: muting, the way of talking and its key, being silenced, a sound that plays,
+   * a microphone that was fetched anew.
+   */
   applyGate(): void {
     const mic = this.mic;
     if (!mic) return;

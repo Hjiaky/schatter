@@ -127,7 +127,7 @@ export class Gate {
     this.hold = 0.3;
     /** `gate`: pass sound only while speech is detected. `open`: pass everything. `closed`: pass nothing. */
     this.mode = 'gate';
-    /** Speech is detected right now (in either mode). */
+    /** Speech is detected right now, whatever the mode. */
     this.open = false;
     this.db = SILENT_DB;
     this.quiet = 0;
