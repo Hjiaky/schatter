@@ -204,6 +204,7 @@ export type Action =
   | { k: 'channel_update'; id: string; name?: string; topic?: string; position?: number }
   | { k: 'acl_set'; channel: string; perm: Perm; subjects: string[] | null }
   | { k: 'group_create'; name: string; color?: string }
+  /** Not sent from here, where a group is made and deleted but not renamed; another client may, and the audit log reads it. */
   | { k: 'group_update'; id: string; name?: string; color?: string }
   | { k: 'group_delete'; id: string }
   | { k: 'group_member'; group: string; user: string; on: boolean }
