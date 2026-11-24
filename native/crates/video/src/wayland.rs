@@ -163,11 +163,11 @@ fn stream(
     stop: &Arc<AtomicBool>,
 ) -> Result<(), String> {
     pw::init();
-    let mainloop = pw::main_loop::MainLoop::new(None).map_err(|e| e.to_string())?;
-    let context = pw::context::Context::new(&mainloop).map_err(|e| e.to_string())?;
-    let core = context.connect_fd(fd, None).map_err(|e| e.to_string())?;
-    let stream = pw::stream::Stream::new(
-        &core,
+    let mainloop = pw::main_loop::MainLoopRc::new(None).map_err(|e| e.to_string())?;
+    let context = pw::context::ContextRc::new(&mainloop, None).map_err(|e| e.to_string())?;
+    let core = context.connect_fd_rc(fd, None).map_err(|e| e.to_string())?;
+    let stream = pw::stream::StreamRc::new(
+        core.clone(),
         "schatter-share",
         pw::properties::properties! {
             *pw::keys::MEDIA_TYPE => "Video",

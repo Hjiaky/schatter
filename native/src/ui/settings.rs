@@ -148,7 +148,7 @@ impl Client {
             let Ok(Ok(Some(path))) = picked.await else {
                 return;
             };
-            let written = std::fs::write(&path, text).map_err(|e| e.to_string());
+            let written = crate::store::write_private(&path, text.as_bytes());
             let _ = this.update(cx, |this, cx| {
                 if let Err(e) = written {
                     this.say_notice(e);

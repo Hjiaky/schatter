@@ -37,6 +37,10 @@ struct IdentityFile {
     name: String,
 }
 
+/// The longest name a server takes (the server's and the web client's
+/// `MAX_NAME_LEN`), in characters.
+const MAX_NAME_LEN: usize = 32;
+
 /// Longest identity file read: far more than one ever has.
 const MAX_FILE_LEN: usize = 4096;
 
@@ -103,7 +107,20 @@ impl Identity {
         if file.kind != "schatter-identity" || file.v != 1 {
             return Err(Error::Identity("not an identity file of version 1"));
         }
-        Self::from_secret_hex(&file.secret, &file.name)
+        // A name no server would take is left out, as the web client does:
+        // the one in use stays.
+        let name = file
+            .name
+            .split(|c: char| c.is_whitespace() || c.is_control())
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let name = if name.chars().count() > MAX_NAME_LEN {
+            ""
+        } else {
+            &name
+        };
+        Self::from_secret_hex(&file.secret, name)
     }
 }
 
@@ -144,6 +161,23 @@ mod tests {
             id.id(),
             "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
         );
+    }
+
+    #[test]
+    fn a_name_no_server_takes_is_left_out() {
+        let with = |name: &str| {
+            let file = serde_json::json!({
+                "type": "schatter-identity",
+                "v": 1,
+                "secret": "0101010101010101010101010101010101010101010101010101010101010101",
+                "name": name,
+            });
+            Identity::import(&file.to_string()).unwrap().name
+        };
+        assert_eq!(with("  Mo \n\u{7}Li  "), "Mo Li");
+        assert_eq!(with(&"x".repeat(32)), "x".repeat(32));
+        assert_eq!(with(&"x".repeat(33)), "");
+        assert_eq!(with(" \t\u{0} "), "");
     }
 
     #[test]
