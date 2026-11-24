@@ -24,7 +24,7 @@ use crate::address::Address;
 use crate::error::{Error, Result, brief};
 use crate::identity::{Identity, random_hex};
 use crate::verify;
-use crate::wire::{Action, Frame, Ready, Request};
+use crate::wire::{Action, Frame, MAX_POKE_TEXT, Ready, Request};
 
 /// How to connect.
 #[derive(Debug, Clone)]
@@ -378,6 +378,28 @@ impl Handle {
         .await
     }
 
+    /// Asks `to` for their attention, with a line of text that may be
+    /// empty; returns the poke's id, which the server confirms with
+    /// `poked` or refuses with an `error` that refers to it.
+    pub async fn poke(&self, to: &str, text: &str) -> Result<String> {
+        check_line(to)?;
+        if !poke_text_ok(text) {
+            return Err(Error::Invalid("a poke longer than a line"));
+        }
+        let id = new_id()?;
+        let ts = now_ms();
+        let payload = proto::poke_payload(self.server_id(), to, &id, ts, text);
+        self.request(Request::Poke {
+            to: to.to_owned(),
+            id: id.clone(),
+            ts,
+            text: text.to_owned(),
+            sig: self.shared.identity.sign(&payload),
+        })
+        .await?;
+        Ok(id)
+    }
+
     /// Deletes a message: one's own, or as a moderator.
     pub async fn delete(&self, channel: &str, id: &str) -> Result<()> {
         check_line(channel)?;
@@ -537,6 +559,16 @@ fn check_line(field: &str) -> Result<()> {
     Ok(())
 }
 
+/// What a poke may say, as the server holds senders to it: one line of at
+/// most [`MAX_POKE_TEXT`] characters, with nothing that turns it around.
+fn poke_text_ok(text: &str) -> bool {
+    text.chars().count() <= MAX_POKE_TEXT
+        && !text.chars().any(|c| {
+            c.is_control()
+                || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+        })
+}
+
 fn refused(code: String, message: String) -> Error {
     Error::Refused {
         code: brief(&code, 64),
@@ -631,7 +663,7 @@ async fn run(
                     Ok(Frame::Unknown) => continue,
                     Ok(frame) => {
                         unreadable = 0;
-                        check(&shared.server_id, frame, now_ms())
+                        check(&shared.server_id, shared.identity.id(), frame, now_ms())
                     }
                     Err(why) => {
                         unreadable += 1;
@@ -680,8 +712,27 @@ async fn write(
 
 /// Checks the signatures a frame carries and says so in it; what is passed
 /// on as someone's without their signature is not passed on.
-fn check(server_id: &str, mut frame: Frame, now: i64) -> Event {
+fn check(server_id: &str, me: &str, mut frame: Frame, now: i64) -> Event {
     match &mut frame {
+        Frame::Poke {
+            from,
+            id,
+            ts,
+            text,
+            sig,
+        } => {
+            if !verify::poke(server_id, me, from, id, *ts, text, sig) {
+                return Event::Forged {
+                    what: "poke",
+                    user: brief(from, 64),
+                };
+            }
+            // Signed, and still not what a sender may say: a poke is shown
+            // on its own, as one short line.
+            if !poke_text_ok(text) {
+                return Event::Unreadable("a poke longer than a line".into());
+            }
+        }
         // An ephemeral message is only someone's words, so one they did not
         // sign is dropped; and only of now, so one from another time is
         // too: a server must not be able to hand out an old one again.

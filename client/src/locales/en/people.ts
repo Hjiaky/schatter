@@ -41,6 +41,17 @@ export default {
   'people.kick': 'Kick…',
   'people.ban': 'Ban…',
 
+  'people.poke': 'Poke',
+  'people.poke.placeholder': 'Say why (optional)',
+  'people.poke.send': 'Poke',
+  'people.poke.sent': 'You poked {name}.',
+  'people.poke.badText': 'A poke is one line, without characters that turn the text around.',
+  'people.poke.failed': 'Could not poke {name}: {reason}',
+  'people.poke.title': '{name} pokes you · {server}',
+  'people.poke.titleHere': '{name} pokes you',
+  'people.poke.titleOn': '{name} pokes you on {server}',
+  'people.poke.noText': 'Someone wants your attention.',
+
   'people.soundboard': 'Soundboard',
   'people.soundboardVolume': 'Soundboard volume',
   'people.closeSoundboard': 'Close the soundboard',

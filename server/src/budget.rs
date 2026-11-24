@@ -100,6 +100,8 @@ pub struct Budgets {
     pub actions: TokenBucket,
     pub reactions: TokenBucket,
     pub new_dms: TokenBucket,
+    /// Pokes: each one rings on someone else's devices.
+    pub pokes: TokenBucket,
     /// Bytes of ephemeral messages handed on, counted once for every
     /// connection they go to: nothing of them is stored, but each costs
     /// the server what it sends out.
@@ -136,6 +138,11 @@ impl Budgets {
             reactions: TokenBucket::new(20.0, 2.0),
             // Five new conversations, then one more every two minutes.
             new_dms: TokenBucket::new(5.0, 1.0 / 120.0),
+            // Three in a row, then one every twenty seconds: enough to
+            // reach someone who did not hear the first, too little to make
+            // a noise of it. Whoever is poked by someone they do not want
+            // to hear from blocks them.
+            pokes: TokenBucket::new(3.0, 1.0 / 20.0),
             // 512 MB at once (8 MB of files to 64 connections), then
             // 256 kB a second, which is about 900 MB an hour.
             relay: TokenBucket::new(512.0 * 1024.0 * 1024.0, 256.0 * 1024.0),
@@ -162,6 +169,7 @@ impl Budgets {
             &self.actions,
             &self.reactions,
             &self.new_dms,
+            &self.pokes,
             &self.relay,
             &self.reads,
             &self.logins,

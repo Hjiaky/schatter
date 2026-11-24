@@ -33,7 +33,7 @@ pub const MAX_FRAME_LEN: usize = MAX_AVATAR_LEN / 3 * 4 + 4096;
 /// any age. One tag per capability that ships by itself.
 pub const FEATURES: &[&str] = &[
     "msg2", "act", "mod", "edit", "reply", "react", "read", "mention", "acl", "dm", "presence",
-    "avatar", "sound", "files", "codecs", "archive", "eph",
+    "avatar", "sound", "files", "codecs", "archive", "eph", "poke",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -79,6 +79,8 @@ pub const MAX_TIMEOUT_MS: i64 = 28 * 24 * 3600 * 1000;
 /// moderator's clock, which may run ahead of the server's.
 pub const TIMEOUT_SLACK_MS: i64 = 3600 * 1000;
 pub const MAX_REASON_LEN: usize = 200;
+/// Characters of the line a poke may carry.
+pub const MAX_POKE_LEN: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -726,6 +728,17 @@ pub enum ClientMsg {
         user: String,
         on: bool,
     },
+    /// Ask `to`, who is online, for their attention, with a line of text
+    /// that may be empty. Nothing is kept. `sig` is over
+    /// [`crate::auth::poke_payload`]. Answered with `poked`.
+    Poke {
+        to: String,
+        id: String,
+        ts: i64,
+        #[serde(default)]
+        text: String,
+        sig: String,
+    },
     /// Who may start a conversation with me: `everyone` or `nobody`.
     DmPolicy {
         allow: String,
@@ -1105,6 +1118,19 @@ pub enum ServerMsg {
     /// side is told with the first message.
     Dm {
         dm: Dm,
+    },
+    /// Someone asks for the receiving user's attention. `sig` is by
+    /// `from` over [`crate::auth::poke_payload`], naming the receiver.
+    Poke {
+        from: String,
+        id: String,
+        ts: i64,
+        text: String,
+        sig: String,
+    },
+    /// The poke with this id was passed on to every device of its receiver.
+    Poked {
+        id: String,
     },
     /// The user's own block list or conversation setting changed.
     DmSettings {

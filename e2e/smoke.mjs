@@ -698,6 +698,19 @@ try {
   for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
   step('a direct message reaches the other person; a third who is connected is sent nothing of it and shown nothing of it');
 
+  // A poke.
+  await gus.getByTestId(`member-${oliviaId}`).click();
+  await gus.getByTestId('member-poke').click();
+  await gus.getByTestId('poke-text').fill('The boat is here.');
+  await gus.getByTestId('poke-send').click();
+  const poke = olivia.getByTestId('poke');
+  await poke.filter({ hasText: 'Gus pokes you' }).getByTestId('poke-message').filter({ hasText: 'The boat is here.' }).waitFor();
+  if ((await gus.getByTestId('poke').count()) !== 0) throw new Error('the one who poked is shown the poke');
+  await shot(olivia, 'poke');
+  await poke.getByTestId('poke-dismiss').click();
+  await poke.waitFor({ state: 'detached' });
+  step('a poke reaches the one it is for, with its line, until dismissed');
+
   // --- an ephemeral message -------------------------------------------------
   // Text and a file large enough to go in pieces, to whoever is here, kept by nobody.
   const secret = randomBytes(300 * 1024);

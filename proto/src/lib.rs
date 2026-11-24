@@ -94,6 +94,13 @@ pub fn act_payload(server_id: &str, id: &str, ts: i64, act: &str) -> String {
     format!("schatter-act-v1\n{server_id}\n{id}\n{ts}\n{act}")
 }
 
+/// A poke: the sender asks `to` for their attention, once, on this server,
+/// with a line of text that may be empty. Naming `to` keeps a server from
+/// handing one person's poke to another.
+pub fn poke_payload(server_id: &str, to: &str, id: &str, ts: i64, text: &str) -> String {
+    format!("schatter-poke-v1\n{server_id}\n{to}\n{id}\n{ts}\n{text}")
+}
+
 /// Hex digits in the id of a direct-message channel.
 pub const DM_CHANNEL_ID_LEN: usize = 24;
 

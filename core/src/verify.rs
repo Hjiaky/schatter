@@ -1,4 +1,4 @@
-//! Who said what. Every message, edit, reaction, deletion and action
+//! Who said what. Every message, edit, reaction, poke, deletion and action
 //! carries its maker's signature; these check them. A [`crate::Session`]
 //! does so for everything that passes through it.
 
@@ -64,6 +64,19 @@ pub fn reaction_item(server_id: &str, channel: &str, id: &str, r: &Reaction) -> 
     reaction(
         server_id, channel, id, &r.user, &r.emoji, true, r.ts, &r.sig,
     )
+}
+
+/// Whether `from` signed this poke, for `to` and nobody else.
+pub fn poke(
+    server_id: &str,
+    to: &str,
+    from: &str,
+    id: &str,
+    ts: i64,
+    text: &str,
+    sig: &str,
+) -> bool {
+    proto::verify(from, &proto::poke_payload(server_id, to, id, ts, text), sig)
 }
 
 /// Whether `by` signed the deletion of this message.
