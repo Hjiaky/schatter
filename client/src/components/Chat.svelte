@@ -126,6 +126,8 @@
   let replyTo = $state<UiMessage | null>(null);
   let editing = $state<UiMessage | null>(null);
   let pickerFor = $state<UiMessage | null>(null);
+  /** The button the emoji picker was opened with. */
+  let pickerOpener = $state<HTMLElement | null>(null);
   let marked = $state<string | null>(null);
   let beforeEdit = '';
   /** Whether a reply also pings the person it answers. */
@@ -249,6 +251,13 @@
     editing = null;
     draft = beforeEdit;
     picks = picksBeforeEdit;
+  }
+
+  /** Opens the emoji picker for a message; the button that opened it puts it away again. */
+  function togglePicker(m: UiMessage, button: HTMLElement) {
+    const again = pickerFor?.id === m.id && pickerOpener === button;
+    pickerFor = again ? null : m;
+    pickerOpener = again ? null : button;
   }
 
   // An edit the server refused comes back into the composer, with what was typed.
@@ -671,7 +680,7 @@
                 </button>
               {/each}
               {#if canReact && conn.has('react')}
-                <button class="chip rides add" aria-label={t('chat.reactionAdd')} data-testid="reaction-add" onclick={() => (pickerFor = m)}>
+                <button class="chip rides add" aria-label={t('chat.reactionAdd')} data-testid="reaction-add" onclick={(e) => togglePicker(m, e.currentTarget)}>
                   <Icon name="smile" size={14} />
                 </button>
               {/if}
@@ -685,7 +694,7 @@
           {#if !m.pending && !m.failed}
             <div class="tools toolbar rides" class:open={pickerFor?.id === m.id}>
               {#if canReact && conn.has('react')}
-                <button class="icon-btn" aria-label={t('chat.reactionAdd')} data-testid="message-react" onclick={() => (pickerFor = m)}>
+                <button class="icon-btn" aria-label={t('chat.reactionAdd')} data-testid="message-react" onclick={(e) => togglePicker(m, e.currentTarget)}>
                   <Icon name="smile" size={16} />
                 </button>
               {/if}
@@ -727,6 +736,7 @@
 {#if pickerFor}
   {@const target = pickerFor}
   <EmojiPicker
+    opener={pickerOpener}
     onclose={() => (pickerFor = null)}
     onpick={(emoji) => {
       // Picking one that is already ours does nothing rather than removing it.
