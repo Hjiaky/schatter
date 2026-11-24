@@ -515,8 +515,6 @@ export class ServerConn {
     return features.includes('msg2') || !['reply', 'mention', 'files'].includes(feature);
   }
 
-  // ---------------------------------------------------------------- lifecycle
-
   connect(): void {
     if (this.disposed) return;
     this.clearTimer();
@@ -638,8 +636,6 @@ export class ServerConn {
     this.hooks.onDisconnected(this);
   }
 
-  // ------------------------------------------------------------------ sending
-
   get connected(): boolean {
     return this.phase === 'ready' && this.ws?.readyState === WebSocket.OPEN;
   }
@@ -660,8 +656,6 @@ export class ServerConn {
       return false;
     }
   }
-
-  // ----------------------------------------------------------------- receiving
 
   private handle(msg: ServerMsg): void {
     if (this.phase === 'hello') {
@@ -1163,8 +1157,6 @@ export class ServerConn {
     if (!resync) this.hooks.onReady(this);
   }
 
-  // ------------------------------------------------------------------ messages
-
   private toUi(m: Message, verified: boolean | null = null): UiMessage {
     this.wantName(m.author);
     const meta = decodeMeta(m.meta);
@@ -1440,8 +1432,6 @@ export class ServerConn {
       }, SEND_TIMEOUT_MS),
     );
   }
-
-  // ------------------------------------------------------------------- files
 
   /** Address of a file; `name` is only for the browser's "save as". */
   fileUrl(hash: string, name: string): string {
@@ -1721,8 +1711,6 @@ export class ServerConn {
     this.sendTimers.clear();
   }
 
-  // ----------------------------------------------------------- who reacted
-
   /**
    * The view says which messages with unchecked reaction counts are on screen, the most
    * important first. Their signed reactions are fetched one message after the other and counted
@@ -1845,8 +1833,6 @@ export class ServerConn {
     }
   }
 
-  // ------------------------------------------------------- signature checking
-
   private queueVerify(channel: string, id: string): void {
     this.verifyQueue.push({ channel, id });
     this.scheduleVerify();
@@ -1893,8 +1879,6 @@ export class ServerConn {
     }
   }
 
-  // --------------------------------------------------------------- read state
-
   private get readKey(): string {
     return `schatter.read.${this.info?.id ?? this.base}`;
   }
@@ -1932,8 +1916,6 @@ export class ServerConn {
     this.ensureHistory(channelId);
     if (this.hooks.isViewing(this, channelId)) this.markRead(channelId);
   }
-
-  // ------------------------------------------------------------------ actions
 
   setName(name: string): void {
     this.send({ t: 'set_name', name });
@@ -2051,8 +2033,6 @@ export class ServerConn {
     this.act({ k: 'role', user, role }, { t: 'set_role', user, role });
   }
 
-  // --------------------------------------------------------------- moderation
-
   /** Whether the actor really signed this entry; null if it carries no signature. */
   private verifyAudit(serverId: string, e: AuditEntry): boolean | null {
     if (e.sig !== null) return verify(e.actor, actPayload(serverId, e.id, e.ts, e.act), e.sig);
@@ -2137,8 +2117,6 @@ export class ServerConn {
     this.send({ t: 'member_info', user });
   }
 
-  // ---------------------------------------------------------- direct messages
-
   /** Show the conversation with a member, starting it if there is none. */
   openDm(user: string): void {
     const existing = this.channels.find((c) => c.kind === 'dm' && c.peer === user);
@@ -2167,8 +2145,6 @@ export class ServerConn {
   setDmOpen(open: boolean): void {
     this.send({ t: 'dm_policy', allow: open ? 'everyone' : 'nobody' });
   }
-
-  // ------------------------------------------------- channels, lists, groups
 
   updateChannel(id: string, change: { name?: string; topic?: string; position?: number }): void {
     this.act({ k: 'channel_update', id, ...change });

@@ -3,8 +3,6 @@
  * like is decided here, once. docs/design/identity.md, section 8.
  */
 
-/* ---- controls ---------------------------------------------------------- */
-
 .btn {
   display: inline-flex;
   align-items: center;
@@ -153,8 +151,6 @@
   min-width: 0;
 }
 
-/* ---- floating surfaces -------------------------------------------------- */
-
 /* Whatever floats over the page looks the same: one corner, a hairline ring
    and a shadow. Dark themes are held by the ring, light ones by the shadow.
    A menu stands on the tone of a control; a float that holds controls of its
@@ -200,8 +196,6 @@
 .menu-item.danger {
   color: var(--danger);
 }
-
-/* ---- small parts --------------------------------------------------------- */
 
 /* How many: unread mentions on a server or a channel. */
 .count {
@@ -314,8 +308,6 @@
   color: var(--text);
 }
 
-/* ---- edge controls ------------------------------------------------------- */
-
 /* A small control that belongs to something rides its edge: centred on the
    edge, solid, and cut out of what lies behind it by a ring in that colour. Where it
    sits is the component's business; --ground names what is behind it where
@@ -329,8 +321,6 @@
 .toolbar.rides {
   box-shadow: 0 0 0 1px var(--ring);
 }
-
-/* ---- explained terms ----------------------------------------------------- */
 
 /* A word that needs explaining (components/Term.svelte): a dotted line under
    it, and its explanation on hover, on keyboard focus and on tap. */

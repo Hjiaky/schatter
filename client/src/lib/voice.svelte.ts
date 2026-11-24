@@ -398,8 +398,6 @@ export class Voice {
     return this.conn === conn && this.channelId === channelId && this.status !== 'idle';
   }
 
-  // -------------------------------------------------------------------- public
-
   async join(conn: ServerConn, channelId: string): Promise<void> {
     if (this.isIn(conn, channelId) && this.status !== 'failed') return;
     this.rejoinUsed = false;
@@ -478,8 +476,6 @@ export class Voice {
     r.el.volume = Math.min(1, v);
     r.el.muted = this.deafened;
   }
-
-  // ------------------------------------------------------------ screen sharing
 
   /** How our screen is captured and sent, within what the server of this call passes on. */
   get screenProfile(): ScreenProfile {
@@ -902,8 +898,8 @@ export class Voice {
     }
   }
 
-  // ------------------------------------------------------- connection callbacks
-
+  // From here to `onConnRemoved`: what a server connection tells about voice. The app passes
+  // it on (`ConnHooks` in server.svelte.ts), for every server; all but the one of this call is dropped.
   onAnswer(conn: ServerConn, sdp: string): void {
     if (conn !== this.conn || !this.pc) return;
     const pc = this.pc;
@@ -1062,8 +1058,6 @@ export class Voice {
   onConnRemoved(conn: ServerConn): void {
     if (conn === this.conn) this.leave();
   }
-
-  // ------------------------------------------------------------------ internals
 
   private async start(conn: ServerConn, channelId: string, staleCloses = 0): Promise<void> {
     if (!this.supported) {
@@ -1602,8 +1596,6 @@ export class Voice {
     this.pttDown = down;
     this.applyGate();
   }
-
-  // --------------------------------------------------------------------- audio
 
   private ensureContext(): AudioContext | null {
     if (!this.ctx) {
