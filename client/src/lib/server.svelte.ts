@@ -1331,6 +1331,10 @@ export class ServerConn {
 
   /** Load one more page of older messages. */
   loadOlder(channelId: string): void {
+    // ponytail: a page that was loaded stays loaded, and on the page: reading far back in a
+    // channel holds every message passed on the way, fifty a page, until the channel is left
+    // by a jump or the connection is made anew. The way up is to let go of the newest pages
+    // while old ones are read and to set `moreAfter`, which `loadNewer` already fills again.
     const log = this.logs[channelId];
     if (!log || !log.loaded || log.loading || !log.more) return;
     const first = log.items.find((x) => !x.pending && !x.failed);
@@ -1451,8 +1455,12 @@ export class ServerConn {
     return new Blob([bytes], { type: pictureType(bytes) });
   }
 
-  /** A checked `blob:` address of a thumbnail, kept while connected: thumbnails are small and shown again and again. */
+  /** A checked `blob:` address of a thumbnail, fetched and checked once: thumbnails are small and shown again and again. */
   checkedUrl(hash: string, name: string): Promise<string> {
+    // ponytail: never let go of. Every thumbnail seen stays in memory until the page is closed,
+    // also after the connection ended: up to 64 KB each as this app makes them, and whatever
+    // another client chose to call a thumbnail. The way up is to revoke the address when the
+    // last message that shows it is no longer loaded, and to refuse a thumbnail above a size.
     let p = this.checked.get(hash);
     if (!p) {
       p = this.checkedBlob(hash, name).then((blob) => URL.createObjectURL(blob));

@@ -33,6 +33,10 @@
 
   // While someone's card is open, how they are connected is asked for anew
   // every few seconds, and the clock the durations are counted from ticks.
+  // ponytail: asked, not told. A request every four seconds for as long as the card stays
+  // open, whether or not anything changed; one card is open at a time, so that is what one
+  // window costs the server. The way up is for the server to send `presence` again to
+  // whoever asked, when it changes, and for this to ask once.
   let now = $state(Date.now());
   $effect(() => {
     const user = openFor;

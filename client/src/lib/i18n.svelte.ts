@@ -15,6 +15,9 @@ export const LOCALES = [
 ] as const;
 export type Locale = (typeof LOCALES)[number]['id'];
 
+// ponytail: every language is part of the first load, some 40 KB of text each before it is
+// compressed, though a person reads one. Fine for two. With many, the way up is to load the
+// chosen one by itself and to keep only English in the page, which `t` falls back to.
 const TABLES: Record<Locale, Record<Key, string>> = { en, de };
 const isLocale = (v: unknown): v is Locale => LOCALES.some((l) => l.id === v);
 
