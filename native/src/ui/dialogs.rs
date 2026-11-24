@@ -931,6 +931,10 @@ impl Client {
                 let user = user.clone();
                 self.volume_menu(&user, cx)
             }
+            MenuKind::Games(key) => {
+                let key = key.clone();
+                self.games_menu(&key, cx)
+            }
         }
     }
 
@@ -2410,6 +2414,29 @@ impl Client {
                 ),
             cx,
         ));
+        // Tables for games: the owner and admins, where the server lets them
+        // be switched (`table_switch`), as in the web client.
+        let tables = self
+            .server(&key)
+            .filter(|s| s.can_manage() && s.has("table_switch"))
+            .map(|s| s.has("table"));
+        if let Some(on) = tables {
+            let k = key.clone();
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(S1)
+                    .child(
+                        parts::check("tables-switch", t("dialogs.serverSettings.tables"), on, cx)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.act(&k, Action::Tables { on: !on }, Acting::Other);
+                                cx.notify();
+                            })),
+                    )
+                    .child(parts::hint(t("dialogs.serverSettings.tablesNote"), cx)),
+            );
+        }
         if has_sound {
             let mut row = div().flex().gap(S4);
             for (i, label) in [

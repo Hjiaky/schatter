@@ -1257,6 +1257,7 @@ impl Client {
         let Some((key, channel)) = self.rows_for.clone() else {
             return div().into_any_element();
         };
+        let games = self.games_button(&key, cx);
         let Some(s) = self.server(&key) else {
             return div().into_any_element();
         };
@@ -1324,6 +1325,7 @@ impl Client {
                     .text_ellipsis()
                     .child(SharedString::from(topic)),
             )
+            .child(games)
             .child(
                 parts::icon_btn("members-toggle", "users", false, cx)
                     .tooltip(tip(t("chat.members.toggle")))

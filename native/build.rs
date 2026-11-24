@@ -78,8 +78,19 @@ fn icons(here: &Path, out_dir: &Path) {
             .find("} as const")
             .expect("the end of the paths");
     let mut out = String::from("pub static ICONS: &[(&str, &str)] = &[\n");
+    // One icon to a line, `name: 'path',`; or, where the path is long, the
+    // name on a line and the path on the next, as the formatter puts it.
+    let mut lines = Vec::new();
+    let mut named: Option<String> = None;
     for line in text[start..end].lines().skip(1) {
         let line = line.trim();
+        match named.take() {
+            Some(name) if line.starts_with('\'') => lines.push(format!("{name} {line}")),
+            _ if line.ends_with(':') && !line.contains(' ') => named = Some(line.to_owned()),
+            _ => lines.push(line.to_owned()),
+        }
+    }
+    for line in &lines {
         let Some((name, path)) = line.split_once(": '") else {
             continue;
         };

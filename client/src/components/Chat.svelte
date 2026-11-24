@@ -28,6 +28,7 @@
   import Icon from './Icon.svelte';
   import Attachments from './Attachments.svelte';
   import GameInvite from './GameInvite.svelte';
+  import GameMenu from './GameMenu.svelte';
   import Ephemeral from './Ephemeral.svelte';
   import ScreenStage from './ScreenStage.svelte';
   import T from './T.svelte';
@@ -667,6 +668,7 @@
     <span class="glyph">{dm ? '@' : '#'}</span>{conn.channelLabel(channel)}
     {#if channel.topic}<span class="topic" data-testid="topic">{channel.topic}</span>{/if}
   </h1>
+  {#if channel.kind !== 'voice'}<GameMenu {conn} {channel} />{/if}
   <button
     class="icon-btn members-toggle"
     aria-label={t('chat.members.toggle')}

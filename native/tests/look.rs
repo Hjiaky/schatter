@@ -458,6 +458,41 @@ async fn the_window_with_something_in_it() {
     click(367, 500);
     app.expect("the sound gone", |l| l.trim_end() == "TRACE sounds")
         .await;
+
+    // Games, all behind the button in the channel's header: Mo, an admin,
+    // is told tables are off and switches them on from there.
+    xdotool(&["key", "Escape"]);
+    let games = || click(1204, 104);
+    games();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("look-20-games");
+    click(1010, 233);
+    app.expect("tables on", |l| l == "TRACE tables on").await;
+    // Now it invites the channel, and plays at this window.
+    games();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("look-21-games-on");
+    click(1057, 211);
+    app.expect("a game from the button", |l| {
+        l == "TRACE game started pool hot-seat"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    screenshot("look-21b-game");
+    // With a game on, the button offers its sounds and closing it; the
+    // game's panel narrows the chat, and the button moves with its header.
+    let games_now = || click(700, 104);
+    games_now();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("look-22-game-menu");
+    click(576, 175);
+    app.expect("its sounds off", |l| l == "TRACE game sounds off")
+        .await;
+    games_now();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    click(576, 211);
+    app.expect("the game closed", |l| l == "TRACE game closed")
+        .await;
 }
 
 /// Half a second of a tone, as a WAV: a sound for the soundboard.

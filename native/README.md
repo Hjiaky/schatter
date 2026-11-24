@@ -78,10 +78,10 @@ only; the libraries above are the desktop's.
 | Ctrl+Shift+S | share the screen, or stop |
 | Ctrl+Shift+W | watch the screen someone shares, or stop |
 | Ctrl+Tab | next text channel |
-| Ctrl+Shift+P | a game of pool for two at this window, or close it (in the game: the pointer aims, press and pull back to shoot, Escape lets go without shooting; ← → aim, ↑ ↓ or the wheel power, space shoots) |
-| Ctrl+Shift+O | invite this channel to a game of pool over the server, or close the game (and get up from its table) |
-| Ctrl+Shift+G | join the newest game someone invited to in this channel (or the button under the invitation) |
-| Ctrl+Shift+K | a game's sounds on or off (or the button above the game) |
+| Ctrl+Shift+P | a game of pool for two at this window, or close it (or the Games button) (in the game: the pointer aims, press and pull back to shoot, Escape lets go without shooting; ← → aim, ↑ ↓ or the wheel power, space shoots) |
+| Ctrl+Shift+O | invite this channel to a game of pool over the server, or close the game (and get up from its table) (or the Games button) |
+| Ctrl+Shift+G | join the newest game someone invited to in this channel (or the Games button, or the button under the invitation) |
+| Ctrl+Shift+K | a game's sounds on or off (or the Games button, or the button above the game) |
 | Ctrl+PageDown | next server |
 | Ctrl+, | settings |
 | Ctrl+Q | quit |
@@ -90,11 +90,14 @@ Push to talk takes a key of one's choice, and mute and deafen can have keys
 that work while another program is in front (Settings → Voice). Everything
 is also a button.
 
-**Pool with someone else** needs a server that has tables on: an owner or
-admin switches them on (a signed action; the web client and this program
-do not have a button for it yet, the core's `Action::Tables` does), and the
-operator can keep them off with `--no-tables`. Where they are off, the
-program says so in place of the invite button and under every invitation.
+**Games** are behind the Games button in the channel's header, here as in
+the web client: pool for two at this window, inviting the channel, joining
+the newest invitation, the game's sounds, closing it; the keys above are
+shortcuts to the same. **Pool with someone else** needs a server that has
+tables on: an owner or admin switches them on, from the Games button or
+in the server's settings ("Tables for games"), and the operator can keep
+them off with `--no-tables`. Where they are off, the Games button says so,
+and so does every invitation.
 An invitation is an ordinary message; clients without games show its text.
 The one who invites breaks and whoever joins first plays; a third who sits
 down before the first shot watches, and one who comes later cannot catch

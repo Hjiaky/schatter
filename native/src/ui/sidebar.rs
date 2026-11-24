@@ -33,7 +33,6 @@ impl Client {
         let Some(key) = self.active.clone() else {
             return column
                 .child(div().flex_1())
-                .children(self.games_bar(cx))
                 .children(self.soundboard(cx))
                 .children(self.voice_panel(window, cx))
                 .child(self.me_bar(cx));
@@ -45,7 +44,6 @@ impl Client {
             .child(header)
             .children(banner)
             .child(list)
-            .children(self.games_bar(cx))
             .children(self.soundboard(cx))
             .children(self.voice_panel(window, cx))
             .child(self.me_bar(cx))

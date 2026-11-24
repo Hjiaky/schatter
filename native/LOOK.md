@@ -35,6 +35,12 @@ purpose, and what still differs.
   shadow, over a dialog too: "key" and "Public key" (Profile), echo,
   noise and level, Deafen and the Super key (Voice), resolution, frame rate
   and bitrate (Screen sharing), the accent (Appearance).
+- **Games**, in both clients, behind one Games button in the channel's
+  header (it replaced the games bar at the foot of the sidebar): pool at
+  this window, inviting the channel, joining the newest invitation, the
+  game's sounds, closing it, and where tables are off, why, and switching
+  them on for whoever may. The server's settings have "Tables for games"
+  here too.
 - **Composer**: says "Message #general", as the web does.
 - **Channel header**: "#general" with the sign quiet and close, not an icon;
   the members button quiet, as on the web. Code blocks in 14 px with the
@@ -86,8 +92,7 @@ or does something the web client cannot:
 - **About** names the program and what it is, where the web shows a build.
 - **Profile** says where the identity file is kept, to carry it by hand.
 - **Adding a server** has a field for the invite of its own.
-- **Pool**: the games bar above the voice panel, and the rail's menu on a
-  right click, exist only here.
+- **The rail's menu** on a right click exists only here.
 - **Times** follow the system's clock (24 hours here), not the browser's.
 
 ## What still differs

@@ -12,12 +12,12 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, ScrollWheelEvent, SharedString, WeakEntity, Window, canvas, div,
     prelude::*, px,
 };
-use schatter_core::wire::Message;
+use schatter_core::wire::{Action, Message};
 
 use super::i18n::{t, tp};
 use super::parts::{self, Kind};
 use super::theme::*;
-use super::{Client, InvitePool, ToggleGameSound, TogglePool, cut};
+use super::{Acting, Client, InvitePool, Menu, MenuKind, ToggleGameSound, TogglePool, cut};
 use crate::net::{Cmd, GAMES_OFF, Key, Started};
 use crate::play::{self, Invitation, Play};
 
@@ -298,60 +298,162 @@ impl Client {
         true
     }
 
-    /// What starts a game, above the voice panel in the sidebar: pool with
-    /// the channel on screen (where the server has tables), or two at this
-    /// window; or what closes the one there is. Not while the soundboard
-    /// is open: it takes that place, and the channels need the rest.
-    pub(super) fn games_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.board_open {
-            return None;
-        }
+    /// The Games button in the channel's header: every game, and all
+    /// that can be done about one, is behind it (the keys are a shortcut,
+    /// not the only way). In the accent while its menu is open or a game is.
+    pub(super) fn games_button(&mut self, key: &str, cx: &mut Context<Self>) -> AnyElement {
         let th = theme(cx).clone();
-        let bar = div().flex_none().flex().flex_col().gap(S1).px(S3).py(S2);
-        if self.play.is_some() {
-            return Some(
-                bar.child(
-                    parts::btn("pool", t("native.game.close"), Kind::Quiet, cx).on_click(
-                        cx.listener(|_, _: &ClickEvent, window, cx| {
-                            window.dispatch_action(Box::new(TogglePool), cx)
-                        }),
-                    ),
+        let open = matches!(
+            &self.menu,
+            Some(Menu { at: None, kind: MenuKind::Games(k) }) if k == key
+        );
+        let lit = open || self.play.is_some();
+        let k = key.to_owned();
+        let width = px(280.);
+        let menu = self.menu_here(
+            |m| matches!(m, MenuKind::Games(_)),
+            H_ICON + S1,
+            H_ICON - width,
+            width,
+            S1,
+            cx,
+        );
+        div()
+            .relative()
+            .flex_none()
+            .child(
+                parts::icon_btn_c(
+                    "games-menu",
+                    "gamepad",
+                    if lit { th.accent } else { th.text_3 },
+                    cx,
                 )
+                .tooltip(parts::tip(t("games.menu")))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = (!open).then(|| Menu {
+                        at: None,
+                        kind: MenuKind::Games(k.clone()),
+                    });
+                    cx.notify();
+                })),
+            )
+            .children(menu)
+            .into_any_element()
+    }
+
+    /// What the Games button offers on `key`, as the web client's does:
+    /// the game there is (its sounds, closing it), or starting one (inviting
+    /// the channel, joining the newest invitation, two at this window), and
+    /// where tables are off, why, and for whoever may, switching them on.
+    pub(super) fn games_menu(&mut self, key: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let th = theme(cx).clone();
+        let item = |id: &'static str, label: String, cx: &mut Context<Self>| {
+            parts::menu_item(id, None, label, false, cx).px(S2)
+        };
+        let mut items = vec![
+            div()
+                .px(S2)
+                .pt(S2)
+                .pb(S1)
+                .text_size(FS_S)
+                .text_color(th.text_3)
+                .child(t("games.pool"))
+                .into_any_element(),
+        ];
+        if self.play.is_some() {
+            items.push(
+                item(
+                    "game-sound-menu",
+                    if self.game_sound {
+                        t("games.soundTurnOff")
+                    } else {
+                        t("games.soundTurnOn")
+                    },
+                    cx,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.menu = None;
+                    window.dispatch_action(Box::new(ToggleGameSound), cx);
+                }))
                 .into_any_element(),
             );
+            items.push(
+                item("game-close", t("games.close"), cx)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.menu = None;
+                        window.dispatch_action(Box::new(TogglePool), cx);
+                    }))
+                    .into_any_element(),
+            );
+            return items;
         }
-        let channel_here = self
-            .active_server()
-            .filter(|s| s.state.is_some() && s.selected.is_some());
-        let bar = match channel_here.map(|s| s.has("table")) {
-            Some(true) => bar.child(
-                parts::btn("invite-pool", t("native.game.invite"), Kind::Quiet, cx).on_click(
-                    cx.listener(|_, _: &ClickEvent, window, cx| {
-                        window.dispatch_action(Box::new(InvitePool), cx)
-                    }),
-                ),
-            ),
-            // Said, not hidden: someone who was invited elsewhere should
-            // learn why there is no way to play here.
-            Some(false) => bar.child(
+        let Some(s) = self.server(key) else {
+            return items;
+        };
+        let tables = s.has("table");
+        let may_switch = s.can_manage() && s.has("table_switch");
+        let channel_here = s.state.is_some() && s.selected.is_some();
+        let newest = self.rows.iter().rev().find_map(|row| match row {
+            super::chat::Row::Msg(m) => m.game.clone().filter(|g| g.note.is_none()),
+            _ => None,
+        });
+        if tables {
+            if channel_here {
+                items.push(
+                    item("game-invite", t("games.invite"), cx)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.menu = None;
+                            window.dispatch_action(Box::new(InvitePool), cx);
+                        }))
+                        .into_any_element(),
+                );
+            }
+            if let Some(g) = newest {
+                items.push(
+                    item("game-join-newest", t("games.joinNewest"), cx)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.menu = None;
+                            this.join_game(g.server.clone(), g.table.clone(), g.channel.clone());
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+        } else {
+            // Said, not hidden: someone invited elsewhere should learn why
+            // there is no way to play here.
+            items.push(
                 div()
                     .px(S2)
+                    .pt(S1)
+                    .pb(S2)
                     .text_size(FS_S)
                     .text_color(th.text_3)
-                    .child(t("native.game.off")),
-            ),
-            None => bar,
-        };
-        Some(
-            bar.child(
-                parts::btn("pool", t("native.game.playHere"), Kind::Quiet, cx).on_click(
-                    cx.listener(|_, _: &ClickEvent, window, cx| {
-                        window.dispatch_action(Box::new(TogglePool), cx)
-                    }),
-                ),
-            )
-            .into_any_element(),
-        )
+                    .child(t("games.off"))
+                    .into_any_element(),
+            );
+            if may_switch {
+                let k = key.to_owned();
+                items.push(
+                    item("tables-on", t("games.switchOn"), cx)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.menu = None;
+                            this.act(&k, Action::Tables { on: true }, Acting::Other);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+        items.push(
+            item("game-here", t("games.playHere"), cx)
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.menu = None;
+                    window.dispatch_action(Box::new(TogglePool), cx);
+                }))
+                .into_any_element(),
+        );
+        items
     }
 
     /// The game being played, drawn from its newest picture: as large as

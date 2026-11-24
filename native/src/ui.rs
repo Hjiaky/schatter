@@ -402,7 +402,12 @@ pub struct Menu {
 #[derive(Clone)]
 pub enum MenuKind {
     Server(Key),
-    Member { server: Key, user: String },
+    /// The games, under the button in the channel's header.
+    Games(Key),
+    Member {
+        server: Key,
+        user: String,
+    },
     Volume(String),
 }
 

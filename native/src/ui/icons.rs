@@ -105,6 +105,7 @@ mod tests {
             "music",
             "expand",
             "retry",
+            "gamepad",
         ] {
             assert!(
                 Assets.load(&format!("icons/{name}.svg")).unwrap().is_some(),
