@@ -121,7 +121,7 @@ jobs:
           $dir = Join-Path $env:LOCALAPPDATA 'Programs\Schatter Native'
           $exe = Join-Path $dir 'schatter-native.exe'
           if (-not (Test-Path $exe)) { throw "not installed: $exe" }
-          if (-not (Test-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Schatter.lnk'))) { throw 'no Start menu entry' }
+          if (-not (Test-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Schatter (native).lnk'))) { throw 'no Start menu entry' }
           $env:SCHATTER_AUDIO = 'null'
           $p = Start-Process $exe -ArgumentList '--trace' -PassThru
           Start-Sleep -Seconds 15
