@@ -592,8 +592,8 @@ system libraries and exact versions the server does not
   second, log lines of 256 bytes, 5 a second, sounds 16 at once and 60 a
   second, 60 frames a second. A game does not send sound: it names one of
   the host's few sounds (a ball on a ball, a cushion, a pocket, a cue; made
-  on this machine, from tones and noise) and how loud, and only the game
-  that is shown is heard. They play on the speakers only, never into a
+  on this machine, from tones and noise) and how loud; at one window, where
+  both seats' games compute the same table, one is heard. They play on the speakers only, never into a
   call, through a sound card opened for playback alone (never the
   microphone) while a game is open, by a thread that ends once it is open;
   silent while deafened, or switched off (Ctrl+Shift+K). Whatever

@@ -100,8 +100,9 @@ pub enum Event {
     Stopped(String),
     /// Something that arrived was not given to the game.
     Refused(String),
-    /// A sound to be heard, from the game that is shown (at one window,
-    /// both seats' games compute the same table; only one is heard).
+    /// A sound to be heard. At one window both seats' games compute the
+    /// same table, and only the first is heard: not the one shown, which
+    /// changes as a shot ends, and the two may end it a frame apart.
     Sound(Sound),
 }
 
@@ -392,7 +393,7 @@ impl Thread {
                         if let Some(p) = players.get_mut(to) {
                             let out = p.game.input(input.kind, input.x, input.y, input.key);
                             p.dirty = true;
-                            self.took(p, out, &context, &mut finished, to == shown);
+                            self.took(p, out, &context, &mut finished, to == 0);
                         }
                     }
                     Cmd::Arrived { from, sealed } => match checker.open(&from, &sealed) {
@@ -400,7 +401,7 @@ impl Thread {
                             for (at, p) in players.iter_mut().enumerate() {
                                 let out = p.game.message(seat, data);
                                 p.dirty = true;
-                                self.took(p, out, &context, &mut finished, at == shown);
+                                self.took(p, out, &context, &mut finished, at == 0);
                             }
                         }
                         Err(gap @ Refused::Gap { .. }) => {
@@ -418,7 +419,7 @@ impl Thread {
                         p.dirty = false;
                         let out = p.game.frame(now_ms);
                         p.flags = out.flags;
-                        self.took(p, out, &context, &mut finished, at == shown);
+                        self.took(p, out, &context, &mut finished, at == 0);
                     }
                 }
                 if let Some(at) = players.iter().position(|p| p.flags & FRAME_YOUR_TURN != 0) {
