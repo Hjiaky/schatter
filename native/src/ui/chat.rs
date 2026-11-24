@@ -2058,7 +2058,7 @@ impl Client {
             files,
             status,
             failed: e.failed.clone(),
-            sending: e.mine && e.sending,
+            sending: e.mine && e.sending && !e.files.is_empty(),
             sig: 0,
         };
         row.sig = row.signature();
@@ -2155,7 +2155,9 @@ impl Client {
                 .collect(),
             mine: true,
             to: None,
-            sending: true,
+            // Until the server answers, a message without files is only
+            // waited for: there is nothing of it to stop.
+            sending: !picks.is_empty(),
             failed: None,
         });
         s.drafts.remove(channel);

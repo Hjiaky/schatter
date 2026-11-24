@@ -1548,7 +1548,14 @@ impl Client {
                 self.after_ready();
             } else if (changed.messages
                 || changed.members
-                || matches!(frame, Frame::Messages { .. } | Frame::Error { .. }))
+                || matches!(
+                    frame,
+                    Frame::Messages { .. }
+                        | Frame::Error { .. }
+                        | Frame::Eph { .. }
+                        | Frame::EphSent { .. }
+                        | Frame::EphEnd { .. }
+                ))
                 && touches(&frame, selected.as_deref())
             {
                 self.rebuild();
@@ -2029,6 +2036,7 @@ pub fn split_code(code: &str) -> (Option<String>, Option<String>) {
 fn touches(frame: &Frame, selected: Option<&str>) -> bool {
     let channel = match frame {
         Frame::Message { m } => &m.channel,
+        Frame::Eph { e } => &e.channel,
         Frame::History { channel, .. }
         | Frame::Edited { channel, .. }
         | Frame::Deleted { channel, .. }
