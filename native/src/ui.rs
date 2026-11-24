@@ -311,6 +311,16 @@ impl Server {
         self.ephemeral.iter_mut().find(|e| e.id == id)
     }
 
+    /// The file `file` of the message `id` by `author`: its bytes are only
+    /// ever its author's, whoever reuses the id later.
+    pub fn eph_file(&mut self, id: &str, author: &str, file: usize) -> Option<&mut EphFile> {
+        self.ephemeral
+            .iter_mut()
+            .find(|e| e.id == id && e.author == author)?
+            .files
+            .get_mut(file)
+    }
+
     /// The peer of a conversation between two, if `channel` is one.
     pub fn dm_peer(&self, channel: &str) -> Option<String> {
         self.state
@@ -1020,6 +1030,7 @@ impl Client {
             Update::EphFile {
                 server,
                 id,
+                author,
                 file,
                 data,
             } => {
@@ -1033,8 +1044,9 @@ impl Client {
                 let trace = self.trace;
                 if let Some(f) = self
                     .server_mut(&server)
-                    .and_then(|s| s.eph_mut(&id))
-                    .and_then(|e| e.files.get_mut(file))
+                    .and_then(|s| s.eph_file(&id, &author, file))
+                    // Once whole it stays what it was.
+                    && f.data.is_none()
                 {
                     f.got = f.size;
                     if held.saturating_add(data.len()) > EPH_BYTES {
@@ -1051,13 +1063,13 @@ impl Client {
             Update::EphGot {
                 server,
                 id,
+                author,
                 file,
                 got,
             } => {
                 if let Some(f) = self
                     .server_mut(&server)
-                    .and_then(|s| s.eph_mut(&id))
-                    .and_then(|e| e.files.get_mut(file))
+                    .and_then(|s| s.eph_file(&id, &author, file))
                 {
                     f.got = got.min(f.size);
                 }
@@ -1066,13 +1078,14 @@ impl Client {
             Update::EphBroken {
                 server,
                 id,
+                author,
                 file,
                 why,
             } => {
                 if let Some(f) = self
                     .server_mut(&server)
-                    .and_then(|s| s.eph_mut(&id))
-                    .and_then(|e| e.files.get_mut(file))
+                    .and_then(|s| s.eph_file(&id, &author, file))
+                    && f.data.is_none()
                 {
                     f.error = Some(t(match why {
                         crate::net::EphWhy::Damaged => "chat.eph.damaged",
@@ -2430,4 +2443,38 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Cancel, None),
         KeyBinding::new("ctrl-q", Quit, None),
     ]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_files_of_an_ephemeral_message_are_only_its_authors() {
+        let mut s = Server::new("https://s".into(), String::new());
+        s.ephemeral.push(EphItem {
+            id: "x".into(),
+            channel: "c".into(),
+            author: "alice".into(),
+            content: String::new(),
+            at: 0,
+            until: Instant::now(),
+            files: vec![EphFile {
+                name: "key.bin".into(),
+                size: 1,
+                spoiler: false,
+                got: 0,
+                data: None,
+                error: None,
+            }],
+            mine: false,
+            to: None,
+            sending: false,
+            failed: None,
+        });
+        // Mallory reusing Alice's id once her transfer ended.
+        assert!(s.eph_file("x", "mallory", 0).is_none());
+        assert!(s.eph_file("x", "alice", 0).is_some());
+        assert!(s.eph_file("x", "alice", 1).is_none());
+    }
 }
