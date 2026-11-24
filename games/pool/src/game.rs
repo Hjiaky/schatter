@@ -35,8 +35,9 @@ pub const SHOT_LEN: usize = 15;
 pub const SETTLED_LEN: usize = 11;
 const QUEUE: usize = 4;
 /// Milliseconds of table simulated per frame call at most: a frame call
-/// stays small however far behind the game is.
-pub const MAX_STEPS_PER_FRAME: u32 = 400;
+/// stays small however far behind the game is. A millisecond early in a
+/// break, the dearest there is, takes about 130 000 instructions.
+pub const MAX_STEPS_PER_FRAME: u32 = 50;
 
 /// Input kinds and keys as the host passes them.
 pub const IN_MOVE: i32 = 1;
@@ -312,6 +313,12 @@ impl Game {
             b[3..11].copy_from_slice(&h.to_le_bytes());
             host.send(&b);
         }
+        let mut line = Text::new();
+        line.push("settled ");
+        line.number(n as i64);
+        line.push(" ");
+        line.hex(h);
+        host.log(line.as_str());
         self.compare(n, host);
         if !self.finished && self.stopped.is_none() {
             let mut text = Text::new();
@@ -651,6 +658,16 @@ impl Text {
             k -= 1;
             if self.len < self.buf.len() {
                 self.buf[self.len] = digits[k];
+                self.len += 1;
+            }
+        }
+    }
+
+    pub fn hex(&mut self, v: u64) {
+        for k in (0..16).rev() {
+            let d = ((v >> (k * 4)) & 0xf) as u8;
+            if self.len < self.buf.len() {
+                self.buf[self.len] = if d < 10 { b'0' + d } else { b'a' + d - 10 };
                 self.len += 1;
             }
         }

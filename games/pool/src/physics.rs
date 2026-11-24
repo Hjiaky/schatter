@@ -203,11 +203,7 @@ impl Table {
                 ball.x += ball.vx * (k + 1) / n - ball.vx * k / n;
                 ball.y += ball.vy * (k + 1) / n - ball.vy * k / n;
             }
-            for i in 0..BALLS {
-                for j in i + 1..BALLS {
-                    self.collide(i, j);
-                }
-            }
+            self.collide_all();
             for i in 0..BALLS {
                 self.cushion(i);
                 self.pocket(i);
@@ -226,19 +222,45 @@ impl Table {
         self.time = self.time.saturating_add(1);
     }
 
+    /// Every pair that may touch, in a fixed order (0–1, 0–2, … 14–15).
+    fn collide_all(&mut self) {
+        // Which balls are on and which move, as bits: the test of a pair
+        // that cannot touch is then a few instructions.
+        let mut on = 0u32;
+        let mut moving = 0u32;
+        for (k, b) in self.balls.iter().enumerate() {
+            on |= u32::from(b.on) << k;
+            moving |= u32::from(b.moving()) << k;
+        }
+        for i in 0..BALLS {
+            if on & (1 << i) == 0 {
+                continue;
+            }
+            for j in i + 1..BALLS {
+                // Two balls at rest stay at rest: they never touch (a ball
+                // is only put back where it touches none).
+                if on & (1 << j) == 0 || moving & ((1 << i) | (1 << j)) == 0 {
+                    continue;
+                }
+                let (a, b) = (&self.balls[i], &self.balls[j]);
+                let (dx, dy) = (b.x - a.x, b.y - a.y);
+                if dx.abs() >= 2 * R || dy.abs() >= 2 * R || dx * dx + dy * dy >= 4 * R * R {
+                    continue;
+                }
+                self.collide(i, j);
+                moving |= u32::from(self.balls[i].moving()) << i;
+                moving |= u32::from(self.balls[j].moving()) << j;
+            }
+        }
+    }
+
+    /// Two balls that touch or overlap: they push each other and part.
+    #[inline(never)]
     fn collide(&mut self, i: usize, j: usize) {
-        let (a, b) = (self.balls[i], self.balls[j]);
-        if !a.on || !b.on {
-            return;
-        }
+        let (a, b) = (&self.balls[i], &self.balls[j]);
         let (mut dx, mut dy) = (b.x - a.x, b.y - a.y);
-        if dx.abs() >= 2 * R || dy.abs() >= 2 * R {
-            return;
-        }
+        let (rvx, rvy) = (b.vx - a.vx, b.vy - a.vy);
         let mut d2 = dx * dx + dy * dy;
-        if d2 >= 4 * R * R {
-            return;
-        }
         if d2 == 0 {
             // One on top of the other: part them along x.
             (dx, dy, d2) = (1, 0, 1);
@@ -248,8 +270,7 @@ impl Table {
             self.events.first_hit = Some(j as u8);
         }
         // Speed along the line of centres; only balls coming together push.
-        let dot =
-            i128::from(b.vx - a.vx) * i128::from(dx) + i128::from(b.vy - a.vy) * i128::from(dy);
+        let dot = i128::from(rvx) * i128::from(dx) + i128::from(rvy) * i128::from(dy);
         if dot < 0 {
             let den = BALL_KEEP.1 * i128::from(d2);
             let kx = (dot * i128::from(dx) * BALL_KEEP.0 / den) as i64;
@@ -314,8 +335,13 @@ impl Table {
     }
 
     fn pocket(&mut self, i: usize) {
-        let ball = self.balls[i];
+        let ball = &self.balls[i];
         if !ball.on {
+            return;
+        }
+        // Far from every cushion is far from every pocket.
+        let reach = MOUTH_CORNER;
+        if ball.x > reach && ball.x < W - reach && ball.y > reach && ball.y < H - reach {
             return;
         }
         // Past the line of the cushions is only possible through a gap,

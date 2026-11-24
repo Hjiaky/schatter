@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = [".", "crates/audio", "crates/video", "crates/input", "crates/gate"]
+members = [".", "crates/audio", "crates/video", "crates/input", "crates/gate", "crates/game"]
 
 [workspace.package]
 version = "0.1.0-rc.1"
@@ -56,6 +56,19 @@ opt-level = 3
 [profile.dev.package.realfft]
 opt-level = 3
 [profile.dev.package.rustfft]
+opt-level = 3
+
+# The game host interprets a game's code: unoptimised, wasmi is some ten
+# times slower, and a game's fuel per call would be worth that much less.
+[profile.dev.package.wasmi]
+opt-level = 3
+[profile.dev.package.wasmi_core]
+opt-level = 3
+[profile.dev.package.wasmi_ir]
+opt-level = 3
+[profile.dev.package.wasmi_collections]
+opt-level = 3
+[profile.dev.package.wasmparser]
 opt-level = 3
 
 [dev-dependencies]
