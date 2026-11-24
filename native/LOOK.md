@@ -29,8 +29,10 @@ purpose, and what still differs.
   fill; the first stands in line with the server's name beside it.
 - **Spoilers**: a box with round corners as tall as the letters, not a
   square one filling the line.
-- **Words explained** (`Term.svelte`): a dotted line under them and the
-  explanation while pointed at: "key" and "Public key" (Profile), echo,
+- **Words explained** (`Term.svelte`): a dotted line under them (dots of
+  one pixel, one apart) and, while the words or the box are pointed at, the
+  explanation in a box right below them, on the fill with its ring and
+  shadow, over a dialog too: "key" and "Public key" (Profile), echo,
   noise and level, Deafen and the Super key (Voice), resolution, frame rate
   and bitrate (Screen sharing), the accent (Appearance).
 - **Composer**: says "Message #general", as the web does.
@@ -94,6 +96,8 @@ or does something the web client cannot:
   emoji where Chromium takes Noto Color Emoji; naming that font explicitly
   draws them in one colour. A fix belongs in the font fallback.
 - **Poke** is not in a member's card yet.
+- **Explanations wrap** a word earlier now and then: GPUI measures the
+  text a little wider than Chromium.
 - **Small offsets**: the start of a channel ("This is where #general
   begins", "Today") stands about 9 px higher; the voice panel is 4 px
   taller; hints have about 1 px more between lines.

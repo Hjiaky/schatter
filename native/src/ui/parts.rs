@@ -441,11 +441,13 @@ pub struct Tip(pub SharedString);
 
 impl gpui::Render for Tip {
     fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        float(true, cx)
+        // As `.tip`: on the fill, where it stands out from a dialog.
+        float(false, cx)
             .px(S3)
             .py(S2)
             .max_w(px(288.))
             .text_size(FS_S)
+            .line_height(px(19.))
             .text_color(theme(cx).text)
             .child(self.0.clone())
     }

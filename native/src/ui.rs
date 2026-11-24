@@ -476,6 +476,8 @@ pub struct Client {
     menu: Option<Menu>,
     /// A member's card shows the details of their connection.
     card_details: bool,
+    /// The term whose explanation is open (`rich::term`).
+    term_hover: Option<rich::TermHover>,
     notice: Option<(SharedString, Instant)>,
     /// The tray and the keys that work in other programs.
     desk: crate::desktop::Desk,
@@ -713,6 +715,7 @@ impl Client {
             dialog: None,
             menu: None,
             card_details: false,
+            term_hover: None,
             notice: None,
             focused: false,
             window_active: true,
@@ -2009,6 +2012,8 @@ impl Client {
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        // An explanation open in it goes with it.
+        self.term_hover = None;
         self.end_mic_test();
         self.dialog = None;
         self.focused = false;
@@ -2300,6 +2305,7 @@ impl Render for Client {
             .when(show_members, |d| d.child(self.members(cx)))
             .children(self.menu_view(window, cx))
             .children(self.dialog_view(window, cx))
+            .children(self.term_view(cx))
             .into_any_element()
     }
 }

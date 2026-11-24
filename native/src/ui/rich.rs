@@ -315,38 +315,168 @@ fn spoiler_boxes(
     .inset_0()
 }
 
+/// The term whose explanation is open (`Term.svelte`): where its box goes,
+/// and whether the pointer is on the words or on the box (either keeps it
+/// open, as on the web).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TermHover {
+    pub id: SharedString,
+    pub explanation: SharedString,
+    pub at: gpui::Point<gpui::Pixels>,
+    pub on_term: bool,
+    pub on_box: bool,
+}
+
+impl Client {
+    /// The open term's explanation (`.float.tip`): on the fill, held by its
+    /// ring and shadow, below the words and over everything, a dialog too
+    /// (so drawn from the window, not from inside the dialog).
+    pub(super) fn term_view(&mut self, cx: &mut gpui::Context<Self>) -> Option<AnyElement> {
+        let h = self.term_hover.clone()?;
+        let th = theme(cx).clone();
+        let this = cx.entity().downgrade();
+        let id = h.id.clone();
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(h.at)
+                    .snap_to_window_with_margin(S2)
+                    .child(
+                        super::parts::float(false, cx)
+                            .id(SharedString::from(format!("{}-tip", h.id)))
+                            .occlude()
+                            .on_hover(move |hovered: &bool, _, cx| {
+                                let on = *hovered;
+                                let id = id.clone();
+                                let _ = this.update(cx, |this, cx| {
+                                    if let Some(h) = this.term_hover.as_mut().filter(|h| h.id == id)
+                                    {
+                                        h.on_box = on;
+                                        if !h.on_box && !h.on_term {
+                                            this.term_hover = None;
+                                        }
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .max_w(px(288.))
+                            .px(S3)
+                            .py(S2)
+                            .text_size(FS_S)
+                            .line_height(px(19.))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(th.text)
+                            .child(h.explanation),
+                    ),
+            )
+            .with_priority(3)
+            .into_any_element(),
+        )
+    }
+
+    /// A term (`rich::term`) that knows whether it is open.
+    pub(super) fn term(
+        &self,
+        id: &'static str,
+        text: &str,
+        explanation: String,
+        font_size: gpui::Pixels,
+        cx: &mut gpui::Context<Self>,
+    ) -> AnyElement {
+        term(
+            id,
+            text,
+            explanation,
+            font_size,
+            cx.entity().downgrade(),
+            cx,
+        )
+    }
+}
+
 /// Words that need explaining (`Term.svelte`): a dotted line under them,
-/// and their explanation while they are pointed at. `text` marks them as
-/// the web's words do, between `<name>` and `</name>`; without a mark, all
-/// of it is the term.
-pub fn term(
-    id: impl Into<gpui::ElementId>,
+/// and while they are pointed at their explanation in a box below them,
+/// which the pointer may move onto. `text` marks them as the web's words
+/// do, between `<name>` and `</name>`; without a mark, all of it is the
+/// term.
+fn term(
+    id: &'static str,
     text: &str,
     explanation: String,
     font_size: gpui::Pixels,
+    this: WeakEntity<Client>,
     cx: &App,
 ) -> AnyElement {
+    let th = theme(cx).clone();
     let (plain, range) = marked(text);
-    let dots = theme(cx).text_3;
     let styled = StyledText::new(SharedString::from(plain.clone()));
     let layout = styled.layout().clone();
-    let tip_range = range.clone();
+    let id = SharedString::from(id);
+    // Where the words start, one line down: the box's top left.
+    let anchor = {
+        let (layout, range) = (layout.clone(), range.clone());
+        move || {
+            let start = layout.position_for_index(range.start)?;
+            Some(gpui::point(start.x, start.y + layout.line_height()))
+        }
+    };
     let explanation = SharedString::from(explanation);
+    let set = {
+        let (this, id, explanation) = (this.clone(), id.clone(), explanation.clone());
+        move |f: &dyn Fn(&mut TermHover), at: Option<gpui::Point<gpui::Pixels>>, cx: &mut App| {
+            let id = id.clone();
+            let explanation = explanation.clone();
+            let _ = this.update(cx, |this, cx| {
+                let mut hover = match this.term_hover.take() {
+                    Some(h) if h.id == id => h,
+                    _ => TermHover {
+                        id,
+                        explanation,
+                        at: gpui::Point::default(),
+                        on_term: false,
+                        on_box: false,
+                    },
+                };
+                if let Some(at) = at {
+                    hover.at = at;
+                }
+                f(&mut hover);
+                let before = this.term_hover.clone();
+                this.term_hover = (hover.on_term || hover.on_box).then_some(hover);
+                if this.term_hover != before {
+                    cx.notify();
+                }
+            });
+        }
+    };
+    let on_words = {
+        let (set, range) = (set.clone(), range.clone());
+        move |ix: Option<usize>, _: gpui::MouseMoveEvent, _: &mut Window, cx: &mut App| {
+            let on = ix.is_some_and(|ix| range.contains(&ix));
+            set(&|h| h.on_term = on, if on { anchor() } else { None }, cx);
+        }
+    };
+    let off_words = {
+        let set = set.clone();
+        move |hovered: &bool, _: &mut Window, cx: &mut App| {
+            if !*hovered {
+                set(&|h| h.on_term = false, None, cx);
+            }
+        }
+    };
+    let dots = th.text_3;
     div()
+        .id(SharedString::from(format!("{id}-term")))
         .relative()
-        .child(
-            InteractiveText::new(id, styled).tooltip(move |ix, window, cx| {
-                tip_range
-                    .contains(&ix)
-                    .then(|| super::parts::tip(explanation.clone())(window, cx))
-            }),
-        )
+        .on_hover(off_words)
+        .child(InteractiveText::new(id.clone(), styled).on_hover(on_words))
         .child(
             gpui::canvas(
                 |_, _, _| {},
                 move |_, _, window, _| {
                     let line = layout.line_height();
-                    // Three pixels under the letters, a dot every three.
+                    // Three pixels under the letters: dots of one pixel,
+                    // one apart, as a browser draws `dotted`.
                     let below = (line + font_size) / 2. + px(2.);
                     for (from, right) in segments(&layout, &plain, &range, font_size) {
                         let mut x = from.x;
@@ -356,7 +486,7 @@ pub fn term(
                                 gpui::size(px(1.), px(1.)),
                             );
                             window.paint_quad(gpui::fill(dot, dots));
-                            x += px(3.);
+                            x += px(2.);
                         }
                     }
                 },

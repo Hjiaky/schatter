@@ -10,7 +10,6 @@ use schatter_input::{InputEvent, TextInput};
 
 use super::i18n::{LOCALES, t, tp};
 use super::parts::{self, Kind};
-use super::rich::term;
 use super::theme::*;
 use super::{Client, Dialog, cut};
 use crate::net::{Cmd, Key};
@@ -242,6 +241,7 @@ impl Client {
                     if let Some(Dialog::Settings(d)) = &mut this.dialog {
                         d.tab = tab;
                     }
+                    this.term_hover = None;
                     // The test is seen on the voice page only.
                     if tab != Tab::Voice && this.mic_testing {
                         this.end_mic_test();
@@ -383,7 +383,7 @@ impl Client {
                             .text_color(th.text)
                             .child(t("settings.identity.title")),
                     )
-                    .child(div().text_size(FS_S).text_color(th.text_3).child(term(
+                    .child(div().text_size(FS_S).text_color(th.text_3).child(self.term(
                         "key-term",
                         &t("settings.identity.about"),
                         t("settings.identity.keyTip"),
@@ -401,13 +401,15 @@ impl Client {
                                     .flex()
                                     .flex_col()
                                     .text_color(th.text_2)
-                                    .child(div().text_size(FS_S).text_color(th.text_3).child(term(
-                                        "pubkey-term",
-                                        &t("settings.identity.pubKey"),
-                                        t("settings.identity.pubKeyTip"),
-                                        FS_S,
-                                        cx,
-                                    )))
+                                    .child(div().text_size(FS_S).text_color(th.text_3).child(
+                                        self.term(
+                                            "pubkey-term",
+                                            &t("settings.identity.pubKey"),
+                                            t("settings.identity.pubKeyTip"),
+                                            FS_S,
+                                            cx,
+                                        ),
+                                    ))
                                     .child(
                                         div()
                                             .font_family(th.mono.clone())
@@ -610,7 +612,7 @@ impl Client {
             .child(
                 parts::check_with(
                     "echo",
-                    term(
+                    self.term(
                         "echo-term",
                         &t("settings.sound.echo"),
                         t("settings.sound.echoTip"),
@@ -630,7 +632,7 @@ impl Client {
             .child(
                 parts::check_with(
                     "clean",
-                    term(
+                    self.term(
                         "noise-term",
                         &t("settings.sound.noise"),
                         t("settings.sound.noiseTip"),
@@ -651,7 +653,7 @@ impl Client {
             .child(
                 parts::check_with(
                     "gain",
-                    term(
+                    self.term(
                         "gain-term",
                         &t("settings.sound.gain"),
                         t("settings.sound.gainTip"),
@@ -798,7 +800,7 @@ impl Client {
         ] {
             // Deafen is explained, as on the web.
             let label = if deafen {
-                term(
+                self.term(
                     "deafen-term",
                     &label,
                     t("settings.keys.deafenTip"),
@@ -866,7 +868,7 @@ impl Client {
             div()
                 .text_size(FS_S)
                 .text_color(theme(cx).text_3)
-                .child(term(
+                .child(self.term(
                     "super-term",
                     &t("settings.keys.rules"),
                     t("settings.keys.superTip"),
@@ -1083,7 +1085,7 @@ impl Client {
             .child(parts::field(t("native.share.what"), targets_list, cx))
             .child(parts::field(t("sidebar.share.question"), hint, cx))
             .child(parts::field_with(
-                term(
+                self.term(
                     "res-term",
                     &t("settings.screen.res"),
                     t("settings.screen.resTip"),
@@ -1094,7 +1096,7 @@ impl Client {
                 cx,
             ))
             .child(parts::field_with(
-                term(
+                self.term(
                     "fps-term",
                     &t("settings.screen.fps"),
                     t("settings.screen.fpsTip"),
@@ -1107,7 +1109,7 @@ impl Client {
             .child(parts::field_with(
                 div()
                     .flex()
-                    .child(term(
+                    .child(self.term(
                         "bitrate-term",
                         &t("settings.screen.bitrate"),
                         t("settings.screen.bitrateTip"),
@@ -1394,7 +1396,7 @@ impl Client {
             .child(
                 parts::check_with(
                     "own-accent",
-                    term(
+                    self.term(
                         "accent-term",
                         &t("settings.look.accent"),
                         t("settings.look.accentTip"),
