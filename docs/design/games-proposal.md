@@ -1,8 +1,32 @@
 # Design: mini games (proposal)
 
-Status: **proposal, 2026-11-24.** Nothing here is implemented. Written against commit `7bc3edd`.
+Status: **proposal, 2026-11-24.** Written against commit `7bc3edd`.
 Every statement about this repository names the file and line it was checked against; every
 statement about a library names where it was checked; what could not be checked says so.
+
+> **On the branch `pool-poc`: the first step, without the relay.** The owner decided that games
+> ship with the client only, and has not yet decided on the relay (§4.4), so nothing in
+> `server/` or `core/` changed. What exists:
+>
+> - `games/pool`: eight-ball for two, simplified (rules in and out in `games/pool/README.md`),
+>   physics in integers, a 22 kB module with no floats, built by `games/pool/build.sh`; two
+>   builds from nothing give the same bytes (rustc 1.97.0).
+> - `native/crates/game`: the host on wasmi 2.0.2 (`libm` 0.2.15 → 0.2.16, `libc` unchanged),
+>   on a thread of its own, with the ends of §5.4 (one difference: running out of fuel once
+>   stops the game, not twice). The interface as built is in `native/crates/game/src/lib.rs`;
+>   `seats(…)`, `commit` and `reveal` of R.4 are not in it yet.
+> - `proto::game_payload`, the string of R.3; the host signs and checks every game message.
+> - The seam for the transport is one trait, `Link`, with a loopback; the window plays
+>   hot-seat (Ctrl+Shift+P): two games, two identities made for the game, in lockstep.
+>
+> Measured: wasmi takes about 130 000 units of fuel for the dearest millisecond of a break
+> (about 28 µs in a release build here); a call may take 20 million (about 4 ms). The native
+> release binary grew by 1.9 MB (31.9 → 33.9 MB), more than §5.2 expected.
+>
+> Not there: the relay and table frames (§4.4, R.1), invitations (§7.1), watchers over a
+> server, catching up from a log (§7.4: a gap in a sender's numbers stops the game), the
+> commit-and-reveal helper, the web client. The relay plugs in as a `Link` whose `send` is
+> `table_send` and whose `table_data` frames go to `Inlet::deliver`.
 
 ## 0. In short
 
