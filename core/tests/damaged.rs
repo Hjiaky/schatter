@@ -108,6 +108,10 @@ fn frames() -> Vec<String> {
         r##"{"t":"voice_offer","sdp":"v=0\r\n","screen":{"video":"3","audio":"4"}}"##.into(),
         r##"{"t":"screen_codecs","accepts":["VP8","H264 42e01f 1"]}"##.into(),
         r##"{"t":"voice_closed","reason":"renegotiate"}"##.into(),
+        format!(r##"{{"t":"table","id":"table000000000001","channel":"c1","users":["{user}"]}}"##),
+        format!(
+            r##"{{"t":"table_data","id":"table000000000001","from":"{user}","data":"aGVsbG8="}}"##
+        ),
     ]
 }
 

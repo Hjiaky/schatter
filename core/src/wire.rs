@@ -208,7 +208,26 @@ pub enum Request {
         user: String,
         watch: bool,
     },
+    /// Sit down at a table (feature `table`); easier made with
+    /// [`crate::Handle::table_join`], which the session then keeps track of.
+    TableJoin {
+        id: String,
+        channel: String,
+    },
+    TableLeave {
+        id: String,
+    },
+    /// `data` is base64 of at most [`MAX_TABLE_DATA`] bytes.
+    TableSend {
+        id: String,
+        data: String,
+    },
 }
+
+/// Bytes of what is sent to a table at once, and of what is taken from one.
+pub const MAX_TABLE_DATA: usize = 4096;
+/// People at a table, as many as a server may seat.
+pub const MAX_TABLE_USERS: usize = 16;
 
 /// What an `act` frame can state. Signed by whoever takes the action; see
 /// [`crate::Handle::act`].
@@ -319,6 +338,10 @@ pub enum Action {
         name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         invites_by: Option<String>,
+    },
+    /// Switches tables on or off (feature `table_switch`; owner and admins).
+    Tables {
+        on: bool,
     },
 }
 
@@ -874,6 +897,27 @@ pub enum Frame {
     VoiceClosed {
         #[serde(default)]
         reason: String,
+    },
+    /// Who sits at a table this session joined, in the order they sat
+    /// down. Empty: the table is over for this connection (it left, was
+    /// taken off, or tables were switched off). Frames about tables this
+    /// session never asked to join are not passed on.
+    Table {
+        id: String,
+        channel: String,
+        users: Vec<String>,
+    },
+    /// What someone at the table sent. Only passed on for a table this
+    /// session sits at, from someone the last `table` named, with `data`
+    /// decoded into `bytes` (at most [`MAX_TABLE_DATA`]).
+    TableData {
+        id: String,
+        from: String,
+        /// Base64 as the server sent it; emptied once it is decoded.
+        data: String,
+        /// `data`, decoded. Not from the server: filled in here.
+        #[serde(skip)]
+        bytes: Vec<u8>,
     },
     /// A frame of a type this version does not know. Skipped, not an
     /// error: the protocol grows.
