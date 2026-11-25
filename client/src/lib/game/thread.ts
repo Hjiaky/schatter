@@ -14,8 +14,12 @@ import { Checker, type Context, refusedText, sha256 } from './seal.ts';
 import { FRAME_AGAIN, FRAME_YOUR_TURN, GameInstance, RATES, compile, type Output, type Rates, type Sound } from './runtime.ts';
 import type { Shape } from './shapes.ts';
 
-/** Frames a second at most. */
+/** Frames a second at most: one per 16 ms. */
 const FRAME_MS = 16;
+/** How early a tick may come and still frame. The worker ticks every 16 ms,
+ * but its clock says 15 now and then; a tick turned away then left a gap of
+ * 32 ms, and the table jumped twice as far in the next picture. */
+const FRAME_EARLY_MS = 4;
 /** Seats at a table, at most. */
 export const MAX_SEATS = 16;
 /** How often the thread says it is there when there is nothing else to say. */
@@ -190,7 +194,7 @@ export class GameThread {
   private async frame(): Promise<void> {
     if (this.stopped || this.players.length === 0) return;
     const now = this.now();
-    if (now - this.lastFrame < FRAME_MS) return;
+    if (now - this.lastFrame < FRAME_MS - FRAME_EARLY_MS) return;
     this.lastFrame = now;
     const nowMs = now - this.started;
     this.players.forEach((p, at) => {
