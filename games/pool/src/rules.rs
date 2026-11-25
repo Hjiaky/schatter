@@ -231,13 +231,7 @@ mod tests {
     fn table_with(balls: &[(usize, i64, i64)]) -> Table {
         let mut t = Table::EMPTY;
         for &(i, x, y) in balls {
-            t.balls[i] = Ball {
-                x,
-                y,
-                vx: 0,
-                vy: 0,
-                on: true,
-            };
+            t.balls[i] = Ball::at(x, y);
         }
         t
     }

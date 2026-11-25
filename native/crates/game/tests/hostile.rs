@@ -754,3 +754,62 @@ fn a_game_that_dies_on_its_thread_says_so() {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+#[test]
+fn a_module_that_always_says_it_is_behind_is_called_so_often_and_no_more() {
+    // Its frame counts its calls into the colour it clears with, asks for
+    // another frame, and says that it is behind its clock: the thread
+    // calls it again at once, a few times a frame, and then waits for the
+    // next frame like for any game. A window that asks for frames faster
+    // than they may come gets them no faster.
+    let wasm = Wat {
+        frame: "global.get $n i32.const 1 i32.add global.set $n
+                i32.const 4 global.get $n i32.store
+                i32.const 0 i32.const 8 call $draw i32.const 5"
+            .into(),
+        extra:
+            r#"(global $n (mut i32) (i32.const 0)) (data (i32.const 0) "\01\00\00\00\00\00\00\ff")"#
+                .into(),
+        ..Wat::default()
+    }
+    .bytes();
+    let a = Identity::generate("a").unwrap();
+    let handle = GameHandle::spawn(
+        Setup {
+            wasm: Arc::from(wasm),
+            server: "srv".into(),
+            table: "t".into(),
+            seats: vec![a.id().into()],
+            locals: vec![(0, a)],
+        },
+        |_| Box::new(Loopback::new().link()),
+    );
+    let calls = |handle: &GameHandle| match handle
+        .newest()
+        .as_deref()
+        .map(|p| p.shapes.first().cloned())
+    {
+        Some(Some(Shape::Clear { colour })) => colour,
+        _ => 0,
+    };
+    // By itself: a frame every 16 ms, 8 calls in each.
+    let started = Instant::now();
+    std::thread::sleep(Duration::from_millis(400));
+    let (alone, took) = (calls(&handle), started.elapsed().as_millis() as u32);
+    assert!(alone >= 8 * 8, "{alone} calls in {took} ms");
+    assert!(alone <= 8 * (took / 16 + 2), "{alone} calls in {took} ms");
+    assert_eq!(alone % 8, 0, "{alone}: a go was cut short");
+    // Asked 20 000 times in a moment: frames 4 ms apart at the closest.
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(300) {
+        for _ in 0..100 {
+            handle.frame();
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let (asked, took) = (calls(&handle) - alone, started.elapsed().as_millis() as u32);
+    assert!(asked >= 8 * 8, "{asked} calls in {took} ms");
+    assert!(asked <= 8 * (took / 4 + 2), "{asked} calls in {took} ms");
+    assert!(handle.running());
+    assert!(handle.events().is_empty());
+}

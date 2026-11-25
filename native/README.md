@@ -78,7 +78,7 @@ only; the libraries above are the desktop's.
 | Ctrl+Shift+S | share the screen, or stop |
 | Ctrl+Shift+W | watch the screen someone shares, or stop |
 | Ctrl+Tab | next text channel |
-| Ctrl+Shift+P | a game of pool for two at this window, or close it (or the Games button) (in the game: the pointer aims, press and pull back to shoot, Escape lets go without shooting; ← → aim, ↑ ↓ or the wheel power, space shoots) |
+| Ctrl+Shift+P | a game of pool for two at this window, or close it (or the Games button) (in the game: the pointer aims, press and pull back to shoot, Escape lets go without shooting; ← → aim, ↑ ↓ or the wheel power, W S or the dot on the cue ball in the panel where the cue strikes it, space shoots) |
 | Ctrl+Shift+O | invite this channel to a game of pool over the server, or close the game (and get up from its table) (or the Games button) |
 | Ctrl+Shift+G | join the newest game someone invited to in this channel (or the Games button, or the button under the invitation) |
 | Ctrl+Shift+K | a game's sounds on or off (or the Games button, or the button above the game) |

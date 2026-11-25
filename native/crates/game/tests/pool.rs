@@ -120,8 +120,8 @@ impl Two {
                 return shot;
             };
             let (x, y) = (
-                40 + (rng.next() % 1120) as i32,
-                40 + (rng.next() % 560) as i32,
+                3 * (40 + (rng.next() % 1120) as i32),
+                3 * (40 + (rng.next() % 560) as i32),
             );
             let out = self.games[k].input(input::MOVE, x, y, 0);
             self.took(k, out);
@@ -185,7 +185,7 @@ fn what_a_shot_costs() {
     let started = Instant::now();
     let mut now = 0;
     loop {
-        now += 25; // 50 ms of table per frame, the most there is
+        now += 40; // 40 ms of table per frame, the most a call does
         let out = game.frame(now);
         fuel += out.fuel;
         most = most.max(out.fuel);
@@ -196,7 +196,7 @@ fn what_a_shot_costs() {
     }
     let took = started.elapsed();
     println!(
-        "a full-power break: {frames} frames of 50 ms, {fuel} fuel in all, at most {most} in one; {took:?} here ({:?} a frame)",
+        "a full-power break: {frames} frames of 40 ms, {fuel} fuel in all, at most {most} in one; {took:?} here ({:?} a frame)",
         took / frames
     );
     assert!(most < schatter_game::ends::FUEL);
@@ -265,8 +265,8 @@ fn two_game_threads_play_a_whole_game_over_a_loopback() {
         });
         let Some(k) = turn else { break };
         let (x, y) = (
-            40 + (rng.next() % 1120) as i32,
-            40 + (rng.next() % 560) as i32,
+            3 * (40 + (rng.next() % 1120) as i32),
+            3 * (40 + (rng.next() % 560) as i32),
         );
         let key = |key| Input {
             kind: input::KEY,
@@ -308,11 +308,12 @@ fn two_game_threads_play_a_whole_game_over_a_loopback() {
 
 #[test]
 fn at_one_window_every_sound_of_a_shot_is_heard() {
-    // Two shots at full power, as `e2e.rs` plays them: the break, which
-    // scratches, and then from the head spot straight into the corner. As
-    // the second ends, the game shown turns from one seat's to the other's,
-    // and the two may get there a frame apart: the pocket must be heard
-    // all the same.
+    // Three shots at full power, as `e2e.rs` plays its two: the break,
+    // which pots a ball; the same seat again, where its cue points, off a
+    // cushion into the corner; and the other seat from the head spot
+    // straight into that corner. As the second and the third end, the game
+    // shown turns from one seat's to the other's, and the two may get
+    // there a frame apart: the pocket must be heard all the same.
     let handle = hot_seat(Arc::from(POOL)).unwrap();
     let key = |key| Input {
         kind: input::KEY,
@@ -320,7 +321,7 @@ fn at_one_window_every_sound_of_a_shot_is_heard() {
         y: 0,
         key,
     };
-    for shot in 1..=2 {
+    for shot in 1..=3 {
         wait_for("a turn", || handle.newest().is_some_and(|p| p.your_turn));
         for _ in 0..8 {
             handle.input(key(input::UP_KEY));
@@ -347,7 +348,10 @@ fn at_one_window_every_sound_of_a_shot_is_heard() {
         }
         assert_eq!(heard.first(), Some(&Kind::Cue), "{shot}: {heard:?}");
         assert_eq!(heard.iter().filter(|k| **k == Kind::Cue).count(), 1);
-        if shot == 2 {
+        if shot >= 2 {
+            assert!(heard.contains(&Kind::Pocket), "{shot}: {heard:?}");
+        }
+        if shot == 3 {
             assert_eq!(heard, [Kind::Cue, Kind::Pocket]);
         }
     }

@@ -38,7 +38,7 @@ export default {
   'native.game.hotSeat': 'Pool: two players at this window',
   'native.game.with': 'Pool with {names}',
   'native.game.watching': 'Watching pool: {names}',
-  'native.game.aim': 'aim with the pointer, then press and pull back; or ← → to aim, ↑ ↓ or the wheel for power, space to shoot.',
+  'native.game.aim': 'aim with the pointer, then press and pull back; or ← → to aim, ↑ ↓ or the wheel for power, space to shoot. W and S strike the cue ball higher or lower: it follows, or comes back.',
   'native.game.seatTurn': 'Player {n} to shoot: {aim}',
   'native.game.yourShot': 'Your shot: {aim}',
   'native.game.rolling': 'The balls are rolling…',

@@ -191,7 +191,7 @@ class Table {
 const settled = (logs) => logs.filter((l) => l.startsWith('settled '));
 const fullPower = [...Array(8).fill(KEY.UP), KEY.SPACE];
 
-// Two at one window, two shots at full power: the native host's tables.
+// Two at one window, three shots at full power: the native host's tables.
 {
   const [a, b] = [identity(), identity()];
   const table = new Table([a, b], [[0, 1]]);
@@ -199,16 +199,21 @@ const fullPower = [...Array(8).fill(KEY.UP), KEY.SPACE];
   assert.equal(table.turn(), 0);
   await table.shoot(0, fullPower);
   await table.shoot(0, fullPower);
+  await table.shoot(0, fullPower);
   const logs = settled(table.clients[0].logs);
   assert.deepEqual(logs, [
-    'settled 1 5131ca40ad22c0c7',
-    'settled 1 5131ca40ad22c0c7',
-    'settled 2 b67ef1d3552c5033',
-    'settled 2 b67ef1d3552c5033',
+    'settled 1 eb29050018770c65',
+    'settled 1 eb29050018770c65',
+    'settled 2 a9f101fb4efe3099',
+    'settled 2 a9f101fb4efe3099',
+    'settled 3 0483e29aac370c93',
+    'settled 3 0483e29aac370c93',
   ]);
-  // Heard once: the first game's sounds; the second shot went into the corner.
+  // Heard once: the first game's sounds. The break potted a ball; the same
+  // seat's second shot and the other's third went into the corner, the
+  // third straight from the head spot.
   const sounds = table.clients[0].sounds;
-  assert.equal(sounds.filter((s) => s === 'cue').length, 2);
+  assert.equal(sounds.filter((s) => s === 'cue').length, 3);
   assert.deepEqual(sounds.slice(-2), ['cue', 'pocket']);
 }
 
@@ -224,8 +229,8 @@ for (const first of [11, 3, 7, 21, 42, 5]) {
   while (!table.clients.every((c) => c.finished)) {
     const k = table.turn();
     assert.ok(k >= 0, 'nobody to shoot and no end');
-    const x = 40 + (rng() % 1120);
-    const y = 40 + (rng() % 560);
+    const x = 3 * (40 + (rng() % 1120));
+    const y = 3 * (40 + (rng() % 560));
     await table.clients[k].thread.handle({ t: 'input', kind: INPUT.MOVE, x, y, key: 0 });
     await table.shoot(k, [...Array(rng() % 9).fill(KEY.UP), KEY.SPACE]);
     shots += 1;
@@ -241,6 +246,35 @@ for (const first of [11, 3, 7, 21, 42, 5]) {
 }
 console.log(`game: shots per game ${lengths.join(', ')}`);
 assert.ok(Math.max(...lengths) >= 10, 'every game ended at once');
+
+// The page asks for a frame each time the screen is drawn: the table then
+// goes by the page's clock, a millisecond of table for one of the screen, a
+// picture for every frame, and the thread does not tick on its own meanwhile.
+{
+  const [a, b] = [identity(), identity()];
+  const table = new Table([a, b], [[0, 1]]);
+  await table.start();
+  const client = table.clients[0];
+  for (const key of fullPower) await client.thread.handle({ t: 'input', kind: INPUT.KEY, x: 0, y: 0, key });
+  await table.pump();
+  let [frames, pictures, atRest] = [0, 0, 0];
+  // A screen of 60 frames a second, its clock not the thread's.
+  for (; frames < 600 && !atRest; frames++) {
+    table.clock += 1000 / 60;
+    await client.thread.handle({ t: 'frame', now: 123456 + (frames * 1000) / 60 });
+    pictures += client.events.filter((e) => e.t === 'picture').length;
+    await client.thread.tick();
+    assert.equal(client.events.filter((e) => e.t === 'picture').length <= 1, true, 'the thread ticked while the page asked');
+    await table.pump();
+    if (settled(client.logs).length === 2) atRest = frames;
+  }
+  // The full break takes 5.74 s of table: as many frames of the screen, and a picture for each.
+  assert.ok(Math.abs((atRest * 1000) / 60 - 5744) < 40, `the break took ${atRest} frames`);
+  assert.ok(pictures >= atRest - 1, `${pictures} pictures in ${atRest} frames`);
+  // Once the page stops asking (it is hidden), the thread's own ticks go on.
+  await table.shoot(0, fullPower);
+  assert.equal(settled(client.logs).length, 4);
+}
 
 // A message that skips a number stops the game, and says why.
 {

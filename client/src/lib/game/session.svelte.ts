@@ -178,6 +178,11 @@ export class GameSession {
     this.post({ t: 'input', kind, x, y, key });
   }
 
+  /** The screen is about to be drawn, at `now` of the page's clock: the game's next picture is for then. */
+  frame(now: number): void {
+    this.post({ t: 'frame', now });
+  }
+
   /** The game ended from outside, or stopped: what was drawn last stays. */
   end(why: string): void {
     if (this.status === null || !this.over) {

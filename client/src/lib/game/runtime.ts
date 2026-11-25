@@ -54,6 +54,8 @@ export const RATES: Rates = {
 /** Bits of what `game_frame` answers. */
 export const FRAME_AGAIN = 1;
 export const FRAME_YOUR_TURN = 2;
+/** The game simulated less than its clock asked: it may be called again at once. */
+export const FRAME_BEHIND = 4;
 
 /** Input as the host hands it to a game. */
 export const INPUT = { MOVE: 1, DOWN: 2, UP: 3, KEY: 4, WHEEL: 6 } as const;

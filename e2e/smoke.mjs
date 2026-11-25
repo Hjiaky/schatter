@@ -1113,12 +1113,12 @@ try {
   await shot(olivia, 'pool');
   step('an invitation to pool seats the one who joins; who comes after the two players watches, joining from the Games button');
 
-  // Olivia breaks with full power, from the keys.
+  // Olivia breaks hard, from the keys: at four fifths of the power nothing goes down, and the turn passes.
   await panel(olivia).focus();
-  for (let i = 0; i < 8; i++) await olivia.keyboard.press('ArrowUp');
+  for (let i = 0; i < 4; i++) await olivia.keyboard.press('ArrowUp');
   await olivia.keyboard.press(' ');
   const breaks = await Promise.all([olivia, gus, mei].map((page) => settled(page, 1)));
-  if (breaks.some((b) => b !== 'settled 1 5131ca40ad22c0c7')) throw new Error(`the break came to rest differently: ${breaks}`);
+  if (breaks.some((b) => b !== 'settled 1 c36606acf1c221bb')) throw new Error(`the break came to rest differently: ${breaks}`);
   step('a break comes to rest alike in every browser at the table, as in the desktop program');
 
   // Gus aims with the pointer at the far end, presses and pulls back; Mei hears nothing of it.
