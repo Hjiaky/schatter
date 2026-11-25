@@ -1,6 +1,11 @@
 import type en from '../en/games';
 
 const de: Record<keyof typeof en, string> = {
+  'games.menu': 'Spiele',
+  'games.pool': 'Pool',
+  'games.joinNewest': 'Der neuesten Einladung hier folgen',
+  'games.soundTurnOff': 'Töne des Spiels ausschalten',
+  'games.soundTurnOn': 'Töne des Spiels einschalten',
   'games.playHere': 'Pool spielen (zu zweit an diesem Fenster)',
   'games.invite': 'Diesen Kanal zu Pool einladen',
   'games.close': 'Spiel schließen',

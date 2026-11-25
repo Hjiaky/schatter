@@ -33,7 +33,7 @@ schatter-input = { path = "crates/input" }
 schatter-gate = { path = "crates/gate" }
 schatter-game = { path = "crates/game" }
 gpui = { workspace = true }
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
 getrandom = "0.4"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
@@ -53,6 +53,13 @@ global-hotkey = "0.10"
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 # The tray: a StatusNotifierItem on D-Bus.
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+# The window's icon on X11 (src/icon.rs): GPUI's own connection does not set it.
+x11rb = "0.13"
+
+[build-dependencies]
+# The program's icon in its resources, where GPUI takes the window's from;
+# on the target Windows only (build.rs), also when built from Linux.
+embed-resource = "3"
 
 [profile.release]
 overflow-checks = true

@@ -748,10 +748,15 @@ try {
   const invited = await check('7a. the browser switches tables on and invites the channel; the program reads the invitation', async () => {
     const from = trace.mark();
     await olivia.getByTestId('channel-general').click();
+    // Everything about games is behind the Games button in the channel's header.
+    await olivia.getByTestId('games-menu').click();
     await olivia.getByTestId('tables-on').click();
     await trace.wait('tables on', /^tables on$/, { from });
+    await olivia.getByTestId('games-menu').click();
     await olivia.getByTestId('game-invite').click();
+    await olivia.getByTestId('games-menu').click();
     await olivia.getByTestId('game-waiting').waitFor();
+    await olivia.keyboard.press('Escape');
     return await trace.wait('the invitation', /^invitation pool from Olivia table=[0-9a-f]{32}$/, { from });
   });
   const seated =

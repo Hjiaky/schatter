@@ -1082,25 +1082,36 @@ try {
   const settled = async (page, n) =>
     page.locator(`[data-testid="game-panel"][data-settled^="settled ${n} "]`).getAttribute('data-settled', { timeout: 30000 });
   const trace = (page) => page.evaluate(() => window.__schatter.gameTrace.join('\n'));
+  // Every game and everything about it is behind the Games button in the channel's header.
+  const games = async (page) => {
+    if (!(await page.getByTestId('games').count())) await page.getByTestId('games-menu').click();
+    return page.getByTestId('games');
+  };
   for (const page of [olivia, gus, mei]) await page.getByTestId('channel-general').click();
-  await gus.getByTestId('games').getByText('Games with others are switched off on this server.').waitFor();
+  await (await games(gus)).getByText('Games with others are switched off on this server.').waitFor();
   if (await gus.getByTestId('tables-on').count()) throw new Error('a member is offered to switch tables on');
-  await olivia.getByTestId('tables-on').click();
-  for (const page of [olivia, gus, mei]) await page.getByTestId('game-invite').waitFor();
+  await gus.keyboard.press('Escape');
+  await (await games(olivia)).getByTestId('tables-on').click();
+  for (const page of [olivia, gus, mei]) {
+    await (await games(page)).getByTestId('game-invite').waitFor();
+    await page.keyboard.press('Escape');
+  }
   step('the owner switches tables on where games were off; a member is only told they are off');
 
-  await olivia.getByTestId('game-invite').click();
-  await olivia.getByTestId('game-waiting').waitFor();
+  await (await games(olivia)).getByTestId('game-invite').click();
+  await (await games(olivia)).getByTestId('game-waiting').waitFor();
+  await olivia.keyboard.press('Escape');
   const invitation = (page) => page.getByTestId('game-invitation').last();
   await invitation(olivia).getByText('Your invitation.').waitFor();
   await invitation(gus).getByTestId('game-join').click();
   await olivia.locator('[data-testid="game-panel"][data-turn="0"]').waitFor();
   await gus.getByText('Pool with Olivia').waitFor();
-  await invitation(mei).getByTestId('game-join').click();
+  // Mei joins from the Games button, which offers the newest invitation in the channel.
+  await (await games(mei)).getByTestId('game-join-newest').click();
   await mei.getByText('Watching pool: Olivia, Gus').waitFor();
   await invitation(gus).getByText('You are at this table.').waitFor();
   await shot(olivia, 'pool');
-  step('an invitation to pool seats the one who joins; who comes after the two players watches');
+  step('an invitation to pool seats the one who joins; who comes after the two players watches, joining from the Games button');
 
   // Olivia breaks with full power, from the keys.
   await panel(olivia).focus();

@@ -392,14 +392,22 @@ impl Dialog {
 
 /// A small menu at a place.
 pub struct Menu {
-    pub at: gpui::Point<gpui::Pixels>,
+    /// Where it opens; `None` for one drawn in place, under what opened it,
+    /// as the web client's are (the server's menu under its name, a
+    /// member's card under their row).
+    pub at: Option<gpui::Point<gpui::Pixels>>,
     pub kind: MenuKind,
 }
 
 #[derive(Clone)]
 pub enum MenuKind {
     Server(Key),
-    Member { server: Key, user: String },
+    /// The games, under the button in the channel's header.
+    Games(Key),
+    Member {
+        server: Key,
+        user: String,
+    },
     Volume(String),
 }
 
@@ -471,6 +479,10 @@ pub struct Client {
 
     dialog: Option<Dialog>,
     menu: Option<Menu>,
+    /// A member's card shows the details of their connection.
+    card_details: bool,
+    /// The term whose explanation is open (`rich::term`).
+    term_hover: Option<rich::TermHover>,
     notice: Option<(SharedString, Instant)>,
     /// The tray and the keys that work in other programs.
     desk: crate::desktop::Desk,
@@ -707,6 +719,8 @@ impl Client {
             retired: VecDeque::new(),
             dialog: None,
             menu: None,
+            card_details: false,
+            term_hover: None,
             notice: None,
             focused: false,
             window_active: true,
@@ -2003,6 +2017,8 @@ impl Client {
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        // An explanation open in it goes with it.
+        self.term_hover = None;
         self.end_mic_test();
         self.dialog = None;
         self.focused = false;
@@ -2290,10 +2306,10 @@ impl Render for Client {
         root.child(self.rail(cx))
             .child(self.sidebar(window, cx))
             .child(main)
-            .children(self.game_panel(window, cx))
             .when(show_members, |d| d.child(self.members(cx)))
             .children(self.menu_view(window, cx))
             .children(self.dialog_view(window, cx))
+            .children(self.term_view(cx))
             .into_any_element()
     }
 }
@@ -2361,7 +2377,11 @@ impl Client {
             .flex_col()
             .bg(theme(cx).surface)
             .children(self.offer_view(cx))
-            .children(self.stage_view(cx))
+            // With a channel open, the chat shows them under its header.
+            .when(!has_channel, |d| {
+                d.children(self.stage_view(cx))
+                    .children(self.game_panel(window, cx))
+            })
             .child(body)
             .into_any_element()
     }

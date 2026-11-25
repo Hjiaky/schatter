@@ -33,7 +33,6 @@ impl Client {
         let Some(key) = self.active.clone() else {
             return column
                 .child(div().flex_1())
-                .children(self.games_bar(cx))
                 .children(self.soundboard(cx))
                 .children(self.voice_panel(window, cx))
                 .child(self.me_bar(cx));
@@ -45,46 +44,83 @@ impl Client {
             .child(header)
             .children(banner)
             .child(list)
-            .children(self.games_bar(cx))
             .children(self.soundboard(cx))
             .children(self.voice_panel(window, cx))
             .child(self.me_bar(cx))
     }
 
+    /// The server's name, a button for its menu (`header .title`): its
+    /// chevron shows while it is pointed at or open; the menu opens below,
+    /// as wide as the column.
     fn server_header(&mut self, key: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let th = theme(cx).clone();
         let name = self.server(key).map(|s| s.name()).unwrap_or_default();
         let menu_key = key.to_owned();
+        let open = self
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.at.is_none() && matches!(&m.kind, MenuKind::Server(k) if k == key));
         let hover = th.fill;
+        let menu = self.menu_here(
+            |k| matches!(k, MenuKind::Server(_)),
+            px(52.),
+            S1,
+            SIDEBAR - S2,
+            S1,
+            cx,
+        );
         div()
-            .id("server-name")
+            .relative()
             .h(px(56.))
             .flex_none()
-            .px(S4)
+            .px(S2)
             .flex()
             .items_center()
-            .gap(S2)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(SharedString::from(name)),
+                    .id("server-name")
+                    .group("server-title")
+                    .w_full()
+                    .h(H_CONTROL)
+                    .px(S2)
+                    .rounded(RADIUS_S)
+                    .flex()
+                    .items_center()
+                    .gap(S2)
+                    .cursor_pointer()
+                    .when(open, |d| d.bg(hover))
+                    .hover(move |s| s.bg(hover))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(SharedString::from(name)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .when(!open, |d| {
+                                d.invisible().group_hover("server-title", |s| s.visible())
+                            })
+                            .child(icon("chevron", px(16.), th.text_3)),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = if open {
+                            None
+                        } else {
+                            Some(Menu {
+                                at: None,
+                                kind: MenuKind::Server(menu_key.clone()),
+                            })
+                        };
+                        cx.notify();
+                    })),
             )
-            .child(icon("chevron", px(18.), th.text_3))
-            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
-                let at = e.position();
-                this.menu = Some(Menu {
-                    at: gpui::point(at.x, px(56.)),
-                    kind: MenuKind::Server(menu_key.clone()),
-                });
-                cx.notify();
-            }))
+            .children(menu)
     }
 
     /// The server's picture above its channels, folded if one wants.
@@ -138,10 +174,10 @@ impl Client {
             .flex_1()
             .min_h_0()
             .px(S2)
-            .pb(S3)
+            .pt(S2)
+            .pb(S4)
             .flex()
             .flex_col()
-            .gap(px(2.))
             .overflow_y_scroll();
         let Some(s) = self.server(key) else {
             return list;
@@ -202,8 +238,14 @@ impl Client {
             .map(|(_, peer, _)| (peer.clone(), cut(&state.name_of(peer), 64)))
             .collect();
 
+        let no_dms = dm_rows.is_empty();
         if !dm_rows.is_empty() {
-            list = list.child(parts::section(t("sidebar.section.directMessages"), cx));
+            list = list.child(section_with_add(
+                t("sidebar.section.directMessages"),
+                None::<gpui::Div>,
+                false,
+                cx,
+            ));
             for ((channel, peer, unread), (_, name)) in dm_rows.into_iter().zip(names) {
                 let active = selected.as_deref() == Some(channel.as_str());
                 let face = self.face(key, &peer);
@@ -214,7 +256,7 @@ impl Client {
                             user: &peer,
                             name: &name,
                             picture: face,
-                            size: px(22.),
+                            size: px(20.),
                             online: true,
                             speaking: false,
                         },
@@ -231,13 +273,15 @@ impl Client {
             t("sidebar.section.text"),
             can_manage.then(|| {
                 parts::icon_btn("new-text", "plus", false, cx)
-                    .size(px(22.))
+                    .w(px(28.))
+                    .h(H_SMALL)
                     .tooltip(tip(t("sidebar.channel.newText")))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let d = CreateChannel::new(add_key.clone(), ChannelKind::Text, window, cx);
                         this.open(Dialog::CreateChannel(d), cx);
                     }))
             }),
+            !no_dms,
             cx,
         ));
         for (id, name, restricted, mentions, unread, managed) in text {
@@ -261,7 +305,8 @@ impl Client {
                 let (k, c) = (key.to_owned(), id.clone());
                 tools = tools.child(
                     parts::icon_btn(SharedString::from(format!("files-{id}")), "file", false, cx)
-                        .size(px(24.))
+                        .w(px(28.))
+                        .h(H_SMALL)
                         .tooltip(tip(tp("sidebar.channel.files", &[("name", &name)])))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let d = FileBrowser::new(k.clone(), Some(c.clone()));
@@ -278,7 +323,8 @@ impl Client {
                         false,
                         cx,
                     )
-                    .size(px(24.))
+                    .w(px(28.))
+                    .h(H_SMALL)
                     .tooltip(tip(tp("sidebar.channel.settings", &[("name", &name)])))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let d = ChannelSettings::new(this, k.clone(), c.clone(), window, cx);
@@ -303,13 +349,15 @@ impl Client {
             t("sidebar.section.voice"),
             can_manage.then(|| {
                 parts::icon_btn("new-voice", "plus", false, cx)
-                    .size(px(22.))
+                    .w(px(28.))
+                    .h(H_SMALL)
                     .tooltip(tip(t("sidebar.channel.newVoice")))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let d = CreateChannel::new(add_key.clone(), ChannelKind::Voice, window, cx);
                         this.open(Dialog::CreateChannel(d), cx);
                     }))
             }),
+            true,
             cx,
         ));
         for (id, name) in voice {
@@ -317,24 +365,22 @@ impl Client {
                 && self.voice.channel.as_deref() == Some(id.as_str());
             let group = SharedString::from(format!("voice-{id}"));
             let (k, c) = (key.to_owned(), id.clone());
-            let hover = th.fill;
+            let hover = th.surface;
             let mut row = div()
                 .id(SharedString::from(format!("voice-{id}")))
                 .group(group.clone())
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap(S2)
-                .h(px(34.))
+                .h(H_ROW)
                 .px(S2)
                 .rounded(RADIUS_S)
                 .cursor_pointer()
                 .text_color(if here { th.text } else { th.text_2 })
-                .hover(move |s| s.bg(hover))
-                .child(icon(
-                    "speaker",
-                    px(16.),
-                    if here { th.live } else { th.text_3 },
-                ))
+                .when(here, |d| d.bg(th.fill))
+                .when(!here, move |d| d.hover(move |s| s.bg(hover)))
+                .child(icon("speaker", px(16.), th.text_3))
                 .child(row_name(name.clone(), here, cx))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.toggle_voice(Some((k.clone(), c.clone())));
@@ -361,14 +407,15 @@ impl Client {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let th = theme(cx).clone();
-        let hover = th.fill;
+        let hover = th.surface;
         let channel = id.to_owned();
         div()
             .id(SharedString::from(format!("text-{id}")))
             .flex()
+            .flex_none()
             .items_center()
             .gap(S2)
-            .h(px(34.))
+            .h(H_ROW)
             .px(S2)
             .rounded(RADIUS_S)
             .cursor_pointer()
@@ -389,7 +436,8 @@ impl Client {
     ) -> impl IntoElement + use<> {
         let (k, c, n) = (key.to_owned(), id.to_owned(), name.to_owned());
         parts::icon_btn(SharedString::from(format!("del-{id}")), "trash", false, cx)
-            .size(px(24.))
+            .w(px(28.))
+            .h(H_SMALL)
             .tooltip(tip(tp("sidebar.channel.delete", &[("name", name)])))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let confirm = Confirm {
@@ -437,12 +485,14 @@ impl Client {
             let watching = self.watching.contains(&user);
             let mut row = div()
                 .id(SharedString::from(format!("occupant-{user}")))
+                .relative()
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap(S2)
-                .h(px(30.))
-                .pl(px(30.))
-                .pr(S2)
+                .h(H_ICON)
+                .ml(S5)
+                .px(S2)
                 .rounded(RADIUS_S)
                 .text_size(FS_S)
                 .text_color(th.text_2)
@@ -451,7 +501,7 @@ impl Client {
                         user: &user,
                         name: &name,
                         picture: face,
-                        size: px(22.),
+                        size: px(24.),
                         online: true,
                         speaking,
                     },
@@ -538,17 +588,25 @@ impl Client {
             }
             if here && !mine {
                 let u = user.clone();
-                let hover = th.fill;
+                let hover = th.surface;
+                let mine_open = |k: &MenuKind| matches!(k, MenuKind::Volume(v) if *v == user);
+                let popover =
+                    self.menu_here(mine_open, px(34.), px(0.), SIDEBAR - S2 - S2 - S5, S3, cx);
                 row = row
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
-                    .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
-                        this.menu = Some(Menu {
-                            at: e.position(),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let open = this
+                            .menu
+                            .as_ref()
+                            .is_some_and(|m| matches!(&m.kind, MenuKind::Volume(v) if *v == u));
+                        this.menu = (!open).then(|| Menu {
+                            at: None,
                             kind: MenuKind::Volume(u.clone()),
                         });
                         cx.notify();
-                    }));
+                    }))
+                    .children(popover);
             }
             out.push(row.into_any_element());
         }
@@ -591,6 +649,7 @@ impl Client {
         } else {
             (t("sidebar.voice.connecting"), false)
         };
+        // The channel, and the server where it is not the one in view.
         let place = self
             .server(&server)
             .map(|s| {
@@ -600,7 +659,11 @@ impl Client {
                     .and_then(|st| st.channel(&channel))
                     .map(|c| cut(&c.name, 48))
                     .unwrap_or_default();
-                format!("{name} · {}", s.name())
+                if self.active.as_deref() == Some(server.as_str()) {
+                    name
+                } else {
+                    format!("{name} · {}", s.name())
+                }
             })
             .unwrap_or_default();
         let muted = self.muted;
@@ -611,27 +674,27 @@ impl Client {
         let mut panel = div()
             .flex_none()
             .mx(S2)
-            .mb(S2)
-            .p(S3)
+            .pt(S3)
+            .px(S2)
+            .pb(S2)
             .rounded(RADIUS)
-            .bg(th.fill)
+            .bg(th.surface)
             .flex()
             .flex_col()
-            .gap(S2)
+            .gap(S1)
             .child(
                 div()
+                    .px(S2)
                     .flex()
                     .flex_col()
+                    .text_size(FS_S)
                     .child(
                         div()
-                            .text_size(FS_S)
-                            .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(if live { th.live } else { th.text_2 })
                             .child(status),
                     )
                     .child(
                         div()
-                            .text_size(FS_S)
                             .text_color(th.text_3)
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -642,7 +705,7 @@ impl Client {
             .child(
                 div()
                     .flex()
-                    .gap(S1)
+                    .justify_between()
                     .child(
                         parts::icon_btn("mute", if muted { "mic-off" } else { "mic" }, muted, cx)
                             .tooltip(tip(match &silenced {
@@ -675,11 +738,21 @@ impl Client {
                             window.dispatch_action(Box::new(super::ToggleDeafen), cx)
                         })),
                     )
+                    .when(board, |d| {
+                        d.child(
+                            parts::icon_btn("soundboard", "music", board_open, cx)
+                                .tooltip(tip(t("sidebar.voice.soundboard")))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.board_open = !this.board_open;
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(
                         parts::icon_btn_c(
                             "share",
                             "screen",
-                            if sharing { th.live } else { th.text_2 },
+                            if sharing { th.live } else { th.text_3 },
                             cx,
                         )
                         .tooltip(tip(if sharing {
@@ -691,24 +764,8 @@ impl Client {
                             window.dispatch_action(Box::new(super::ToggleShare), cx)
                         })),
                     )
-                    .when(board, |d| {
-                        d.child(
-                            parts::icon_btn_c(
-                                "soundboard",
-                                "music",
-                                if board_open { th.text } else { th.text_2 },
-                                cx,
-                            )
-                            .tooltip(tip(t("sidebar.voice.soundboard")))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.board_open = !this.board_open;
-                                cx.notify();
-                            })),
-                        )
-                    })
-                    .child(div().flex_1())
                     .child(
-                        parts::icon_btn_c("leave", "hangup", th.danger, cx)
+                        parts::icon_btn("leave", "hangup", false, cx)
                             .tooltip(tip(t("sidebar.voice.leave")))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.send(Cmd::LeaveVoice);
@@ -716,8 +773,7 @@ impl Client {
                             })),
                     ),
             )
-            .children(self.own_preview(cx))
-            .child(self.gate_bar(cx));
+            .children(self.own_preview(cx));
         for missing in [&self.voice.no_input, &self.voice.no_output]
             .into_iter()
             .flatten()
@@ -725,112 +781,6 @@ impl Client {
             panel = panel.child(parts::hint(cut(missing, 200), cx));
         }
         Some(panel.into_any_element())
-    }
-
-    /// When the microphone is sent, how sensitive the gate is, and whether
-    /// noise is taken out.
-    fn gate_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        use schatter_gate::{MAX_SENSITIVITY, Mode, Settings};
-        let gate = self.gate;
-        let th = theme(cx).clone();
-        let ptt = self.prefs.push_to_talk;
-        let mode = if ptt {
-            t("native.gate.ptt")
-        } else if gate.mode == Mode::Voice {
-            t("native.gate.voice")
-        } else {
-            t("native.gate.always")
-        };
-        // The mode and how readily it opens on one line, the noise filter
-        // on the next.
-        let mut row = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(S1)
-            .text_size(FS_S)
-            .child(
-                parts::small_btn("gate", mode, parts::Kind::Quiet, cx)
-                    .min_w_0()
-                    .overflow_hidden()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if this.prefs.push_to_talk {
-                            this.prefs.push_to_talk = false;
-                            this.save_prefs();
-                            this.send(Cmd::PushToTalk {
-                                on: false,
-                                held: false,
-                            });
-                            cx.notify();
-                        } else {
-                            window.dispatch_action(Box::new(super::ToggleGate), cx)
-                        }
-                    })),
-            );
-        if gate.mode == Mode::Voice && !ptt {
-            let sensitivity = gate.sensitivity;
-            let steps = div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(S1)
-                .child(
-                    parts::small_btn("less-sensitive", "−", parts::Kind::Quiet, cx)
-                        .px(S2)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let sensitivity = sensitivity.saturating_sub(1);
-                            this.set_gate(Settings {
-                                sensitivity,
-                                ..this.gate
-                            });
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    div()
-                        .text_color(th.text_3)
-                        .child(SharedString::from(format!(
-                            "{sensitivity}/{MAX_SENSITIVITY}"
-                        ))),
-                )
-                .child(
-                    parts::small_btn("more-sensitive", "+", parts::Kind::Quiet, cx)
-                        .px(S2)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let sensitivity = (sensitivity + 1).min(MAX_SENSITIVITY);
-                            this.set_gate(Settings {
-                                sensitivity,
-                                ..this.gate
-                            });
-                            cx.notify();
-                        })),
-                );
-            row = row.child(steps);
-        }
-        div()
-            .flex()
-            .flex_col()
-            .items_start()
-            .child(row.w_full())
-            .child(
-                parts::small_btn(
-                    "clean",
-                    if gate.clean {
-                        t("native.gate.cleanOn")
-                    } else {
-                        t("native.gate.cleanOff")
-                    },
-                    parts::Kind::Quiet,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.set_gate(Settings {
-                        clean: !this.gate.clean,
-                        ..this.gate
-                    });
-                    cx.notify();
-                })),
-            )
     }
 
     /// Oneself, at the foot of the column: opens the settings.
@@ -843,13 +793,15 @@ impl Client {
         let hover = th.fill;
         div()
             .id("me")
+            .group("me")
             .flex_none()
-            .h(px(56.))
-            .px(S3)
+            .h(px(48.))
+            .m(S2)
+            .px(S2)
+            .rounded(RADIUS_S)
             .flex()
             .items_center()
             .gap(S3)
-            .bg(th.surface_rail)
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .tooltip(tip(t("sidebar.user.settings")))
@@ -873,7 +825,13 @@ impl Client {
                     .text_ellipsis()
                     .child(SharedString::from(name)),
             )
-            .child(icon("sliders", px(18.), th.text_3))
+            // The gear shows while the line is pointed at.
+            .child(
+                div()
+                    .invisible()
+                    .group_hover("me", |s| s.visible())
+                    .child(icon("sliders", px(16.), th.text_3)),
+            )
             .on_click(cx.listener(|_, _, window, cx| {
                 window.dispatch_action(Box::new(super::OpenSettings), cx)
             }))
@@ -892,12 +850,13 @@ impl Client {
                 st.channels_of(ChannelKind::Text)
                     .any(|c| c.can("manage_messages"))
             });
+        // Words only, lined up with the server's name above them.
         let item = |id: &'static str,
-                    icon: &'static str,
+                    _icon: &'static str,
                     label: String,
                     danger: bool,
                     cx: &mut Context<Self>| {
-            parts::menu_item(id, Some(icon), label, danger, cx)
+            parts::menu_item(id, None, label, danger, cx).px(S2)
         };
         let k = key.to_owned();
         if connected && s.can_invite() {
@@ -1065,17 +1024,38 @@ fn row_name(name: String, strong: bool, cx: &gpui::App) -> impl IntoElement {
         .child(SharedString::from(name))
 }
 
+/// `.section-head`: the label of a list of channels, and what adds to it
+/// where one may, shown while the line is pointed at. `apart` is a section
+/// below another, 16 pixels from it.
 fn section_with_add(
     label: String,
     add: Option<impl IntoElement>,
+    apart: bool,
     cx: &gpui::App,
 ) -> impl IntoElement {
+    let group = SharedString::from(format!("section-{label}"));
     div()
+        .group(group.clone())
         .flex()
+        .flex_none()
         .items_center()
-        .pr(S1)
-        .child(parts::section(label, cx).flex_1())
-        .children(add.map(|a| div().pt(S3).child(a)))
+        .h(H_ICON)
+        .pl(S2)
+        .when(apart, |d| d.mt(S4))
+        .child(
+            div()
+                .flex_1()
+                .text_size(FS_S)
+                .text_color(theme(cx).text_3)
+                .child(label),
+        )
+        .children(add.map(|a| {
+            div()
+                .mr(S1)
+                .invisible()
+                .group_hover(group, |s| s.visible())
+                .child(a)
+        }))
 }
 
 pub(super) fn _unused(_: MouseButton) {}

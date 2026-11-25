@@ -82,14 +82,15 @@ impl Client {
         }
         let cell = |e: &str, cx: &mut Context<Self>| {
             let emoji = e.to_owned();
-            let hover = th.fill_hover;
+            let hover = th.fill;
+            // Eight to a row, square.
             div()
                 .id(SharedString::from(format!("emoji-{e}")))
-                .size(px(36.))
+                .size(px(41.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(RADIUS_S)
+                .rounded(RADIUS_XS)
                 .text_size(EMOJI)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
@@ -102,8 +103,7 @@ impl Client {
             .min_h_0()
             .overflow_y_scroll()
             .flex()
-            .flex_col()
-            .gap(S2);
+            .flex_col();
         if words.is_empty() {
             let mut top: Vec<String> = self.prefs.emoji.clone();
             for q in QUICK {
@@ -119,12 +119,21 @@ impl Client {
                     .children(top.iter().map(|e| cell(e, cx))),
             );
             for g in groups() {
-                body = body.child(parts::section(t(group_key(&g.name)), cx)).child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .children(g.items.iter().map(|(e, _)| cell(e, cx))),
-                );
+                body = body
+                    .child(
+                        div()
+                            .pt(S3)
+                            .pb(S1)
+                            .text_size(FS_S)
+                            .text_color(th.text_3)
+                            .child(t(group_key(&g.name))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .children(g.items.iter().map(|(e, _)| cell(e, cx))),
+                    );
             }
         } else {
             let found: Vec<&String> = groups()
@@ -145,14 +154,14 @@ impl Client {
                 );
             }
         }
+        // `.picker`: a float at the foot of the window, by the composer.
         parts::float(true, cx)
-            .w(px(380.))
-            .h(px(440.))
+            .w(px(352.))
+            .h(px(400.))
             .p(S3)
             .flex()
             .flex_col()
             .gap(S2)
-            .child(div().text_color(th.text_2).child(t("chat.emoji.choose")))
             .child(parts::input_box(true, cx).child(picker.search.clone()))
             .child(body)
             .into_any_element()

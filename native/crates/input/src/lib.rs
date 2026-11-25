@@ -183,6 +183,15 @@ pub struct TextInput {
 impl EventEmitter<InputEvent> for TextInput {}
 
 impl TextInput {
+    /// Shows `placeholder` while the field is empty, from now on.
+    pub fn set_placeholder(&mut self, placeholder: &str, cx: &mut Context<Self>) {
+        let placeholder: SharedString = text::single_line(placeholder, DEFAULT_MAX_LEN).into();
+        if placeholder != self.placeholder {
+            self.placeholder = placeholder;
+            cx.notify();
+        }
+    }
+
     /// An empty field that shows `placeholder` while it is empty.
     pub fn new(cx: &mut Context<Self>, placeholder: impl Into<SharedString>) -> Self {
         let placeholder: SharedString = placeholder.into();

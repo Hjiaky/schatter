@@ -9,7 +9,7 @@ use gpui::{
     SharedString, Stateful, Styled, div, img, point, prelude::*, px,
 };
 
-use super::icons::icon;
+use super::icons::{icon, icon_hover};
 use super::theme::*;
 
 /// How a button looks.
@@ -66,7 +66,7 @@ pub fn small_btn(
 /// `.icon-btn`: an icon that is a button; `on` marks it red (muted).
 pub fn icon_btn(id: impl Into<ElementId>, name: &'static str, on: bool, cx: &App) -> Stateful<Div> {
     let th = theme(cx);
-    icon_btn_c(id, name, if on { th.danger } else { th.text_2 }, cx)
+    icon_btn_c(id, name, if on { th.danger } else { th.text_3 }, cx)
 }
 
 /// `.icon-btn` in a colour of its own.
@@ -87,12 +87,18 @@ pub fn icon_btn_c(
         .size(H_ICON)
         .rounded(RADIUS_S)
         .cursor_pointer()
+        .group("icon-btn")
         .hover(move |s| s.bg(fill).text_color(text))
-        .child(icon(name, px(18.), colour))
+        .child(icon_hover(name, px(18.), colour, "icon-btn", text))
 }
 
 /// `.field` with `.label`: words above what they name.
 pub fn field(label: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> Div {
+    field_with(label.into(), control, cx)
+}
+
+/// `field`, its label an element: a term, say.
+pub fn field_with(label: impl IntoElement, control: impl IntoElement, cx: &App) -> Div {
     div()
         .flex()
         .flex_col()
@@ -101,7 +107,7 @@ pub fn field(label: impl Into<SharedString>, control: impl IntoElement, cx: &App
             div()
                 .text_size(FS_S)
                 .text_color(theme(cx).text_3)
-                .child(label.into()),
+                .child(label),
         )
         .child(control)
 }
@@ -160,6 +166,22 @@ pub fn float(ground: bool, cx: &App) -> Div {
                 spread_radius: px(0.),
             },
         ])
+}
+
+/// `.toolbar`: icon buttons that belong together, on one piece of ground
+/// held by a hairline.
+pub fn toolbar(cx: &App) -> Div {
+    let th = theme(cx);
+    div()
+        .flex()
+        .rounded(RADIUS_S)
+        .bg(th.fill)
+        .shadow(vec![BoxShadow {
+            color: th.ring,
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(1.),
+        }])
 }
 
 /// `.popover`: a menu.
@@ -256,12 +278,7 @@ pub fn chip(id: impl Into<ElementId>, pressed: bool, cx: &App) -> Stateful<Div> 
 
 /// `.seg`: one of a few, all in view. Each option is (id, label, chosen).
 pub fn seg(cx: &App) -> Div {
-    div()
-        .flex()
-        .gap(px(2.))
-        .p(S1)
-        .rounded(RADIUS_S)
-        .bg(theme(cx).fill)
+    div().flex().p(S1).rounded(RADIUS_S).bg(theme(cx).fill)
 }
 
 pub fn seg_option(
@@ -296,26 +313,40 @@ pub fn check(
     on: bool,
     cx: &App,
 ) -> Stateful<Div> {
+    check_with(id, label.into(), on, cx)
+}
+
+/// `check`, its sentence an element: one with a term in it, say.
+pub fn check_with(
+    id: impl Into<ElementId>,
+    label: impl IntoElement,
+    on: bool,
+    cx: &App,
+) -> Stateful<Div> {
     let th = theme(cx);
+    // `.check`: the box and its sentence, which wraps beside it.
     div()
         .id(id)
         .flex()
         .items_center()
-        .gap(S2)
+        .gap(S3)
+        .min_h(H_ICON)
+        .text_color(th.text_2)
         .cursor_pointer()
         .child(
             div()
-                .size(px(18.))
+                .size(px(16.))
                 .flex_none()
-                .rounded(RADIUS_XS)
+                .rounded(px(3.))
                 .flex()
                 .items_center()
                 .justify_center()
                 .bg(if on { th.accent } else { th.fill })
+                .when(!on, |d| d.border_1().border_color(th.text_3))
                 .text_color(th.on_accent)
-                .when(on, |d| d.child(icon("check", px(14.), th.on_accent))),
+                .when(on, |d| d.child(icon("check", px(12.), th.on_accent))),
         )
-        .child(label.into())
+        .child(div().flex_1().min_w_0().child(label))
 }
 
 /// The quiet line above a group of things in a list.
@@ -347,19 +378,15 @@ pub fn avatar(face: Face<'_>, cx: &App) -> AnyElement {
         .flex_none()
         .rounded_full()
         .overflow_hidden()
-        .when(!face.online, |d| d.opacity(0.5))
-        .when(face.speaking, |d| d.border_2().border_color(th.live));
-    match face.picture {
-        Some(picture) => base
-            .child(img(picture).size_full().rounded_full())
-            .into_any_element(),
+        .when(!face.online, |d| d.opacity(0.45));
+    let base = match face.picture {
+        Some(picture) => base.child(img(picture).size_full().rounded_full()),
         None => base
             .bg(person(face.user))
             .flex()
             .items_center()
             .justify_center()
             .text_color(th.on_media)
-            .text_size((size * 0.38).max(px(10.)))
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
             .child(SharedString::from(if th.faces {
@@ -367,8 +394,28 @@ pub fn avatar(face: Face<'_>, cx: &App) -> AnyElement {
             } else {
                 initials(face.name)
             }))
-            .into_any_element(),
-    }
+            // `.face`: three signs need a little less room than two letters.
+            .text_size((size * 0.38).max(px(10.)).round() * if th.faces { 0.9 } else { 1.0 }),
+    };
+    // Speaking: a ring in the accent, two pixels outside the picture.
+    div()
+        .relative()
+        .size(size)
+        .flex_none()
+        .child(base)
+        .when(face.speaking, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .top(px(-4.))
+                    .left(px(-4.))
+                    .size(size + px(8.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(th.accent),
+            )
+        })
+        .into_any_element()
 }
 
 /// The first letters of the first two words of a name.
@@ -394,11 +441,13 @@ pub struct Tip(pub SharedString);
 
 impl gpui::Render for Tip {
     fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        float(true, cx)
+        // As `.tip`: on the fill, where it stands out from a dialog.
+        float(false, cx)
             .px(S3)
             .py(S2)
             .max_w(px(288.))
             .text_size(FS_S)
+            .line_height(px(19.))
             .text_color(theme(cx).text)
             .child(self.0.clone())
     }

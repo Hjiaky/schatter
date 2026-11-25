@@ -10,7 +10,6 @@
   import ShareSound from './ShareSound.svelte';
   import SharePreview from './SharePreview.svelte';
   import Soundboard from './Soundboard.svelte';
-  import GameBar from './GameBar.svelte';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
 
@@ -503,8 +502,6 @@
       </section>
     {/if}
   </div>
-
-  <GameBar {conn} />
 
   {#if voice.active && voice.conn && app.soundboard}
     <Soundboard conn={voice.conn} anchor={voicePanel} opener={soundButton} onclose={() => (app.soundboard = false)} />

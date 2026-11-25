@@ -28,6 +28,8 @@
   import Icon from './Icon.svelte';
   import Attachments from './Attachments.svelte';
   import GameInvite from './GameInvite.svelte';
+  import GameMenu from './GameMenu.svelte';
+  import GamePanel from './GamePanel.svelte';
   import Ephemeral from './Ephemeral.svelte';
   import ScreenStage from './ScreenStage.svelte';
   import T from './T.svelte';
@@ -667,6 +669,7 @@
     <span class="glyph">{dm ? '@' : '#'}</span>{conn.channelLabel(channel)}
     {#if channel.topic}<span class="topic" data-testid="topic">{channel.topic}</span>{/if}
   </h1>
+  {#if channel.kind !== 'voice'}<GameMenu {conn} {channel} />{/if}
   <button
     class="icon-btn members-toggle"
     aria-label={t('chat.members.toggle')}
@@ -679,6 +682,12 @@
 </header>
 
 <ScreenStage />
+<!-- A game stands where a watched screen does: above the messages, the channel goes on below. -->
+{#if app.game}
+  {#key app.game}
+    <GamePanel game={app.game} />
+  {/key}
+{/if}
 
 <div class="messages scroll" bind:this={scroller} onscroll={onScroll} role="log" aria-label={t('chat.log', { label })}>
   <div class="inner">

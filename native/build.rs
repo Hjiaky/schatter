@@ -42,9 +42,26 @@ fn main() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets this"));
     std::fs::write(out_dir.join("words.rs"), out).expect("words.rs written");
     icons(&here, &out_dir);
+    resources(&here);
     let emoji = here.join("../client/src/data/emoji.json");
     println!("cargo:rerun-if-changed={}", emoji.display());
     std::fs::copy(&emoji, out_dir.join("emoji.json")).expect("emoji.json copied");
+}
+
+/// On Windows, the program's resources: its icon, which GPUI takes for
+/// the window and Explorer for the file (`src/icon.rs`).
+fn resources(here: &Path) {
+    let rc = here.join("packaging/windows/schatter.rc");
+    println!("cargo:rerun-if-changed={}", rc.display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        here.join("packaging/windows/schatter.ico").display()
+    );
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        embed_resource::compile(&rc, embed_resource::NONE)
+            .manifest_optional()
+            .expect("the resources compile");
+    }
 }
 
 /// The icons of the web client (`components/Icon.svelte`): one path each
@@ -61,8 +78,19 @@ fn icons(here: &Path, out_dir: &Path) {
             .find("} as const")
             .expect("the end of the paths");
     let mut out = String::from("pub static ICONS: &[(&str, &str)] = &[\n");
+    // One icon to a line, `name: 'path',`; or, where the path is long, the
+    // name on a line and the path on the next, as the formatter puts it.
+    let mut lines = Vec::new();
+    let mut named: Option<String> = None;
     for line in text[start..end].lines().skip(1) {
         let line = line.trim();
+        match named.take() {
+            Some(name) if line.starts_with('\'') => lines.push(format!("{name} {line}")),
+            _ if line.ends_with(':') && !line.contains(' ') => named = Some(line.to_owned()),
+            _ => lines.push(line.to_owned()),
+        }
+    }
+    for line in &lines {
         let Some((name, path)) = line.split_once(": '") else {
             continue;
         };

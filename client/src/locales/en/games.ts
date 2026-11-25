@@ -1,5 +1,10 @@
 // English, the source language. Keys start with `games.`: games played in a panel beside the chat.
 export default {
+  'games.menu': 'Games',
+  'games.pool': 'Pool',
+  'games.joinNewest': 'Join the newest invitation here',
+  'games.soundTurnOff': 'Turn the game’s sounds off',
+  'games.soundTurnOn': 'Turn the game’s sounds on',
   'games.playHere': 'Play pool (two at this window)',
   'games.invite': 'Invite this channel to pool',
   'games.close': 'Close the game',

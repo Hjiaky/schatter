@@ -5,7 +5,7 @@ use gpui::{Context, IntoElement, MouseButton, SharedString, div, img, prelude::*
 
 use super::dialogs::AddServer;
 use super::i18n::t;
-use super::icons::icon;
+use super::icons::icon_hover;
 use super::parts::{self, initials, tip};
 use super::theme::*;
 use super::{Client, Dialog, Menu, MenuKind};
@@ -25,7 +25,7 @@ impl Client {
             .flex_col()
             .items_center()
             .gap(S2)
-            .py(S3)
+            .py(S2)
             .overflow_y_scroll();
         let keys: Vec<String> = self.servers.iter().map(|s| s.key.clone()).collect();
         for key in keys {
@@ -44,8 +44,12 @@ impl Client {
             });
             let go = key.clone();
             let menu_key = key.clone();
+            // The server in view is a square with round corners in the
+            // accent, the others round; 40 pixels, so that the first stands
+            // in line with the server's name beside it (the web client has
+            // the same).
             let tile = div()
-                .size(px(44.))
+                .size(H_CONTROL)
                 .rounded(if active { RADIUS_L } else { px(22.) })
                 .overflow_hidden()
                 .flex()
@@ -83,7 +87,7 @@ impl Client {
                             div()
                                 .absolute()
                                 .left(px(-10.))
-                                .top(px(19.))
+                                .top(px(17.))
                                 .child(parts::dot(cx)),
                         )
                     })
@@ -92,7 +96,7 @@ impl Client {
                         MouseButton::Right,
                         cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
                             this.menu = Some(Menu {
-                                at: e.position,
+                                at: Some(e.position),
                                 kind: MenuKind::Server(menu_key.clone()),
                             });
                             cx.notify();
@@ -104,7 +108,8 @@ impl Client {
         column.child(
             div()
                 .id("add-server")
-                .size(px(44.))
+                .group("add-server")
+                .size(H_CONTROL)
                 .rounded_full()
                 .flex()
                 .items_center()
@@ -113,7 +118,13 @@ impl Client {
                 .text_color(th.text_3)
                 .hover(move |s| s.bg(fill).text_color(text))
                 .tooltip(tip(t("sidebar.addServer")))
-                .child(icon("plus", px(20.), th.text_2))
+                .child(icon_hover(
+                    "plus",
+                    px(18.),
+                    th.text_3,
+                    "add-server",
+                    th.text,
+                ))
                 .on_click(cx.listener(|this, _, window, cx| {
                     let dialog = AddServer::new(window, cx);
                     this.open(Dialog::AddServer(dialog), cx);
