@@ -100,6 +100,9 @@ pub mod input {
 /// Bits of what `game_frame` answers.
 pub const FRAME_AGAIN: i32 = 1;
 pub const FRAME_YOUR_TURN: i32 = 2;
+/// The game simulated less than its clock asked: it may be called again
+/// at once.
+pub const FRAME_BEHIND: i32 = 4;
 
 /// A token bucket on wall time: only the host's limits use it, never the
 /// game's state.

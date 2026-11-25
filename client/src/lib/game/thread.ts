@@ -11,11 +11,23 @@
 // table's order must not change while it does.
 
 import { Checker, type Context, refusedText, sha256 } from './seal.ts';
-import { FRAME_AGAIN, FRAME_YOUR_TURN, GameInstance, RATES, compile, type Output, type Rates, type Sound } from './runtime.ts';
+import { FRAME_AGAIN, FRAME_BEHIND, FRAME_YOUR_TURN, GameInstance, RATES, compile, type Output, type Rates, type Sound } from './runtime.ts';
 import type { Shape } from './shapes.ts';
 
-/** Frames a second at most. */
+/** The thread's own pace, while the page does not ask for frames: one per 16 ms. */
 const FRAME_MS = 16;
+/** How early a tick may come and still frame. The worker ticks every 16 ms,
+ * but its clock says 15 now and then; a tick turned away then left a gap of
+ * 32 ms, and the table jumped twice as far in the next picture. */
+const FRAME_EARLY_MS = 4;
+/** Frames the page asks for are at least this far apart: 240 a second at most. */
+const PAGE_FRAME_MS = 4;
+/** The page asks for a frame each time the screen is drawn; while it did
+ * within this long, the thread does not tick on its own. A page that is not
+ * shown stops asking, and the table goes on at the thread's pace. */
+const PAGE_QUIET_MS = 100;
+/** Calls of a game's frame in one tick, at most, while it says it is behind. */
+const CATCH_UP = 8;
 /** Seats at a table, at most. */
 export const MAX_SEATS = 16;
 /** How often the thread says it is there when there is nothing else to say. */
@@ -34,6 +46,8 @@ export type ToThread =
       rates?: Rates;
     }
   | { t: 'input'; kind: number; x: number; y: number; key: number }
+  /** The screen is about to be drawn: `now` is the page's clock for it, in milliseconds. */
+  | { t: 'frame'; now: number }
   | { t: 'arrived'; from: string; sealed: Uint8Array };
 
 export type FromThread =
@@ -64,6 +78,11 @@ export class GameThread {
   private finished = false;
   private stopped = false;
   private lastFrame = -Infinity;
+  /** The games' clock: milliseconds, and parts of one. */
+  private clock = 0;
+  /** The page's clock at the frame it last asked for, and this thread's then. */
+  private lastPage: number | null = null;
+  private pageAt = -Infinity;
   private lastShown: Shape[] | null = null;
   private work: Promise<void> = Promise.resolve();
   private post: (m: FromThread) => void;
@@ -84,7 +103,7 @@ export class GameThread {
     return this.work;
   }
 
-  /** Time passes: frames for the games that want one, at most 60 a second. */
+  /** Time passes: frames for the games that want one, at the thread's own pace. */
   tick(): Promise<void> {
     this.work = this.work.then(() => this.frame()).catch((e) => this.stop(`The game was stopped: ${(e as Error).message}`));
     return this.work;
@@ -106,6 +125,8 @@ export class GameThread {
     switch (m.t) {
       case 'start':
         return this.start(m);
+      case 'frame':
+        return this.frame(Number.isFinite(m.now) ? m.now : undefined, true);
       case 'input': {
         if (m.kind === 0) return;
         // At one window, input goes to the seat whose turn it is;
@@ -187,18 +208,40 @@ export class GameThread {
     }
   }
 
-  private async frame(): Promise<void> {
+  /**
+   * A frame for the games that want one. The page asks for one each time
+   * the screen is drawn, and the games' clock then goes by the page's: every
+   * picture is as far on as the screen is. Without the page the thread
+   * keeps its own pace.
+   */
+  private async frame(page?: number, asked = false): Promise<void> {
     if (this.stopped || this.players.length === 0) return;
     const now = this.now();
-    if (now - this.lastFrame < FRAME_MS) return;
+    if (asked) {
+      this.pageAt = now;
+      if (now - this.lastFrame < PAGE_FRAME_MS) return;
+    } else {
+      if (now - this.pageAt < PAGE_QUIET_MS) return;
+      if (now - this.lastFrame < FRAME_MS - FRAME_EARLY_MS) return;
+    }
+    // How long since the last frame: by the page's clock from one of its
+    // frames to its next, by the thread's otherwise.
+    let passed = Number.isFinite(this.lastFrame) ? now - this.lastFrame : 0;
+    if (page !== undefined && this.lastPage !== null) passed = page - this.lastPage;
+    this.lastPage = page ?? null;
     this.lastFrame = now;
-    const nowMs = now - this.started;
+    this.clock += Math.min(1000, Math.max(0, passed));
+    const nowMs = Math.trunc(this.clock);
     this.players.forEach((p, at) => {
       if (p.dirty || (p.flags & FRAME_AGAIN) !== 0) {
         p.dirty = false;
-        const out = p.game.frame(nowMs);
-        p.flags = out.flags;
-        this.took(p, out, at === 0);
+        // A game that is behind its clock is called again at once, a few times.
+        for (let call = 0; call < CATCH_UP; call++) {
+          const out = p.game.frame(nowMs);
+          p.flags = out.flags;
+          this.took(p, out, at === 0);
+          if ((out.flags & FRAME_BEHIND) === 0 || p.game.dead) break;
+        }
       }
     });
     const turn = this.players.findIndex((p) => (p.flags & FRAME_YOUR_TURN) !== 0);

@@ -22,7 +22,7 @@ const de: Record<keyof typeof en, string> = {
   'games.hotSeat': 'Pool: zu zweit an diesem Fenster',
   'games.with': 'Pool mit {names}',
   'games.watching': 'Pool zuschauen: {names}',
-  'games.aim': 'Mit dem Zeiger zielen, dann drücken und zurückziehen; oder ← → zum Zielen, ↑ ↓ oder das Mausrad für die Kraft, Leertaste zum Stoßen.',
+  'games.aim': 'Mit dem Zeiger zielen, dann drücken und zurückziehen; oder ← → zum Zielen, ↑ ↓ oder das Mausrad für die Kraft, Leertaste zum Stoßen. W und S treffen die Weiße höher oder tiefer: Sie läuft nach oder kommt zurück.',
   'games.seatTurn': 'Spieler {n} ist am Stoß: {aim}',
   'games.yourShot': 'Dein Stoß: {aim}',
   'games.rolling': 'Die Kugeln rollen …',

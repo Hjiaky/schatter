@@ -21,7 +21,7 @@ export default {
   'games.hotSeat': 'Pool: two players at this window',
   'games.with': 'Pool with {names}',
   'games.watching': 'Watching pool: {names}',
-  'games.aim': 'aim with the pointer, then press and pull back; or ← → to aim, ↑ ↓ or the wheel for power, space to shoot.',
+  'games.aim': 'aim with the pointer, then press and pull back; or ← → to aim, ↑ ↓ or the wheel for power, space to shoot. W and S strike the cue ball higher or lower: it follows, or comes back.',
   'games.seatTurn': 'Player {n} to shoot: {aim}',
   'games.yourShot': 'Your shot: {aim}',
   'games.rolling': 'The balls are rolling…',

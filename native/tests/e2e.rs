@@ -707,8 +707,8 @@ async fn the_program_from_the_outside() {
         xdotool(&["key", "space"]);
         // The cue is heard as the shot is played, loud at full power, and
         // then the break's klack. The second shot goes where that player's
-        // cue points: from the head spot, as it happens, straight into the
-        // corner pocket. With sounds off, nothing is heard.
+        // cue points: off a cushion, as it happens, into the corner
+        // pocket. With sounds off, nothing is heard.
         let off = if shot == 2 { " off" } else { "" };
         let cue = format!("TRACE game sound cue 1000{off}");
         app.expect(&mut bot, "the cue's sound", |l| l == cue).await;

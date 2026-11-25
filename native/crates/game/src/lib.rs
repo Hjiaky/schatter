@@ -42,7 +42,7 @@ pub mod shapes;
 pub mod sound;
 pub mod table;
 
-pub use runtime::{Ends, FRAME_AGAIN, FRAME_YOUR_TURN, Game, ends, input};
+pub use runtime::{Ends, FRAME_AGAIN, FRAME_BEHIND, FRAME_YOUR_TURN, Game, ends, input};
 pub use shapes::Shape;
 pub use sound::{Kind, Sound};
 pub use table::{Event, GameHandle, Inlet, Input, Link, Loopback, Picture, Setup, hot_seat};

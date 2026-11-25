@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use schatter_core::Identity;
 use sha2::{Digest, Sha256};
 
-use crate::runtime::{FRAME_AGAIN, FRAME_YOUR_TURN, Game, Output};
+use crate::runtime::{FRAME_AGAIN, FRAME_BEHIND, FRAME_YOUR_TURN, Game, Output};
 use crate::seal::{self, Checker, Context, MAX_SEALED, Refused};
 use crate::shapes::Shape;
 use crate::sound::Sound;
@@ -29,8 +29,18 @@ pub const QUEUE: usize = 256;
 /// Events waiting for the window, at most; more are dropped, except the
 /// end of the game (see [`Ending`]).
 pub const EVENTS: usize = 64;
-/// Frames a second at most.
+/// The thread's own pace, while the window does not ask for frames.
 const FRAME: Duration = Duration::from_millis(16);
+/// Frames the window asks for are at least this far apart: 240 a second
+/// at most.
+const ASKED_FRAME: Duration = Duration::from_millis(4);
+/// The window asks for a frame each time it draws; while it did within
+/// this long, the thread does not frame on its own. A window that is not
+/// drawn stops asking, and the table goes on at the thread's pace.
+const WINDOW_QUIET: Duration = Duration::from_millis(100);
+/// Calls of a game's frame in one go, at most, while it says it is behind
+/// its clock.
+const CATCH_UP: usize = 8;
 /// Seats at a table, at most.
 pub const MAX_SEATS: usize = 16;
 
@@ -75,7 +85,12 @@ pub struct Input {
 
 pub enum Cmd {
     Input(Input),
-    Arrived { from: String, sealed: Vec<u8> },
+    Arrived {
+        from: String,
+        sealed: Vec<u8>,
+    },
+    /// The window is about to draw: a picture for now, if a game has one.
+    Frame,
 }
 
 /// What the window draws.
@@ -197,6 +212,14 @@ impl GameHandle {
     /// Hands input to the game; dropped when its queue is full.
     pub fn input(&self, input: Input) {
         let _ = self.inlet.0.try_send(Cmd::Input(input));
+    }
+
+    /// The window is about to draw. A game that moves then draws a picture
+    /// for this moment, so that every picture the window shows is as far
+    /// on as the window is, and balls move evenly. Dropped when the queue
+    /// is full; without it the game keeps its own pace.
+    pub fn frame(&self) {
+        let _ = self.inlet.0.try_send(Cmd::Frame);
     }
 
     pub fn newest(&self) -> Option<Arc<Picture>> {
@@ -359,6 +382,10 @@ impl Thread {
         let started = Instant::now();
         let mut shown = 0usize;
         let mut last_frame = Instant::now() - FRAME;
+        // When the window last asked for a frame, and whether it has since
+        // the last one.
+        let mut asked_at: Option<Instant> = None;
+        let mut asked = false;
         let mut finished = false;
         loop {
             if self.stop.load(Ordering::Relaxed) {
@@ -367,10 +394,16 @@ impl Thread {
             let busy = players
                 .iter()
                 .any(|p| p.dirty || p.flags & FRAME_AGAIN != 0);
-            let wait = if busy {
-                FRAME.saturating_sub(last_frame.elapsed())
-            } else {
-                Duration::from_millis(250)
+            let since_asked = asked_at
+                .map(|at| at.elapsed())
+                .filter(|t| *t < WINDOW_QUIET);
+            let wait = match (busy, since_asked) {
+                (false, _) => Duration::from_millis(250),
+                // The window's next frame is the game's; should it not
+                // come, the thread goes on by itself.
+                (true, Some(since)) if !asked => WINDOW_QUIET - since,
+                (true, Some(_)) => ASKED_FRAME.saturating_sub(last_frame.elapsed()),
+                (true, None) => FRAME.saturating_sub(last_frame.elapsed()),
             };
             let mut cmds = Vec::new();
             match self.rx.recv_timeout(wait) {
@@ -382,6 +415,10 @@ impl Thread {
             let mut stopped: Option<String> = None;
             for cmd in cmds {
                 match cmd {
+                    Cmd::Frame => {
+                        asked = true;
+                        asked_at = Some(Instant::now());
+                    }
                     Cmd::Input(input) if input.kind == 0 => {}
                     Cmd::Input(input) => {
                         // At one window, input goes to the seat whose turn
@@ -411,15 +448,30 @@ impl Thread {
                     },
                 }
             }
-            if last_frame.elapsed() >= FRAME {
+            let led = asked_at.is_some_and(|at| at.elapsed() < WINDOW_QUIET);
+            let due = if led {
+                asked && last_frame.elapsed() >= ASKED_FRAME
+            } else {
+                last_frame.elapsed() >= FRAME
+            };
+            if due {
+                asked = false;
                 last_frame = Instant::now();
                 let now_ms = started.elapsed().as_millis() as i64;
                 for (at, p) in players.iter_mut().enumerate() {
                     if p.dirty || p.flags & FRAME_AGAIN != 0 {
                         p.dirty = false;
-                        let out = p.game.frame(now_ms);
-                        p.flags = out.flags;
-                        self.took(p, out, &context, &mut finished, at == 0);
+                        // A game behind its clock is called again at
+                        // once, a few times: each call has its own fuel.
+                        for _ in 0..CATCH_UP {
+                            let out = p.game.frame(now_ms);
+                            p.flags = out.flags;
+                            let behind = out.flags & FRAME_BEHIND != 0;
+                            self.took(p, out, &context, &mut finished, at == 0);
+                            if !behind || p.game.dead().is_some() {
+                                break;
+                            }
+                        }
                     }
                 }
                 if let Some(at) = players.iter().position(|p| p.flags & FRAME_YOUR_TURN != 0) {

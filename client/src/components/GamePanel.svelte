@@ -22,7 +22,7 @@
   /** Pixels of smooth scrolling not yet a step of the wheel. */
   let wheelRest = 0;
 
-  const view = $derived(game.picture?.view ?? [1200, 720]);
+  const view = $derived(game.picture?.view ?? [3600, 2160]);
   // A stage takes at most 72% of the window; the header and the line of
   // status take some of it, the table the rest.
   const width = $derived(
@@ -35,7 +35,17 @@
     observer.observe(box);
     room = box.clientWidth;
     panel.focus();
-    return () => observer.disconnect();
+    // The game draws a picture for every time the screen is drawn, as far
+    // on as the screen is: balls then move evenly, at any rate of the
+    // screen. (While the page is not shown the game keeps its own time.)
+    let asked = requestAnimationFrame(function ask(now) {
+      game.frame(now);
+      asked = requestAnimationFrame(ask);
+    });
+    return () => {
+      cancelAnimationFrame(asked);
+      observer.disconnect();
+    };
   });
 
   $effect(() => {
@@ -43,8 +53,10 @@
     const ctx = canvas?.getContext('2d');
     if (!picture || !ctx || width === 0 || height === 0) return;
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.round(width * dpr);
-    canvas.height = Math.round(height * dpr);
+    // Setting a canvas's size empties it and makes it anew: only when it changes.
+    const [w, h] = [Math.round(width * dpr), Math.round(height * dpr)];
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     area = paint(ctx, picture.shapes, picture.view, width, height);
   });

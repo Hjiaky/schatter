@@ -14,7 +14,7 @@ pub const fn colour(r: u8, g: u8, b: u8) -> u32 {
     0xff00_0000 | (r as u32) << 16 | (g as u32) << 8 | b as u32
 }
 
-const CAP: usize = 16 * 1024;
+const CAP: usize = 32 * 1024;
 
 pub struct Shapes {
     buf: [u8; CAP],

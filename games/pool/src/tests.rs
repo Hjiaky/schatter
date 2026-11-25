@@ -111,8 +111,8 @@ impl Table2 {
             let Some(k) = (0..2).find(|&k| flags[k] & FRAME_YOUR_TURN != 0) else {
                 return shots;
             };
-            let x = 40 + (rng.next() % 1120) as i32;
-            let y = 40 + (rng.next() % 560) as i32;
+            let x = FINE * (40 + (rng.next() % 1120) as i32);
+            let y = FINE * (40 + (rng.next() % 560) as i32);
             let g = &mut self.games[k];
             g.input(IN_MOVE, x, y, 0, &mut self.hosts[k]);
             for _ in 0..(rng.next() % 20) {
@@ -148,7 +148,7 @@ fn two_games_agree_on_every_shot_and_on_the_end() {
         assert_eq!(t.hosts[0].finished.len(), 1, "{:?}", t.hosts[0].finished);
         assert!(t.games[0].stopped().is_none());
         // Every frame fitted, with room to spare.
-        assert!(t.hosts[0].most < 12 * 1024, "{}", t.hosts[0].most);
+        assert!(t.hosts[0].most < 24 * 1024, "{}", t.hosts[0].most);
     }
     println!("shots per game: {lengths:?}");
 }
@@ -187,16 +187,18 @@ fn messages_that_are_wrong_change_nothing() {
     for bad in [
         vec![],
         vec![1],
-        vec![1; 14],
+        vec![1; 15],
         vec![1; 16],
+        vec![1; 18],
         vec![2; 11],
-        vec![9; 15],
+        vec![9; 17],
         // A shot by the wrong seat, and one with the wrong number.
         Shot {
             seat: 1,
             number: 0,
             angle: 0,
             power: 1000,
+            spin: 0,
             hash: before.unwrap(),
         }
         .encode()
@@ -211,6 +213,7 @@ fn messages_that_are_wrong_change_nothing() {
         number: 5,
         angle: 0,
         power: 1000,
+        spin: -1000,
         hash: 0,
     }
     .encode();
@@ -234,7 +237,187 @@ fn a_frame_call_does_a_bounded_amount_of_work() {
     g.message(0, &shot, &mut h);
     let t0 = g.table.time;
     g.frame(1_000_000, &mut h);
-    assert_eq!(g.table.time - t0, MAX_STEPS_PER_FRAME);
+    assert_eq!(i64::from(g.table.time - t0), MAX_STEPS_PER_FRAME);
+}
+
+#[test]
+fn the_table_runs_with_the_clock_and_makes_up_what_a_frame_could_not_do() {
+    let mut g = Box::new(Game::new());
+    let mut h = Rec::default();
+    g.start(2, 0);
+    g.frame(0, &mut h);
+    g.input(IN_KEY, 0, 0, KEY_SPACE, &mut h);
+    let shot = h.out.pop().unwrap();
+    g.message(0, &shot, &mut h);
+    // A millisecond of the clock is one of the table, however the frames
+    // cut it.
+    let mut now = 0;
+    for step in [16, 17, 16, 7, 1, 33] {
+        let before = g.table.time;
+        now += step;
+        let flags = g.frame(now, &mut h);
+        assert_eq!(i64::from(g.table.time - before), step);
+        assert_eq!(flags & (FRAME_AGAIN | FRAME_BEHIND), FRAME_AGAIN);
+    }
+    // A frame that comes late does what a call may, says it is behind,
+    // and the calls after it make up the rest: at once, or with the next.
+    let before = g.table.time;
+    now += 100;
+    assert_eq!(g.frame(now, &mut h) & FRAME_BEHIND, FRAME_BEHIND);
+    assert_eq!(i64::from(g.table.time - before), MAX_STEPS_PER_FRAME);
+    assert_eq!(g.frame(now, &mut h) & FRAME_BEHIND, FRAME_BEHIND);
+    assert_eq!(g.frame(now, &mut h) & FRAME_BEHIND, 0);
+    assert_eq!(g.table.time - before, 100);
+    // After a long wait the balls go on from where they were: no more is
+    // made up than a quarter of a second.
+    let before = g.table.time;
+    now += 60_000;
+    for _ in 0..20 {
+        g.frame(now, &mut h);
+    }
+    assert_eq!(i64::from(g.table.time - before), MAX_OWED);
+    // A still table owes nothing, whatever the clock says.
+    while g.frame(now, &mut h) & FRAME_AGAIN != 0 {
+        now += 16;
+    }
+    assert!(g.table.settled());
+    assert_eq!(g.frame(now + 500, &mut h) & FRAME_BEHIND, 0);
+}
+
+#[test]
+fn a_table_with_a_shot_waiting_hurries() {
+    // One game plays a soft break to its end (nothing goes down, the turn
+    // passes) and then the other seat's shot. Another, which watches, gets
+    // both shots at once, as a client that was slow would: while a shot
+    // waits its table does what a call may at every call, whatever the
+    // clock says, and it gets to the same table.
+    let mut fast = Box::new(Game::new());
+    let mut slow = Box::new(Game::new());
+    let (mut hf, mut hs) = (Rec::default(), Rec::default());
+    fast.start(2, 1);
+    slow.start(2, -1);
+    let first = Shot {
+        seat: 0,
+        number: 0,
+        angle: 0,
+        power: 200,
+        spin: 0,
+        hash: fast.hash_after(0).unwrap(),
+    }
+    .encode();
+    fast.message(0, &first, &mut hf);
+    let mut now = 0;
+    while fast.frame(now, &mut hf) & FRAME_AGAIN != 0 {
+        now += 1000;
+    }
+    assert_eq!(fast.frame(now, &mut hf) & FRAME_YOUR_TURN, FRAME_YOUR_TURN);
+    hf.out.clear();
+    fast.input(IN_KEY, 0, 0, KEY_SPACE, &mut hf);
+    let second = hf.out.pop().unwrap();
+    fast.message(1, &second, &mut hf);
+    while fast.frame(now, &mut hf) & FRAME_AGAIN != 0 {
+        now += 1000;
+    }
+
+    slow.frame(0, &mut hs);
+    slow.message(0, &first, &mut hs);
+    slow.message(1, &second, &mut hs);
+    // No time passes at all, and still the table moves, a call's worth a
+    // call, and says it is behind.
+    let mut calls = 0;
+    while slow.rules.shots == 0 {
+        let before = slow.table.time;
+        let flags = slow.frame(0, &mut hs);
+        if slow.rules.shots == 0 {
+            assert_eq!(i64::from(slow.table.time - before), MAX_STEPS_PER_FRAME);
+            assert_eq!(flags & FRAME_BEHIND, FRAME_BEHIND);
+        }
+        calls += 1;
+        assert!(calls < 10_000);
+    }
+    // With nothing waiting it goes by the clock again.
+    let before = slow.table.time;
+    slow.frame(0, &mut hs);
+    slow.frame(0, &mut hs);
+    let mut now = 0;
+    while slow.frame(now, &mut hs) & FRAME_AGAIN != 0 {
+        now += 16;
+        assert!(now < 100_000);
+    }
+    assert!(i64::from(slow.table.time - before) <= now + MAX_OWED);
+    assert_eq!(slow.hash_after(2), fast.hash_after(2));
+    assert!(slow.hash_after(2).is_some());
+}
+
+#[test]
+fn the_spin_is_set_with_keys_or_the_dot_and_goes_with_the_shot() {
+    let (mut g, mut h) = aimed();
+    assert_eq!(g.spin(), 0);
+    // W strikes higher, S lower, each held to what a cue can do.
+    g.input(IN_KEY, 0, 0, KEY_W, &mut h);
+    assert_eq!(g.spin(), 100);
+    for _ in 0..30 {
+        g.input(IN_KEY, 0, 0, KEY_S, &mut h);
+    }
+    assert_eq!(g.spin(), -1000);
+    for _ in 0..30 {
+        g.input(IN_KEY, 0, 0, KEY_W, &mut h);
+    }
+    assert_eq!(g.spin(), 1000);
+    // The dot on the cue ball in the panel: pressed above its middle is
+    // high, dragged below it low, and letting go of it is no shot.
+    let power = g.power();
+    let (x, y) = (VIEW_W - FINE * 294, VIEW_H - FINE * 61);
+    g.input(IN_DOWN, x, y, 0, &mut h);
+    assert_eq!(g.spin(), 0);
+    g.input(IN_MOVE, x, y - FINE * 6, 0, &mut h);
+    assert_eq!(g.spin(), 500);
+    g.input(IN_MOVE, x + 5000, y + 5000, 0, &mut h);
+    assert_eq!(g.spin(), -1000);
+    g.input(IN_MOVE, i32::MIN, i32::MIN, 0, &mut h);
+    assert_eq!(g.spin(), 1000);
+    g.input(IN_MOVE, x, y + FINE * 3, 0, &mut h);
+    g.input(IN_UP, x, y + FINE * 3, 0, &mut h);
+    assert_eq!(g.spin(), -250);
+    assert_eq!(g.power(), power);
+    assert!(h.out.is_empty());
+    // The shot carries it: 17 bytes, the spin after the power.
+    g.input(IN_KEY, 0, 0, KEY_SPACE, &mut h);
+    let shot = h.out.pop().unwrap();
+    assert_eq!(shot.len(), SHOT_LEN);
+    assert_eq!(i16::from_le_bytes([shot[7], shot[8]]), -250);
+    // Once it is played the next is struck in the middle again.
+    g.message(0, &shot, &mut h);
+    assert_eq!(g.spin(), 0);
+}
+
+#[test]
+fn a_spin_no_cue_can_give_is_held_to_what_one_can() {
+    // What a shot says of spin is another client's word: more than the
+    // most is the most.
+    let play = |spin: i16| {
+        let mut g = Box::new(Game::new());
+        let mut h = Rec::default();
+        g.start(2, 1);
+        let shot = Shot {
+            seat: 0,
+            number: 0,
+            angle: 100,
+            power: 700,
+            spin,
+            hash: g.hash_after(0).unwrap(),
+        };
+        g.message(0, &shot.encode(), &mut h);
+        let mut now = 0;
+        while g.frame(now, &mut h) & FRAME_AGAIN != 0 {
+            now += 1000;
+        }
+        assert!(g.stopped().is_none());
+        g.hash_after(1).unwrap()
+    };
+    assert_eq!(play(i16::MAX), play(1000));
+    assert_eq!(play(i16::MIN), play(-1000));
+    assert_ne!(play(1000), play(-1000));
 }
 
 /// A game at seat 0 with the cue ball on its spot, aimed straight along
@@ -244,7 +427,7 @@ fn aimed() -> (Box<Game>, Rec) {
     let mut h = Rec::default();
     g.start(2, 0);
     g.frame(0, &mut h);
-    g.input(IN_MOVE, 900, 320, 0, &mut h);
+    g.input(IN_MOVE, 2700, 960, 0, &mut h);
     (g, h)
 }
 
@@ -266,24 +449,24 @@ fn pulling_back_sets_the_power_and_only_a_pull_shoots() {
     let (mut g, mut h) = aimed();
     let held = g.power();
     // Back along the cue: power by the distance.
-    g.input(IN_DOWN, 900, 320, 0, &mut h);
-    g.input(IN_MOVE, 900 - PULL_FULL as i32 / 2, 320, 0, &mut h);
+    g.input(IN_DOWN, 2700, 960, 0, &mut h);
+    g.input(IN_MOVE, 2700 - PULL_FULL as i32 / 2, 960, 0, &mut h);
     assert_eq!(g.power(), 500);
     // Sideways and forwards are no pull at all.
-    g.input(IN_MOVE, 900, 520, 0, &mut h);
+    g.input(IN_MOVE, 2700, 1560, 0, &mut h);
     assert_eq!(g.power(), 0);
-    g.input(IN_MOVE, 1100, 320, 0, &mut h);
+    g.input(IN_MOVE, 3300, 960, 0, &mut h);
     assert_eq!(g.power(), 0);
     // Let go there: a click, no shot, and the power it had.
-    g.input(IN_UP, 1100, 320, 0, &mut h);
+    g.input(IN_UP, 3300, 960, 0, &mut h);
     assert!(shots(&h).is_empty());
     assert_eq!(g.power(), held);
     // Escape lets go of a pull without shooting.
-    g.input(IN_DOWN, 900, 320, 0, &mut h);
-    g.input(IN_MOVE, 500, 320, 0, &mut h);
+    g.input(IN_DOWN, 2700, 960, 0, &mut h);
+    g.input(IN_MOVE, 1500, 960, 0, &mut h);
     assert_eq!(g.power(), 1000);
     g.input(IN_KEY, 0, 0, KEY_ESCAPE, &mut h);
-    g.input(IN_UP, 500, 320, 0, &mut h);
+    g.input(IN_UP, 1500, 960, 0, &mut h);
     assert!(shots(&h).is_empty());
     assert_eq!(g.power(), held);
     // The wheel, a step at a time, held to its range.
@@ -298,9 +481,9 @@ fn pulling_back_sets_the_power_and_only_a_pull_shoots() {
     g.input(IN_WHEEL, 0, 0, 100, &mut h);
     assert_eq!(g.power(), 1000);
     // A pull that is let go of shoots, along the cue.
-    g.input(IN_DOWN, 900, 320, 0, &mut h);
-    g.input(IN_MOVE, 800, 320, 0, &mut h);
-    g.input(IN_UP, 800, 320, 0, &mut h);
+    g.input(IN_DOWN, 2700, 960, 0, &mut h);
+    g.input(IN_MOVE, 2400, 960, 0, &mut h);
+    g.input(IN_UP, 2400, 960, 0, &mut h);
     let [(angle, power)] = shots(&h)[..] else {
         panic!("{:?}", shots(&h));
     };
@@ -323,9 +506,9 @@ fn input_from_far_away_or_out_of_turn_changes_nothing_it_should_not() {
     // The other seat cannot pull.
     let mut other = Box::new(Game::new());
     other.start(2, 1);
-    other.input(IN_DOWN, 900, 320, 0, &mut h);
-    other.input(IN_MOVE, 500, 320, 0, &mut h);
-    other.input(IN_UP, 500, 320, 0, &mut h);
+    other.input(IN_DOWN, 2700, 960, 0, &mut h);
+    other.input(IN_MOVE, 1500, 960, 0, &mut h);
+    other.input(IN_UP, 1500, 960, 0, &mut h);
     assert!(shots(&h).is_empty());
 }
 
@@ -389,13 +572,7 @@ fn the_panel_says_whose_turn_and_what_the_last_shot_did() {
 fn the_guide_is_drawn_from_anywhere_at_every_angle() {
     // The rack; the cue ball touching a ball; pressed into a cushion; in
     // a pocket's mouth; alone on the table.
-    let place = |x: i64, y: i64| Ball {
-        x,
-        y,
-        vx: 0,
-        vy: 0,
-        on: true,
-    };
+    let place = |x: i64, y: i64| Ball::at(x, y);
     let mut tables = vec![crate::physics::Table::racked()];
     let mut t = crate::physics::Table::racked();
     t.balls[0] = place(t.balls[1].x - 2 * R, t.balls[1].y);
@@ -416,7 +593,7 @@ fn the_guide_is_drawn_from_anywhere_at_every_angle() {
             g.input(IN_KEY, 0, 0, KEY_RIGHT, &mut h);
             g.frame(16, &mut h);
         }
-        assert!(h.most < 12 * 1024, "{}", h.most);
+        assert!(h.most < 24 * 1024, "{}", h.most);
     }
 }
 

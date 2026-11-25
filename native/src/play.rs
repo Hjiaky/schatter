@@ -124,6 +124,10 @@ impl Play {
     pub fn look(&mut self) -> Looked {
         let mut changed = false;
         let newest = self.handle.newest();
+        // The game's next picture is for the window's next look: one
+        // clock for both, so that no picture is shown twice and none left
+        // out while balls move.
+        self.handle.frame();
         let same = match (&newest, &self.picture) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,

@@ -394,7 +394,12 @@ game with it. The identity stays on the page: the worker hands up what the
 game sends, the page signs it in the order it was sent and puts it on the
 table; what arrives goes to the worker, which checks the seat, the
 signature and the number (`seal.ts`) before the game sees it. Shapes are
-read with the native limits (`shapes.ts`) and drawn on a 2D canvas; sounds
+read with the native limits (`shapes.ts`) and drawn on a 2D canvas. While
+its panel is shown the page asks the worker for a frame each time the
+screen is drawn, with the screen's clock: the game's time goes by that
+clock, so every picture is as far on as the screen is, at any rate of the
+screen. A page that is not shown stops asking, and the worker frames every
+16 ms by itself, so that a table still comes to rest. Sounds
 are made as the native host makes them (`sound.ts`), with Web Audio, and
 at one window only the first seat's are heard. The first two at a table
 play, as in the native client. Owners and admins switch tables in the
@@ -740,14 +745,22 @@ exact versions the server does not (`native/README.md`). It runs on Linux
   is a WebAssembly module run by wasmi on a thread of its own, one game at a
   time. The window hands it input through a queue of 256 (dropped when
   full) and takes the newest list of shapes when it draws, looking every
-  16 ms while a game is open; it never waits for the game. A module gets
+  16 ms while a game is open; it never waits for the game. With every look
+  it asks for a frame, and the game's next picture is drawn then, for that
+  moment: one clock for the table and the window, so that a moving ball
+  is not shown twice in one place and jumps the next time. When the
+  window has not asked for 100 ms the thread frames at its own pace, every
+  16 ms. A game answers a frame with what it wants: another frame, or
+  another at once because it simulated less than its clock asked (pool
+  does 40 ms of table a call); then it is called again, at most 8 times in
+  one go, each call with its own fuel. A module gets
   six imports (draw, send, log, finish, random, sound) and nothing else; no
   floats, no start function, no second memory, no SIMD or threads. Its ends:
   2 MB of module, 16 MB of memory, 20 million units of fuel per call (about
   4 ms here; out of fuel once stops the game), 10 000 shapes and 1 MB of
   shapes a frame, messages of at most 4096 bytes, 10 at once and 10 a
   second, log lines of 256 bytes, 5 a second, sounds 16 at once and 60 a
-  second, 60 frames a second. A game does not send sound: it names one of
+  second, frames at least 4 ms apart. A game does not send sound: it names one of
   the host's few sounds (a ball on a ball, a cushion, a pocket, a cue; made
   on this machine, from tones and noise) and how loud; at one window, where
   both seats' games compute the same table, one is heard. They are played

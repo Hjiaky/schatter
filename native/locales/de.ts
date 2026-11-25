@@ -37,7 +37,7 @@ export default {
   'native.game.hotSeat': 'Pool: zu zweit an diesem Fenster',
   'native.game.with': 'Pool mit {names}',
   'native.game.watching': 'Pool zuschauen: {names}',
-  'native.game.aim': 'Mit dem Zeiger zielen, dann drücken und zurückziehen; oder ← → zum Zielen, ↑ ↓ oder das Mausrad für die Kraft, Leertaste zum Stoßen.',
+  'native.game.aim': 'Mit dem Zeiger zielen, dann drücken und zurückziehen; oder ← → zum Zielen, ↑ ↓ oder das Mausrad für die Kraft, Leertaste zum Stoßen. W und S treffen die Weiße höher oder tiefer: Sie läuft nach oder kommt zurück.',
   'native.game.seatTurn': 'Spieler {n} ist am Stoß: {aim}',
   'native.game.yourShot': 'Dein Stoß: {aim}',
   'native.game.rolling': 'Die Kugeln rollen …',
