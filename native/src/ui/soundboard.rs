@@ -2,17 +2,16 @@
 //! and the server's, played into the call. Pads in the colour someone
 //! chose; how loud; a way to add, change and take away.
 
-use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*, px};
+use rune::{
+    Cursor, Cx, El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input,
+};
 use schatter_core::wire::{Request, Role};
 
 use super::i18n::{t, tp};
-use super::parts::{self, Kind, tip};
+use super::parts::{self, Kind};
 use super::theme::*;
 use super::{Client, cut};
 use crate::net::{Cmd, SoundFrom};
-
-use gpui::{Entity, Focusable, Window};
-use schatter_input::{InputEvent, TextInput};
 
 /// A sound being changed: one's own, or the server's (by id).
 #[derive(Clone, PartialEq, Eq)]
@@ -42,11 +41,11 @@ impl Client {
         .min(64) as usize
     }
 
-    pub(super) fn soundboard(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn soundboard(&self, cx: &mut Cx<Client>) -> Option<El> {
         if !self.board_open {
             return None;
         }
-        let th = theme(cx).clone();
+        let th = &self.th;
         let server = self.voice.server.clone()?;
         let s = self.server(&server)?;
         if !s.has("sound") {
@@ -63,97 +62,92 @@ impl Client {
         let edit = self.board_edit;
         let volume = self.prefs.sound_volume;
 
-        let pad = |id: String, name: &str, colour: Option<&str>, usable: bool| {
+        let pad = |id: String, name: &str, colour: Option<&str>, usable: bool, open: bool| {
             // Without a colour of its own: the last of the colours, as on
             // the web.
             let colour = colour
                 .and_then(chosen)
                 .or_else(|| chosen(COLOURS[COLOURS.len() - 1]))
                 .unwrap_or(th.fill_hover);
-            div()
-                .id(SharedString::from(id))
-                .h(px(36.))
-                .min_w(px(72.))
+            let mut pad = row()
+                .key(id)
+                .h(36.0)
+                .min_w(72.0)
                 .px(S3)
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(RADIUS_S)
-                .bg(colour)
-                .text_color(th.on_media)
-                .text_size(FS_S)
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .when(!usable, |d| d.opacity(0.4))
-                .child(SharedString::from(cut(name, 20)))
-                .tooltip(tip(cut(name, 32)))
+                .center()
+                .radius(RADIUS_S)
+                .fill(colour)
+                .clip_rounded(RADIUS_S)
+                .cursor(Cursor::Pointer)
+                .child(text(cut(name, 20)).font(TEXT_S).color(th.on_media).nowrap())
+                .help(cut(name, 32));
+            if !usable {
+                pad = pad.opacity(0.4);
+            }
+            // The one being changed: a line around it, which takes room.
+            if open {
+                pad = pad.border(2.0, th.text).border_layout();
+            }
+            pad
         };
 
-        let mut volumes = div().flex().items_center().gap(S2);
+        let mut volumes = row().center_y().gap(S2);
         for (label, delta) in [("−", -0.1f32), ("+", 0.1)] {
             volumes = volumes.child(
-                parts::small_btn(
-                    SharedString::from(format!("sv{label}")),
-                    label,
-                    Kind::Plain,
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let v = (this.prefs.sound_volume + delta).clamp(0.1, 1.0);
-                    this.prefs.sound_volume = (v * 10.0).round() / 10.0;
-                    this.save_prefs();
-                    cx.notify();
-                })),
+                parts::small_btn(format!("board-sv{label}"), label, Kind::Plain, th).on_press(
+                    move |this: &mut Client| {
+                        let v = (this.prefs.sound_volume + delta).clamp(0.1, 1.0);
+                        this.prefs.sound_volume = (v * 10.0).round() / 10.0;
+                        this.save_prefs();
+                    },
+                ),
             );
             if delta < 0.0 {
                 volumes = volumes.child(
-                    div()
-                        .min_w(px(48.))
-                        .flex()
+                    row()
+                        .min_w(48.0)
                         .justify_center()
-                        .child(format!("{:.0} %", volume * 100.0)),
+                        .child(parts::words(format!("{:.0} %", volume * 100.0), th.text)),
                 );
             }
         }
 
         // One's own: kept here, as many played as the role has places.
-        let mut mine = div().flex().flex_wrap().gap(S1);
+        let mut mine = row().flex_wrap().gap(S1);
         for (i, sound) in own.iter().enumerate() {
             let usable = i < slots;
-            let (sound, s2) = (sound.clone(), sound.clone());
-            let mut p = pad(
-                format!("own-{}", sound.id),
+            let s2 = sound.clone();
+            let open = edit
+                && self
+                    .board_pad
+                    .as_ref()
+                    .is_some_and(|(p, _)| *p == Pad::Own(s2.id.clone()));
+            let p = pad(
+                format!("board-own-{}", sound.id),
                 &sound.name,
                 Some(&sound.color),
                 usable,
+                open,
             );
-            let open = self
-                .board_pad
-                .as_ref()
-                .is_some_and(|(p, _)| *p == Pad::Own(s2.id.clone()));
-            p = if edit {
-                p.when(open, |p| p.border_2().border_color(th.text))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_pad(Pad::Own(s2.id.clone()), &s2.name, window, cx)
-                    }))
+            mine = mine.child(if edit {
+                p.on_press_tx(move |this: &mut Client, tx| {
+                    this.open_pad(Pad::Own(s2.id.clone()), &s2.name, tx)
+                })
             } else {
-                let path = self.store.own_sound_path(&sound);
-                p.on_click(cx.listener(move |this, _, _, cx| {
+                let path = self.store.own_sound_path(sound);
+                p.on_press(move |this: &mut Client| {
                     if usable {
                         this.send(Cmd::PlaySound {
                             sound: SoundFrom::Own(path.clone()),
                             volume: this.prefs.sound_volume,
                         });
                     }
-                    cx.notify();
-                }))
-            };
-            mine = mine.child(p);
+                })
+            });
         }
-        let mut theirs = div().flex().flex_wrap().gap(S1);
+        let mut theirs = row().flex_wrap().gap(S1);
         if server_sounds.is_empty() {
-            theirs = theirs.child(parts::hint(t("people.sound.noneForRole"), cx));
+            theirs = theirs.child(parts::hint(t("people.sound.noneForRole"), th));
         }
         for sound in &server_sounds {
             let (k, id, file, name) = (
@@ -162,23 +156,25 @@ impl Client {
                 sound.file.clone(),
                 sound.name.clone(),
             );
-            let open = self
-                .board_pad
-                .as_ref()
-                .is_some_and(|(p, _)| *p == Pad::Server(id.clone()));
+            let open = edit
+                && admin
+                && self
+                    .board_pad
+                    .as_ref()
+                    .is_some_and(|(p, _)| *p == Pad::Server(id.clone()));
             let p = pad(
-                format!("srv-{}", sound.id),
+                format!("board-srv-{}", sound.id),
                 &sound.name,
                 sound.color.as_deref(),
                 true,
+                open,
             );
             theirs = theirs.child(if edit && admin {
-                p.when(open, |p| p.border_2().border_color(th.text))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_pad(Pad::Server(id.clone()), &name, window, cx)
-                    }))
+                p.on_press_tx(move |this: &mut Client, tx| {
+                    this.open_pad(Pad::Server(id.clone()), &name, tx)
+                })
             } else {
-                p.on_click(cx.listener(move |this, _, _, cx| {
+                p.on_press(move |this: &mut Client| {
                     this.send(Cmd::PlaySound {
                         sound: SoundFrom::Server {
                             server: k.clone(),
@@ -186,178 +182,142 @@ impl Client {
                         },
                         volume: this.prefs.sound_volume,
                     });
-                    cx.notify();
-                }))
+                })
             });
         }
-        let (own_editor, server_editor) = match self.board_pad.clone() {
-            Some((Pad::Own(id), field)) if edit => {
-                let colour = own.iter().find(|s| s.id == id).map(|s| s.color.clone());
-                (
-                    colour.map(|c| self.pad_editor(Pad::Own(id), &field, Some(c), None, cx)),
-                    None,
-                )
-            }
+        let editor = match &self.board_pad {
+            Some((Pad::Own(id), field)) if edit => own.iter().find(|s| s.id == *id).map(|s| {
+                self.pad_editor(Pad::Own(id.clone()), field, Some(s.color.clone()), None, cx)
+            }),
             Some((Pad::Server(id), field)) if edit && admin => {
-                let sound = server_sounds.iter().find(|s| s.id == id);
-                (
-                    None,
-                    sound.map(|s| {
-                        self.pad_editor(
-                            Pad::Server(id.clone()),
-                            &field,
-                            s.color.clone(),
-                            Some(s.role),
-                            cx,
-                        )
-                    }),
-                )
+                server_sounds.iter().find(|s| s.id == *id).map(|s| {
+                    self.pad_editor(
+                        Pad::Server(id.clone()),
+                        field,
+                        s.color.clone(),
+                        Some(s.role),
+                        cx,
+                    )
+                })
             }
-            _ => (None, None),
+            _ => None,
         };
         let k = server.clone();
-        Some(
-            parts::float(true, cx)
-                .id("soundboard")
-                .occlude()
-                .mx(S2)
-                .mb(S2)
-                .p(S3)
-                .flex()
-                .flex_col()
-                .gap(S3)
-                .max_h(px(720.))
-                .overflow_y_scroll()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(S2)
-                        .child(
-                            div()
-                                .flex_1()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(t("people.soundboard")),
+        let mut board = parts::float(true, th)
+            .key("soundboard")
+            .mx(S2)
+            .mb(S2)
+            .padding(S3)
+            .gap(S3)
+            .max_h(720.0)
+            .scroll(ScrollSpec::default())
+            .child(
+                row()
+                    .center_y()
+                    .gap(S2)
+                    .child(
+                        text(t("people.soundboard"))
+                            .font(weight(TEXT_M, MEDIUM))
+                            .color(th.text)
+                            .grow(1.0)
+                            .shrink(),
+                    )
+                    .child(
+                        parts::small_btn(
+                            "board-edit",
+                            if edit {
+                                t("common.done")
+                            } else {
+                                t("common.edit")
+                            },
+                            Kind::Quiet,
+                            th,
                         )
-                        .child(
-                            parts::small_btn(
-                                "board-edit",
-                                if edit {
-                                    t("common.done")
-                                } else {
-                                    t("common.edit")
-                                },
-                                Kind::Quiet,
-                                cx,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.board_edit = !this.board_edit;
-                                this.board_pad = None;
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            parts::icon_btn("board-close", "x", false, cx)
-                                .size(px(28.))
-                                .tooltip(tip(t("people.closeSoundboard")))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.board_open = false;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                // The sound being changed, where it is seen.
-                .children(own_editor)
-                .children(server_editor)
-                .child(parts::field(t("people.soundboardVolume"), volumes, cx))
-                .child(parts::section(
-                    format!(
-                        "{} · {}",
-                        t("people.mySounds"),
-                        tp(
-                            "people.sound.count",
-                            &[
-                                ("shown", &own.len().min(slots).to_string()),
-                                ("total", &slots.to_string())
-                            ]
-                        )
+                        .on_press(|this: &mut Client| {
+                            this.board_edit = !this.board_edit;
+                            this.board_pad = None;
+                        }),
+                    )
+                    .child(
+                        parts::icon_btn("board-close", "x", false, th)
+                            .size(28.0, 28.0)
+                            .help(t("people.closeSoundboard"))
+                            .on_press(|this: &mut Client| this.board_open = false),
                     ),
-                    cx,
-                ))
-                .child(if slots == 0 {
-                    parts::hint(t("people.sound.noOwn"), cx).into_any_element()
-                } else {
-                    mine.into_any_element()
-                })
-                .when(slots > 0, |d| {
-                    d.child(
-                        parts::small_btn("own-add", t("people.sound.addMine"), Kind::Plain, cx)
-                            .on_click(cx.listener(|this, _, _, cx| this.add_own_sound(cx))),
+            )
+            // The sound being changed, where it is seen.
+            .children(editor)
+            .child(parts::field(t("people.soundboardVolume"), volumes, th))
+            .child(parts::section(
+                format!(
+                    "{} · {}",
+                    t("people.mySounds"),
+                    tp(
+                        "people.sound.count",
+                        &[
+                            ("shown", &own.len().min(slots).to_string()),
+                            ("total", &slots.to_string())
+                        ]
                     )
-                    .child(parts::hint(t("native.sound.ownHere"), cx))
-                })
-                .child(parts::section(t("people.serverSounds"), cx))
-                .child(theirs)
-                .when(admin, |d| {
-                    d.child(
-                        parts::small_btn("srv-add", t("people.sound.addServer"), Kind::Plain, cx)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.add_server_sound(k.clone(), max_server, cx)
-                            })),
-                    )
-                })
-                .when(edit, |d| {
-                    d.child(parts::hint(t("native.sound.editHint"), cx))
-                })
-                .into_any_element(),
-        )
+                ),
+                th,
+            ))
+            .child(if slots == 0 {
+                parts::hint(t("people.sound.noOwn"), th)
+            } else {
+                mine
+            });
+        if slots > 0 {
+            board = board
+                .child(
+                    parts::small_btn("board-own-add", t("people.sound.addMine"), Kind::Plain, th)
+                        .on_press_tx(|this: &mut Client, tx| this.add_own_sound(tx)),
+                )
+                .child(parts::hint(t("native.sound.ownHere"), th));
+        }
+        board = board
+            .child(parts::section(t("people.serverSounds"), th))
+            .child(theirs);
+        if admin {
+            board = board.child(
+                parts::small_btn(
+                    "board-srv-add",
+                    t("people.sound.addServer"),
+                    Kind::Plain,
+                    th,
+                )
+                .on_press_tx(move |this: &mut Client, tx| {
+                    this.add_server_sound(k.clone(), max_server, tx)
+                }),
+            );
+        }
+        if edit {
+            board = board.child(parts::hint(t("native.sound.editHint"), th));
+        }
+        Some(board)
     }
 
     /// Opens the editor of a sound, or closes it when it is open.
-    fn open_pad(&mut self, pad: Pad, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_pad(&mut self, pad: Pad, name: &str, tx: &mut Tx) {
         if self.board_pad.as_ref().is_some_and(|(p, _)| *p == pad) {
             self.board_pad = None;
-            cx.notify();
             return;
         }
-        let field = cx.new(|cx| {
-            let mut field = TextInput::new(cx, t("common.name")).with_max_len(32);
-            field.set_text(name, cx);
-            field
-        });
-        cx.subscribe_in(&field, window, |this, _, e: &InputEvent, _, cx| {
-            if matches!(e, InputEvent::Submit(_)) {
-                this.change_pad(None, None, cx);
-            }
-            cx.notify();
-        })
-        .detach();
-        let th = theme(cx).clone();
-        field.update(cx, |f, cx| {
-            f.set_style(
-                schatter_input::InputStyle {
-                    text: th.text,
-                    placeholder: th.text_3,
-                    cursor: th.accent,
-                    selection: th.accent_soft,
-                },
-                cx,
-            )
-        });
-        window.focus(&field.read(cx).focus_handle(cx));
+        let mut field = TextEdit::new(cut(name, 32));
+        field.focused = true;
+        tx.focus("board-pad-name", false);
         self.board_pad = Some((pad, field));
-        cx.notify();
     }
 
     /// The name in the field, and a colour or role if given, for the sound
     /// being changed.
-    fn change_pad(&mut self, colour: Option<&str>, role: Option<Role>, cx: &mut Context<Self>) {
-        let Some((pad, field)) = self.board_pad.clone() else {
+    fn change_pad(&mut self, colour: Option<&str>, role: Option<Role>, _tx: &mut Tx) {
+        let Some((pad, field)) = &self.board_pad else {
             return;
         };
+        let pad = pad.clone();
         let typed: String = field
-            .read(cx)
-            .text()
+            .text
             .chars()
             .filter(|c| !c.is_control())
             .take(32)
@@ -404,10 +364,9 @@ impl Client {
                 });
             }
         }
-        cx.notify();
     }
 
-    fn remove_pad(&mut self, cx: &mut Context<Self>) {
+    fn remove_pad(&mut self, _tx: &mut Tx) {
         let Some((pad, _)) = self.board_pad.take() else {
             return;
         };
@@ -426,148 +385,128 @@ impl Client {
                 }
             }
         }
-        cx.notify();
     }
 
     /// The name, colour and (for the server's) who may play a sound, and
     /// taking it away (`Soundboard.svelte`).
     fn pad_editor(
-        &mut self,
+        &self,
         pad: Pad,
-        field: &Entity<TextInput>,
+        field: &TextEdit,
         colour: Option<String>,
         role: Option<Role>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let th = theme(cx).clone();
-        let mut swatches = div().flex().flex_wrap().gap(S2);
+        _cx: &mut Cx<Client>,
+    ) -> El {
+        let th = &self.th;
+        let mut swatches = row().flex_wrap().gap(S2);
         for c in COLOURS {
-            let picked = colour.as_deref() == Some(c);
-            swatches = swatches.child(
-                div()
-                    .id(SharedString::from(format!("pad-colour-{c}")))
-                    .size(px(22.))
-                    .rounded_full()
-                    .cursor_pointer()
-                    .bg(chosen(c).unwrap_or(th.fill_hover))
-                    .when(picked, |d| d.border_2().border_color(th.text))
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.change_pad(Some(c), None, cx)),
-                    ),
-            );
+            let mut swatch = el()
+                .key(format!("board-pad-colour-{c}"))
+                .size(22.0, 22.0)
+                .radius(11.0)
+                .cursor(Cursor::Pointer)
+                .fill(chosen(c).unwrap_or(th.fill_hover))
+                .on_press_tx(move |this: &mut Client, tx| this.change_pad(Some(c), None, tx));
+            if colour.as_deref() == Some(c) {
+                swatch = swatch.border(2.0, th.text);
+            }
+            swatches = swatches.child(swatch);
         }
-        let mut editor = div()
-            .flex()
-            .flex_col()
+        let name = parts::input(
+            text_input(field, TEXT_M)
+                .key("board-pad-name")
+                .single_line()
+                .placeholder(t("common.name"), th.text_3)
+                .on_edit(|this: &mut Client| {
+                    this.edit(|this| this.board_pad.as_mut().map(|(_, field)| field))
+                })
+                .on_input_change(|this: &mut Client, _tx| {
+                    if let Some((_, field)) = &mut this.board_pad {
+                        parts::cap(field, 32);
+                    }
+                })
+                .on_submit(|this: &mut Client, tx| this.change_pad(None, None, tx)),
+            th,
+        );
+        let mut editor = col()
             .gap(S2)
             .pb(S2)
             .child(
-                div()
-                    .flex()
+                row()
                     .gap(S2)
-                    .child(parts::input_box(false, cx).flex_1().child(field.clone()))
+                    .child(el().grow(1.0).min_w(0.0).child(name))
                     .child(
-                        parts::small_btn("pad-save", t("common.save"), Kind::Plain, cx).on_click(
-                            cx.listener(|this, _, _, cx| this.change_pad(None, None, cx)),
-                        ),
+                        parts::small_btn("board-pad-save", t("common.save"), Kind::Plain, th)
+                            .on_press_tx(|this: &mut Client, tx| this.change_pad(None, None, tx)),
                     ),
             )
-            .child(parts::field(t("people.sound.colour"), swatches, cx));
+            .child(parts::field(t("people.sound.colour"), swatches, th));
         if let (Pad::Server(_), Some(role)) = (&pad, role) {
-            let mut roles = div().flex().flex_col().gap(S1);
+            let mut roles = col().gap(S1);
             for (label, r) in [
                 (t("people.sound.everyone"), Role::Member),
                 (t("people.sound.modsUp"), Role::Mod),
                 (t("people.sound.admins"), Role::Admin),
             ] {
                 roles = roles.child(
-                    parts::check(
-                        SharedString::from(format!("pad-role-{r:?}")),
-                        label,
-                        role == r,
-                        cx,
-                    )
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.change_pad(None, Some(r), cx)),
-                    ),
+                    parts::check(format!("board-pad-role-{r:?}"), label, role == r, th)
+                        .on_press_tx(move |this: &mut Client, tx| {
+                            this.change_pad(None, Some(r), tx)
+                        }),
                 );
             }
-            editor = editor.child(parts::field(t("people.sound.whoMayPlay"), roles, cx));
+            editor = editor.child(parts::field(t("people.sound.whoMayPlay"), roles, th));
         }
-        editor
-            .child(
-                div().flex().justify_end().child(
-                    parts::small_btn("pad-delete", t("common.delete"), Kind::Danger, cx)
-                        .on_click(cx.listener(|this, _, _, cx| this.remove_pad(cx))),
-                ),
-            )
-            .into_any_element()
+        editor.child(
+            row().justify_end().child(
+                parts::small_btn("board-pad-delete", t("common.delete"), Kind::Danger, th)
+                    .on_press_tx(|this: &mut Client, tx| this.remove_pad(tx)),
+            ),
+        )
     }
 
-    fn add_own_sound(&mut self, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
+    fn add_own_sound(&mut self, tx: &mut Tx) {
         let store = self.store.clone();
         let colour = COLOURS[store.own_sounds().len() % COLOURS.len()];
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let name = path
-                .file_stem()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| t("people.sound.defaultName"));
-            let added = cx
-                .background_executor()
-                .spawn(async move { store.add_own_sound(&path, &name, colour) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if added.is_err() {
+        tx.open_file(
+            FileDialogOptions::default(),
+            move |this: &mut Client, picked, _tx| {
+                let Ok(Some(path)) = picked else {
+                    return;
+                };
+                let name = path
+                    .file_stem()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| t("people.sound.defaultName"));
+                // shortcut: taken in here, where the window waits for it (the
+                // store takes at most 5 MB); on a thread of its own once the
+                // window has a way to hear from one.
+                if store.add_own_sound(&path, &name, colour).is_err() {
                     this.say_notice(tp("people.sound.localTooLarge", &[("mb", "5")]));
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+            },
+        );
     }
 
-    fn add_server_sound(&mut self, server: String, max: usize, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
+    fn add_server_sound(&mut self, server: String, max: usize, tx: &mut Tx) {
         let colour = COLOURS[self
             .server(&server)
             .map_or(0, |s| s.soundboard.sounds.len())
             % COLOURS.len()];
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let read = std::fs::metadata(&path)
-                .ok()
-                .filter(|m| m.len() as usize <= max)
-                .and_then(|_| std::fs::read(&path).ok());
-            let name: String = path
-                .file_stem()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| t("people.sound.defaultName"))
-                .chars()
-                .take(32)
-                .collect();
-            let _ = this.update(cx, |this, cx| {
+        tx.open_file(
+            FileDialogOptions::default(),
+            move |this: &mut Client, picked, _tx| {
+                let Ok(Some(path)) = picked else {
+                    return;
+                };
+                let read = crate::store::read_up_to(&path, max as u64).ok().flatten();
+                let name: String = path
+                    .file_stem()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| t("people.sound.defaultName"))
+                    .chars()
+                    .take(32)
+                    .collect();
                 match read {
                     Some(data) if crate::sounds::decode(&data).is_ok() => {
                         use base64::Engine;
@@ -587,9 +526,7 @@ impl Client {
                         &[("kb", &(max / 1024).to_string())],
                     )),
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+            },
+        );
     }
 }

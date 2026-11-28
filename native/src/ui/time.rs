@@ -14,11 +14,25 @@ pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-/// Hours and minutes.
+/// Hours and minutes, the way the language in use writes them, as the
+/// web client does (`formatTime`): `02:26 PM` in English, `14:26` in
+/// German.
 pub fn clock(ms: i64) -> String {
     local(ms).map_or_else(String::new, |d| {
-        format!("{:02}:{:02}", d.hour(), d.minute())
+        clock_of(d.hour(), d.minute(), language() == "de")
     })
+}
+
+fn clock_of(hour: u32, minute: u32, of_24: bool) -> String {
+    if of_24 {
+        return format!("{hour:02}:{minute:02}");
+    }
+    let half = if hour % 24 < 12 { "AM" } else { "PM" };
+    let shown = match hour % 12 {
+        0 => 12,
+        h => h,
+    };
+    format!("{shown:02}:{minute:02} {half}")
 }
 
 const MONTHS_EN: [&str; 12] = [
@@ -107,6 +121,17 @@ pub fn span(ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clock_is_written_as_the_language_writes_it() {
+        assert_eq!(clock_of(0, 5, false), "12:05 AM");
+        assert_eq!(clock_of(2, 26, false), "02:26 AM");
+        assert_eq!(clock_of(12, 0, false), "12:00 PM");
+        assert_eq!(clock_of(23, 59, false), "11:59 PM");
+        assert_eq!(clock_of(14, 26, true), "14:26");
+        // Out of a day's range: written, never a panic.
+        let _ = clock_of(u32::MAX, u32::MAX, false);
+    }
 
     #[test]
     fn times_out_of_range_are_nothing() {

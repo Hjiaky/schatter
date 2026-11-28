@@ -8,14 +8,12 @@
 //! client without games shows its text, and one with games a way to join.
 
 use std::cell::Cell;
-use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{
-    App, BorderStyle, Bounds, ContentMask, Hsla, PathBuilder, Pixels, ScrollDelta, TextRun, Window,
-    point, px, quad, rgba, size,
-};
+use rune::{El, FillRule, LineCap, Path, canvas, el, text};
 use schatter_game::{Event, GameHandle, Input, Picture, Shape, input};
+
+use crate::ui::theme::{rgba, text_of};
 
 /// Where a game is played.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,9 +39,6 @@ pub struct Play {
     /// The line under the panel: whose turn, how it ended, why it stopped.
     pub status: Option<String>,
     pub over: bool,
-    /// Where the panel was last drawn, for turning the pointer into the
-    /// game's units.
-    pub area: Rc<Cell<Area>>,
     /// Pixels the wheel was turned by that made no step yet (touchpads).
     wheel_rest: Cell<f32>,
 }
@@ -51,6 +46,7 @@ pub struct Play {
 /// Pixels of smooth scrolling that make one step of the wheel.
 const WHEEL_PIXELS: f32 = 40.0;
 
+/// Where a picture lies in the panel: its view scaled to fit, and centred.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Area {
     pub origin: (f32, f32),
@@ -58,7 +54,23 @@ pub struct Area {
 }
 
 impl Area {
-    /// A point of the window in the game's units, if the game is drawn.
+    /// Where a picture of `view` lies in a panel of `size`. A panel that
+    /// has no size yet shows nothing (`scale` 0).
+    pub fn fit(view: (i32, i32), size: [f32; 2]) -> Self {
+        let (vw, vh) = (view.0.max(1) as f32, view.1.max(1) as f32);
+        let [bw, bh] = size;
+        let s = (bw / vw).min(bh / vh);
+        // (The lesser of a number and none is the number: ask each.)
+        if !(bw.is_finite() && bh.is_finite() && s.is_finite() && s > 0.0) {
+            return Self::default();
+        }
+        Self {
+            origin: ((bw - vw * s) / 2.0, (bh - vh * s) / 2.0),
+            scale: s,
+        }
+    }
+
+    /// A point of the panel in the game's units, if the game is drawn.
     pub fn in_game(self, x: f32, y: f32) -> Option<(i32, i32)> {
         if self.scale <= 0.0 {
             return None;
@@ -92,7 +104,6 @@ impl Play {
             picture: None,
             status: None,
             over: false,
-            area: Rc::new(Cell::new(Area::default())),
             wheel_rest: Cell::new(0.0),
         }
     }
@@ -128,8 +139,16 @@ impl Play {
         // clock for both, so that no picture is shown twice and none left
         // out while balls move.
         self.handle.frame();
+        // A game at rest draws the same picture again: nothing to build
+        // the window anew for.
         let same = match (&newest, &self.picture) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (Some(a), Some(b)) => {
+                Arc::ptr_eq(a, b)
+                    || (a.view == b.view
+                        && a.seat == b.seat
+                        && a.your_turn == b.your_turn
+                        && a.shapes == b.shapes)
+            }
             (None, None) => true,
             _ => false,
         };
@@ -156,25 +175,30 @@ impl Play {
         Looked { changed, events }
     }
 
-    pub fn input(&self, kind: i32, x: f32, y: f32, key: i32) {
-        if let Some((x, y)) = self.area.get().in_game(x, y) {
-            self.handle.input(Input { kind, x, y, key });
+    /// The pointer at `x`, `y` of a panel of `size`, in the panel's own
+    /// points.
+    pub fn input(&self, kind: i32, x: f32, y: f32, size: [f32; 2]) {
+        let Some(picture) = &self.picture else {
+            return;
+        };
+        if let Some((x, y)) = Area::fit(picture.view, size).in_game(x, y) {
+            self.handle.input(Input { kind, x, y, key: 0 });
         }
     }
 
-    /// The wheel, as steps: a notch is one, smooth scrolling one for so
-    /// many pixels. Away from the person is up.
-    pub fn wheel(&self, delta: ScrollDelta) {
-        let steps = match delta {
+    /// The wheel, as steps: a notch is one, smooth scrolling (`precise`)
+    /// one for so many points. Away from the person is up.
+    pub fn wheel(&self, dy: f32, precise: bool) {
+        let steps = if !dy.is_finite() || dy == 0.0 {
             // (The sign of 0.0 is 1.0: a turn sideways would be a step.)
-            ScrollDelta::Lines(lines) if lines.y == 0.0 => 0.0,
-            ScrollDelta::Lines(lines) => lines.y.signum(),
-            ScrollDelta::Pixels(pixels) => {
-                let rest = self.wheel_rest.get() + f32::from(pixels.y);
-                let steps = (rest / WHEEL_PIXELS).trunc();
-                self.wheel_rest.set(rest - steps * WHEEL_PIXELS);
-                steps
-            }
+            0.0
+        } else if precise {
+            let rest = self.wheel_rest.get() + dy;
+            let steps = (rest / WHEEL_PIXELS).trunc();
+            self.wheel_rest.set(rest - steps * WHEEL_PIXELS);
+            steps
+        } else {
+            dy.signum()
         };
         if steps != 0.0 {
             self.handle.input(Input {
@@ -281,168 +305,323 @@ pub fn new_table_id() -> Option<String> {
     Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// The keys a game gets, by GPUI's names.
-pub fn key_code(key: &str) -> Option<i32> {
+/// The keys a game gets.
+pub fn key_code(key: &rune::Key) -> Option<i32> {
+    use rune::Key;
     Some(match key {
-        "left" => input::LEFT,
-        "right" => input::RIGHT,
-        "up" => input::UP_KEY,
-        "down" => input::DOWN_KEY,
-        "space" => input::SPACE,
-        "enter" => input::ENTER,
-        "escape" => input::ESCAPE,
-        k if k.len() == 1 && k.bytes().all(|b| b.is_ascii_alphanumeric()) => {
+        Key::Left => input::LEFT,
+        Key::Right => input::RIGHT,
+        Key::Up => input::UP_KEY,
+        Key::Down => input::DOWN_KEY,
+        Key::Enter => input::ENTER,
+        Key::Escape => input::ESCAPE,
+        Key::Text(k) if k == " " => input::SPACE,
+        Key::Text(k) if k.len() == 1 && k.bytes().all(|b| b.is_ascii_alphanumeric()) => {
             i32::from(k.as_bytes()[0].to_ascii_lowercase())
         }
         _ => return None,
     })
 }
 
-fn colour(c: u32) -> Hsla {
-    rgba(((c & 0x00ff_ffff) << 8) | (c >> 24)).into()
+/// `0xaarrggbb`, as a game says a colour.
+fn colour(c: u32) -> rune::Color {
+    rgba(((c & 0x00ff_ffff) << 8) | (c >> 24))
 }
 
-/// Draws `picture` into `bounds`, its view scaled to fit and centred.
-pub fn paint(
-    picture: &Picture,
-    bounds: Bounds<Pixels>,
-    area: &Cell<Area>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let (vw, vh) = (picture.view.0.max(1) as f32, picture.view.1.max(1) as f32);
-    let (bw, bh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-    let s = (bw / vw).min(bh / vh);
-    let ox = f32::from(bounds.origin.x) + (bw - vw * s) / 2.0;
-    let oy = f32::from(bounds.origin.y) + (bh - vh * s) / 2.0;
-    area.set(Area {
-        origin: (ox, oy),
-        scale: s,
-    });
-    let at = |x: i32, y: i32| point(px(ox + x as f32 * s), px(oy + y as f32 * s));
-    let len = |v: i32| px(v as f32 * s);
-    let view = Bounds::new(at(0, 0), size(len(picture.view.0), len(picture.view.1)));
-    let none = Hsla::transparent_black();
-    window.with_content_mask(Some(ContentMask { bounds: view }), |window| {
-        for shape in picture.shapes.iter() {
-            match shape {
-                Shape::Clear { colour: c } => {
-                    window.paint_quad(quad(
-                        view,
-                        px(0.),
-                        colour(*c),
-                        px(0.),
-                        none,
-                        BorderStyle::Solid,
-                    ));
-                }
-                Shape::Rect {
-                    x,
-                    y,
-                    w,
-                    h,
-                    colour: c,
-                    radius,
-                    outline,
-                } => {
-                    let b = Bounds::new(at(*x, *y), size(len(*w), len(*h)));
-                    let (fill, border) = if *outline == 0 {
-                        (colour(*c), px(0.))
-                    } else {
-                        (none, len(*outline).max(px(1.)))
-                    };
-                    window.paint_quad(quad(
-                        b,
-                        len(*radius),
-                        fill,
-                        border,
-                        colour(*c),
-                        BorderStyle::Solid,
-                    ));
-                }
-                Shape::Circle {
-                    x,
-                    y,
-                    r,
-                    colour: c,
-                    outline,
-                } => {
-                    let b = Bounds::new(at(x - r, y - r), size(len(2 * r), len(2 * r)));
-                    let (fill, border) = if *outline == 0 {
-                        (colour(*c), px(0.))
-                    } else {
-                        (none, len(*outline).max(px(1.)))
-                    };
-                    window.paint_quad(quad(
-                        b,
-                        len(*r),
-                        fill,
-                        border,
-                        colour(*c),
-                        BorderStyle::Solid,
-                    ));
-                }
-                Shape::Line {
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    width,
-                    colour: c,
-                } => {
-                    let mut path = PathBuilder::stroke(len(*width).max(px(1.)));
-                    path.move_to(at(*x1, *y1));
-                    path.line_to(at(*x2, *y2));
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, colour(*c));
-                    }
-                }
-                Shape::Polygon { colour: c, points } => {
-                    if points.len() >= 3 {
-                        let mut path = PathBuilder::fill();
-                        let points: Vec<_> = points.iter().map(|(x, y)| at(*x, *y)).collect();
-                        path.add_polygon(&points, true);
-                        if let Ok(path) = path.build() {
-                            window.paint_path(path, colour(*c));
-                        }
-                    }
-                }
-                Shape::Text {
-                    x,
-                    y,
-                    size: font,
-                    colour: c,
-                    text,
-                } => {
-                    if text.is_empty() || *font == 0 {
-                        continue;
-                    }
-                    let font_size = len(*font);
-                    let style = window.text_style();
-                    let run = TextRun {
-                        len: text.len(),
-                        font: style.font(),
-                        color: colour(*c),
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    };
-                    let line = window.text_system().shape_line(
-                        text.clone().into(),
-                        font_size,
-                        &[run],
-                        None,
-                    );
-                    let _ = line.paint(at(*x, *y), font_size * 1.2, window, cx);
-                }
+/// The outline of a rectangle with round corners, no point of it twice.
+fn rounded([x, y, w, h]: [f32; 4], r: f32) -> Vec<[f32; 2]> {
+    let r = r.clamp(0.0, w.min(h) / 2.0);
+    if r <= 0.0 {
+        return vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+    }
+    // Steps of about two points along a corner, within an end.
+    let steps = (r * 0.8).ceil().clamp(2.0, 48.0) as usize;
+    let mut points: Vec<[f32; 2]> = Vec::with_capacity(4 * (steps + 1));
+    // The corners' centres, from the top right clockwise.
+    let centres = [
+        [x + w - r, y + r],
+        [x + w - r, y + h - r],
+        [x + r, y + h - r],
+        [x + r, y + r],
+    ];
+    for (corner, [cx, cy]) in centres.into_iter().enumerate() {
+        for step in 0..=steps {
+            let turn =
+                (corner as f32 - 1.0 + step as f32 / steps as f32) * std::f32::consts::FRAC_PI_2;
+            let point = [cx + r * turn.cos(), cy + r * turn.sin()];
+            let near = |p: &[f32; 2]| (p[0] - point[0]).abs() + (p[1] - point[1]).abs() < 1e-3;
+            if !points.last().is_some_and(near) {
+                points.push(point);
             }
         }
-    });
+    }
+    if points.len() > 3
+        && points.first().is_some_and(|f| {
+            points
+                .last()
+                .is_some_and(|l| (f[0] - l[0]).abs() + (f[1] - l[1]).abs() < 1e-3)
+        })
+    {
+        points.pop();
+    }
+    points
+}
+
+/// A rectangle with round corners (a circle is one), filled, or with
+/// `outline` > 0 only its border, drawn inside it.
+fn boxed(shape: rune::Shape, rect: [f32; 4], r: f32, outline: f32, c: rune::Color) -> rune::Shape {
+    let [x, y, w, h] = rect;
+    if w <= 0.0 || h <= 0.0 {
+        return shape;
+    }
+    let r = r.clamp(0.0, w.min(h) / 2.0);
+    if outline <= 0.0 || 2.0 * outline >= w.min(h) {
+        return shape.rounded_rect(rect, r, c);
+    }
+    let inner = [
+        x + outline,
+        y + outline,
+        w - 2.0 * outline,
+        h - 2.0 * outline,
+    ];
+    let ring = Path::new()
+        .polygon(rounded(rect, r))
+        .polygon(rounded(inner, r - outline));
+    shape.fill_path_with(&ring, FillRule::EvenOdd, c)
+}
+
+/// `picture` as an element for a panel of `size`: its view scaled to fit
+/// and centred, and nothing drawn outside the view. What a game asks for
+/// is held to its ends where it is read (`schatter_game::shapes`); here
+/// every number is a finite one of points.
+pub fn paint(picture: &Picture, size: [f32; 2]) -> El {
+    let area = Area::fit(picture.view, size);
+    let s = area.scale;
+    if s <= 0.0 {
+        return el();
+    }
+    let len = |v: i32| v as f32 * s;
+    let (w, h) = (len(picture.view.0.max(1)), len(picture.view.1.max(1)));
+    // Nothing in it is pressed (the panel takes the pointer), and what
+    // moves from one picture to the next is there at once.
+    let mut view = el()
+        .absolute(area.origin.0, area.origin.1)
+        .size(w, h)
+        .clip_rounded(0.0)
+        .inert()
+        .instant_changes();
+    // Shapes are drawn in the game's order: those between two texts are
+    // one canvas, and a text lies over what came before it.
+    let layer = |shape: rune::Shape| canvas(shape).absolute(0.0, 0.0).size(w, h);
+    let mut shape = rune::Shape::new();
+    for item in picture.shapes.iter() {
+        match item {
+            Shape::Clear { colour: c } => {
+                shape = shape.rect([0.0, 0.0, w, h], colour(*c));
+            }
+            Shape::Rect {
+                x,
+                y,
+                w,
+                h,
+                colour: c,
+                radius,
+                outline,
+            } => {
+                let border = if *outline == 0 {
+                    0.0
+                } else {
+                    len(*outline).max(1.0)
+                };
+                let rect = [len(*x), len(*y), len(*w), len(*h)];
+                shape = boxed(shape, rect, len(*radius), border, colour(*c));
+            }
+            Shape::Circle {
+                x,
+                y,
+                r,
+                colour: c,
+                outline,
+            } => {
+                let border = if *outline == 0 {
+                    0.0
+                } else {
+                    len(*outline).max(1.0)
+                };
+                let rect = [len(x - r), len(y - r), len(2 * r), len(2 * r)];
+                shape = boxed(shape, rect, len(*r), border, colour(*c));
+            }
+            Shape::Line {
+                x1,
+                y1,
+                x2,
+                y2,
+                width,
+                colour: c,
+            } => {
+                shape = shape.line(
+                    [len(*x1), len(*y1)],
+                    [len(*x2), len(*y2)],
+                    len(*width).max(1.0),
+                    LineCap::Butt,
+                    colour(*c),
+                );
+            }
+            Shape::Polygon { colour: c, points } => {
+                if points.len() >= 3 {
+                    let points: Vec<_> = points.iter().map(|(x, y)| [len(*x), len(*y)]).collect();
+                    // As a path: a game's polygon may cross itself.
+                    shape = shape.fill_path_with(
+                        &Path::new().polygon(points),
+                        FillRule::EvenOdd,
+                        colour(*c),
+                    );
+                }
+            }
+            Shape::Text {
+                x,
+                y,
+                size: font,
+                colour: c,
+                text: words,
+            } => {
+                if words.is_empty() || *font == 0 {
+                    continue;
+                }
+                if !shape.is_empty() {
+                    view = view.child(layer(std::mem::take(&mut shape)));
+                }
+                // Letters taller than the view show nothing of themselves.
+                let font = len(*font).min(h);
+                view = view.child(
+                    text(words.clone())
+                        .font(text_of(font).lh(font * 1.2))
+                        .color(colour(*c))
+                        .nowrap()
+                        .absolute(len(*x), len(*y)),
+                );
+            }
+        }
+    }
+    if !shape.is_empty() {
+        view = view.child(layer(shape));
+    }
+    view
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_point_of_the_panel_is_one_of_the_game() {
+        // A view half as tall as the panel is wide: fitted to the width,
+        // centred down the panel.
+        let area = Area::fit((1200, 600), [600.0, 400.0]);
+        assert_eq!(area.scale, 0.5);
+        assert_eq!(area.origin, (0.0, 50.0));
+        assert_eq!(area.in_game(300.0, 200.0), Some((600, 300)));
+        // Far outside is held to the reach; no panel, no point.
+        let reach = schatter_game::shapes::REACH;
+        assert_eq!(area.in_game(-1e9, 1e9), Some((-reach, reach)));
+        for none in [[0.0, 0.0], [f32::NAN, 100.0], [-5.0, 100.0]] {
+            assert_eq!(Area::fit((1200, 600), none).in_game(1.0, 1.0), None);
+        }
+        assert!(Area::fit((0, -3), [10.0, 10.0]).scale > 0.0);
+    }
+
+    #[test]
+    fn a_game_gets_its_keys_and_no_others() {
+        use rune::Key;
+        assert_eq!(key_code(&Key::Left), Some(input::LEFT));
+        assert_eq!(key_code(&Key::Text(" ".into())), Some(input::SPACE));
+        assert_eq!(key_code(&Key::Text("A".into())), Some(i32::from(b'a')));
+        assert_eq!(key_code(&Key::Text("ä".into())), None);
+        assert_eq!(key_code(&Key::Text("ab".into())), None);
+        assert_eq!(key_code(&Key::Tab), None);
+    }
+
+    #[test]
+    fn whatever_a_game_draws_is_drawn() {
+        use std::sync::Arc;
+        let big = schatter_game::shapes::MAX_SIZE;
+        let reach = schatter_game::shapes::REACH;
+        let shapes = vec![
+            Shape::Clear {
+                colour: 0xff00_0000,
+            },
+            Shape::Rect {
+                x: -reach,
+                y: reach,
+                w: big,
+                h: 0,
+                colour: 1,
+                radius: big,
+                outline: big,
+            },
+            Shape::Rect {
+                x: 10,
+                y: 10,
+                w: 100,
+                h: 50,
+                colour: 1,
+                radius: 8,
+                outline: 2,
+            },
+            Shape::Circle {
+                x: 0,
+                y: 0,
+                r: 0,
+                colour: 1,
+                outline: 3,
+            },
+            Shape::Circle {
+                x: 50,
+                y: 50,
+                r: 20,
+                colour: 1,
+                outline: 1,
+            },
+            Shape::Text {
+                x: 0,
+                y: 0,
+                size: big,
+                colour: 1,
+                text: "x".repeat(128),
+            },
+            Shape::Line {
+                x1: 5,
+                y1: 5,
+                x2: 5,
+                y2: 5,
+                width: 0,
+                colour: 1,
+            },
+            // One that crosses itself, and one of no area.
+            Shape::Polygon {
+                colour: 1,
+                points: vec![(0, 0), (10, 10), (10, 0), (0, 10)],
+            },
+            Shape::Polygon {
+                colour: 1,
+                points: vec![(3, 3); 64],
+            },
+        ];
+        let picture = Picture {
+            view: (1200, 720),
+            shapes: Arc::new(shapes),
+            seat: None,
+            your_turn: false,
+        };
+        for size in [
+            [600.0, 360.0],
+            [0.0, 0.0],
+            [f32::INFINITY, 1.0],
+            [1e-3, 1e9],
+        ] {
+            let _ = paint(&picture, size);
+        }
+    }
 
     #[test]
     fn an_invitation_says_what_it_says_and_nothing_else() {

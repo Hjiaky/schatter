@@ -29,15 +29,16 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, ImageSource, ListAlignment, ListState,
-    RenderImage, SharedString, Subscription, Window, actions, div, prelude::*, px,
+use std::cell::RefCell;
+
+use rune::{
+    AppHandle, CloseResponse, Cx, El, Key as Pressed, KeyEvent, Pixels, TextEdit, Tx, col, row,
+    text, text_input,
 };
 use schatter_core::State;
 use schatter_core::wire::{
     ChannelKind, Frame, Message, Presence, Request, Role, Soundboard, Storage,
 };
-use schatter_input::{InputEvent, TextInput};
 use tokio::sync::mpsc;
 
 use crate::fetch::{self, Progress, Wanted};
@@ -45,32 +46,7 @@ use crate::net::{Cmd, ConnStatus, Key, Update, VoiceStatus};
 use crate::stage::Stage;
 use crate::store::{Prefs, Store};
 use i18n::{t, tp};
-use theme::{Look, Theme, theme};
-
-actions!(
-    schatter,
-    [
-        ToggleVoice,
-        ToggleMute,
-        ToggleDeafen,
-        ToggleGate,
-        ToggleEphemeral,
-        ToggleShare,
-        ToggleWatch,
-        NextChannel,
-        NextVoice,
-        NextServer,
-        NextField,
-        Cancel,
-        EditLast,
-        OpenSettings,
-        TogglePool,
-        InvitePool,
-        JoinGame,
-        ToggleGameSound,
-        Quit
-    ]
-);
+use theme::{Look, Theme};
 
 /// What the window starts with.
 #[derive(Debug, Clone, Default)]
@@ -185,6 +161,43 @@ pub struct Server {
     pub ephemeral: Vec<EphItem>,
     /// Ephemeral messages that came while another channel was looked at.
     pub eph_unseen: HashMap<String, u32>,
+    /// Pokes that came and are not dismissed, newest last, at most
+    /// [`MAX_POKES_SHOWN`]; the ids of those that came, so that one passed
+    /// on again rings once, at most [`MAX_POKES_SEEN`]; and those on their
+    /// way (id, for whom), at most [`MAX_POKES_SENT`].
+    pub pokes: Vec<Poke>,
+    pub pokes_seen: HashSet<String>,
+    pub pokes_sent: std::collections::VecDeque<(String, String)>,
+}
+
+/// A poke that reached this client: who wants attention, and their line.
+pub struct Poke {
+    pub id: String,
+    pub from: String,
+    pub text: String,
+}
+
+const MAX_POKES_SHOWN: usize = 4;
+const MAX_POKES_SEEN: usize = 200;
+const MAX_POKES_SENT: usize = 16;
+/// The least time between two pokes that ring and notify: the rest are
+/// only shown.
+const POKE_RING_EVERY: Duration = Duration::from_secs(2);
+
+/// The line a poke may carry, as the web client sends it and the server
+/// holds everyone to it: trimmed, at most `MAX_POKE_TEXT` characters, and
+/// `None` if something in it would break the line or turn the text around.
+pub fn poke_line(text: &str) -> Option<String> {
+    let line: String = text
+        .trim()
+        .chars()
+        .take(schatter_core::wire::MAX_POKE_TEXT)
+        .collect();
+    let bad = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+    };
+    (!line.chars().any(bad)).then_some(line)
 }
 
 /// What an action was for, to know what to do with its answer.
@@ -228,6 +241,9 @@ impl Server {
             marked: None,
             ephemeral: Vec::new(),
             eph_unseen: HashMap::new(),
+            pokes: Vec::new(),
+            pokes_seen: HashSet::new(),
+            pokes_sent: std::collections::VecDeque::new(),
         }
     }
 
@@ -241,6 +257,34 @@ impl Server {
 
     pub fn has(&self, feature: &str) -> bool {
         self.state.as_ref().is_some_and(|s| s.server.has(feature))
+    }
+
+    /// Takes a poke that came, and gives its line if it is to be shown:
+    /// not from someone blocked, not one that was here before, not a line
+    /// no honest client sends. What is kept of it is cut, and the oldest
+    /// gives way.
+    fn take_poke(&mut self, from: &str, id: &str, text: &str) -> Option<String> {
+        let id = cut(id, 64);
+        if self.blocked.iter().any(|b| b == from) || self.pokes_seen.contains(&id) {
+            return None;
+        }
+        if text.chars().count() > schatter_core::wire::MAX_POKE_TEXT {
+            return None;
+        }
+        let line = poke_line(text)?;
+        if self.pokes_seen.len() >= MAX_POKES_SEEN {
+            self.pokes_seen.clear();
+        }
+        self.pokes_seen.insert(id.clone());
+        if self.pokes.len() >= MAX_POKES_SHOWN {
+            self.pokes.remove(0);
+        }
+        self.pokes.push(Poke {
+            id,
+            from: cut(from, 128),
+            text: line.clone(),
+        });
+        Some(line)
     }
 
     pub fn role(&self) -> Role {
@@ -291,13 +335,13 @@ impl Server {
     /// Mentions waiting, over every channel and conversation.
     pub fn mentions(&self) -> u32 {
         let Some(state) = &self.state else { return 0 };
-        let channels: u32 = state.channels.iter().map(|c| c.mentions).sum();
-        let dms: u32 = state
+        let dms = state
             .dms
             .iter()
             .filter(|d| d.read_seq.is_none_or(|r| r < d.last_seq))
-            .count() as u32;
-        channels.saturating_add(dms)
+            .count();
+        let dms = u32::try_from(dms).unwrap_or(u32::MAX);
+        total(state.channels.iter().map(|c| c.mentions).chain([dms]))
     }
 
     pub fn unread(&self) -> bool {
@@ -337,11 +381,24 @@ impl Server {
     }
 }
 
+/// Counts a server gave, added up: they are whatever it says, so the sum
+/// stops at the most there is rather than overflow.
+fn total(counts: impl Iterator<Item = u32>) -> u32 {
+    counts.fold(0, u32::saturating_add)
+}
+
 /// A picture that was asked for.
 enum Pic {
     Loading,
     Ready(fetch::Picture),
     Missing,
+}
+
+/// The pictures the window has, and the order they were last drawn in.
+#[derive(Default)]
+struct Pictures {
+    known: HashMap<Wanted, Pic>,
+    used: VecDeque<Wanted>,
 }
 
 /// Screens watched at once: as many as there are decoders.
@@ -350,7 +407,16 @@ pub const MAX_WATCHED: usize = 4;
 /// Pictures kept at once. Beyond that the one not drawn longest goes.
 const MAX_PICTURES: usize = 400;
 
+/// Updates of the network thread handed to the window in one go.
+const HANDED_OVER: usize = 64;
+
+/// Quoted messages kept for a server that are in no log. Beyond that a
+/// quote is shown without its message.
+const MAX_PREVIEWS: usize = 2000;
+
 /// What is open over the window.
+// One at a time: what the largest takes is not worth a box around it.
+#[allow(clippy::large_enum_variant)]
 pub enum Dialog {
     AddServer(dialogs::AddServer),
     Confirm(dialogs::Confirm),
@@ -392,10 +458,10 @@ impl Dialog {
 
 /// A small menu at a place.
 pub struct Menu {
-    /// Where it opens; `None` for one drawn in place, under what opened it,
+    /// Where it opens, in the window; `None` for one drawn in place, under what opened it,
     /// as the web client's are (the server's menu under its name, a
     /// member's card under their row).
-    pub at: Option<gpui::Point<gpui::Pixels>>,
+    pub at: Option<(f32, f32)>,
     pub kind: MenuKind,
 }
 
@@ -409,6 +475,8 @@ pub enum MenuKind {
         user: String,
     },
     Volume(String),
+    /// What a share shows: a right click on the button that starts one.
+    Share,
 }
 
 /// A file chosen to go with the next message.
@@ -429,9 +497,15 @@ pub struct Client {
     stage: Stage,
     store: Arc<Store>,
     trace: bool,
-    focus: FocusHandle,
+    /// The window, from any thread: to bring it to the front, and to be
+    /// told what the network says.
+    app: AppHandle<Client>,
     prefs: Prefs,
     look: Look,
+    /// The colours in use, and whether the system is dark (as the window
+    /// last drew).
+    pub th: Theme,
+    system_dark: std::cell::Cell<bool>,
     me: String,
     my_name: String,
 
@@ -440,8 +514,9 @@ pub struct Client {
 
     rows: std::rc::Rc<Vec<chat::Row>>,
     rows_for: Option<(Key, String)>,
-    list: ListState,
-    composer: Entity<TextInput>,
+    composer: TextEdit,
+    /// What a field that is gone is given to write to (`Client::edit`).
+    spare: TextEdit,
     replying: Option<(String, bool)>,
     editing: Option<String>,
     attachments: Vec<Attachment>,
@@ -455,8 +530,9 @@ pub struct Client {
     revealed: HashSet<String>,
     expanded: HashSet<String>,
 
-    pictures: HashMap<Wanted, Pic>,
-    picture_use: VecDeque<Wanted>,
+    /// Asked for while drawing, which may not change the window's state:
+    /// hence the cell.
+    pictures: RefCell<Pictures>,
 
     voice: VoiceStatus,
     muted: bool,
@@ -471,19 +547,22 @@ pub struct Client {
     /// The screens being watched, at most [`MAX_WATCHED`], and the picture
     /// of each that is drawn.
     watching: Vec<String>,
-    shown: HashMap<String, (Arc<RenderImage>, u32, u32)>,
     /// One screen large, the others left out of the stage.
     stage_focus: Option<String>,
-    /// Pictures that were replaced, with how many frames ago and when.
-    retired: VecDeque<(Arc<RenderImage>, u8, Instant)>,
+    /// What the stage counted when the window last looked (`Stage::changes`).
+    stage_seen: u64,
 
     dialog: Option<Dialog>,
     menu: Option<Menu>,
     /// A member's card shows the details of their connection.
     card_details: bool,
+    /// The line of the poke being written in the card of this member.
+    card_poke: Option<(String, TextEdit)>,
+    /// When a poke last rang.
+    poke_rang: Option<Instant>,
     /// The term whose explanation is open (`rich::term`).
     term_hover: Option<rich::TermHover>,
-    notice: Option<(SharedString, Instant)>,
+    notice: Option<(String, Instant)>,
     /// The tray and the keys that work in other programs.
     desk: crate::desktop::Desk,
     /// Whether closing the window keeps the program in the tray.
@@ -494,14 +573,19 @@ pub struct Client {
     board_open: bool,
     board_edit: bool,
     /// The sound being changed in the soundboard, and the field for its name.
-    board_pad: Option<(soundboard::Pad, Entity<TextInput>)>,
+    board_pad: Option<(soundboard::Pad, TextEdit)>,
     /// Whether the window is in front: only then is what it shows read.
     window_active: bool,
     /// Whether the line to write in was given the focus since a channel
     /// came into view.
     focused: bool,
-    welcome: Entity<TextInput>,
-    _subscriptions: Vec<Subscription>,
+    welcome: TextEdit,
+    /// The invite typed where a server asks for one.
+    join: TextEdit,
+    /// When the clock of [`Client::second`] last struck, and when the wake
+    /// asked for it is due.
+    ticked: Instant,
+    wake_due: f64,
     /// The microphone's level and whether the gate lets it through, while a
     /// call or a test takes it; whether a test runs; whether it is heard.
     mic: Option<(f32, bool)>,
@@ -518,31 +602,30 @@ pub struct Client {
     /// The offer last traced, so that it is traced once.
     offer_traced: Option<String>,
     /// A game, and which one it is (a new game ends the look at the one
-    /// before); whether one that came from the network wants the focus.
+    /// before).
     play: Option<crate::play::Play>,
-    focus_game: bool,
-    play_focus: FocusHandle,
-    play_count: u64,
     /// Whose turn the window last said it was, for `--trace`.
     play_turn: Option<(Option<u32>, bool)>,
     /// Whether each server had tables when the window last looked.
     tables: HashMap<Key, bool>,
     /// Whether games are heard (for this run of the program).
     game_sound: bool,
+    /// Whether the game's panel has the keys (it says so itself).
+    pub game_keys: bool,
 }
 
 impl Client {
-    #[allow(clippy::too_many_arguments)]
+    /// The window's state, made on the thread that draws it. What the
+    /// start asks for beyond that ([`Start::address`]) is done once the
+    /// window runs: [`Client::started`].
     pub fn new(
         net: mpsc::UnboundedSender<Cmd>,
-        mut updates: mpsc::Receiver<Update>,
         stage: Stage,
         store: Arc<Store>,
         me: String,
         start: Start,
         trace: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        app: AppHandle<Client>,
     ) -> Self {
         let prefs = store.prefs();
         i18n::use_language(&prefs.language);
@@ -550,121 +633,32 @@ impl Client {
             theme: prefs.theme.clone(),
             accent: prefs.accent.map(|a| (a.hue, a.chroma)),
         };
-        let fonts = theme::system_fonts(cx);
-        cx.set_global(Theme::new(&look, window.appearance(), &fonts));
-        // The system's light or dark is followed while the program runs.
-        let follow = cx.observe_window_appearance(window, |this: &mut Self, window, cx| {
-            this.restyle(window, cx);
-        });
+        let mut th = Theme::new(&look, true);
+        th.faces = prefs.faces;
 
-        let composer = cx.new(|cx| {
-            TextInput::new(
-                cx,
-                tp("chat.composer.placeholder", &[("label", "")])
-                    .trim()
-                    .to_owned(),
-            )
-            .with_max_len(4000)
-            .multiline(8)
-        });
-        let welcome = cx.new(|cx| TextInput::new(cx, t("sidebar.welcome.name")).with_max_len(32));
-        welcome.update(cx, |input, cx| input.set_text(&start.name, cx));
-
-        let mut subscriptions = vec![
-            follow,
-            cx.subscribe_in(
-                &composer,
-                window,
-                |this, input, event: &InputEvent, window, cx| match event {
-                    InputEvent::Submit(text) => {
-                        if this.mention_pick(cx) {
-                            return;
-                        }
-                        if this.submit(text, cx) {
-                            input.update(cx, |input, cx| input.clear(cx));
-                        }
-                    }
-                    InputEvent::Changed => this.composer_changed(window, cx),
-                    InputEvent::Up => this.edit_last(window, cx),
-                    InputEvent::Down => this.mention_down(cx),
-                },
-            ),
-            cx.subscribe_in(
-                &welcome,
-                window,
-                |this, input, event: &InputEvent, _w, cx| {
-                    if let InputEvent::Submit(text) = event {
-                        let name = text.trim().to_owned();
-                        if !name.is_empty() {
-                            this.my_name = name.clone();
-                            this.send(Cmd::SetName(name));
-                            input.update(cx, |input, cx| input.clear(cx));
-                            cx.notify();
-                        }
-                    }
-                },
-            ),
-        ];
-        subscriptions.push(
-            cx.observe_window_activation(window, |this: &mut Self, window, _| {
-                this.window_active = window.is_window_active();
-                if this.window_active {
-                    this.mark_read();
-                }
-            }),
-        );
-
-        // What the network thread says, taken in on this one.
-        cx.spawn(async move |this, cx| {
-            while let Some(update) = updates.recv().await {
-                if this.update(cx, |this, cx| this.took(update, cx)).is_err() {
-                    return;
-                }
-            }
-            let _ = this.update(cx, |this, cx| {
-                this.notice = Some((
-                    "The program's connection ended unexpectedly. Start it again.".into(),
-                    Instant::now(),
-                ));
-                cx.notify();
-            });
-        })
-        .detach();
-        // A clock for what times out: messages not confirmed, notices.
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                if this.update(cx, |this, cx| this.second(cx)).is_err() {
-                    return;
-                }
-            }
-        })
-        .detach();
-
-        // The tray, and what it and keys outside the window ask for.
+        // The tray, and what it and keys outside the window ask for: said
+        // on a thread of its own, taken in on the window's.
         let (desk, mut asks) = crate::desktop::Desk::start(tray_words());
-        cx.spawn_in(window, async move |this, cx| {
-            while let Some(ask) = asks.recv().await {
-                let done = this.update_in(cx, |this, window, cx| this.asked(ask, window, cx));
-                if done.is_err() {
-                    return;
-                }
+        {
+            let app = app.clone();
+            let listening = std::thread::Builder::new()
+                .name("asks".into())
+                .spawn(move || {
+                    while let Some(ask) = asks.blocking_recv() {
+                        app.update(move |this: &mut Client, tx| this.asked(ask, tx));
+                    }
+                });
+            if let Err(e) = listening {
+                log::warn!("the tray is not listened to: {e}");
             }
-        })
-        .detach();
+        }
         let keep_in_tray = Arc::new(std::sync::atomic::AtomicBool::new(
             prefs.tray && desk.has_tray(),
         ));
+        // A screen that comes, goes or changes its size is laid out anew.
         {
-            let keep = keep_in_tray.clone();
-            window.on_window_should_close(cx, move |window, _| {
-                if keep.load(std::sync::atomic::Ordering::Relaxed) {
-                    window.minimize_window();
-                    false
-                } else {
-                    true
-                }
-            });
+            let app = app.clone();
+            stage.on_change(move || app.wake());
         }
 
         let servers: Vec<Server> = store
@@ -679,20 +673,24 @@ impl Client {
 
         let mut this = Self {
             net,
+            stage_seen: stage.changes(),
             stage,
             store,
             trace,
-            focus: cx.focus_handle(),
+            app,
             my_name: start.name.clone(),
             prefs,
             look,
+            th,
+            // Until the window has drawn once and said otherwise.
+            system_dark: std::cell::Cell::new(true),
             me,
             servers,
             active,
             rows: std::rc::Rc::new(Vec::new()),
             rows_for: None,
-            list: ListState::new(0, ListAlignment::Bottom, px(800.)),
-            composer,
+            composer: TextEdit::new(""),
+            spare: TextEdit::new(""),
             replying: None,
             editing: None,
             attachments: Vec::new(),
@@ -703,8 +701,7 @@ impl Client {
             mention: None,
             revealed: HashSet::new(),
             expanded: HashSet::new(),
-            pictures: HashMap::new(),
-            picture_use: VecDeque::new(),
+            pictures: RefCell::default(),
             voice: VoiceStatus::default(),
             muted: false,
             deafened: false,
@@ -714,12 +711,12 @@ impl Client {
             levels: HashMap::new(),
             heard: HashSet::new(),
             watching: Vec::new(),
-            shown: HashMap::new(),
             stage_focus: None,
-            retired: VecDeque::new(),
             dialog: None,
             menu: None,
             card_details: false,
+            card_poke: None,
+            poke_rang: None,
             term_hover: None,
             notice: None,
             focused: false,
@@ -729,12 +726,10 @@ impl Client {
             screen_sound: Default::default(),
             offer_traced: None,
             play: None,
-            focus_game: false,
-            play_focus: cx.focus_handle(),
-            play_count: 0,
             play_turn: None,
             tables: HashMap::new(),
             game_sound: true,
+            game_keys: false,
             screen_muted: Default::default(),
             notes: std::collections::VecDeque::new(),
             next_note: 0,
@@ -742,11 +737,13 @@ impl Client {
             mic_testing: false,
             monitoring: false,
             desk,
-            keep_in_tray: keep_in_tray.clone(),
+            keep_in_tray,
             board_edit: false,
             board_pad: None,
-            welcome,
-            _subscriptions: subscriptions,
+            welcome: TextEdit::new(start.name.clone()),
+            join: TextEdit::new(""),
+            ticked: Instant::now(),
+            wake_due: 0.0,
         };
         if this.prefs.push_to_talk {
             this.send(Cmd::PushToTalk {
@@ -754,49 +751,99 @@ impl Client {
                 held: false,
             });
         }
+        this.take_keys();
+        this
+    }
+
+    /// What the network thread says is taken in on the window's thread,
+    /// at most [`HANDED_OVER`] updates at a time, in the order it was said.
+    pub fn listen(app: AppHandle<Client>, mut updates: mpsc::Receiver<Update>) {
+        let listening = std::thread::Builder::new()
+            .name("updates".into())
+            .spawn(move || {
+                while let Some(first) = updates.blocking_recv() {
+                    // A few at a time, so that a burst is one turn of the
+                    // window and drawn once. The next are taken off the
+                    // queue only once the window took these, so what a
+                    // server floods the connection with waits there, where
+                    // the queue has an end, and not in the window's own
+                    // list of things to do, which has none.
+                    let mut batch = vec![first];
+                    while batch.len() < HANDED_OVER
+                        && let Ok(next) = updates.try_recv()
+                    {
+                        batch.push(next);
+                    }
+                    let (done, taken) = std::sync::mpsc::channel::<()>();
+                    app.update_if(move |this: &mut Client, tx| {
+                        let mut changed = false;
+                        for update in batch {
+                            changed |= this.took(update, tx);
+                        }
+                        drop(done);
+                        changed
+                    });
+                    // Ends when the window ran it, or let go of it unrun.
+                    let _ = taken.recv();
+                }
+                app.update(|this: &mut Client, _| {
+                    this.notice = Some((
+                        "The program's connection ended unexpectedly. Start it again.".into(),
+                        Instant::now(),
+                    ));
+                });
+            });
+        if let Err(e) = listening {
+            eprintln!("no thread for what the network says: {e}");
+            std::process::exit(1);
+        }
+    }
+
+    /// Once the window runs: the server asked for at the start, and the
+    /// keys to the field that asks for a name where there is none.
+    pub fn started(&mut self, start: Start, tx: &mut Tx) {
         if !start.address.is_empty() {
             let (invite, claim) = split_code(&start.invite);
-            this.send(Cmd::Connect {
+            self.send(Cmd::Connect {
                 address: start.address.clone(),
                 invite,
                 claim,
             });
             if let Ok(key) = crate::store::canonical(&start.address) {
-                this.add_server(key.clone(), String::new());
-                this.go_to(key, cx);
+                self.add_server(key.clone(), String::new());
+                self.go_to(key, tx);
             }
         }
-        if this.my_name.trim().is_empty() {
-            let field = this.welcome.read(cx).focus_handle(cx);
-            window.focus(&field);
+        if self.my_name.trim().is_empty() {
+            self.welcome.focused = true;
         }
-        this.restyle(window, cx);
-        this.take_keys();
-        this
+        self.rebuild();
     }
 
     /// What the tray or a key outside the window asked for.
-    fn asked(&mut self, ask: crate::desktop::Ask, window: &mut Window, cx: &mut Context<Self>) {
+    fn asked(&mut self, ask: crate::desktop::Ask, tx: &mut Tx) {
         use crate::desktop::Ask;
         match ask {
-            Ask::Show => window.activate_window(),
+            Ask::Show => self.app.open(),
             Ask::Open(tag) => {
-                window.activate_window();
+                self.app.open();
                 if let Some((_, server, channel)) =
                     self.notes.iter().find(|(t, ..)| *t == tag).cloned()
                     && self.server(&server).is_some()
                 {
-                    self.close(cx);
-                    self.go_to(server, cx);
-                    self.open_channel(channel, window, cx);
+                    self.close(tx);
+                    self.go_to(server, tx);
+                    // A poke is about no channel.
+                    if !channel.is_empty() {
+                        self.open_channel(channel, tx);
+                    }
                 }
             }
             Ask::Mute => self.toggle_mute(),
             Ask::Deafen => self.toggle_deafen(),
             Ask::Leave => self.send(Cmd::LeaveVoice),
-            Ask::Quit => cx.quit(),
+            Ask::Quit => tx.quit(),
         }
-        cx.notify();
     }
 
     /// Takes the keys of the settings; says which the desktop refused.
@@ -843,88 +890,70 @@ impl Client {
     }
 
     /// Looks at another server.
-    pub fn go_to(&mut self, key: Key, cx: &mut Context<Self>) {
+    pub fn go_to(&mut self, key: Key, tx: &mut Tx) {
         if self.active.as_ref() == Some(&key) {
             return;
         }
-        self.stash_draft(cx);
+        self.stash_draft(tx);
         let _ = self.store.set_active(&key);
         self.active = Some(key);
         self.menu = None;
         self.focused = false;
-        self.after_ready(cx);
-        self.load_draft(cx);
-        cx.notify();
+        // A code typed for one server is not sent to another.
+        self.join.clear();
+        self.after_ready(tx);
+        self.load_draft(tx);
     }
 
     fn save_prefs(&mut self) {
         self.prefs = self.prefs.clone().sane();
         if let Err(e) = self.store.save_prefs(&self.prefs) {
-            self.notice = Some((cut(&e, 300).into(), Instant::now()));
+            self.notice = Some((cut(&e, 300), Instant::now()));
         }
     }
 
     /// Takes the look from the settings.
-    fn apply_look(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn apply_look(&mut self, _tx: &mut Tx) {
         self.look = Look {
             theme: self.prefs.theme.clone(),
             accent: self.prefs.accent.map(|a| (a.hue, a.chroma)),
         };
         i18n::use_language(&self.prefs.language);
-        self.restyle(window, cx);
+        self.restyle();
     }
 
-    /// The theme as it now is, everywhere: also in the text fields, which
-    /// draw their own colours.
-    fn restyle(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let fonts = {
-            let th = theme(cx);
-            (th.font.clone(), th.mono.clone())
-        };
-        let mut th = Theme::new(&self.look, window.appearance(), &fonts);
+    /// The theme as it now is, everywhere.
+    fn restyle(&mut self) {
+        let mut th = Theme::new(&self.look, self.system_dark.get());
         th.faces = self.prefs.faces;
-        cx.set_global(th.clone());
-        let style = schatter_input::InputStyle {
-            text: th.text,
-            placeholder: th.text_3,
-            cursor: th.accent,
-            selection: th.accent_soft,
-        };
-        let mut fields = vec![self.composer.clone(), self.welcome.clone()];
-        fields.extend(self.board_pad.iter().map(|(_, f)| f.clone()));
-        fields.extend(self.dialog_fields());
-        for field in fields {
-            field.update(cx, |f, cx| f.set_style(style.clone(), cx));
-        }
+        self.th = th;
         self.rebuild();
-        cx.notify();
     }
 
-    /// The text fields of the dialog that is open.
-    fn dialog_fields(&self) -> Vec<Entity<TextInput>> {
-        match &self.dialog {
-            Some(Dialog::AddServer(d)) => vec![d.address.clone(), d.invite.clone()],
-            Some(Dialog::CreateChannel(d)) => vec![d.name.clone()],
-            Some(Dialog::Moderate(d)) => vec![d.reason.clone()],
-            Some(Dialog::Groups(d)) => vec![d.name.clone()],
-            Some(Dialog::ChannelSettings(d)) => vec![d.name.clone(), d.topic.clone()],
-            Some(Dialog::ServerSettings(d)) => vec![d.name.clone()],
-            Some(Dialog::Settings(d)) => vec![d.name.clone()],
-            Some(Dialog::Emoji(p)) => vec![p.search.clone()],
-            Some(Dialog::Files(d)) => d.ask.iter().map(|a| a.1.clone()).collect(),
-            _ => Vec::new(),
+    /// The field `pick` finds, for a text field's `.on_edit(..)`, which
+    /// must always be given one: where what held it is gone (a dialog
+    /// that closed while a key was on its way), a spare that nothing
+    /// reads.
+    pub fn edit(&mut self, pick: fn(&mut Client) -> Option<&mut TextEdit>) -> &mut TextEdit {
+        if pick(self).is_none() {
+            return &mut self.spare;
         }
+        // It was there a line ago. Should a `pick` ever say otherwise, a
+        // field of its own that is never read again, rather than a panic.
+        pick(self).unwrap_or_else(|| Box::leak(Box::new(TextEdit::new(""))))
     }
 
     fn say_notice(&mut self, text: impl Into<String>) {
         let text = text.into();
         self.trace(|| format!("notice {text}"));
-        self.notice = Some((cut(&text, 300).into(), Instant::now()));
+        self.notice = Some((cut(&text, 300), Instant::now()));
     }
 
     // ----------------------------------------------------- from the net
 
-    fn took(&mut self, update: Update, cx: &mut Context<Self>) {
+    /// Takes in what the network thread said. Says whether the window is
+    /// to be drawn again for it.
+    fn took(&mut self, update: Update, tx: &mut Tx) -> bool {
         match update {
             Update::Status { server, status } => {
                 self.add_server(server.clone(), String::new());
@@ -948,6 +977,12 @@ impl Client {
                     s.soundboard = ready.soundboard.clone();
                     s.storage = ready.storage;
                     s.saved_name = ready.server.name.clone();
+                    // Quotes are asked for anew: what was kept may be of
+                    // another server, or have changed meanwhile.
+                    s.previews.clear();
+                    s.asked_previews.clear();
+                    // And names: a set that was full would ask for no more.
+                    s.asked_names.clear();
                     // The same server again after a lost connection: what
                     // was read stays. Another one: from nothing.
                     match &mut s.state {
@@ -976,19 +1011,19 @@ impl Client {
                     });
                 }
                 if self.active.as_deref() == Some(server.as_str()) {
-                    self.after_ready(cx);
+                    self.after_ready(tx);
                 }
                 self.tables_now(&server);
             }
             Update::Frame { server, frame } => {
                 // Whether the server has tables shows in these.
                 let tables = matches!(*frame, Frame::Server { .. } | Frame::Ready(_));
-                self.frame(server.clone(), *frame, cx);
+                self.frame(server.clone(), *frame, tx);
                 if tables {
                     self.tables_now(&server);
                 }
             }
-            Update::Game(started) => self.game_started(*started, cx),
+            Update::Game(started) => self.game_started(*started, tx),
             Update::GameOver { server, table, why } => self.game_over(&server, &table, &why),
             Update::Voice(voice) => {
                 if !voice.connected {
@@ -1030,9 +1065,15 @@ impl Client {
                 }
                 self.voice = voice;
             }
-            Update::Levels(levels) => self.levels = levels.into_iter().collect(),
+            Update::Levels(levels) => {
+                let levels: HashMap<String, f32> = levels.into_iter().collect();
+                if levels == self.levels {
+                    return false;
+                }
+                self.levels = levels;
+            }
             Update::ScreenSound { user, on } => {
-                self.trace(|| format!("screen-sound {} {on}", &user[..user.len().min(8)]));
+                self.trace(|| format!("screen-sound {} {on}", cut_id(&user)));
                 if !on {
                     self.screen_sound.remove(&user);
                     self.screen_muted.remove(&user);
@@ -1048,10 +1089,19 @@ impl Client {
                 }
                 self.mic = mic;
                 if !shown {
-                    return;
+                    return false;
                 }
             }
             Update::Notice(text) => self.say_notice(text),
+            Update::Poking { server, id, to } => {
+                if let Some(s) = self.server_mut(&server) {
+                    if s.pokes_sent.len() >= MAX_POKES_SENT {
+                        s.pokes_sent.pop_front();
+                    }
+                    s.pokes_sent.push_back((id, to));
+                }
+                return false;
+            }
             Update::NotSent { server, id, why } => {
                 if let Some(s) = self.server_mut(&server)
                     && let Some(p) = s.pending.iter_mut().find(|p| p.id == id)
@@ -1065,8 +1115,10 @@ impl Client {
                     Some(p) => Pic::Ready(p),
                     None => Pic::Missing,
                 };
-                if let Some(Pic::Ready(old)) = self.pictures.insert(wanted, pic) {
-                    self.retired.push_back((old.image, 0, Instant::now()));
+                // Only one still wanted: what made room meanwhile is in
+                // no order to go by, and would stay for good.
+                if let Some(slot) = self.pictures.get_mut().known.get_mut(&wanted) {
+                    *slot = pic;
                 }
             }
             Update::Upload { local, progress } => {
@@ -1171,11 +1223,11 @@ impl Client {
                 Some(e) => self.say_notice(format!("{}: {e}", cut(&name, 100))),
             },
         }
-        cx.notify();
+        true
     }
 
     /// What is on screen after a server said what is there.
-    fn after_ready(&mut self, cx: &mut Context<Self>) {
+    fn after_ready(&mut self, tx: &mut Tx) {
         let Some(key) = self.active.clone() else {
             return;
         };
@@ -1197,7 +1249,7 @@ impl Client {
                 .map(|c| c.id.clone());
         }
         if let Some(channel) = self.server(&key).and_then(|s| s.selected.clone()) {
-            self.select(channel, cx);
+            self.select(channel, tx);
         } else {
             self.rows = std::rc::Rc::new(Vec::new());
             self.rows_for = None;
@@ -1228,10 +1280,10 @@ impl Client {
         self.server(self.voice.server.as_deref()?)?.state.as_ref()
     }
 
-    fn frame(&mut self, key: Key, frame: Frame, cx: &mut Context<Self>) {
+    fn frame(&mut self, key: Key, frame: Frame, tx: &mut Tx) {
         let active = self.active.as_deref() == Some(key.as_str());
         let selected = self.server(&key).and_then(|s| s.selected.clone());
-        let viewing = active && cx.windows().iter().any(|w| w.downcast::<Self>().is_some());
+        let viewing = active && tx.window_visible();
         let me = self.me.clone();
         let trace = self.trace;
         self.dialog_frame(&key, &frame);
@@ -1266,7 +1318,33 @@ impl Client {
             }
         }
         let mut notify: Option<(String, String, String)> = None;
+        // A poke that came (who, their line), and what to say of one sent.
+        let mut poked: Option<(String, String)> = None;
+        let mut said: Option<String> = None;
         match &frame {
+            // Signed by whoever it says, for this client: the core saw to
+            // that. What it carries is still cut here, and shown as it is.
+            Frame::Poke { from, id, text, .. } => {
+                if s.has("poke")
+                    && let Some(line) = s.take_poke(from, id, text)
+                {
+                    let name = s
+                        .state
+                        .as_ref()
+                        .map_or_else(String::new, |st| st.name_of(from));
+                    poked = Some((cut(&name, 32), line));
+                }
+            }
+            Frame::Poked { id } => {
+                if let Some(at) = s.pokes_sent.iter().position(|(sent, _)| sent == id)
+                    && let Some((_, to)) = s.pokes_sent.remove(at)
+                {
+                    said = Some(tp(
+                        "people.poke.sent",
+                        &[("name", &cut(&state.name_of(&to), 32))],
+                    ));
+                }
+            }
             Frame::Message { m } => {
                 // The message this client sent, confirmed.
                 s.pending.retain(|p| p.id != m.id);
@@ -1474,11 +1552,17 @@ impl Client {
                 s.paging = None;
             }
             Frame::Messages { messages, gone, .. } => {
+                // What was asked for is among them; a server that sends
+                // more does not get to fill the window.
                 for m in messages {
-                    s.previews.insert(m.id.clone(), Some(m.clone()));
+                    if s.previews.len() < MAX_PREVIEWS || s.previews.contains_key(&m.id) {
+                        s.previews.insert(m.id.clone(), Some(m.clone()));
+                    }
                 }
                 for id in gone {
-                    s.previews.insert(id.clone(), None);
+                    if s.previews.len() < MAX_PREVIEWS || s.previews.contains_key(id) {
+                        s.previews.insert(id.clone(), None);
+                    }
                 }
             }
             Frame::Deleted { id, .. } => {
@@ -1516,7 +1600,7 @@ impl Client {
                 if let Some(what) = s.acting.remove(id)
                     && what == Acting::Leave
                 {
-                    self.remove_server(&key, cx);
+                    self.remove_server(&key, tx);
                     return;
                 }
             }
@@ -1554,6 +1638,23 @@ impl Client {
                 reference,
             } => {
                 self.trace(|| format!("error {code} {message}"));
+                // A poke the server refused: said as such.
+                if let Some(r) = reference.as_deref()
+                    && let Some(s) = self.server_mut(&key)
+                    && let Some(at) = s.pokes_sent.iter().position(|(sent, _)| sent == r)
+                    && let Some((_, to)) = s.pokes_sent.remove(at)
+                {
+                    let name = s
+                        .state
+                        .as_ref()
+                        .map_or_else(String::new, |st| st.name_of(&to));
+                    let reason = if message.is_empty() { code } else { message };
+                    self.say_notice(tp(
+                        "people.poke.failed",
+                        &[("name", &cut(&name, 32)), ("reason", &cut(reason, 200))],
+                    ));
+                    return self.rebuild();
+                }
                 let known = reference.as_deref().is_some_and(|r| {
                     self.server(&key).is_some_and(|s| {
                         s.pending.iter().any(|p| p.id == r)
@@ -1582,6 +1683,40 @@ impl Client {
             }
             _ => {}
         }
+        if let Some(text) = said {
+            self.say_notice(text);
+        }
+        if let Some((name, line)) = poked {
+            self.trace(|| format!("poke from {name} {line}"));
+            // Shown each; heard and notified of at most every other second,
+            // however many a server passes on.
+            let now = Instant::now();
+            if self
+                .poke_rang
+                .is_none_or(|at| now.duration_since(at) >= POKE_RING_EVERY)
+            {
+                self.poke_rang = Some(now);
+                self.cue(Cue::Poke);
+                if self.prefs.notifications && !self.window_active {
+                    let server = self.server(&key).map(|s| s.name()).unwrap_or_default();
+                    let tag = self.next_note;
+                    self.next_note = self.next_note.wrapping_add(1);
+                    if self.notes.len() >= 32 {
+                        self.notes.pop_front();
+                    }
+                    self.notes.push_back((tag, key.clone(), String::new()));
+                    crate::desktop::notify(
+                        &tp("people.poke.title", &[("name", &name), ("server", &server)]),
+                        &if line.is_empty() {
+                            t("people.poke.noText")
+                        } else {
+                            line
+                        },
+                        tag,
+                    );
+                }
+            }
+        }
         if let Some((title, body, channel)) = notify
             && self.prefs.notifications
         {
@@ -1590,9 +1725,7 @@ impl Client {
             } else {
                 t("core.notify.newMessage")
             };
-            let focused = cx
-                .active_window()
-                .is_some_and(|w| w.downcast::<Self>().is_some());
+            let focused = self.window_active;
             if !focused || !viewing || selected.as_deref() != Some(channel.as_str()) {
                 let tag = self.next_note;
                 self.next_note = self.next_note.wrapping_add(1);
@@ -1616,7 +1749,7 @@ impl Client {
         }
         if active {
             if changed.all {
-                self.after_ready(cx);
+                self.after_ready(tx);
             } else if (changed.messages
                 || changed.members
                 || matches!(
@@ -1671,6 +1804,7 @@ impl Client {
                 Cue::Join => crate::net::Tone::Join,
                 Cue::Leave => crate::net::Tone::Leave,
                 Cue::Stream => crate::net::Tone::Stream,
+                Cue::Poke => crate::net::Tone::Poke,
             };
             self.send(Cmd::Cue {
                 tone,
@@ -1704,22 +1838,21 @@ impl Client {
         }
     }
 
-    fn remove_server(&mut self, key: &str, cx: &mut Context<Self>) {
+    fn remove_server(&mut self, key: &str, tx: &mut Tx) {
         self.send(Cmd::Remove {
             server: key.to_owned(),
         });
         self.servers.retain(|s| s.key != key);
         if self.active.as_deref() == Some(key) {
             self.active = self.servers.first().map(|s| s.key.clone());
-            self.after_ready(cx);
+            self.after_ready(tx);
         }
         self.dialog = None;
-        cx.notify();
     }
 
     /// Once a second: messages that were not confirmed in time, notices
     /// that were read, marks that faded.
-    fn second(&mut self, cx: &mut Context<Self>) {
+    fn second(&mut self, _tx: &mut Tx) -> bool {
         let mut changed = false;
         let now = Instant::now();
         let looking = self.rows_for.clone();
@@ -1755,7 +1888,6 @@ impl Client {
         }
         if changed {
             self.rebuild();
-            cx.notify();
         }
         if self
             .notice
@@ -1763,7 +1895,7 @@ impl Client {
             .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(6))
         {
             self.notice = None;
-            cx.notify();
+            changed = true;
         }
         // The presence of whoever's card is open, every four seconds.
         if let Some(Menu {
@@ -1778,31 +1910,29 @@ impl Client {
                 request: Request::PresenceGet { user: user.clone() },
             });
         }
-        // Being here, as the web client says it: at most every 30 seconds.
-        let _ = cx;
+        changed
     }
 
     // ------------------------------------------------------- pictures
 
     /// The picture `wanted`, asked for if it was not.
-    pub fn picture(&mut self, wanted: Wanted) -> Option<ImageSource> {
-        if let Some(at) = self.picture_use.iter().position(|w| *w == wanted) {
-            self.picture_use.remove(at);
+    pub fn picture(&self, wanted: Wanted) -> Option<Pixels> {
+        let mut pictures = self.pictures.borrow_mut();
+        if let Some(at) = pictures.used.iter().position(|w| *w == wanted) {
+            pictures.used.remove(at);
         }
-        self.picture_use.push_back(wanted.clone());
-        match self.pictures.get(&wanted) {
-            Some(Pic::Ready(p)) => Some(ImageSource::Render(p.image.clone())),
+        pictures.used.push_back(wanted.clone());
+        match pictures.known.get(&wanted) {
+            Some(Pic::Ready(p)) => Some(p.pixels.clone()),
             Some(Pic::Loading | Pic::Missing) => None,
             None => {
-                while self.pictures.len() >= MAX_PICTURES {
-                    let Some(oldest) = self.picture_use.pop_front() else {
+                while pictures.known.len() >= MAX_PICTURES {
+                    let Some(oldest) = pictures.used.pop_front() else {
                         break;
                     };
-                    if let Some(Pic::Ready(old)) = self.pictures.remove(&oldest) {
-                        self.retired.push_back((old.image, 0, Instant::now()));
-                    }
+                    pictures.known.remove(&oldest);
                 }
-                self.pictures.insert(wanted.clone(), Pic::Loading);
+                pictures.known.insert(wanted.clone(), Pic::Loading);
                 self.send(Cmd::Fetch(wanted));
                 None
             }
@@ -1810,14 +1940,14 @@ impl Client {
     }
 
     pub fn picture_size(&self, wanted: &Wanted) -> Option<(u32, u32)> {
-        match self.pictures.get(wanted) {
+        match self.pictures.borrow().known.get(wanted) {
             Some(Pic::Ready(p)) => Some((p.width, p.height)),
             _ => None,
         }
     }
 
     /// The picture of a member of a server, if they have one.
-    pub fn face(&mut self, server: &str, user: &str) -> Option<ImageSource> {
+    pub fn face(&self, server: &str, user: &str) -> Option<Pixels> {
         let hash = self
             .server(server)?
             .state
@@ -1973,35 +2103,19 @@ impl Client {
         }
     }
 
-    fn next_server(&mut self, cx: &mut Context<Self>) {
+    fn next_server(&mut self, tx: &mut Tx) {
         let keys: Vec<Key> = self.servers.iter().map(|s| s.key.clone()).collect();
         let at = keys.iter().position(|k| Some(k) == self.active.as_ref());
         if let Some(next) = keys.get(at.map_or(0, |at| (at + 1) % keys.len().max(1))) {
-            self.go_to(next.clone(), cx);
+            self.go_to(next.clone(), tx);
         }
     }
 
-    pub fn open(&mut self, dialog: Dialog, cx: &mut Context<Self>) {
+    pub fn open(&mut self, dialog: Dialog, _tx: &mut Tx) {
         self.trace(|| format!("dialog {}", dialog.name()));
         self.end_mic_test();
         self.menu = None;
         self.dialog = Some(dialog);
-        self.style_dialog_fields(cx);
-        cx.notify();
-    }
-
-    /// The fields of the dialog in the colours of the theme.
-    pub(super) fn style_dialog_fields(&mut self, cx: &mut Context<Self>) {
-        let th = theme(cx).clone();
-        let style = schatter_input::InputStyle {
-            text: th.text,
-            placeholder: th.text_3,
-            cursor: th.accent,
-            selection: th.accent_soft,
-        };
-        for field in self.dialog_fields() {
-            field.update(cx, |f, cx| f.set_style(style.clone(), cx));
-        }
     }
 
     /// The test of the microphone ends with the settings; a call goes on.
@@ -2016,13 +2130,12 @@ impl Client {
         }
     }
 
-    pub fn close(&mut self, cx: &mut Context<Self>) {
+    pub fn close(&mut self, _tx: &mut Tx) {
         // An explanation open in it goes with it.
         self.term_hover = None;
         self.end_mic_test();
         self.dialog = None;
         self.focused = false;
-        cx.notify();
     }
 
     fn act(
@@ -2065,6 +2178,7 @@ pub enum Cue {
     Join,
     Leave,
     Stream,
+    Poke,
 }
 
 /// Whether a message mentions `me`.
@@ -2105,6 +2219,16 @@ pub fn split_code(code: &str) -> (Option<String>, Option<String>) {
     ((!invite.is_empty()).then(|| invite.to_owned()), None)
 }
 
+/// In how long the window asks to be woken for its clock, which last struck
+/// at `ticked`: `None` while the wake asked for (`due`) is still to come.
+/// `clock` and `due` are on Rune's own clock (`Tx::clock`, in seconds),
+/// from which it counts a wake: by any other clock, one that came could be
+/// taken for one still to come, and would never be asked for again.
+fn wake_in(clock: f64, due: f64, since_tick: Duration) -> Option<Duration> {
+    // A thousandth of slack for the sum of two floats.
+    (clock + 0.001 >= due).then(|| Duration::from_secs(1).saturating_sub(since_tick))
+}
+
 /// Whether a frame is about the channel on screen.
 fn touches(frame: &Frame, selected: Option<&str>) -> bool {
     let channel = match frame {
@@ -2131,14 +2255,73 @@ pub fn cut(text: &str, max: usize) -> String {
     }
 }
 
-impl Render for Client {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.screens_frame(window);
+/// The first characters of an id a server gave, for `--trace`.
+pub fn cut_id(id: &str) -> String {
+    id.chars().take(8).collect()
+}
+
+/// The whole window, drawn from its state.
+pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
+    s.follow_system(cx.system_dark());
+    cx.focus_ring(2.0, 2.0, s.th.accent);
+    let th = &s.th;
+    let root = row()
+        .key("schatter")
+        .w_full()
+        .h_full()
+        .fill(th.surface)
+        // Before a text field takes them: the window's keys work while
+        // one is written in.
+        .on_key_preview(|s: &mut Client, e: &KeyEvent, tx| s.key(e, tx))
+        .on_key_up(|s: &mut Client, e: &KeyEvent, tx| s.key_up(e, tx))
+        .on_any_press(|s: &mut Client, _button, p, _tx| {
+            s.trace(|| format!("click {} {}", p.window_x, p.window_y));
+            // Where the click takes the keys from the line to write in
+            // and gives them to nothing, they go back to it.
+            s.focused = false;
+        });
+    if s.my_name.trim().is_empty() {
+        return root.child(s.welcome_view(cx));
+    }
+    let show_members = s.prefs.members_open
+        && s.active_server()
+            .is_some_and(|s| s.state.is_some() && s.status == ConnStatus::Online);
+    let main = s.main_view(cx);
+    let mut root = root.child(s.rail(cx)).child(s.sidebar(cx)).child(main);
+    if show_members {
+        root = root.child(s.members(cx));
+    }
+    root.children(s.menu_view(cx))
+        .children(s.dialog_view(cx))
+        .children(s.pokes_view())
+        .children(s.term_view(cx))
+}
+
+impl Client {
+    /// The system turned light or dark: seen while drawing, which may
+    /// change nothing, so the theme follows on the next turn.
+    fn follow_system(&self, dark: bool) {
+        if self.system_dark.replace(dark) != dark {
+            // At once: the first picture of a light system would
+            // otherwise fade in from the dark.
+            self.app.update(|s: &mut Client, tx| {
+                tx.instant();
+                s.restyle();
+            });
+        }
+    }
+
+    /// What follows from the state without being drawn: the title, the
+    /// tray, who has the keys, the clock. Rune calls it at the start of a
+    /// frame and after every handler; it says whether it changed what is
+    /// drawn.
+    pub fn poll(&mut self, tx: &mut Tx) -> bool {
+        let mut changed = false;
         // The title says how many mentions wait, as the web client's tab.
-        let waiting: u32 = self.servers.iter().map(Server::mentions).sum();
+        let waiting = total(self.servers.iter().map(Server::mentions));
         if waiting != self.title_count {
             self.title_count = waiting;
-            window.set_window_title(&if waiting > 0 {
+            tx.set_title(if waiting > 0 {
                 format!("({waiting}) Schatter")
             } else {
                 "Schatter".to_owned()
@@ -2155,235 +2338,251 @@ impl Render for Client {
             crate::desktop::Voice::Live
         };
         self.desk.show(voice, waiting > 0, &tray_words());
-        // What had the focus may be gone (the line to write in, when one
-        // may no longer write): the window takes it, so that its keys work.
-        if window.focused(cx).is_none() {
-            window.focus(&self.focus);
-        }
-        let th = theme(cx).clone();
-        let root = div()
-            .id("schatter")
-            .track_focus(&self.focus)
-            .key_context("Schatter")
-            .on_action(cx.listener(|this, _: &ToggleVoice, _, cx| {
-                this.toggle_voice(None);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &NextVoice, _, cx| {
-                this.next_voice();
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &ToggleMute, _, cx| {
-                this.toggle_mute();
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &ToggleDeafen, _, cx| {
-                this.toggle_deafen();
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &ToggleGate, _, cx| {
-                use schatter_gate::Mode;
-                let mode = match this.gate.mode {
-                    Mode::Voice => Mode::Always,
-                    Mode::Always => Mode::Voice,
-                };
-                this.set_gate(schatter_gate::Settings { mode, ..this.gate });
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &ToggleEphemeral, _, cx| {
-                let can = this.editing.is_none()
-                    && this.active_server().is_some_and(|s| s.has("eph"))
-                    && this.rows_for.is_some();
-                if can || this.eph {
-                    this.eph = !this.eph;
-                    this.eph_picks.clear();
-                    this.replying = None;
-                    this.trace(|| format!("ephemeral {}", this.eph));
-                    cx.notify();
-                }
-            }))
-            .on_action(cx.listener(|this, _: &ToggleShare, _, cx| {
-                if this.voice.channel.is_some() {
-                    this.want_share = !this.voice.sharing;
-                    this.send(Cmd::ShareOptions(this.share_options()));
-                    this.send(Cmd::Share(this.want_share));
-                    cx.notify();
-                }
-            }))
-            .on_action(cx.listener(|this, _: &ToggleWatch, _, cx| {
-                this.toggle_watch(None);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &NextField, window, cx| {
-                this.next_field(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NextChannel, _, cx| {
-                this.next_channel(cx);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &NextServer, _, cx| this.next_server(cx)))
-            .on_action(cx.listener(|this, _: &Cancel, window, cx| this.cancel(window, cx)))
-            .on_action(cx.listener(|this, _: &EditLast, window, cx| this.edit_last(window, cx)))
-            .on_action(cx.listener(|this, _: &TogglePool, window, cx| {
-                this.toggle_pool(window, cx);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &InvitePool, window, cx| {
-                this.invite_pool(window, cx);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &JoinGame, _, cx| {
-                this.join_newest_game();
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &ToggleGameSound, _, cx| {
-                this.toggle_game_sound();
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
-                let dialog = settings::SettingsDialog::new(this, window, cx);
-                this.open(Dialog::Settings(dialog), cx);
-            }))
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(|this, e: &gpui::MouseDownEvent, window, cx| {
-                    this.trace(|| format!("click {} {}", e.position.x, e.position.y));
-                    // A click on something that takes no keys leaves them
-                    // with the line to write in, as in the web client.
-                    cx.defer_in(window, |this, window, cx| {
-                        if this.dialog.is_none() && this.focus.is_focused(window) {
-                            let composer = this.composer.read(cx).focus_handle(cx);
-                            window.focus(&composer);
-                        }
-                    });
-                }),
-            )
-            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
-                if this.captured(&e.keystroke, cx) {
-                    cx.stop_propagation();
-                    return;
-                }
-                if this.prefs.push_to_talk && e.keystroke.key == this.prefs.ptt_key && !e.is_held {
-                    this.talk(true);
-                    cx.notify();
-                }
-            }))
-            .on_key_up(cx.listener(|this, e: &gpui::KeyUpEvent, _, cx| {
-                if this.prefs.push_to_talk && e.keystroke.key == this.prefs.ptt_key {
-                    this.talk(false);
-                    cx.notify();
-                }
-            }))
-            .size_full()
-            .relative()
-            .flex()
-            .bg(th.surface)
-            .text_color(th.text)
-            .font_family(th.font.clone())
-            .text_size(theme::FS_M);
 
-        if self.my_name.trim().is_empty() {
-            return root.child(self.welcome_view(cx)).into_any_element();
-        }
-        let show_members = self.prefs.members_open
-            && self
-                .active_server()
-                .is_some_and(|s| s.state.is_some() && s.status == ConnStatus::Online);
-        if std::mem::take(&mut self.focus_game) && self.play.is_some() {
-            window.focus(&self.play_focus);
-        }
-        if self.dialog.is_none()
-            && !self.focused
-            && self.active_server().is_some_and(|s| s.state.is_some())
-        {
-            self.focused = true;
-            if self.play.is_none() {
-                let composer = self.composer.read(cx).focus_handle(cx);
-                window.focus(&composer);
+        // A newer version offered is traced once.
+        if let Some((_, offer)) = self.offer() {
+            let line = format!("offer {} {}", offer.version, offer.href);
+            if self.offer_traced.as_ref() != Some(&line) {
+                self.trace(|| line.clone());
+                self.offer_traced = Some(line);
             }
         }
-        let main = self.main_view(window, cx);
-        root.child(self.rail(cx))
-            .child(self.sidebar(window, cx))
-            .child(main)
-            .when(show_members, |d| d.child(self.members(cx)))
-            .children(self.menu_view(window, cx))
-            .children(self.dialog_view(window, cx))
-            .children(self.term_view(cx))
-            .into_any_element()
-    }
-}
 
-impl Client {
-    fn welcome_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let th = theme(cx).clone();
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                parts::float(true, cx)
-                    .w(px(420.))
-                    .p(theme::S6)
-                    .flex()
-                    .flex_col()
-                    .gap(theme::S4)
-                    .child(
-                        div()
-                            .text_size(theme::FS_L)
-                            .child(t("sidebar.welcome.name")),
-                    )
-                    .child(div().text_color(th.text_2).child(t("sidebar.welcome.hint")))
-                    .child(parts::field(
-                        t("common.name"),
-                        parts::input_box(true, cx).child(self.welcome.clone()),
-                        cx,
-                    ))
-                    .child(
-                        parts::btn(
-                            "welcome-go",
-                            t("sidebar.welcome.continue"),
-                            parts::Kind::Primary,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let name = this.welcome.read(cx).text().trim().to_owned();
-                            if !name.is_empty() {
-                                this.my_name = name.clone();
-                                this.send(Cmd::SetName(name));
-                                cx.notify();
-                            }
-                        })),
+        // The keys go to the line to write in once when a channel comes
+        // into view, and once again after a click or after something else
+        // held them (a click on something that takes no keys leaves them
+        // there, as in the web client). Only once, or Tab could never
+        // leave the line.
+        // The line of a poke goes with the card it was written in.
+        if !matches!(&self.menu, Some(m) if matches!(m.kind, MenuKind::Member { .. })) {
+            self.card_poke = None;
+        }
+        let writing_elsewhere = self.welcome.focused
+            || self.card_poke.as_ref().is_some_and(|(_, f)| f.focused)
+            || self.board_pad.as_ref().is_some_and(|(_, f)| f.focused)
+            || self.game_keys && self.play.is_some();
+        // Where there is no line to write in yet (no name, no server
+        // that answered), it is owed the keys once there is one.
+        let no_line = self.my_name.trim().is_empty()
+            || !self.active_server().is_some_and(|s| s.state.is_some());
+        if self.dialog.is_some() || writing_elsewhere || no_line {
+            self.focused = false;
+        } else if !self.focused && !self.composer.focused {
+            self.composer.focused = true;
+            self.focused = true;
+            changed = true;
+        }
+
+        // The clock: once a second.
+        if self.ticked.elapsed() >= Duration::from_secs(1) {
+            self.ticked = Instant::now();
+            changed |= self.second(tx);
+        }
+        // Woken for the next second, and asked for once: Rune keeps every
+        // wake asked for, so asking at each run would leave the window
+        // running at the pace of an animation long after it ended.
+        let clock = tx.clock();
+        if let Some(left) = wake_in(clock, self.wake_due, self.ticked.elapsed()) {
+            tx.wake_after(left);
+            self.wake_due = clock + left.as_secs_f64();
+        }
+
+        // A screen came, went or changed its size.
+        let screens = self.stage.changes();
+        if screens != self.stage_seen {
+            self.stage_seen = screens;
+            changed = true;
+        }
+        changed |= self.play_tick(tx);
+        changed
+    }
+
+    /// The window came to the front, or left it.
+    pub fn fronted(&mut self, active: bool, _tx: &mut Tx) {
+        self.window_active = active;
+        if active {
+            self.mark_read();
+        } else {
+            // A key held for talking is not seen going up from elsewhere.
+            self.talk(false);
+        }
+    }
+
+    /// The window is asked to close: to the tray, where there is one and
+    /// the setting says so.
+    pub fn close_asked(&mut self, tx: &mut Tx) -> CloseResponse {
+        if self.keep_in_tray.load(std::sync::atomic::Ordering::Relaxed) {
+            tx.minimize();
+            CloseResponse::Defer
+        } else {
+            CloseResponse::Close
+        }
+    }
+
+    /// A key went down in the window. Says whether it was the window's.
+    pub fn key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        // The settings are waiting for a key to be chosen.
+        if self.captured(e, tx) {
+            return true;
+        }
+        if self.prefs.push_to_talk && !tx.key_repeat() && self.is_talk_key(e, tx) {
+            self.talk(true);
+        }
+        let m = e.mods;
+        // Tab hands the keys on: the line to write in does not take them
+        // back for a click that came before.
+        if matches!(e.key, Pressed::Tab) && !m.ctrl {
+            self.focused = true;
+        }
+        match &e.key {
+            Pressed::Escape if !m.cmd && !m.alt => return self.cancel(tx),
+            // In the list of people to mention, Tab takes the one marked;
+            // anywhere else it goes to the next field, which is Rune's.
+            Pressed::Tab if !m.cmd && !m.alt && !m.shift && self.mention.is_some() => {
+                self.mention_pick(tx);
+            }
+            Pressed::Tab if m.ctrl => self.next_channel(tx),
+            Pressed::PageDown if m.ctrl => self.next_server(tx),
+            Pressed::Command(c) if !m.alt => match (*c, m.shift) {
+                ('j', false) => self.toggle_voice(None),
+                ('j', true) => self.next_voice(),
+                ('m', false) => self.toggle_mute(),
+                ('d', false) => self.toggle_deafen(),
+                ('g', false) => {
+                    use schatter_gate::Mode;
+                    let mode = match self.gate.mode {
+                        Mode::Voice => Mode::Always,
+                        Mode::Always => Mode::Voice,
+                    };
+                    self.set_gate(schatter_gate::Settings { mode, ..self.gate });
+                }
+                ('e', false) => {
+                    let can = self.editing.is_none()
+                        && self.active_server().is_some_and(|s| s.has("eph"))
+                        && self.rows_for.is_some();
+                    if can || self.eph {
+                        self.eph = !self.eph;
+                        self.eph_picks.clear();
+                        self.replying = None;
+                        self.trace(|| format!("ephemeral {}", self.eph));
+                    }
+                }
+                ('s', true) => {
+                    if self.voice.channel.is_some() {
+                        self.want_share = !self.voice.sharing;
+                        self.send(Cmd::ShareOptions(self.share_options()));
+                        self.send(Cmd::Share(self.want_share));
+                    }
+                }
+                ('w', true) => self.toggle_watch(None),
+                (',', _) => {
+                    let dialog = settings::SettingsDialog::new(self);
+                    self.open(Dialog::Settings(dialog), tx);
+                }
+                ('p', true) => self.toggle_pool(tx),
+                ('o', true) => self.invite_pool(tx),
+                ('g', true) => self.join_newest_game(),
+                ('k', true) => self.toggle_game_sound(),
+                ('q', false) => tx.quit(),
+                _ => return false,
+            },
+            _ => return false,
+        }
+        true
+    }
+
+    /// Whether a key is the one chosen for talking: by the character it
+    /// types alone, or, for a key chosen before keys were named so, by
+    /// what it types as it is pressed (`~` for one chosen with Shift held).
+    fn is_talk_key(&self, e: &KeyEvent, tx: &Tx) -> bool {
+        let chosen = Some(self.prefs.ptt_key.as_str());
+        settings::key_base_name(e, tx).as_deref() == chosen
+            || settings::key_name(&e.key).as_deref() == chosen
+    }
+
+    /// A key went up: the one held for talking, if it is that one.
+    fn key_up(&mut self, e: &KeyEvent, tx: &Tx) -> bool {
+        // By the key's own name, not by what it types: Shift pressed while
+        // it is held changes the one and not the other.
+        if self.prefs.push_to_talk && self.is_talk_key(e, tx) {
+            self.talk(false);
+        }
+        false
+    }
+
+    fn welcome_view(&self, _cx: &mut Cx<Client>) -> El {
+        let th = &self.th;
+        let go = |this: &mut Client| {
+            let name = this.welcome.text.trim().to_owned();
+            if !name.is_empty() {
+                this.my_name = name.clone();
+                this.send(Cmd::SetName(name));
+                this.welcome.clear();
+                this.welcome.focused = false;
+            }
+        };
+        row().w_full().h_full().center().child(
+            parts::float(true, th)
+                .w(420.0)
+                .padding(theme::S6)
+                .gap(theme::S4)
+                .child(
+                    text(t("sidebar.welcome.name"))
+                        .font(theme::TEXT_L)
+                        .color(th.text),
+                )
+                .child(parts::words(t("sidebar.welcome.hint"), th.text_2).wrap())
+                .child(parts::field(
+                    t("common.name"),
+                    parts::input(
+                        text_input(&self.welcome, theme::TEXT_M)
+                            .key("welcome-name")
+                            .single_line()
+                            .placeholder(t("sidebar.welcome.name"), th.text_3)
+                            .on_edit(|s: &mut Client| &mut s.welcome)
+                            .on_input_change(|s: &mut Client, _tx| {
+                                parts::cap(&mut s.welcome, 32);
+                            })
+                            .on_submit(move |s: &mut Client, _tx| go(s)),
+                        th,
                     ),
-            )
+                    th,
+                ))
+                .child(
+                    parts::btn(
+                        "welcome-go",
+                        t("sidebar.welcome.continue"),
+                        parts::Kind::Primary,
+                        th,
+                    )
+                    .on_press(go),
+                ),
+        )
     }
 
     /// The middle: the channel, or what stands where it would be.
-    fn main_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn main_view(&self, cx: &mut Cx<Client>) -> El {
         let has_channel = self
             .active_server()
             .is_some_and(|s| s.state.is_some() && s.selected.is_some());
-        let body = if has_channel {
-            self.chat(window, cx).into_any_element()
-        } else {
-            self.conn_state(cx).into_any_element()
-        };
-        div()
-            .flex_1()
-            .min_w_0()
+        let mut main = col()
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(0.0)
             .h_full()
-            .flex()
-            .flex_col()
-            .bg(theme(cx).surface)
-            .children(self.offer_view(cx))
-            // With a channel open, the chat shows them under its header.
-            .when(!has_channel, |d| {
-                d.children(self.stage_view(cx))
-                    .children(self.game_panel(window, cx))
-            })
-            .child(body)
-            .into_any_element()
+            .fill(self.th.surface)
+            .children(self.offer_view(cx));
+        // With a channel open, the chat shows them under its header.
+        if !has_channel {
+            main = main
+                .children(self.stage_view(cx))
+                .children(self.game_panel(cx));
+        }
+        main.child(if has_channel {
+            self.chat(cx)
+        } else {
+            self.conn_state(cx)
+        })
     }
 
     /// A newer version of this program that a server offers, not yet
@@ -2399,15 +2598,15 @@ impl Client {
         })
     }
 
-    fn offer_view(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    fn offer_view(&self, _cx: &mut Cx<Client>) -> Option<El> {
         let (key, offer) = self.offer()?;
-        let th = theme(cx).clone();
+        let th = &self.th;
         // The words around the link, and the link's, as the web has them.
-        let text = tp(
+        let words = tp(
             "sidebar.app.desktopNotice",
             &[("version", &offer.version), ("server", &offer.host)],
         );
-        let (before, rest) = text.split_once("<link>").unwrap_or((&text, ""));
+        let (before, rest) = words.split_once("<link>").unwrap_or((&words, ""));
         let (link, after) = rest.split_once("</link>").unwrap_or((rest, ""));
         let (k1, k2, v1, v2, href) = (
             key.clone(),
@@ -2416,52 +2615,46 @@ impl Client {
             offer.version.clone(),
             offer.href.clone(),
         );
-        let line = format!("offer {} {}", offer.version, offer.href);
-        if self.offer_traced.as_ref() != Some(&line) {
-            self.trace(|| line.clone());
-            self.offer_traced = Some(line);
-        }
         Some(
-            div()
-                .id("offer")
-                .flex_none()
-                .flex()
-                .items_center()
+            row()
+                .key("offer")
+                .center_y()
                 .gap(theme::S3)
                 .px(theme::S4)
                 .py(theme::S2)
-                .bg(th.fill)
-                .text_size(theme::FS_S)
-                .child(div().flex_1().min_w_0().child(SharedString::from(
-                    format!("{before}{after}").trim().to_owned(),
-                )))
+                .fill(th.fill)
+                .child(
+                    parts::small(format!("{before}{after}").trim().to_owned(), th.text)
+                        .grow(1.0)
+                        .shrink()
+                        .wrap(),
+                )
                 .child(
                     parts::small_btn(
                         "offer-get",
                         link.trim().to_owned(),
                         parts::Kind::Primary,
-                        cx,
+                        th,
                     )
-                    .tooltip(parts::tip(format!("sha256 {}", offer.sha256)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.open_url(&href);
+                    .help(format!("sha256 {}", offer.sha256))
+                    .on_press_tx(move |this: &mut Client, tx| {
+                        // What a server names is opened only as a link of
+                        // the web: Rune refuses anything else.
+                        if let Err(e) = tx.open_url(&href) {
+                            this.say_notice(format!("{e:?}"));
+                        }
                         this.noticed(&k1, &v1);
-                        cx.notify();
-                    })),
+                    }),
                 )
                 .child(
                     parts::small_btn(
                         "offer-dismiss",
                         t("sidebar.dismiss"),
                         parts::Kind::Plain,
-                        cx,
+                        th,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.noticed(&k2, &v2);
-                        cx.notify();
-                    })),
-                )
-                .into_any_element(),
+                    .on_press(move |this: &mut Client| this.noticed(&k2, &v2)),
+                ),
         )
     }
 
@@ -2473,71 +2666,124 @@ impl Client {
         self.save_prefs();
     }
 
-    fn next_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Dialog::AddServer(d)) = &self.dialog {
-            let fields = [&d.address, &d.invite];
-            let at = fields
-                .iter()
-                .position(|f| f.read(cx).focus_handle(cx).is_focused(window));
-            let next = fields[at.map_or(0, |at| (at + 1) % fields.len())];
-            let handle = next.read(cx).focus_handle(cx);
-            window.focus(&handle);
-            cx.notify();
-        } else if self.mention.is_some() {
-            self.mention_pick(cx);
+    /// Escape: closes what is open, or stops a reply or an edit. Says
+    /// whether there was anything to close.
+    fn cancel(&mut self, tx: &mut Tx) -> bool {
+        if self.mention.take().is_some() || self.menu.take().is_some() {
+            return true;
         }
-    }
-
-    /// Escape: closes what is open, or stops a reply or an edit.
-    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let closed = self.mention.take().is_some() || self.menu.take().is_some();
-        if !closed {
-            if self.dialog.is_some() {
-                self.close(cx);
-            } else if self.editing.is_some() {
-                self.stop_editing(window, cx);
-            } else {
-                self.replying = None;
-            }
+        if self.dialog.is_some() {
+            self.close(tx);
+        } else if self.editing.is_some() {
+            self.stop_editing(tx);
+        } else if self.replying.take().is_none() {
+            return false;
         }
-        cx.notify();
+        true
     }
-}
-
-impl Focusable for Client {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
-    }
-}
-
-pub fn bind_keys(cx: &mut App) {
-    use gpui::KeyBinding;
-    cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.bind_keys([
-        KeyBinding::new("ctrl-j", ToggleVoice, None),
-        KeyBinding::new("ctrl-shift-j", NextVoice, None),
-        KeyBinding::new("ctrl-m", ToggleMute, None),
-        KeyBinding::new("ctrl-d", ToggleDeafen, None),
-        KeyBinding::new("ctrl-g", ToggleGate, None),
-        KeyBinding::new("ctrl-e", ToggleEphemeral, None),
-        KeyBinding::new("ctrl-shift-s", ToggleShare, None),
-        KeyBinding::new("ctrl-shift-w", ToggleWatch, None),
-        KeyBinding::new("ctrl-tab", NextChannel, None),
-        KeyBinding::new("ctrl-pagedown", NextServer, None),
-        KeyBinding::new("ctrl-,", OpenSettings, None),
-        KeyBinding::new("ctrl-shift-p", TogglePool, None),
-        KeyBinding::new("ctrl-shift-o", InvitePool, None),
-        KeyBinding::new("ctrl-shift-g", JoinGame, None),
-        KeyBinding::new("ctrl-shift-k", ToggleGameSound, None),
-        KeyBinding::new("tab", NextField, None),
-        KeyBinding::new("escape", Cancel, None),
-        KeyBinding::new("ctrl-q", Quit, None),
-    ]);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_poke_is_one_line_of_a_length_with_nothing_that_turns_it_around() {
+        assert_eq!(poke_line("  tea?  ").as_deref(), Some("tea?"));
+        assert_eq!(poke_line("").as_deref(), Some(""));
+        // Cut where the core cuts, by characters and not by bytes.
+        let long = "ü".repeat(schatter_core::wire::MAX_POKE_TEXT + 50);
+        assert_eq!(
+            poke_line(&long).map(|l| l.chars().count()),
+            Some(schatter_core::wire::MAX_POKE_TEXT)
+        );
+        // Not markup, not read as anything: it stays what it is.
+        assert_eq!(poke_line("**<b>x</b>**").as_deref(), Some("**<b>x</b>**"));
+        for bad in [
+            "a\nb",
+            "a\tb",
+            "a\u{0}b",
+            "\u{202E}evil",
+            "a\u{2066}b",
+            "a\u{2028}b",
+        ] {
+            assert_eq!(poke_line(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn pokes_from_a_server_that_misbehaves_stay_few_and_short() {
+        let mut s = Server::new("https://s".into(), String::new());
+        s.blocked.push("blocked".into());
+        assert_eq!(s.take_poke("olivia", "1", "tea?").as_deref(), Some("tea?"));
+        // The same again, from someone blocked, too long, turned around: nothing.
+        assert_eq!(s.take_poke("olivia", "1", "tea?"), None);
+        assert_eq!(s.take_poke("blocked", "2", "tea?"), None);
+        assert_eq!(s.take_poke("olivia", "3", &"x".repeat(101)), None);
+        assert_eq!(s.take_poke("olivia", "4", "a\nb"), None);
+        assert_eq!(s.take_poke("olivia", "5", "\u{202E}tea"), None);
+        assert_eq!(s.pokes.len(), 1);
+        // However many come, and however long their ids and senders are.
+        let long = "i".repeat(10_000);
+        for n in 0..1000 {
+            s.take_poke(&long, &format!("{long}{n}"), "");
+            s.take_poke(&long, &format!("n{n}"), "");
+        }
+        assert_eq!(s.pokes.len(), MAX_POKES_SHOWN);
+        assert!(s.pokes_seen.len() <= MAX_POKES_SEEN);
+        assert!(s.pokes.iter().all(|p| p.id.chars().count() <= 65));
+        assert!(s.pokes.iter().all(|p| p.from.chars().count() <= 129));
+        assert!(s.pokes_seen.iter().all(|id| id.chars().count() <= 65));
+    }
+
+    #[test]
+    fn counts_a_server_made_up_do_not_overflow() {
+        assert_eq!(total([2, 3].into_iter()), 5);
+        assert_eq!(total([u32::MAX, 1].into_iter()), u32::MAX);
+        assert_eq!(total(std::iter::empty()), 0);
+    }
+
+    #[test]
+    fn an_id_is_cut_between_characters() {
+        assert_eq!(cut_id("0123456789"), "01234567");
+        assert_eq!(cut_id("abc"), "abc");
+        // Byte 8 falls inside the fifth of these.
+        assert_eq!(cut_id("üüüüüüüüü"), "üüüüüüüü");
+    }
+
+    #[test]
+    fn the_wake_for_the_clock_is_asked_for_once() {
+        let second = Duration::from_secs(1);
+        let ms = Duration::from_millis;
+        // None asked for yet: for the next second.
+        assert_eq!(wake_in(0.0, 0.0, Duration::ZERO), Some(second));
+        // One on its way: not again, however often the window runs.
+        assert_eq!(wake_in(10.016, 11.0, ms(16)), None);
+        assert_eq!(wake_in(10.5, 11.0, ms(500)), None);
+        // It came: for what is left of the second, so the clock strikes.
+        assert_eq!(wake_in(11.0, 11.0, ms(999)), Some(ms(1)));
+        // Late, and the clock struck just now; or is about to.
+        assert_eq!(wake_in(11.005, 11.0, Duration::ZERO), Some(second));
+        assert_eq!(wake_in(11.005, 11.0, ms(1005)), Some(Duration::ZERO));
+        // Rune's clock stood still through a slow turn (it is the turn's
+        // start): the wake that then comes is still known as come.
+        assert_eq!(wake_in(21.0, 21.0, ms(1400)), Some(Duration::ZERO));
+        assert_eq!(wake_in(f64::NAN, 1.0, Duration::ZERO), None);
+    }
+
+    #[test]
+    fn the_tone_of_a_poke_knocks_twice_and_ends() {
+        let one = crate::net::Tone::Join.samples(1.0).len();
+        let poke = crate::net::Tone::Poke.samples(f32::NAN);
+        assert!(poke.len() > one && poke.len() < 48_000);
+        assert!(poke.iter().all(|s| *s == 0.0), "no volume, no sound");
+        assert!(
+            crate::net::Tone::Poke
+                .samples(1.0)
+                .iter()
+                .any(|s| s.abs() > 0.1)
+        );
+    }
 
     #[test]
     fn the_files_of_an_ephemeral_message_are_only_its_authors() {

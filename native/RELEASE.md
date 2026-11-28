@@ -27,7 +27,8 @@ tried", and that list is what stands between this and 0.1.0.
   follows the desktop or the setting.
 - **Several servers.** A rail of servers with their icons, unread marks
   and mentions. Each has a connection of its own, kept and made again by
-  itself. Servers are added by address and invite (or claim), and left
+  itself. Servers are added by address or by invite link (or the link with a
+  claim), in one field as on the web, and left
   or taken off the list. Each server's key is kept from the first visit.
   One that answers with another key is shown as such, and is trusted
   again only when asked to.
@@ -54,7 +55,11 @@ tried", and that list is what stands between this and 0.1.0.
   are saved. Notifications for them never carry their text.
 - **People.** The members list with roles and who is online, a card for
   each, direct messages (and who may start one), blocking, a picture of
-  one's own.
+  one's own. A poke from the card asks someone for their attention, with
+  a line of why; one that arrives knocks twice, stands at the top of the
+  window until dismissed and, with the window in the background, is a
+  notification (where the server has pokes; at most four shown per server,
+  and one sound and notification every two seconds).
 - **Notifications.** On the desktop, per server and channel as on the web
   (all, mentions, nothing), with or without the text. A click opens the
   channel. The window's title counts mentions.
@@ -86,7 +91,9 @@ tried", and that list is what stands between this and 0.1.0.
   coloured, given a role that may play them, and taken away.
 - **Screen sharing.** The whole screen, a monitor or a window, with or
   without the pointer, at the resolution, rate and bit rate of the web
-  client's settings ("text and code" or "games and video"). Under Wayland
+  client's settings ("text and code" or "games and video"); which of them,
+  the pointer and the sound are chosen with a right click on the Share
+  button. Under Wayland
   the desktop's own dialog chooses. The screen's sound goes with it: on
   Linux without one's own (PipeWire), on Windows all that is played
   (WASAPI's loopback), as the desktop app does on each. One's own share
@@ -137,13 +144,12 @@ Nothing the web client does is missing. Where they differ:
 
 ## Known to be wrong
 
-- **GPUI 0.2.2 can panic** when a picture is taken out of its atlas before
-  the frame that uploaded it reached the graphics card (`blade_atlas.rs`,
-  an `unwrap`). Watching a screen replaces a picture many times a second.
-  The window keeps every replaced picture for a few frames before letting
-  it go. Before that, 3 of 16 runs of `interop.sh` with a release build
-  ended in the panic; after it, none of 6 runs that each stopped and
-  started watching 30 times. The cause is in GPUI and is still there.
+- **The window is drawn with Rune, which is not released.** It is taken
+  at one commit (`Cargo.toml`), and Rune takes no pull requests: what is
+  wrong in it is reported there or worked around here. The window was
+  rewritten from GPUI to it after 0.1.0; `e2e.sh` and `interop.sh` pass on
+  it, on a virtual X display with Vulkan on the CPU, and nothing else was
+  tried (see "Not tried" and the lines below).
 - **A person who shares a screen from a debug build** sends about half the
   pictures and makes the other side's encoder work harder. Use `--release`.
 - **Real Main or High profile H.264 with CABAC** (a hardware encoder) was
@@ -198,8 +204,9 @@ On Linux, with the real system services and no person:
 - **On a real desktop, by a person:** a GPU (everything was drawn by
   Vulkan on the CPU), a compositor's own screen-cast backend (it needs a
   GPU), input methods, and keyboards other than the one `xdotool` types.
-- **Windows itself.** Under Wine, the window is not drawn, because GPUI
-  draws through a DirectComposition swap chain, which Wine 9 stubs. The
+- **Windows itself.** The window as Rune draws it was not built for
+  Windows nor started under Wine since the rewrite (the GPUI window was
+  not drawn there). The
   screen's sound (WASAPI's loopback) is refused by Wine; `tests/loopback.rs`
   is for a real Windows. The Windows CI job is written to do the rest on a
   real Windows: start the program and read its window back, then install

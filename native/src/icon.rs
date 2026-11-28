@@ -3,8 +3,8 @@
 //! `desktop/icons.mjs`).
 //!
 //! Where a desktop finds it: on Windows in the program's own resources
-//! (`build.rs`, `packaging/windows/schatter.rc`), where GPUI takes the
-//! window's icon from. On Linux by the window's app id, which names a
+//! (`build.rs`, `packaging/windows/schatter.rc`), where the window's
+//! icon is taken from. On Linux by the window's app id, which names a
 //! desktop entry (Wayland, and the docks of X11), and in the window's
 //! `_NET_WM_ICON` (other window managers of X11). An AppImage brings its
 //! entry inside, where no desktop looks; so the program writes its own, as
@@ -84,8 +84,7 @@ fn entry(exec: &str, icon: &str) -> String {
 /// sizes a window manager of X11 asks for. Nothing on Wayland, where the
 /// app id is all.
 ///
-/// GPUI has no handle on its X11 window to give (it panics when asked), but
-/// it marks the window with `_NET_WM_PID`: the windows of this process are
+/// The window is marked with `_NET_WM_PID`: the windows of this process are
 /// found by that, among the root's children and theirs (a window manager
 /// puts a frame around each), and no deeper.
 #[cfg(target_os = "linux")]

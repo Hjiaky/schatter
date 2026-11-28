@@ -271,6 +271,7 @@ fn the_delay_is_30_ms_and_the_sound_is_the_sound() {
         sensitivity: DEFAULT_SENSITIVITY,
         clean: false,
         level: false,
+        hold_ms: schatter_gate::HOLD_MS,
     };
     let r = run(&s.samples, settings);
     let expected = high_passed(&s.samples);
@@ -316,6 +317,7 @@ fn noise_suppression_and_level() {
         sensitivity: DEFAULT_SENSITIVITY,
         clean,
         level: clean,
+        hold_ms: schatter_gate::HOLD_MS,
     };
     let db = |x: f64| 20.0 * x.max(1e-12).log10();
     let mut table = Table::new(
@@ -475,12 +477,14 @@ fn settings_do_what_they_say() {
             sensitivity: 0,
             clean: false,
             level: false,
+            hold_ms: schatter_gate::HOLD_MS,
         },
         Settings {
             mode: Mode::Always,
             sensitivity: MAX_SENSITIVITY,
             clean: true,
             level: true,
+            hold_ms: schatter_gate::HOLD_MS,
         },
     ] {
         assert_eq!(Settings::unpack(s.pack()), s);

@@ -88,6 +88,7 @@ pub fn voice(sensitivity: u8) -> Settings {
         sensitivity,
         clean: true,
         level: true,
+        hold_ms: schatter_gate::HOLD_MS,
     }
 }
 

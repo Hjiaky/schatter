@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use gpui::RenderImage;
+use rune::Pixels;
 use schatter_core::http::{self, Limits};
 use sha2::{Digest, Sha256};
 
@@ -95,7 +95,7 @@ impl Wanted {
 /// A picture ready to draw.
 #[derive(Clone)]
 pub struct Picture {
-    pub image: Arc<RenderImage>,
+    pub pixels: Pixels,
     pub width: u32,
     pub height: u32,
 }
@@ -199,17 +199,15 @@ pub fn decode(bytes: &[u8], side: u32) -> Option<Picture> {
     } else {
         image
     };
-    let mut rgba = image.into_rgba8();
-    // GPUI draws BGRA out of what the image crate calls RGBA.
-    for px in rgba.as_chunks_mut::<4>().0 {
-        px.swap(0, 2);
-    }
+    let rgba = image.into_rgba8();
     let (width, height) = rgba.dimensions();
     if width == 0 || height == 0 {
         return None;
     }
+    let pixels = Pixels::new();
+    pixels.set(width, height, rgba.into_raw());
     Some(Picture {
-        image: Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])),
+        pixels,
         width,
         height,
     })

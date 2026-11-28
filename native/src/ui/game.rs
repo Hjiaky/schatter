@@ -8,19 +8,20 @@
 
 use std::time::Duration;
 
-use gpui::{
-    AnyElement, ClickEvent, Context, Focusable, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ScrollWheelEvent, SharedString, WeakEntity, Window, canvas, div,
-    prelude::*, px,
-};
+use rune::{Cursor, Cx, El, KeyEvent, Phase, Tx, col, el, row};
 use schatter_core::wire::{Action, Message};
 
 use super::i18n::{t, tp};
 use super::parts::{self, Kind};
 use super::theme::*;
-use super::{Acting, Client, InvitePool, Menu, MenuKind, ToggleGameSound, TogglePool, cut};
+use super::{Acting, Client, Menu, MenuKind, cut};
 use crate::net::{Cmd, GAMES_OFF, Key, Started};
 use crate::play::{self, Invitation, Play};
+
+/// The height of a line of running text and of small text, as the window
+/// had them before (1.618 of the size).
+const LINE: f32 = 24.0;
+const LINE_S: f32 = 21.0;
 
 /// An invitation under a message, and what can be done about it here.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -96,37 +97,36 @@ impl Client {
 
     /// Starts a game of pool for two at this window, or ends the one there
     /// is.
-    pub(super) fn toggle_pool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_pool(&mut self, tx: &mut Tx) {
         if self.play.is_some() {
-            self.close_game(window, cx);
+            self.close_game(tx);
             return;
         }
         match Play::hot_seat() {
             Ok(play) => {
                 self.trace(|| "game started pool hot-seat".into());
-                self.open_game(play, cx);
-                window.focus(&self.play_focus);
+                self.open_game(play, tx);
             }
             Err(why) => self.say_notice(why),
         }
     }
 
     /// Ends the game on screen; one at a table is left.
-    pub(super) fn close_game(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_game(&mut self, _tx: &mut Tx) {
         if let Some(play) = self.play.take() {
             if play.table().is_some() {
                 self.send(Cmd::LeaveTable);
             }
             self.trace(|| "game closed".into());
             self.play_turn = None;
-            let composer = self.composer.read(cx).focus_handle(cx);
-            window.focus(&composer);
+            self.composer.focused = true;
             self.rebuild();
         }
     }
 
-    /// Shows `play` in the panel, in place of a game there was.
-    fn open_game(&mut self, play: Play, cx: &mut Context<Self>) {
+    /// Shows `play` in the panel, in place of a game there was, and gives
+    /// it the keys. The window looks at it from then on (`play_tick`).
+    fn open_game(&mut self, play: Play, tx: &mut Tx) {
         if let Some(old) = self.play.replace(play)
             && old
                 .table()
@@ -135,30 +135,16 @@ impl Client {
             self.send(Cmd::LeaveTable);
         }
         self.play_turn = None;
-        self.play_count += 1;
-        self.focus_game = true;
-        let count = self.play_count;
-        // The game draws on its own thread: look at it as often as the
-        // screen is drawn, while it is there.
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(16))
-                    .await;
-                let go_on = this
-                    .update(cx, |this, cx| this.look_at_game(count, cx))
-                    .unwrap_or(false);
-                if !go_on {
-                    return;
-                }
-            }
-        })
-        .detach();
+        // The panel is drawn with this change, or was there already.
+        tx.focus_when_shown("game-panel", false);
+        self.composer.focused = false;
+        self.game_keys = true;
+        tx.wake_after(Duration::ZERO);
         self.rebuild();
     }
 
     /// A game at a table started, on the connection's thread.
-    pub(super) fn game_started(&mut self, started: Started, cx: &mut Context<Self>) {
+    pub(super) fn game_started(&mut self, started: Started, tx: &mut Tx) {
         self.trace(|| {
             format!(
                 "game started pool table seat={}",
@@ -171,7 +157,7 @@ impl Client {
             seat: started.seat,
             seats: started.seats,
         };
-        self.open_game(Play::new(kind, started.handle), cx);
+        self.open_game(Play::new(kind, started.handle), tx);
     }
 
     /// The game at `table` on `server` ended from outside.
@@ -191,9 +177,9 @@ impl Client {
 
     /// Invites the channel on screen to a game of pool at a table, or
     /// closes the game there is.
-    pub(super) fn invite_pool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn invite_pool(&mut self, tx: &mut Tx) {
         if self.play.is_some() {
-            self.close_game(window, cx);
+            self.close_game(tx);
             return;
         }
         let Some(s) = self.active_server() else {
@@ -244,15 +230,15 @@ impl Client {
         self.trace(|| format!("game sounds {}", if on { "on" } else { "off" }));
     }
 
-    /// Takes the game's newest picture and events; false once the game is
-    /// gone or replaced.
-    fn look_at_game(&mut self, count: u64, cx: &mut Context<Self>) -> bool {
-        if count != self.play_count {
-            return false;
-        }
+    /// Takes the game's newest picture and events, and says whether what
+    /// is drawn changed. The hub calls it on every poll; while a game is
+    /// there it asks to be woken for the next look itself, as often as the
+    /// screen is drawn: the game draws on its own thread.
+    pub(super) fn play_tick(&mut self, tx: &mut Tx) -> bool {
         let Some(play) = &mut self.play else {
             return false;
         };
+        tx.wake_after(Duration::from_millis(16));
         let looked = play.look();
         let turn = play.picture.as_ref().map(|p| (p.seat, p.your_turn));
         let on = self.game_sound;
@@ -293,24 +279,21 @@ impl Client {
         for line in lines {
             self.trace(|| line);
         }
-        if looked.changed {
-            cx.notify();
-        }
-        true
+        looked.changed
     }
 
     /// The Games button in the channel's header: every game, and all
     /// that can be done about one, is behind it (the keys are a shortcut,
     /// not the only way). In the accent while its menu is open or a game is.
-    pub(super) fn games_button(&mut self, key: &str, cx: &mut Context<Self>) -> AnyElement {
-        let th = theme(cx).clone();
+    pub(super) fn games_button(&self, key: &str, cx: &mut Cx<Client>) -> El {
+        let th = &self.th;
         let open = matches!(
             &self.menu,
             Some(Menu { at: None, kind: MenuKind::Games(k) }) if k == key
         );
         let lit = open || self.play.is_some();
         let k = key.to_owned();
-        let width = px(280.);
+        let width = 280.0;
         let menu = self.menu_here(
             |m| matches!(m, MenuKind::Games(_)),
             H_ICON + S1,
@@ -319,47 +302,38 @@ impl Client {
             S1,
             cx,
         );
-        div()
-            .relative()
-            .flex_none()
-            .child(
-                parts::icon_btn_c(
-                    "games-menu",
-                    "gamepad",
-                    if lit { th.accent } else { th.text_3 },
-                    cx,
-                )
-                .tooltip(parts::tip(t("games.menu")))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.menu = (!open).then(|| Menu {
-                        at: None,
-                        kind: MenuKind::Games(k.clone()),
-                    });
-                    cx.notify();
-                })),
+        el().child(
+            parts::icon_btn_c(
+                "games-menu",
+                "gamepad",
+                if lit { th.accent } else { th.text_3 },
+                th,
             )
-            .children(menu)
-            .into_any_element()
+            .label(t("games.menu"))
+            .help(t("games.menu"))
+            .on_press(move |s: &mut Client| {
+                s.menu = (!open).then(|| Menu {
+                    at: None,
+                    kind: MenuKind::Games(k.clone()),
+                });
+            }),
+        )
+        .children(menu)
     }
 
     /// What the Games button offers on `key`, as the web client's does:
     /// the game there is (its sounds, closing it), or starting one (inviting
     /// the channel, joining the newest invitation, two at this window), and
     /// where tables are off, why, and for whoever may, switching them on.
-    pub(super) fn games_menu(&mut self, key: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let th = theme(cx).clone();
-        let item = |id: &'static str, label: String, cx: &mut Context<Self>| {
-            parts::menu_item(id, None, label, false, cx).px(S2)
-        };
+    pub(super) fn games_menu(&self, key: &str, _cx: &mut Cx<Client>) -> Vec<El> {
+        let th = &self.th;
+        let item =
+            |id: &'static str, label: String| parts::menu_item(id, None, label, false, th).px(S2);
         let mut items = vec![
-            div()
-                .px(S2)
+            el().px(S2)
                 .pt(S2)
                 .pb(S1)
-                .text_size(FS_S)
-                .text_color(th.text_3)
-                .child(t("games.pool"))
-                .into_any_element(),
+                .child(parts::small(t("games.pool"), th.text_3).font(TEXT_S.lh(LINE_S))),
         ];
         if self.play.is_some() {
             items.push(
@@ -370,21 +344,17 @@ impl Client {
                     } else {
                         t("games.soundTurnOn")
                     },
-                    cx,
                 )
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.menu = None;
-                    window.dispatch_action(Box::new(ToggleGameSound), cx);
-                }))
-                .into_any_element(),
+                .on_press(|s: &mut Client| {
+                    s.menu = None;
+                    s.toggle_game_sound();
+                }),
             );
             items.push(
-                item("game-close", t("games.close"), cx)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.menu = None;
-                        window.dispatch_action(Box::new(TogglePool), cx);
-                    }))
-                    .into_any_element(),
+                item("game-close", t("games.close")).on_press_tx(|s: &mut Client, tx| {
+                    s.menu = None;
+                    s.toggle_pool(tx);
+                }),
             );
             return items;
         }
@@ -400,59 +370,47 @@ impl Client {
         });
         if tables {
             if channel_here {
-                items.push(
-                    item("game-invite", t("games.invite"), cx)
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.menu = None;
-                            window.dispatch_action(Box::new(InvitePool), cx);
-                        }))
-                        .into_any_element(),
-                );
+                items.push(item("game-invite", t("games.invite")).on_press_tx(
+                    |s: &mut Client, tx| {
+                        s.menu = None;
+                        s.invite_pool(tx);
+                    },
+                ));
             }
             if let Some(g) = newest {
-                items.push(
-                    item("game-join-newest", t("games.joinNewest"), cx)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.menu = None;
-                            this.join_game(g.server.clone(), g.table.clone(), g.channel.clone());
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                );
+                items.push(item("game-join-newest", t("games.joinNewest")).on_press(
+                    move |s: &mut Client| {
+                        s.menu = None;
+                        s.join_game(g.server.clone(), g.table.clone(), g.channel.clone());
+                    },
+                ));
             }
         } else {
             // Said, not hidden: someone invited elsewhere should learn why
             // there is no way to play here.
             items.push(
-                div()
-                    .px(S2)
-                    .pt(S1)
-                    .pb(S2)
-                    .text_size(FS_S)
-                    .text_color(th.text_3)
-                    .child(t("games.off"))
-                    .into_any_element(),
+                el().px(S2).pt(S1).pb(S2).child(
+                    parts::small(t("games.off"), th.text_3)
+                        .font(TEXT_S.lh(LINE_S))
+                        .wrap()
+                        .w_full(),
+                ),
             );
             if may_switch {
                 let k = key.to_owned();
-                items.push(
-                    item("tables-on", t("games.switchOn"), cx)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.menu = None;
-                            this.act(&k, Action::Tables { on: true }, Acting::Other);
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                );
+                items.push(item("tables-on", t("games.switchOn")).on_press(
+                    move |s: &mut Client| {
+                        s.menu = None;
+                        s.act(&k, Action::Tables { on: true }, Acting::Other);
+                    },
+                ));
             }
         }
         items.push(
-            item("game-here", t("games.playHere"), cx)
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.menu = None;
-                    window.dispatch_action(Box::new(TogglePool), cx);
-                }))
-                .into_any_element(),
+            item("game-here", t("games.playHere")).on_press_tx(|s: &mut Client, tx| {
+                s.menu = None;
+                s.toggle_pool(tx);
+            }),
         );
         items
     }
@@ -461,29 +419,18 @@ impl Client {
     /// screen stands (`stage_view`): above the messages, as wide as the
     /// channel and as tall as the stage, the table as large as fits in it.
     /// The channel goes on below, and the members stay beside it.
-    pub(super) fn game_panel(
-        &mut self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    pub(super) fn game_panel(&self, cx: &mut Cx<Client>) -> Option<El> {
         let play = self.play.as_ref()?;
-        let th = theme(cx).clone();
+        let th = &self.th;
         let picture = play.picture.clone();
-        let area = play.area.clone();
         let (view_w, view_h) = picture.as_ref().map_or((1200, 720), |p| p.view);
         let aspect = view_h.max(1) as f32 / view_w.max(1) as f32;
-        let viewport = window.viewport_size();
-        let mut others = f32::from(RAIL) + f32::from(SIDEBAR);
-        if self.prefs.members_open {
-            others += f32::from(MEMBERS);
-        }
-        // The stage's height, less its padding, the header, the line of
-        // status and the gaps between them.
-        let by_width =
-            f32::from(viewport.width) - others - 2.0 * f32::from(S5) - 2.0 * f32::from(S3);
-        let by_height = (f32::from(STAGE) - 2.0 * f32::from(S3) - 40.0 - 22.0 - 16.0) / aspect;
-        let width = by_width.min(by_height).max(160.0);
-        let height = width * aspect;
+        // As wide as the tile lets it be, and no taller than the web
+        // client makes it (`GamePanel.svelte`): 72 % of the window's
+        // height, less 96 for what stands around it. The window's height
+        // is the root's, known from its first layout on.
+        let window_h = cx.layout_size("schatter").map_or(860.0, |size| size[1]);
+        let by_height = ((window_h * 0.72 - 96.0) / aspect).max(0.0);
         let aim = t("native.game.aim");
         let name = |server: Option<&str>, user: &str| {
             server
@@ -534,61 +481,95 @@ impl Client {
             }
         };
         let over = play.over;
-        let pointer = |kind: i32| {
-            move |this: &mut Self, x: f32, y: f32| {
-                if let Some(play) = &this.play {
-                    play.input(kind, x, y, 0);
-                }
-            }
-        };
-        let (moved, pressed, released) = (
-            pointer(schatter_game::input::MOVE),
-            pointer(schatter_game::input::DOWN),
-            pointer(schatter_game::input::UP),
-        );
         let sound = if self.game_sound {
             t("native.game.soundOn")
         } else {
             t("native.game.soundOff")
         };
+        // The picture is laid out for the size the table was given: known
+        // from its first layout on.
+        let drawn = picture
+            .zip(cx.layout_size("game-table"))
+            .map(|(picture, size)| play::paint(&picture, size));
+        let table = el()
+            .key("game-table")
+            .w_full()
+            .max_w(by_height)
+            .min_w(160.0)
+            .aspect_ratio(1.0 / aspect)
+            .cursor(Cursor::Crosshair)
+            // What the pointer does goes to the game's thread and changes
+            // nothing here: the view need not be built again for it.
+            .on_pointer_move_local(|s: &mut Client, p, tx| {
+                // While it is pressed, the drag says where it is.
+                if let (Some(play), false) = (&s.play, p.pressing) {
+                    play.input(schatter_game::input::MOVE, p.x, p.y, [p.w, p.h]);
+                }
+                tx.live_only();
+            })
+            .on_drag(|s: &mut Client, drag, tx| {
+                let kind = match drag.phase {
+                    Phase::Down => {
+                        tx.focus("game-panel", false);
+                        schatter_game::input::DOWN
+                    }
+                    Phase::Move => schatter_game::input::MOVE,
+                    Phase::Up => schatter_game::input::UP,
+                };
+                if let Some(play) = &s.play {
+                    play.input(kind, drag.x, drag.y, [drag.w, drag.h]);
+                }
+                if drag.phase != Phase::Down {
+                    tx.live_only();
+                }
+            })
+            .on_wheel(|s: &mut Client, e, tx| {
+                if let Some(play) = &s.play {
+                    play.wheel(e.dy, e.precise);
+                }
+                tx.live_only();
+                true
+            })
+            .children(drawn);
         Some(
-            div()
-                .id("game")
-                .track_focus(&self.play_focus)
-                .key_context("Game")
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                    let m = &event.keystroke.modifiers;
-                    if m.control || m.alt || m.platform {
-                        return;
+            col()
+                .key("game-panel")
+                .focusable(true)
+                // The window gives the keys to the line to write in when
+                // nobody holds them: it is told that the game does.
+                .on_focus_change(|s: &mut Client, focused, _tx| s.game_keys = focused)
+                .on_key(|s: &mut Client, event: &KeyEvent, tx| {
+                    let m = &event.mods;
+                    if m.ctrl || m.alt || m.cmd || m.logo {
+                        return false;
                     }
-                    if let (Some(code), Some(play)) =
-                        (play::key_code(&event.keystroke.key), &this.play)
-                    {
-                        play.key(code);
-                        cx.stop_propagation();
+                    match (play::key_code(&event.key), &s.play) {
+                        (Some(code), Some(play)) => {
+                            play.key(code);
+                            tx.live_only();
+                            true
+                        }
+                        _ => false,
                     }
-                }))
+                })
                 // A tile on the stage: its margins, a tile's corner and ground.
-                .flex_none()
                 .mx(S5)
                 .mb(S2)
-                .rounded(RADIUS)
-                .bg(th.surface_rail)
-                .p(S3)
-                .flex()
-                .flex_col()
+                .radius(RADIUS)
+                .fill(th.surface_rail)
+                .padding(S3)
                 .gap(S2)
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
+                    row()
+                        .center_y()
                         .gap(S2)
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_color(th.text_2)
-                                .child(SharedString::from(title)),
+                            parts::words(title, th.text_2)
+                                .font(TEXT_M.lh(LINE))
+                                .wrap()
+                                .grow(1.0)
+                                .shrink()
+                                .min_w(0.0),
                         )
                         .child(
                             parts::btn(
@@ -599,112 +580,50 @@ impl Client {
                                 } else {
                                     Kind::Plain
                                 },
-                                cx,
+                                th,
                             )
-                            .on_click(cx.listener(
-                                |_, _: &ClickEvent, window, cx| {
-                                    window.dispatch_action(Box::new(ToggleGameSound), cx)
-                                },
-                            )),
+                            .on_press(|s: &mut Client| s.toggle_game_sound()),
                         )
                         .child(
-                            parts::btn("close-game", t("common.close"), Kind::Plain, cx).on_click(
-                                cx.listener(|_, _: &ClickEvent, window, cx| {
-                                    window.dispatch_action(Box::new(TogglePool), cx)
-                                }),
-                            ),
+                            parts::btn("close-game", t("common.close"), Kind::Plain, th)
+                                .on_press_tx(|s: &mut Client, tx| s.toggle_pool(tx)),
                         ),
                 )
+                .child(row().w_full().justify_center().child(table))
                 .child(
-                    div().flex().justify_center().child(
-                        div()
-                            .id("game-table")
-                            .w(px(width))
-                            .h(px(height))
-                            .flex_none()
-                            .cursor_crosshair()
-                            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, _| {
-                                moved(this, e.position.x.into(), e.position.y.into());
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                                    window.focus(&this.play_focus);
-                                    pressed(this, e.position.x.into(), e.position.y.into());
-                                    cx.stop_propagation();
-                                }),
-                            )
-                            .on_mouse_up(
-                                MouseButton::Left,
-                                cx.listener(move |this, e: &MouseUpEvent, _, _| {
-                                    released(this, e.position.x.into(), e.position.y.into());
-                                }),
-                            )
-                            .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, _| {
-                                if let Some(play) = &this.play {
-                                    play.wheel(e.delta);
-                                }
-                            }))
-                            .child(
-                                canvas(
-                                    |_, _, _| {},
-                                    move |bounds, (), window, cx| {
-                                        if let Some(picture) = &picture {
-                                            play::paint(picture, bounds, &area, window, cx);
-                                        }
-                                    },
-                                )
-                                .size_full(),
-                            ),
-                    ),
-                )
-                .child(
-                    div()
-                        .text_color(if over { th.accent } else { th.text })
-                        .child(SharedString::from(status)),
-                )
-                .into_any_element(),
+                    parts::words(status, if over { th.accent } else { th.text })
+                        .font(TEXT_M.lh(LINE))
+                        .wrap()
+                        .w_full(),
+                ),
         )
     }
 }
 
 /// Under a message that carries an invitation: a button to join, or why
 /// there is none.
-pub(super) fn invitation(
-    id: &str,
-    game: &RowGame,
-    this: WeakEntity<Client>,
-    cx: &mut gpui::App,
-) -> AnyElement {
-    let th = theme(cx).clone();
+pub(super) fn invitation(id: &str, game: &RowGame, th: &Theme) -> El {
     match &game.note {
-        Some(note) => div()
+        Some(note) => el()
             .pt(S1)
-            .text_size(FS_S)
-            .text_color(th.text_3)
-            .child(SharedString::from(note.clone()))
-            .into_any_element(),
+            .child(parts::small(note.clone(), th.text_3).font(TEXT_S.lh(LINE_S))),
         None => {
             let game = game.clone();
-            div()
-                .pt(S1)
-                .flex()
-                .child(
-                    parts::btn(
-                        SharedString::from(format!("join-{id}")),
-                        t("native.game.join"),
-                        Kind::Primary,
-                        cx,
-                    )
-                    .on_click(move |_, _, cx| {
-                        let game = game.clone();
-                        let _ = this.update(cx, |this, cx| {
-                            this.join_game(game.server, game.table, game.channel);
-                            cx.notify();
-                        });
-                    }),
+            row().pt(S1).child(
+                parts::btn(
+                    format!("join-{id}"),
+                    t("native.game.join"),
+                    Kind::Primary,
+                    th,
                 )
-                .into_any_element()
+                .on_press(move |s: &mut Client| {
+                    s.join_game(
+                        game.server.clone(),
+                        game.table.clone(),
+                        game.channel.clone(),
+                    );
+                }),
+            )
         }
     }
 }

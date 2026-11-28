@@ -1,53 +1,80 @@
 //! How the window looks: the web client's design language
-//! (`docs/design/identity.md`) in GPUI. Areas differ by tone, not by lines;
+//! (`docs/design/identity.md`) in Rune. Areas differ by tone, not by lines;
 //! one accent marks what is the person's own or new; three sizes of type.
 //!
 //! A theme sets colours and nothing else, so no theme can break a layout.
 //! The values are those of `client/src/theme/themes.css`, one block per
 //! theme; the fixed sizes are those of `tokens.css`.
 
-use gpui::{App, Global, Hsla, Pixels, Rgba, WindowAppearance, px, rgb, rgba};
+use rune::{Color, TextStyle};
 
 // ------------------------------------------------------------- fixed
 
 /// Space: a 4/8 scale (`--s1` … `--s7`).
-pub const S1: Pixels = px(4.);
-pub const S2: Pixels = px(8.);
-pub const S3: Pixels = px(12.);
-pub const S4: Pixels = px(16.);
-pub const S5: Pixels = px(24.);
-pub const S6: Pixels = px(32.);
+pub const S1: f32 = 4.0;
+pub const S2: f32 = 8.0;
+pub const S3: f32 = 12.0;
+pub const S4: f32 = 16.0;
+pub const S5: f32 = 24.0;
+pub const S6: f32 = 32.0;
 
 /// Type: three sizes (`--fs-s`, `--fs-m`, `--fs-l`).
-pub const FS_S: Pixels = px(13.);
-pub const FS_M: Pixels = px(15.);
-pub const FS_L: Pixels = px(20.);
+pub const FS_S: f32 = 13.0;
+pub const FS_M: f32 = 15.0;
+pub const FS_L: f32 = 20.0;
 /// An emoji shown as a picture to choose.
-pub const EMOJI: Pixels = px(22.);
+pub const EMOJI: f32 = 22.0;
 
 /// Shape.
-pub const RADIUS_XS: Pixels = px(4.);
-pub const RADIUS_S: Pixels = px(8.);
-pub const RADIUS: Pixels = px(10.);
-pub const RADIUS_L: Pixels = px(14.);
+pub const RADIUS_XS: f32 = 4.0;
+pub const RADIUS_S: f32 = 8.0;
+pub const RADIUS: f32 = 10.0;
+pub const RADIUS_L: f32 = 14.0;
 
 /// Heights of controls.
-pub const H_CONTROL: Pixels = px(40.);
-pub const H_ROW: Pixels = px(36.);
-pub const H_ICON: Pixels = px(32.);
-pub const H_SMALL: Pixels = px(28.);
-pub const H_CHIP: Pixels = px(26.);
-pub const H_COUNT: Pixels = px(18.);
+pub const H_CONTROL: f32 = 40.0;
+pub const H_ROW: f32 = 36.0;
+pub const H_ICON: f32 = 32.0;
+pub const H_SMALL: f32 = 28.0;
+pub const H_CHIP: f32 = 26.0;
+pub const H_COUNT: f32 = 18.0;
 
 /// Widths of the columns, as the web client lays them out.
-pub const RAIL: Pixels = px(64.);
-pub const SIDEBAR: Pixels = px(256.);
-pub const MEMBERS: Pixels = px(224.);
+pub const RAIL: f32 = 64.0;
+pub const SIDEBAR: f32 = 256.0;
+pub const MEMBERS: f32 = 224.0;
 /// The stage above the messages: watched screens, or a game.
-pub const STAGE: Pixels = px(480.);
+pub const STAGE: f32 = 480.0;
 
 /// The strongest accent a person may choose for themselves.
 pub const MAX_CHROMA: f32 = 0.15;
+
+/// Type as Rune takes it: the three sizes, at the weight of running text.
+/// A text says its own style; nothing is inherited from what is around it.
+/// Lines are as high as the web client's ([`line_of`]).
+pub const TEXT_S: TextStyle = TextStyle::new(FS_S, 400.0).lh(line_of(FS_S));
+pub const TEXT_M: TextStyle = TextStyle::new(FS_M, 400.0).lh(line_of(FS_M));
+pub const TEXT_L: TextStyle = TextStyle::new(FS_L, 400.0).lh(line_of(FS_L));
+/// The weights the web client uses beside the regular one.
+pub const MEDIUM: f32 = 500.0;
+pub const BOLD: f32 = 700.0;
+
+/// The height of a line of text of `size`: 1.55 of it, as the web
+/// client's (`base.css`), in whole pixels (20 for the small size, 23 for
+/// the middle one). Messages set their own 24 (`rich.rs`), as the web does.
+pub const fn line_of(size: f32) -> f32 {
+    (size * 1.55 + 0.5) as i32 as f32
+}
+
+/// A style of `size` at the regular weight.
+pub const fn text_of(size: f32) -> TextStyle {
+    TextStyle::new(size, 400.0).lh(line_of(size))
+}
+
+/// `style` at another weight.
+pub const fn weight(style: TextStyle, weight: f32) -> TextStyle {
+    TextStyle { weight, ..style }
+}
 
 // ------------------------------------------------------------ colour
 
@@ -244,99 +271,42 @@ fn palette(id: &str) -> Palette {
     }
 }
 
-/// The colours the window is drawn in, by role. Global: every part of the
-/// window reads it with [`theme`].
-#[derive(Debug, Clone)]
+/// The colours the window is drawn in, by role. The window keeps the one
+/// in use ([`super::Client::th`]); every part is handed it.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Theme {
     /// Whether it is a dark theme.
-    #[allow(dead_code)]
     pub dark: bool,
-    pub surface_rail: Hsla,
-    pub surface_side: Hsla,
-    pub surface: Hsla,
-    pub fill: Hsla,
-    pub fill_hover: Hsla,
-    pub ring: Hsla,
-    pub shadow: Hsla,
-    pub text: Hsla,
-    pub text_2: Hsla,
-    pub text_3: Hsla,
-    pub accent: Hsla,
-    pub accent_strong: Hsla,
+    pub surface_rail: Color,
+    pub surface_side: Color,
+    pub surface: Color,
+    pub fill: Color,
+    pub fill_hover: Color,
+    pub ring: Color,
+    pub shadow: Color,
+    pub text: Color,
+    pub text_2: Color,
+    pub text_3: Color,
+    pub accent: Color,
+    pub accent_strong: Color,
     /// 16 % of the accent, over whatever lies below.
-    pub accent_soft: Hsla,
-    pub on_accent: Hsla,
-    pub danger: Hsla,
-    pub danger_soft: Hsla,
-    pub on_danger: Hsla,
+    pub accent_soft: Color,
+    pub on_accent: Color,
+    pub danger: Color,
+    pub danger_soft: Color,
+    pub on_danger: Color,
     /// Speaking, in voice, sharing.
-    pub live: Hsla,
-    pub veil: Hsla,
+    pub live: Color,
+    pub veil: Color,
     /// A pressed chip: the accent mixed into the fill, solid (D8).
-    pub chip_on: Hsla,
+    pub chip_on: Color,
     /// Behind video, and writing on it: a film is not themed.
-    pub media: Hsla,
-    pub on_media: Hsla,
-    pub media_scrim: Hsla,
+    pub media: Color,
+    pub on_media: Color,
+    pub media_scrim: Color,
     /// Faces for people without a picture, else their initials (a
     /// setting, kept here because every picture of a person reads it).
     pub faces: bool,
-    /// The interface's font and the one for code (`--font`, `--mono`).
-    pub font: gpui::SharedString,
-    pub mono: gpui::SharedString,
-}
-
-impl Global for Theme {}
-
-/// The desktop's own fonts, as `system-ui` and `ui-monospace` are in a
-/// browser: what fontconfig names for `sans-serif` and `monospace`, if
-/// GPUI has them, else the first of a few common families there is.
-pub fn system_fonts(cx: &App) -> (gpui::SharedString, gpui::SharedString) {
-    let have = cx.text_system().all_font_names();
-    let asked = |generic: &str| -> Option<String> {
-        let out = std::process::Command::new("fc-match")
-            .args(["-f", "%{family[0]}", generic])
-            .output()
-            .ok()?;
-        String::from_utf8(out.stdout)
-            .ok()
-            .filter(|s| !s.is_empty() && s.len() < 100)
-    };
-    let pick = |generic: &str, common: &[&str], fallback: &str| -> gpui::SharedString {
-        asked(generic)
-            .into_iter()
-            .chain(common.iter().map(|s| s.to_string()))
-            .find(|f| have.iter().any(|h| h == f))
-            .unwrap_or_else(|| fallback.to_owned())
-            .into()
-    };
-    (
-        pick(
-            "sans-serif",
-            &[
-                "Inter",
-                "Cantarell",
-                "Noto Sans",
-                "Ubuntu",
-                "DejaVu Sans",
-                "Liberation Sans",
-                "Segoe UI",
-            ],
-            ".SystemUIFont",
-        ),
-        pick(
-            "monospace",
-            &[
-                "DejaVu Sans Mono",
-                "Noto Sans Mono",
-                "Ubuntu Mono",
-                "Liberation Mono",
-                "Cascadia Mono",
-                "Consolas",
-            ],
-            ".ZedMono",
-        ),
-    )
 }
 
 /// The theme as the person chose it: an id or `system`, and perhaps an
@@ -357,14 +327,10 @@ impl Default for Look {
 }
 
 impl Theme {
-    /// The theme `look` stands for, where the system is light or dark as
-    /// `appearance` says.
-    pub fn new(
-        look: &Look,
-        appearance: WindowAppearance,
-        fonts: &(gpui::SharedString, gpui::SharedString),
-    ) -> Self {
-        let id = resolve(&look.theme, appearance);
+    /// The theme `look` stands for, where the system is dark or light as
+    /// `system_dark` says.
+    pub fn new(look: &Look, system_dark: bool) -> Self {
+        let id = resolve(&look.theme, system_dark);
         let p = palette(id);
         let (l, mut c, mut h) = p.accent;
         if let Some((hue, chroma)) = look.accent {
@@ -382,61 +348,127 @@ impl Theme {
         }
         let accent = oklch(l, c, h);
         let accent_strong = oklch(l + p.accent_lift, c, h);
-        let fill = rgb(p.fill);
-        let danger = rgb(p.danger);
+        let fill = Srgb::rgb(p.fill);
+        let danger = Srgb::rgb(p.danger);
         Self {
             dark: p.dark,
-            surface_rail: rgb(p.surface_rail).into(),
-            surface_side: rgb(p.surface_side).into(),
-            surface: rgb(p.surface).into(),
-            fill: fill.into(),
-            fill_hover: rgb(p.fill_hover).into(),
-            ring: rgba(p.ring).into(),
-            shadow: rgba(p.shadow).into(),
-            text: rgb(p.text).into(),
-            text_2: rgb(p.text_2).into(),
-            text_3: rgb(p.text_3).into(),
-            accent: accent.into(),
-            accent_strong: accent_strong.into(),
-            accent_soft: Rgba { a: 0.16, ..accent }.into(),
-            on_accent: rgb(p.on_accent).into(),
-            danger: danger.into(),
-            danger_soft: Rgba { a: 0.14, ..danger }.into(),
-            on_danger: rgb(p.on_danger).into(),
-            live: accent.into(),
-            veil: rgba(p.veil).into(),
-            chip_on: mix(accent, fill, 0.28).into(),
-            media: rgb(0x000000).into(),
-            on_media: rgb(0xffffff).into(),
-            media_scrim: rgba(0x000000b3).into(),
+            surface_rail: rgb(p.surface_rail),
+            surface_side: rgb(p.surface_side),
+            surface: rgb(p.surface),
+            fill: fill.colour(),
+            fill_hover: rgb(p.fill_hover),
+            ring: rgba(p.ring),
+            shadow: rgba(p.shadow),
+            text: rgb(p.text),
+            text_2: rgb(p.text_2),
+            text_3: rgb(p.text_3),
+            accent: accent.colour(),
+            accent_strong: accent_strong.colour(),
+            accent_soft: Srgb { a: 0.16, ..accent }.colour(),
+            on_accent: rgb(p.on_accent),
+            danger: danger.colour(),
+            danger_soft: Srgb { a: 0.14, ..danger }.colour(),
+            on_danger: rgb(p.on_danger),
+            live: accent.colour(),
+            veil: rgba(p.veil),
+            chip_on: mix(accent, fill, 0.28).colour(),
+            media: rgb(0x000000),
+            on_media: rgb(0xffffff),
+            media_scrim: rgba(0x000000b3),
             faces: true,
-            font: fonts.0.clone(),
-            mono: fonts.1.clone(),
         }
     }
 }
 
 /// The id a setting stands for: `system` is Moss, dark or light as the
 /// system is.
-pub fn resolve(theme: &str, appearance: WindowAppearance) -> &'static str {
+pub fn resolve(theme: &str, system_dark: bool) -> &'static str {
     if let Some((id, _)) = THEMES.iter().find(|(id, _)| *id == theme) {
         return id;
     }
-    match appearance {
-        WindowAppearance::Light | WindowAppearance::VibrantLight => "moss-light",
-        _ => "moss-dark",
+    if system_dark {
+        "moss-dark"
+    } else {
+        "moss-light"
     }
 }
 
-/// The theme in use.
-pub fn theme(cx: &App) -> &Theme {
-    cx.global::<Theme>()
+/// A colour as a style sheet writes it: red, green and blue as the screen
+/// is given them (sRGB), and how much of it there is. Rune's [`Color`] is
+/// the same in linear light; [`Srgb::colour`] turns one into the other.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Srgb {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
 }
 
-/// `a` over `b`, `t` of `a`.
-pub fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
+impl Srgb {
+    /// `0xrrggbb`.
+    pub fn rgb(n: u32) -> Self {
+        let part = |shift: u32| ((n >> shift) & 0xff) as f32 / 255.0;
+        Self {
+            r: part(16),
+            g: part(8),
+            b: part(0),
+            a: 1.0,
+        }
+    }
+
+    /// `0xrrggbbaa`.
+    pub fn rgba(n: u32) -> Self {
+        Self {
+            a: (n & 0xff) as f32 / 255.0,
+            ..Self::rgb(n >> 8)
+        }
+    }
+
+    pub fn colour(self) -> Color {
+        let linear = |x: f32| {
+            let x = if x.is_finite() {
+                x.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            if x <= 0.040_45 {
+                x / 12.92
+            } else {
+                ((x + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        Color {
+            r: linear(self.r),
+            g: linear(self.g),
+            b: linear(self.b),
+            a: if self.a.is_finite() {
+                self.a.clamp(0.0, 1.0)
+            } else {
+                1.0
+            },
+        }
+    }
+}
+
+/// `0xrrggbb` as a colour.
+pub fn rgb(n: u32) -> Color {
+    Srgb::rgb(n).colour()
+}
+
+/// `0xrrggbbaa` as a colour.
+pub fn rgba(n: u32) -> Color {
+    Srgb::rgba(n).colour()
+}
+
+/// No colour at all.
+pub const fn transparent() -> Color {
+    Color::TRANSPARENT
+}
+
+/// `a` over `b`, `t` of `a`, as a style sheet mixes them (in sRGB).
+pub fn mix(a: Srgb, b: Srgb, t: f32) -> Srgb {
     let t = t.clamp(0.0, 1.0);
-    Rgba {
+    Srgb {
         r: a.r * t + b.r * (1.0 - t),
         g: a.g * t + b.g * (1.0 - t),
         b: a.b * t + b.b * (1.0 - t),
@@ -446,7 +478,7 @@ pub fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
 
 /// A colour in OKLCH (lightness 0..1, chroma, hue in degrees) as sRGB. A
 /// colour the screen cannot show is cut channel by channel, as browsers do.
-pub fn oklch(l: f32, c: f32, h: f32) -> Rgba {
+pub fn oklch(l: f32, c: f32, h: f32) -> Srgb {
     let (a, b) = {
         let h = h.to_radians();
         (c * h.cos(), c * h.sin())
@@ -470,7 +502,7 @@ pub fn oklch(l: f32, c: f32, h: f32) -> Rgba {
             1.055 * x.powf(1.0 / 2.4) - 0.055
         }
     };
-    Rgba {
+    Srgb {
         r: gamma(r),
         g: gamma(g),
         b: gamma(bl),
@@ -481,11 +513,33 @@ pub fn oklch(l: f32, c: f32, h: f32) -> Rgba {
 /// A colour for a person, the same wherever they appear and in every
 /// theme: the hue varies, saturation and lightness do not (as
 /// `Avatar.svelte` does it). Writing on it is [`Theme::on_media`].
-pub fn person(user: &str) -> Hsla {
+pub fn person(user: &str) -> Color {
     // Earth, moss and water tones (hue 20 to 200), so that pictures sit in
     // the palette.
     let hue = 20 + hue_of(user) / 2;
-    gpui::hsla(hue as f32 / 360.0, 0.16, 0.42, 1.0)
+    hsl(hue as f32, 0.16, 0.42).colour()
+}
+
+/// A colour by hue (degrees), saturation and lightness, as a style sheet's
+/// `hsl()`.
+pub fn hsl(h: f32, s: f32, l: f32) -> Srgb {
+    let h = if h.is_finite() {
+        h.rem_euclid(360.0)
+    } else {
+        0.0
+    };
+    let (s, l) = (s.clamp(0.0, 1.0), l.clamp(0.0, 1.0));
+    let a = s * l.min(1.0 - l);
+    let part = |n: f32| {
+        let k = (n + h / 30.0) % 12.0;
+        l - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)
+    };
+    Srgb {
+        r: part(0.0),
+        g: part(8.0),
+        b: part(4.0),
+        a: 1.0,
+    }
 }
 
 /// A hue for a person's key: FNV-1a over it, as `hueOf` in the web
@@ -531,23 +585,19 @@ pub fn face_of(user: &str, speaking: bool) -> String {
 }
 
 /// A colour somebody chose (`#rrggbb`), if it is one.
-pub fn chosen(text: &str) -> Option<Hsla> {
+pub fn chosen(text: &str) -> Option<Color> {
     let hex = text.strip_prefix('#')?;
     if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    u32::from_str_radix(hex, 16).ok().map(|n| rgb(n).into())
+    u32::from_str_radix(hex, 16).ok().map(rgb)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn fonts() -> (gpui::SharedString, gpui::SharedString) {
-        ("Sans".into(), "Mono".into())
-    }
-
-    fn hex(c: Rgba) -> String {
+    fn hex(c: Srgb) -> String {
         let to = |x: f32| (x * 255.0).round() as u8;
         format!("#{:02x}{:02x}{:02x}", to(c.r), to(c.g), to(c.b))
     }
@@ -564,16 +614,38 @@ mod tests {
         assert_eq!(hex(oklch(0.0, 0.0, 0.0)), "#000000");
         // Out of the screen's range, and nonsense: cut, not wrong.
         let _ = oklch(0.9, 0.5, 30.0);
-        let _ = oklch(f32::NAN, f32::INFINITY, -1.0);
+        let _ = oklch(f32::NAN, f32::INFINITY, -1.0).colour();
+    }
+
+    #[test]
+    fn lines_are_as_high_as_the_web_clients() {
+        assert_eq!(line_of(FS_S), 20.0);
+        assert_eq!(line_of(FS_M), 23.0);
+        assert_eq!(line_of(FS_L), 31.0);
+        assert_eq!(line_of(f32::NAN), 0.0);
+        assert_eq!(TEXT_M.line_height, 23.0);
+    }
+
+    #[test]
+    fn a_colour_is_handed_to_rune_in_linear_light() {
+        assert_eq!(rgb(0xffffff), Color::WHITE);
+        assert_eq!(rgb(0x000000), Color::BLACK);
+        // Middle grey on a screen is about a fifth of the light.
+        let grey = rgb(0x808080);
+        assert!((grey.r - 0.2158).abs() < 0.001, "{}", grey.r);
+        assert!((rgba(0x00000080).a - 0.502).abs() < 0.001);
+        assert_eq!(hex(hsl(0.0, 1.0, 0.5)), "#ff0000");
+        assert_eq!(hex(hsl(120.0, 1.0, 0.25)), "#008000");
+        let _ = hsl(f32::NAN, 9.0, -1.0).colour();
     }
 
     #[test]
     fn every_theme_is_there_and_system_follows_the_system() {
         let look = Look::default();
-        assert!(Theme::new(&look, WindowAppearance::Dark, &fonts()).dark);
-        assert!(!Theme::new(&look, WindowAppearance::Light, &fonts()).dark);
+        assert!(Theme::new(&look, true).dark);
+        assert!(!Theme::new(&look, false).dark);
         for (id, _) in THEMES {
-            assert_eq!(resolve(id, WindowAppearance::Light), id);
+            assert_eq!(resolve(id, false), id);
             let p = palette(id);
             assert_eq!(
                 p.dark,
@@ -581,7 +653,7 @@ mod tests {
                 "{id}"
             );
         }
-        assert_eq!(resolve("nonsense", WindowAppearance::Dark), "moss-dark");
+        assert_eq!(resolve("nonsense", true), "moss-dark");
     }
 
     #[test]
@@ -590,14 +662,14 @@ mod tests {
             accent: Some((20.0, 9.0)),
             ..Look::default()
         };
-        let own = Theme::new(&look, WindowAppearance::Dark, &fonts());
-        let theirs = Theme::new(&Look::default(), WindowAppearance::Dark, &fonts());
-        assert!((own.accent.l - theirs.accent.l).abs() < 0.12);
+        let own = Theme::new(&look, true);
+        let theirs = Theme::new(&Look::default(), true);
+        assert!((own.accent.luminance() - theirs.accent.luminance()).abs() < 0.12);
         let look = Look {
             accent: Some((f32::NAN, f32::NAN)),
             ..Look::default()
         };
-        let _ = Theme::new(&look, WindowAppearance::Dark, &fonts());
+        let _ = Theme::new(&look, true);
     }
 
     #[test]

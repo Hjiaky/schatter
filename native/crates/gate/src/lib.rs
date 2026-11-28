@@ -21,7 +21,8 @@
 //!   of the noise floor, what RNNoise keeps when it takes out noise, and
 //!   what is louder than the floor the sensitivity sets — all four, since
 //!   each alone is fooled by something (see `Thresholds`). It stays open
-//!   through the pauses between words ([`HOLD_MS`]). The sound is delayed
+//!   through the pauses between words (the hold, [`HOLD_MS`] unless the
+//!   person chose another). The sound is delayed
 //!   by [`DELAY`] so that the gate is open before the first sound of a word
 //!   arrives: the detector needs to have heard some of it to decide. A
 //!   steady sound out of quiet opens it on trial, for the hiss that begins
@@ -55,8 +56,14 @@ pub const DELAY: usize = 1440;
 pub const HIGH_PASS_HZ: f64 = 100.0;
 /// The most that noise suppression takes away, in dB.
 pub const SUPPRESSION_DB: f32 = 20.0;
-/// How long the gate stays open after the voice stopped, in ms.
-pub const HOLD_MS: usize = 300;
+/// How long the gate stays open after the voice stopped, in ms, unless
+/// the person chose another time.
+pub const HOLD_MS: u16 = 300;
+/// The shortest and the longest hold that can be chosen, in ms, and the
+/// step between two that can: the web client's.
+pub const MIN_HOLD_MS: u16 = 100;
+pub const MAX_HOLD_MS: u16 = 1500;
+pub const HOLD_STEP_MS: u16 = 50;
 /// The highest sensitivity; the lowest is 0.
 pub const MAX_SENSITIVITY: u8 = 10;
 /// The sensitivity a gate has unless the person chose another.
@@ -67,7 +74,6 @@ const TICK: usize = nnnoiseless::DenoiseState::FRAME_SIZE;
 const TICKS: usize = FRAME / TICK;
 /// The look-ahead beyond RNNoise's own delay.
 const AHEAD: usize = DELAY - TICK;
-const HOLD_TICKS: usize = HOLD_MS * RATE as usize / 1000 / TICK;
 /// Time for the gate to open and to close, in samples: 5 and 100 ms.
 const ATTACK: f32 = 0.005 * RATE as f32;
 const RELEASE: f32 = 0.100 * RATE as f32;
@@ -129,6 +135,9 @@ pub struct Settings {
     /// The level control: a quiet voice is raised (the web client's
     /// "automatic gain").
     pub level: bool,
+    /// How long the gate stays open after the voice stopped, in ms:
+    /// [`MIN_HOLD_MS`] to [`MAX_HOLD_MS`] in steps of [`HOLD_STEP_MS`].
+    pub hold_ms: u16,
 }
 
 impl Default for Settings {
@@ -138,6 +147,7 @@ impl Default for Settings {
             sensitivity: DEFAULT_SENSITIVITY,
             clean: true,
             level: true,
+            hold_ms: HOLD_MS,
         }
     }
 }
@@ -152,6 +162,26 @@ impl Settings {
         mode | (u32::from(self.clean) << 1)
             | (u32::from(self.level) << 2)
             | (u32::from(self.sensitivity) << 8)
+            | (u32::from(self.hold_steps()) << 16)
+    }
+
+    /// The hold as steps above the shortest, held to the range.
+    fn hold_steps(self) -> u16 {
+        let ms = self.hold_ms.clamp(MIN_HOLD_MS, MAX_HOLD_MS);
+        // Rounded to the nearest step.
+        (ms - MIN_HOLD_MS).saturating_add(HOLD_STEP_MS / 2) / HOLD_STEP_MS
+    }
+
+    /// Ticks an open gate waits for a voice before it closes.
+    fn hold_ticks(self) -> usize {
+        let ms = usize::from(self.hold_ms.clamp(MIN_HOLD_MS, MAX_HOLD_MS));
+        ms.saturating_mul(RATE as usize) / 1000 / TICK
+    }
+
+    /// The level a sound has to have to open the gate, in dBFS: what the
+    /// sensitivity stands for, -30 at 0 down to -70 at the highest.
+    pub fn floor_db(self) -> f32 {
+        -30.0 - 4.0 * f32::from(self.sensitivity.min(MAX_SENSITIVITY))
     }
 
     /// The settings packed in `value`. Any number makes valid settings.
@@ -165,6 +195,11 @@ impl Settings {
             clean: value & 2 != 0,
             level: value & 4 != 0,
             sensitivity: ((value >> 8) & 0xff).min(u32::from(MAX_SENSITIVITY)) as u8,
+            hold_ms: {
+                let steps = u32::from((MAX_HOLD_MS - MIN_HOLD_MS) / HOLD_STEP_MS);
+                let steps = ((value >> 16) & 0xff).min(steps) as u16;
+                MIN_HOLD_MS + steps * HOLD_STEP_MS
+            },
         }
     }
 
@@ -174,7 +209,7 @@ impl Settings {
         let voice = 0.85 - 0.06 * s;
         let stands = 8.5 - 0.5 * s;
         Thresholds {
-            floor_db: -30.0 - 4.0 * s,
+            floor_db: self.floor_db(),
             voice_open: voice,
             voice_keep: voice / 2.0,
             stands_open: stands,
@@ -452,8 +487,8 @@ impl Gate {
             if maybe {
                 self.quiet = 0;
             } else {
-                self.quiet += 1;
-                if self.quiet > HOLD_TICKS {
+                self.quiet = self.quiet.saturating_add(1);
+                if self.quiet > self.settings.hold_ticks() {
                     self.open = false;
                     self.run = 0;
                     self.sure = false;
@@ -606,5 +641,84 @@ fn level_db(samples: &[f32]) -> f32 {
         (10.0 * power.log10()).max(SILENT_DB)
     } else {
         SILENT_DB
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hold_is_packed_and_held_to_its_range() {
+        assert_eq!(Settings::default().hold_ms, 300);
+        assert_eq!(Settings::default().hold_ticks(), 30);
+        for hold_ms in (MIN_HOLD_MS..=MAX_HOLD_MS).step_by(usize::from(HOLD_STEP_MS)) {
+            for sensitivity in 0..=MAX_SENSITIVITY {
+                let chosen = Settings {
+                    hold_ms,
+                    sensitivity,
+                    ..Settings::default()
+                };
+                assert_eq!(Settings::unpack(chosen.pack()), chosen);
+            }
+        }
+        let held = |hold_ms| {
+            Settings::unpack(
+                Settings {
+                    hold_ms,
+                    ..Settings::default()
+                }
+                .pack(),
+            )
+            .hold_ms
+        };
+        assert_eq!(held(0), MIN_HOLD_MS);
+        assert_eq!(held(u16::MAX), MAX_HOLD_MS);
+        assert_eq!(held(320), 300);
+        assert_eq!(held(330), 350);
+        // Any number makes valid settings.
+        for value in [0, 1, 0x00ff_0000, 0x001d_0000, u32::MAX, 0xdead_beef] {
+            let s = Settings::unpack(value);
+            assert!((MIN_HOLD_MS..=MAX_HOLD_MS).contains(&s.hold_ms), "{value}");
+            assert_eq!((s.hold_ms - MIN_HOLD_MS) % HOLD_STEP_MS, 0, "{value}");
+            assert!(s.sensitivity <= MAX_SENSITIVITY, "{value}");
+            assert_eq!(Settings::unpack(s.pack()), s, "{value}");
+        }
+        assert_eq!(Settings::default().floor_db(), -54.0);
+    }
+
+    /// Ticks an open gate stays open with no voice left.
+    fn open_for(hold_ms: u16) -> usize {
+        let mut gate = Gate::new(Settings {
+            hold_ms,
+            ..Settings::default()
+        });
+        gate.warming = 0;
+        let tick = |voice: bool| Evidence {
+            voice: if voice { 1.0 } else { 0.0 },
+            db: if voice { -20.0 } else { SILENT_DB },
+            stands: if voice { 30.0 } else { 0.0 },
+            kept: 0.0,
+        };
+        for _ in 0..OPEN_RUN {
+            gate.decide(&tick(true));
+        }
+        assert!(gate.speaking());
+        let mut ticks = 0;
+        while gate.speaking() && ticks < 10_000 {
+            gate.decide(&tick(false));
+            ticks += 1;
+        }
+        ticks
+    }
+
+    #[test]
+    fn a_longer_hold_keeps_the_gate_open_longer() {
+        // One tick more than the hold: the one that closes it.
+        assert_eq!(open_for(HOLD_MS), 31);
+        assert_eq!(open_for(MIN_HOLD_MS), 11);
+        assert_eq!(open_for(1000), 101);
+        assert_eq!(open_for(MAX_HOLD_MS), 151);
+        assert_eq!(open_for(u16::MAX), 151);
     }
 }

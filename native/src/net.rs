@@ -187,6 +187,12 @@ pub enum Cmd {
     Monitor(bool),
     /// Take what the speakers play out of the microphone.
     EchoCancellation(bool),
+    /// Asks `to` for their attention, with a line that may be empty.
+    Poke {
+        server: Key,
+        to: String,
+        text: String,
+    },
     /// A tone, at a volume of 0 to 1.
     Cue {
         tone: Tone,
@@ -263,34 +269,48 @@ pub enum Tone {
     Join,
     Leave,
     Stream,
+    /// Someone asks for attention: it knocks twice.
+    Poke,
 }
 
 impl Tone {
     /// The tone at 48 kHz: a sweep with a soft start and end.
     pub fn samples(self, volume: f32) -> Vec<f32> {
+        if self == Tone::Poke {
+            // The second knock 0.18 seconds after the first began.
+            let knock = sweep(880.0, 1175.0, 0.12, volume);
+            let mut twice = knock.clone();
+            twice.resize(48_000 * 18 / 100, 0.0);
+            twice.extend(knock);
+            return twice;
+        }
         let (from, to, secs) = match self {
             Tone::Join => (520.0f32, 780.0f32, 0.16f32),
             Tone::Leave => (600.0, 400.0, 0.16),
-            Tone::Stream => (440.0, 880.0, 0.26),
+            Tone::Stream | Tone::Poke => (440.0, 880.0, 0.26),
         };
-        let peak = 0.5
-            * if volume.is_finite() {
-                volume.clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-        let n = (48_000.0 * secs) as usize;
-        let mut phase = 0.0f32;
-        (0..n)
-            .map(|i| {
-                let t = i as f32 / n as f32;
-                let hz = from * (to / from).powf(t);
-                phase += std::f32::consts::TAU * hz / 48_000.0;
-                let envelope = (t * 20.0).min(1.0) * (1.0 - t).powf(1.5);
-                phase.sin() * peak * envelope
-            })
-            .collect()
+        sweep(from, to, secs, volume)
     }
+}
+
+fn sweep(from: f32, to: f32, secs: f32, volume: f32) -> Vec<f32> {
+    let peak = 0.5
+        * if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+    let n = (48_000.0 * secs) as usize;
+    let mut phase = 0.0f32;
+    (0..n)
+        .map(|i| {
+            let t = i as f32 / n as f32;
+            let hz = from * (to / from).powf(t);
+            phase += std::f32::consts::TAU * hz / 48_000.0;
+            let envelope = (t * 20.0).min(1.0) * (1.0 - t).powf(1.5);
+            phase.sin() * peak * envelope
+        })
+        .collect()
 }
 
 /// How the screen is shared.
@@ -460,6 +480,13 @@ pub enum Update {
     Mic(Option<(f32, bool)>),
     /// Something the person should read.
     Notice(String),
+    /// A poke is on its way to `to` under this id: the server answers
+    /// with `poked` or with an error that names it.
+    Poking {
+        server: Key,
+        id: String,
+        to: String,
+    },
     /// A message could not be sent.
     NotSent {
         server: Key,
@@ -1736,7 +1763,7 @@ impl Worker {
                 } else {
                     1.0
                 };
-                self.trace(|| format!("screen-volume {} {volume:.1}", &user[..user.len().min(8)]));
+                self.trace(|| format!("screen-volume {} {volume:.1}", crate::ui::cut_id(&user)));
                 if self.screen_volumes.len() < 512 || self.screen_volumes.contains_key(&user) {
                     self.screen_volumes.insert(user.clone(), volume);
                 }
@@ -1775,6 +1802,13 @@ impl Worker {
                     self.join().await;
                 }
             }
+            Cmd::Poke { server, to, text } => match self.handle(&server) {
+                Some(handle) => match handle.poke(&to, &text).await {
+                    Ok(id) => self.tell(Update::Poking { server, id, to }),
+                    Err(e) => self.tell(Update::Notice(e.to_string())),
+                },
+                None => self.tell(Update::Notice("Not connected.".into())),
+            },
             Cmd::Cue { tone, volume } => {
                 self.mixer.play_local(&tone.samples(volume));
                 self.open_playback().await;
@@ -3218,7 +3252,7 @@ impl Worker {
         if self.trace && self.traced.elapsed() >= Duration::from_secs(1) {
             self.traced = Instant::now();
             for (user, level) in &levels {
-                println!("TRACE heard {} {level:.3}", &user[..user.len().min(8)]);
+                println!("TRACE heard {} {level:.3}", crate::ui::cut_id(user));
             }
             if let Some(devices) = &call.devices {
                 println!("TRACE playback {:.3}", devices.output_level());
@@ -3278,7 +3312,7 @@ fn decode_on_a_thread(
                             let (b, g, r) = stage.centre(&user).unwrap_or_default();
                             println!(
                                 "TRACE screen {} {w}x{h} pictures={shown} centre=#{r:02x}{g:02x}{b:02x}",
-                                &user[..user.len().min(8)]
+                                crate::ui::cut_id(&user)
                             );
                         }
                     }

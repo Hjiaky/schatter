@@ -43,13 +43,42 @@ fn main() {
     std::fs::write(out_dir.join("words.rs"), out).expect("words.rs written");
     icons(&here, &out_dir);
     resources(&here);
+    build_id(&here);
     let emoji = here.join("../client/src/data/emoji.json");
     println!("cargo:rerun-if-changed={}", emoji.display());
     std::fs::copy(&emoji, out_dir.join("emoji.json")).expect("emoji.json copied");
 }
 
-/// On Windows, the program's resources: its icon, which GPUI takes for
-/// the window and Explorer for the file (`src/icon.rs`).
+/// Which build this is, for Settings → About, found as the web client
+/// finds its own (`client/vite.config.ts`): a `build-id` file where a
+/// package brings one, else the commit, else just "native".
+fn build_id(here: &Path) {
+    println!("cargo:rerun-if-changed={}", here.join("build-id").display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        here.join("../.git/HEAD").display()
+    );
+    let from_file = std::fs::read_to_string(here.join("build-id")).ok();
+    let from_git = std::process::Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .current_dir(here)
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok());
+    let id = [from_file, from_git]
+        .into_iter()
+        .flatten()
+        .map(|id| id.trim().to_owned())
+        .find(|id| {
+            !id.is_empty() && id.len() <= 40 && id.chars().all(|c| c.is_ascii_alphanumeric())
+        })
+        .unwrap_or_else(|| "native".to_owned());
+    println!("cargo:rustc-env=SCHATTER_BUILD={id}");
+}
+
+/// On Windows, the program's resources: its icon, which the window and
+/// Explorer take from there (`src/icon.rs`).
 fn resources(here: &Path) {
     let rc = here.join("packaging/windows/schatter.rc");
     println!("cargo:rerun-if-changed={}", rc.display());
@@ -65,8 +94,9 @@ fn resources(here: &Path) {
 }
 
 /// The icons of the web client (`components/Icon.svelte`): one path each
-/// on a grid of 24, drawn with a line of 1.6. Written out as SVG files for
-/// GPUI, which draws them in the colour of the text around them.
+/// on a grid of 24, drawn with a line of 1.6. Written out as SVG for Rune,
+/// which draws each in the colour it is given (`currentColor`: a colour
+/// named here would be drawn as named).
 fn icons(here: &Path, out_dir: &Path) {
     let source = here.join("../client/src/components/Icon.svelte");
     println!("cargo:rerun-if-changed={}", source.display());
@@ -77,7 +107,7 @@ fn icons(here: &Path, out_dir: &Path) {
         + text[start..]
             .find("} as const")
             .expect("the end of the paths");
-    let mut out = String::from("pub static ICONS: &[(&str, &str)] = &[\n");
+    let mut out = String::from("pub static ICONS: &[rune::Icon] = &[\n");
     // One icon to a line, `name: 'path',`; or, where the path is long, the
     // name on a line and the path on the next, as the formatter puts it.
     let mut lines = Vec::new();
@@ -97,9 +127,9 @@ fn icons(here: &Path, out_dir: &Path) {
         let name = name.trim_matches('\'');
         let path = path.trim_end_matches(',').trim_end_matches('\'');
         let svg = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#000\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"{path}\"/></svg>"
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"{path}\"/></svg>"
         );
-        let _ = writeln!(out, "    ({name:?}, {svg:?}),");
+        let _ = writeln!(out, "    rune::Icon::svg({name:?}, {svg:?}),");
     }
     // Drawn only here: the web client's check boxes are the browser's, and
     // these it took out once it drew them nowhere (where it had them).
@@ -128,11 +158,11 @@ fn icons(here: &Path, out_dir: &Path) {
             "M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9",
         ),
     ] {
-        if !out.contains(&format!("({name:?},")) {
+        if !out.contains(&format!("svg({name:?},")) {
             let svg = format!(
-                "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#000\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"{path}\"/></svg>"
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"{path}\"/></svg>"
             );
-            let _ = writeln!(out, "    ({name:?}, {svg:?}),");
+            let _ = writeln!(out, "    rune::Icon::svg({name:?}, {svg:?}),");
         }
     }
     out.push_str("];\n");

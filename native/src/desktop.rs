@@ -419,23 +419,50 @@ impl Desk {
     }
 }
 
+struct Held {
+    control: bool,
+    alt: bool,
+    shift: bool,
+    platform: bool,
+}
+
+/// A letter, a digit or the space bar as `global-hotkey` names its key.
+fn char_code(c: char) -> Option<String> {
+    match c {
+        c if c.is_ascii_alphabetic() => Some(format!("Key{}", c.to_ascii_uppercase())),
+        c if c.is_ascii_digit() => Some(format!("Digit{c}")),
+        ' ' => Some("Space".into()),
+        _ => None,
+    }
+}
+
 /// A key pressed in the window as `global-hotkey` names it, if it is one
 /// that may work in other programs: with Ctrl, Alt or Super, or a key of
 /// F1 to F24 (as the web client's desktop app takes them).
-pub fn global_name(keystroke: &gpui::Keystroke) -> Option<String> {
-    let key = keystroke.key.as_str();
-    let code = match key {
-        k if k.len() == 1 && k.chars().all(|c| c.is_ascii_alphabetic()) => {
-            format!("Key{}", k.to_ascii_uppercase())
+pub fn global_name(e: &rune::KeyEvent, tx: &rune::Tx) -> Option<String> {
+    // The character the key types without modifiers, where the window
+    // knows it: with Alt held, what arrives may be another one. Only a
+    // character these keys are named by: on a layout with other letters
+    // it is what arrives with Ctrl that names the key.
+    let typed = |c: char| tx.key_base().filter(char::is_ascii).unwrap_or(c);
+    let code = match &e.key {
+        rune::Key::Function(n) if (1..=24).contains(n) => format!("F{n}"),
+        rune::Key::Command(c) => char_code(typed(*c))?,
+        rune::Key::Text(text) => {
+            let mut chars = text.chars();
+            let (Some(c), None) = (chars.next(), chars.next()) else {
+                return None;
+            };
+            char_code(typed(c))?
         }
-        k if k.len() == 1 && k.chars().all(|c| c.is_ascii_digit()) => format!("Digit{k}"),
-        k if k.starts_with('f') && k[1..].parse::<u8>().is_ok_and(|n| (1..=24).contains(&n)) => {
-            k.to_ascii_uppercase()
-        }
-        "space" => "Space".into(),
         _ => return None,
     };
-    let m = &keystroke.modifiers;
+    let m = Held {
+        control: e.mods.ctrl,
+        alt: e.mods.alt,
+        shift: e.mods.shift,
+        platform: e.mods.logo,
+    };
     let function = code.starts_with('F') && !code.starts_with("Key");
     if !(m.control || m.alt || m.platform || function) {
         return None;
@@ -459,6 +486,22 @@ pub fn global_name(keystroke: &gpui::Keystroke) -> Option<String> {
     }
     out.push_str(&code);
     Some(out)
+}
+
+#[cfg(test)]
+mod keys {
+    use super::char_code;
+
+    #[test]
+    fn a_global_key_is_a_letter_a_digit_or_the_space_bar() {
+        assert_eq!(char_code('m').as_deref(), Some("KeyM"));
+        assert_eq!(char_code('M').as_deref(), Some("KeyM"));
+        assert_eq!(char_code('7').as_deref(), Some("Digit7"));
+        assert_eq!(char_code(' ').as_deref(), Some("Space"));
+        for other in ['ь', 'ö', '`', '-', '\n', '٣'] {
+            assert_eq!(char_code(other), None, "{other:?}");
+        }
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

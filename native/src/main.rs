@@ -1,5 +1,5 @@
 //! Schatter as a desktop program written in Rust: text, voice and screen
-//! sharing on `schatter-core`, drawn with GPUI.
+//! sharing on `schatter-core`, drawn with Rune.
 //!
 //! ```text
 //! schatter-native [--address URL] [--invite CODE | --claim TOKEN] [--name NAME] [--trace]
@@ -30,10 +30,6 @@ mod store;
 mod ui;
 
 use std::sync::Arc;
-
-use gpui::{
-    App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
-};
 
 struct Stderr;
 
@@ -173,42 +169,37 @@ fn main() {
     let stage = stage::Stage::default();
     let (cmds, updates) = net::start(identity, store.clone(), stage.clone(), gate, trace);
 
-    Application::new()
-        .with_assets(ui::icons::Assets)
-        .run(move |cx: &mut App| {
-            schatter_input::bind_keys(cx);
-            ui::bind_keys(cx);
-            let bounds = Bounds::centered(None, size(px(1400.), px(860.)), cx);
-            let opened = cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Schatter".into()),
-                        ..Default::default()
-                    }),
-                    app_id: Some(icon::APP_ID.into()),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    cx.new(|cx| {
-                        ui::Client::new(cmds, updates, stage, store, me, start, trace, window, cx)
-                    })
-                },
-            );
-            if let Err(e) = opened {
-                eprintln!("no window: {e}");
-                cx.quit();
-                return;
-            }
+    rune::set_app_id(icon::APP_ID);
+    // The window is made with its state by `init` below; `AppSpec` wants
+    // a plain function too, which is never called.
+    let mut spec = rune::AppSpec::new(
+        "Schatter",
+        (1400.0, 860.0),
+        || unreachable!("the window's state is made by `init`"),
+        ui::view,
+    );
+    spec.min_size = Some((720.0, 480.0));
+    spec.poll = Some(|s: &mut ui::Client, _, tx| s.poll(tx));
+    // Where nothing in the window has the keys; where something has, the
+    // window's root hears them first (`ui::view`).
+    spec.on_key = Some(|s: &mut ui::Client, e, tx| s.key(e, tx));
+    let app = rune::App::new(spec)
+        // The program's own arguments are not Rune's.
+        .args(Vec::new())
+        .on_focus(|s: &mut ui::Client, active, tx| s.fronted(active, tx))
+        .on_close_request(|s: &mut ui::Client, tx| s.close_asked(tx))
+        .on_ready(|_| {
             #[cfg(target_os = "linux")]
             icon::set();
-            // The last window closed is the program closed.
-            cx.on_window_closed(|cx| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-            cx.activate(true);
         });
+    let handle = app.handle();
+    ui::Client::listen(handle.clone(), updates);
+    let at_start = start.clone();
+    let started = handle.clone();
+    let app = app.init(move || ui::Client::new(cmds, stage, store, me, start, trace, handle));
+    started.update(move |s: &mut ui::Client, tx| s.started(at_start, tx));
+    if let Err(why) = app.try_run() {
+        eprintln!("no window: {why}");
+        std::process::exit(1);
+    }
 }
