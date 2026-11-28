@@ -372,10 +372,12 @@ pub fn select(key: impl Into<String>, chosen: impl Into<String>, th: &Theme) -> 
 /// The options of the open [`select`] keyed `anchor`: a `.popover` under
 /// it, at most as long as the window has room, its options
 /// [`select_option`]s. The caller closes it: `.modal(true, ..)` for Escape
-/// and a press elsewhere, and in each option's press.
+/// and a press elsewhere, and in each option's press. Up and Down move
+/// among the options, from the chosen one.
 pub fn select_list(anchor: &str, options: Vec<El>, th: &Theme) -> El {
     popover(th)
         .role("listbox")
+        .focus_group()
         .key(format!("{anchor}-list"))
         .shrink()
         .min_h(0.0)
@@ -399,7 +401,8 @@ pub fn select_option(
 ) -> El {
     let option = menu_item(key, None, label, false, th)
         .role("option")
-        .checked(chosen);
+        .checked(chosen)
+        .focus_selected(chosen);
     if chosen {
         option.fill(th.fill_hover)
     } else {
@@ -498,12 +501,18 @@ pub fn avatar(face: Face<'_>, th: &Theme) -> El {
 
 /// Cuts what a field holds to `max` characters, as the fields did that
 /// took a length: call it where a field says it changed
-/// (`.on_input_change(..)`). Says whether it cut.
+/// (`.on_input_change(..)`). Says whether it cut. Rune's fields have no
+/// length of their own, so the cut is made after the fact: the end is what
+/// goes, even when the typing was in the middle, and what could be undone
+/// is forgotten. The caret stays where it was.
 pub fn cap(edit: &mut rune::TextEdit, max: usize) -> bool {
     match edit.text.char_indices().nth(max) {
         Some((at, _)) => {
+            let caret = edit.focus.min(at);
             let kept = edit.text[..at].to_owned();
             edit.replace_text(kept);
+            // Between characters, wherever the field said the caret was.
+            edit.set_caret(caret);
             true
         }
         None => false,
@@ -534,6 +543,16 @@ mod tests {
         assert!(!cap(&mut edit, 4));
         assert!(cap(&mut edit, 3));
         assert_eq!(edit.text, "aé🎉");
+        // Typed in the middle of a full field: the caret stays there.
+        let mut edit = rune::TextEdit::new("aéxb🎉");
+        edit.set_caret("aéx".len());
+        assert!(cap(&mut edit, 4));
+        assert_eq!(edit.text, "aéxb");
+        assert_eq!((edit.anchor, edit.focus), (4, 4));
+        // Behind the cut: at the new end.
+        let mut edit = rune::TextEdit::new("aé🎉b");
+        assert!(cap(&mut edit, 2));
+        assert_eq!((edit.anchor, edit.focus), (3, 3));
         assert!(cap(&mut edit, 0));
         assert_eq!(edit.text, "");
     }

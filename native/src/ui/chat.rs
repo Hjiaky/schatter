@@ -85,6 +85,8 @@ pub struct MsgRow {
     pub author: String,
     pub name: String,
     pub face: Option<Pixels>,
+    /// Which picture `face` is: another one is another row.
+    pub face_hash: Option<String>,
     /// The first of a group: with picture and name.
     pub head: bool,
     pub time: String,
@@ -164,9 +166,52 @@ const COMPOSER: &str = "chat-composer";
 
 /// Messages of one author closer than this are one group.
 const GROUP_MS: i64 = 5 * 60 * 1000;
+/// Names and quotes asked for are remembered up to this many for a server;
+/// beyond that no more are asked for, whatever it goes on sending.
+const ASKED_MOST: usize = 5000;
+/// A message jumped to stays marked this long once its row is there, and is
+/// waited for this long at most.
+const MARK: Duration = Duration::from_millis(2500);
+const MARK_WAIT: Duration = Duration::from_secs(30);
 /// A message longer than this is folded until it is asked for.
 const LONG_CHARS: usize = 1200;
 const LONG_LINES: usize = 16;
+
+/// Whether a message at `at` is too long after the one at `before` to stand
+/// in its group. The times are a server's: any two of them can be told apart.
+fn apart(before: i64, at: i64) -> bool {
+    at.saturating_sub(before) > GROUP_MS
+}
+
+/// Notes `ids` as asked for, and says whether to ask: not once `asked`
+/// is full, so that it has an end.
+fn ask_once(asked: &mut std::collections::HashSet<String>, ids: &[String]) -> bool {
+    if asked.len() >= ASKED_MOST {
+        return false;
+    }
+    asked.extend(ids.iter().cloned());
+    true
+}
+
+/// Stands for the keys of `rows` (`Client::row_key`): the same number, the
+/// same keys. A key is made of the kind of row and its message, which a
+/// row's `sig` covers; a day's is its place or the message after it.
+fn rows_version(rows: &[Row]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for row in rows {
+        match row {
+            Row::Older { .. } => (0u8, 0),
+            Row::Edge(_) => (1, 0),
+            Row::Day(_) => (2, 0),
+            Row::Newer { .. } => (3, 0),
+            Row::Msg(m) => (4, m.sig),
+            Row::Eph(e) => (5, e.sig),
+        }
+        .hash(&mut h);
+    }
+    h.finish()
+}
 
 impl Client {
     /// Opens a channel or conversation of the server looked at.
@@ -265,7 +310,7 @@ impl Client {
             .collect();
         let at = ids.iter().position(|id| Some(id) == s.selected.as_ref());
         if let Some(next) = ids.get(at.map_or(0, |at| (at + 1) % ids.len().max(1))) {
-            self.select(next.clone(), tx);
+            self.open_channel(next.clone(), tx);
         }
     }
 
@@ -374,7 +419,6 @@ impl Client {
         }
         // Who the shown messages are from and mention, by name.
         let rank = |user: &str| state.members.get(user).map(|m| m.role);
-        let mut wanted_faces: Vec<(String, Option<String>)> = Vec::new();
         let mut wanted_previews: Vec<String> = Vec::new();
         let mut unknown: Vec<String> = Vec::new();
         let mut last: Option<Group<'_>> = None;
@@ -416,7 +460,7 @@ impl Client {
                 built.push(Row::Day(time::day(m.at)));
                 last = None;
             }
-            let head = last.is_none_or(|(a, at, _)| a != m.author || m.at - at > GROUP_MS);
+            let head = last.is_none_or(|(a, at, _)| a != m.author || apart(at, m.at));
             last = Some((&m.author, m.at, day));
             if !state.members.contains_key(&m.author) && !s.asked_names.contains(&m.author) {
                 unknown.push(m.author.clone());
@@ -503,9 +547,6 @@ impl Client {
                 .members
                 .get(&m.author)
                 .and_then(|mm| mm.avatar.clone());
-            if head {
-                wanted_faces.push((m.author.clone(), face_hash));
-            }
             let revealed: Vec<String> = self
                 .revealed
                 .iter()
@@ -517,6 +558,7 @@ impl Client {
                 author: m.author.clone(),
                 name: cut(&state.name_of(&m.author), 64),
                 face: None,
+                face_hash,
                 head,
                 time: time::clock(m.at),
                 full: time::full(m.at),
@@ -536,7 +578,7 @@ impl Client {
                     .collect(),
                 quote,
                 files,
-                ping: !mine && (pings(m, &me) || dm && false),
+                ping: !mine && pings(m, &me),
                 marked: marked.as_deref() == Some(m.id.as_str()),
                 mine,
                 can_edit: mine && can_edit && pend.is_none(),
@@ -560,35 +602,45 @@ impl Client {
             built.push(Row::Msg(Rc::new(row)));
         }
         built.extend(ephs.map(|(_, e)| Row::Eph(Rc::new(e))));
-        let _ = (can_write, wanted_faces.len());
+        // The mark of a message jumped to fades from when its row is first
+        // there, however long the server took to send it.
+        if built.iter().any(|r| matches!(r, Row::Msg(m) if m.marked))
+            && let Some((_, until)) = self.server_mut(&key).and_then(|s| s.marked.as_mut())
+        {
+            *until = (*until).min(Instant::now() + MARK);
+        }
         // Names of authors no longer members, pictures and quotes that
         // are not here yet: asked for, a few at a time.
         if !unknown.is_empty() {
             unknown.sort();
             unknown.dedup();
             unknown.truncate(50);
-            if let Some(s) = self.server_mut(&key) {
-                s.asked_names.extend(unknown.iter().cloned());
+            if self
+                .server_mut(&key)
+                .is_some_and(|s| ask_once(&mut s.asked_names, &unknown))
+            {
+                self.send(Cmd::Request {
+                    server: key.clone(),
+                    request: Request::MembersGet { ids: unknown },
+                });
             }
-            self.send(Cmd::Request {
-                server: key.clone(),
-                request: Request::MembersGet { ids: unknown },
-            });
         }
         if !wanted_previews.is_empty() && self.server(&key).is_some_and(|s| s.has("reply")) {
             wanted_previews.sort();
             wanted_previews.dedup();
             wanted_previews.truncate(50);
-            if let Some(s) = self.server_mut(&key) {
-                s.asked_previews.extend(wanted_previews.iter().cloned());
+            if self
+                .server_mut(&key)
+                .is_some_and(|s| ask_once(&mut s.asked_previews, &wanted_previews))
+            {
+                self.send(Cmd::Request {
+                    server: key.clone(),
+                    request: Request::MessagesGet {
+                        channel: channel.clone(),
+                        ids: wanted_previews,
+                    },
+                });
             }
-            self.send(Cmd::Request {
-                server: key.clone(),
-                request: Request::MessagesGet {
-                    channel: channel.clone(),
-                    ids: wanted_previews,
-                },
-            });
         }
         // Pictures: of authors, and of files.
         for row in &mut built {
@@ -671,8 +723,11 @@ impl Client {
                 text,
                 meta,
             });
-            self.editing = None;
-            return true;
+            // The line goes back to what stood in it before the edit, as
+            // when an edit is given up: not emptied by the caller.
+            self.stop_editing(tx);
+            self.mention = None;
+            return false;
         }
         if self.eph {
             return self.submit_eph(&key, &channel, text, tx);
@@ -983,11 +1038,23 @@ impl Client {
             .and_then(|s| s.state.as_ref())
             .and_then(|st| st.log(channel))
             .is_some_and(|l| l.messages.iter().any(|m| m.id == id));
+        let here = self
+            .rows_for
+            .as_ref()
+            .is_some_and(|(k, c)| k == key && c == channel);
         if let Some(s) = self.server_mut(key) {
-            s.marked = Some((
-                id.to_owned(),
-                Instant::now() + std::time::Duration::from_millis(2500),
-            ));
+            // Until its row is there (`make_rows`), and not for ever.
+            s.marked = Some((id.to_owned(), Instant::now() + MARK_WAIT));
+        }
+        if in_log && here {
+            // Already in the list: the list goes to it now. Its mark may
+            // still be up from a jump before, and then nothing is mounted
+            // anew to take the list there.
+            self.rebuild();
+            tx.scroll_center_in_instant(LIST, format!("chat-msg-{id}"));
+            return;
+        }
+        if let Some(s) = self.server_mut(key) {
             s.selected = Some(channel.to_owned());
             if !in_log && let Some(state) = &mut s.state {
                 state.clear_log(channel);
@@ -1005,9 +1072,17 @@ impl Client {
                 },
             });
         }
+        // What was being written stays with the channel left.
+        if !here {
+            self.stash_draft(tx);
+        }
         // The list goes to the message when its row is there (`chat`).
         self.rows_for = None;
         self.select(channel.to_owned(), tx);
+        if !here {
+            self.eph_off(tx);
+            self.load_draft(tx);
+        }
     }
 
     pub(super) fn jump_present(&mut self, key: &str, channel: &str, tx: &mut Tx) {
@@ -1300,6 +1375,8 @@ impl Client {
                         |s: &Client, i| Cow::Owned(s.row_key(i)),
                         |s: &Client, i| s.chat_row(i),
                     )
+                    // The keys are asked for again only when the rows changed.
+                    .virtual_rows_version(rows_version(&self.rows))
                     .on_visible_rows(|s: &mut Client, seen| s.rows_seen(seen)),
             );
         // Watched screens and a game stand under the header, above the
@@ -1631,7 +1708,7 @@ impl Client {
             for (i, (pick, size)) in self.eph_picks.iter().enumerate() {
                 chips = chips.child(chip(
                     &pick.name,
-                    size_text(*size),
+                    self::size(*size),
                     false,
                     parts::check(
                         format!("chat-eph-sp-{i}"),
@@ -1843,6 +1920,7 @@ impl MsgRow {
             author: m.author.clone(),
             name: m.name.clone(),
             face: m.face.clone(),
+            face_hash: m.face_hash.clone(),
             head: m.head,
             time: m.time.clone(),
             full: m.full.clone(),
@@ -1879,6 +1957,7 @@ impl MsgRow {
         self.id.hash(&mut h);
         self.name.hash(&mut h);
         self.face.is_some().hash(&mut h);
+        self.face_hash.hash(&mut h);
         self.head.hash(&mut h);
         self.time.hash(&mut h);
         format!("{:?}", self.blocks).hash(&mut h);
@@ -1925,10 +2004,6 @@ impl EphRow {
     }
 }
 
-fn size_text(n: u64) -> String {
-    size(n)
-}
-
 /// `m:ss`, or `h:mm:ss` from an hour on.
 fn countdown(left: Duration) -> String {
     let s = left.as_secs() + u64::from(left.subsec_nanos() > 0);
@@ -1956,6 +2031,7 @@ impl Client {
             author: e.author.clone(),
             name: cut(&state.name_of(&e.author), 64),
             face: None,
+            face_hash: state.members.get(&e.author).and_then(|m| m.avatar.clone()),
             head: true,
             time: String::new(),
             full: String::new(),
@@ -2004,8 +2080,8 @@ impl Client {
         let status = e.mine.then(|| match e.to {
             None => t("chat.eph.sending"),
             Some(to) if e.sending => {
-                let total: u64 = e.files.iter().map(|f| f.size).sum();
-                let sent: u64 = e.files.iter().map(|f| f.got).sum();
+                let total = e.files.iter().fold(0u64, |n, f| n.saturating_add(f.size));
+                let sent = e.files.iter().fold(0u64, |n, f| n.saturating_add(f.got));
                 tn(
                     "chat.eph.sendingFiles",
                     to as i64,
@@ -2056,7 +2132,7 @@ impl Client {
             }
             let total: u64 = self.eph_picks.iter().map(|(_, s)| *s).sum();
             if total.saturating_add(size) > most {
-                self.say_notice(tp("chat.eph.tooLarge", &[("size", &size_text(most))]));
+                self.say_notice(tp("chat.eph.tooLarge", &[("size", &self::size(most))]));
                 continue;
             }
             if self.eph_picks.iter().any(|(p, _)| p.path == path) {
@@ -2772,5 +2848,57 @@ impl Client {
             meta: old.meta,
         });
         self.rebuild();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn messages_are_grouped_whatever_times_a_server_gives() {
+        assert!(!apart(0, GROUP_MS));
+        assert!(apart(0, GROUP_MS + 1));
+        // Out of order: one group, as before.
+        assert!(!apart(GROUP_MS + 1, 0));
+        // No two times overflow.
+        assert!(apart(i64::MIN, i64::MAX));
+        assert!(!apart(i64::MAX, i64::MIN));
+        assert!(apart(-2, i64::MAX));
+    }
+
+    #[test]
+    fn what_was_asked_for_is_remembered_up_to_an_end() {
+        let mut asked: HashSet<String> = (0..ASKED_MOST - 1).map(|n| n.to_string()).collect();
+        assert!(ask_once(&mut asked, &["a".into(), "b".into()]));
+        assert!(asked.contains("b"));
+        let full = asked.len();
+        assert!(!ask_once(&mut asked, &["c".into()]));
+        assert_eq!(asked.len(), full);
+    }
+
+    #[test]
+    fn rows_with_other_keys_have_another_version() {
+        let day = || Row::Day("today".into());
+        let a = [Row::Older { before: 7 }, day()];
+        // What a row says is not its key.
+        let same = [Row::Older { before: 9 }, Row::Day("1 May".into())];
+        assert_eq!(rows_version(&a), rows_version(&same));
+        assert_ne!(
+            rows_version(&a),
+            rows_version(&[Row::Edge("start".into()), day()])
+        );
+        assert_ne!(
+            rows_version(&a),
+            rows_version(&[day(), Row::Older { before: 7 }])
+        );
+    }
+
+    #[test]
+    fn a_countdown_is_minutes_or_hours() {
+        assert_eq!(countdown(Duration::from_millis(59_001)), "1:00");
+        assert_eq!(countdown(Duration::from_secs(3723)), "1:02:03");
     }
 }

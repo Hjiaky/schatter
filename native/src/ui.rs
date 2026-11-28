@@ -335,13 +335,13 @@ impl Server {
     /// Mentions waiting, over every channel and conversation.
     pub fn mentions(&self) -> u32 {
         let Some(state) = &self.state else { return 0 };
-        let channels: u32 = state.channels.iter().map(|c| c.mentions).sum();
-        let dms: u32 = state
+        let dms = state
             .dms
             .iter()
             .filter(|d| d.read_seq.is_none_or(|r| r < d.last_seq))
-            .count() as u32;
-        channels.saturating_add(dms)
+            .count();
+        let dms = u32::try_from(dms).unwrap_or(u32::MAX);
+        total(state.channels.iter().map(|c| c.mentions).chain([dms]))
     }
 
     pub fn unread(&self) -> bool {
@@ -381,6 +381,12 @@ impl Server {
     }
 }
 
+/// Counts a server gave, added up: they are whatever it says, so the sum
+/// stops at the most there is rather than overflow.
+fn total(counts: impl Iterator<Item = u32>) -> u32 {
+    counts.fold(0, u32::saturating_add)
+}
+
 /// A picture that was asked for.
 enum Pic {
     Loading,
@@ -400,6 +406,13 @@ pub const MAX_WATCHED: usize = 4;
 
 /// Pictures kept at once. Beyond that the one not drawn longest goes.
 const MAX_PICTURES: usize = 400;
+
+/// Updates of the network thread handed to the window in one go.
+const HANDED_OVER: usize = 64;
+
+/// Quoted messages kept for a server that are in no log. Beyond that a
+/// quote is shown without its message.
+const MAX_PREVIEWS: usize = 2000;
 
 /// What is open over the window.
 // One at a time: what the largest takes is not worth a box around it.
@@ -569,8 +582,10 @@ pub struct Client {
     welcome: TextEdit,
     /// The invite typed where a server asks for one.
     join: TextEdit,
-    /// When the clock of [`Client::second`] last struck.
+    /// When the clock of [`Client::second`] last struck, and when the wake
+    /// asked for it is due.
     ticked: Instant,
+    wake_due: Instant,
     /// The microphone's level and whether the gate lets it through, while a
     /// call or a test takes it; whether a test runs; whether it is heard.
     mic: Option<(f32, bool)>,
@@ -728,6 +743,7 @@ impl Client {
             welcome: TextEdit::new(start.name.clone()),
             join: TextEdit::new(""),
             ticked: Instant::now(),
+            wake_due: Instant::now(),
         };
         if this.prefs.push_to_talk {
             this.send(Cmd::PushToTalk {
@@ -740,20 +756,30 @@ impl Client {
     }
 
     /// What the network thread says is taken in on the window's thread,
-    /// one update at a time, in the order it was said.
+    /// at most [`HANDED_OVER`] updates at a time, in the order it was said.
     pub fn listen(app: AppHandle<Client>, mut updates: mpsc::Receiver<Update>) {
         let listening = std::thread::Builder::new()
             .name("updates".into())
             .spawn(move || {
-                while let Some(update) = updates.blocking_recv() {
-                    // One at a time: the next is taken off the queue only
-                    // once the window took this one, so what a server
-                    // floods the connection with waits there, where the
-                    // queue has an end, and not in the window's own list
-                    // of things to do, which has none.
+                while let Some(first) = updates.blocking_recv() {
+                    // A few at a time, so that a burst is one turn of the
+                    // window and drawn once. The next are taken off the
+                    // queue only once the window took these, so what a
+                    // server floods the connection with waits there, where
+                    // the queue has an end, and not in the window's own
+                    // list of things to do, which has none.
+                    let mut batch = vec![first];
+                    while batch.len() < HANDED_OVER
+                        && let Ok(next) = updates.try_recv()
+                    {
+                        batch.push(next);
+                    }
                     let (done, taken) = std::sync::mpsc::channel::<()>();
                     app.update_if(move |this: &mut Client, tx| {
-                        let changed = this.took(update, tx);
+                        let mut changed = false;
+                        for update in batch {
+                            changed |= this.took(update, tx);
+                        }
                         drop(done);
                         changed
                     });
@@ -873,6 +899,8 @@ impl Client {
         self.active = Some(key);
         self.menu = None;
         self.focused = false;
+        // A code typed for one server is not sent to another.
+        self.join.clear();
         self.after_ready(tx);
         self.load_draft(tx);
     }
@@ -949,6 +977,12 @@ impl Client {
                     s.soundboard = ready.soundboard.clone();
                     s.storage = ready.storage;
                     s.saved_name = ready.server.name.clone();
+                    // Quotes are asked for anew: what was kept may be of
+                    // another server, or have changed meanwhile.
+                    s.previews.clear();
+                    s.asked_previews.clear();
+                    // And names: a set that was full would ask for no more.
+                    s.asked_names.clear();
                     // The same server again after a lost connection: what
                     // was read stays. Another one: from nothing.
                     match &mut s.state {
@@ -1031,9 +1065,15 @@ impl Client {
                 }
                 self.voice = voice;
             }
-            Update::Levels(levels) => self.levels = levels.into_iter().collect(),
+            Update::Levels(levels) => {
+                let levels: HashMap<String, f32> = levels.into_iter().collect();
+                if levels == self.levels {
+                    return false;
+                }
+                self.levels = levels;
+            }
             Update::ScreenSound { user, on } => {
-                self.trace(|| format!("screen-sound {} {on}", &user[..user.len().min(8)]));
+                self.trace(|| format!("screen-sound {} {on}", cut_id(&user)));
                 if !on {
                     self.screen_sound.remove(&user);
                     self.screen_muted.remove(&user);
@@ -1075,7 +1115,11 @@ impl Client {
                     Some(p) => Pic::Ready(p),
                     None => Pic::Missing,
                 };
-                self.pictures.get_mut().known.insert(wanted, pic);
+                // Only one still wanted: what made room meanwhile is in
+                // no order to go by, and would stay for good.
+                if let Some(slot) = self.pictures.get_mut().known.get_mut(&wanted) {
+                    *slot = pic;
+                }
             }
             Update::Upload { local, progress } => {
                 if let Some(a) = self.attachments.iter_mut().find(|a| a.local == local) {
@@ -1508,11 +1552,17 @@ impl Client {
                 s.paging = None;
             }
             Frame::Messages { messages, gone, .. } => {
+                // What was asked for is among them; a server that sends
+                // more does not get to fill the window.
                 for m in messages {
-                    s.previews.insert(m.id.clone(), Some(m.clone()));
+                    if s.previews.len() < MAX_PREVIEWS || s.previews.contains_key(&m.id) {
+                        s.previews.insert(m.id.clone(), Some(m.clone()));
+                    }
                 }
                 for id in gone {
-                    s.previews.insert(id.clone(), None);
+                    if s.previews.len() < MAX_PREVIEWS || s.previews.contains_key(id) {
+                        s.previews.insert(id.clone(), None);
+                    }
                 }
             }
             Frame::Deleted { id, .. } => {
@@ -2169,6 +2219,18 @@ pub fn split_code(code: &str) -> (Option<String>, Option<String>) {
     ((!invite.is_empty()).then(|| invite.to_owned()), None)
 }
 
+/// A wake that is due within this counts as come: Rune counts from the
+/// start of its turn, a little before the window looks at the time, and a
+/// wake taken for one still to come would never be asked for again.
+const WAKE_SLACK: Duration = Duration::from_millis(100);
+
+/// In how long the window asks to be woken for its clock, which last struck
+/// at `ticked`: `None` while the wake asked for (`due`) is still to come.
+fn wake_in(now: Instant, due: Instant, ticked: Instant) -> Option<Duration> {
+    (now + WAKE_SLACK >= due)
+        .then(|| Duration::from_secs(1).saturating_sub(now.saturating_duration_since(ticked)))
+}
+
 /// Whether a frame is about the channel on screen.
 fn touches(frame: &Frame, selected: Option<&str>) -> bool {
     let channel = match frame {
@@ -2195,6 +2257,11 @@ pub fn cut(text: &str, max: usize) -> String {
     }
 }
 
+/// The first characters of an id a server gave, for `--trace`.
+pub fn cut_id(id: &str) -> String {
+    id.chars().take(8).collect()
+}
+
 /// The whole window, drawn from its state.
 pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
     s.follow_system(cx.system_dark());
@@ -2208,9 +2275,12 @@ pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
         // Before a text field takes them: the window's keys work while
         // one is written in.
         .on_key_preview(|s: &mut Client, e: &KeyEvent, tx| s.key(e, tx))
-        .on_key_up(|s: &mut Client, e: &KeyEvent, _tx| s.key_up(e))
+        .on_key_up(|s: &mut Client, e: &KeyEvent, tx| s.key_up(e, tx))
         .on_any_press(|s: &mut Client, _button, p, _tx| {
             s.trace(|| format!("click {} {}", p.window_x, p.window_y));
+            // Where the click takes the keys from the line to write in
+            // and gives them to nothing, they go back to it.
+            s.focused = false;
         });
     if s.my_name.trim().is_empty() {
         return root.child(s.welcome_view(cx));
@@ -2234,7 +2304,12 @@ impl Client {
     /// change nothing, so the theme follows on the next turn.
     fn follow_system(&self, dark: bool) {
         if self.system_dark.replace(dark) != dark {
-            self.app.update(|s: &mut Client, _| s.restyle());
+            // At once: the first picture of a light system would
+            // otherwise fade in from the dark.
+            self.app.update(|s: &mut Client, tx| {
+                tx.instant();
+                s.restyle();
+            });
         }
     }
 
@@ -2245,7 +2320,7 @@ impl Client {
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
         // The title says how many mentions wait, as the web client's tab.
-        let waiting: u32 = self.servers.iter().map(Server::mentions).sum();
+        let waiting = total(self.servers.iter().map(Server::mentions));
         if waiting != self.title_count {
             self.title_count = waiting;
             tx.set_title(if waiting > 0 {
@@ -2275,10 +2350,11 @@ impl Client {
             }
         }
 
-        // The keys go to the line to write in when a channel comes into
-        // view, and again whenever
-        // nothing else holds them (a click on something that takes no
-        // keys leaves them there, as in the web client).
+        // The keys go to the line to write in once when a channel comes
+        // into view, and once again after a click or after something else
+        // held them (a click on something that takes no keys leaves them
+        // there, as in the web client). Only once, or Tab could never
+        // leave the line.
         // The line of a poke goes with the card it was written in.
         if !matches!(&self.menu, Some(m) if matches!(m.kind, MenuKind::Member { .. })) {
             self.card_poke = None;
@@ -2287,11 +2363,12 @@ impl Client {
             || self.card_poke.as_ref().is_some_and(|(_, f)| f.focused)
             || self.board_pad.as_ref().is_some_and(|(_, f)| f.focused)
             || self.game_keys && self.play.is_some();
-        if self.dialog.is_none()
+        if self.dialog.is_some() || writing_elsewhere {
+            self.focused = false;
+        } else if !self.focused
             && !self.my_name.trim().is_empty()
             && self.active_server().is_some_and(|s| s.state.is_some())
             && !self.composer.focused
-            && !writing_elsewhere
         {
             self.composer.focused = true;
             self.focused = true;
@@ -2303,7 +2380,14 @@ impl Client {
             self.ticked = Instant::now();
             changed |= self.second(tx);
         }
-        tx.wake_after(Duration::from_secs(1));
+        // Woken for the next second, and asked for once: Rune keeps every
+        // wake asked for, so asking at each run would leave the window
+        // running at the pace of an animation long after it ended.
+        let now = Instant::now();
+        if let Some(left) = wake_in(now, self.wake_due, self.ticked) {
+            tx.wake_after(left);
+            self.wake_due = now + left;
+        }
 
         // A screen came, went or changed its size.
         let screens = self.stage.changes();
@@ -2345,11 +2429,16 @@ impl Client {
         }
         if self.prefs.push_to_talk
             && !tx.key_repeat()
-            && settings::key_name(&e.key).as_deref() == Some(self.prefs.ptt_key.as_str())
+            && settings::key_base_name(e, tx).as_deref() == Some(self.prefs.ptt_key.as_str())
         {
             self.talk(true);
         }
         let m = e.mods;
+        // Tab hands the keys on: the line to write in does not take them
+        // back for a click that came before.
+        if matches!(e.key, Pressed::Tab) && !m.ctrl {
+            self.focused = true;
+        }
         match &e.key {
             Pressed::Escape if !m.cmd && !m.alt => return self.cancel(tx),
             // In the list of people to mention, Tab takes the one marked;
@@ -2408,9 +2497,11 @@ impl Client {
     }
 
     /// A key went up: the one held for talking, if it is that one.
-    fn key_up(&mut self, e: &KeyEvent) -> bool {
+    fn key_up(&mut self, e: &KeyEvent, tx: &Tx) -> bool {
+        // By the key's own name, not by what it types: Shift pressed while
+        // it is held changes the one and not the other.
         if self.prefs.push_to_talk
-            && settings::key_name(&e.key).as_deref() == Some(self.prefs.ptt_key.as_str())
+            && settings::key_base_name(e, tx).as_deref() == Some(self.prefs.ptt_key.as_str())
         {
             self.talk(false);
         }
@@ -2641,6 +2732,44 @@ mod tests {
         assert!(s.pokes.iter().all(|p| p.id.chars().count() <= 65));
         assert!(s.pokes.iter().all(|p| p.from.chars().count() <= 129));
         assert!(s.pokes_seen.iter().all(|id| id.chars().count() <= 65));
+    }
+
+    #[test]
+    fn counts_a_server_made_up_do_not_overflow() {
+        assert_eq!(total([2, 3].into_iter()), 5);
+        assert_eq!(total([u32::MAX, 1].into_iter()), u32::MAX);
+        assert_eq!(total(std::iter::empty()), 0);
+    }
+
+    #[test]
+    fn an_id_is_cut_between_characters() {
+        assert_eq!(cut_id("0123456789"), "01234567");
+        assert_eq!(cut_id("abc"), "abc");
+        // Byte 8 falls inside the fifth of these.
+        assert_eq!(cut_id("üüüüüüüüü"), "üüüüüüüü");
+    }
+
+    #[test]
+    fn the_wake_for_the_clock_is_asked_for_once() {
+        let second = Duration::from_secs(1);
+        let start = Instant::now();
+        // None asked for yet: for the next second.
+        assert_eq!(wake_in(start, start, start), Some(second));
+        // One on its way: not again, however often the window runs.
+        let due = start + second;
+        assert_eq!(wake_in(start + Duration::from_millis(16), due, start), None);
+        assert_eq!(
+            wake_in(start + Duration::from_millis(500), due, start),
+            None
+        );
+        // It came, a moment early by the window's own time: for what is
+        // left of the second, so that the clock strikes.
+        let early = due - Duration::from_millis(1);
+        assert_eq!(wake_in(early, due, start), Some(Duration::from_millis(1)));
+        // Late, and the clock struck just now.
+        let late = due + Duration::from_millis(5);
+        assert_eq!(wake_in(late, due, late), Some(second));
+        assert_eq!(wake_in(late, due, start), Some(Duration::ZERO));
     }
 
     #[test]

@@ -160,6 +160,9 @@ impl Client {
                     )
                     .children(swatches.into_iter().map(|c| parts::swatch(c, true, th)))
                     .children(label.map(|l| small(l, th.text_3).nowrap()))
+                    // The press that closes the card decides here too: on
+                    // release it would find it closed and open it again.
+                    .press_on_down()
                     .on_press(move |s: &mut Client| {
                         if expanded {
                             s.menu = None;
@@ -243,8 +246,11 @@ impl Client {
             let mut facts: Vec<(String, String)> = vec![];
             match p.online_since {
                 Some(since) => {
-                    facts.push((t("people.connectedFor"), time::span(now - since)));
-                    let idle = p.active_at.map_or(0, |at| now - at);
+                    facts.push((
+                        t("people.connectedFor"),
+                        time::span(now.saturating_sub(since)),
+                    ));
+                    let idle = p.active_at.map_or(0, |at| now.saturating_sub(at));
                     facts.push((
                         t("people.idleFor"),
                         if idle < 60_000 {
@@ -281,7 +287,10 @@ impl Client {
                             format!("{:.1} %", (l * 100.0).clamp(0.0, 100.0))
                         })
                     };
-                    more.push((t("people.inVoiceFor"), time::span(now - v.since)));
+                    more.push((
+                        t("people.inVoiceFor"),
+                        time::span(now.saturating_sub(v.since)),
+                    ));
                     more.push((
                         t("people.ping"),
                         v.rtt.filter(|r| r.is_finite()).map_or("–".to_owned(), |r| {

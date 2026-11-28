@@ -1763,7 +1763,7 @@ impl Worker {
                 } else {
                     1.0
                 };
-                self.trace(|| format!("screen-volume {} {volume:.1}", &user[..user.len().min(8)]));
+                self.trace(|| format!("screen-volume {} {volume:.1}", crate::ui::cut_id(&user)));
                 if self.screen_volumes.len() < 512 || self.screen_volumes.contains_key(&user) {
                     self.screen_volumes.insert(user.clone(), volume);
                 }
@@ -3252,7 +3252,7 @@ impl Worker {
         if self.trace && self.traced.elapsed() >= Duration::from_secs(1) {
             self.traced = Instant::now();
             for (user, level) in &levels {
-                println!("TRACE heard {} {level:.3}", &user[..user.len().min(8)]);
+                println!("TRACE heard {} {level:.3}", crate::ui::cut_id(user));
             }
             if let Some(devices) = &call.devices {
                 println!("TRACE playback {:.3}", devices.output_level());
@@ -3312,7 +3312,7 @@ fn decode_on_a_thread(
                             let (b, g, r) = stage.centre(&user).unwrap_or_default();
                             println!(
                                 "TRACE screen {} {w}x{h} pictures={shown} centre=#{r:02x}{g:02x}{b:02x}",
-                                &user[..user.len().min(8)]
+                                crate::ui::cut_id(&user)
                             );
                         }
                     }

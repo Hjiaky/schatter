@@ -278,6 +278,9 @@ pub fn canonical(address: &str) -> Result<String, String> {
 
 pub struct Store {
     dir: PathBuf,
+    /// One's own sounds as they were last read or written: they are asked
+    /// for with every picture of the soundboard.
+    own_sounds: std::sync::Mutex<Option<Vec<OwnSound>>>,
 }
 
 /// Largest file read back: they are a few kilobytes.
@@ -317,6 +320,7 @@ impl Store {
         private(dir, 0o700);
         Ok(Self {
             dir: dir.to_owned(),
+            own_sounds: Default::default(),
         })
     }
 
@@ -480,6 +484,10 @@ impl Store {
 
     /// This person's own sounds, in the order they were added.
     pub fn own_sounds(&self) -> Vec<OwnSound> {
+        let mut kept = self.own_sounds.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(sounds) = &*kept {
+            return sounds.clone();
+        }
         let mut sounds: Vec<OwnSound> = read(&self.dir.join("sounds.json"))
             .ok()
             .flatten()
@@ -487,12 +495,15 @@ impl Store {
             .unwrap_or_default();
         sounds.retain(|s| safe_file(&s.file) && s.name.chars().count() <= 32);
         sounds.truncate(MAX_OWN_SOUNDS);
+        *kept = Some(sounds.clone());
         sounds
     }
 
     fn save_own_sounds(&self, sounds: &[OwnSound]) -> Result<(), String> {
         let text = serde_json::to_string_pretty(sounds).map_err(|e| e.to_string())?;
-        write(&self.dir.join("sounds.json"), &text)
+        write(&self.dir.join("sounds.json"), &text)?;
+        *self.own_sounds.lock().unwrap_or_else(|e| e.into_inner()) = Some(sounds.to_vec());
+        Ok(())
     }
 
     /// Keeps a copy of a sound file among one's own. At most 5 MB, and it
@@ -502,11 +513,9 @@ impl Store {
         if sounds.len() >= MAX_OWN_SOUNDS {
             return Err("too many sounds".into());
         }
-        let meta = std::fs::metadata(from).map_err(|e| e.to_string())?;
-        if meta.len() > crate::sounds::MAX_BYTES as u64 {
-            return Err("too large".into());
-        }
-        let data = std::fs::read(from).map_err(|e| e.to_string())?;
+        let data = read_up_to(from, crate::sounds::MAX_BYTES as u64)
+            .map_err(|e| e.to_string())?
+            .ok_or("too large")?;
         crate::sounds::decode(&data)?;
         let id = schatter_core::new_id().map_err(|e| e.to_string())?;
         let dir = self.dir.join("sounds");
@@ -635,6 +644,22 @@ fn read(path: &Path) -> Result<Option<String>, String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// A file someone chose, if it holds at most `limit` bytes; `None` for a
+/// longer one. No more than that is read: the length a file reports is
+/// not believed (some report none and never end), and what is no plain
+/// file, a pipe or a device, is not opened at all.
+pub fn read_up_to(path: &Path, limit: u64) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let mut data = Vec::new();
+    std::fs::File::open(path)?
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut data)?;
+    Ok((data.len() as u64 <= limit).then_some(data))
+}
+
 fn write(path: &Path, text: &str) -> Result<(), String> {
     write_bytes(path, text.as_bytes())
 }
@@ -690,6 +715,22 @@ fn private(path: &Path, mode: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chosen_file_is_read_up_to_its_limit_and_no_further() {
+        let dir = scratch("read-up-to");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("file");
+        std::fs::write(&path, [7u8; 100]).unwrap();
+        assert_eq!(read_up_to(&path, 100).unwrap(), Some(vec![7u8; 100]));
+        assert_eq!(read_up_to(&path, 99).unwrap(), None);
+        // A folder is no file, and one that is not there is an error.
+        assert!(read_up_to(&dir, 100).is_err());
+        assert!(read_up_to(&dir.join("none"), 100).is_err());
+        // What reports no length and never ends is not read at all.
+        #[cfg(unix)]
+        assert!(read_up_to(Path::new("/dev/zero"), 100).is_err());
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir =

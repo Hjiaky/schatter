@@ -821,8 +821,9 @@ It holds to the rules of the core, with these ends of its own:
   card.
 - **Queues:** 1024 updates between the connection and the window (when
   they are not taken, frames wait and the core stops reading: a flood stays
-  at the server's end; levels are dropped first), of which one at a time is
-  handed to the window and the next only once that one was taken in; 16 frames from the media
+  at the server's end; levels are dropped first), of which up to 64 at
+  a time are handed to the window and the next only once those were taken
+  in; 16 frames from the media
   threads, 64 from the network tasks; 8 frames before each decoder; 4
   notifications; 4 pokes shown for a server (8 drawn in all), the ids of
   200 that came and of 16 on their way, and a tone or notification for one

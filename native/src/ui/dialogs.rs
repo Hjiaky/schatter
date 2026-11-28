@@ -408,13 +408,44 @@ pub(super) fn parse_address(input: &str) -> Option<(Key, Option<String>, Option<
     Some((key, invite, claim))
 }
 
+/// The longest action of an audit entry that is kept, in bytes: what a
+/// server signs for its log is a few fields, and a longer one is not shown.
+const MAX_AUDIT_ACT: usize = 4096;
+
+/// The most folders of a channel that are listed: a server may name one
+/// for each of ten thousand files.
+const MAX_FOLDERS: usize = 500;
+
+/// Adds a folder and those above it to the ones known, up to `MAX_FOLDERS`.
+fn add_folders(folders: &mut Vec<String>, folder: &str) {
+    let mut path = String::new();
+    for part in folder
+        .trim_matches('/')
+        .split('/')
+        .filter(|p| !p.is_empty())
+        .take(8)
+    {
+        if folders.len() >= MAX_FOLDERS {
+            return;
+        }
+        path.push('/');
+        path.push_str(part);
+        if !folders.contains(&path) {
+            folders.push(path.clone());
+        }
+    }
+}
+
+/// A number of sounds one more or less, between none and 64.
+fn stepped(slots: u32, by: i32) -> u32 {
+    (slots.min(64) as i32).saturating_add(by).clamp(0, 64) as u32
+}
+
 /// Where a file is, as the server names it in a move or a delete.
 fn place_of(e: &FileEntry) -> String {
     let folder = folder_of(&e.folder);
     format!("{}/{}", if folder == "/" { "" } else { &folder }, e.name)
 }
-
-// ---------------------------------------------------------- behaviour
 
 // ---------------------------------------------------------- behaviour
 
@@ -430,11 +461,18 @@ impl Client {
             }
             return;
         };
-        self.send(Cmd::Connect {
-            address: key.clone(),
-            invite,
-            claim,
-        });
+        // A server that is here and online is only gone to, as on the web:
+        // connecting again would close its session first.
+        let online = self
+            .server(&key)
+            .is_some_and(|s| s.status == ConnStatus::Online);
+        if !online || invite.is_some() || claim.is_some() {
+            self.send(Cmd::Connect {
+                address: key.clone(),
+                invite,
+                claim,
+            });
+        }
         self.add_server(key.clone(), String::new());
         self.dialog = None;
         self.go_to(key, tx);
@@ -654,7 +692,7 @@ impl Client {
                 .key("dlg-files-move-list")
                 .max_h(200.0)
                 .scroll(ScrollSpec::default());
-            for (i, target) in folders.iter().take(500).enumerate() {
+            for (i, target) in folders.iter().take(MAX_FOLDERS).enumerate() {
                 let here = folder_of(&f.folder) == *target;
                 let (file, to) = (f.clone(), target.clone());
                 let item = parts::menu_item(
@@ -781,7 +819,11 @@ impl Client {
             }
             (Dialog::Moderation(d), Frame::Audit { entries, more }) if d.server == key => {
                 for e in entries.iter().take(200) {
-                    if d.audit.len() < 5000 && !d.audit.iter().any(|a| a.seq == e.seq) {
+                    // Each one kept is read as JSON whenever it is drawn.
+                    if e.act.len() <= MAX_AUDIT_ACT
+                        && d.audit.len() < 5000
+                        && !d.audit.iter().any(|a| a.seq == e.seq)
+                    {
                         d.audit.push(e.clone());
                     }
                 }
@@ -2398,7 +2440,7 @@ impl Client {
             .into_iter()
             .enumerate()
             {
-                let value = d.slots[i];
+                let value = d.slots.get(i).copied().unwrap_or(0);
                 slots = slots.child(parts::field(
                     label,
                     row()
@@ -2430,7 +2472,10 @@ impl Client {
         let Some(Dialog::ServerSettings(d)) = &mut self.dialog else {
             return;
         };
-        d.slots[i] = (d.slots[i] as i32 + by).clamp(0, 64) as u32;
+        let Some(slot) = d.slots.get_mut(i) else {
+            return;
+        };
+        *slot = stepped(*slot, by);
         let [member, moderator, admin] = d.slots;
         let server = d.server.clone();
         self.send(Cmd::Request {
@@ -2470,32 +2515,14 @@ impl Client {
             .map(|c| (c.id.clone(), cut(&c.name, 48)))
             .collect();
         // Folders of this channel, as the files name them.
+        // What was made here comes first, so that a server's many do not
+        // crowd it out.
         let mut folders: Vec<String> = vec!["/".into()];
-        for e in &d.entries {
-            let mut path = String::new();
-            for part in e
-                .folder
-                .trim_matches('/')
-                .split('/')
-                .filter(|p| !p.is_empty())
-                .take(8)
-            {
-                path.push('/');
-                path.push_str(part);
-                if !folders.contains(&path) {
-                    folders.push(path.clone());
-                }
+        for folder in d.made.iter().chain(d.entries.iter().map(|e| &e.folder)) {
+            if folders.len() >= MAX_FOLDERS {
+                break;
             }
-        }
-        for m in &d.made {
-            let mut path = String::new();
-            for part in m.trim_matches('/').split('/').filter(|p| !p.is_empty()) {
-                path.push('/');
-                path.push_str(part);
-                if !folders.contains(&path) {
-                    folders.push(path.clone());
-                }
-            }
+            add_folders(&mut folders, folder);
         }
         // Name by name: sorting whole strings would put `/a-b` between `/a`
         // and `/a/b`.
@@ -2542,7 +2569,7 @@ impl Client {
                     let mut item = parts::menu_item(
                         format!("dlg-ff-{n}"),
                         Some("file"),
-                        f.rsplit('/').next().unwrap_or(""),
+                        cut(f.rsplit('/').next().unwrap_or(""), 64),
                         false,
                         th,
                     )
@@ -2699,8 +2726,7 @@ impl Client {
                     parts::icon_btn(format!("dlg-fdl-{i}"), "download", false, th)
                         .help(t("files.download"))
                         .on_press_tx(move |s: &mut Client, tx| {
-                            s.rows_for = s.rows_for.clone().or(Some((k.clone(), String::new())));
-                            s.save_file(hash.clone(), name.clone(), tx);
+                            s.save_file(k.clone(), hash.clone(), name.clone(), tx);
                         }),
                 )
                 .child(
@@ -3066,6 +3092,27 @@ fn describe(e: &AuditEntry, name_of: &dyn Fn(&str) -> String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_number_of_sounds_steps_within_its_bounds_whatever_a_server_said() {
+        assert_eq!(stepped(3, 1), 4);
+        assert_eq!(stepped(0, -1), 0);
+        assert_eq!(stepped(64, 1), 64);
+        assert_eq!(stepped(i32::MAX as u32, 1), 64);
+        assert_eq!(stepped(u32::MAX, -1), 63);
+    }
+
+    #[test]
+    fn the_folders_listed_have_an_end() {
+        let mut folders = vec!["/".to_owned()];
+        add_folders(&mut folders, "/a/b/");
+        add_folders(&mut folders, "a");
+        assert_eq!(folders, ["/", "/a", "/a/b"]);
+        for n in 0..2 * MAX_FOLDERS {
+            add_folders(&mut folders, &format!("/x/{n}"));
+        }
+        assert_eq!(folders.len(), MAX_FOLDERS);
+    }
 
     #[test]
     fn what_is_typed_for_a_server_is_read_as_the_web_reads_it() {

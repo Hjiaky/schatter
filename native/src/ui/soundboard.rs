@@ -499,10 +499,7 @@ impl Client {
                 let Ok(Some(path)) = picked else {
                     return;
                 };
-                let read = std::fs::metadata(&path)
-                    .ok()
-                    .filter(|m| m.len() as usize <= max)
-                    .and_then(|_| std::fs::read(&path).ok());
+                let read = crate::store::read_up_to(&path, max as u64).ok().flatten();
                 let name: String = path
                     .file_stem()
                     .map(|n| n.to_string_lossy().into_owned())

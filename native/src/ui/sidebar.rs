@@ -81,6 +81,9 @@ impl Client {
                     .min_w(0.0),
             )
             .child(chevron)
+            // The press that closes the menu decides here too: on release
+            // it would find the menu closed and open it again.
+            .press_on_down()
             .on_press(move |s: &mut Client| {
                 s.menu = if open {
                     None
@@ -507,14 +510,14 @@ impl Client {
                 let u = user.clone();
                 let mine_open = |k: &MenuKind| matches!(k, MenuKind::Volume(v) if *v == user);
                 let popover = self.menu_here(mine_open, 34.0, 0.0, SIDEBAR - S2 - S2 - S5, S3, cx);
+                // Whether it is open is taken as drawn: by the time the press
+                // is heard, the menu has closed itself on that same press.
+                let open = popover.is_some();
                 row = row
                     .cursor(Cursor::Pointer)
                     .hover_fill(th.surface)
+                    .press_on_down()
                     .on_press(move |s: &mut Client| {
-                        let open = s
-                            .menu
-                            .as_ref()
-                            .is_some_and(|m| matches!(&m.kind, MenuKind::Volume(v) if *v == u));
                         s.menu = (!open).then(|| Menu {
                             at: None,
                             kind: MenuKind::Volume(u.clone()),

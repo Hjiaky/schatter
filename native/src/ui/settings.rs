@@ -95,6 +95,54 @@ pub fn key_name(key: &rune::Key) -> Option<String> {
     })
 }
 
+/// A key as `key_name` names it, by the character it types with nothing
+/// held, so that Shift held while it is pressed or let go names the same
+/// key ("`", not "~"). In a key handler only: `tx` knows the key there.
+pub fn key_base_name(e: &rune::KeyEvent, tx: &rune::Tx) -> Option<String> {
+    based_name(tx.key_base(), &e.key)
+}
+
+fn based_name(base: Option<char>, key: &rune::Key) -> Option<String> {
+    match base {
+        Some(c) => key_name(&rune::Key::Command(c)),
+        None => key_name(key),
+    }
+}
+
+/// Where a level stands on the meter: -70 dB is the left end, -10 dB the
+/// right, as on the web.
+fn on_meter(db: f32) -> f32 {
+    if db.is_finite() {
+        ((db + 70.0) / 60.0).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// The sensitivity whose level is nearest to `part` of the meter.
+fn nearest(part: f32) -> u8 {
+    let db = -70.0 + 60.0 * part.clamp(0.0, 1.0);
+    ((-30.0 - db) / 4.0)
+        .round()
+        .clamp(0.0, f32::from(schatter_gate::MAX_SENSITIVITY)) as u8
+}
+
+/// The steps of the hold slider above the shortest hold.
+const HOLD_STEPS: u16 =
+    (schatter_gate::MAX_HOLD_MS - schatter_gate::MIN_HOLD_MS) / schatter_gate::HOLD_STEP_MS;
+
+/// The hold so many steps from the shortest, held to the range.
+fn hold_at(steps_up: f32) -> u16 {
+    let up = steps_up.clamp(0.0, f32::from(HOLD_STEPS)).round() as u16;
+    schatter_gate::MIN_HOLD_MS.saturating_add(up.saturating_mul(schatter_gate::HOLD_STEP_MS))
+}
+
+/// The steps a hold is from the shortest.
+fn held(ms: u16) -> f32 {
+    f32::from(ms.saturating_sub(schatter_gate::MIN_HOLD_MS))
+        / f32::from(schatter_gate::HOLD_STEP_MS)
+}
+
 /// The settings dialog that is open, for a handler.
 fn settings(s: &mut Client) -> Option<&mut SettingsDialog> {
     match &mut s.dialog {
@@ -123,7 +171,8 @@ impl Client {
                 .iter()
                 .filter_map(|s| s.state.as_ref().map(|st| st.server.limits))
                 .map(|l| (l.avatar, l.avatar_side))
-                .min()
+                // The least of each: a tuple's least is by its bytes alone.
+                .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1)))
                 .unwrap_or((256 * 1024, 1024)),
             PictureFor::Server(key) => self
                 .server(key)
@@ -197,10 +246,10 @@ impl Client {
                 let Ok(Some(path)) = picked else {
                     return;
                 };
-                let read = std::fs::metadata(&path)
+                let read = crate::store::read_up_to(&path, 64 * 1024)
                     .ok()
-                    .filter(|m| m.len() <= 64 * 1024)
-                    .and_then(|_| std::fs::read_to_string(&path).ok());
+                    .flatten()
+                    .and_then(|data| String::from_utf8(data).ok());
                 let Some(text) = read else {
                     this.say_notice(t("core.identity.notFile"));
                     return;
@@ -246,6 +295,9 @@ impl Client {
                     .on_press(move |this: &mut Client| {
                         if let Some(d) = settings(this) {
                             d.tab = tab;
+                            // A key waited for is not waited for elsewhere.
+                            d.capturing = false;
+                            d.capturing_global = None;
                         }
                         this.term_hover = None;
                         // The test is seen on the voice page only.
@@ -538,6 +590,12 @@ impl Client {
             modes = modes.child(
                 parts::seg_option(format!("set-mode-{which}"), label, chosen, th).on_press(
                     move |this: &mut Client| {
+                        // A key waited for is no longer: the next one
+                        // pressed would be taken for it.
+                        if let Some(d) = settings(this) {
+                            d.capturing = false;
+                            d.capturing_global = None;
+                        }
                         this.prefs.push_to_talk = which == 2;
                         this.save_prefs();
                         this.send(Cmd::PushToTalk {
@@ -673,20 +731,12 @@ impl Client {
             if !before.is_empty() {
                 hold_label = hold_label.child(parts::small(before, th.text_3));
             }
-            let steps = (schatter_gate::MAX_HOLD_MS - schatter_gate::MIN_HOLD_MS)
-                / schatter_gate::HOLD_STEP_MS;
-            // The hold `by` steps from the shortest, held to the range.
-            let hold = move |this: &mut Client, steps_up: f32| {
-                let up = steps_up.clamp(0.0, f32::from(steps)).round() as u16;
+            let steps = HOLD_STEPS;
+            let hold = |this: &mut Client, steps_up: f32| {
                 this.set_gate(schatter_gate::Settings {
-                    hold_ms: schatter_gate::MIN_HOLD_MS
-                        .saturating_add(up.saturating_mul(schatter_gate::HOLD_STEP_MS)),
+                    hold_ms: hold_at(steps_up),
                     ..this.gate
                 });
-            };
-            let held = |ms: u16| {
-                f32::from(ms.saturating_sub(schatter_gate::MIN_HOLD_MS))
-                    / f32::from(schatter_gate::HOLD_STEP_MS)
             };
             hear = hear
                 .child(
@@ -894,21 +944,6 @@ impl Client {
         use schatter_gate::MAX_SENSITIVITY;
         /// The line's width (`.meter input::-webkit-slider-thumb`).
         const MARK: f32 = 4.0;
-        // -70 dB is the left end, -10 dB the right, as on the web.
-        fn on_meter(db: f32) -> f32 {
-            if db.is_finite() {
-                ((db + 70.0) / 60.0).clamp(0.0, 1.0)
-            } else {
-                0.0
-            }
-        }
-        // The sensitivity whose level is nearest to `part` of the meter.
-        fn nearest(part: f32) -> u8 {
-            let db = -70.0 + 60.0 * part.clamp(0.0, 1.0);
-            ((-30.0 - db) / 4.0)
-                .round()
-                .clamp(0.0, f32::from(MAX_SENSITIVITY)) as u8
-        }
         fn set(this: &mut Client, sensitivity: u8) {
             this.set_gate(schatter_gate::Settings {
                 sensitivity: sensitivity.min(MAX_SENSITIVITY),
@@ -1102,7 +1137,7 @@ impl Client {
         };
         if d.capturing {
             // A modifier alone is no key to hold: wait on.
-            let Some(name) = key_name(&e.key) else {
+            let Some(name) = key_base_name(e, tx) else {
                 return true;
             };
             d.capturing = false;
@@ -1582,14 +1617,12 @@ pub fn prepare_picture(
     max_bytes: usize,
     max_side: u32,
 ) -> Result<Vec<u8>, String> {
-    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
-    if meta.len() > 32 << 20 {
+    let Some(data) = crate::store::read_up_to(path, 32 << 20).map_err(|e| e.to_string())? else {
         return Err(tp(
             "core.picture.tooLarge",
             &[("size", &(max_bytes / 1024).to_string())],
         ));
-    }
-    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    };
     let mime = crate::fetch::mime_of(&data, "");
     if !matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/gif") {
         return Err(t("core.picture.type"));
@@ -1657,8 +1690,57 @@ fn theme_key(id: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{key_name, marked_mono};
+    use super::*;
     use rune::Key;
+
+    #[test]
+    fn a_key_held_with_shift_is_named_by_what_it_types_alone() {
+        let named = |base, key| based_name(base, &key);
+        assert_eq!(
+            named(Some('`'), Key::Text("~".into())).as_deref(),
+            Some("`")
+        );
+        assert_eq!(
+            named(Some('a'), Key::Text("A".into())).as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            named(Some(' '), Key::Text(" ".into())).as_deref(),
+            Some("space")
+        );
+        // A key that types nothing is named as it is.
+        assert_eq!(named(None, Key::Function(8)).as_deref(), Some("f8"));
+        assert_eq!(named(None, Key::Text("ab".into())), None);
+    }
+
+    #[test]
+    fn the_line_on_the_meter_is_where_its_sensitivity_is() {
+        assert_eq!(nearest(0.0), 10);
+        assert_eq!(nearest(1.0), 0);
+        for sensitivity in 0..=10 {
+            let gate = schatter_gate::Settings {
+                sensitivity,
+                ..Default::default()
+            };
+            assert_eq!(nearest(on_meter(gate.floor_db())), sensitivity);
+        }
+        // What is no number is the left end, and no panic.
+        assert_eq!(on_meter(f32::NAN), 0.0);
+        assert_eq!(on_meter(f32::NEG_INFINITY), 0.0);
+        assert_eq!(nearest(f32::NAN), 0);
+    }
+
+    #[test]
+    fn the_hold_steps_from_its_shortest_to_its_longest() {
+        assert_eq!(hold_at(0.0), 100);
+        assert_eq!(hold_at(f32::from(HOLD_STEPS)), 1500);
+        assert_eq!(hold_at(-3.0), 100);
+        assert_eq!(hold_at(1e9), 1500);
+        assert_eq!(hold_at(f32::NAN), 100);
+        assert_eq!(held(1500), f32::from(HOLD_STEPS));
+        assert_eq!(held(0), 0.0);
+        assert_eq!(hold_at(held(650)), 650);
+    }
 
     #[test]
     fn the_marks_of_code_are_taken_out_wherever_they_stand() {

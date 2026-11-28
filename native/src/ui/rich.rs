@@ -516,7 +516,9 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                         parts::icon_btn(format!("dl-{}-{i}", m.id), "download", false, th)
                             .help(tp("chat.file.download", &[("name", &f.name)]))
                             .on_press_tx(move |s: &mut Client, tx| {
-                                s.save_file(hash.clone(), name.clone(), tx);
+                                if let Some((server, _)) = s.rows_for.clone() {
+                                    s.save_file(server, hash.clone(), name.clone(), tx);
+                                }
                             }),
                     ),
             );
@@ -526,11 +528,14 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
 }
 
 impl Client {
-    /// Asks where to keep a file, and keeps it there.
-    pub(super) fn save_file(&mut self, hash: String, name: String, tx: &mut Tx) {
-        let Some((server, _)) = self.rows_for.clone() else {
-            return;
-        };
+    /// Asks where to keep a file of `server`, and keeps it there.
+    pub(super) fn save_file(
+        &mut self,
+        server: crate::net::Key,
+        hash: String,
+        name: String,
+        tx: &mut Tx,
+    ) {
         let dir = std::env::var_os("HOME")
             .map(std::path::PathBuf::from)
             .map(|h| h.join("Downloads"))

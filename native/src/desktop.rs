@@ -441,8 +441,10 @@ fn char_code(c: char) -> Option<String> {
 /// F1 to F24 (as the web client's desktop app takes them).
 pub fn global_name(e: &rune::KeyEvent, tx: &rune::Tx) -> Option<String> {
     // The character the key types without modifiers, where the window
-    // knows it: with Alt held, what arrives may be another one.
-    let typed = |c: char| tx.key_base().unwrap_or(c);
+    // knows it: with Alt held, what arrives may be another one. Only a
+    // character these keys are named by: on a layout with other letters
+    // it is what arrives with Ctrl that names the key.
+    let typed = |c: char| tx.key_base().filter(char::is_ascii).unwrap_or(c);
     let code = match &e.key {
         rune::Key::Function(n) if (1..=24).contains(n) => format!("F{n}"),
         rune::Key::Command(c) => char_code(typed(*c))?,
@@ -484,6 +486,22 @@ pub fn global_name(e: &rune::KeyEvent, tx: &rune::Tx) -> Option<String> {
     }
     out.push_str(&code);
     Some(out)
+}
+
+#[cfg(test)]
+mod keys {
+    use super::char_code;
+
+    #[test]
+    fn a_global_key_is_a_letter_a_digit_or_the_space_bar() {
+        assert_eq!(char_code('m').as_deref(), Some("KeyM"));
+        assert_eq!(char_code('M').as_deref(), Some("KeyM"));
+        assert_eq!(char_code('7').as_deref(), Some("Digit7"));
+        assert_eq!(char_code(' ').as_deref(), Some("Space"));
+        for other in ['ь', 'ö', '`', '-', '\n', '٣'] {
+            assert_eq!(char_code(other), None, "{other:?}");
+        }
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
