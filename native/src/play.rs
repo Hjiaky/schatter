@@ -623,6 +623,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn an_invitation_says_what_it_says_and_nothing_else() {
         let id = new_table_id().unwrap();
         assert!(schatter_proto::valid_id(&id));

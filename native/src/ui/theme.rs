@@ -51,23 +51,30 @@ pub const MAX_CHROMA: f32 = 0.15;
 
 /// Type as Rune takes it: the three sizes, at the weight of running text.
 /// A text says its own style; nothing is inherited from what is around it.
-pub const TEXT_S: TextStyle = TextStyle::new(FS_S, 400.0);
-pub const TEXT_M: TextStyle = TextStyle::new(FS_M, 400.0);
-pub const TEXT_L: TextStyle = TextStyle::new(FS_L, 400.0);
+/// Lines are as high as the window always drew them ([`line_of`]).
+pub const TEXT_S: TextStyle = TextStyle::new(FS_S, 400.0).lh(line_of(FS_S));
+pub const TEXT_M: TextStyle = TextStyle::new(FS_M, 400.0).lh(line_of(FS_M));
+pub const TEXT_L: TextStyle = TextStyle::new(FS_L, 400.0).lh(line_of(FS_L));
 /// The weights the web client uses beside the regular one.
 pub const MEDIUM: f32 = 500.0;
 pub const BOLD: f32 = 700.0;
 
+/// The height of a line of text of `size`: the golden ratio of it, in
+/// whole pixels (21 for the small size, 24 for the middle one), which is
+/// what the layout and the places the tests click at were made for.
+pub const fn line_of(size: f32) -> f32 {
+    (size * 1.618 + 0.5) as i32 as f32
+}
+
 /// A style of `size` at the regular weight.
 pub const fn text_of(size: f32) -> TextStyle {
-    TextStyle::new(size, 400.0)
+    TextStyle::new(size, 400.0).lh(line_of(size))
 }
 
 /// `style` at another weight.
 pub const fn weight(style: TextStyle, weight: f32) -> TextStyle {
     TextStyle { weight, ..style }
 }
-
 
 // ------------------------------------------------------------ colour
 
@@ -379,7 +386,11 @@ pub fn resolve(theme: &str, system_dark: bool) -> &'static str {
     if let Some((id, _)) = THEMES.iter().find(|(id, _)| *id == theme) {
         return id;
     }
-    if system_dark { "moss-dark" } else { "moss-light" }
+    if system_dark {
+        "moss-dark"
+    } else {
+        "moss-light"
+    }
 }
 
 /// A colour as a style sheet writes it: red, green and blue as the screen
@@ -415,7 +426,11 @@ impl Srgb {
 
     pub fn colour(self) -> Color {
         let linear = |x: f32| {
-            let x = if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 };
+            let x = if x.is_finite() {
+                x.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             if x <= 0.040_45 {
                 x / 12.92
             } else {
@@ -495,7 +510,6 @@ pub fn oklch(l: f32, c: f32, h: f32) -> Srgb {
     }
 }
 
-
 /// A colour for a person, the same wherever they appear and in every
 /// theme: the hue varies, saturation and lightness do not (as
 /// `Avatar.svelte` does it). Writing on it is [`Theme::on_media`].
@@ -509,7 +523,11 @@ pub fn person(user: &str) -> Color {
 /// A colour by hue (degrees), saturation and lightness, as a style sheet's
 /// `hsl()`.
 pub fn hsl(h: f32, s: f32, l: f32) -> Srgb {
-    let h = if h.is_finite() { h.rem_euclid(360.0) } else { 0.0 };
+    let h = if h.is_finite() {
+        h.rem_euclid(360.0)
+    } else {
+        0.0
+    };
     let (s, l) = (s.clamp(0.0, 1.0), l.clamp(0.0, 1.0));
     let a = s * l.min(1.0 - l);
     let part = |n: f32| {
@@ -597,6 +615,15 @@ mod tests {
         // Out of the screen's range, and nonsense: cut, not wrong.
         let _ = oklch(0.9, 0.5, 30.0);
         let _ = oklch(f32::NAN, f32::INFINITY, -1.0).colour();
+    }
+
+    #[test]
+    fn lines_are_as_high_as_they_were() {
+        assert_eq!(line_of(FS_S), 21.0);
+        assert_eq!(line_of(FS_M), 24.0);
+        assert_eq!(line_of(FS_L), 32.0);
+        assert_eq!(line_of(f32::NAN), 0.0);
+        assert_eq!(TEXT_M.line_height, 24.0);
     }
 
     #[test]

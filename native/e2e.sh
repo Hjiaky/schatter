@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The end-to-end test, where there is no screen: a virtual X display and a
-# window manager (GPUI draws only once it is told its window is shown),
+# window manager (the window is drawn only once it is told it is shown),
 # Vulkan on the CPU. Screenshots go to the directory given, if one is.
 #
 #   apt install xvfb openbox xdotool imagemagick mesa-vulkan-drivers dbus

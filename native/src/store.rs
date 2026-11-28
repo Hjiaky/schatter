@@ -82,7 +82,7 @@ pub struct Prefs {
     pub screen_volumes: BTreeMap<String, f32>,
     /// Push to talk: only while the key is held is anything sent.
     pub push_to_talk: bool,
-    /// The key for push to talk, as GPUI names keys (`` ` ``, `f8`, …).
+    /// The key for push to talk, as the window names keys (`settings::key_name`) (`` ` ``, `f8`, …).
     pub ptt_key: String,
     /// Keys that work while other programs have the focus (Linux, X11).
     pub global_mute: Option<String>,

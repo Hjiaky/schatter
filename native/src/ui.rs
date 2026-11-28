@@ -32,8 +32,8 @@ use std::time::{Duration, Instant};
 use std::cell::RefCell;
 
 use rune::{
-    AppHandle, CloseResponse, Cx, El, Key as Pressed, KeyEvent, Pixels, TextEdit, Tx,
-    col, row, text, text_input,
+    AppHandle, CloseResponse, Cx, El, Key as Pressed, KeyEvent, Pixels, TextEdit, Tx, col, row,
+    text, text_input,
 };
 use schatter_core::State;
 use schatter_core::wire::{
@@ -509,10 +509,8 @@ pub struct Client {
     /// The offer last traced, so that it is traced once.
     offer_traced: Option<String>,
     /// A game, and which one it is (a new game ends the look at the one
-    /// before); whether one that came from the network wants the focus.
+    /// before).
     play: Option<crate::play::Play>,
-    focus_game: bool,
-    play_count: u64,
     /// Whose turn the window last said it was, for `--trace`.
     play_turn: Option<(Option<u32>, bool)>,
     /// Whether each server had tables when the window last looked.
@@ -633,8 +631,6 @@ impl Client {
             screen_sound: Default::default(),
             offer_traced: None,
             play: None,
-            focus_game: false,
-            play_count: 0,
             play_turn: None,
             tables: HashMap::new(),
             game_sound: true,
@@ -669,7 +665,19 @@ impl Client {
             .name("updates".into())
             .spawn(move || {
                 while let Some(update) = updates.blocking_recv() {
-                    app.update(move |this: &mut Client, tx| this.took(update, tx));
+                    // One at a time: the next is taken off the queue only
+                    // once the window took this one, so what a server
+                    // floods the connection with waits there, where the
+                    // queue has an end, and not in the window's own list
+                    // of things to do, which has none.
+                    let (done, taken) = std::sync::mpsc::channel::<()>();
+                    app.update_if(move |this: &mut Client, tx| {
+                        let changed = this.took(update, tx);
+                        drop(done);
+                        changed
+                    });
+                    // Ends when the window ran it, or let go of it unrun.
+                    let _ = taken.recv();
                 }
                 app.update(|this: &mut Client, _| {
                     this.notice = Some((
@@ -788,7 +796,7 @@ impl Client {
     fn save_prefs(&mut self) {
         self.prefs = self.prefs.clone().sane();
         if let Err(e) = self.store.save_prefs(&self.prefs) {
-            self.notice = Some((cut(&e, 300).into(), Instant::now()));
+            self.notice = Some((cut(&e, 300), Instant::now()));
         }
     }
 
@@ -826,12 +834,14 @@ impl Client {
     fn say_notice(&mut self, text: impl Into<String>) {
         let text = text.into();
         self.trace(|| format!("notice {text}"));
-        self.notice = Some((cut(&text, 300).into(), Instant::now()));
+        self.notice = Some((cut(&text, 300), Instant::now()));
     }
 
     // ----------------------------------------------------- from the net
 
-    fn took(&mut self, update: Update, tx: &mut Tx) {
+    /// Takes in what the network thread said. Says whether the window is
+    /// to be drawn again for it.
+    fn took(&mut self, update: Update, tx: &mut Tx) -> bool {
         match update {
             Update::Status { server, status } => {
                 self.add_server(server.clone(), String::new());
@@ -955,7 +965,7 @@ impl Client {
                 }
                 self.mic = mic;
                 if !shown {
-                    return;
+                    return false;
                 }
             }
             Update::Notice(text) => self.say_notice(text),
@@ -1076,6 +1086,7 @@ impl Client {
                 Some(e) => self.say_notice(format!("{}: {e}", cut(&name, 100))),
             },
         }
+        true
     }
 
     /// What is on screen after a server said what is there.
@@ -1678,7 +1689,7 @@ impl Client {
                 request: Request::PresenceGet { user: user.clone() },
             });
         }
-            changed
+        changed
     }
 
     // ------------------------------------------------------- pictures
@@ -2091,14 +2102,10 @@ impl Client {
             }
         }
 
-        // The keys go to the game that asked for them, else to the line
-        // to write in: when a channel comes into view, and again whenever
+        // The keys go to the line to write in when a channel comes into
+        // view, and again whenever
         // nothing else holds them (a click on something that takes no
         // keys leaves them there, as in the web client).
-        if std::mem::take(&mut self.focus_game) && self.play.is_some() {
-            tx.focus("game-panel", false);
-            self.game_keys = true;
-        }
         let writing_elsewhere = self.welcome.focused
             || self.board_pad.as_ref().is_some_and(|(_, f)| f.focused)
             || self.game_keys && self.play.is_some();
@@ -2248,7 +2255,11 @@ impl Client {
                 .w(420.0)
                 .padding(theme::S6)
                 .gap(theme::S4)
-                .child(text(t("sidebar.welcome.name")).font(theme::TEXT_L).color(th.text))
+                .child(
+                    text(t("sidebar.welcome.name"))
+                        .font(theme::TEXT_L)
+                        .color(th.text),
+                )
                 .child(parts::words(t("sidebar.welcome.hint"), th.text_2).wrap())
                 .child(parts::field(
                     t("common.name"),

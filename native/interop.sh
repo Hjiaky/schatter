@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The native client and the web client together in one voice channel, where
-# there is no screen: a virtual X display and a window manager (GPUI draws
+# there is no screen: a virtual X display and a window manager (the window is drawn
 # only once it is told its window is shown), a headless Chromium for the web
 # client. Builds what is missing, then runs interop.mjs. Screenshots of both
 # sides and the logs go to the directory given, if one is.

@@ -9,8 +9,9 @@ talks to the same servers. Version **0.1.0**. What it does and does not do yet i
 
 ![The native client watching a screen shared from a browser](screenshot.png)
 
-It is a window (GPUI) on [`schatter-core`](../core), which does the
-talking to the server, and five small crates of its own. The words come
+It is a window (drawn with [Rune](https://github.com/anomalyco/rune)) on
+[`schatter-core`](../core), which does the talking to the server, and four
+small crates of its own. The words come
 from the web client (`client/src/locales`, read at build time, with
 `locales/` for what only this program says), and so do the icons and the
 emoji list.
@@ -20,7 +21,6 @@ emoji list.
 | `src/` | the program: `ui.rs` and `ui/` the window (one file per part of the web client: rail, sidebar, chat, members, screens, dialogs, settings, soundboard, emoji), `net.rs` the thread with the connections, the call and the media, `fetch.rs` pictures, files and uploads, `sounds.rs` the soundboard's sounds, `store.rs` what is kept between runs, `stage.rs` the pictures of watched screens, `desktop.rs` notifications, tray and keys outside the window, `play.rs` a game's panel and invitations (`ui/game.rs` where they are shown), `share_sound.rs` the sound of a shared screen (Linux) |
 | `crates/audio` | Opus, a mixer with a queue per voice and sound of its own (one after another, or a game's, over each other), echo cancellation (WebRTC's AEC3), the sound card (or none) and the choice of device |
 | `crates/video` | H.264 in and out (OpenH264), a decoder guarded against hostile streams, screen capture: X11 (screen, monitor, window, pointer), Wayland (the desktop's portal and PipeWire), Windows (GDI) |
-| `crates/input` | a text field for GPUI, after GPUI's own example; one line or several |
 | `crates/gate` | what of the microphone is sent: a high-pass, noise suppression (RNNoise, compiled in), a voice gate and a level control; and the made-up sounds it is measured with |
 | `crates/game` | the game host: a game module (WebAssembly) in wasmi on a thread of its own, with fuel, a memory limit and the ends of `docs/design/games-proposal.md` §5.4; signing what a game sends and checking what arrives; the few sounds a game may ask for, made here (`cargo run -p schatter-game --example hear -- pool.wav` writes what a break sounds like); pool, built from `../games/pool`, included as `modules/pool.wasm`. Over the server it is wired to a table (`src/net.rs`), at one window to a loopback |
 
@@ -105,13 +105,24 @@ up yet (the game stops at the first message it missed).
 
 ## This is its own workspace, with a lockfile that matters
 
-`native/` is not part of the workspace at the repository's root. GPUI
-0.2.2 does not build against the newest version of everything: one of its
-dependencies (`xattr` 0.2.3) needs a `libc` that still has `ENOATTR` on
-Linux, and the server (a test dependency here) needs `libc` 0.2.180 or
-newer. `Cargo.lock` holds the versions GPUI was released with and `libc`
-0.2.183, which satisfies both. **Do not run `cargo update` here**; add a
-dependency and check that `libc` stayed where it was.
+`native/` is not part of the workspace at the repository's root: it needs
+system libraries the server does not, and it holds Rune to one commit.
+
+Rune is not released. `Cargo.toml` takes it at one commit of its `dev`
+branch, and with it the eight crates Rune has changed (`[patch.crates-io]`:
+Cargo does not take a dependency's patches, so they are named here, all at
+the same commit). To move to another commit, change every `rev` at once
+and compare the list with `[patch.crates-io]` in Rune's own `Cargo.toml`
+at that commit.
+
+Rune asks for less than it needs of a few crates it shares with this
+program (it is built with its own lockfile), so `Cargo.lock` here decides
+whether it builds. Where it did not, the version Rune needs is named in
+`Cargo.toml` (`image`, `zbus`, and `wayland-client`, which this program
+does not use itself), and Cargo moved the lock there. **Do not run
+`cargo update` here**: it moves everything at once, and what then breaks
+is hard to tell apart. The server (a test dependency here) needs `libc`
+0.2.180 or newer; the lock holds 0.2.183.
 
 ## Checks
 

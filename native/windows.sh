@@ -11,7 +11,7 @@
 #   ./windows.sh
 #
 # What Wine 9 cannot do, and so is not here: draw the program's window
-# (GPUI draws through a DirectComposition swap chain, a stub in Wine), and
+# (not tried since it is drawn with Rune; GPUI's was a stub in Wine), and
 # the screen's sound (Wine refuses WASAPI's loopback with
 # AUDCLNT_E_WRONG_ENDPOINT_TYPE; tests/loopback.rs is for a real Windows).
 set -euo pipefail

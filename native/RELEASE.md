@@ -137,13 +137,12 @@ Nothing the web client does is missing. Where they differ:
 
 ## Known to be wrong
 
-- **GPUI 0.2.2 can panic** when a picture is taken out of its atlas before
-  the frame that uploaded it reached the graphics card (`blade_atlas.rs`,
-  an `unwrap`). Watching a screen replaces a picture many times a second.
-  The window keeps every replaced picture for a few frames before letting
-  it go. Before that, 3 of 16 runs of `interop.sh` with a release build
-  ended in the panic; after it, none of 6 runs that each stopped and
-  started watching 30 times. The cause is in GPUI and is still there.
+- **The window is drawn with Rune, which is not released.** It is taken
+  at one commit (`Cargo.toml`), and Rune takes no pull requests: what is
+  wrong in it is reported there or worked around here. The window was
+  rewritten from GPUI to it after 0.1.0; `e2e.sh` and `interop.sh` pass on
+  it, on a virtual X display with Vulkan on the CPU, and nothing else was
+  tried (see "Not tried" and the lines below).
 - **A person who shares a screen from a debug build** sends about half the
   pictures and makes the other side's encoder work harder. Use `--release`.
 - **Real Main or High profile H.264 with CABAC** (a hardware encoder) was
@@ -198,8 +197,9 @@ On Linux, with the real system services and no person:
 - **On a real desktop, by a person:** a GPU (everything was drawn by
   Vulkan on the CPU), a compositor's own screen-cast backend (it needs a
   GPU), input methods, and keyboards other than the one `xdotool` types.
-- **Windows itself.** Under Wine, the window is not drawn, because GPUI
-  draws through a DirectComposition swap chain, which Wine 9 stubs. The
+- **Windows itself.** The window as Rune draws it was not built for
+  Windows nor started under Wine since the rewrite (the GPUI window was
+  not drawn there). The
   screen's sound (WASAPI's loopback) is refused by Wine; `tests/loopback.rs`
   is for a real Windows. The Windows CI job is written to do the rest on a
   real Windows: start the program and read its window back, then install

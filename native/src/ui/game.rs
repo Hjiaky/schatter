@@ -137,6 +137,8 @@ impl Client {
         self.play_turn = None;
         // The panel is drawn with this change, or was there already.
         tx.focus_when_shown("game-panel", false);
+        self.composer.focused = false;
+        self.game_keys = true;
         tx.wake_after(Duration::ZERO);
         self.rebuild();
     }
@@ -423,10 +425,12 @@ impl Client {
         let picture = play.picture.clone();
         let (view_w, view_h) = picture.as_ref().map_or((1200, 720), |p| p.view);
         let aspect = view_h.max(1) as f32 / view_w.max(1) as f32;
-        // As wide as the tile lets it be, and no taller than the stage's
-        // height leaves, less its padding, the header, the line of status
-        // and the gaps between them.
-        let by_height = (STAGE - 2.0 * S3 - 40.0 - 22.0 - 16.0) / aspect;
+        // As wide as the tile lets it be, and no taller than the web
+        // client makes it (`GamePanel.svelte`): 72 % of the window's
+        // height, less 96 for what stands around it. The window's height
+        // is the root's, known from its first layout on.
+        let window_h = cx.layout_size("schatter").map_or(860.0, |size| size[1]);
+        let by_height = ((window_h * 0.72 - 96.0) / aspect).max(0.0);
         let aim = t("native.game.aim");
         let name = |server: Option<&str>, user: &str| {
             server
@@ -531,6 +535,9 @@ impl Client {
             col()
                 .key("game-panel")
                 .focusable(true)
+                // The window gives the keys to the line to write in when
+                // nobody holds them: it is told that the game does.
+                .on_focus_change(|s: &mut Client, focused, _tx| s.game_keys = focused)
                 .on_key(|s: &mut Client, event: &KeyEvent, tx| {
                     let m = &event.mods;
                     if m.ctrl || m.alt || m.cmd || m.logo {

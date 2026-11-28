@@ -75,7 +75,8 @@ purpose, and what still differs.
   `~/.local/share` (as the desktop app does; an AppImage's own entry is
   inside it, where no desktop looks) and sets `_NET_WM_ICON` for window
   managers of X11. On Windows the icon is in the program's resources
-  (`packaging/windows/schatter.rc`), where GPUI and Explorer take it from.
+  (`packaging/windows/schatter.rc`), where the window and Explorer take it
+  from.
 
 ## Where the native client keeps its own way
 
@@ -102,15 +103,19 @@ or does something the web client cannot:
 
 ## What still differs
 
-- **Colour emoji**: GPUI's font fallback picks DejaVu's outlines for some
-  emoji where Chromium takes Noto Color Emoji; naming that font explicitly
-  draws them in one colour. A fix belongs in the font fallback.
 - **Poke** is not in a member's card yet.
-- **Explanations wrap** a word earlier now and then: GPUI measures the
-  text a little wider than Chromium.
+- **Words explained** have a solid line under them, where the web's is
+  dotted: Rune underlines no other way.
+- **Tooltips** are Rune's own, not the web's `.tip`.
+- **The font** is Inter, which Rune brings, where the web takes the
+  system's; code is in the system's monospace.
+- **Things move**: Rune eases new rows of the chat in and fades what a
+  hover reveals, where the old window and the web cut.
 - **Small offsets**: the start of a channel ("This is where #general
   begins", "Today") stands about 9 px higher; the voice panel is 4 px
   taller; hints have about 1 px more between lines.
+- **A game's table** is as large as the web's (72 % of the window's height
+  less 96, or the tile's width).
 - **Your own reaction** looks the same in both (a tint and an accent ring);
   in the pictures of `compare.sh` only Gus has reacted, so only the web's
   chip wears it.

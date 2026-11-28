@@ -128,8 +128,9 @@ pub fn input(field: El, th: &Theme) -> El {
         .py(10.0)
         .radius(RADIUS_S)
         .fill(th.fill)
-        .border(2.0, transparent())
-        .focus_border(th.accent)
+        // `.input:focus`: the ring shows however the field got the keys.
+        .no_focus_ring()
+        .focus_within_ring(2.0, -2.0, th.accent)
 }
 
 /// The two shadows of `.float`: a ring one pixel wide, and a soft one
@@ -260,7 +261,12 @@ pub fn seg(th: &Theme) -> El {
     row().padding(S1).radius(RADIUS_S).fill(th.fill)
 }
 
-pub fn seg_option(key: impl Into<String>, label: impl Into<String>, chosen: bool, th: &Theme) -> El {
+pub fn seg_option(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    chosen: bool,
+    th: &Theme,
+) -> El {
     let option = row()
         .key(key)
         .role("radio")
@@ -293,11 +299,11 @@ pub fn check(key: impl Into<String>, label: impl Into<String>, on: bool, th: &Th
 /// `check`, its sentence an element: one with a term in it, say.
 pub fn check_with(key: impl Into<String>, label: El, on: bool, th: &Theme) -> El {
     // `.check`: the box and its sentence, which wraps beside it.
-    let mut tick = el()
-        .size(16.0, 16.0)
-        .radius(3.0)
-        .center()
-        .fill(if on { th.accent } else { th.fill });
+    let mut tick =
+        el().size(16.0, 16.0)
+            .radius(3.0)
+            .center()
+            .fill(if on { th.accent } else { th.fill });
     tick = if on {
         tick.child(icon("check", 12.0, th.on_accent))
     } else {
@@ -318,11 +324,7 @@ pub fn check_with(key: impl Into<String>, label: El, on: bool, th: &Theme) -> El
 
 /// The quiet line above a group of things in a list.
 pub fn section(label: impl Into<String>, th: &Theme) -> El {
-    row()
-        .px(S2)
-        .pt(S4)
-        .pb(S1)
-        .child(small(label, th.text_3))
+    row().px(S2).pt(S4).pb(S1).child(small(label, th.text_3))
 }
 
 /// A person's picture, or their initials on a colour of their own.

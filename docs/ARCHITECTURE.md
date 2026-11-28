@@ -623,13 +623,14 @@ it checks certificates as a browser does (see Known gaps).
 ## The native client
 
 `native/` is Schatter as a desktop program without a browser inside: a
-GPUI window on the core, in the web client's design and with its features.
-It is a workspace of its own, because GPUI needs system libraries and
-exact versions the server does not (`native/README.md`). It runs on Linux
+window on the core, drawn with Rune (github.com/anomalyco/rune, held to
+one commit), in the web client's design and with its features. It is a
+workspace of its own, because the window needs system libraries and exact
+versions the server does not (`native/README.md`). It runs on Linux
 (X11 and Wayland) and is built for Windows.
 
 ```
-  ui.rs, ui/  the window; a State per server, drawn       (GPUI's thread)
+  ui.rs, ui/  the window; a State per server, drawn       (the window's thread)
      ▲ Update            │ Cmd
      │                   ▼
   net.rs      Sessions, the Call, files, reconnecting      ("net": tokio, one thread)
@@ -639,7 +640,7 @@ exact versions the server does not (`native/README.md`). It runs on Linux
          sound card → gate → Opus   "share": capture → H.264 (+ "share-sound" on Linux)
   desktop.rs: "notify", "notify-clicks", tray, "keys"
 
-  play.rs    a game's panel: input in, newest picture out    (GPUI's thread)
+  play.rs    a game's panel: input in, newest picture out    (the window's thread)
      │ Input, sealed messages  ▲ shapes, events (sounds: to net.rs, played as the tones)
      ▼                         │
   game thread: wasmi, the module in its box, signing and checking
@@ -709,9 +710,9 @@ exact versions the server does not (`native/README.md`). It runs on Linux
   a frame, its NAL units are checked and a stream that announces a picture
   larger than 4096 × 4096 is refused. Colours are read the way the stream
   says (a browser sends a screen in full range and BT.709; read otherwise,
-  everything is darker). A picture that was replaced leaves GPUI's atlas a
-  few frames later, not at once: GPUI 0.2.2 panics on a picture removed
-  before its upload was flushed. Sharing captures the screen, a monitor or
+  everything is darker). Each watched screen is one picture (`stage.rs`)
+  that a decoder sets anew and Rune draws again by itself; the window is
+  woken only when a screen comes, goes or changes its size. Sharing captures the screen, a monitor or
   a window (X11, or GDI on Windows; under Wayland what the desktop's
   portal hands over through PipeWire), at the size, rate and bit rate the
   settings give, the web client's table; a viewer's request makes the next
@@ -811,13 +812,16 @@ It holds to the rules of the core, with these ends of its own:
   at most); `share` while sharing, with `share-links` and `share-sound` on
   Linux, `share-sound` on Windows, and `portal` and `pipewire` under
   Wayland; the sound card's;
-  `notify`, `notify-clicks` and `keys`, and the tray's (ksni); `game`
+  `notify`, `notify-clicks` and `keys`, and the tray's (ksni); `updates`
+  and `asks`, which hand the window what the connection and the desktop
+  say; `game`
   while a game is open; and tokio's
   blocking pool, for decoding pictures and sounds and opening the sound
   card.
 - **Queues:** 1024 updates between the connection and the window (when
   they are not taken, frames wait and the core stops reading: a flood stays
-  at the server's end; levels are dropped first); 16 frames from the media
+  at the server's end; levels are dropped first), of which one at a time is
+  handed to the window and the next only once that one was taken in; 16 frames from the media
   threads, 64 from the network tasks; 8 frames before each decoder; 4
   notifications; requests for pictures and files as above; 256 inputs and
   messages into the game thread and 64 events out of it (dropped when full;
@@ -1267,7 +1271,7 @@ Roughly in order. Each step is usable on its own.
    key, server keys verified directly instead of via certificate
    authorities, a macOS package, mobile apps. A program that loads no
    code from servers and has no browser inside is begun as `native/` (Rust,
-   GPUI; 0.1.0 does what the web client does, in its design, on Linux
+   Rune; 0.1.0 does what the web client does, in its design, on Linux
    and built for Windows); still to come there: push to talk while another
    program is in front, the OS keychain, server keys verified directly
    (Known gap 17), and macOS.

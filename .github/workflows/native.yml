@@ -36,7 +36,7 @@ jobs:
             libpipewire-0.3-dev clang dbus pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils \
             xdg-desktop-portal gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-tools \
             sway grim xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils xvfb openbox xdotool imagemagick mesa-vulkan-drivers
-      # --locked everywhere: GPUI builds only with the versions in native/Cargo.lock.
+      # --locked everywhere: Rune builds only with the versions in native/Cargo.lock.
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
         working-directory: native
       - run: cargo test --workspace --locked
