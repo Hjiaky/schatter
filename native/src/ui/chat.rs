@@ -216,10 +216,21 @@ fn rows_version(rows: &[Row]) -> u64 {
 impl Client {
     /// Opens a channel or conversation of the server looked at.
     pub(super) fn open_channel(&mut self, channel: String, tx: &mut Tx) {
+        self.menu = None;
+        // The one already open: nothing is left and nothing loaded, or a
+        // draft would be put over what is being edited there.
+        if self
+            .active
+            .as_ref()
+            .zip(self.rows_for.as_ref())
+            .is_some_and(|(key, (k, c))| k == key && *c == channel)
+        {
+            self.composer.focused = true;
+            return;
+        }
         self.stash_draft(tx);
         self.select(channel, tx);
         self.load_draft(tx);
-        self.menu = None;
         self.composer.focused = true;
     }
 
@@ -1053,6 +1064,11 @@ impl Client {
             self.rebuild();
             tx.scroll_center_in_instant(LIST, format!("chat-msg-{id}"));
             return;
+        }
+        // The list is made anew, and with it goes what was being edited:
+        // its text is not left in the line to be sent as a new message.
+        if here && self.editing.is_some() {
+            self.stop_editing(tx);
         }
         if let Some(s) = self.server_mut(key) {
             s.selected = Some(channel.to_owned());

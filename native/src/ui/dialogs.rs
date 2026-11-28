@@ -819,12 +819,15 @@ impl Client {
             }
             (Dialog::Moderation(d), Frame::Audit { entries, more }) if d.server == key => {
                 for e in entries.iter().take(200) {
-                    // Each one kept is read as JSON whenever it is drawn.
-                    if e.act.len() <= MAX_AUDIT_ACT
-                        && d.audit.len() < 5000
-                        && !d.audit.iter().any(|a| a.seq == e.seq)
-                    {
-                        d.audit.push(e.clone());
+                    if d.audit.len() < 5000 && !d.audit.iter().any(|a| a.seq == e.seq) {
+                        // Each one kept is read as JSON whenever it is
+                        // drawn: one too long is kept without what it
+                        // says, so that "Older" still gets past it.
+                        let mut kept = e.clone();
+                        if kept.act.len() > MAX_AUDIT_ACT {
+                            kept.act = String::new();
+                        }
+                        d.audit.push(kept);
                     }
                 }
                 d.audit.sort_by_key(|e| std::cmp::Reverse(e.seq));

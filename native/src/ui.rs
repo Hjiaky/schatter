@@ -585,7 +585,7 @@ pub struct Client {
     /// When the clock of [`Client::second`] last struck, and when the wake
     /// asked for it is due.
     ticked: Instant,
-    wake_due: Instant,
+    wake_due: f64,
     /// The microphone's level and whether the gate lets it through, while a
     /// call or a test takes it; whether a test runs; whether it is heard.
     mic: Option<(f32, bool)>,
@@ -743,7 +743,7 @@ impl Client {
             welcome: TextEdit::new(start.name.clone()),
             join: TextEdit::new(""),
             ticked: Instant::now(),
-            wake_due: Instant::now(),
+            wake_due: 0.0,
         };
         if this.prefs.push_to_talk {
             this.send(Cmd::PushToTalk {
@@ -2219,16 +2219,14 @@ pub fn split_code(code: &str) -> (Option<String>, Option<String>) {
     ((!invite.is_empty()).then(|| invite.to_owned()), None)
 }
 
-/// A wake that is due within this counts as come: Rune counts from the
-/// start of its turn, a little before the window looks at the time, and a
-/// wake taken for one still to come would never be asked for again.
-const WAKE_SLACK: Duration = Duration::from_millis(100);
-
 /// In how long the window asks to be woken for its clock, which last struck
 /// at `ticked`: `None` while the wake asked for (`due`) is still to come.
-fn wake_in(now: Instant, due: Instant, ticked: Instant) -> Option<Duration> {
-    (now + WAKE_SLACK >= due)
-        .then(|| Duration::from_secs(1).saturating_sub(now.saturating_duration_since(ticked)))
+/// `clock` and `due` are on Rune's own clock (`Tx::clock`, in seconds),
+/// from which it counts a wake: by any other clock, one that came could be
+/// taken for one still to come, and would never be asked for again.
+fn wake_in(clock: f64, due: f64, since_tick: Duration) -> Option<Duration> {
+    // A thousandth of slack for the sum of two floats.
+    (clock + 0.001 >= due).then(|| Duration::from_secs(1).saturating_sub(since_tick))
 }
 
 /// Whether a frame is about the channel on screen.
@@ -2363,13 +2361,13 @@ impl Client {
             || self.card_poke.as_ref().is_some_and(|(_, f)| f.focused)
             || self.board_pad.as_ref().is_some_and(|(_, f)| f.focused)
             || self.game_keys && self.play.is_some();
-        if self.dialog.is_some() || writing_elsewhere {
+        // Where there is no line to write in yet (no name, no server
+        // that answered), it is owed the keys once there is one.
+        let no_line = self.my_name.trim().is_empty()
+            || !self.active_server().is_some_and(|s| s.state.is_some());
+        if self.dialog.is_some() || writing_elsewhere || no_line {
             self.focused = false;
-        } else if !self.focused
-            && !self.my_name.trim().is_empty()
-            && self.active_server().is_some_and(|s| s.state.is_some())
-            && !self.composer.focused
-        {
+        } else if !self.focused && !self.composer.focused {
             self.composer.focused = true;
             self.focused = true;
             changed = true;
@@ -2383,10 +2381,10 @@ impl Client {
         // Woken for the next second, and asked for once: Rune keeps every
         // wake asked for, so asking at each run would leave the window
         // running at the pace of an animation long after it ended.
-        let now = Instant::now();
-        if let Some(left) = wake_in(now, self.wake_due, self.ticked) {
+        let clock = tx.clock();
+        if let Some(left) = wake_in(clock, self.wake_due, self.ticked.elapsed()) {
             tx.wake_after(left);
-            self.wake_due = now + left;
+            self.wake_due = clock + left.as_secs_f64();
         }
 
         // A screen came, went or changed its size.
@@ -2427,10 +2425,7 @@ impl Client {
         if self.captured(e, tx) {
             return true;
         }
-        if self.prefs.push_to_talk
-            && !tx.key_repeat()
-            && settings::key_base_name(e, tx).as_deref() == Some(self.prefs.ptt_key.as_str())
-        {
+        if self.prefs.push_to_talk && !tx.key_repeat() && self.is_talk_key(e, tx) {
             self.talk(true);
         }
         let m = e.mods;
@@ -2496,13 +2491,20 @@ impl Client {
         true
     }
 
+    /// Whether a key is the one chosen for talking: by the character it
+    /// types alone, or, for a key chosen before keys were named so, by
+    /// what it types as it is pressed (`~` for one chosen with Shift held).
+    fn is_talk_key(&self, e: &KeyEvent, tx: &Tx) -> bool {
+        let chosen = Some(self.prefs.ptt_key.as_str());
+        settings::key_base_name(e, tx).as_deref() == chosen
+            || settings::key_name(&e.key).as_deref() == chosen
+    }
+
     /// A key went up: the one held for talking, if it is that one.
     fn key_up(&mut self, e: &KeyEvent, tx: &Tx) -> bool {
         // By the key's own name, not by what it types: Shift pressed while
         // it is held changes the one and not the other.
-        if self.prefs.push_to_talk
-            && settings::key_base_name(e, tx).as_deref() == Some(self.prefs.ptt_key.as_str())
-        {
+        if self.prefs.push_to_talk && self.is_talk_key(e, tx) {
             self.talk(false);
         }
         false
@@ -2752,24 +2754,21 @@ mod tests {
     #[test]
     fn the_wake_for_the_clock_is_asked_for_once() {
         let second = Duration::from_secs(1);
-        let start = Instant::now();
+        let ms = Duration::from_millis;
         // None asked for yet: for the next second.
-        assert_eq!(wake_in(start, start, start), Some(second));
+        assert_eq!(wake_in(0.0, 0.0, Duration::ZERO), Some(second));
         // One on its way: not again, however often the window runs.
-        let due = start + second;
-        assert_eq!(wake_in(start + Duration::from_millis(16), due, start), None);
-        assert_eq!(
-            wake_in(start + Duration::from_millis(500), due, start),
-            None
-        );
-        // It came, a moment early by the window's own time: for what is
-        // left of the second, so that the clock strikes.
-        let early = due - Duration::from_millis(1);
-        assert_eq!(wake_in(early, due, start), Some(Duration::from_millis(1)));
-        // Late, and the clock struck just now.
-        let late = due + Duration::from_millis(5);
-        assert_eq!(wake_in(late, due, late), Some(second));
-        assert_eq!(wake_in(late, due, start), Some(Duration::ZERO));
+        assert_eq!(wake_in(10.016, 11.0, ms(16)), None);
+        assert_eq!(wake_in(10.5, 11.0, ms(500)), None);
+        // It came: for what is left of the second, so the clock strikes.
+        assert_eq!(wake_in(11.0, 11.0, ms(999)), Some(ms(1)));
+        // Late, and the clock struck just now; or is about to.
+        assert_eq!(wake_in(11.005, 11.0, Duration::ZERO), Some(second));
+        assert_eq!(wake_in(11.005, 11.0, ms(1005)), Some(Duration::ZERO));
+        // Rune's clock stood still through a slow turn (it is the turn's
+        // start): the wake that then comes is still known as come.
+        assert_eq!(wake_in(21.0, 21.0, ms(1400)), Some(Duration::ZERO));
+        assert_eq!(wake_in(f64::NAN, 1.0, Duration::ZERO), None);
     }
 
     #[test]
