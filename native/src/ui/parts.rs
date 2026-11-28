@@ -3,11 +3,13 @@
 //! fields, menus, floats, counts, dots, chips, segmented controls,
 //! swatches, avatars. They read the theme and nothing else; layout is the
 //! caller's.
+//!
+//! In Rune a text says its own size and colour (nothing is inherited from
+//! the element around it), so each part that holds words takes them and
+//! styles them here. What is pressed is told by the caller: every part is
+//! an [`El`] to put `.on_press(..)` on.
 
-use gpui::{
-    AnyElement, App, BoxShadow, Div, ElementId, FontWeight, Hsla, ImageSource, IntoElement,
-    SharedString, Stateful, Styled, div, img, point, prelude::*, px,
-};
+use rune::{Color, Cursor, El, Pixels, Shadow, SurfaceFit, TextStyle, col, el, row, text};
 
 use super::icons::{icon, icon_hover};
 use super::theme::*;
@@ -21,401 +23,367 @@ pub enum Kind {
     Quiet,
 }
 
+/// Words in the middle size, in `colour`.
+pub fn words(label: impl Into<String>, colour: Color) -> El {
+    text(label).font(TEXT_M).color(colour)
+}
+
+/// Words in the small size, in `colour`.
+pub fn small(label: impl Into<String>, colour: Color) -> El {
+    text(label).font(TEXT_S).color(colour)
+}
+
 /// `.btn`: a button with words.
-pub fn btn(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
+pub fn btn(key: impl Into<String>, label: impl Into<String>, kind: Kind, th: &Theme) -> El {
+    btn_sized(key, label, kind, TEXT_M, th).h(H_CONTROL).px(S4)
+}
+
+fn btn_sized(
+    key: impl Into<String>,
+    label: impl Into<String>,
     kind: Kind,
-    cx: &App,
-) -> Stateful<Div> {
-    let th = theme(cx);
+    style: TextStyle,
+    th: &Theme,
+) -> El {
     let (bg, fg, hover_bg, hover_fg) = match kind {
         Kind::Plain => (th.fill, th.text, th.fill_hover, th.text),
         Kind::Primary => (th.accent, th.on_accent, th.accent_strong, th.on_accent),
         Kind::Danger => (th.danger_soft, th.danger, th.danger, th.on_danger),
         Kind::Quiet => (transparent(), th.text_2, th.fill, th.text),
     };
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
+    row()
+        .key(key)
+        .role("button")
+        .focusable(true)
+        .center()
         .gap(S2)
-        .h(H_CONTROL)
-        .px(S4)
-        .rounded(RADIUS_S)
-        .bg(bg)
-        .text_color(fg)
-        .cursor_pointer()
-        .whitespace_nowrap()
-        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-        .child(label.into())
+        .radius(RADIUS_S)
+        .fill(bg)
+        .hover_fill(hover_bg)
+        .hover_group()
+        .cursor(Cursor::Pointer)
+        .child(
+            text(label)
+                .font(style)
+                .color(fg)
+                .group_color(hover_fg)
+                .nowrap(),
+        )
 }
 
 /// A smaller `.btn`, for rows of controls.
-pub fn small_btn(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    kind: Kind,
-    cx: &App,
-) -> Stateful<Div> {
-    btn(id, label, kind, cx).h(H_SMALL).px(S3).text_size(FS_S)
+pub fn small_btn(key: impl Into<String>, label: impl Into<String>, kind: Kind, th: &Theme) -> El {
+    btn_sized(key, label, kind, TEXT_S, th).h(H_SMALL).px(S3)
 }
 
 /// `.icon-btn`: an icon that is a button; `on` marks it red (muted).
-pub fn icon_btn(id: impl Into<ElementId>, name: &'static str, on: bool, cx: &App) -> Stateful<Div> {
-    let th = theme(cx);
-    icon_btn_c(id, name, if on { th.danger } else { th.text_3 }, cx)
+pub fn icon_btn(key: impl Into<String>, name: &str, on: bool, th: &Theme) -> El {
+    icon_btn_c(key, name, if on { th.danger } else { th.text_3 }, th)
 }
 
 /// `.icon-btn` in a colour of its own.
-pub fn icon_btn_c(
-    id: impl Into<ElementId>,
-    name: &'static str,
-    colour: Hsla,
-    cx: &App,
-) -> Stateful<Div> {
-    let th = theme(cx);
-    let (fill, text) = (th.fill, th.text);
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(H_ICON)
-        .rounded(RADIUS_S)
-        .cursor_pointer()
-        .group("icon-btn")
-        .hover(move |s| s.bg(fill).text_color(text))
-        .child(icon_hover(name, px(18.), colour, "icon-btn", text))
+pub fn icon_btn_c(key: impl Into<String>, name: &str, colour: Color, th: &Theme) -> El {
+    el().key(key)
+        .role("button")
+        .focusable(true)
+        .center()
+        .size(H_ICON, H_ICON)
+        .radius(RADIUS_S)
+        .hover_fill(th.fill)
+        .hover_group()
+        .cursor(Cursor::Pointer)
+        .child(icon_hover(name, 18.0, colour, th.text))
 }
 
 /// `.field` with `.label`: words above what they name.
-pub fn field(label: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> Div {
-    field_with(label.into(), control, cx)
+pub fn field(label: impl Into<String>, control: El, th: &Theme) -> El {
+    field_with(small(label, th.text_3), control)
 }
 
 /// `field`, its label an element: a term, say.
-pub fn field_with(label: impl IntoElement, control: impl IntoElement, cx: &App) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(S2)
-        .child(
-            div()
-                .text_size(FS_S)
-                .text_color(theme(cx).text_3)
-                .child(label),
-        )
-        .child(control)
+pub fn field_with(label: El, control: El) -> El {
+    col().gap(S2).child(label).child(control)
 }
 
 /// `.hint`.
-pub fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .text_size(FS_S)
-        .text_color(theme(cx).text_3)
-        .child(text.into())
+pub fn hint(label: impl Into<String>, th: &Theme) -> El {
+    small(label, th.text_3).wrap()
 }
 
 /// `.error-text`.
-pub fn error_text(text: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .text_size(FS_S)
-        .text_color(theme(cx).danger)
-        .child(text.into())
+pub fn error_text(label: impl Into<String>, th: &Theme) -> El {
+    small(label, th.danger).wrap()
 }
 
-/// The box around a text field (`.input`); the field itself is the
-/// caller's entity.
-pub fn input_box(focused: bool, cx: &App) -> Div {
-    let th = theme(cx);
-    div()
+/// A text field as `.input` is: on the tone of a control, with a ring in
+/// the accent while it has the keys. `field` is a `text_input(..)`; its
+/// `.on_edit(..)` and the rest are the caller's.
+pub fn input(field: El, th: &Theme) -> El {
+    field
+        .color(th.text)
+        .selection_color(th.accent_soft)
         .w_full()
         .min_h(H_CONTROL)
         .px(S3)
-        .flex()
-        .items_center()
-        .rounded(RADIUS_S)
-        .bg(th.fill)
-        .border_2()
-        .border_color(if focused { th.accent } else { transparent() })
-        .overflow_hidden()
+        .py(10.0)
+        .radius(RADIUS_S)
+        .fill(th.fill)
+        .border(2.0, transparent())
+        .focus_border(th.accent)
+}
+
+/// The two shadows of `.float`: a ring one pixel wide, and a soft one
+/// below.
+fn lifted(e: El, th: &Theme) -> El {
+    e.box_shadow(Shadow {
+        spread: 1.0,
+        color: th.ring,
+        ..Shadow::default()
+    })
+    .box_shadow(Shadow {
+        y: 8.0,
+        blur: 32.0,
+        color: th.shadow,
+        ..Shadow::default()
+    })
 }
 
 /// `.float`: one corner, a ring and a shadow. `ground`: stands on the main
 /// surface (a dialog, the emoji picker); else on the tone of a control.
-pub fn float(ground: bool, cx: &App) -> Div {
-    let th = theme(cx);
-    div()
-        .rounded(RADIUS)
-        .bg(if ground { th.surface } else { th.fill })
-        .shadow(vec![
-            BoxShadow {
-                color: th.ring,
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(0.),
-                spread_radius: px(1.),
-            },
-            BoxShadow {
-                color: th.shadow,
-                offset: point(px(0.), px(8.)),
-                blur_radius: px(32.),
-                spread_radius: px(0.),
-            },
-        ])
+pub fn float(ground: bool, th: &Theme) -> El {
+    lifted(
+        col()
+            .radius(RADIUS)
+            .fill(if ground { th.surface } else { th.fill }),
+        th,
+    )
 }
 
 /// `.toolbar`: icon buttons that belong together, on one piece of ground
 /// held by a hairline.
-pub fn toolbar(cx: &App) -> Div {
-    let th = theme(cx);
-    div()
-        .flex()
-        .rounded(RADIUS_S)
-        .bg(th.fill)
-        .shadow(vec![BoxShadow {
-            color: th.ring,
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(1.),
-        }])
+pub fn toolbar(th: &Theme) -> El {
+    row().radius(RADIUS_S).fill(th.fill).box_shadow(Shadow {
+        spread: 1.0,
+        color: th.ring,
+        ..Shadow::default()
+    })
 }
 
 /// `.popover`: a menu.
-pub fn popover(cx: &App) -> Div {
-    float(false, cx).min_w(px(208.)).p(S2).flex().flex_col()
+pub fn popover(th: &Theme) -> El {
+    float(false, th).role("menu").min_w(208.0).padding(S2)
 }
 
 /// `.menu-item`.
 pub fn menu_item(
-    id: impl Into<ElementId>,
-    icon_name: Option<&'static str>,
-    label: impl Into<SharedString>,
+    key: impl Into<String>,
+    icon_name: Option<&str>,
+    label: impl Into<String>,
     danger: bool,
-    cx: &App,
-) -> Stateful<Div> {
-    let th = theme(cx);
-    let (hover, text) = (th.fill_hover, if danger { th.danger } else { th.text });
-    div()
-        .id(id)
-        .flex()
-        .items_center()
+    th: &Theme,
+) -> El {
+    let rest = if danger { th.danger } else { th.text_2 };
+    let lit = if danger { th.danger } else { th.text };
+    let mut item = row()
+        .key(key)
+        .role("menuitem")
+        .focusable(true)
+        .center_y()
         .gap(S3)
         .w_full()
         .min_h(H_ROW)
         .px(S3)
-        .rounded(RADIUS_S)
-        .cursor_pointer()
-        .text_color(if danger { th.danger } else { th.text_2 })
-        .hover(move |s| s.bg(hover).text_color(text))
-        .children(icon_name.map(|n| icon(n, px(18.), if danger { th.danger } else { th.text_2 })))
-        .child(label.into())
+        .radius(RADIUS_S)
+        .hover_fill(th.fill_hover)
+        .hover_group()
+        .cursor(Cursor::Pointer);
+    if let Some(name) = icon_name {
+        item = item.child(icon_hover(name, 18.0, rest, lit));
+    }
+    item.child(text(label).font(TEXT_M).color(rest).group_color(lit))
 }
 
 /// `.count`: unread mentions.
-pub fn count(n: u32, cx: &App) -> Div {
-    let th = theme(cx);
-    div()
-        .flex_none()
+pub fn count(n: u32, th: &Theme) -> El {
+    let label = if n > 99 {
+        "99+".to_owned()
+    } else {
+        n.to_string()
+    };
+    row()
         .min_w(H_COUNT)
         .h(H_COUNT)
-        .px(px(5.))
-        .rounded_full()
-        .text_size(FS_S)
-        .line_height(H_COUNT)
-        .flex()
-        .justify_center()
-        .text_color(th.on_accent)
-        .bg(th.accent)
-        .child(SharedString::from(if n > 99 {
-            "99+".to_owned()
-        } else {
-            n.to_string()
-        }))
+        .px(5.0)
+        .radius(H_COUNT / 2.0)
+        .center()
+        .fill(th.accent)
+        .child(
+            text(label)
+                .font(TEXT_S.lh(H_COUNT))
+                .color(th.on_accent)
+                .nowrap(),
+        )
 }
 
 /// `.dot`: something new, without a number.
-pub fn dot(cx: &App) -> Div {
-    div()
-        .flex_none()
-        .size(px(6.))
-        .rounded_full()
-        .bg(theme(cx).accent)
+pub fn dot(th: &Theme) -> El {
+    el().size(6.0, 6.0).radius(3.0).fill(th.accent)
 }
 
 /// `.swatch`: a colour somebody chose.
-pub fn swatch(colour: Option<Hsla>, small: bool, cx: &App) -> Div {
-    let size = if small { px(8.) } else { px(14.) };
-    div()
-        .flex_none()
-        .size(size)
-        .rounded_full()
-        .bg(colour.unwrap_or(theme(cx).text_3))
+pub fn swatch(colour: Option<Color>, small: bool, th: &Theme) -> El {
+    let size = if small { 8.0 } else { 14.0 };
+    el().size(size, size)
+        .radius(size / 2.0)
+        .fill(colour.unwrap_or(th.text_3))
 }
 
-/// `.chip`: a reaction; `pressed` when it is one's own.
-pub fn chip(id: impl Into<ElementId>, pressed: bool, cx: &App) -> Stateful<Div> {
-    let th = theme(cx);
-    let hover = if pressed { th.chip_on } else { th.fill_hover };
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
+/// `.chip`: a reaction; `pressed` when it is one's own. What it shows is
+/// the caller's.
+pub fn chip(key: impl Into<String>, pressed: bool, th: &Theme) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .center_y()
         .gap(S1)
         .h(H_CHIP)
         .px(S2)
-        .rounded_full()
-        .cursor_pointer()
-        .bg(if pressed { th.chip_on } else { th.fill })
-        .border_1()
-        .border_color(if pressed { th.accent } else { transparent() })
-        .hover(move |s| s.bg(hover))
+        .radius(H_CHIP / 2.0)
+        .cursor(Cursor::Pointer)
+        .fill(if pressed { th.chip_on } else { th.fill })
+        .hover_fill(if pressed { th.chip_on } else { th.fill_hover })
+        .border(1.0, if pressed { th.accent } else { transparent() })
 }
 
-/// `.seg`: one of a few, all in view. Each option is (id, label, chosen).
-pub fn seg(cx: &App) -> Div {
-    div().flex().p(S1).rounded(RADIUS_S).bg(theme(cx).fill)
+/// `.seg`: one of a few, all in view. Its children are [`seg_option`]s.
+pub fn seg(th: &Theme) -> El {
+    row().padding(S1).radius(RADIUS_S).fill(th.fill)
 }
 
-pub fn seg_option(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    chosen: bool,
-    cx: &App,
-) -> Stateful<Div> {
-    let th = theme(cx);
-    let hover = th.fill_hover;
-    div()
-        .id(id)
-        .flex_1()
+pub fn seg_option(key: impl Into<String>, label: impl Into<String>, chosen: bool, th: &Theme) -> El {
+    let option = row()
+        .key(key)
+        .role("radio")
+        .checked(chosen)
+        .focusable(true)
+        .grow(1.0)
         .h(H_ICON)
         .px(S3)
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(RADIUS_XS)
-        .cursor_pointer()
-        .whitespace_nowrap()
-        .text_color(if chosen { th.text } else { th.text_2 })
-        .when(chosen, |d| d.bg(th.surface))
-        .when(!chosen, move |d| d.hover(move |s| s.bg(hover)))
-        .child(label.into())
+        .center()
+        .radius(RADIUS_XS)
+        .cursor(Cursor::Pointer)
+        .child(
+            text(label)
+                .font(TEXT_M)
+                .color(if chosen { th.text } else { th.text_2 })
+                .nowrap(),
+        );
+    if chosen {
+        option.fill(th.surface)
+    } else {
+        option.hover_fill(th.fill_hover)
+    }
 }
 
 /// A switch with words: a box that is ticked or not.
-pub fn check(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    on: bool,
-    cx: &App,
-) -> Stateful<Div> {
-    check_with(id, label.into(), on, cx)
+pub fn check(key: impl Into<String>, label: impl Into<String>, on: bool, th: &Theme) -> El {
+    check_with(key, words(label, th.text_2).wrap(), on, th)
 }
 
 /// `check`, its sentence an element: one with a term in it, say.
-pub fn check_with(
-    id: impl Into<ElementId>,
-    label: impl IntoElement,
-    on: bool,
-    cx: &App,
-) -> Stateful<Div> {
-    let th = theme(cx);
+pub fn check_with(key: impl Into<String>, label: El, on: bool, th: &Theme) -> El {
     // `.check`: the box and its sentence, which wraps beside it.
-    div()
-        .id(id)
-        .flex()
-        .items_center()
+    let mut tick = el()
+        .size(16.0, 16.0)
+        .radius(3.0)
+        .center()
+        .fill(if on { th.accent } else { th.fill });
+    tick = if on {
+        tick.child(icon("check", 12.0, th.on_accent))
+    } else {
+        tick.border(1.0, th.text_3)
+    };
+    row()
+        .key(key)
+        .role("checkbox")
+        .checked(on)
+        .focusable(true)
+        .center_y()
         .gap(S3)
         .min_h(H_ICON)
-        .text_color(th.text_2)
-        .cursor_pointer()
-        .child(
-            div()
-                .size(px(16.))
-                .flex_none()
-                .rounded(px(3.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(if on { th.accent } else { th.fill })
-                .when(!on, |d| d.border_1().border_color(th.text_3))
-                .text_color(th.on_accent)
-                .when(on, |d| d.child(icon("check", px(12.), th.on_accent))),
-        )
-        .child(div().flex_1().min_w_0().child(label))
+        .cursor(Cursor::Pointer)
+        .child(tick)
+        .child(row().grow(1.0).min_w(0.0).child(label.grow(1.0).shrink()))
 }
 
 /// The quiet line above a group of things in a list.
-pub fn section(label: impl Into<SharedString>, cx: &App) -> Div {
-    div()
+pub fn section(label: impl Into<String>, th: &Theme) -> El {
+    row()
         .px(S2)
         .pt(S4)
         .pb(S1)
-        .text_size(FS_S)
-        .text_color(theme(cx).text_3)
-        .child(label.into())
+        .child(small(label, th.text_3))
 }
 
 /// A person's picture, or their initials on a colour of their own.
 pub struct Face<'a> {
     pub user: &'a str,
     pub name: &'a str,
-    pub picture: Option<ImageSource>,
-    pub size: gpui::Pixels,
+    pub picture: Option<Pixels>,
+    pub size: f32,
     pub online: bool,
     pub speaking: bool,
 }
 
-pub fn avatar(face: Face<'_>, cx: &App) -> AnyElement {
-    let th = theme(cx);
+pub fn avatar(face: Face<'_>, th: &Theme) -> El {
     let size = face.size;
-    let base = div()
-        .size(size)
-        .flex_none()
-        .rounded_full()
-        .overflow_hidden()
-        .when(!face.online, |d| d.opacity(0.45));
-    let base = match face.picture {
-        Some(picture) => base.child(img(picture).size_full().rounded_full()),
-        None => base
-            .bg(person(face.user))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(th.on_media)
-            .font_weight(FontWeight::MEDIUM)
-            .whitespace_nowrap()
-            .child(SharedString::from(if th.faces {
-                face_of(face.user, face.speaking)
-            } else {
-                initials(face.name)
-            }))
+    let mut base = el().size(size, size).radius(size / 2.0);
+    if !face.online {
+        base = base.opacity(0.45);
+    }
+    let base = match &face.picture {
+        Some(picture) => base.pixels_fit(picture, SurfaceFit::Fill),
+        None => {
             // `.face`: three signs need a little less room than two letters.
-            .text_size((size * 0.38).max(px(10.)).round() * if th.faces { 0.9 } else { 1.0 }),
-    };
-    // Speaking: a ring in the accent, two pixels outside the picture.
-    div()
-        .relative()
-        .size(size)
-        .flex_none()
-        .child(base)
-        .when(face.speaking, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .top(px(-4.))
-                    .left(px(-4.))
-                    .size(size + px(8.))
-                    .rounded_full()
-                    .border_2()
-                    .border_color(th.accent),
+            let scale = if th.faces { 0.9 } else { 1.0 };
+            let type_size = (size * 0.38).max(10.0).round() * scale;
+            base.fill(person(face.user)).center().child(
+                text(if th.faces {
+                    face_of(face.user, face.speaking)
+                } else {
+                    initials(face.name)
+                })
+                .font(TextStyle::new(type_size, MEDIUM))
+                .color(th.on_media)
+                .nowrap(),
             )
-        })
-        .into_any_element()
+        }
+    };
+    let mut holder = el().size(size, size).child(base);
+    if face.speaking {
+        // Speaking: a ring in the accent, two pixels outside the picture.
+        holder = holder.child(
+            el().absolute(-4.0, -4.0)
+                .size(size + 8.0, size + 8.0)
+                .radius(size / 2.0 + 4.0)
+                .border(2.0, th.accent),
+        );
+    }
+    holder
+}
+
+/// Cuts what a field holds to `max` characters, as the fields did that
+/// took a length: call it where a field says it changed
+/// (`.on_input_change(..)`). Says whether it cut.
+pub fn cap(edit: &mut rune::TextEdit, max: usize) -> bool {
+    match edit.text.char_indices().nth(max) {
+        Some((at, _)) => {
+            let kept = edit.text[..at].to_owned();
+            edit.replace_text(kept);
+            true
+        }
+        None => false,
+    }
 }
 
 /// The first letters of the first two words of a name.
@@ -432,36 +400,19 @@ pub fn initials(name: &str) -> String {
     out
 }
 
-pub fn transparent() -> Hsla {
-    gpui::hsla(0., 0., 0., 0.)
-}
-
-/// A tooltip: a small float with words.
-pub struct Tip(pub SharedString);
-
-impl gpui::Render for Tip {
-    fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        // As `.tip`: on the fill, where it stands out from a dialog.
-        float(false, cx)
-            .px(S3)
-            .py(S2)
-            .max_w(px(288.))
-            .text_size(FS_S)
-            .line_height(px(19.))
-            .text_color(theme(cx).text)
-            .child(self.0.clone())
-    }
-}
-
-/// A tooltip for `.tooltip(…)`.
-pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut gpui::Window, &mut App) -> gpui::AnyView {
-    let text = text.into();
-    move |_, cx| cx.new(|_| Tip(text.clone())).into()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_field_is_cut_to_its_length_between_characters() {
+        let mut edit = rune::TextEdit::new("aé🎉b");
+        assert!(!cap(&mut edit, 4));
+        assert!(cap(&mut edit, 3));
+        assert_eq!(edit.text, "aé🎉");
+        assert!(cap(&mut edit, 0));
+        assert_eq!(edit.text, "");
+    }
 
     #[test]
     fn initials_of_any_name() {

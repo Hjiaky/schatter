@@ -2,11 +2,10 @@
 //! messages, look, about. What is set here is this device's, kept in
 //! `settings.json`; the name and the picture go to every server.
 
-use gpui::{
-    AnyElement, Context, Entity, Focusable, IntoElement, SharedString, Window, div, prelude::*, px,
-    relative,
+use rune::{
+    Align, Cursor, Cx, El, FileDialogOptions, KeyEvent, ScrollSpec, Shadow, TextEdit, Tx, col, el,
+    row, text, text_input,
 };
-use schatter_input::{InputEvent, TextInput};
 
 use super::i18n::{LOCALES, t, tp};
 use super::parts::{self, Kind};
@@ -27,7 +26,7 @@ pub enum Tab {
 
 pub struct SettingsDialog {
     pub tab: Tab,
-    pub name: Entity<TextInput>,
+    pub name: TextEdit,
     /// Waiting for the key to use for push to talk.
     pub capturing: bool,
     /// Waiting for a key that works in other programs: for mute (false)
@@ -38,21 +37,10 @@ pub struct SettingsDialog {
 }
 
 impl SettingsDialog {
-    pub fn new(client: &mut Client, window: &mut Window, cx: &mut Context<Client>) -> Self {
-        let name = cx.new(|cx| TextInput::new(cx, t("common.name")).with_max_len(32));
-        let current = client.my_name.clone();
-        name.update(cx, |f, cx| f.set_text(&current, cx));
-        cx.subscribe_in(&name, window, |this, _, e: &InputEvent, _, cx| {
-            if let InputEvent::Submit(text) = e {
-                this.rename(text.clone(), cx);
-            }
-            // Save shows once the name differs.
-            cx.notify();
-        })
-        .detach();
+    pub fn new(client: &Client) -> Self {
         Self {
             tab: Tab::Profile,
-            name,
+            name: TextEdit::new(client.my_name.clone()),
             capturing: false,
             capturing_global: None,
             refused: Vec::new(),
@@ -67,8 +55,53 @@ pub enum PictureFor {
     Server(Key),
 }
 
+/// A key as the settings name it (`prefs.ptt_key`): in small letters, as
+/// they were always kept ("f8", "space", "a", "`"). `None` for what is no
+/// key to hold: a modifier alone, a media key.
+pub fn key_name(key: &rune::Key) -> Option<String> {
+    use rune::Key as K;
+    let of_char = |c: char| match c {
+        ' ' => "space".to_owned(),
+        c => c.to_lowercase().collect(),
+    };
+    Some(match key {
+        K::Text(typed) => {
+            let mut chars = typed.chars();
+            let (Some(c), None) = (chars.next(), chars.next()) else {
+                return None;
+            };
+            of_char(c)
+        }
+        K::Command(c) => of_char(*c),
+        K::Function(n) => format!("f{n}"),
+        K::Enter => "enter".into(),
+        K::Backspace => "backspace".into(),
+        K::Delete => "delete".into(),
+        K::Left => "left".into(),
+        K::Right => "right".into(),
+        K::Up => "up".into(),
+        K::Down => "down".into(),
+        K::Home => "home".into(),
+        K::End => "end".into(),
+        K::PageUp => "pageup".into(),
+        K::PageDown => "pagedown".into(),
+        K::Insert => "insert".into(),
+        K::Escape => "escape".into(),
+        K::Tab => "tab".into(),
+        _ => return None,
+    })
+}
+
+/// The settings dialog that is open, for a handler.
+fn settings(s: &mut Client) -> Option<&mut SettingsDialog> {
+    match &mut s.dialog {
+        Some(Dialog::Settings(d)) => Some(d),
+        _ => None,
+    }
+}
+
 impl Client {
-    fn rename(&mut self, name: String, cx: &mut Context<Self>) {
+    fn rename(&mut self, name: String, _tx: &mut Tx) {
         let name = name.trim().to_owned();
         if name.is_empty() {
             return;
@@ -76,18 +109,11 @@ impl Client {
         self.my_name = name.clone();
         self.send(Cmd::SetName(name));
         self.say_notice(t("common.done"));
-        cx.notify();
     }
 
     /// Asks for a picture, makes it fit (a square for a person, the
     /// shape it has for a server), and sends it.
-    pub(super) fn choose_picture(&mut self, whose: PictureFor, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
+    pub(super) fn choose_picture(&mut self, whose: PictureFor, tx: &mut Tx) {
         let limit = match &whose {
             PictureFor::Me => self
                 .servers
@@ -103,20 +129,17 @@ impl Client {
                     (st.server.limits.avatar, st.server.limits.avatar_side)
                 }),
         };
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let square = matches!(whose, PictureFor::Me);
-            let made = cx
-                .background_executor()
-                .spawn(async move { prepare_picture(&path, square, limit.0, limit.1) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                match made {
+        tx.open_file(
+            FileDialogOptions::default(),
+            move |this: &mut Client, picked, _tx| {
+                let Ok(Some(path)) = picked else {
+                    return;
+                };
+                let square = matches!(whose, PictureFor::Me);
+                // shortcut: made ready here, where the window waits for it
+                // (a file of at most 32 MB); on a thread of its own once
+                // the window has a way to hear from one.
+                match prepare_picture(&path, square, limit.0, limit.1) {
                     Ok(data) => match &whose {
                         PictureFor::Me => this.send(Cmd::SetAvatar(Some(data))),
                         PictureFor::Server(key) => {
@@ -130,14 +153,12 @@ impl Client {
                     },
                     Err(why) => this.say_notice(why),
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     /// Writes the identity to a file the web client can import.
-    fn export_identity(&mut self, cx: &mut Context<Self>) {
+    fn export_identity(&mut self, tx: &mut Tx) {
         let Ok(identity) = self.store.identity("") else {
             return;
         };
@@ -145,45 +166,38 @@ impl Client {
         let dir = std::env::var_os("HOME")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
-        let picked = cx.prompt_for_new_path(&dir, Some(&name));
         let text = identity.export();
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = picked.await else {
-                return;
-            };
-            let written = crate::store::write_private(&path, text.as_bytes());
-            let _ = this.update(cx, |this, cx| {
-                if let Err(e) = written {
+        tx.save_file(
+            FileDialogOptions {
+                directory: Some(dir),
+                file_name: Some(name),
+                ..FileDialogOptions::default()
+            },
+            move |this: &mut Client, picked, _tx| {
+                let Ok(Some(path)) = picked else {
+                    return;
+                };
+                if let Err(e) = crate::store::write_private(&path, text.as_bytes()) {
                     this.say_notice(e);
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     /// Takes an identity from a file (the web client's), and is that
     /// person from now on, on every server.
-    fn import_identity(&mut self, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
+    fn import_identity(&mut self, tx: &mut Tx) {
         let name = self.my_name.clone();
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let read = std::fs::metadata(&path)
-                .ok()
-                .filter(|m| m.len() <= 64 * 1024)
-                .and_then(|_| std::fs::read_to_string(&path).ok());
-            let _ = this.update(cx, |this, cx| {
+        tx.open_file(
+            FileDialogOptions::default(),
+            move |this: &mut Client, picked, _tx| {
+                let Ok(Some(path)) = picked else {
+                    return;
+                };
+                let read = std::fs::metadata(&path)
+                    .ok()
+                    .filter(|m| m.len() <= 64 * 1024)
+                    .and_then(|_| std::fs::read_to_string(&path).ok());
                 let Some(text) = read else {
                     this.say_notice(t("core.identity.notFile"));
                     return;
@@ -204,21 +218,15 @@ impl Client {
                     }
                     Err(_) => this.say_notice(t("core.identity.damaged")),
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+            },
+        );
     }
 
-    pub(super) fn settings_view(
-        &mut self,
-        d: &SettingsDialog,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn settings_view(&self, d: &SettingsDialog, cx: &mut Cx<Client>) -> El {
+        let th = &self.th;
         // `.seg.nav`: the pages on one piece of ground, the open one on the
         // surface.
-        let mut tabs = parts::seg(cx).flex_col().w(px(168.)).flex_none();
+        let mut tabs = col().padding(S1).radius(RADIUS_S).fill(th.fill).w(168.0);
         for (tab, key) in [
             (Tab::Profile, "settings.tab.profile"),
             (Tab::Voice, "settings.tab.voice"),
@@ -228,74 +236,50 @@ impl Client {
             (Tab::About, "settings.tab.about"),
         ] {
             tabs = tabs.child(
-                parts::seg_option(
-                    SharedString::from(format!("stab-{key}")),
-                    t(key),
-                    d.tab == tab,
-                    cx,
-                )
-                .flex_none()
-                .flex_basis(gpui::Length::Auto)
-                .justify_start()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(Dialog::Settings(d)) = &mut this.dialog {
-                        d.tab = tab;
-                    }
-                    this.term_hover = None;
-                    // The test is seen on the voice page only.
-                    if tab != Tab::Voice && this.mic_testing {
-                        this.end_mic_test();
-                    }
-                    cx.notify();
-                })),
+                // As high as an option is, where there is no room to share.
+                parts::seg_option(format!("set-stab-{key}"), t(key), d.tab == tab, th)
+                    .min_h(H_ICON)
+                    .justify_start()
+                    .on_press(move |this: &mut Client| {
+                        if let Some(d) = settings(this) {
+                            d.tab = tab;
+                        }
+                        this.term_hover = None;
+                        // The test is seen on the voice page only.
+                        if tab != Tab::Voice && this.mic_testing {
+                            this.end_mic_test();
+                        }
+                    }),
             );
         }
         let page = match d.tab {
-            Tab::Profile => self.profile_tab(d, window, cx),
+            Tab::Profile => self.profile_tab(d, cx),
             Tab::Voice => self.voice_tab(d, cx),
             Tab::Screen => self.screen_tab(cx),
             Tab::Messages => self.messages_tab(cx),
-            Tab::Look => self.look_tab(window, cx),
+            Tab::Look => self.look_tab(cx),
             Tab::About => self.about_tab(cx),
         };
-        div()
-            .flex()
-            .flex_col()
+        col()
             .gap(S4)
             .child(self.title(t("settings.title"), cx))
             .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(S5)
-                    .h(px(600.))
-                    .child(tabs)
-                    .child(
-                        div()
-                            .id("settings-page")
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .gap(S5)
-                            .overflow_y_scroll()
-                            .child(page),
-                    ),
+                row().items_start().gap(S5).h(600.0).child(tabs).child(
+                    col()
+                        .key("set-page")
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .h_full()
+                        .gap(S5)
+                        .scroll(ScrollSpec::default())
+                        .child(page),
+                ),
             )
-            .into_any_element()
     }
 
-    fn profile_tab(
-        &mut self,
-        d: &SettingsDialog,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let field = d.name.clone();
-        let focused = field.read(cx).focus_handle(cx).is_focused(window);
+    fn profile_tab(&self, d: &SettingsDialog, cx: &mut Cx<Client>) -> El {
+        let th = &self.th;
         let id = self.me.clone();
-        let th = theme(cx).clone();
         // `shortId`, as the web client writes a key: its first eight
         // signs in two fours.
         let short = format!(
@@ -305,151 +289,139 @@ impl Client {
         );
         let copy = id.clone();
         // Save is offered once the name differs from the one in use.
-        let typed = field.read(cx).text();
-        let changed = !typed.trim().is_empty() && typed.trim() != self.my_name;
+        let typed = d.name.text.trim();
+        let changed = !typed.is_empty() && typed != self.my_name;
         let name = cut(&self.my_name, 32);
-        let picture = self.active.clone().and_then(|key| self.face(&key, &id));
+        let picture = self.active.as_ref().and_then(|key| self.face(key, &id));
         let has_picture = picture.is_some();
-        let section = || div().flex().flex_col().gap(S3);
-        div()
-            .flex()
-            .flex_col()
+        let rename = |this: &mut Client, tx: &mut Tx| {
+            if let Some(name) = settings(this).map(|d| d.name.text.clone()) {
+                this.rename(name, tx);
+            }
+        };
+        let field = parts::input(
+            text_input(&d.name, TEXT_M)
+                .key("set-name")
+                .single_line()
+                .placeholder(t("common.name"), th.text_3)
+                .on_edit(|this: &mut Client| this.edit(|this| settings(this).map(|d| &mut d.name)))
+                .on_input_change(|this: &mut Client, _tx| {
+                    if let Some(d) = settings(this) {
+                        parts::cap(&mut d.name, 32);
+                    }
+                })
+                .on_submit(rename),
+            th,
+        );
+        let mut name_row = row().items_end().gap(S2).child(
+            el().grow(1.0)
+                .min_w(0.0)
+                .child(parts::field(t("common.name"), field, th).grow(1.0)),
+        );
+        if changed {
+            name_row = name_row.child(
+                parts::btn("set-rename", t("common.save"), Kind::Primary, th).on_press_tx(rename),
+            );
+        }
+        let mut face = row()
+            .center_y()
+            .gap(S2)
+            .child(parts::avatar(
+                parts::Face {
+                    user: &id,
+                    name: &name,
+                    picture,
+                    size: 56.0,
+                    online: true,
+                    speaking: false,
+                },
+                th,
+            ))
+            .child(
+                parts::btn(
+                    "set-pic-choose",
+                    t("settings.picture.choose"),
+                    Kind::Plain,
+                    th,
+                )
+                .on_press_tx(|this: &mut Client, tx| this.choose_picture(PictureFor::Me, tx)),
+            );
+        if has_picture {
+            face = face.child(
+                parts::btn("set-pic-remove", t("common.remove"), Kind::Quiet, th)
+                    .on_press(|this: &mut Client| this.send(Cmd::SetAvatar(None))),
+            );
+        }
+        let section = || col().gap(S3);
+        col()
             .gap(S5)
             .child(
                 section()
-                    .child(
-                        div()
-                            .flex()
-                            .items_end()
-                            .gap(S2)
-                            .child(div().flex_1().min_w_0().child(parts::field(
-                                t("common.name"),
-                                parts::input_box(focused, cx).child(field.clone()),
-                                cx,
-                            )))
-                            .when(changed, |d| {
-                                d.child(
-                                    parts::btn("rename", t("common.save"), Kind::Primary, cx)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let name = field.read(cx).text();
-                                            this.rename(name, cx);
-                                        })),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(S2)
-                            .child(parts::avatar(
-                                parts::Face {
-                                    user: &id,
-                                    name: &name,
-                                    picture,
-                                    size: px(56.),
-                                    online: true,
-                                    speaking: false,
-                                },
-                                cx,
-                            ))
-                            .child(
-                                parts::btn(
-                                    "pic-choose",
-                                    t("settings.picture.choose"),
-                                    Kind::Plain,
-                                    cx,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| this.choose_picture(PictureFor::Me, cx),
-                                )),
-                            )
-                            .when(has_picture, |d| {
-                                d.child(
-                                    parts::btn("pic-remove", t("common.remove"), Kind::Quiet, cx)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.send(Cmd::SetAvatar(None));
-                                            cx.notify();
-                                        })),
-                                )
-                            }),
-                    )
-                    .child(parts::hint(t("settings.picture.hint"), cx)),
+                    .child(name_row)
+                    .child(face)
+                    .child(parts::hint(t("settings.picture.hint"), th)),
             )
             .child(
                 section()
+                    .child(parts::words(t("settings.identity.title"), th.text))
                     .child(
-                        div()
-                            .text_color(th.text)
-                            .child(t("settings.identity.title")),
+                        self.term(
+                            "key-term",
+                            &t("settings.identity.about"),
+                            t("settings.identity.keyTip"),
+                            FS_S,
+                            cx,
+                        )
+                        .color(th.text_3)
+                        .wrap(),
                     )
-                    .child(div().text_size(FS_S).text_color(th.text_3).child(self.term(
-                        "key-term",
-                        &t("settings.identity.about"),
-                        t("settings.identity.keyTip"),
-                        FS_S,
-                        cx,
-                    )))
                     .child(
-                        div()
-                            .flex()
+                        row()
                             .items_end()
                             .gap(S2)
                             .child(
-                                div()
-                                    .flex_1()
-                                    .flex()
-                                    .flex_col()
-                                    .text_color(th.text_2)
-                                    .child(div().text_size(FS_S).text_color(th.text_3).child(
+                                col()
+                                    .grow(1.0)
+                                    .child(
                                         self.term(
                                             "pubkey-term",
                                             &t("settings.identity.pubKey"),
                                             t("settings.identity.pubKeyTip"),
                                             FS_S,
                                             cx,
-                                        ),
-                                    ))
-                                    .child(
-                                        div()
-                                            .font_family(th.mono.clone())
-                                            .text_size(FS_S)
-                                            .child(SharedString::from(short)),
-                                    ),
+                                        )
+                                        .color(th.text_3),
+                                    )
+                                    .child(text(short).font(TEXT_S.mono()).color(th.text_2)),
                             )
                             .child(
-                                parts::btn("id-copy", t("common.copy"), Kind::Quiet, cx).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                            copy.clone(),
-                                        ));
+                                parts::btn("set-id-copy", t("common.copy"), Kind::Quiet, th)
+                                    .on_press_tx(move |this: &mut Client, tx| {
+                                        tx.copy(copy.clone());
                                         this.say_notice(t("common.copied"));
-                                        cx.notify();
                                     }),
-                                ),
                             ),
                     )
                     .child(
-                        div()
-                            .flex()
+                        row()
                             .gap(S2)
                             .child(
                                 parts::btn(
-                                    "id-export",
+                                    "set-id-export",
                                     t("settings.identity.export"),
                                     Kind::Plain,
-                                    cx,
+                                    th,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| this.export_identity(cx))),
+                                .on_press_tx(|this: &mut Client, tx| this.export_identity(tx)),
                             )
                             .child(
                                 parts::btn(
-                                    "id-import",
+                                    "set-id-import",
                                     t("settings.identity.import"),
                                     Kind::Plain,
-                                    cx,
+                                    th,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| this.import_identity(cx))),
+                                .on_press_tx(|this: &mut Client, tx| this.import_identity(tx)),
                             ),
                     )
                     // Only here: where the file is, to carry it by hand.
@@ -461,17 +433,17 @@ impl Client {
                                 &self.store.dir().join("identity.json").display().to_string(),
                             )],
                         ),
-                        cx,
+                        th,
                     )),
             )
-            .into_any_element()
     }
 
-    fn voice_tab(&mut self, d: &SettingsDialog, cx: &mut Context<Self>) -> AnyElement {
+    fn voice_tab(&self, d: &SettingsDialog, cx: &mut Cx<Client>) -> El {
         use schatter_gate::{MAX_SENSITIVITY, Mode};
+        let th = &self.th;
         let gate = self.gate;
         let ptt = self.prefs.push_to_talk;
-        let mut modes = parts::seg(cx);
+        let mut modes = parts::seg(th);
         for (label, which) in [
             (t("settings.voice.vad"), 0u8),
             (t("settings.voice.open"), 1),
@@ -483,47 +455,41 @@ impl Client {
                 _ => ptt,
             };
             modes = modes.child(
-                parts::seg_option(
-                    SharedString::from(format!("mode-{which}")),
-                    label,
-                    chosen,
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.prefs.push_to_talk = which == 2;
-                    this.save_prefs();
-                    this.send(Cmd::PushToTalk {
-                        on: which == 2,
-                        held: false,
-                    });
-                    if which < 2 {
-                        let mode = if which == 0 {
-                            Mode::Voice
-                        } else {
-                            Mode::Always
-                        };
-                        this.set_gate(schatter_gate::Settings { mode, ..this.gate });
-                    }
-                    cx.notify();
-                })),
+                parts::seg_option(format!("set-mode-{which}"), label, chosen, th).on_press(
+                    move |this: &mut Client| {
+                        this.prefs.push_to_talk = which == 2;
+                        this.save_prefs();
+                        this.send(Cmd::PushToTalk {
+                            on: which == 2,
+                            held: false,
+                        });
+                        if which < 2 {
+                            let mode = if which == 0 {
+                                Mode::Voice
+                            } else {
+                                Mode::Always
+                            };
+                            this.set_gate(schatter_gate::Settings { mode, ..this.gate });
+                        }
+                    },
+                ),
             );
         }
-        let mut sensitivity = parts::seg(cx);
+        let mut sensitivity = parts::seg(th);
         for n in 0..=MAX_SENSITIVITY {
             sensitivity = sensitivity.child(
                 parts::seg_option(
-                    SharedString::from(format!("sens-{n}")),
+                    format!("set-sens-{n}"),
                     n.to_string(),
                     gate.sensitivity == n,
-                    cx,
+                    th,
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_press(move |this: &mut Client| {
                     this.set_gate(schatter_gate::Settings {
                         sensitivity: n,
                         ..this.gate
                     });
-                    cx.notify();
-                })),
+                }),
             );
         }
         let key_label = if d.capturing {
@@ -532,7 +498,7 @@ impl Client {
             self.prefs.ptt_key.clone()
         };
         let devices = schatter_audio::names();
-        let mut inputs = div().flex().flex_col().gap(S1);
+        let mut inputs = col().gap(S1);
         for (i, name) in std::iter::once(String::new())
             .chain(devices.0.into_iter().take(16))
             .enumerate()
@@ -544,20 +510,19 @@ impl Client {
                 cut(&name, 60)
             };
             inputs = inputs.child(
-                parts::check(SharedString::from(format!("in-{i}")), label, chosen, cx).on_click(
-                    cx.listener(move |this, _, _, cx| {
+                parts::check(format!("set-in-{i}"), label, chosen, th).on_press(
+                    move |this: &mut Client| {
                         this.prefs.input_device = name.clone();
                         this.save_prefs();
                         this.send(Cmd::Devices {
                             input: this.prefs.input_device.clone(),
                             output: this.prefs.output_device.clone(),
                         });
-                        cx.notify();
-                    }),
+                    },
                 ),
             );
         }
-        let mut outputs = div().flex().flex_col().gap(S1);
+        let mut outputs = col().gap(S1);
         for (i, name) in std::iter::once(String::new())
             .chain(devices.1.into_iter().take(16))
             .enumerate()
@@ -569,129 +534,132 @@ impl Client {
                 cut(&name, 60)
             };
             outputs = outputs.child(
-                parts::check(SharedString::from(format!("out-{i}")), label, chosen, cx).on_click(
-                    cx.listener(move |this, _, _, cx| {
+                parts::check(format!("set-out-{i}"), label, chosen, th).on_press(
+                    move |this: &mut Client| {
                         this.prefs.output_device = name.clone();
                         this.save_prefs();
                         this.send(Cmd::Devices {
                             input: this.prefs.input_device.clone(),
                             output: this.prefs.output_device.clone(),
                         });
-                        cx.notify();
-                    }),
+                    },
                 ),
             );
         }
-        div()
-            .flex()
-            .flex_col()
+        let mut page = col()
             .gap(S5)
-            .child(parts::field(t("settings.voice.microphone"), inputs, cx))
-            .child(parts::field(t("native.device.output"), outputs, cx))
-            .child(parts::field(t("settings.voice.othersHearMe"), modes, cx))
-            .when(ptt, |d| {
-                d.child(parts::field(
-                    t("settings.voice.ptt"),
-                    parts::btn("ptt-key", key_label, Kind::Plain, cx).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            if let Some(Dialog::Settings(d)) = &mut this.dialog {
-                                d.capturing = true;
-                            }
-                            cx.notify();
-                        },
-                    )),
-                    cx,
-                ))
-            })
-            .when(!ptt && gate.mode == Mode::Voice, |d| {
-                d.child(parts::field(t("native.gate.sensitivity"), sensitivity, cx))
-            })
-            .child(self.mic_test(cx))
+            .child(parts::field(t("settings.voice.microphone"), inputs, th))
+            .child(parts::field(t("native.device.output"), outputs, th))
+            .child(parts::field(t("settings.voice.othersHearMe"), modes, th));
+        if ptt {
+            page = page.child(parts::field(
+                t("settings.voice.ptt"),
+                parts::btn("set-ptt-key", key_label, Kind::Plain, th)
+                    .on_press(|this: &mut Client| {
+                        if let Some(d) = settings(this) {
+                            d.capturing = true;
+                        }
+                    })
+                    // The button has the keys once it is pressed: the one
+                    // it waits for is not to press it again.
+                    .on_key(|this: &mut Client, e, tx| this.captured(e, tx)),
+                th,
+            ));
+        }
+        if !ptt && gate.mode == Mode::Voice {
+            page = page.child(parts::field(t("native.gate.sensitivity"), sensitivity, th));
+        }
+        page.child(self.mic_test(cx))
             .child(self.global_keys(d, cx))
-            .child(parts::section(t("settings.sound.title"), cx))
+            .child(parts::section(t("settings.sound.title"), th))
             .child(
                 parts::check_with(
-                    "echo",
+                    "set-echo",
                     self.term(
                         "echo-term",
                         &t("settings.sound.echo"),
                         t("settings.sound.echoTip"),
                         FS_M,
                         cx,
-                    ),
+                    )
+                    .color(th.text_2)
+                    .wrap(),
                     self.prefs.echo_cancellation,
-                    cx,
+                    th,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_press(|this: &mut Client| {
                     this.prefs.echo_cancellation = !this.prefs.echo_cancellation;
                     this.save_prefs();
                     this.send(Cmd::EchoCancellation(this.prefs.echo_cancellation));
-                    cx.notify();
-                })),
+                }),
             )
             .child(
                 parts::check_with(
-                    "clean",
+                    "set-clean",
                     self.term(
                         "noise-term",
                         &t("settings.sound.noise"),
                         t("settings.sound.noiseTip"),
                         FS_M,
                         cx,
-                    ),
+                    )
+                    .color(th.text_2)
+                    .wrap(),
                     gate.clean,
-                    cx,
+                    th,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_press(|this: &mut Client| {
                     this.set_gate(schatter_gate::Settings {
                         clean: !this.gate.clean,
                         ..this.gate
                     });
-                    cx.notify();
-                })),
+                }),
             )
             .child(
                 parts::check_with(
-                    "gain",
+                    "set-gain",
                     self.term(
                         "gain-term",
                         &t("settings.sound.gain"),
                         t("settings.sound.gainTip"),
                         FS_M,
                         cx,
-                    ),
+                    )
+                    .color(th.text_2)
+                    .wrap(),
                     gate.level,
-                    cx,
+                    th,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_press(|this: &mut Client| {
                     this.set_gate(schatter_gate::Settings {
                         level: !this.gate.level,
                         ..this.gate
                     });
-                    cx.notify();
-                })),
+                }),
             )
             .child(
                 parts::check(
-                    "join-muted",
+                    "set-join-muted",
                     t("settings.voice.joinMuted"),
                     self.prefs.join_muted,
-                    cx,
+                    th,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_press(|this: &mut Client| {
                     this.prefs.join_muted = !this.prefs.join_muted;
                     this.save_prefs();
-                    cx.notify();
-                })),
+                }),
             )
             .child(
-                parts::check("sounds", t("settings.tones.toggle"), self.prefs.sounds, cx).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.prefs.sounds = !this.prefs.sounds;
-                        this.save_prefs();
-                        cx.notify();
-                    }),
-                ),
+                parts::check(
+                    "set-sounds",
+                    t("settings.tones.toggle"),
+                    self.prefs.sounds,
+                    th,
+                )
+                .on_press(|this: &mut Client| {
+                    this.prefs.sounds = !this.prefs.sounds;
+                    this.save_prefs();
+                }),
             )
             .child(self.volume_row(
                 "cue",
@@ -700,30 +668,31 @@ impl Client {
                 |p, v| p.cue_volume = v,
                 cx,
             ))
-            .into_any_element()
     }
 
     /// The microphone's level as the gate hears it, a test outside a call,
     /// and hearing oneself (`SettingsDialog.svelte`).
-    fn mic_test(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let th = theme(cx).clone();
+    fn mic_test(&self, _cx: &mut Cx<Client>) -> El {
+        let th = &self.th;
         let in_call = self.voice.connected;
         let live = self.mic.filter(|_| self.mic_testing || in_call);
         // -70 dB is the left end, -10 dB the right, as on the web.
         let fill = live.map_or(0.0, |(db, _)| ((db + 70.0) / 60.0).clamp(0.0, 1.0));
         let open = live.is_some_and(|(_, o)| o);
-        let meter = div()
-            .id("mic-meter")
-            .h(px(8.))
+        // It changes many times a second: where the level is, at once.
+        let meter = el()
+            .key("set-mic-meter")
+            .h(8.0)
             .w_full()
-            .rounded(px(4.))
-            .bg(th.fill)
-            .overflow_hidden()
-            .child(div().h_full().w(gpui::relative(fill)).bg(if open {
-                th.accent
-            } else {
-                th.text_3
-            }));
+            .radius(4.0)
+            .fill(th.fill)
+            .clip_rounded(4.0)
+            .instant_changes()
+            .child(
+                el().h_full()
+                    .w_frac(fill)
+                    .fill(if open { th.accent } else { th.text_3 }),
+            );
         let gated = !self.prefs.push_to_talk && self.gate.mode == schatter_gate::Mode::Voice;
         let hint = if live.is_some() && gated {
             t("native.mic.level")
@@ -732,60 +701,53 @@ impl Client {
         } else {
             t("settings.voice.levelIdle")
         };
-        let mut row = div().flex().flex_wrap().items_center().gap(S3);
+        let mut controls = row().flex_wrap().center_y().gap(S3);
         if self.mic_testing {
-            row = row.child(
-                parts::btn("mic-test", t("settings.voice.stopTest"), Kind::Plain, cx).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.end_mic_test();
-                        cx.notify();
-                    }),
-                ),
+            controls = controls.child(
+                parts::btn(
+                    "set-mic-test",
+                    t("settings.voice.stopTest"),
+                    Kind::Plain,
+                    th,
+                )
+                .on_press(|this: &mut Client| this.end_mic_test()),
             );
         } else if !in_call {
-            row = row.child(
-                parts::btn("mic-test", t("settings.voice.test"), Kind::Plain, cx).on_click(
-                    cx.listener(|this, _, _, cx| {
+            controls = controls.child(
+                parts::btn("set-mic-test", t("settings.voice.test"), Kind::Plain, th).on_press(
+                    |this: &mut Client| {
                         this.mic_testing = true;
                         this.send(Cmd::MicTest(true));
-                        cx.notify();
-                    }),
+                    },
                 ),
             );
         }
         let can_monitor = self.mic_testing || in_call;
-        row = row.child(
-            parts::check(
-                "mic-monitor",
-                t("settings.voice.monitor"),
-                self.monitoring,
-                cx,
-            )
-            .when(!can_monitor, |c| c.opacity(0.5).cursor_default())
-            .when(can_monitor, |c| {
-                c.on_click(cx.listener(|this, _, _, cx| {
-                    this.monitoring = !this.monitoring;
-                    this.send(Cmd::Monitor(this.monitoring));
-                    cx.notify();
-                }))
-            }),
+        let monitor = parts::check(
+            "set-mic-monitor",
+            t("settings.voice.monitor"),
+            self.monitoring,
+            th,
         );
-        div()
-            .flex()
-            .flex_col()
+        controls = controls.child(if can_monitor {
+            monitor.on_press(|this: &mut Client| {
+                this.monitoring = !this.monitoring;
+                this.send(Cmd::Monitor(this.monitoring));
+            })
+        } else {
+            monitor.opacity(0.5).cursor(Cursor::Default)
+        });
+        col()
             .gap(S2)
             .child(meter)
-            .child(parts::hint(hint, cx))
-            .child(row)
+            .child(parts::hint(hint, th))
+            .child(controls)
     }
 
     /// Keys that work while another program has the focus: mute, deafen.
-    fn global_keys(
-        &mut self,
-        d: &SettingsDialog,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let mut row = div().flex().flex_col().gap(S2);
+    fn global_keys(&self, d: &SettingsDialog, cx: &mut Cx<Client>) -> El {
+        let th = &self.th;
+        let mut keys = col().gap(S2);
         for (deafen, label, value) in [
             (
                 false,
@@ -808,7 +770,7 @@ impl Client {
                     cx,
                 )
             } else {
-                label.into_any_element()
+                parts::words(label, th.text)
             };
             let waiting = d.capturing_global == Some(deafen);
             let shown = if waiting {
@@ -817,90 +779,81 @@ impl Client {
                 value.clone().unwrap_or_else(|| t("settings.keys.none"))
             };
             let taken = value.as_ref().is_some_and(|v| d.refused.contains(v));
-            row = row.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(S2)
-                    .child(div().w(px(120.)).child(label))
-                    .child(
-                        parts::btn(
-                            SharedString::from(format!("gkey-{deafen}")),
-                            shown,
-                            Kind::Plain,
-                            cx,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(Dialog::Settings(d)) = &mut this.dialog {
+            let mut line = row()
+                .center_y()
+                .gap(S2)
+                .child(el().w(120.0).child(label))
+                .child(
+                    parts::btn(format!("set-gkey-{deafen}"), shown, Kind::Plain, th)
+                        .on_press(move |this: &mut Client| {
+                            if let Some(d) = settings(this) {
                                 d.capturing_global = Some(deafen);
                             }
-                            cx.notify();
-                        })),
+                        })
+                        .on_key(|this: &mut Client, e, tx| this.captured(e, tx)),
+                );
+            if value.is_some() {
+                line = line.child(
+                    parts::btn(
+                        format!("set-gkey-none-{deafen}"),
+                        t("settings.keys.none"),
+                        Kind::Quiet,
+                        th,
                     )
-                    .when(value.is_some(), |r| {
-                        r.child(
-                            parts::btn(
-                                SharedString::from(format!("gkey-none-{deafen}")),
-                                t("settings.keys.none"),
-                                Kind::Quiet,
-                                cx,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if deafen {
-                                        this.prefs.global_deafen = None;
-                                    } else {
-                                        this.prefs.global_mute = None;
-                                    }
-                                    this.save_prefs();
-                                    this.take_keys();
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                    })
-                    .when(taken, |r| {
-                        r.child(parts::error_text(t("settings.keys.taken"), cx))
+                    .on_press(move |this: &mut Client| {
+                        if deafen {
+                            this.prefs.global_deafen = None;
+                        } else {
+                            this.prefs.global_mute = None;
+                        }
+                        this.save_prefs();
+                        this.take_keys();
                     }),
-            );
+                );
+            }
+            if taken {
+                line = line.child(parts::error_text(t("settings.keys.taken"), th));
+            }
+            keys = keys.child(line);
         }
-        parts::field(t("settings.keys.title"), row, cx).child(
-            div()
-                .text_size(FS_S)
-                .text_color(theme(cx).text_3)
-                .child(self.term(
-                    "super-term",
-                    &t("settings.keys.rules"),
-                    t("settings.keys.superTip"),
-                    FS_S,
-                    cx,
-                )),
+        parts::field(t("settings.keys.title"), keys, th).child(
+            self.term(
+                "super-term",
+                &t("settings.keys.rules"),
+                t("settings.keys.superTip"),
+                FS_S,
+                cx,
+            )
+            .color(th.text_3)
+            .wrap(),
         )
     }
 
     /// A key pressed while the settings wait for one.
-    pub(super) fn captured(&mut self, keystroke: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
-        let Some(Dialog::Settings(d)) = &mut self.dialog else {
+    pub(super) fn captured(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        let Some(d) = settings(self) else {
             return false;
         };
         if d.capturing {
+            // A modifier alone is no key to hold: wait on.
+            let Some(name) = key_name(&e.key) else {
+                return true;
+            };
             d.capturing = false;
-            if keystroke.key != "escape" {
-                self.prefs.ptt_key = keystroke.key.clone();
+            if name != "escape" {
+                self.prefs.ptt_key = name;
                 self.save_prefs();
             }
-            cx.notify();
             return true;
         }
         let Some(deafen) = d.capturing_global else {
             return false;
         };
-        if keystroke.key == "escape" {
+        if e.key == rune::Key::Escape {
             d.capturing_global = None;
-            cx.notify();
             return true;
         }
-        let Some(name) = crate::desktop::global_name(keystroke) else {
+        let Some(name) = crate::desktop::global_name(e, tx) else {
             // A key needs Ctrl, Alt or Super, or is F1 to F24: wait on.
             return true;
         };
@@ -912,7 +865,6 @@ impl Client {
         }
         self.save_prefs();
         self.take_keys();
-        cx.notify();
         true
     }
 
@@ -922,53 +874,47 @@ impl Client {
         label: String,
         value: f32,
         set: fn(&mut crate::store::Prefs, f32),
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let mut seg = parts::seg(cx);
+        _cx: &mut Cx<Client>,
+    ) -> El {
+        let th = &self.th;
+        let mut seg = parts::seg(th);
         for step in [0.05f32, 0.2, 0.4, 0.6, 0.8, 1.0] {
             seg = seg.child(
                 parts::seg_option(
-                    SharedString::from(format!("{id}-{step}")),
+                    format!("set-{id}-{step}"),
                     format!("{:.0} %", step * 100.0),
                     (value - step).abs() < 0.01,
-                    cx,
+                    th,
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_press(move |this: &mut Client| {
                     set(&mut this.prefs, step);
                     this.save_prefs();
                     if id == "cue" {
                         this.cue(super::Cue::Join);
                     }
-                    cx.notify();
-                })),
+                }),
             );
         }
-        parts::field(label, seg, cx)
+        parts::field(label, seg, th)
     }
 
-    fn screen_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.prefs.clone();
+    fn screen_tab(&self, cx: &mut Cx<Client>) -> El {
+        let th = &self.th;
+        let p = &self.prefs;
         let choice = |id: &'static str,
                       options: Vec<(String, String)>,
                       chosen: String,
-                      set: fn(&mut crate::store::Prefs, &str),
-                      cx: &mut Context<Self>| {
-            let mut seg = parts::seg(cx).flex_wrap();
+                      set: fn(&mut crate::store::Prefs, &str)| {
+            let mut seg = parts::seg(th).flex_wrap();
             for (value, label) in options {
-                let v = value.clone();
-                seg = seg.child(
-                    parts::seg_option(
-                        SharedString::from(format!("{id}-{value}")),
-                        label,
-                        chosen == value,
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        set(&mut this.prefs, &v);
+                let key = format!("set-{id}-{value}");
+                let picked = chosen == value;
+                seg = seg.child(parts::seg_option(key, label, picked, th).on_press(
+                    move |this: &mut Client| {
+                        set(&mut this.prefs, &value);
                         this.save_prefs();
-                        cx.notify();
-                    })),
-                );
+                    },
+                ));
             }
             seg
         };
@@ -980,7 +926,6 @@ impl Client {
             ],
             p.screen_hint.clone(),
             |p, v| p.screen_hint = v.into(),
-            cx,
         );
         let res = choice(
             "res",
@@ -999,7 +944,6 @@ impl Client {
                 .collect(),
             p.screen_res.clone(),
             |p, v| p.screen_res = v.into(),
-            cx,
         );
         let fps = choice(
             "fps",
@@ -1021,7 +965,6 @@ impl Client {
                     p.screen_fps = n
                 }
             },
-            cx,
         );
         let mbit = choice(
             "mbit",
@@ -1042,10 +985,9 @@ impl Client {
                 .collect(),
             p.screen_mbit.to_string(),
             |p, v| p.screen_mbit = v.parse().unwrap_or(0),
-            cx,
         );
         let targets = schatter_video::capture::targets();
-        let mut targets_list = div().flex().flex_col().gap(S1);
+        let mut targets_list = col().gap(S1);
         for target in targets.into_iter().take(32) {
             use schatter_video::capture::Target;
             let value = target.key();
@@ -1065,25 +1007,18 @@ impl Client {
             };
             let chosen = p.share_target == value;
             targets_list = targets_list.child(
-                parts::check(
-                    SharedString::from(format!("target-{value}")),
-                    cut(&label, 60),
-                    chosen,
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.prefs.share_target = value.clone();
-                    this.save_prefs();
-                    cx.notify();
-                })),
+                parts::check(format!("set-target-{value}"), cut(&label, 60), chosen, th).on_press(
+                    move |this: &mut Client| {
+                        this.prefs.share_target = value.clone();
+                        this.save_prefs();
+                    },
+                ),
             );
         }
-        div()
-            .flex()
-            .flex_col()
+        col()
             .gap(S5)
-            .child(parts::field(t("native.share.what"), targets_list, cx))
-            .child(parts::field(t("sidebar.share.question"), hint, cx))
+            .child(parts::field(t("native.share.what"), targets_list, th))
+            .child(parts::field(t("sidebar.share.question"), hint, th))
             .child(parts::field_with(
                 self.term(
                     "res-term",
@@ -1091,9 +1026,9 @@ impl Client {
                     t("settings.screen.resTip"),
                     FS_S,
                     cx,
-                ),
+                )
+                .color(th.text_3),
                 res,
-                cx,
             ))
             .child(parts::field_with(
                 self.term(
@@ -1102,311 +1037,260 @@ impl Client {
                     t("settings.screen.fpsTip"),
                     FS_S,
                     cx,
-                ),
+                )
+                .color(th.text_3),
                 fps,
-                cx,
             ))
             .child(parts::field_with(
-                div()
-                    .flex()
-                    .child(self.term(
-                        "bitrate-term",
-                        &t("settings.screen.bitrate"),
-                        t("settings.screen.bitrateTip"),
-                        FS_S,
-                        cx,
-                    ))
-                    .child(" (Mbit/s)"),
+                row()
+                    .child(
+                        self.term(
+                            "bitrate-term",
+                            &t("settings.screen.bitrate"),
+                            t("settings.screen.bitrateTip"),
+                            FS_S,
+                            cx,
+                        )
+                        .color(th.text_3),
+                    )
+                    .child(parts::small(" (Mbit/s)", th.text_3)),
                 mbit,
-                cx,
             ))
             .child(
-                parts::check("pointer", t("native.share.pointer"), p.share_pointer, cx).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.prefs.share_pointer = !this.prefs.share_pointer;
-                        this.save_prefs();
-                        cx.notify();
-                    }),
-                ),
+                parts::check(
+                    "set-pointer",
+                    t("native.share.pointer"),
+                    p.share_pointer,
+                    th,
+                )
+                .on_press(|this: &mut Client| {
+                    this.prefs.share_pointer = !this.prefs.share_pointer;
+                    this.save_prefs();
+                }),
             )
             .child(
-                parts::check("share-sound", t("native.share.sound"), p.share_sound, cx).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.prefs.share_sound = !this.prefs.share_sound;
-                        this.save_prefs();
-                        cx.notify();
-                    }),
-                ),
+                parts::check(
+                    "set-share-sound",
+                    t("native.share.sound"),
+                    p.share_sound,
+                    th,
+                )
+                .on_press(|this: &mut Client| {
+                    this.prefs.share_sound = !this.prefs.share_sound;
+                    this.save_prefs();
+                }),
             )
-            .into_any_element()
     }
 
-    fn messages_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.prefs.clone();
-        let toggle = |id: &'static str,
-                      label: String,
-                      on: bool,
-                      flip: fn(&mut crate::store::Prefs),
-                      cx: &mut Context<Self>| {
-            parts::check(id, label, on, cx).on_click(cx.listener(move |this, _, _, cx| {
-                flip(&mut this.prefs);
-                this.save_prefs();
-                cx.notify();
-            }))
-        };
-        let text = theme(cx).text;
-        let heading = |key: &str| div().text_color(text).child(t(key));
+    fn messages_tab(&self, _cx: &mut Cx<Client>) -> El {
+        let th = &self.th;
+        let p = &self.prefs;
+        let toggle =
+            |id: &'static str, label: String, on: bool, flip: fn(&mut crate::store::Prefs)| {
+                parts::check(id, label, on, th).on_press(move |this: &mut Client| {
+                    flip(&mut this.prefs);
+                    this.save_prefs();
+                })
+            };
+        let heading = |key: &str| parts::words(t(key), th.text);
         // Sections as the web client has them, a heading over each; the
         // tray, which only this program has, with the notifications.
-        div()
-            .flex()
-            .flex_col()
+        col()
             .gap(S5)
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                col()
                     .gap(S3)
                     .child(heading("settings.messages.notifications"))
                     .child(toggle(
-                        "notifications",
+                        "set-notifications",
                         t("settings.messages.notify"),
                         p.notifications,
                         |p| p.notifications = !p.notifications,
-                        cx,
                     ))
                     .child(toggle(
-                        "preview",
+                        "set-preview",
                         t("settings.messages.preview"),
                         p.notify_preview,
                         |p| p.notify_preview = !p.notify_preview,
-                        cx,
                     ))
-                    .child(parts::hint(t("settings.messages.countHint"), cx))
-                    .child(toggle(
-                        "tray",
-                        t("native.tray.keep"),
-                        p.tray,
-                        |p| p.tray = !p.tray,
-                        cx,
-                    )),
+                    .child(parts::hint(t("settings.messages.countHint"), th))
+                    .child(toggle("set-tray", t("native.tray.keep"), p.tray, |p| {
+                        p.tray = !p.tray
+                    })),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                col()
                     .gap(S3)
                     .child(heading("settings.messages.photos"))
                     .child(toggle(
-                        "strip",
+                        "set-strip",
                         t("settings.messages.location"),
                         p.strip_location,
                         |p| p.strip_location = !p.strip_location,
-                        cx,
                     )),
             )
-            .into_any_element()
     }
 
-    fn look_tab(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let th = theme(cx).clone();
-        let p = self.prefs.clone();
-        let mut languages = parts::seg(cx);
+    fn look_tab(&self, cx: &mut Cx<Client>) -> El {
+        let th = &self.th;
+        let p = &self.prefs;
+        let mut languages = parts::seg(th);
         for (id, name) in std::iter::once(("system", t("settings.language.system")))
             .chain(LOCALES.iter().map(|(id, n)| (*id, n.to_string())))
         {
             languages = languages.child(
-                parts::seg_option(
-                    SharedString::from(format!("lang-{id}")),
-                    name,
-                    p.language == id,
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.prefs.language = id.into();
-                    this.save_prefs();
-                    this.apply_look(window, cx);
-                    this.rebuild();
-                })),
+                parts::seg_option(format!("set-lang-{id}"), name, p.language == id, th)
+                    .on_press_tx(move |this: &mut Client, tx| {
+                        this.prefs.language = id.into();
+                        this.save_prefs();
+                        this.apply_look(tx);
+                        this.rebuild();
+                    }),
             );
         }
         // `.themes`: three to a row, each a small picture of the theme in
         // its own colours with its name below; the chosen one ringed.
-        let mut themes = div().flex().flex_wrap().gap(S3);
+        let mut themes = row().flex_wrap().gap(S3);
+        let system_dark = cx.system_dark();
         let made = |id: &str| {
             Theme::new(
                 &Look {
                     theme: id.into(),
                     accent: None,
                 },
-                _window.appearance(),
-                &(th.font.clone(), th.mono.clone()),
+                system_dark,
             )
         };
         let look = |preview: &Theme, rail: bool| {
-            div()
-                .flex_1()
-                .h_full()
-                .flex()
-                .bg(preview.surface)
-                .when(rail, |d| {
-                    d.child(div().w(relative(0.1)).h_full().bg(preview.surface_rail))
-                        .child(div().w(relative(0.24)).h_full().bg(preview.surface_side))
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .justify_end()
-                        .gap(S1)
-                        .p(S2)
-                        .child(
-                            div()
-                                .w(relative(0.7))
-                                .h(px(4.))
-                                .rounded_full()
-                                .bg(preview.text_2),
-                        )
-                        .child(
-                            div()
-                                .w(relative(0.4))
-                                .h(px(8.))
-                                .rounded_full()
-                                .bg(preview.accent),
-                        ),
-                )
+            let mut picture = row().grow(1.0).h_full().fill(preview.surface);
+            if rail {
+                picture = picture
+                    .child(el().w_frac(0.1).h_full().fill(preview.surface_rail))
+                    .child(el().w_frac(0.24).h_full().fill(preview.surface_side));
+            }
+            picture.child(
+                col()
+                    .grow(1.0)
+                    .justify_end()
+                    .gap(S1)
+                    .padding(S2)
+                    .child(el().w_frac(0.7).h(4.0).radius(2.0).fill(preview.text_2))
+                    .child(el().w_frac(0.4).h(8.0).radius(4.0).fill(preview.accent)),
+            )
         };
         for (id, name) in std::iter::once(("system", t("settings.look.system")))
             .chain(THEMES.iter().map(|(id, _)| (*id, t(theme_key(id)))))
         {
             let chosen = p.theme == id;
+            let picture = row()
+                .w_full()
+                .h_full()
+                .radius(RADIUS_S)
+                .clip_rounded(RADIUS_S)
+                .box_shadow(Shadow {
+                    spread: 1.0,
+                    color: th.ring,
+                    ..Shadow::default()
+                });
             // The system's choice: half of each.
             let picture = if id == "system" {
-                div()
-                    .size_full()
-                    .flex()
+                picture
                     .child(look(&made("moss-dark"), false))
                     .child(look(&made("moss-light"), false))
             } else {
-                div().size_full().flex().child(look(&made(id), true))
+                picture.child(look(&made(id), true))
             };
+            let mut frame = el().h(56.0).child(picture);
+            if chosen {
+                frame = frame.child(
+                    el().pin(Some(-4.0), Some(-4.0), Some(-4.0), Some(-4.0))
+                        .radius(RADIUS_S + 4.0)
+                        .border(2.0, th.text_2),
+                );
+            }
             themes = themes.child(
-                div()
-                    .id(SharedString::from(format!("theme-{id}")))
-                    .w(px(152.))
-                    .flex()
-                    .flex_col()
+                col()
+                    .key(format!("set-theme-{id}"))
+                    .w(152.0)
                     .gap(S1)
-                    .cursor_pointer()
+                    .cursor(Cursor::Pointer)
+                    .child(frame)
                     .child(
-                        div()
-                            .relative()
-                            .h(px(56.))
-                            .child(
-                                div()
-                                    .size_full()
-                                    .rounded(RADIUS_S)
-                                    .overflow_hidden()
-                                    .shadow(vec![gpui::BoxShadow {
-                                        color: th.ring,
-                                        offset: gpui::point(px(0.), px(0.)),
-                                        blur_radius: px(0.),
-                                        spread_radius: px(1.),
-                                    }])
-                                    .child(picture),
-                            )
-                            .when(chosen, |d| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .top(px(-4.))
-                                        .left(px(-4.))
-                                        .right(px(-4.))
-                                        .bottom(px(-4.))
-                                        .rounded(RADIUS_S + px(4.))
-                                        .border_2()
-                                        .border_color(th.text_2),
-                                )
-                            }),
+                        text(name)
+                            .font(TEXT_S)
+                            .color(if chosen { th.text } else { th.text_2 })
+                            .align(Align::Center),
                     )
-                    .child(
-                        div()
-                            .text_size(FS_S)
-                            .text_color(if chosen { th.text } else { th.text_2 })
-                            .text_center()
-                            .child(SharedString::from(name)),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_press_tx(move |this: &mut Client, tx| {
                         this.prefs.theme = id.into();
                         this.save_prefs();
-                        this.apply_look(window, cx);
-                    })),
+                        this.apply_look(tx);
+                    }),
             );
         }
         let own = p.accent;
-        let mut hues = div().flex().flex_wrap().gap(S1);
+        let mut hues = row().flex_wrap().gap(S1);
         if own.is_some() {
             for step in 0..24 {
                 let hue = step as f32 * 15.0;
-                let colour: gpui::Hsla = oklch(0.7, 0.1, hue).into();
                 let chosen = own.is_some_and(|a| (a.hue - hue).abs() < 1.0);
-                hues = hues.child(
-                    div()
-                        .id(SharedString::from(format!("hue-{step}")))
-                        .size(px(22.))
-                        .rounded_full()
-                        .bg(colour)
-                        .cursor_pointer()
-                        .when(chosen, |d| d.border_2().border_color(th.text))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let chroma = this.prefs.accent.map_or(0.1, |a| a.chroma);
-                            this.prefs.accent = Some(Accent { hue, chroma });
-                            this.save_prefs();
-                            this.apply_look(window, cx);
-                        })),
-                );
+                let mut dot = el()
+                    .key(format!("set-hue-{step}"))
+                    .size(22.0, 22.0)
+                    .radius(11.0)
+                    .fill(oklch(0.7, 0.1, hue).colour())
+                    .cursor(Cursor::Pointer)
+                    .on_press_tx(move |this: &mut Client, tx| {
+                        let chroma = this.prefs.accent.map_or(0.1, |a| a.chroma);
+                        this.prefs.accent = Some(Accent { hue, chroma });
+                        this.save_prefs();
+                        this.apply_look(tx);
+                    });
+                if chosen {
+                    dot = dot.border(2.0, th.text);
+                }
+                hues = hues.child(dot);
             }
         }
-        let mut strengths = parts::seg(cx);
+        let mut strengths = parts::seg(th);
         if let Some(a) = own {
             for c in [0.03f32, 0.06, 0.09, 0.12, 0.15] {
                 strengths = strengths.child(
                     parts::seg_option(
-                        SharedString::from(format!("chroma-{c}")),
+                        format!("set-chroma-{c}"),
                         format!("{:.0} %", c / MAX_CHROMA * 100.0),
                         (a.chroma - c).abs() < 0.005,
-                        cx,
+                        th,
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_press_tx(move |this: &mut Client, tx| {
                         let hue = this.prefs.accent.map_or(130.0, |a| a.hue);
                         this.prefs.accent = Some(Accent { hue, chroma: c });
                         this.save_prefs();
-                        this.apply_look(window, cx);
-                    })),
+                        this.apply_look(tx);
+                    }),
                 );
             }
         }
-        div()
-            .flex()
-            .flex_col()
+        let mut page = col()
             .gap(S5)
-            .child(parts::field(t("settings.language.label"), languages, cx))
-            .child(parts::field(t("settings.look.theme"), themes, cx))
+            .child(parts::field(t("settings.language.label"), languages, th))
+            .child(parts::field(t("settings.look.theme"), themes, th))
             .child(
                 parts::check_with(
-                    "own-accent",
+                    "set-own-accent",
                     self.term(
                         "accent-term",
                         &t("settings.look.accent"),
                         t("settings.look.accentTip"),
                         FS_M,
                         cx,
-                    ),
+                    )
+                    .color(th.text_2)
+                    .wrap(),
                     own.is_some(),
-                    cx,
+                    th,
                 )
-                .on_click(cx.listener(|this, _, window, cx| {
+                .on_press_tx(|this: &mut Client, tx| {
                     this.prefs.accent = match this.prefs.accent {
                         Some(_) => None,
                         None => Some(Accent {
@@ -1415,37 +1299,35 @@ impl Client {
                         }),
                     };
                     this.save_prefs();
-                    this.apply_look(window, cx);
-                })),
-            )
-            .when(own.is_some(), |d| {
-                d.child(parts::field(t("settings.look.colour"), hues, cx))
-                    .child(parts::field(t("settings.look.strength"), strengths, cx))
-            })
-            .child(
-                parts::check("faces", t("settings.look.faces"), p.faces, cx).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.prefs.faces = !this.prefs.faces;
-                        this.save_prefs();
-                        this.restyle(window, cx);
-                    },
-                )),
-            )
-            .into_any_element()
+                    this.apply_look(tx);
+                }),
+            );
+        if own.is_some() {
+            page = page
+                .child(parts::field(t("settings.look.colour"), hues, th))
+                .child(parts::field(t("settings.look.strength"), strengths, th));
+        }
+        page.child(
+            parts::check("set-faces", t("settings.look.faces"), p.faces, th).on_press(
+                |this: &mut Client| {
+                    this.prefs.faces = !this.prefs.faces;
+                    this.save_prefs();
+                    this.restyle();
+                },
+            ),
+        )
     }
 
-    fn about_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .flex()
-            .flex_col()
+    fn about_tab(&self, _cx: &mut Cx<Client>) -> El {
+        let th = &self.th;
+        col()
             .gap(S3)
-            .child(div().text_size(FS_L).child("Schatter"))
+            .child(text("Schatter").font(TEXT_L).color(th.text))
             .child(parts::hint(
                 format!("schatter-native {}", env!("CARGO_PKG_VERSION")),
-                cx,
+                th,
             ))
-            .child(parts::hint(t("native.about.lead"), cx))
-            .into_any_element()
+            .child(parts::hint(t("native.about.lead"), th))
     }
 }
 
@@ -1528,5 +1410,24 @@ fn theme_key(id: &str) -> &'static str {
         "tide" => "settings.theme.tide",
         "dawn" => "settings.theme.dawn",
         _ => "settings.theme.mossDark",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::key_name;
+    use rune::Key;
+
+    #[test]
+    fn a_key_is_named_as_the_settings_keep_it() {
+        assert_eq!(key_name(&Key::Text("A".into())).as_deref(), Some("a"));
+        assert_eq!(key_name(&Key::Text("`".into())).as_deref(), Some("`"));
+        assert_eq!(key_name(&Key::Text(" ".into())).as_deref(), Some("space"));
+        assert_eq!(key_name(&Key::Command('M')).as_deref(), Some("m"));
+        assert_eq!(key_name(&Key::Function(8)).as_deref(), Some("f8"));
+        assert_eq!(key_name(&Key::Escape).as_deref(), Some("escape"));
+        // What an input method hands over is no key, nor is nothing.
+        assert_eq!(key_name(&Key::Text("ab".into())), None);
+        assert_eq!(key_name(&Key::Text(String::new())), None);
     }
 }

@@ -48,8 +48,8 @@ fn main() {
     std::fs::copy(&emoji, out_dir.join("emoji.json")).expect("emoji.json copied");
 }
 
-/// On Windows, the program's resources: its icon, which GPUI takes for
-/// the window and Explorer for the file (`src/icon.rs`).
+/// On Windows, the program's resources: its icon, which the window and
+/// Explorer take from there (`src/icon.rs`).
 fn resources(here: &Path) {
     let rc = here.join("packaging/windows/schatter.rc");
     println!("cargo:rerun-if-changed={}", rc.display());
@@ -65,8 +65,9 @@ fn resources(here: &Path) {
 }
 
 /// The icons of the web client (`components/Icon.svelte`): one path each
-/// on a grid of 24, drawn with a line of 1.6. Written out as SVG files for
-/// GPUI, which draws them in the colour of the text around them.
+/// on a grid of 24, drawn with a line of 1.6. Written out as SVG for Rune,
+/// which draws each in the colour it is given (`currentColor`: a colour
+/// named here would be drawn as named).
 fn icons(here: &Path, out_dir: &Path) {
     let source = here.join("../client/src/components/Icon.svelte");
     println!("cargo:rerun-if-changed={}", source.display());
@@ -77,7 +78,7 @@ fn icons(here: &Path, out_dir: &Path) {
         + text[start..]
             .find("} as const")
             .expect("the end of the paths");
-    let mut out = String::from("pub static ICONS: &[(&str, &str)] = &[\n");
+    let mut out = String::from("pub static ICONS: &[rune::Icon] = &[\n");
     // One icon to a line, `name: 'path',`; or, where the path is long, the
     // name on a line and the path on the next, as the formatter puts it.
     let mut lines = Vec::new();
@@ -97,9 +98,9 @@ fn icons(here: &Path, out_dir: &Path) {
         let name = name.trim_matches('\'');
         let path = path.trim_end_matches(',').trim_end_matches('\'');
         let svg = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#000\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"{path}\"/></svg>"
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"{path}\"/></svg>"
         );
-        let _ = writeln!(out, "    ({name:?}, {svg:?}),");
+        let _ = writeln!(out, "    rune::Icon::svg({name:?}, {svg:?}),");
     }
     // Drawn only here: the web client's check boxes are the browser's, and
     // these it took out once it drew them nowhere (where it had them).
@@ -128,11 +129,11 @@ fn icons(here: &Path, out_dir: &Path) {
             "M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9",
         ),
     ] {
-        if !out.contains(&format!("({name:?},")) {
+        if !out.contains(&format!("svg({name:?},")) {
             let svg = format!(
-                "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#000\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"{path}\"/></svg>"
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"{path}\"/></svg>"
             );
-            let _ = writeln!(out, "    ({name:?}, {svg:?}),");
+            let _ = writeln!(out, "    rune::Icon::svg({name:?}, {svg:?}),");
         }
     }
     out.push_str("];\n");

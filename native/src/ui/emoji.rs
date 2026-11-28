@@ -3,16 +3,13 @@
 
 use std::sync::OnceLock;
 
-use gpui::{
-    AnyElement, Context, Entity, Focusable, IntoElement, SharedString, Window, div, prelude::*, px,
-};
-use schatter_input::{InputEvent, TextInput};
+use rune::{Cursor, Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 use serde::Deserialize;
 
-use super::Client;
 use super::i18n::t;
 use super::parts;
 use super::theme::*;
+use super::{Client, Dialog};
 
 #[derive(Deserialize)]
 struct Group {
@@ -49,14 +46,14 @@ pub struct Picker {
     pub server: String,
     pub channel: String,
     pub message: String,
-    pub search: Entity<TextInput>,
+    pub search: TextEdit,
 }
 
 impl Picker {
-    pub fn new(server: String, channel: String, message: String, cx: &mut Context<Client>) -> Self {
-        let search = cx.new(|cx| TextInput::new(cx, t("chat.emoji.search")).with_max_len(40));
-        cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify())
-            .detach();
+    pub fn new(server: String, channel: String, message: String) -> Self {
+        // The search has the keys from the start.
+        let mut search = TextEdit::new("");
+        search.focused = true;
         Self {
             server,
             channel,
@@ -67,43 +64,30 @@ impl Picker {
 }
 
 impl Client {
-    pub(super) fn emoji_view(
-        &mut self,
-        picker: &Picker,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let th = theme(cx).clone();
-        let query = picker.search.read(cx).text().to_lowercase();
+    pub(super) fn emoji_view(&self, picker: &Picker, _cx: &mut Cx<Client>) -> El {
+        let th = &self.th;
+        let query = picker.search.text.to_lowercase();
         let words: Vec<&str> = query.split_whitespace().collect();
-        let focus = picker.search.read(cx).focus_handle(cx);
-        if !focus.is_focused(window) {
-            window.focus(&focus);
-        }
-        let cell = |e: &str, cx: &mut Context<Self>| {
+        // `place` tells the ones on top from the same ones in their group:
+        // a key is one thing in the whole window.
+        let cell = |place: &str, e: &str| {
             let emoji = e.to_owned();
-            let hover = th.fill;
             // Eight to a row, square.
-            div()
-                .id(SharedString::from(format!("emoji-{e}")))
-                .size(px(41.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(RADIUS_XS)
-                .text_size(EMOJI)
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .child(SharedString::from(e.to_owned()))
-                .on_click(cx.listener(move |this, _, _, cx| this.picked(emoji.clone(), cx)))
+            el().key(format!("emoji-{place}{e}"))
+                .role("button")
+                .size(41.0, 41.0)
+                .center()
+                .radius(RADIUS_XS)
+                .cursor(Cursor::Pointer)
+                .hover_fill(th.fill)
+                .child(text(e).font(text_of(EMOJI)).color(th.text).nowrap())
+                .on_press_tx(move |s: &mut Client, tx| s.picked(emoji.clone(), tx))
         };
-        let mut body = div()
-            .id("emoji-body")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col();
+        let mut body = col()
+            .key("emoji-body")
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default());
         if words.is_empty() {
             let mut top: Vec<String> = self.prefs.emoji.clone();
             for q in QUICK {
@@ -113,26 +97,22 @@ impl Client {
             }
             top.truncate(16);
             body = body.child(
-                div()
-                    .flex()
+                row()
                     .flex_wrap()
-                    .children(top.iter().map(|e| cell(e, cx))),
+                    .children(top.iter().map(|e| cell("top-", e))),
             );
             for g in groups() {
                 body = body
                     .child(
-                        div()
+                        row()
                             .pt(S3)
                             .pb(S1)
-                            .text_size(FS_S)
-                            .text_color(th.text_3)
-                            .child(t(group_key(&g.name))),
+                            .child(parts::small(t(group_key(&g.name)), th.text_3)),
                     )
                     .child(
-                        div()
-                            .flex()
+                        row()
                             .flex_wrap()
-                            .children(g.items.iter().map(|(e, _)| cell(e, cx))),
+                            .children(g.items.iter().map(|(e, _)| cell("", e))),
                     );
             }
         } else {
@@ -144,31 +124,44 @@ impl Client {
                 .take(120)
                 .collect();
             if found.is_empty() {
-                body = body.child(parts::hint(t("chat.emoji.none"), cx));
+                body = body.child(parts::hint(t("chat.emoji.none"), th));
             } else {
                 body = body.child(
-                    div()
-                        .flex()
+                    row()
                         .flex_wrap()
-                        .children(found.into_iter().map(|e| cell(e, cx))),
+                        .children(found.into_iter().map(|e| cell("", e))),
                 );
             }
         }
         // `.picker`: a float at the foot of the window, by the composer.
-        parts::float(true, cx)
-            .w(px(352.))
-            .h(px(400.))
-            .p(S3)
-            .flex()
-            .flex_col()
+        parts::float(true, th)
+            .w(352.0)
+            .h(400.0)
+            .padding(S3)
             .gap(S2)
-            .child(parts::input_box(true, cx).child(picker.search.clone()))
+            .child(parts::input(
+                text_input(&picker.search, TEXT_M)
+                    .key("emoji-search")
+                    .single_line()
+                    .placeholder(t("chat.emoji.search"), th.text_3)
+                    .on_edit(|s: &mut Client| {
+                        s.edit(|s| match &mut s.dialog {
+                            Some(Dialog::Emoji(p)) => Some(&mut p.search),
+                            _ => None,
+                        })
+                    })
+                    .on_input_change(|s: &mut Client, _| {
+                        if let Some(Dialog::Emoji(p)) = &mut s.dialog {
+                            parts::cap(&mut p.search, 40);
+                        }
+                    }),
+                th,
+            ))
             .child(body)
-            .into_any_element()
     }
 
-    fn picked(&mut self, emoji: String, cx: &mut Context<Self>) {
-        let Some(super::Dialog::Emoji(picker)) = self.dialog.take() else {
+    fn picked(&mut self, emoji: String, _tx: &mut Tx) {
+        let Some(Dialog::Emoji(picker)) = self.dialog.take() else {
             return;
         };
         // Picking one already given does nothing.
@@ -192,7 +185,6 @@ impl Client {
         self.prefs.emoji.truncate(16);
         self.save_prefs();
         self.focused = false;
-        cx.notify();
     }
 }
 

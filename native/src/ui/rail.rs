@@ -1,35 +1,31 @@
 //! The rail: every server, its picture or initials, how many mentions wait
 //! there, and a way to add one (`ServerRail.svelte`).
 
-use gpui::{Context, IntoElement, MouseButton, SharedString, div, img, prelude::*, px};
+use rune::{Cursor, Cx, El, ScrollSpec, SurfaceFit, col, el, text};
 
 use super::dialogs::AddServer;
 use super::i18n::t;
 use super::icons::icon_hover;
-use super::parts::{self, initials, tip};
+use super::parts::{self, initials};
 use super::theme::*;
 use super::{Client, Dialog, Menu, MenuKind};
 use crate::fetch::Wanted;
 use crate::net::ConnStatus;
 
 impl Client {
-    pub(super) fn rail(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let th = theme(cx).clone();
-        let mut column = div()
-            .id("rail")
+    pub(super) fn rail(&self, _cx: &mut Cx<Client>) -> El {
+        let th = &self.th;
+        let mut column = col()
+            .key("rail")
             .w(RAIL)
-            .flex_none()
             .h_full()
-            .bg(th.surface_rail)
-            .flex()
-            .flex_col()
+            .fill(th.surface_rail)
             .items_center()
             .gap(S2)
             .py(S2)
-            .overflow_y_scroll();
-        let keys: Vec<String> = self.servers.iter().map(|s| s.key.clone()).collect();
-        for key in keys {
-            let Some(s) = self.server(&key) else { continue };
+            .scroll(ScrollSpec::default());
+        for s in &self.servers {
+            let key = s.key.clone();
             let name = s.name();
             let ready = s.status == ConnStatus::Online;
             let mentions = s.mentions();
@@ -48,87 +44,67 @@ impl Client {
             // accent, the others round; 40 pixels, so that the first stands
             // in line with the server's name beside it (the web client has
             // the same).
-            let tile = div()
-                .size(H_CONTROL)
-                .rounded(if active { RADIUS_L } else { px(22.) })
-                .overflow_hidden()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(if active { th.accent } else { th.fill })
-                .text_color(if active { th.on_accent } else { th.text_2 })
-                .text_size(FS_S)
-                .when(!ready, |d| d.opacity(0.55))
-                .child(match picture {
-                    Some(p) => img(p).size_full().into_any_element(),
-                    None => SharedString::from(initials(&name)).into_any_element(),
-                });
+            let radius = if active { RADIUS_L } else { 22.0 };
+            let mut tile = el()
+                .size(H_CONTROL, H_CONTROL)
+                .radius(radius)
+                .clip_rounded(radius)
+                .center()
+                .fill(if active { th.accent } else { th.fill });
+            if !ready {
+                tile = tile.opacity(0.55);
+            }
+            tile = tile.child(match picture {
+                Some(p) => el()
+                    .size(H_CONTROL, H_CONTROL)
+                    .pixels_fit(&p, SurfaceFit::Fit),
+                None => text(initials(&name))
+                    .font(TEXT_S)
+                    .color(if active { th.on_accent } else { th.text_2 })
+                    .nowrap(),
+            });
+            let mut server = el()
+                .key(format!("server-{key}"))
+                .cursor(Cursor::Pointer)
+                .help(name)
+                .child(tile);
+            if mentions > 0 {
+                // A ring in the rail's tone around the count, two pixels wide.
+                server = server.child(
+                    el().pin(None, None, Some(-4.0), Some(-4.0))
+                        .padding(2.0)
+                        .radius(H_COUNT / 2.0 + 2.0)
+                        .border(2.0, th.surface_rail)
+                        .child(parts::count(mentions, th)),
+                );
+            }
+            if mentions == 0 && unread && !active {
+                server = server.child(el().absolute(-10.0, 17.0).child(parts::dot(th)));
+            }
             column = column.child(
-                div()
-                    .id(SharedString::from(format!("server-{key}")))
-                    .relative()
-                    .cursor_pointer()
-                    .tooltip(tip(name.clone()))
-                    .child(tile)
-                    .when(mentions > 0, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .right(px(-4.))
-                                .bottom(px(-4.))
-                                .rounded_full()
-                                .border_2()
-                                .border_color(th.surface_rail)
-                                .child(parts::count(mentions, cx)),
-                        )
-                    })
-                    .when(mentions == 0 && unread && !active, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .left(px(-10.))
-                                .top(px(17.))
-                                .child(parts::dot(cx)),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| this.go_to(go.clone(), cx)))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
-                            this.menu = Some(Menu {
-                                at: Some(e.position),
-                                kind: MenuKind::Server(menu_key.clone()),
-                            });
-                            cx.notify();
-                        }),
-                    ),
+                server
+                    .on_press_tx(move |s: &mut Client, tx| s.go_to(go.clone(), tx))
+                    .on_secondary_press(move |s: &mut Client, p, _tx| {
+                        s.menu = Some(Menu {
+                            at: Some((p.x, p.y)),
+                            kind: MenuKind::Server(menu_key.clone()),
+                        });
+                    }),
             );
         }
-        let (fill, text) = (th.fill, th.text);
         column.child(
-            div()
-                .id("add-server")
-                .group("add-server")
-                .size(H_CONTROL)
-                .rounded_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .text_color(th.text_3)
-                .hover(move |s| s.bg(fill).text_color(text))
-                .tooltip(tip(t("sidebar.addServer")))
-                .child(icon_hover(
-                    "plus",
-                    px(18.),
-                    th.text_3,
-                    "add-server",
-                    th.text,
-                ))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    let dialog = AddServer::new(window, cx);
-                    this.open(Dialog::AddServer(dialog), cx);
-                })),
+            el().key("add-server")
+                .size(H_CONTROL, H_CONTROL)
+                .radius(H_CONTROL / 2.0)
+                .center()
+                .cursor(Cursor::Pointer)
+                .hover_fill(th.fill)
+                .hover_group()
+                .help(t("sidebar.addServer"))
+                .child(icon_hover("plus", 18.0, th.text_3, th.text))
+                .on_press_tx(|s: &mut Client, tx| {
+                    s.open(Dialog::AddServer(AddServer::new()), tx);
+                }),
         )
     }
 }

@@ -2,194 +2,154 @@
 //! its menu, its picture, conversations between two, text and voice
 //! channels with who is in voice, the panel of the call, and oneself.
 
-use gpui::{
-    AnyElement, Context, IntoElement, MouseButton, SharedString, Window, div, img, prelude::*, px,
-};
+use rune::{Cursor, Cx, El, ScrollSpec, SurfaceFit, col, el, row, text};
 use schatter_core::wire::{ChannelKind, Role};
 
 use super::dialogs::{ChannelSettings, Confirm, CreateChannel, FileBrowser, Then};
-use super::i18n::{t, tn, tp};
+use super::i18n::{t, tp};
 use super::icons::icon;
-use super::parts::{self, Face, tip};
+use super::parts::{self, Face, small};
 use super::theme::*;
 use super::{Client, Dialog, Menu, MenuKind, cut};
 use crate::fetch::Wanted;
 use crate::net::{Cmd, ConnStatus};
 
 impl Client {
-    pub(super) fn sidebar(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let th = theme(cx).clone();
-        let column = div()
-            .w(SIDEBAR)
-            .flex_none()
-            .h_full()
-            .bg(th.surface_side)
-            .flex()
-            .flex_col();
+    pub(super) fn sidebar(&self, cx: &mut Cx<Client>) -> El {
+        let th = &self.th;
+        let column = col().w(SIDEBAR).h_full().fill(th.surface_side);
         let Some(key) = self.active.clone() else {
             return column
-                .child(div().flex_1())
+                .child(el().grow(1.0))
                 .children(self.soundboard(cx))
-                .children(self.voice_panel(window, cx))
+                .children(self.voice_panel(cx))
                 .child(self.me_bar(cx));
         };
-        let header = self.server_header(&key, cx);
-        let banner = self.banner(&key, cx);
-        let list = self.channel_list(&key, cx);
         column
-            .child(header)
-            .children(banner)
-            .child(list)
+            .child(self.server_header(&key, cx))
+            .children(self.banner(&key, cx))
+            .child(self.channel_list(&key, cx))
             .children(self.soundboard(cx))
-            .children(self.voice_panel(window, cx))
+            .children(self.voice_panel(cx))
             .child(self.me_bar(cx))
     }
 
     /// The server's name, a button for its menu (`header .title`): its
     /// chevron shows while it is pointed at or open; the menu opens below,
     /// as wide as the column.
-    fn server_header(&mut self, key: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let th = theme(cx).clone();
+    fn server_header(&self, key: &str, cx: &mut Cx<Client>) -> El {
+        let th = &self.th;
         let name = self.server(key).map(|s| s.name()).unwrap_or_default();
         let menu_key = key.to_owned();
         let open = self
             .menu
             .as_ref()
             .is_some_and(|m| m.at.is_none() && matches!(&m.kind, MenuKind::Server(k) if k == key));
-        let hover = th.fill;
         let menu = self.menu_here(
             |k| matches!(k, MenuKind::Server(_)),
-            px(52.),
+            52.0,
             S1,
             SIDEBAR - S2,
             S1,
             cx,
         );
-        div()
-            .relative()
-            .h(px(56.))
-            .flex_none()
+        let mut chevron = el().child(icon("chevron", 16.0, th.text_3));
+        if !open {
+            chevron = chevron.group_opacity(0.0, 1.0);
+        }
+        let mut title = row()
+            .key("server-name")
+            .w_full()
+            .h(H_CONTROL)
             .px(S2)
-            .flex()
-            .items_center()
+            .radius(RADIUS_S)
+            .center_y()
+            .gap(S2)
+            .cursor(Cursor::Pointer)
+            .hover_fill(th.fill)
+            .hover_group();
+        if open {
+            title = title.fill(th.fill);
+        }
+        title = title
             .child(
-                div()
-                    .id("server-name")
-                    .group("server-title")
-                    .w_full()
-                    .h(H_CONTROL)
-                    .px(S2)
-                    .rounded(RADIUS_S)
-                    .flex()
-                    .items_center()
-                    .gap(S2)
-                    .cursor_pointer()
-                    .when(open, |d| d.bg(hover))
-                    .hover(move |s| s.bg(hover))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(SharedString::from(name)),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .when(!open, |d| {
-                                d.invisible().group_hover("server-title", |s| s.visible())
-                            })
-                            .child(icon("chevron", px(16.), th.text_3)),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.menu = if open {
-                            None
-                        } else {
-                            Some(Menu {
-                                at: None,
-                                kind: MenuKind::Server(menu_key.clone()),
-                            })
-                        };
-                        cx.notify();
-                    })),
+                text(name)
+                    .font(weight(TEXT_M, MEDIUM))
+                    .color(th.text)
+                    .truncate()
+                    .grow(1.0)
+                    .min_w(0.0),
             )
-            .children(menu)
+            .child(chevron)
+            .on_press(move |s: &mut Client| {
+                s.menu = if open {
+                    None
+                } else {
+                    Some(Menu {
+                        at: None,
+                        kind: MenuKind::Server(menu_key.clone()),
+                    })
+                };
+            });
+        row().h(56.0).px(S2).center_y().child(title).children(menu)
     }
 
     /// The server's picture above its channels, folded if one wants.
-    fn banner(&mut self, key: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn banner(&self, key: &str, _cx: &mut Cx<Client>) -> Option<El> {
         let hash = self.server(key)?.state.as_ref()?.server.icon.clone()?;
         let folded = self.prefs.banner_folded;
         let picture = self.picture(Wanted::Avatar {
             server: key.to_owned(),
             hash,
         })?;
-        let th = theme(cx).clone();
+        let th = &self.th;
         Some(
-            div()
-                .id("banner")
-                .flex_none()
+            col()
+                .key("banner")
                 .px(S3)
                 .pb(S2)
-                .cursor_pointer()
-                .tooltip(tip(if folded {
+                .cursor(Cursor::Pointer)
+                .help(if folded {
                     t("sidebar.banner.show")
                 } else {
                     t("sidebar.banner.hide")
-                }))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.prefs.banner_folded = !this.prefs.banner_folded;
-                    this.save_prefs();
-                    cx.notify();
-                }))
-                .child(if folded {
-                    div()
-                        .h(px(6.))
-                        .rounded(RADIUS_XS)
-                        .bg(th.fill)
-                        .into_any_element()
-                } else {
-                    img(picture)
-                        .w_full()
-                        .h(px(120.))
-                        .rounded(RADIUS)
-                        .object_fit(gpui::ObjectFit::Cover)
-                        .into_any_element()
                 })
-                .into_any_element(),
+                .on_press(|s: &mut Client| {
+                    s.prefs.banner_folded = !s.prefs.banner_folded;
+                    s.save_prefs();
+                })
+                .child(if folded {
+                    el().h(6.0).radius(RADIUS_XS).fill(th.fill)
+                } else {
+                    el().h(120.0)
+                        .radius(RADIUS)
+                        .pixels_fit(&picture, SurfaceFit::Fill)
+                }),
         )
     }
 
-    fn channel_list(&mut self, key: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let th = theme(cx).clone();
-        let mut list = div()
-            .id("channels")
-            .flex_1()
-            .min_h_0()
+    fn channel_list(&self, key: &str, cx: &mut Cx<Client>) -> El {
+        let th = &self.th;
+        let mut list = col()
+            .key("channels")
+            .grow(1.0)
+            .min_h(0.0)
             .px(S2)
             .pt(S2)
             .pb(S4)
-            .flex()
-            .flex_col()
-            .overflow_y_scroll();
+            .scroll(ScrollSpec::default());
         let Some(s) = self.server(key) else {
             return list;
         };
         if s.status == ConnStatus::Reconnecting {
             list = list.child(
-                div()
-                    .px(S2)
-                    .py(S1)
-                    .text_size(FS_S)
-                    .text_color(th.danger)
-                    .child(tp("sidebar.conn.offline", &[("name", &cut(&s.name(), 48))])),
+                col().px(S2).py(S1).child(
+                    small(
+                        tp("sidebar.conn.offline", &[("name", &cut(&s.name(), 48))]),
+                        th.danger,
+                    )
+                    .wrap(),
+                ),
             );
         }
         let Some(state) = &s.state else { return list };
@@ -242,28 +202,30 @@ impl Client {
         if !dm_rows.is_empty() {
             list = list.child(section_with_add(
                 t("sidebar.section.directMessages"),
-                None::<gpui::Div>,
+                None,
                 false,
-                cx,
+                th,
             ));
             for ((channel, peer, unread), (_, name)) in dm_rows.into_iter().zip(names) {
                 let active = selected.as_deref() == Some(channel.as_str());
                 let face = self.face(key, &peer);
-                let row = self
+                let mut row = self
                     .channel_row(&channel, active, cx)
                     .child(parts::avatar(
                         Face {
                             user: &peer,
                             name: &name,
                             picture: face,
-                            size: px(20.),
+                            size: 20.0,
                             online: true,
                             speaking: false,
                         },
-                        cx,
+                        th,
                     ))
-                    .child(row_name(name, active || unread, cx))
-                    .when(unread && !active, |d| d.child(parts::count(1, cx)));
+                    .child(row_name(name, active || unread, th));
+                if unread && !active {
+                    row = row.child(parts::count(1, th));
+                }
                 list = list.child(row);
             }
         }
@@ -272,64 +234,55 @@ impl Client {
         list = list.child(section_with_add(
             t("sidebar.section.text"),
             can_manage.then(|| {
-                parts::icon_btn("new-text", "plus", false, cx)
-                    .w(px(28.))
+                parts::icon_btn("new-text", "plus", false, th)
+                    .w(28.0)
                     .h(H_SMALL)
-                    .tooltip(tip(t("sidebar.channel.newText")))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let d = CreateChannel::new(add_key.clone(), ChannelKind::Text, window, cx);
-                        this.open(Dialog::CreateChannel(d), cx);
-                    }))
+                    .help(t("sidebar.channel.newText"))
+                    .on_press_tx(move |s: &mut Client, tx| {
+                        let d = CreateChannel::new(add_key.clone(), ChannelKind::Text);
+                        s.open(Dialog::CreateChannel(d), tx);
+                    })
             }),
             !no_dms,
-            cx,
+            th,
         ));
         for (id, name, restricted, mentions, unread, managed) in text {
             let active = selected.as_deref() == Some(id.as_str());
-            let group = SharedString::from(format!("chan-{id}"));
             let mut row = self
                 .channel_row(&id, active, cx)
-                .group(group.clone())
-                .child(div().text_color(th.text_3).child(icon(
+                .hover_group()
+                .child(icon(
                     if restricted { "lock" } else { "hash" },
-                    px(16.),
+                    16.0,
                     th.text_3,
-                )))
-                .child(row_name(name.clone(), active || unread, cx));
+                ))
+                .child(row_name(name.clone(), active || unread, th));
             // Controls that appear when the row is pointed at (L5).
-            let mut tools = div()
-                .flex()
-                .invisible()
-                .group_hover(group.clone(), |s| s.visible());
+            let mut tools = rune::row().group_opacity(0.0, 1.0);
             if files && managed {
                 let (k, c) = (key.to_owned(), id.clone());
                 tools = tools.child(
-                    parts::icon_btn(SharedString::from(format!("files-{id}")), "file", false, cx)
-                        .w(px(28.))
+                    parts::icon_btn(format!("files-{id}"), "file", false, th)
+                        .w(28.0)
                         .h(H_SMALL)
-                        .tooltip(tip(tp("sidebar.channel.files", &[("name", &name)])))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .help(tp("sidebar.channel.files", &[("name", &name)]))
+                        .on_press_tx(move |s: &mut Client, tx| {
                             let d = FileBrowser::new(k.clone(), Some(c.clone()));
-                            this.open_files(d, cx);
-                        })),
+                            s.open_files(d, tx);
+                        }),
                 );
             }
             if can_manage && acl {
                 let (k, c) = (key.to_owned(), id.clone());
                 tools = tools.child(
-                    parts::icon_btn(
-                        SharedString::from(format!("set-{id}")),
-                        "sliders",
-                        false,
-                        cx,
-                    )
-                    .w(px(28.))
-                    .h(H_SMALL)
-                    .tooltip(tip(tp("sidebar.channel.settings", &[("name", &name)])))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let d = ChannelSettings::new(this, k.clone(), c.clone(), window, cx);
-                        this.open(Dialog::ChannelSettings(d), cx);
-                    })),
+                    parts::icon_btn(format!("set-{id}"), "sliders", false, th)
+                        .w(28.0)
+                        .h(H_SMALL)
+                        .help(tp("sidebar.channel.settings", &[("name", &name)]))
+                        .on_press_tx(move |s: &mut Client, tx| {
+                            let d = ChannelSettings::new(s, k.clone(), c.clone());
+                            s.open(Dialog::ChannelSettings(d), tx);
+                        }),
                 );
             }
             if can_manage {
@@ -337,9 +290,9 @@ impl Client {
             }
             row = row.child(tools);
             if mentions > 0 {
-                row = row.child(parts::count(mentions, cx));
+                row = row.child(parts::count(mentions, th));
             } else if unread && !active {
-                row = row.child(parts::dot(cx));
+                row = row.child(parts::dot(th));
             }
             list = list.child(row);
         }
@@ -348,49 +301,45 @@ impl Client {
         list = list.child(section_with_add(
             t("sidebar.section.voice"),
             can_manage.then(|| {
-                parts::icon_btn("new-voice", "plus", false, cx)
-                    .w(px(28.))
+                parts::icon_btn("new-voice", "plus", false, th)
+                    .w(28.0)
                     .h(H_SMALL)
-                    .tooltip(tip(t("sidebar.channel.newVoice")))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let d = CreateChannel::new(add_key.clone(), ChannelKind::Voice, window, cx);
-                        this.open(Dialog::CreateChannel(d), cx);
-                    }))
+                    .help(t("sidebar.channel.newVoice"))
+                    .on_press_tx(move |s: &mut Client, tx| {
+                        let d = CreateChannel::new(add_key.clone(), ChannelKind::Voice);
+                        s.open(Dialog::CreateChannel(d), tx);
+                    })
             }),
             true,
-            cx,
+            th,
         ));
         for (id, name) in voice {
             let here = self.voice.server.as_deref() == Some(key)
                 && self.voice.channel.as_deref() == Some(id.as_str());
-            let group = SharedString::from(format!("voice-{id}"));
             let (k, c) = (key.to_owned(), id.clone());
-            let hover = th.surface;
-            let mut row = div()
-                .id(SharedString::from(format!("voice-{id}")))
-                .group(group.clone())
-                .flex()
-                .flex_none()
-                .items_center()
+            let mut row = rune::row()
+                .key(format!("voice-{id}"))
+                .hover_group()
+                .center_y()
                 .gap(S2)
                 .h(H_ROW)
                 .px(S2)
-                .rounded(RADIUS_S)
-                .cursor_pointer()
-                .text_color(if here { th.text } else { th.text_2 })
-                .when(here, |d| d.bg(th.fill))
-                .when(!here, move |d| d.hover(move |s| s.bg(hover)))
-                .child(icon("speaker", px(16.), th.text_3))
-                .child(row_name(name.clone(), here, cx))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle_voice(Some((k.clone(), c.clone())));
-                    cx.notify();
-                }));
+                .radius(RADIUS_S)
+                .cursor(Cursor::Pointer);
+            row = if here {
+                row.fill(th.fill)
+            } else {
+                row.hover_fill(th.surface)
+            };
+            row = row
+                .child(icon("speaker", 16.0, th.text_3))
+                .child(row_name(name.clone(), here, th))
+                .on_press(move |s: &mut Client| {
+                    s.toggle_voice(Some((k.clone(), c.clone())));
+                });
             if can_manage {
                 row = row.child(
-                    div()
-                        .invisible()
-                        .group_hover(group, |s| s.visible())
+                    el().group_opacity(0.0, 1.0)
                         .child(self.delete_channel_btn(key, &id, &name, true, cx)),
                 );
             }
@@ -400,30 +349,23 @@ impl Client {
         list
     }
 
-    fn channel_row(
-        &self,
-        id: &str,
-        active: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let th = theme(cx).clone();
-        let hover = th.surface;
+    fn channel_row(&self, id: &str, active: bool, _cx: &mut Cx<Client>) -> El {
+        let th = &self.th;
         let channel = id.to_owned();
-        div()
-            .id(SharedString::from(format!("text-{id}")))
-            .flex()
-            .flex_none()
-            .items_center()
+        let row = row()
+            .key(format!("text-{id}"))
+            .center_y()
             .gap(S2)
             .h(H_ROW)
             .px(S2)
-            .rounded(RADIUS_S)
-            .cursor_pointer()
-            .when(active, |d| d.bg(th.fill))
-            .when(!active, move |d| d.hover(move |s| s.bg(hover)))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_channel(channel.clone(), window, cx);
-            }))
+            .radius(RADIUS_S)
+            .cursor(Cursor::Pointer)
+            .on_press_tx(move |s: &mut Client, tx| s.open_channel(channel.clone(), tx));
+        if active {
+            row.fill(th.fill)
+        } else {
+            row.hover_fill(th.surface)
+        }
     }
 
     fn delete_channel_btn(
@@ -432,14 +374,14 @@ impl Client {
         id: &str,
         name: &str,
         voice: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+        _cx: &mut Cx<Client>,
+    ) -> El {
         let (k, c, n) = (key.to_owned(), id.to_owned(), name.to_owned());
-        parts::icon_btn(SharedString::from(format!("del-{id}")), "trash", false, cx)
-            .w(px(28.))
+        parts::icon_btn(format!("del-{id}"), "trash", false, &self.th)
+            .w(28.0)
             .h(H_SMALL)
-            .tooltip(tip(tp("sidebar.channel.delete", &[("name", name)])))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .help(tp("sidebar.channel.delete", &[("name", name)]))
+            .on_press_tx(move |s: &mut Client, tx| {
                 let confirm = Confirm {
                     title: tp("sidebar.confirm.deleteTitle", &[("name", &n)]),
                     body: if voice {
@@ -454,67 +396,55 @@ impl Client {
                         channel: c.clone(),
                     },
                 };
-                this.open(Dialog::Confirm(confirm), cx);
-            }))
+                s.open(Dialog::Confirm(confirm), tx);
+            })
     }
 
     /// Who is in a voice channel, with what they do.
     fn occupants(
-        &mut self,
+        &self,
         key: &str,
         channel: &str,
         here: bool,
         me: &str,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let th = theme(cx).clone();
+        cx: &mut Cx<Client>,
+    ) -> Vec<El> {
+        let th = &self.th;
         let Some(state) = self.server(key).and_then(|s| s.state.as_ref()) else {
             return Vec::new();
         };
-        let people: Vec<_> = state
-            .voices_in(channel)
-            .take(100)
-            .map(|v| (v.clone(), cut(&state.name_of(&v.user), 64)))
-            .collect();
         let mut out = Vec::new();
-        for (v, name) in people {
+        for v in state.voices_in(channel).take(100) {
+            let name = cut(&state.name_of(&v.user), 64);
             let user = v.user.clone();
             let mine = user == me;
             let speaking = !v.muted && self.levels.get(&user).copied().unwrap_or(0.0) > 0.02;
             let face = self.face(key, &user);
             let watching = self.watching.contains(&user);
-            let mut row = div()
-                .id(SharedString::from(format!("occupant-{user}")))
-                .relative()
-                .flex()
-                .flex_none()
-                .items_center()
+            let mut row = row()
+                .key(format!("occupant-{user}"))
+                .center_y()
                 .gap(S2)
                 .h(H_ICON)
                 .ml(S5)
                 .px(S2)
-                .rounded(RADIUS_S)
-                .text_size(FS_S)
-                .text_color(th.text_2)
+                .radius(RADIUS_S)
                 .child(parts::avatar(
                     Face {
                         user: &user,
                         name: &name,
                         picture: face,
-                        size: px(24.),
+                        size: 24.0,
                         online: true,
                         speaking,
                     },
-                    cx,
+                    th,
                 ))
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(SharedString::from(name.clone())),
+                    small(name.clone(), th.text_2)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
                 );
             // Silenced by a moderator, or in a channel where they may not
             // speak: either way nothing of theirs is passed on.
@@ -527,50 +457,35 @@ impl Client {
             };
             if let Some(why) = quiet {
                 row = row.child(
-                    div()
-                        .id(SharedString::from(format!("gag-{user}")))
-                        .text_color(th.danger)
-                        .tooltip(tip(why))
-                        .child(icon("mic-off", px(14.), th.danger)),
+                    el().key(format!("gag-{user}"))
+                        .help(why)
+                        .child(icon("mic-off", 14.0, th.danger)),
                 );
             } else if v.deafened {
                 row = row.child(
-                    div()
-                        .id(SharedString::from(format!("deaf-{user}")))
-                        .text_color(th.text_3)
-                        .tooltip(tip(t("sidebar.occupant.deafened")))
-                        .child(icon("headphones-off", px(14.), th.text_3)),
+                    el().key(format!("deaf-{user}"))
+                        .help(t("sidebar.occupant.deafened"))
+                        .child(icon("headphones-off", 14.0, th.text_3)),
                 );
             } else if v.muted {
                 row = row.child(
-                    div()
-                        .id(SharedString::from(format!("mute-{user}")))
-                        .text_color(th.text_3)
-                        .tooltip(tip(t("sidebar.occupant.muted")))
-                        .child(icon("mic-off", px(14.), th.text_3)),
+                    el().key(format!("mute-{user}"))
+                        .help(t("sidebar.occupant.muted"))
+                        .child(icon("mic-off", 14.0, th.text_3)),
                 );
             }
             if v.screen {
                 if here && !mine {
                     let u = user.clone();
                     row = row.child(
-                        parts::icon_btn(
-                            SharedString::from(format!("watch-{user}")),
-                            "screen",
-                            false,
-                            cx,
-                        )
-                        .size(px(24.))
-                        .text_color(if watching { th.live } else { th.text_3 })
-                        .tooltip(tip(if watching {
-                            tp("sidebar.screen.stopWatching", &[("name", &name)])
-                        } else {
-                            tp("sidebar.screen.watch", &[("name", &name)])
-                        }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_watch(Some(u.clone()));
-                            cx.notify();
-                        })),
+                        parts::icon_btn(format!("watch-{user}"), "screen", false, th)
+                            .size(24.0, 24.0)
+                            .help(if watching {
+                                tp("sidebar.screen.stopWatching", &[("name", &name)])
+                            } else {
+                                tp("sidebar.screen.watch", &[("name", &name)])
+                            })
+                            .on_press(move |s: &mut Client| s.toggle_watch(Some(u.clone()))),
                     );
                 } else {
                     let label = match v.viewers.len() {
@@ -578,52 +493,46 @@ impl Client {
                         n => format!("{} · {n}", t("sidebar.occupant.sharing")),
                     };
                     row = row.child(
-                        div()
-                            .id(SharedString::from(format!("sharing-{user}")))
-                            .text_color(th.live)
-                            .tooltip(tip(label))
-                            .child(icon("screen", px(14.), th.live)),
+                        el().key(format!("sharing-{user}"))
+                            .help(label)
+                            .child(icon("screen", 14.0, th.live)),
                     );
                 }
             }
             if here && !mine {
                 let u = user.clone();
-                let hover = th.surface;
                 let mine_open = |k: &MenuKind| matches!(k, MenuKind::Volume(v) if *v == user);
-                let popover =
-                    self.menu_here(mine_open, px(34.), px(0.), SIDEBAR - S2 - S2 - S5, S3, cx);
+                let popover = self.menu_here(mine_open, 34.0, 0.0, SIDEBAR - S2 - S2 - S5, S3, cx);
                 row = row
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let open = this
+                    .cursor(Cursor::Pointer)
+                    .hover_fill(th.surface)
+                    .on_press(move |s: &mut Client| {
+                        let open = s
                             .menu
                             .as_ref()
                             .is_some_and(|m| matches!(&m.kind, MenuKind::Volume(v) if *v == u));
-                        this.menu = (!open).then(|| Menu {
+                        s.menu = (!open).then(|| Menu {
                             at: None,
                             kind: MenuKind::Volume(u.clone()),
                         });
-                        cx.notify();
-                    }))
+                    })
                     .children(popover);
             }
-            out.push(row.into_any_element());
+            out.push(row);
         }
         out
     }
 
     /// The call: how it is, where it is, and its buttons.
-    fn voice_panel(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn voice_panel(&self, cx: &mut Cx<Client>) -> Option<El> {
         let channel = self.voice.channel.clone()?;
         let server = self.voice.server.clone()?;
-        let th = theme(cx).clone();
+        let th = &self.th;
         // Whether the server passes on nothing of this person, and why.
-        let me = self.me.clone();
         let silenced = self
             .server(&server)
             .and_then(|s| s.state.as_ref())
-            .and_then(|st| st.voice.get(&me))
+            .and_then(|st| st.voice.get(&self.me))
             .and_then(|v| {
                 if v.gagged {
                     Some(t("sidebar.occupant.mutedByModerator"))
@@ -669,176 +578,149 @@ impl Client {
         let muted = self.muted;
         let deafened = self.deafened;
         let board = self.server(&server).is_some_and(|s| s.has("sound"));
-        let board_open = self.board_open;
         let sharing = self.voice.sharing;
-        let mut panel = div()
-            .flex_none()
+        let mut buttons = row()
+            .justify_between()
+            .child(
+                parts::icon_btn("mute", if muted { "mic-off" } else { "mic" }, muted, th)
+                    .help(match &silenced {
+                        // While nobody can hear us the button says so.
+                        Some(why) => why.clone(),
+                        None if muted => t("sidebar.voice.unmute"),
+                        None => t("sidebar.voice.mute"),
+                    })
+                    .on_press(|s: &mut Client| s.toggle_mute()),
+            )
+            .child(
+                parts::icon_btn(
+                    "deafen",
+                    if deafened {
+                        "headphones-off"
+                    } else {
+                        "headphones"
+                    },
+                    deafened,
+                    th,
+                )
+                .help(if deafened {
+                    t("sidebar.voice.undeafen")
+                } else {
+                    t("sidebar.voice.deafen")
+                })
+                .on_press(|s: &mut Client| s.toggle_deafen()),
+            );
+        if board {
+            buttons = buttons.child(
+                parts::icon_btn("soundboard", "music", self.board_open, th)
+                    .help(t("sidebar.voice.soundboard"))
+                    .on_press(|s: &mut Client| s.board_open = !s.board_open),
+            );
+        }
+        buttons = buttons
+            .child(
+                parts::icon_btn_c(
+                    "share",
+                    "screen",
+                    if sharing { th.live } else { th.text_3 },
+                    th,
+                )
+                .help(if sharing {
+                    t("sidebar.voice.stopShare")
+                } else {
+                    t("sidebar.voice.share")
+                })
+                // As the key for it does (`ui.rs`).
+                .on_press(|s: &mut Client| {
+                    if s.voice.channel.is_some() {
+                        s.want_share = !s.voice.sharing;
+                        s.send(Cmd::ShareOptions(s.share_options()));
+                        s.send(Cmd::Share(s.want_share));
+                    }
+                }),
+            )
+            .child(
+                parts::icon_btn("leave", "hangup", false, th)
+                    .help(t("sidebar.voice.leave"))
+                    .on_press(|s: &mut Client| s.send(Cmd::LeaveVoice)),
+            );
+        let mut panel = col()
             .mx(S2)
             .pt(S3)
             .px(S2)
             .pb(S2)
-            .rounded(RADIUS)
-            .bg(th.surface)
-            .flex()
-            .flex_col()
+            .radius(RADIUS)
+            .fill(th.surface)
             .gap(S1)
             .child(
-                div()
+                col()
                     .px(S2)
-                    .flex()
-                    .flex_col()
-                    .text_size(FS_S)
-                    .child(
-                        div()
-                            .text_color(if live { th.live } else { th.text_2 })
-                            .child(status),
-                    )
-                    .child(
-                        div()
-                            .text_color(th.text_3)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(SharedString::from(place)),
-                    ),
+                    .child(small(status, if live { th.live } else { th.text_2 }))
+                    .child(small(place, th.text_3).truncate()),
             )
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .child(
-                        parts::icon_btn("mute", if muted { "mic-off" } else { "mic" }, muted, cx)
-                            .tooltip(tip(match &silenced {
-                                // While nobody can hear us the button says so.
-                                Some(why) => why.clone(),
-                                None if muted => t("sidebar.voice.unmute"),
-                                None => t("sidebar.voice.mute"),
-                            }))
-                            .on_click(cx.listener(|_, _, window, cx| {
-                                window.dispatch_action(Box::new(super::ToggleMute), cx)
-                            })),
-                    )
-                    .child(
-                        parts::icon_btn(
-                            "deafen",
-                            if deafened {
-                                "headphones-off"
-                            } else {
-                                "headphones"
-                            },
-                            deafened,
-                            cx,
-                        )
-                        .tooltip(tip(if deafened {
-                            t("sidebar.voice.undeafen")
-                        } else {
-                            t("sidebar.voice.deafen")
-                        }))
-                        .on_click(cx.listener(|_, _, window, cx| {
-                            window.dispatch_action(Box::new(super::ToggleDeafen), cx)
-                        })),
-                    )
-                    .when(board, |d| {
-                        d.child(
-                            parts::icon_btn("soundboard", "music", board_open, cx)
-                                .tooltip(tip(t("sidebar.voice.soundboard")))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.board_open = !this.board_open;
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .child(
-                        parts::icon_btn_c(
-                            "share",
-                            "screen",
-                            if sharing { th.live } else { th.text_3 },
-                            cx,
-                        )
-                        .tooltip(tip(if sharing {
-                            t("sidebar.voice.stopShare")
-                        } else {
-                            t("sidebar.voice.share")
-                        }))
-                        .on_click(cx.listener(|_, _, window, cx| {
-                            window.dispatch_action(Box::new(super::ToggleShare), cx)
-                        })),
-                    )
-                    .child(
-                        parts::icon_btn("leave", "hangup", false, cx)
-                            .tooltip(tip(t("sidebar.voice.leave")))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.send(Cmd::LeaveVoice);
-                                cx.notify();
-                            })),
-                    ),
-            )
+            .child(buttons)
             .children(self.own_preview(cx));
         for missing in [&self.voice.no_input, &self.voice.no_output]
             .into_iter()
             .flatten()
         {
-            panel = panel.child(parts::hint(cut(missing, 200), cx));
+            panel = panel.child(parts::hint(cut(missing, 200), th));
         }
-        Some(panel.into_any_element())
+        Some(panel)
     }
 
     /// Oneself, at the foot of the column: opens the settings.
-    fn me_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let th = theme(cx).clone();
+    fn me_bar(&self, _cx: &mut Cx<Client>) -> El {
+        let th = &self.th;
         let name = cut(&self.my_name, 32);
-        let me = self.me.clone();
-        let face = self.active.clone().and_then(|key| self.face(&key, &me));
-        let speaking = self.levels.get(&me).copied().unwrap_or(0.0) > 0.5;
-        let hover = th.fill;
-        div()
-            .id("me")
-            .group("me")
-            .flex_none()
-            .h(px(48.))
-            .m(S2)
+        let face = self
+            .active
+            .as_ref()
+            .and_then(|key| self.face(key, &self.me));
+        let speaking = self.levels.get(&self.me).copied().unwrap_or(0.0) > 0.5;
+        row()
+            .key("me")
+            .hover_group()
+            .h(48.0)
+            .mx(S2)
+            .my(S2)
             .px(S2)
-            .rounded(RADIUS_S)
-            .flex()
-            .items_center()
+            .radius(RADIUS_S)
+            .center_y()
             .gap(S3)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .tooltip(tip(t("sidebar.user.settings")))
+            .cursor(Cursor::Pointer)
+            .hover_fill(th.fill)
+            .help(t("sidebar.user.settings"))
             .child(parts::avatar(
                 Face {
-                    user: &me,
+                    user: &self.me,
                     name: &name,
                     picture: face,
-                    size: px(32.),
+                    size: 32.0,
                     online: true,
                     speaking,
                 },
-                cx,
+                th,
             ))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(SharedString::from(name)),
+                parts::words(name.clone(), th.text)
+                    .truncate()
+                    .grow(1.0)
+                    .min_w(0.0),
             )
             // The gear shows while the line is pointed at.
             .child(
-                div()
-                    .invisible()
-                    .group_hover("me", |s| s.visible())
-                    .child(icon("sliders", px(16.), th.text_3)),
+                el().group_opacity(0.0, 1.0)
+                    .child(icon("sliders", 16.0, th.text_3)),
             )
-            .on_click(cx.listener(|_, _, window, cx| {
-                window.dispatch_action(Box::new(super::OpenSettings), cx)
-            }))
+            .on_press_tx(|s: &mut Client, tx| {
+                let dialog = super::settings::SettingsDialog::new(s);
+                s.open(Dialog::Settings(dialog), tx);
+            })
     }
 
     /// What a server's menu offers, as the web client's does.
-    pub(super) fn server_menu(&mut self, key: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn server_menu(&self, key: &str, _cx: &mut Cx<Client>) -> Vec<El> {
+        let th = &self.th;
         let Some(s) = self.server(key) else {
             return Vec::new();
         };
@@ -851,41 +733,36 @@ impl Client {
                     .any(|c| c.can("manage_messages"))
             });
         // Words only, lined up with the server's name above them.
-        let item = |id: &'static str,
-                    _icon: &'static str,
-                    label: String,
-                    danger: bool,
-                    cx: &mut Context<Self>| {
-            parts::menu_item(id, None, label, danger, cx).px(S2)
+        let item = |id: &'static str, _icon: &'static str, label: String, danger: bool| {
+            parts::menu_item(id, None, label, danger, th).px(S2)
         };
         let k = key.to_owned();
         if connected && s.can_invite() {
             let k = k.clone();
             items.push(
-                item("m-invite", "link", t("sidebar.menu.invite"), false, cx)
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_invite(k.clone(), cx)))
-                    .into_any_element(),
+                item("m-invite", "link", t("sidebar.menu.invite"), false)
+                    .on_press_tx(move |this: &mut Client, tx| this.open_invite(k.clone(), tx)),
             );
         }
         if connected && managed {
             let k = k.clone();
             items.push(
-                item("m-files", "file", t("sidebar.menu.files"), false, cx)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_files(FileBrowser::new(k.clone(), None), cx)
-                    }))
-                    .into_any_element(),
+                item("m-files", "file", t("sidebar.menu.files"), false).on_press_tx(
+                    move |this: &mut Client, tx| {
+                        this.open_files(FileBrowser::new(k.clone(), None), tx)
+                    },
+                ),
             );
         }
         if connected && s.can_manage() && s.has("acl") {
             let k = k.clone();
             items.push(
-                item("m-groups", "users", t("sidebar.menu.groups"), false, cx)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let d = super::dialogs::Groups::new(k.clone(), window, cx);
-                        this.open(Dialog::Groups(d), cx);
-                    }))
-                    .into_any_element(),
+                item("m-groups", "users", t("sidebar.menu.groups"), false).on_press_tx(
+                    move |this: &mut Client, tx| {
+                        let d = super::dialogs::Groups::new(k.clone());
+                        this.open(Dialog::Groups(d), tx);
+                    },
+                ),
             );
         }
         if connected && s.has("read") {
@@ -896,12 +773,10 @@ impl Client {
                     "speaker",
                     t("sidebar.menu.notifications"),
                     false,
-                    cx,
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open(Dialog::Notifications(k.clone()), cx)
-                }))
-                .into_any_element(),
+                .on_press_tx(move |this: &mut Client, tx| {
+                    this.open(Dialog::Notifications(k.clone()), tx)
+                }),
             );
         }
         if connected && s.can_moderate() {
@@ -912,13 +787,11 @@ impl Client {
                     "shield",
                     t("sidebar.menu.moderation"),
                     false,
-                    cx,
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_press_tx(move |this: &mut Client, tx| {
                     let d = super::dialogs::Moderation::new(this, k.clone());
-                    this.open(Dialog::Moderation(d), cx);
-                }))
-                .into_any_element(),
+                    this.open(Dialog::Moderation(d), tx);
+                }),
             );
         }
         if connected && s.can_manage() {
@@ -935,14 +808,12 @@ impl Client {
                 ),
             ] {
                 let k = k.clone();
-                items.push(
-                    item(id, "plus", label, false, cx)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let d = CreateChannel::new(k.clone(), kind, window, cx);
-                            this.open(Dialog::CreateChannel(d), cx);
-                        }))
-                        .into_any_element(),
-                );
+                items.push(item(id, "plus", label, false).on_press_tx(
+                    move |this: &mut Client, tx| {
+                        let d = CreateChannel::new(k.clone(), kind);
+                        this.open(Dialog::CreateChannel(d), tx);
+                    },
+                ));
             }
         }
         if connected && owner {
@@ -953,33 +824,30 @@ impl Client {
                     "sliders",
                     t("sidebar.menu.serverSettings"),
                     false,
-                    cx,
                 )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let d = super::dialogs::ServerSettings::new(this, k.clone(), window, cx);
-                    this.open(Dialog::ServerSettings(d), cx);
-                }))
-                .into_any_element(),
+                .on_press_tx(move |this: &mut Client, tx| {
+                    let d = super::dialogs::ServerSettings::new(this, k.clone());
+                    this.open(Dialog::ServerSettings(d), tx);
+                }),
             );
         }
         {
             let k = k.clone();
             items.push(
-                item("m-copy", "copy", t("sidebar.menu.copyAddress"), false, cx)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(k.clone()));
+                item("m-copy", "copy", t("sidebar.menu.copyAddress"), false).on_press_tx(
+                    move |this: &mut Client, tx| {
+                        tx.copy(k.clone());
                         this.menu = None;
-                        cx.notify();
-                    }))
-                    .into_any_element(),
+                    },
+                ),
             );
         }
         let name = s.name();
         if connected && s.has("act") && !owner {
             let (k, n) = (k.clone(), name.clone());
             items.push(
-                item("m-leave", "logout", t("sidebar.menu.leaveServer"), true, cx)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                item("m-leave", "logout", t("sidebar.menu.leaveServer"), true).on_press_tx(
+                    move |this: &mut Client, tx| {
                         let confirm = Confirm {
                             title: tp("sidebar.confirm.leaveTitle", &[("name", &n)]),
                             body: t("sidebar.confirm.leaveBody"),
@@ -987,15 +855,15 @@ impl Client {
                             danger: true,
                             then: Then::Leave(k.clone()),
                         };
-                        this.open(Dialog::Confirm(confirm), cx);
-                    }))
-                    .into_any_element(),
+                        this.open(Dialog::Confirm(confirm), tx);
+                    },
+                ),
             );
         }
         let (k, n) = (k.clone(), name);
         items.push(
-            item("m-remove", "x", t("sidebar.menu.removeFromList"), true, cx)
-                .on_click(cx.listener(move |this, _, _, cx| {
+            item("m-remove", "x", t("sidebar.menu.removeFromList"), true).on_press_tx(
+                move |this: &mut Client, tx| {
                     let confirm = Confirm {
                         title: tp("sidebar.confirm.removeTitle", &[("name", &n)]),
                         body: t("sidebar.confirm.removeBody"),
@@ -1003,59 +871,29 @@ impl Client {
                         danger: true,
                         then: Then::Remove(k.clone()),
                     };
-                    this.open(Dialog::Confirm(confirm), cx);
-                }))
-                .into_any_element(),
+                    this.open(Dialog::Confirm(confirm), tx);
+                },
+            ),
         );
-        let _ = tn;
         items
     }
 }
 
-fn row_name(name: String, strong: bool, cx: &gpui::App) -> impl IntoElement {
-    let th = theme(cx);
-    div()
-        .flex_1()
-        .min_w_0()
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .text_ellipsis()
-        .text_color(if strong { th.text } else { th.text_2 })
-        .child(SharedString::from(name))
+fn row_name(name: String, strong: bool, th: &Theme) -> El {
+    parts::words(name, if strong { th.text } else { th.text_2 })
+        .truncate()
+        .grow(1.0)
+        .min_w(0.0)
 }
 
 /// `.section-head`: the label of a list of channels, and what adds to it
 /// where one may, shown while the line is pointed at. `apart` is a section
 /// below another, 16 pixels from it.
-fn section_with_add(
-    label: String,
-    add: Option<impl IntoElement>,
-    apart: bool,
-    cx: &gpui::App,
-) -> impl IntoElement {
-    let group = SharedString::from(format!("section-{label}"));
-    div()
-        .group(group.clone())
-        .flex()
-        .flex_none()
-        .items_center()
-        .h(H_ICON)
-        .pl(S2)
-        .when(apart, |d| d.mt(S4))
-        .child(
-            div()
-                .flex_1()
-                .text_size(FS_S)
-                .text_color(theme(cx).text_3)
-                .child(label),
-        )
-        .children(add.map(|a| {
-            div()
-                .mr(S1)
-                .invisible()
-                .group_hover(group, |s| s.visible())
-                .child(a)
-        }))
+fn section_with_add(label: String, add: Option<El>, apart: bool, th: &Theme) -> El {
+    let mut head = row().hover_group().center_y().h(H_ICON).pl(S2);
+    if apart {
+        head = head.mt(S4);
+    }
+    head.child(small(label, th.text_3).grow(1.0))
+        .children(add.map(|a| el().mr(S1).group_opacity(0.0, 1.0).child(a)))
 }
-
-pub(super) fn _unused(_: MouseButton) {}

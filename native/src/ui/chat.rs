@@ -3,13 +3,14 @@
 //! deletions, and the line to write in with mentions, replies, edits and
 //! attachments.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{
-    AnyElement, App, Context, Focusable, ImageSource, IntoElement, SharedString, WeakEntity,
-    Window, div, list, prelude::*, px,
+use rune::{
+    Color, Cursor, Cx, El, GrowthSpec, KeyEvent, Pixels, ScrollSpec, Span, Tx, col, el, row, text,
+    text_input,
 };
 use schatter_core::wire::{ChannelKind, Message, Request};
 use serde_json::{Value, json};
@@ -17,7 +18,7 @@ use serde_json::{Value, json};
 use super::i18n::{t, tn, tp};
 use super::icons::icon;
 use super::markup::{self, Block};
-use super::parts::{self, Face, tip};
+use super::parts::{self, Face};
 use super::theme::*;
 use super::{Attachment, Client, EphItem, Pending, cut, pings, time};
 use crate::fetch::{MetaFile, Progress, Upload, Wanted};
@@ -33,8 +34,8 @@ pub enum Row {
         before: i64,
     },
     /// Where the channel begins, or what a conversation between two is.
-    Edge(SharedString),
-    Day(SharedString),
+    Edge(String),
+    Day(String),
     Msg(Rc<MsgRow>),
     /// An ephemeral message, among the others where it came.
     Eph(Rc<EphRow>),
@@ -70,7 +71,7 @@ pub struct FileView {
     pub spoiler: bool,
     /// Named in the message, no longer on the server.
     pub removed: bool,
-    pub picture: Option<ImageSource>,
+    pub picture: Option<Pixels>,
 }
 
 #[derive(Clone)]
@@ -83,7 +84,7 @@ pub struct MsgRow {
     pub id: String,
     pub author: String,
     pub name: String,
-    pub face: Option<ImageSource>,
+    pub face: Option<Pixels>,
     /// The first of a group: with picture and name.
     pub head: bool,
     pub time: String,
@@ -157,6 +158,10 @@ pub struct Mention {
 /// The author, time and day of the message before, to group by.
 type Group<'a> = (&'a str, i64, Option<(i32, u32)>);
 
+/// The key of the room the messages scroll in, and of the line to write in.
+const LIST: &str = "chat-scroll";
+const COMPOSER: &str = "chat-composer";
+
 /// Messages of one author closer than this are one group.
 const GROUP_MS: i64 = 5 * 60 * 1000;
 /// A message longer than this is folded until it is asked for.
@@ -165,22 +170,15 @@ const LONG_LINES: usize = 16;
 
 impl Client {
     /// Opens a channel or conversation of the server looked at.
-    pub(super) fn open_channel(
-        &mut self,
-        channel: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.stash_draft(cx);
-        self.select(channel, cx);
-        self.load_draft(cx);
+    pub(super) fn open_channel(&mut self, channel: String, tx: &mut Tx) {
+        self.stash_draft(tx);
+        self.select(channel, tx);
+        self.load_draft(tx);
         self.menu = None;
-        let composer = self.composer.read(cx).focus_handle(cx);
-        window.focus(&composer);
-        cx.notify();
+        self.composer.focused = true;
     }
 
-    pub(super) fn select(&mut self, channel: String, cx: &mut Context<Self>) {
+    pub(super) fn select(&mut self, channel: String, tx: &mut Tx) {
         let Some(key) = self.active.clone() else {
             return;
         };
@@ -208,10 +206,11 @@ impl Client {
         }
         if switched || self.rows_for.as_ref() != Some(&(key.clone(), channel.clone())) {
             if switched {
-                self.eph_off(cx);
+                self.eph_off(tx);
             }
             self.rows = Rc::new(Vec::new());
-            self.list.reset(0);
+            // The list of another channel begins at its foot.
+            tx.scroll_to_bottom_instant(LIST);
             self.replying = None;
             self.editing = None;
             self.mention = None;
@@ -222,17 +221,17 @@ impl Client {
 
     /// Writing ephemerally ends other than by its own switch: what was
     /// written goes with it, or it would be sent as a message to be kept.
-    pub(super) fn eph_off(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn eph_off(&mut self, _tx: &mut Tx) {
         if std::mem::take(&mut self.eph) {
-            self.composer.update(cx, |input, cx| input.set_text("", cx));
+            self.composer.replace_text("");
         }
         self.eph_picks.clear();
     }
 
     /// The draft of the channel left is kept; the one of the channel come
     /// to is put back. What is written ephemerally is no draft.
-    pub(super) fn stash_draft(&mut self, cx: &mut Context<Self>) {
-        let text = self.composer.read(cx).text();
+    pub(super) fn stash_draft(&mut self, _tx: &mut Tx) {
+        let text = self.composer.text.clone();
         if self.editing.is_some() || self.eph {
             return;
         }
@@ -247,16 +246,15 @@ impl Client {
         }
     }
 
-    pub(super) fn load_draft(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_draft(&mut self, _tx: &mut Tx) {
         let draft = self
             .active_server()
             .and_then(|s| s.selected.as_ref().and_then(|c| s.drafts.get(c)).cloned())
             .unwrap_or_default();
-        self.composer
-            .update(cx, |input, cx| input.set_text(&draft, cx));
+        self.composer.replace_text(draft);
     }
 
-    pub(super) fn next_channel(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn next_channel(&mut self, tx: &mut Tx) {
         let Some(s) = self.active_server() else {
             return;
         };
@@ -267,7 +265,7 @@ impl Client {
             .collect();
         let at = ids.iter().position(|id| Some(id) == s.selected.as_ref());
         if let Some(next) = ids.get(at.map_or(0, |at| (at + 1) % ids.len().max(1))) {
-            self.select(next.clone(), cx);
+            self.select(next.clone(), tx);
         }
     }
 
@@ -316,31 +314,14 @@ impl Client {
         }
     }
 
-    /// Makes the rows of the channel on screen anew and tells the list
-    /// exactly which of them changed, so that whoever reads further up
-    /// stays where they are.
+    /// Makes the rows of the channel on screen anew. A row keeps its key
+    /// (its message), so whoever reads further up stays where they are; and
+    /// where nothing changed, the rows stay the ones they were.
     pub(super) fn rebuild(&mut self) {
         let rows = self.make_rows();
-        let (old, new) = (&self.rows, &rows);
-        let same_front = old
-            .iter()
-            .zip(new.iter())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let same_back = old[same_front..]
-            .iter()
-            .rev()
-            .zip(new[same_front..].iter().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let (gone, come) = (
-            same_front..old.len() - same_back,
-            new.len() - same_back - same_front,
-        );
-        if !gone.is_empty() || come > 0 {
-            self.list.splice(gone, come);
+        if *self.rows != rows {
+            self.rows = Rc::new(rows);
         }
-        self.rows = Rc::new(rows);
         // What is on screen while the window is in front is read.
         if self.dialog.is_none() && self.window_active {
             self.mark_read();
@@ -383,13 +364,12 @@ impl Client {
             rows.push(Row::Older { before: oldest.seq });
         } else if log.loaded {
             rows.push(Row::Edge(if dm {
-                t("chat.dm.notice").into()
+                t("chat.dm.notice")
             } else {
                 tp(
                     "chat.start",
                     &[("name", &c.map(|c| cut(&c.name, 64)).unwrap_or_default())],
                 )
-                .into()
             }));
         }
         // Who the shown messages are from and mention, by name.
@@ -433,7 +413,7 @@ impl Client {
             }
             let day = time::day_key(m.at);
             if last.is_none_or(|(_, _, d)| d != day) {
-                built.push(Row::Day(time::day(m.at).into()));
+                built.push(Row::Day(time::day(m.at)));
                 last = None;
             }
             let head = last.is_none_or(|(a, at, _)| a != m.author || m.at - at > GROUP_MS);
@@ -669,7 +649,7 @@ impl Client {
 
     /// Enter in the line: sends what is written, or saves an edit. Says
     /// whether the line is to be emptied.
-    pub(super) fn submit(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+    pub(super) fn submit(&mut self, text: &str, tx: &mut Tx) -> bool {
         let Some((key, channel)) = self.rows_for.clone() else {
             return false;
         };
@@ -692,11 +672,10 @@ impl Client {
                 meta,
             });
             self.editing = None;
-            cx.notify();
             return true;
         }
         if self.eph {
-            return self.submit_eph(&key, &channel, text, cx);
+            return self.submit_eph(&key, &channel, text, tx);
         }
         let done: Vec<MetaFile> = self
             .attachments
@@ -800,7 +779,7 @@ impl Client {
         };
         // Back to the present, where the message will be.
         if s.newer_missing(&channel) {
-            self.jump_present(&key, &channel, cx);
+            self.jump_present(&key, &channel, tx);
         }
         if let Some(s) = self.server_mut(&key) {
             s.pending.push(Pending {
@@ -825,7 +804,6 @@ impl Client {
         self.replying = None;
         self.mention = None;
         self.rebuild();
-        cx.notify();
         true
     }
 
@@ -853,11 +831,11 @@ impl Client {
     }
 
     /// The line changed: offers whom to mention.
-    pub(super) fn composer_changed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let input = self.composer.read(cx);
-        let text = input.text();
-        let cursor = input.cursor().min(text.len());
-        let before = &text[..cursor];
+    pub(super) fn composer_changed(&mut self, _tx: &mut Tx) {
+        let text = self.composer.text.clone();
+        // What stands before the cursor; all of it, should the cursor ever
+        // be told to be inside a character.
+        let before = text.get(..self.composer.focus).unwrap_or(&text);
         self.mention = None;
         let Some(s) = self.active_server() else {
             return;
@@ -916,37 +894,36 @@ impl Client {
                 index: 0,
             });
         }
-        cx.notify();
     }
 
     /// Takes the mention chosen in the list. Says whether there was one.
-    pub(super) fn mention_pick(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn mention_pick(&mut self, _tx: &mut Tx) -> bool {
         let Some(mention) = self.mention.take() else {
             return false;
         };
         let Some((_, name)) = mention.candidates.get(mention.index).cloned() else {
             return false;
         };
-        let text = self.composer.read(cx).text();
+        let text = self.composer.text.clone();
         let at = mention.at.min(text.len());
-        let cursor = self.composer.read(cx).cursor().clamp(at, text.len());
-        let new = format!("{}@{name} {}", &text[..at], &text[cursor..]);
+        let cursor = self.composer.focus.clamp(at, text.len());
+        let (Some(before), Some(after)) = (text.get(..at), text.get(cursor..)) else {
+            return false;
+        };
         self.composer
-            .update(cx, |input, cx| input.set_text(&new, cx));
+            .replace_text(format!("{before}@{name} {after}"));
         self.mention = None;
-        cx.notify();
         true
     }
 
     /// Up in an empty line: edits the last message of one's own; or moves
     /// in the list of mentions.
-    pub(super) fn edit_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn edit_last(&mut self, tx: &mut Tx) {
         if let Some(m) = &mut self.mention {
             m.index = (m.index + m.candidates.len() - 1) % m.candidates.len().max(1);
-            cx.notify();
             return;
         }
-        if !self.composer.read(cx).text().is_empty() || self.editing.is_some() {
+        if !self.composer.text.is_empty() || self.editing.is_some() {
             return;
         }
         let last = self.rows.iter().rev().find_map(|r| match r {
@@ -954,24 +931,18 @@ impl Client {
             _ => None,
         });
         if let Some(id) = last {
-            self.start_editing(id, window, cx);
+            self.start_editing(id, tx);
         }
     }
 
     /// Down in the line: the next one in the list of mentions.
-    pub(super) fn mention_down(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn mention_down(&mut self, _tx: &mut Tx) {
         if let Some(m) = &mut self.mention {
             m.index = (m.index + 1) % m.candidates.len().max(1);
-            cx.notify();
         }
     }
 
-    pub(super) fn start_editing(
-        &mut self,
-        id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn start_editing(&mut self, id: String, tx: &mut Tx) {
         let Some((key, channel)) = self.rows_for.clone() else {
             return;
         };
@@ -992,25 +963,21 @@ impl Client {
                 &format!("@{}", state.name_of(&mentioned)),
             );
         }
-        self.stash_draft(cx);
+        self.stash_draft(tx);
         self.editing = Some(id);
         self.replying = None;
-        self.eph_off(cx);
-        self.composer
-            .update(cx, |input, cx| input.set_text(&text, cx));
-        let focus = self.composer.read(cx).focus_handle(cx);
-        window.focus(&focus);
-        cx.notify();
+        self.eph_off(tx);
+        self.composer.replace_text(text);
+        self.composer.focused = true;
     }
 
-    pub(super) fn stop_editing(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn stop_editing(&mut self, tx: &mut Tx) {
         self.editing = None;
-        self.load_draft(cx);
-        cx.notify();
+        self.load_draft(tx);
     }
 
     /// Jumps to a message: the log is read again around it.
-    pub(super) fn jump(&mut self, key: &str, channel: &str, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn jump(&mut self, key: &str, channel: &str, id: &str, tx: &mut Tx) {
         let in_log = self
             .server(key)
             .and_then(|s| s.state.as_ref())
@@ -1038,18 +1005,12 @@ impl Client {
                 },
             });
         }
-        if let Some(at) = self
-            .rows
-            .iter()
-            .position(|r| matches!(r, Row::Msg(m) if m.id == id))
-        {
-            self.list.scroll_to_reveal_item(at);
-        }
+        // The list goes to the message when its row is there (`chat`).
         self.rows_for = None;
-        self.select(channel.to_owned(), cx);
+        self.select(channel.to_owned(), tx);
     }
 
-    pub(super) fn jump_present(&mut self, key: &str, channel: &str, cx: &mut Context<Self>) {
+    pub(super) fn jump_present(&mut self, key: &str, channel: &str, tx: &mut Tx) {
         if let Some(s) = self.server_mut(key)
             && let Some(state) = &mut s.state
         {
@@ -1066,17 +1027,17 @@ impl Client {
             },
         });
         self.rows_for = None;
-        self.select(channel.to_owned(), cx);
+        self.select(channel.to_owned(), tx);
     }
 
     /// Files chosen to go with the next message: sent at once, put into
     /// the message when it is.
-    pub(super) fn attach(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+    pub(super) fn attach(&mut self, paths: Vec<std::path::PathBuf>, tx: &mut Tx) {
         let Some((key, channel)) = self.rows_for.clone() else {
             return;
         };
         if self.eph {
-            self.attach_eph(&key, paths, cx);
+            self.attach_eph(&key, paths, tx);
             return;
         }
         let limit = self
@@ -1118,7 +1079,6 @@ impl Client {
                 strip_location: self.prefs.strip_location,
             }));
         }
-        cx.notify();
     }
 
     /// Files put into a folder from the file browser: sent at once, and
@@ -1129,7 +1089,7 @@ impl Client {
         channel: String,
         dir: String,
         paths: Vec<std::path::PathBuf>,
-        cx: &mut Context<Self>,
+        _tx: &mut Tx,
     ) {
         // As many as wait in a composer, at most, at a time.
         const MOST: usize = 50;
@@ -1163,7 +1123,6 @@ impl Client {
                 strip_location: self.prefs.strip_location,
             }));
         }
-        cx.notify();
     }
 
     /// When every file going into a folder is there or has failed: the
@@ -1231,38 +1190,30 @@ impl Client {
         }
     }
 
-    fn pick_files(&mut self, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: None,
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = paths.await {
-                let _ = this.update(cx, |this, cx| this.attach(paths, cx));
-            }
-        })
-        .detach();
+    fn pick_files(&mut self, tx: &mut Tx) {
+        tx.open_files(
+            rune::FileDialogOptions::default(),
+            |s: &mut Client, picked, tx| {
+                if let Ok(Some(paths)) = picked {
+                    s.attach(paths, tx);
+                }
+            },
+        );
     }
 
     // ------------------------------------------------------- drawing
 
-    pub(super) fn chat(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let th = theme(cx).clone();
+    pub(super) fn chat(&self, cx: &mut Cx<Client>) -> El {
+        let th = &self.th;
         let Some((key, channel)) = self.rows_for.clone() else {
-            return div().into_any_element();
+            return el();
         };
         let games = self.games_button(&key, cx);
         let Some(s) = self.server(&key) else {
-            return div().into_any_element();
+            return el();
         };
         let Some(state) = &s.state else {
-            return div().into_any_element();
+            return el();
         };
         let dm_peer = s.dm_peer(&channel);
         let c = state.channel(&channel);
@@ -1289,139 +1240,175 @@ impl Client {
         } else {
             format!("#{name}")
         };
-        let rows = self.rows.clone();
-        let this = cx.entity().downgrade();
-        let header = div()
-            .h(px(56.))
-            .flex_none()
-            .flex()
-            .items_center()
+        let header = row()
+            .h(56.0)
+            .center_y()
             .gap(S2)
             .pl(S5)
             .pr(S4)
             // `h1`: "#general" (or "@name"), the sign quiet and close.
             .child(
-                div()
-                    .flex()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .whitespace_nowrap()
+                row()
                     .child(
-                        div()
-                            .mr(S1)
-                            .text_color(th.text_3)
-                            .child(if dm_peer.is_some() { "@" } else { "#" }),
+                        text(if dm_peer.is_some() { "@" } else { "#" })
+                            .font(weight(TEXT_M, MEDIUM))
+                            .color(th.text_3)
+                            .nowrap()
+                            .mr(S1),
                     )
-                    .child(SharedString::from(name.trim_start_matches('@').to_owned())),
+                    .child(
+                        text(name.trim_start_matches('@').to_owned())
+                            .font(weight(TEXT_M, MEDIUM))
+                            .color(th.text)
+                            .nowrap(),
+                    ),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .ml(S3)
-                    .text_size(FS_S)
-                    .text_color(th.text_3)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(SharedString::from(topic)),
+                parts::small(topic, th.text_3)
+                    .truncate()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .ml(S3),
             )
             .child(games)
             .child(
-                parts::icon_btn("members-toggle", "users", false, cx)
-                    .tooltip(tip(t("chat.members.toggle")))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.prefs.members_open = !this.prefs.members_open;
-                        this.save_prefs();
-                        cx.notify();
-                    })),
+                parts::icon_btn("chat-members-toggle", "users", false, th)
+                    .help(t("chat.members.toggle"))
+                    .on_press(|s: &mut Client| {
+                        s.prefs.members_open = !s.prefs.members_open;
+                        s.save_prefs();
+                    }),
             );
-        let messages = list(self.list.clone(), move |ix, window, cx| {
-            match rows.get(ix) {
-                Some(Row::Older { before }) => {
-                    // Asked for when it comes into view.
-                    let (this, before) = (this.clone(), *before);
-                    cx.defer(move |cx| {
-                        let _ = this.update(cx, |this, _| this.load_older(before));
-                    });
-                    div()
-                        .w_full()
-                        .py(S4)
-                        .flex()
-                        .justify_center()
-                        .text_size(FS_S)
-                        .text_color(theme(cx).text_3)
-                        .child(t("chat.loading"))
-                        .into_any_element()
-                }
-                Some(Row::Edge(text)) => div()
+        // The messages stand at the foot of their room and stay there while
+        // more come; only the rows near what is seen are built. Above a few
+        // of them there is empty room, which the first child takes.
+        let messages = col()
+            .key(LIST)
+            .grow(1.0)
+            .min_h(0.0)
+            .w_full()
+            .scroll(ScrollSpec::stick_bottom())
+            .child(el().grow(1.0))
+            .child(
+                col()
+                    .key("chat-rows")
                     .w_full()
-                    .px(S5)
-                    .pt(S5)
-                    .pb(S4)
-                    .flex()
-                    .justify_center()
-                    .text_size(FS_S)
-                    .text_color(theme(cx).text_3)
-                    .child(text.clone())
-                    .into_any_element(),
-                Some(Row::Day(text)) => div()
-                    .w_full()
-                    .px(S5)
-                    .pt(S5)
-                    .pb(S2)
-                    .flex()
-                    .justify_center()
-                    .text_size(FS_S)
-                    .text_color(theme(cx).text_3)
-                    .child(text.clone())
-                    .into_any_element(),
-                Some(Row::Msg(m)) => message(m.clone(), this.clone(), window, cx),
-                Some(Row::Eph(e)) => eph_message(e.clone(), this.clone(), window, cx),
-                Some(Row::Newer { after }) => {
-                    let (this, after) = (this.clone(), *after);
-                    cx.defer(move |cx| {
-                        let _ = this.update(cx, |this, _| this.load_newer(after));
-                    });
-                    div()
-                        .w_full()
-                        .py(S4)
-                        .flex()
-                        .justify_center()
-                        .text_size(FS_S)
-                        .text_color(theme(cx).text_3)
-                        .child(t("chat.loading"))
-                        .into_any_element()
-                }
-                None => div().into_any_element(),
-            }
-        })
-        .flex_1()
-        .w_full();
+                    .growth(GrowthSpec::default())
+                    .virtual_rows(
+                        self.rows.len(),
+                        48.0,
+                        |s: &Client, i| Cow::Owned(s.row_key(i)),
+                        |s: &Client, i| s.chat_row(i),
+                    )
+                    .on_visible_rows(|s: &mut Client, seen| s.rows_seen(seen)),
+            );
         // Watched screens and a game stand under the header, above the
         // messages, as on the web (`ScreenStage`).
         let stage = self.stage_view(cx);
-        let game = self.game_panel(window, cx);
-        let footer = self.footer(
-            &key, &channel, &label, can_send, can_attach, timed_out, window, cx,
-        );
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .on_drop(
-                cx.listener(move |this, paths: &gpui::ExternalPaths, _, cx| {
-                    if can_attach {
-                        this.attach(paths.paths().to_vec(), cx);
-                    }
-                }),
-            )
+        let game = self.game_panel(cx);
+        let footer = self.footer(&key, &channel, &label, can_send, can_attach, timed_out, cx);
+        // A message jumped to is marked for a while: when its row is there,
+        // the list goes to it, once.
+        let jumped = self.rows.iter().find_map(|r| match r {
+            Row::Msg(m) if m.marked => Some(m.id.clone()),
+            _ => None,
+        });
+        col()
+            .grow(1.0)
+            .min_h(0.0)
+            .min_w(0.0)
+            .on_drop_files(move |s: &mut Client, paths: &[std::path::PathBuf], tx| {
+                if can_attach {
+                    s.attach(paths.to_vec(), tx);
+                }
+            })
             .child(header)
             .children(stage)
             .children(game)
+            .children(jumped.map(|id| {
+                el().key(format!("chat-jump-{id}"))
+                    .on_mount(move |_: &mut Client, tx| {
+                        tx.scroll_center_in_instant(LIST, format!("chat-msg-{id}"));
+                    })
+            }))
             .child(messages)
             .child(footer)
-            .into_any_element()
+    }
+
+    /// The key of a row of the list: its message's, so that a row keeps
+    /// its place and its height while others come and go around it.
+    fn row_key(&self, i: usize) -> String {
+        match self.rows.get(i) {
+            Some(Row::Older { .. }) => "chat-older".into(),
+            Some(Row::Edge(_)) => "chat-edge".into(),
+            // A day can stand in the list twice (around an ephemeral
+            // message): it is told by the message it stands above.
+            Some(Row::Day(_)) => match self.rows.get(i + 1) {
+                Some(Row::Msg(m)) => format!("chat-day-{}", m.id),
+                _ => format!("chat-day-{i}"),
+            },
+            Some(Row::Msg(m)) => format!("chat-msg-{}", m.id),
+            Some(Row::Eph(e)) => format!("chat-eph-{}", e.m.id),
+            Some(Row::Newer { .. }) => "chat-newer".into(),
+            None => format!("chat-none-{i}"),
+        }
+    }
+
+    /// One row of the list, drawn.
+    fn chat_row(&self, i: usize) -> El {
+        let th = &self.th;
+        let quiet = |label: String| parts::small(label, th.text_3);
+        match self.rows.get(i) {
+            // Asked for when it comes near what is seen (`rows_seen`). The
+            // reader's place is not held by it: it goes when the page comes.
+            Some(Row::Older { .. }) => row()
+                .w_full()
+                .py(S4)
+                .justify_center()
+                .no_scroll_anchor()
+                .child(quiet(t("chat.loading"))),
+            Some(Row::Edge(label)) => row()
+                .w_full()
+                .px(S5)
+                .pt(S5)
+                .pb(S4)
+                .justify_center()
+                .child(quiet(label.clone())),
+            Some(Row::Day(label)) => row()
+                .w_full()
+                .px(S5)
+                .pt(S5)
+                .pb(S2)
+                .justify_center()
+                .child(quiet(label.clone())),
+            Some(Row::Msg(m)) => message(m.clone(), th),
+            Some(Row::Eph(e)) => eph_message(e.clone(), th),
+            Some(Row::Newer { .. }) => row()
+                .w_full()
+                .py(S4)
+                .justify_center()
+                .child(quiet(t("chat.loading"))),
+            None => el(),
+        }
+    }
+
+    /// The rows in view changed: where they come near an end of the list
+    /// that has more behind it, the next page is asked for.
+    fn rows_seen(&mut self, seen: std::ops::Range<usize>) -> bool {
+        const NEAR: usize = 3;
+        let rows = self.rows.clone();
+        if seen.start <= NEAR
+            && let Some(Row::Older { before }) = rows.first()
+        {
+            self.load_older(*before);
+        }
+        if seen.end.saturating_add(NEAR) >= rows.len()
+            && let Some(Row::Newer { after }) = rows.last()
+        {
+            self.load_newer(*after);
+        }
+        // Asking changes nothing that is drawn.
+        false
     }
 
     fn load_older(&mut self, before: i64) {
@@ -1480,87 +1467,64 @@ impl Client {
 
     #[allow(clippy::too_many_arguments)]
     fn footer(
-        &mut self,
+        &self,
         key: &str,
         channel: &str,
         label: &str,
         can_send: bool,
         can_attach: bool,
         timed_out: Option<i64>,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let th = theme(cx).clone();
-        let mut footer = div()
-            .flex_none()
-            .relative()
-            .px(S5)
-            .pt(S2)
-            .pb(S5)
-            .flex()
-            .flex_col();
-        // Where the line to write in is not drawn, it does not keep the
-        // keys: the window takes them, so that its own keys still work.
-        if (timed_out.is_some() || !can_send)
-            && self.composer.read(cx).focus_handle(cx).is_focused(_window)
-        {
-            _window.focus(&self.focus);
-        }
+        _cx: &mut Cx<Client>,
+    ) -> El {
+        let th = &self.th;
+        let mut footer = col().px(S5).pt(S2).pb(S5);
+        // Where the line to write in is not drawn, it cannot keep the keys:
+        // a field that is not in the window has none, and the window's own
+        // keys (`Client::on_key`) go on working.
         if let Some(until) = timed_out {
             return footer.child(parts::hint(
                 tp("chat.timedOut", &[("until", &time::full(until))]),
-                cx,
+                th,
             ));
         }
         if !can_send {
-            return footer.child(parts::hint(t("chat.readOnly"), cx));
+            return footer.child(parts::hint(t("chat.readOnly"), th));
         }
         // "Message #general", as the web client says it.
         let placeholder = tp("chat.composer.placeholder", &[("label", label)]);
-        self.composer
-            .update(cx, |c, cx| c.set_placeholder(placeholder.trim(), cx));
         // What one looks at is old: the way back.
         if self.server(key).is_some_and(|s| s.newer_missing(channel)) {
             let (k, c) = (key.to_owned(), channel.to_owned());
             footer = footer.child(
-                div()
-                    .id("present")
+                row()
+                    .key("chat-present")
                     .w_full()
                     .pb(S2)
-                    .flex()
                     .justify_center()
                     .gap(S1)
-                    .text_size(FS_S)
-                    .text_color(th.text_3)
-                    .cursor_pointer()
+                    .cursor(Cursor::Pointer)
                     .children(super::i18n::parts(&t("chat.jumpPresent")).into_iter().map(
-                        |(tag, text)| {
-                            let d = div().child(SharedString::from(text));
+                        |(tag, words)| {
                             if tag.is_some() {
-                                d.underline().text_color(th.text_2)
+                                underlined(words, th.text_2)
                             } else {
-                                d
+                                parts::small(words, th.text_3)
                             }
                         },
                     ))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.jump_present(&k, &c, cx);
-                        cx.notify();
-                    })),
+                    .on_press_tx(move |s: &mut Client, tx| s.jump_present(&k, &c, tx)),
             );
         }
-        if let Some((text, _)) = &self.notice {
+        if let Some((notice, _)) = &self.notice {
             footer = footer.child(
-                div()
+                row()
                     .px(S3)
                     .pb(S2)
-                    .text_size(FS_S)
-                    .text_color(th.danger)
-                    .child(text.clone()),
+                    .child(parts::error_text(notice.clone(), th).grow(1.0).shrink()),
             );
         }
         // Ephemeral, replying or editing: a line that says so, with a way out.
-        let mode: Option<AnyElement> = if self.eph {
+        let mode: Option<El> = if self.eph {
             let dm = self.server(key).and_then(|s| s.dm_peer(channel)).is_some();
             let ttl = self.eph_ttl;
             let shown = EPH_TTLS
@@ -1575,48 +1539,39 @@ impl Client {
                         "chat.eph.mode"
                     }),
                     Some(
-                        div()
-                            .id("eph-ttl")
-                            .flex_none()
-                            .flex()
+                        row()
+                            .key("chat-eph-ttl")
                             .gap(S1)
-                            .cursor_pointer()
-                            .child(t("chat.eph.ttl"))
-                            .child(div().underline().text_color(th.text).child(shown))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .cursor(Cursor::Pointer)
+                            .child(parts::small(t("chat.eph.ttl"), th.text_2).nowrap())
+                            .child(underlined(shown, th.text).nowrap())
+                            .on_press(|s: &mut Client| {
                                 let at = EPH_TTLS
                                     .iter()
-                                    .position(|(s, _)| *s == this.eph_ttl)
+                                    .position(|(ttl, _)| *ttl == s.eph_ttl)
                                     .unwrap_or(0);
-                                this.eph_ttl = EPH_TTLS[(at + 1) % EPH_TTLS.len()].0;
-                                cx.notify();
-                            })),
+                                s.eph_ttl = EPH_TTLS[(at + 1) % EPH_TTLS.len()].0;
+                            }),
                     ),
-                    cx,
+                    th,
                 )
                 .child(
-                    parts::icon_btn("stop-eph", "x", false, cx)
-                        .size(px(24.))
-                        .tooltip(tip(t("common.cancel")))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.eph = false;
-                            this.eph_picks.clear();
-                            cx.notify();
-                        })),
-                )
-                .into_any_element(),
+                    parts::icon_btn("chat-stop-eph", "x", false, th)
+                        .size(24.0, 24.0)
+                        .help(t("common.cancel"))
+                        .on_press(|s: &mut Client| {
+                            s.eph = false;
+                            s.eph_picks.clear();
+                        }),
+                ),
             )
         } else if self.editing.is_some() {
             Some(
-                mode_bar(t("chat.editing"), None::<gpui::Div>, cx)
-                    .child(
-                        parts::icon_btn("stop-edit", "x", false, cx)
-                            .size(px(24.))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.stop_editing(window, cx)),
-                            ),
-                    )
-                    .into_any_element(),
+                mode_bar(t("chat.editing"), None, th).child(
+                    parts::icon_btn("chat-stop-edit", "x", false, th)
+                        .size(24.0, 24.0)
+                        .on_press_tx(|s: &mut Client, tx| s.stop_editing(tx)),
+                ),
             )
         } else if let Some((re, notify)) = self.replying.clone() {
             let state = self.server(key).and_then(|s| s.state.as_ref());
@@ -1634,101 +1589,83 @@ impl Client {
                 mode_bar(
                     tp("chat.replying", &[("name", &name)]),
                     offer_notify.then(|| {
-                        parts::check("reply-notify", t("chat.notify"), notify, cx).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                if let Some((_, n)) = &mut this.replying {
+                        parts::check("chat-reply-notify", t("chat.notify"), notify, th).on_press(
+                            |s: &mut Client| {
+                                if let Some((_, n)) = &mut s.replying {
                                     *n = !*n;
                                 }
-                                cx.notify();
-                            }),
+                            },
                         )
                     }),
-                    cx,
+                    th,
                 )
                 .child(
-                    parts::icon_btn("stop-reply", "x", false, cx)
-                        .size(px(24.))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.replying = None;
-                            cx.notify();
-                        })),
-                )
-                .into_any_element(),
+                    parts::icon_btn("chat-stop-reply", "x", false, th)
+                        .size(24.0, 24.0)
+                        .on_press(|s: &mut Client| s.replying = None),
+                ),
             )
         } else {
             None
         };
         footer = footer.children(mode);
+        // A file waiting to go: its name, how it stands, whether it is
+        // covered, and the way to take it back.
+        let chip = |name: &str, state: String, failed: bool, cover: El, remove: El| {
+            row()
+                .center_y()
+                .gap(S2)
+                .child(icon("file", 14.0, th.text_3))
+                .child(parts::small(cut(name, 80), th.text).truncate().max_w(220.0))
+                .child(parts::small(state, if failed { th.danger } else { th.text_3 }).nowrap())
+                .child(cover)
+                .child(
+                    remove
+                        .size(22.0, 22.0)
+                        .help(tp("chat.file.remove", &[("name", name)])),
+                )
+        };
         // Files picked for an ephemeral message: read when it is sent.
         if self.eph && !self.eph_picks.is_empty() {
-            let mut chips = div().flex().flex_col().gap(S1).px(S4).pb(S2);
+            let mut chips = col().gap(S1).px(S4).pb(S2);
             for (i, (pick, size)) in self.eph_picks.iter().enumerate() {
-                let name = pick.name.clone();
-                chips = chips.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(S2)
-                        .text_size(FS_S)
-                        .child(icon("file", px(14.), th.text_3))
-                        .child(
-                            div()
-                                .max_w(px(220.))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(SharedString::from(cut(&name, 80))),
-                        )
-                        .child(div().text_color(th.text_3).child(size_text(*size)))
-                        .child(
-                            parts::check(
-                                SharedString::from(format!("eph-sp-{i}")),
-                                t("chat.spoiler"),
-                                pick.spoiler,
-                                cx,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if let Some((p, _)) = this.eph_picks.get_mut(i) {
-                                        p.spoiler = !p.spoiler;
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                        .child(
-                            parts::icon_btn(
-                                SharedString::from(format!("eph-rm-{i}")),
-                                "x",
-                                false,
-                                cx,
-                            )
-                            .size(px(22.))
-                            .tooltip(tip(tp("chat.file.remove", &[("name", &name)])))
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if i < this.eph_picks.len() {
-                                        this.eph_picks.remove(i);
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        ),
-                );
+                chips = chips.child(chip(
+                    &pick.name,
+                    size_text(*size),
+                    false,
+                    parts::check(
+                        format!("chat-eph-sp-{i}"),
+                        t("chat.spoiler"),
+                        pick.spoiler,
+                        th,
+                    )
+                    .on_press(move |s: &mut Client| {
+                        if let Some((p, _)) = s.eph_picks.get_mut(i) {
+                            p.spoiler = !p.spoiler;
+                        }
+                    }),
+                    parts::icon_btn(format!("chat-eph-rm-{i}"), "x", false, th).on_press(
+                        move |s: &mut Client| {
+                            if i < s.eph_picks.len() {
+                                s.eph_picks.remove(i);
+                            }
+                        },
+                    ),
+                ));
             }
             footer = footer.child(chips);
         }
         // Files on their way.
-        let here: Vec<(u64, String, Progress, bool)> = self
+        let here: Vec<&Attachment> = self
             .attachments
             .iter()
             .filter(|a| a.server == key && a.channel == channel && a.dir.is_none())
-            .map(|a| (a.local, a.name.clone(), a.progress.clone(), a.spoiler))
             .collect();
         if !here.is_empty() {
-            let mut chips = div().flex().flex_col().gap(S1).px(S4).pb(S2);
-            for (local, name, progress, spoiler) in here {
-                let state = match &progress {
+            let mut chips = col().gap(S1).px(S4).pb(S2);
+            for a in here {
+                let local = a.local;
+                let state = match &a.progress {
                     Progress::Sending { sent, total } if *total > 0 => {
                         format!("{} %", sent.saturating_mul(100) / total)
                     }
@@ -1736,96 +1673,51 @@ impl Client {
                     Progress::Done(_) => "✓".into(),
                     Progress::Failed(why) => cut(why, 80),
                 };
-                let failed = matches!(progress, Progress::Failed(_));
-                chips = chips.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(S2)
-                        .text_size(FS_S)
-                        .child(icon("file", px(14.), th.text_3))
-                        .child(
-                            div()
-                                .max_w(px(220.))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(SharedString::from(cut(&name, 80))),
-                        )
-                        .child(
-                            div()
-                                .text_color(if failed { th.danger } else { th.text_3 })
-                                .child(SharedString::from(state)),
-                        )
-                        .child(
-                            parts::check(
-                                SharedString::from(format!("sp-{local}")),
-                                t("chat.spoiler"),
-                                spoiler,
-                                cx,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if let Some(a) =
-                                        this.attachments.iter_mut().find(|a| a.local == local)
-                                    {
-                                        a.spoiler = !a.spoiler;
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                        .child(
-                            parts::icon_btn(
-                                SharedString::from(format!("rm-{local}")),
-                                "x",
-                                false,
-                                cx,
-                            )
-                            .size(px(22.))
-                            .tooltip(tip(tp("chat.file.remove", &[("name", &name)])))
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.attachments.retain(|a| a.local != local);
-                                    this.send(Cmd::CancelUpload(local));
-                                    cx.notify();
-                                },
-                            )),
-                        ),
-                );
+                chips = chips.child(chip(
+                    &a.name,
+                    state,
+                    matches!(a.progress, Progress::Failed(_)),
+                    parts::check(format!("chat-sp-{local}"), t("chat.spoiler"), a.spoiler, th)
+                        .on_press(move |s: &mut Client| {
+                            if let Some(a) = s.attachments.iter_mut().find(|a| a.local == local) {
+                                a.spoiler = !a.spoiler;
+                            }
+                        }),
+                    parts::icon_btn(format!("chat-rm-{local}"), "x", false, th).on_press(
+                        move |s: &mut Client| {
+                            s.attachments.retain(|a| a.local != local);
+                            s.send(Cmd::CancelUpload(local));
+                        },
+                    ),
+                ));
             }
             footer = footer.child(chips);
         }
         // Whom to mention.
         if let Some(mention) = &self.mention {
-            let mut pop = parts::popover(cx)
-                .absolute()
-                .left(S5)
-                .right(S5)
-                .bottom(px(80.));
+            let mut pop = parts::popover(th).pin(Some(S5), None, Some(S5), Some(80.0));
             for (i, (_, name)) in mention.candidates.iter().enumerate() {
-                let chosen = i == mention.index;
-                pop = pop.child(
-                    parts::menu_item(
-                        SharedString::from(format!("mention-{i}")),
-                        None,
-                        format!("@{name}"),
-                        false,
-                        cx,
-                    )
-                    .when(chosen, |d| d.bg(th.fill_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(m) = &mut this.mention {
-                            m.index = i;
-                        }
-                        this.mention_pick(cx);
-                    })),
+                let mut item = parts::menu_item(
+                    format!("chat-mention-{i}"),
+                    None,
+                    format!("@{name}"),
+                    false,
+                    th,
                 );
+                if i == mention.index {
+                    item = item.fill(th.fill_hover);
+                }
+                pop = pop.child(item.on_press_tx(move |s: &mut Client, tx| {
+                    if let Some(m) = &mut s.mention {
+                        m.index = i;
+                    }
+                    s.mention_pick(tx);
+                    // The press took the keys; the line has them back.
+                    s.composer.focused = true;
+                }));
             }
             footer = footer.child(pop);
         }
-        let focused = self.composer.read(cx).focus_handle(cx).is_focused(_window);
-        let text_empty = self.composer.read(cx).text().is_empty();
         let has_files = if self.eph {
             !self.eph_picks.is_empty()
         } else {
@@ -1834,68 +1726,113 @@ impl Client {
                 .any(|a| a.server == key && a.channel == channel && a.dir.is_none())
         };
         let can_eph = self.editing.is_none() && self.server(key).is_some_and(|s| s.has("eph"));
-        let eph_on = self.eph;
-        let field = self.composer.clone();
-        let _ = label;
-        footer.child(
-            div()
-                .flex()
-                .items_end()
-                .gap(S2)
-                .pl(S4)
-                .pr(S2)
-                .py(S2)
-                .min_h(px(48.))
-                .rounded(RADIUS)
-                .bg(th.fill)
-                .border_2()
-                .border_color(if focused {
+        // The line itself: up to eight lines tall, then it scrolls. Enter
+        // sends, Shift+Enter breaks the line (the field's own doing).
+        let field = rune::auto_grow(
+            text_input(&self.composer, TEXT_M)
+                .key(COMPOSER)
+                .color(th.text)
+                .selection_color(th.accent_soft)
+                .placeholder(placeholder.trim(), th.text_3)
+                .on_edit(|s: &mut Client| &mut s.composer)
+                .on_input_change(|s: &mut Client, tx| {
+                    parts::cap(&mut s.composer, 4000);
+                    s.composer_changed(tx);
+                })
+                .on_submit(|s: &mut Client, tx| {
+                    if !s.mention_pick(tx) {
+                        s.send_line(tx);
+                    }
+                })
+                .on_input_key(|s: &mut Client, e: &KeyEvent, tx| match e.key {
+                    // Up in an empty line edits the last message; with the
+                    // list of mentions open, Up and Down move in it and Tab
+                    // takes from it.
+                    rune::Key::Up if s.mention.is_some() || s.composer.text.is_empty() => {
+                        s.edit_last(tx);
+                        true
+                    }
+                    rune::Key::Down if s.mention.is_some() => {
+                        s.mention_down(tx);
+                        true
+                    }
+                    rune::Key::Tab => s.mention_pick(tx),
+                    _ => false,
+                }),
+            1,
+            8,
+        )
+        // `auto_grow` names its room "scroll"; keys are the window's.
+        .key("chat-composer-scroll");
+        let mut bar = row()
+            .key("chat-composer-bar")
+            .items_end()
+            .gap(S2)
+            .pl(S4)
+            .pr(S2)
+            .py(S2)
+            .min_h(48.0)
+            .radius(RADIUS)
+            .fill(th.fill)
+            .border(
+                2.0,
+                if self.composer.focused {
                     th.accent_soft
                 } else {
-                    parts::transparent()
-                })
-                .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                    let handle = field.read(cx).focus_handle(cx);
-                    window.focus(&handle);
-                })
-                .when(can_attach, |d| {
-                    d.child(
-                        parts::icon_btn("attach", "clip", false, cx)
-                            .tooltip(tip(t("chat.attach")))
-                            .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
-                    )
-                })
-                .when(can_eph, |d| {
-                    d.child(
-                        parts::icon_btn_c(
-                            "eph-toggle",
-                            "timer",
-                            if eph_on { th.accent } else { th.text_3 },
-                            cx,
-                        )
-                        .tooltip(tip(t("chat.eph.toggle")))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.eph = !this.eph;
-                            this.eph_picks.clear();
-                            this.replying = None;
-                            cx.notify();
-                        })),
-                    )
-                })
-                .child(div().flex_1().min_w_0().child(self.composer.clone()))
-                .when(!text_empty || has_files, |d| {
-                    d.child(
-                        parts::icon_btn_c("send", "send", th.accent, cx)
-                            .tooltip(tip(t("chat.send")))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let text = this.composer.read(cx).text();
-                                if this.submit(&text, cx) {
-                                    this.composer.update(cx, |input, cx| input.clear(cx));
-                                }
-                            })),
-                    )
+                    transparent()
+                },
+            )
+            .border_layout()
+            .on_press(|s: &mut Client| s.composer.focused = true);
+        if can_attach {
+            bar = bar.child(
+                parts::icon_btn("chat-attach", "clip", false, th)
+                    .help(t("chat.attach"))
+                    .on_press_tx(|s: &mut Client, tx| s.pick_files(tx)),
+            );
+        }
+        if can_eph {
+            bar = bar.child(
+                parts::icon_btn_c(
+                    "chat-eph-toggle",
+                    "timer",
+                    if self.eph { th.accent } else { th.text_3 },
+                    th,
+                )
+                .help(t("chat.eph.toggle"))
+                .on_press(|s: &mut Client| {
+                    s.eph = !s.eph;
+                    s.eph_picks.clear();
+                    s.replying = None;
                 }),
-        )
+            );
+        }
+        // One line stands in the middle of a button's height beside it.
+        bar = bar.child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .min_h(H_ICON)
+                .center_y()
+                .child(field),
+        );
+        if !self.composer.text.is_empty() || has_files {
+            bar = bar.child(
+                parts::icon_btn_c("chat-send", "send", th.accent, th)
+                    .help(t("chat.send"))
+                    .on_press_tx(|s: &mut Client, tx| s.send_line(tx)),
+            );
+        }
+        footer.child(bar)
+    }
+
+    /// Sends what stands in the line, and empties it if it went.
+    fn send_line(&mut self, tx: &mut Tx) {
+        let text = self.composer.text.clone();
+        if self.submit(&text, tx) {
+            self.composer.clear();
+            self.mention = None;
+        }
     }
 }
 
@@ -2093,7 +2030,7 @@ impl Client {
 
     /// Files picked while writing an ephemeral message: kept where they
     /// are until it is sent, and held to what the server takes.
-    fn attach_eph(&mut self, key: &Key, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+    fn attach_eph(&mut self, key: &Key, paths: Vec<std::path::PathBuf>, _tx: &mut Tx) {
         let limits = self
             .server(key)
             .and_then(|s| s.state.as_ref())
@@ -2135,12 +2072,11 @@ impl Client {
                 size,
             ));
         }
-        cx.notify();
     }
 
     /// Enter while writing an ephemeral message: it goes, and stands here
     /// as ours until its time is up.
-    fn submit_eph(&mut self, key: &Key, channel: &str, text: &str, cx: &mut Context<Self>) -> bool {
+    fn submit_eph(&mut self, key: &Key, channel: &str, text: &str, _tx: &mut Tx) -> bool {
         let text = self.resolve_mentions(text.trim());
         if text.is_empty() && self.eph_picks.is_empty() {
             return false;
@@ -2197,7 +2133,6 @@ impl Client {
         });
         self.mention = None;
         self.rebuild();
-        cx.notify();
         true
     }
 
@@ -2246,110 +2181,84 @@ impl Client {
 
     /// Asks where to keep a file of an ephemeral message, and writes it
     /// there: the only way any of it reaches the disk.
-    fn save_eph(&mut self, name: String, data: std::sync::Arc<Vec<u8>>, cx: &mut Context<Self>) {
+    fn save_eph(&mut self, name: String, data: std::sync::Arc<Vec<u8>>, tx: &mut Tx) {
         let dir = std::env::var_os("HOME")
             .map(std::path::PathBuf::from)
             .map(|h| h.join("Downloads"))
             .filter(|d| d.is_dir())
             .unwrap_or_else(std::env::temp_dir);
         let suggested = crate::fetch::safe_name(&name);
-        let picked = cx.prompt_for_new_path(&dir, Some(&suggested));
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(to))) = picked.await {
-                let _ = this.update(cx, |this, _| this.send(Cmd::SaveBytes { name, data, to }));
+        let options = rune::FileDialogOptions {
+            directory: Some(dir),
+            file_name: Some(suggested),
+            ..Default::default()
+        };
+        tx.save_file(options, move |s: &mut Client, picked, _| {
+            if let Ok(Some(to)) = picked {
+                s.send(Cmd::SaveBytes { name, data, to });
             }
-        })
-        .detach();
+        });
     }
 }
 
-fn eph_message(
-    e: Rc<EphRow>,
-    this: WeakEntity<Client>,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let th = theme(cx).clone();
+fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
     let id = e.m.id.clone();
-    let gutter = div()
-        .w(px(36.))
-        .flex_none()
-        .flex()
-        .justify_center()
-        .pt(px(2.))
-        .child(parts::avatar(
-            Face {
-                user: &e.m.author,
-                name: &e.m.name,
-                picture: e.m.face.clone(),
-                size: px(36.),
-                online: true,
-                speaking: false,
-            },
-            cx,
-        ));
-    let mut head = div()
-        .flex()
-        .items_center()
+    let gutter = row().w(36.0).justify_center().pt(2.0).child(parts::avatar(
+        Face {
+            user: &e.m.author,
+            name: &e.m.name,
+            picture: e.m.face.clone(),
+            size: 36.0,
+            online: true,
+            speaking: false,
+        },
+        th,
+    ));
+    let mut head = row()
+        .center_y()
         .gap(S2)
-        .min_h(px(28.))
+        .min_h(28.0)
         .child(
-            div()
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .child(SharedString::from(e.m.name.clone())),
+            text(e.m.name.clone())
+                .font(weight(TEXT_M, MEDIUM))
+                .color(th.text)
+                .nowrap(),
         )
         .child(
-            div()
-                .id(SharedString::from(format!("eph-tag-{id}")))
-                .flex()
-                .items_center()
+            row()
+                .key(format!("chat-eph-tag-{id}"))
+                .center_y()
                 .gap(S1)
-                .text_size(FS_S)
-                .text_color(th.text_3)
-                .tooltip(tip(t("chat.eph.explain")))
-                .child(icon("timer", px(14.), th.text_3))
-                .child(t("chat.eph.label"))
-                .child(SharedString::from(e.left.clone())),
+                .help(t("chat.eph.explain"))
+                .child(icon("timer", 14.0, th.text_3))
+                .child(parts::small(t("chat.eph.label"), th.text_3).nowrap())
+                .child(parts::small(e.left.clone(), th.text_3).nowrap()),
         )
-        .child(div().flex_1());
+        .child(el().grow(1.0));
     if e.sending {
-        let (this, id) = (this.clone(), id.clone());
+        let id = id.clone();
         head = head.child(
-            div()
-                .id(SharedString::from(format!("eph-stop-{id}")))
-                .text_size(FS_S)
-                .text_color(th.text_2)
-                .underline()
-                .cursor_pointer()
-                .child(t("chat.eph.stop"))
-                .on_click(move |_, _, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        this.stop_eph(&id);
-                        cx.notify();
-                    });
-                }),
+            underlined(t("chat.eph.stop"), th.text_2)
+                .key(format!("chat-eph-stop-{id}"))
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut Client| s.stop_eph(&id)),
         );
     }
     {
-        let (this, id) = (this.clone(), id.clone());
+        let id = id.clone();
         head = head.child(
-            parts::icon_btn(SharedString::from(format!("eph-x-{id}")), "x", false, cx)
-                .size(px(24.))
-                .tooltip(tip(t("chat.eph.dismiss")))
-                .on_click(move |_, _, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        this.dismiss_eph(&id);
-                        cx.notify();
-                    });
-                }),
+            parts::icon_btn(format!("chat-eph-x-{id}"), "x", false, th)
+                .size(24.0, 24.0)
+                .help(t("chat.eph.dismiss"))
+                .on_press(move |s: &mut Client| s.dismiss_eph(&id)),
         );
     }
-    let mut body = div().flex_1().min_w_0().flex().flex_col().child(head);
+    let mut body = col().grow(1.0).min_w(0.0).child(head);
     if !e.m.blocks.is_empty() {
-        body = body.child(super::rich::blocks(&e.m, this.clone(), window, cx));
+        body = body.child(super::rich::blocks(&e.m, th));
     }
     if !e.files.is_empty() {
-        let mut files = div().flex().flex_wrap().gap(S2).pt(S1);
+        let mut files = row().flex_wrap().gap(S2).pt(S1);
         for (i, f) in e.files.iter().enumerate() {
             let state = match (&f.error, &f.data) {
                 (Some(why), _) => cut(why, 80),
@@ -2357,67 +2266,47 @@ fn eph_message(
                 (None, None) if e.m.mine && !e.sending => size(f.size),
                 (None, None) => format!("{} %", f.got.saturating_mul(100) / f.size.max(1)),
             };
-            let mut tile = div()
-                .id(SharedString::from(format!("eph-file-{id}-{i}")))
-                .flex()
-                .items_center()
+            let mut tile = row()
+                .key(format!("chat-eph-file-{id}-{i}"))
+                .center_y()
                 .gap(S2)
                 .px(S3)
                 .py(S2)
-                .max_w(px(360.))
-                .rounded(RADIUS_S)
-                .bg(th.surface)
-                .text_size(FS_S)
-                .child(icon("file", px(20.), th.text_3))
+                .max_w(360.0)
+                .radius(RADIUS_S)
+                .fill(th.surface)
+                .child(icon("file", 20.0, th.text_3))
+                .child(parts::small(f.name.clone(), th.text).truncate())
                 .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(SharedString::from(f.name.clone())),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(if f.error.is_some() {
+                    parts::small(
+                        state,
+                        if f.error.is_some() {
                             th.danger
                         } else {
                             th.text_3
-                        })
-                        .child(SharedString::from(state)),
+                        },
+                    )
+                    .nowrap(),
                 );
             if f.covered {
-                let (this, id) = (this.clone(), id.clone());
+                let id = id.clone();
                 tile = tile.child(
-                    div()
-                        .id(SharedString::from(format!("eph-sp-{id}-{i}")))
-                        .text_color(th.text_2)
-                        .underline()
-                        .cursor_pointer()
-                        .child(t("chat.spoiler.reveal"))
-                        .on_click(move |_, _, cx| {
-                            let _ = this.update(cx, |this, cx| {
-                                this.revealed.insert(format!("{id}:eph{i}"));
-                                this.rebuild();
-                                cx.notify();
-                            });
+                    underlined(t("chat.spoiler.reveal"), th.text_2)
+                        .key(format!("chat-eph-sp-{id}-{i}"))
+                        .cursor(Cursor::Pointer)
+                        .on_press(move |s: &mut Client| {
+                            s.revealed.insert(format!("{id}:eph{i}"));
+                            s.rebuild();
                         }),
                 );
             } else if let Some(data) = &f.data {
-                let (this, name, data) = (this.clone(), f.name.clone(), data.clone());
+                let (name, data) = (f.name.clone(), data.clone());
                 tile = tile.child(
-                    parts::icon_btn(
-                        SharedString::from(format!("eph-save-{id}-{i}")),
-                        "download",
-                        false,
-                        cx,
-                    )
-                    .tooltip(tip(tp("chat.file.download", &[("name", &f.name)])))
-                    .on_click(move |_, _, cx| {
-                        let (name, data) = (name.clone(), data.clone());
-                        let _ = this.update(cx, |this, cx| this.save_eph(name, data, cx));
-                    }),
+                    parts::icon_btn(format!("chat-eph-save-{id}-{i}"), "download", false, th)
+                        .help(tp("chat.file.download", &[("name", &f.name)]))
+                        .on_press_tx(move |s: &mut Client, tx| {
+                            s.save_eph(name.clone(), data.clone(), tx)
+                        }),
                 );
             }
             files = files.child(tile);
@@ -2426,41 +2315,29 @@ fn eph_message(
     }
     if let Some(why) = &e.failed {
         body = body.child(
-            div()
-                .flex()
-                .items_center()
+            row()
+                .center_y()
                 .gap(S2)
-                .text_size(FS_S)
-                .text_color(th.danger)
-                .child(icon("warning", px(14.), th.danger))
-                .child(SharedString::from(why.clone())),
+                .child(icon("warning", 14.0, th.danger))
+                .child(parts::small(why.clone(), th.danger).wrap().shrink()),
         );
     } else if let Some(status) = &e.status {
-        body = body.child(
-            div()
-                .text_size(FS_S)
-                .text_color(th.text_3)
-                .child(SharedString::from(status.clone())),
-        );
+        body = body.child(parts::small(status.clone(), th.text_3).wrap());
     }
-    div()
-        .w_full()
-        .pt(S4)
-        .child(
-            div()
-                .id(SharedString::from(format!("eph-{id}")))
-                .w_full()
-                .flex()
-                .gap(S4)
-                .px(S5)
-                .py(S1)
-                .bg(th.surface_side)
-                .border_l_2()
-                .border_color(th.text_3)
-                .child(gutter)
-                .child(body),
-        )
-        .into_any_element()
+    // The bar at the start takes its two pixels of the row, as it did.
+    col().w_full().pt(S4).child(
+        row()
+            .key(format!("chat-eph-row-{id}"))
+            .w_full()
+            .gap(S4)
+            .px(S5)
+            .py(S1)
+            .fill(th.surface_side)
+            .border_sides([0.0, 0.0, 0.0, 2.0], th.text_3)
+            .border_layout()
+            .child(gutter)
+            .child(body),
+    )
 }
 
 /// A message written here, as it stands in the log until the server has it.
@@ -2527,17 +2404,14 @@ fn files_label(n: usize, first: &str) -> String {
     }
 }
 
-fn mode_bar(text: String, extra: Option<impl IntoElement>, cx: &App) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
+fn mode_bar(label: String, extra: Option<El>, th: &Theme) -> El {
+    row()
+        .center_y()
         .gap(S2)
         .w_full()
         .px(S3)
         .pb(S2)
-        .text_size(FS_S)
-        .text_color(theme(cx).text_2)
-        .child(div().flex_1().child(SharedString::from(text)))
+        .child(parts::small(label, th.text_2).wrap().grow(1.0).shrink())
         .children(extra)
 }
 
@@ -2550,217 +2424,177 @@ pub fn size(n: u64) -> String {
     }
 }
 
+/// Words with a line under them: something to press, said in the text.
+fn underlined(label: impl Into<String>, colour: Color) -> El {
+    let label = label.into();
+    let line = Span::new(0, label.len()).underline(colour);
+    text(label).font(TEXT_S).color(colour).spans([line])
+}
+
 /// One message, drawn.
-fn message(
-    m: Rc<MsgRow>,
-    this: WeakEntity<Client>,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let th = theme(cx).clone();
-    let group = SharedString::from(format!("msg-{}", m.id));
-    let surface_side = th.surface_side;
-    let mut row = div()
-        .id(SharedString::from(format!("row-{}", m.id)))
-        .group(group.clone())
-        .relative()
+fn message(m: Rc<MsgRow>, th: &Theme) -> El {
+    // The row is a hover group: the toolbar and the time in the gutter
+    // show while it is pointed at.
+    let mut line = row()
+        .key(format!("chat-row-{}", m.id))
+        .hover_group()
         .w_full()
-        .flex()
         .gap(S4)
         .px(S5)
-        .py(px(2.))
-        .hover(move |s| s.bg(surface_side))
-        .when(m.ping, |d| {
-            d.bg(th.accent_soft)
-                .border_l(px(3.))
-                .pl(S5 - px(3.))
-                .border_color(th.accent)
-        })
-        .when(m.marked, |d| d.bg(th.accent_soft));
+        .py(2.0)
+        .hover_fill(th.surface_side);
+    if m.ping {
+        // The bar at the start is drawn inside the row and takes no room.
+        line = line
+            .fill(th.accent_soft)
+            .border_sides([0.0, 0.0, 0.0, 3.0], th.accent);
+    }
+    if m.marked {
+        line = line.fill(th.accent_soft);
+    }
     // The gutter: the picture, or the time when pointed at.
-    let gutter = div()
-        .w(px(36.))
-        .flex_none()
-        .flex()
-        .justify_center()
-        .pt(px(2.));
+    let gutter = row().w(36.0).justify_center().pt(2.0);
     let gutter = if m.head {
         gutter.child(parts::avatar(
             Face {
                 user: &m.author,
                 name: &m.name,
                 picture: m.face.clone(),
-                size: px(36.),
+                size: 36.0,
                 online: true,
                 speaking: false,
             },
-            cx,
+            th,
         ))
     } else {
         gutter.child(
-            div()
-                .text_size(px(11.))
-                .text_color(th.text_3)
-                .invisible()
-                .group_hover(group.clone(), |s| s.visible())
-                .child(SharedString::from(m.time.clone())),
+            text(m.time.clone())
+                .font(text_of(11.0))
+                .color(th.text_3)
+                .nowrap()
+                .group_opacity(0.0, 1.0),
         )
     };
-    let mut body = div().flex_1().min_w_0().flex().flex_col();
+    let mut body = col().grow(1.0).min_w(0.0);
     if let Some(q) = &m.quote {
-        let (this, id) = (this.clone(), q.id.clone());
+        let id = q.id.clone();
         body = body.child(
-            div()
-                .id(SharedString::from(format!("quote-{}", m.id)))
-                .flex()
-                .items_center()
+            row()
+                .key(format!("chat-quote-{}", m.id))
+                .center_y()
                 .gap(S1)
-                .text_size(FS_S)
-                .text_color(th.text_3)
-                .cursor_pointer()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(icon("reply", px(14.), th.text_3))
-                .child(SharedString::from(q.text.clone()))
-                .on_click(move |_, _, cx| {
-                    let id = id.clone();
-                    let _ = this.update(cx, |this, cx| {
-                        if let Some((key, channel)) = this.rows_for.clone() {
-                            this.jump(&key, &channel, &id, cx);
-                        }
-                        cx.notify();
-                    });
+                .cursor(Cursor::Pointer)
+                .child(icon("reply", 14.0, th.text_3))
+                .child(parts::small(q.text.clone(), th.text_3).truncate())
+                .on_press_tx(move |s: &mut Client, tx| {
+                    if let Some((key, channel)) = s.rows_for.clone() {
+                        s.jump(&key, &channel, &id, tx);
+                    }
                 }),
         );
     }
     if m.head {
+        // The name and the time stand on one line of writing: the smaller
+        // one is lifted by what its line is shorter below.
         body = body.child(
-            div()
-                .flex()
-                .items_baseline()
+            row()
+                .items_end()
                 .gap(S2)
                 .child(
-                    div()
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .child(SharedString::from(m.name.clone())),
+                    text(m.name.clone())
+                        .font(weight(TEXT_M, MEDIUM))
+                        .color(th.text)
+                        .nowrap(),
                 )
                 .child(
-                    div()
-                        .id(SharedString::from(format!("time-{}", m.id)))
-                        .text_size(FS_S)
-                        .text_color(th.text_3)
-                        .tooltip(tip(m.full.clone()))
-                        .child(SharedString::from(m.time.clone())),
+                    parts::small(m.time.clone(), th.text_3)
+                        .key(format!("chat-time-{}", m.id))
+                        .nowrap()
+                        .pb(1.0)
+                        .help(m.full.clone()),
                 ),
         );
     }
     if m.blocked {
-        let (this, id) = (this.clone(), m.id.clone());
+        let id = m.id.clone();
         body = body.child(
-            div()
-                .id(SharedString::from(format!("blocked-{}", m.id)))
-                .text_size(FS_S)
-                .text_color(th.text_3)
-                .cursor_pointer()
-                .child(t("chat.blocked"))
-                .on_click(move |_, _, cx| {
-                    let id = id.clone();
-                    let _ = this.update(cx, |this, cx| {
-                        this.revealed.insert(format!("{id}:blocked"));
-                        this.rebuild();
-                        cx.notify();
-                    });
+            parts::small(t("chat.blocked"), th.text_3)
+                .key(format!("chat-blocked-{}", m.id))
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut Client| {
+                    s.revealed.insert(format!("{id}:blocked"));
+                    s.rebuild();
                 }),
         );
     } else {
-        body = body.child(
-            div()
-                .when(m.pending, |d| d.opacity(0.55))
-                .child(super::rich::blocks(&m, this.clone(), window, cx)),
-        );
+        let mut said = col().child(super::rich::blocks(&m, th));
+        if m.pending {
+            said = said.opacity(0.55);
+        }
+        body = body.child(said);
         if m.long {
-            let (this, id) = (this.clone(), m.id.clone());
+            let id = m.id.clone();
             body = body.child(
-                div()
-                    .id(SharedString::from(format!("more-{}", m.id)))
-                    .text_size(FS_S)
-                    .text_color(th.accent)
-                    .cursor_pointer()
-                    .child(if m.expanded {
+                parts::small(
+                    if m.expanded {
                         t("chat.showLess")
                     } else {
                         t("chat.showMore")
-                    })
-                    .on_click(move |_, _, cx| {
-                        let id = id.clone();
-                        let _ = this.update(cx, |this, cx| {
-                            if !this.expanded.remove(&id) {
-                                this.expanded.insert(id);
-                            }
-                            this.rebuild();
-                            cx.notify();
-                        });
-                    }),
+                    },
+                    th.accent,
+                )
+                .key(format!("chat-more-{}", m.id))
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut Client| {
+                    if !s.expanded.remove(&id) {
+                        s.expanded.insert(id.clone());
+                    }
+                    s.rebuild();
+                }),
             );
         }
         if !m.files.is_empty() {
-            body = body.child(super::rich::files(&m, this.clone(), cx));
+            body = body.child(super::rich::files(&m, th));
         }
         if let Some(game) = &m.game {
-            body = body.child(super::game::invitation(&m.id, game, this.clone(), cx));
+            body = body.child(super::game::invitation(&m.id, game, th));
         }
     }
     if let Some(edited) = &m.edited {
         body = body.child(
-            div()
-                .id(SharedString::from(format!("edited-{}", m.id)))
-                .text_size(FS_S)
-                .text_color(th.text_3)
-                .tooltip(tip(edited.clone()))
-                .child(t("chat.edited")),
+            parts::small(t("chat.edited"), th.text_3)
+                .key(format!("chat-edited-{}", m.id))
+                .help(edited.clone()),
         );
     }
     // Reactions, at the foot of the message.
     if !m.reactions.is_empty() {
-        let mut chips = div().flex().flex_wrap().gap(S1).pt(S1);
+        let mut chips = row().flex_wrap().gap(S1).pt(S1);
         for (emoji, n, mine) in &m.reactions {
-            let (this, id, e, mine) = (this.clone(), m.id.clone(), emoji.clone(), *mine);
+            let (id, e, mine) = (m.id.clone(), emoji.clone(), *mine);
             let can = m.can_react;
             chips = chips.child(
-                parts::chip(SharedString::from(format!("r-{}-{emoji}", m.id)), mine, cx)
-                    .tooltip(tip(super::i18n::tn(
-                        "chat.reactionCount",
-                        i64::from(*n),
-                        &[("emoji", emoji)],
-                    )))
-                    .child(SharedString::from(emoji.clone()))
-                    .child(
-                        div()
-                            .text_size(FS_S)
-                            .text_color(if mine { th.text } else { th.text_2 })
-                            .child(SharedString::from(n.to_string())),
-                    )
-                    .on_click(move |_, _, cx| {
-                        if !can {
-                            return;
+                parts::chip(format!("chat-r-{}-{emoji}", m.id), mine, th)
+                    .help(tn("chat.reactionCount", i64::from(*n), &[("emoji", emoji)]))
+                    .child(parts::words(emoji.clone(), th.text).nowrap())
+                    .child(parts::small(
+                        n.to_string(),
+                        if mine { th.text } else { th.text_2 },
+                    ))
+                    .on_press(move |s: &mut Client| {
+                        if can {
+                            s.react(&id, &e, !mine);
                         }
-                        let (id, e) = (id.clone(), e.clone());
-                        let _ = this.update(cx, |this, _| this.react(&id, &e, !mine));
                     }),
             );
         }
         if m.can_react {
-            let (this, id) = (this.clone(), m.id.clone());
+            let id = m.id.clone();
             chips = chips.child(
-                parts::chip(SharedString::from(format!("radd-{}", m.id)), false, cx)
-                    .text_color(th.text_3)
-                    .tooltip(tip(t("chat.reactionAdd")))
-                    .child(icon("smile", px(14.), th.text_3))
-                    .on_click(move |_, _, cx| {
-                        let id = id.clone();
-                        let _ = this.update(cx, |this, cx| this.pick_reaction(id, cx));
-                    }),
+                parts::chip(format!("chat-radd-{}", m.id), false, th)
+                    .help(t("chat.reactionAdd"))
+                    .child(icon("smile", 14.0, th.text_3))
+                    .on_press_tx(move |s: &mut Client, tx| s.pick_reaction(id.clone(), tx)),
             );
         }
         body = body.child(chips);
@@ -2768,144 +2602,91 @@ fn message(
     // A message whose signature failed, or that was not sent, says so last.
     if !m.verified {
         body = body.child(
-            div()
-                .id(SharedString::from(format!("unsigned-{}", m.id)))
-                .flex()
-                .items_center()
+            row()
+                .key(format!("chat-unsigned-{}", m.id))
+                .center_y()
                 .gap(S2)
-                .text_size(FS_S)
-                .text_color(th.danger)
-                .tooltip(tip(t("chat.signature.badTitle")))
-                .child(icon("warning", px(14.), th.danger))
-                .child(t("chat.signature.bad")),
+                .help(t("chat.signature.badTitle"))
+                .child(icon("warning", 14.0, th.danger))
+                .child(parts::small(t("chat.signature.bad"), th.danger)),
         );
     }
     if let Some(why) = &m.failed {
-        let (again, discard) = ((this.clone(), m.id.clone()), (this.clone(), m.id.clone()));
+        let (again, discard) = (m.id.clone(), m.id.clone());
         body = body.child(
-            div()
-                .flex()
+            row()
                 .flex_wrap()
-                .items_center()
+                .center_y()
                 .gap(S2)
-                .text_size(FS_S)
-                .text_color(th.danger)
-                .child(icon("warning", px(14.), th.danger))
-                .child(SharedString::from(why.clone()))
+                .child(icon("warning", 14.0, th.danger))
+                .child(parts::small(why.clone(), th.danger).wrap().shrink())
                 .child(
-                    div()
-                        .id(SharedString::from(format!("again-{}", m.id)))
-                        .underline()
-                        .cursor_pointer()
-                        .child(t("chat.sendAgain"))
-                        .on_click(move |_, _, cx| {
-                            let (this, id) = (again.0.clone(), again.1.clone());
-                            let _ = this.update(cx, |this, cx| this.send_again(&id, cx));
-                        }),
+                    underlined(t("chat.sendAgain"), th.danger)
+                        .key(format!("chat-again-{}", m.id))
+                        .cursor(Cursor::Pointer)
+                        .on_press_tx(move |s: &mut Client, tx| s.send_again(&again, tx)),
                 )
                 .child(
-                    div()
-                        .id(SharedString::from(format!("discard-{}", m.id)))
-                        .underline()
-                        .cursor_pointer()
-                        .child(t("chat.discard"))
-                        .on_click(move |_, _, cx| {
-                            let (this, id) = (discard.0.clone(), discard.1.clone());
-                            let _ = this.update(cx, |this, cx| {
-                                if let Some((key, _)) = this.rows_for.clone()
-                                    && let Some(s) = this.server_mut(&key)
-                                {
-                                    s.pending.retain(|p| p.id != id);
-                                }
-                                this.rebuild();
-                                cx.notify();
-                            });
+                    underlined(t("chat.discard"), th.danger)
+                        .key(format!("chat-discard-{}", m.id))
+                        .cursor(Cursor::Pointer)
+                        .on_press(move |s: &mut Client| {
+                            if let Some((key, _)) = s.rows_for.clone()
+                                && let Some(server) = s.server_mut(&key)
+                            {
+                                server.pending.retain(|p| p.id != discard);
+                            }
+                            s.rebuild();
                         }),
                 ),
         );
     }
     // The toolbar rides the top edge of the row, at the end of the line,
     // when it is pointed at (L5, L6).
-    let mut tools = parts::toolbar(cx)
-        .absolute()
-        .top(px(-16.))
-        .right(S5)
-        .invisible()
-        .group_hover(group, |s| s.visible());
+    let mut tools = parts::toolbar(th)
+        .pin(None, Some(-16.0), Some(S5), None)
+        .group_opacity(0.0, 1.0);
     let mut any = false;
     if m.can_react {
         any = true;
-        let (this, id) = (this.clone(), m.id.clone());
+        let id = m.id.clone();
         tools = tools.child(
-            parts::icon_btn(
-                SharedString::from(format!("t-react-{}", m.id)),
-                "smile",
-                false,
-                cx,
-            )
-            .tooltip(tip(t("chat.reactionAdd")))
-            .on_click(move |_, _, cx| {
-                let id = id.clone();
-                let _ = this.update(cx, |this, cx| this.pick_reaction(id, cx));
-            }),
+            parts::icon_btn(format!("chat-t-react-{}", m.id), "smile", false, th)
+                .help(t("chat.reactionAdd"))
+                .on_press_tx(move |s: &mut Client, tx| s.pick_reaction(id.clone(), tx)),
         );
     }
     if m.can_reply {
         any = true;
-        let (this, id) = (this.clone(), m.id.clone());
+        let id = m.id.clone();
         tools = tools.child(
-            parts::icon_btn(
-                SharedString::from(format!("t-reply-{}", m.id)),
-                "reply",
-                false,
-                cx,
-            )
-            .tooltip(tip(t("chat.reply")))
-            .on_click(move |_, window, cx| {
-                let id = id.clone();
-                let _ = this.update(cx, |this, cx| {
-                    this.editing = None;
-                    this.replying = Some((id, true));
-                    this.eph_off(cx);
-                    let focus = this.composer.read(cx).focus_handle(cx);
-                    window.focus(&focus);
-                    cx.notify();
-                });
-            }),
+            parts::icon_btn(format!("chat-t-reply-{}", m.id), "reply", false, th)
+                .help(t("chat.reply"))
+                .on_press_tx(move |s: &mut Client, tx| {
+                    s.editing = None;
+                    s.replying = Some((id.clone(), true));
+                    s.eph_off(tx);
+                    s.composer.focused = true;
+                }),
         );
     }
     if m.can_edit {
         any = true;
-        let (this, id) = (this.clone(), m.id.clone());
+        let id = m.id.clone();
         tools = tools.child(
-            parts::icon_btn(
-                SharedString::from(format!("t-edit-{}", m.id)),
-                "pencil",
-                false,
-                cx,
-            )
-            .tooltip(tip(t("chat.editMessage")))
-            .on_click(move |_, window, cx| {
-                let id = id.clone();
-                let _ = this.update(cx, |this, cx| this.start_editing(id, window, cx));
-            }),
+            parts::icon_btn(format!("chat-t-edit-{}", m.id), "pencil", false, th)
+                .help(t("chat.editMessage"))
+                .on_press_tx(move |s: &mut Client, tx| s.start_editing(id.clone(), tx)),
         );
     }
     if m.can_delete {
         any = true;
-        let (this, id, mine) = (this.clone(), m.id.clone(), m.mine);
+        let (id, mine) = (m.id.clone(), m.mine);
         tools = tools.child(
-            parts::icon_btn(
-                SharedString::from(format!("t-del-{}", m.id)),
-                "trash",
-                false,
-                cx,
-            )
-            .tooltip(tip(t("chat.deleteMessage")))
-            .on_click(move |_, _, cx| {
-                let id = id.clone();
-                let _ = this.update(cx, |this, cx| {
-                    let Some((key, channel)) = this.rows_for.clone() else {
+            parts::icon_btn(format!("chat-t-del-{}", m.id), "trash", false, th)
+                .help(t("chat.deleteMessage"))
+                .on_press_tx(move |s: &mut Client, tx| {
+                    let Some((key, channel)) = s.rows_for.clone() else {
                         return;
                     };
                     let confirm = super::dialogs::Confirm {
@@ -2920,25 +2701,24 @@ fn message(
                         then: super::dialogs::Then::DeleteMessage {
                             server: key,
                             channel,
-                            id,
+                            id: id.clone(),
                         },
                     };
-                    this.open(super::Dialog::Confirm(confirm), cx);
-                });
-            }),
+                    s.open(super::Dialog::Confirm(confirm), tx);
+                }),
         );
     }
-    row = row.child(gutter).child(body);
+    line = line.child(gutter).child(body);
     if any {
-        row = row.child(tools);
+        line = line.child(tools);
     }
-    // `.msg.head`: 16 pixels above the first message of an author. A list's
-    // row keeps no margin of its own, so it is space in a row around it.
-    div()
-        .w_full()
-        .when(m.head, |d| d.pt(S4))
-        .child(row)
-        .into_any_element()
+    // `.msg.head`: 16 pixels above the first message of an author. A row of
+    // the list keeps no margin of its own, so it is space in a row around it.
+    let mut around = col().w_full();
+    if m.head {
+        around = around.pt(S4);
+    }
+    around.child(line)
 }
 
 impl Client {
@@ -2956,15 +2736,15 @@ impl Client {
         });
     }
 
-    fn pick_reaction(&mut self, id: String, cx: &mut Context<Self>) {
+    fn pick_reaction(&mut self, id: String, tx: &mut Tx) {
         let Some((key, channel)) = self.rows_for.clone() else {
             return;
         };
-        let picker = super::emoji::Picker::new(key, channel, id, cx);
-        self.open(super::Dialog::Emoji(picker), cx);
+        let picker = super::emoji::Picker::new(key, channel, id);
+        self.open(super::Dialog::Emoji(picker), tx);
     }
 
-    fn send_again(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn send_again(&mut self, id: &str, _tx: &mut Tx) {
         let Some((key, _)) = self.rows_for.clone() else {
             return;
         };
@@ -2992,6 +2772,5 @@ impl Client {
             meta: old.meta,
         });
         self.rebuild();
-        cx.notify();
     }
 }

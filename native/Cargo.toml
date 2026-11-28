@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = [".", "crates/audio", "crates/video", "crates/input", "crates/gate", "crates/game"]
+members = [".", "crates/audio", "crates/video", "crates/gate", "crates/game"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,8 +8,24 @@ edition = "2024"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/hjiaky/schatter"
 
+# The window is drawn with Rune (github.com/anomalyco/rune), which is not
+# released: it is taken at one commit of its `dev` branch. Rune builds on
+# eight crates it has changed, and Cargo does not take a dependency's
+# patches, so they are named below, all from the same commit. To move to
+# another commit: change every `rev` here at once and compare the list
+# with `[patch.crates-io]` in Rune's own Cargo.toml at that commit.
 [workspace.dependencies]
-gpui = "0.2.2"
+rune = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
 
 [package]
 name = "schatter-native"
@@ -29,11 +45,10 @@ schatter-core = { path = "../core" }
 schatter-proto = { path = "../proto" }
 schatter-audio = { path = "crates/audio" }
 schatter-video = { path = "crates/video" }
-schatter-input = { path = "crates/input" }
 schatter-gate = { path = "crates/gate" }
 schatter-game = { path = "crates/game" }
-gpui = { workspace = true }
-image = { version = "0.25", default-features = false, features = ["png"] }
+rune = { workspace = true }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 getrandom = "0.4"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
@@ -50,11 +65,14 @@ opus = "0.4"
 global-hotkey = "0.10"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+zbus = { version = "5.19", default-features = false, features = ["blocking-api", "async-io"] }
 # The tray: a StatusNotifierItem on D-Bus.
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
 # The window's icon on X11 (src/icon.rs): GPUI's own connection does not set it.
 x11rb = "0.13"
+# Not used by this program: Rune needs at least this version and does not
+# say so, and this line is what moves the lock there.
+wayland-client = "0.31.15"
 
 [build-dependencies]
 # The program's icon in its resources, where GPUI takes the window's from;
