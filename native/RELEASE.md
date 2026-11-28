@@ -27,7 +27,8 @@ tried", and that list is what stands between this and 0.1.0.
   follows the desktop or the setting.
 - **Several servers.** A rail of servers with their icons, unread marks
   and mentions. Each has a connection of its own, kept and made again by
-  itself. Servers are added by address and invite (or claim), and left
+  itself. Servers are added by address or by invite link (or the link with a
+  claim), in one field as on the web, and left
   or taken off the list. Each server's key is kept from the first visit.
   One that answers with another key is shown as such, and is trusted
   again only when asked to.
@@ -54,7 +55,11 @@ tried", and that list is what stands between this and 0.1.0.
   are saved. Notifications for them never carry their text.
 - **People.** The members list with roles and who is online, a card for
   each, direct messages (and who may start one), blocking, a picture of
-  one's own.
+  one's own. A poke from the card asks someone for their attention, with
+  a line of why; one that arrives knocks twice, stands at the top of the
+  window until dismissed and, with the window in the background, is a
+  notification (where the server has pokes; at most four shown per server,
+  and one sound and notification every two seconds).
 - **Notifications.** On the desktop, per server and channel as on the web
   (all, mentions, nothing), with or without the text. A click opens the
   channel. The window's title counts mentions.
@@ -86,7 +91,9 @@ tried", and that list is what stands between this and 0.1.0.
   coloured, given a role that may play them, and taken away.
 - **Screen sharing.** The whole screen, a monitor or a window, with or
   without the pointer, at the resolution, rate and bit rate of the web
-  client's settings ("text and code" or "games and video"). Under Wayland
+  client's settings ("text and code" or "games and video"); which of them,
+  the pointer and the sound are chosen with a right click on the Share
+  button. Under Wayland
   the desktop's own dialog chooses. The screen's sound goes with it: on
   Linux without one's own (PipeWire), on Windows all that is played
   (WASAPI's loopback), as the desktop app does on each. One's own share

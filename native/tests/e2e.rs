@@ -840,7 +840,7 @@ async fn the_program_from_the_outside() {
     click(495, 288);
     std::thread::sleep(Duration::from_millis(500));
     screenshot("2c-voice");
-    click(723, 563);
+    click(731, 443);
     let heard = app
         .expect(&mut bot, "the microphone's level", |l| {
             // The first may come before any sound has.
@@ -862,14 +862,14 @@ async fn the_program_from_the_outside() {
     // Echo cancellation off and on again, as the web client's settings
     // have it; the automatic level on and off again.
     for on in [false, true] {
-        click(657, 511);
+        click(664, 306);
         app.expect(&mut bot, "echo cancellation switched", |l| {
             l == format!("TRACE echo-cancellation {on}")
         })
         .await;
     }
     for on in [true, false] {
-        click(657, 608);
+        click(664, 350);
         app.expect(&mut bot, "the automatic level switched", |l| {
             l.starts_with("TRACE gate ") && l.contains(&format!("level: {on}"))
         })

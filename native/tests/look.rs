@@ -274,23 +274,43 @@ async fn the_window_with_something_in_it() {
     screenshot("look-5-settings");
     xdotool(&["key", "Escape"]);
 
-    // A member's card.
+    // A member's card, once the settings are gone.
+    tokio::time::sleep(Duration::from_millis(500)).await;
     click(1347, 140);
     tokio::time::sleep(Duration::from_millis(800)).await;
     screenshot("look-6-card");
+    // "Poke" in it opens a line for why; Enter sends it, signed, to Olivia.
+    click(1321, 362);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    xdotool(&["type", "--delay", "10", "Are you there?"]);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    screenshot("look-6b-poke");
+    xdotool(&["key", "Return"]);
+    app.expect("the poke sent", |l| {
+        l == "TRACE poke to Olivia Are you there?"
+    })
+    .await;
+    wait(&mut session, "the poke", |f| match f {
+        Frame::Poke { from, text, .. } if *from == mo_id && text == "Are you there?" => Some(()),
+        _ => None,
+    })
+    .await;
+    app.expect("the poke delivered", |l| {
+        l == "TRACE notice You poked Olivia."
+    })
+    .await;
     xdotool(&["key", "Escape"]);
 
     // The second server, by its claim, from the dialog for adding one.
     click(131, 153);
     app.expect("the dialog", |l| l == "TRACE dialog add-server")
         .await;
-    xdotool(&["type", "--delay", "10", &url2]);
-    xdotool(&["key", "Tab"]);
+    // One field, as on the web: the address, and the claim in its link.
     xdotool(&[
         "type",
         "--delay",
         "10",
-        &format!("claim:{}", claim2.unwrap()),
+        &format!("{url2}/#claim={}", claim2.unwrap()),
     ]);
     tokio::time::sleep(Duration::from_millis(300)).await;
     screenshot("look-7-add");
@@ -426,6 +446,19 @@ async fn the_window_with_something_in_it() {
     app.expect("voice", |l| l == "TRACE voice connected").await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     screenshot("look-16-voice");
+    // What a share shows is chosen with a right click on its button.
+    xdotool(&["mousemove", "340", "849"]);
+    std::thread::sleep(Duration::from_millis(150));
+    xdotool(&["click", "3"]);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    screenshot("look-16b-share-menu");
+    click(447, 679);
+    app.expect("what is shared chosen", |l| {
+        l == "TRACE share target screen"
+    })
+    .await;
+    xdotool(&["key", "Escape"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
     click(291, 849);
     tokio::time::sleep(Duration::from_millis(800)).await;
     screenshot("look-17-board");
@@ -492,6 +525,17 @@ async fn the_window_with_something_in_it() {
     click(1057, 211);
     app.expect("the game closed", |l| l == "TRACE game closed")
         .await;
+
+    // Olivia pokes Mo: said at the top of the window, whatever is looked at.
+    session.poke(&mo_id, "Tea is ready").await.unwrap();
+    app.expect("the poke", |l| l == "TRACE poke from Olivia Tea is ready")
+        .await;
+    wait(&mut session, "the poke delivered", |f| {
+        matches!(f, Frame::Poked { .. }).then_some(())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    screenshot("look-23-poke");
 }
 
 /// Half a second of a tone, as a WAV: a sound for the soundboard.

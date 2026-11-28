@@ -241,7 +241,8 @@ impl Prefs {
 }
 
 /// `voice.json`: when the microphone is sent, how sensitive the gate is,
-/// whether noise is taken out, whether a quiet voice is raised.
+/// whether noise is taken out, whether a quiet voice is raised, how long
+/// the gate stays open after the voice.
 #[derive(Debug, Serialize, Deserialize)]
 struct Voice {
     /// `voice` (when I speak) or `always`.
@@ -251,10 +252,17 @@ struct Voice {
     /// Missing in what an older version kept: on, as it was then.
     #[serde(default = "yes")]
     level: bool,
+    /// In ms. Missing in what an older version kept: what it was then.
+    #[serde(default = "hold")]
+    hold: u32,
 }
 
 fn yes() -> bool {
     true
+}
+
+fn hold() -> u32 {
+    u32::from(schatter_gate::HOLD_MS)
 }
 
 /// Servers whose keys are kept. Beyond that the one not used longest goes.
@@ -583,6 +591,11 @@ impl Store {
             sensitivity: voice.sensitivity,
             clean: voice.clean,
             level: voice.level,
+            hold_ms: voice
+                .hold
+                .min(u32::from(schatter_gate::MAX_HOLD_MS))
+                .try_into()
+                .unwrap_or(schatter_gate::MAX_HOLD_MS),
         };
         // Held to the range.
         Settings::unpack(settings.pack())
@@ -598,6 +611,7 @@ impl Store {
             sensitivity: settings.sensitivity,
             clean: settings.clean,
             level: settings.level,
+            hold: u32::from(settings.hold_ms),
         };
         let text = serde_json::to_string_pretty(&voice).map_err(|e| e.to_string())?;
         write(&self.dir.join("voice.json"), &text)
@@ -805,6 +819,7 @@ mod tests {
             sensitivity: 9,
             clean: false,
             level: false,
+            hold_ms: 850,
         };
         store.save_gate(chosen).unwrap();
         assert_eq!(Store::at(&dir).unwrap().gate(), chosen);
@@ -819,6 +834,18 @@ mod tests {
             std::fs::write(dir.join("voice.json"), text).unwrap();
             let read = store.gate();
             assert!(read.sensitivity <= schatter_gate::MAX_SENSITIVITY, "{text}");
+            assert_eq!(read.hold_ms, schatter_gate::HOLD_MS, "{text}");
+        }
+        // The hold is held to its range, whatever the file says.
+        for (hold, read) in [
+            (0u64, 100),
+            (99_999, 1500),
+            (4_294_967_295, 1500),
+            (420, 400),
+        ] {
+            let text = format!(r#"{{"send":"voice","sensitivity":3,"clean":true,"hold":{hold}}}"#);
+            std::fs::write(dir.join("voice.json"), text).unwrap();
+            assert_eq!(store.gate().hold_ms, read, "{hold}");
         }
         std::fs::write(
             dir.join("voice.json"),

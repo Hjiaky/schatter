@@ -48,14 +48,16 @@ elsewhere):
 | `identity.json` | the key; the file the web client exports and imports, so the same person can be used from both (Settings → Profile exports and imports it too) |
 | `server.json` | the servers in the rail, in their order, each with the key it had on the first visit |
 | `settings.json` | the settings: theme, accent, language, sounds, notifications, devices, keys, screen sharing, volumes |
-| `voice.json` | the voice gate: when the microphone is sent (`voice`, only while a voice is heard, the default; or `always`), its sensitivity (0 to 10, default 6), whether noise is taken out (`clean`), whether a quiet voice is raised (`level`) |
+| `voice.json` | the voice gate: when the microphone is sent (`voice`, only while a voice is heard, the default; or `always`), its sensitivity (0 to 10, default 6), whether noise is taken out (`clean`), whether a quiet voice is raised (`level`), how long it stays open after the voice (`hold`, in ms: 100 to 1500 in steps of 50, default 300) |
 | `sounds.json`, `sounds/` | one's own sounds of the soundboard |
 | `avatar` | one's picture, as it is sent to servers |
 
 On Windows the screen's sound is what the output device plays (WASAPI's
 loopback). On Linux, sharing the screen's sound needs PipeWire with `pactl`,
 `pw-link`, `pw-dump` and `parec` (`pipewire-pulse`, `pulseaudio-utils`);
-without them the screen is shared without sound. Under Wayland the screen
+without them the screen is shared without sound. What is shown (the whole
+screen, a monitor, a window), the pointer and the sound are chosen with a
+right click on the Share button of the voice panel. Under Wayland the screen
 is chosen in the desktop's own dialog (the portal).
 
 Packages: `native.yml` makes an AppImage

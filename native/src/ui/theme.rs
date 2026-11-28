@@ -51,7 +51,7 @@ pub const MAX_CHROMA: f32 = 0.15;
 
 /// Type as Rune takes it: the three sizes, at the weight of running text.
 /// A text says its own style; nothing is inherited from what is around it.
-/// Lines are as high as the window always drew them ([`line_of`]).
+/// Lines are as high as the web client's ([`line_of`]).
 pub const TEXT_S: TextStyle = TextStyle::new(FS_S, 400.0).lh(line_of(FS_S));
 pub const TEXT_M: TextStyle = TextStyle::new(FS_M, 400.0).lh(line_of(FS_M));
 pub const TEXT_L: TextStyle = TextStyle::new(FS_L, 400.0).lh(line_of(FS_L));
@@ -59,11 +59,11 @@ pub const TEXT_L: TextStyle = TextStyle::new(FS_L, 400.0).lh(line_of(FS_L));
 pub const MEDIUM: f32 = 500.0;
 pub const BOLD: f32 = 700.0;
 
-/// The height of a line of text of `size`: the golden ratio of it, in
-/// whole pixels (21 for the small size, 24 for the middle one), which is
-/// what the layout and the places the tests click at were made for.
+/// The height of a line of text of `size`: 1.55 of it, as the web
+/// client's (`base.css`), in whole pixels (20 for the small size, 23 for
+/// the middle one). Messages set their own 24 (`rich.rs`), as the web does.
 pub const fn line_of(size: f32) -> f32 {
-    (size * 1.618 + 0.5) as i32 as f32
+    (size * 1.55 + 0.5) as i32 as f32
 }
 
 /// A style of `size` at the regular weight.
@@ -618,12 +618,12 @@ mod tests {
     }
 
     #[test]
-    fn lines_are_as_high_as_they_were() {
-        assert_eq!(line_of(FS_S), 21.0);
-        assert_eq!(line_of(FS_M), 24.0);
-        assert_eq!(line_of(FS_L), 32.0);
+    fn lines_are_as_high_as_the_web_clients() {
+        assert_eq!(line_of(FS_S), 20.0);
+        assert_eq!(line_of(FS_M), 23.0);
+        assert_eq!(line_of(FS_L), 31.0);
         assert_eq!(line_of(f32::NAN), 0.0);
-        assert_eq!(TEXT_M.line_height, 24.0);
+        assert_eq!(TEXT_M.line_height, 23.0);
     }
 
     #[test]

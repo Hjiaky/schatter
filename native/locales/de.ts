@@ -17,6 +17,7 @@ export default {
   'native.share.what': 'Was gezeigt wird',
   'native.share.pointer': 'Den Mauszeiger im Bild zeigen',
   'native.share.sound': 'Auch den Ton des Bildschirms teilen',
+  'native.share.choose': 'Rechtsklick: was gezeigt wird',
   'native.tray.keep': 'Schließen des Fensters lässt Schatter im Infobereich weiterlaufen',
   'native.about.lead': 'Das Desktop-Programm in Rust. Dieselben Server, dieselbe Identität wie im Web-Client.',
   'native.share.screen': 'Der ganze Bildschirm',

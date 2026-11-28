@@ -17,6 +17,7 @@ fn all_settings() -> Vec<Settings> {
                     sensitivity,
                     clean,
                     level: clean,
+                    hold_ms: schatter_gate::HOLD_MS,
                 });
             }
         }

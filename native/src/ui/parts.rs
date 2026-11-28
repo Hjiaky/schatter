@@ -9,7 +9,10 @@
 //! styles them here. What is pressed is told by the caller: every part is
 //! an [`El`] to put `.on_press(..)` on.
 
-use rune::{Color, Cursor, El, Pixels, Shadow, SurfaceFit, TextStyle, col, el, row, text};
+use rune::{
+    Align, Color, Cursor, El, Pixels, ScrollSpec, Shadow, Side, SurfaceFit, TextStyle, col, el,
+    row, text,
+};
 
 use super::icons::{icon, icon_hover};
 use super::theme::*;
@@ -125,7 +128,7 @@ pub fn input(field: El, th: &Theme) -> El {
         .w_full()
         .min_h(H_CONTROL)
         .px(S3)
-        .py(10.0)
+        .py(8.0)
         .radius(RADIUS_S)
         .fill(th.fill)
         // `.input:focus`: the ring shows however the field got the keys.
@@ -298,6 +301,21 @@ pub fn check(key: impl Into<String>, label: impl Into<String>, on: bool, th: &Th
 
 /// `check`, its sentence an element: one with a term in it, say.
 pub fn check_with(key: impl Into<String>, label: El, on: bool, th: &Theme) -> El {
+    check_drawn(key, label, on, 1.0, th).cursor(Cursor::Pointer)
+}
+
+/// A `check` that can not be switched now (`.check input:disabled`): its
+/// box is faded, its sentence is not, and there is nothing to press.
+pub fn check_disabled(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    on: bool,
+    th: &Theme,
+) -> El {
+    check_drawn(key, words(label, th.text_2).wrap(), on, 0.4, th).disabled(true)
+}
+
+fn check_drawn(key: impl Into<String>, label: El, on: bool, box_opacity: f32, th: &Theme) -> El {
     // `.check`: the box and its sentence, which wraps beside it.
     let mut tick =
         el().size(16.0, 16.0)
@@ -317,9 +335,113 @@ pub fn check_with(key: impl Into<String>, label: El, on: bool, th: &Theme) -> El
         .center_y()
         .gap(S3)
         .min_h(H_ICON)
-        .cursor(Cursor::Pointer)
-        .child(tick)
+        .child(tick.opacity(box_opacity))
         .child(row().grow(1.0).min_w(0.0).child(label.grow(1.0).shrink()))
+}
+
+/// `.select`, closed: what is chosen on the ground of an `.input`, a small
+/// chevron at its right. A press opens its list ([`select_list`]); which
+/// select is open is the caller's to keep.
+pub fn select(key: impl Into<String>, chosen: impl Into<String>, th: &Theme) -> El {
+    row()
+        .key(key)
+        .role("combobox")
+        .focusable(true)
+        .center_y()
+        .gap(S2)
+        .w_full()
+        .min_h(H_CONTROL)
+        // As a browser draws one: the words a little in, the chevron close
+        // to the edge.
+        .pl(S4)
+        .pr(S1)
+        .radius(RADIUS_S)
+        .fill(th.fill)
+        .cursor(Cursor::Pointer)
+        .child(
+            text(chosen)
+                .font(TEXT_M)
+                .color(th.text)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .child(icon("chevron", 14.0, th.text))
+}
+
+/// The options of the open [`select`] keyed `anchor`: a `.popover` under
+/// it, at most as long as the window has room, its options
+/// [`select_option`]s. The caller closes it: `.modal(true, ..)` for Escape
+/// and a press elsewhere, and in each option's press.
+pub fn select_list(anchor: &str, options: Vec<El>, th: &Theme) -> El {
+    popover(th)
+        .role("listbox")
+        .key(format!("{anchor}-list"))
+        .shrink()
+        .min_h(0.0)
+        .anchored_fit(anchor, Side::Bottom, Align::Start, S1)
+        .child(
+            col()
+                .key(format!("{anchor}-options"))
+                .shrink()
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .children(options),
+        )
+}
+
+/// One option of a [`select_list`]; the chosen one is marked.
+pub fn select_option(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    chosen: bool,
+    th: &Theme,
+) -> El {
+    let option = menu_item(key, None, label, false, th)
+        .role("option")
+        .checked(chosen);
+    if chosen {
+        option.fill(th.fill_hover)
+    } else {
+        option
+    }
+}
+
+/// The thumb of a [`slider`] is this wide.
+const THUMB: f32 = 16.0;
+
+/// A range input as the web client's looks: a track, filled in the accent
+/// up to a round thumb at `part` (0 to 1) of its way. The caller moves it:
+/// `.on_drag(..)` with [`slider_part`], `.on_step(..)` for the arrow keys.
+pub fn slider(key: impl Into<String>, part: f32, th: &Theme) -> El {
+    let part = if part.is_finite() {
+        part.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let track = |colour: Color, share: f32| el().h(6.0).radius(3.0).fill(colour).grow(share);
+    row()
+        .key(key)
+        .role("slider")
+        .focusable(true)
+        .center_y()
+        .w_full()
+        .h(THUMB)
+        .cursor(Cursor::Pointer)
+        .child(track(th.accent, part).mr(-3.0))
+        .child(el().size(THUMB, THUMB).radius(THUMB / 2.0).fill(th.accent))
+        .child(track(th.fill, 1.0 - part).ml(-3.0).border(1.0, th.text_3))
+}
+
+/// Where on a [`slider`] `width` wide a drag at `x` points, 0 to 1: the
+/// thumb's middle follows the pointer.
+pub fn slider_part(x: f32, width: f32) -> f32 {
+    let part = (x - THUMB / 2.0) / (width - THUMB);
+    if width > THUMB && part.is_finite() {
+        part.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 /// The quiet line above a group of things in a list.
@@ -414,6 +536,18 @@ mod tests {
         assert_eq!(edit.text, "aé🎉");
         assert!(cap(&mut edit, 0));
         assert_eq!(edit.text, "");
+    }
+
+    #[test]
+    fn a_slider_is_dragged_between_its_ends_whatever_arrives() {
+        let at = slider_part;
+        assert_eq!(at(8.0, 116.0), 0.0);
+        assert_eq!(at(58.0, 116.0), 0.5);
+        assert_eq!(at(500.0, 116.0), 1.0);
+        assert_eq!(at(-500.0, 116.0), 0.0);
+        // No room to move in: no division by nothing.
+        assert_eq!(at(5.0, 16.0), 0.0);
+        assert_eq!(at(f32::NAN, 116.0), 0.0);
     }
 
     #[test]

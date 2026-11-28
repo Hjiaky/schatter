@@ -161,6 +161,43 @@ pub struct Server {
     pub ephemeral: Vec<EphItem>,
     /// Ephemeral messages that came while another channel was looked at.
     pub eph_unseen: HashMap<String, u32>,
+    /// Pokes that came and are not dismissed, newest last, at most
+    /// [`MAX_POKES_SHOWN`]; the ids of those that came, so that one passed
+    /// on again rings once, at most [`MAX_POKES_SEEN`]; and those on their
+    /// way (id, for whom), at most [`MAX_POKES_SENT`].
+    pub pokes: Vec<Poke>,
+    pub pokes_seen: HashSet<String>,
+    pub pokes_sent: std::collections::VecDeque<(String, String)>,
+}
+
+/// A poke that reached this client: who wants attention, and their line.
+pub struct Poke {
+    pub id: String,
+    pub from: String,
+    pub text: String,
+}
+
+const MAX_POKES_SHOWN: usize = 4;
+const MAX_POKES_SEEN: usize = 200;
+const MAX_POKES_SENT: usize = 16;
+/// The least time between two pokes that ring and notify: the rest are
+/// only shown.
+const POKE_RING_EVERY: Duration = Duration::from_secs(2);
+
+/// The line a poke may carry, as the web client sends it and the server
+/// holds everyone to it: trimmed, at most `MAX_POKE_TEXT` characters, and
+/// `None` if something in it would break the line or turn the text around.
+pub fn poke_line(text: &str) -> Option<String> {
+    let line: String = text
+        .trim()
+        .chars()
+        .take(schatter_core::wire::MAX_POKE_TEXT)
+        .collect();
+    let bad = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+    };
+    (!line.chars().any(bad)).then_some(line)
 }
 
 /// What an action was for, to know what to do with its answer.
@@ -204,6 +241,9 @@ impl Server {
             marked: None,
             ephemeral: Vec::new(),
             eph_unseen: HashMap::new(),
+            pokes: Vec::new(),
+            pokes_seen: HashSet::new(),
+            pokes_sent: std::collections::VecDeque::new(),
         }
     }
 
@@ -217,6 +257,34 @@ impl Server {
 
     pub fn has(&self, feature: &str) -> bool {
         self.state.as_ref().is_some_and(|s| s.server.has(feature))
+    }
+
+    /// Takes a poke that came, and gives its line if it is to be shown:
+    /// not from someone blocked, not one that was here before, not a line
+    /// no honest client sends. What is kept of it is cut, and the oldest
+    /// gives way.
+    fn take_poke(&mut self, from: &str, id: &str, text: &str) -> Option<String> {
+        let id = cut(id, 64);
+        if self.blocked.iter().any(|b| b == from) || self.pokes_seen.contains(&id) {
+            return None;
+        }
+        if text.chars().count() > schatter_core::wire::MAX_POKE_TEXT {
+            return None;
+        }
+        let line = poke_line(text)?;
+        if self.pokes_seen.len() >= MAX_POKES_SEEN {
+            self.pokes_seen.clear();
+        }
+        self.pokes_seen.insert(id.clone());
+        if self.pokes.len() >= MAX_POKES_SHOWN {
+            self.pokes.remove(0);
+        }
+        self.pokes.push(Poke {
+            id,
+            from: cut(from, 128),
+            text: line.clone(),
+        });
+        Some(line)
     }
 
     pub fn role(&self) -> Role {
@@ -334,6 +402,8 @@ pub const MAX_WATCHED: usize = 4;
 const MAX_PICTURES: usize = 400;
 
 /// What is open over the window.
+// One at a time: what the largest takes is not worth a box around it.
+#[allow(clippy::large_enum_variant)]
 pub enum Dialog {
     AddServer(dialogs::AddServer),
     Confirm(dialogs::Confirm),
@@ -392,6 +462,8 @@ pub enum MenuKind {
         user: String,
     },
     Volume(String),
+    /// What a share shows: a right click on the button that starts one.
+    Share,
 }
 
 /// A file chosen to go with the next message.
@@ -471,6 +543,10 @@ pub struct Client {
     menu: Option<Menu>,
     /// A member's card shows the details of their connection.
     card_details: bool,
+    /// The line of the poke being written in the card of this member.
+    card_poke: Option<(String, TextEdit)>,
+    /// When a poke last rang.
+    poke_rang: Option<Instant>,
     /// The term whose explanation is open (`rich::term`).
     term_hover: Option<rich::TermHover>,
     notice: Option<(String, Instant)>,
@@ -491,6 +567,8 @@ pub struct Client {
     /// came into view.
     focused: bool,
     welcome: TextEdit,
+    /// The invite typed where a server asks for one.
+    join: TextEdit,
     /// When the clock of [`Client::second`] last struck.
     ticked: Instant,
     /// The microphone's level and whether the gate lets it through, while a
@@ -622,6 +700,8 @@ impl Client {
             dialog: None,
             menu: None,
             card_details: false,
+            card_poke: None,
+            poke_rang: None,
             term_hover: None,
             notice: None,
             focused: false,
@@ -646,6 +726,7 @@ impl Client {
             board_edit: false,
             board_pad: None,
             welcome: TextEdit::new(start.name.clone()),
+            join: TextEdit::new(""),
             ticked: Instant::now(),
         };
         if this.prefs.push_to_talk {
@@ -726,7 +807,10 @@ impl Client {
                 {
                     self.close(tx);
                     self.go_to(server, tx);
-                    self.open_channel(channel, tx);
+                    // A poke is about no channel.
+                    if !channel.is_empty() {
+                        self.open_channel(channel, tx);
+                    }
                 }
             }
             Ask::Mute => self.toggle_mute(),
@@ -969,6 +1053,15 @@ impl Client {
                 }
             }
             Update::Notice(text) => self.say_notice(text),
+            Update::Poking { server, id, to } => {
+                if let Some(s) = self.server_mut(&server) {
+                    if s.pokes_sent.len() >= MAX_POKES_SENT {
+                        s.pokes_sent.pop_front();
+                    }
+                    s.pokes_sent.push_back((id, to));
+                }
+                return false;
+            }
             Update::NotSent { server, id, why } => {
                 if let Some(s) = self.server_mut(&server)
                     && let Some(p) = s.pending.iter_mut().find(|p| p.id == id)
@@ -1181,7 +1274,33 @@ impl Client {
             }
         }
         let mut notify: Option<(String, String, String)> = None;
+        // A poke that came (who, their line), and what to say of one sent.
+        let mut poked: Option<(String, String)> = None;
+        let mut said: Option<String> = None;
         match &frame {
+            // Signed by whoever it says, for this client: the core saw to
+            // that. What it carries is still cut here, and shown as it is.
+            Frame::Poke { from, id, text, .. } => {
+                if s.has("poke")
+                    && let Some(line) = s.take_poke(from, id, text)
+                {
+                    let name = s
+                        .state
+                        .as_ref()
+                        .map_or_else(String::new, |st| st.name_of(from));
+                    poked = Some((cut(&name, 32), line));
+                }
+            }
+            Frame::Poked { id } => {
+                if let Some(at) = s.pokes_sent.iter().position(|(sent, _)| sent == id)
+                    && let Some((_, to)) = s.pokes_sent.remove(at)
+                {
+                    said = Some(tp(
+                        "people.poke.sent",
+                        &[("name", &cut(&state.name_of(&to), 32))],
+                    ));
+                }
+            }
             Frame::Message { m } => {
                 // The message this client sent, confirmed.
                 s.pending.retain(|p| p.id != m.id);
@@ -1469,6 +1588,23 @@ impl Client {
                 reference,
             } => {
                 self.trace(|| format!("error {code} {message}"));
+                // A poke the server refused: said as such.
+                if let Some(r) = reference.as_deref()
+                    && let Some(s) = self.server_mut(&key)
+                    && let Some(at) = s.pokes_sent.iter().position(|(sent, _)| sent == r)
+                    && let Some((_, to)) = s.pokes_sent.remove(at)
+                {
+                    let name = s
+                        .state
+                        .as_ref()
+                        .map_or_else(String::new, |st| st.name_of(&to));
+                    let reason = if message.is_empty() { code } else { message };
+                    self.say_notice(tp(
+                        "people.poke.failed",
+                        &[("name", &cut(&name, 32)), ("reason", &cut(reason, 200))],
+                    ));
+                    return self.rebuild();
+                }
                 let known = reference.as_deref().is_some_and(|r| {
                     self.server(&key).is_some_and(|s| {
                         s.pending.iter().any(|p| p.id == r)
@@ -1496,6 +1632,40 @@ impl Client {
                 self.rebuild();
             }
             _ => {}
+        }
+        if let Some(text) = said {
+            self.say_notice(text);
+        }
+        if let Some((name, line)) = poked {
+            self.trace(|| format!("poke from {name} {line}"));
+            // Shown each; heard and notified of at most every other second,
+            // however many a server passes on.
+            let now = Instant::now();
+            if self
+                .poke_rang
+                .is_none_or(|at| now.duration_since(at) >= POKE_RING_EVERY)
+            {
+                self.poke_rang = Some(now);
+                self.cue(Cue::Poke);
+                if self.prefs.notifications && !self.window_active {
+                    let server = self.server(&key).map(|s| s.name()).unwrap_or_default();
+                    let tag = self.next_note;
+                    self.next_note = self.next_note.wrapping_add(1);
+                    if self.notes.len() >= 32 {
+                        self.notes.pop_front();
+                    }
+                    self.notes.push_back((tag, key.clone(), String::new()));
+                    crate::desktop::notify(
+                        &tp("people.poke.title", &[("name", &name), ("server", &server)]),
+                        &if line.is_empty() {
+                            t("people.poke.noText")
+                        } else {
+                            line
+                        },
+                        tag,
+                    );
+                }
+            }
         }
         if let Some((title, body, channel)) = notify
             && self.prefs.notifications
@@ -1584,6 +1754,7 @@ impl Client {
                 Cue::Join => crate::net::Tone::Join,
                 Cue::Leave => crate::net::Tone::Leave,
                 Cue::Stream => crate::net::Tone::Stream,
+                Cue::Poke => crate::net::Tone::Poke,
             };
             self.send(Cmd::Cue {
                 tone,
@@ -1957,6 +2128,7 @@ pub enum Cue {
     Join,
     Leave,
     Stream,
+    Poke,
 }
 
 /// Whether a message mentions `me`.
@@ -2053,6 +2225,7 @@ pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
     }
     root.children(s.menu_view(cx))
         .children(s.dialog_view(cx))
+        .children(s.pokes_view())
         .children(s.term_view(cx))
 }
 
@@ -2106,7 +2279,12 @@ impl Client {
         // view, and again whenever
         // nothing else holds them (a click on something that takes no
         // keys leaves them there, as in the web client).
+        // The line of a poke goes with the card it was written in.
+        if !matches!(&self.menu, Some(m) if matches!(m.kind, MenuKind::Member { .. })) {
+            self.card_poke = None;
+        }
         let writing_elsewhere = self.welcome.focused
+            || self.card_poke.as_ref().is_some_and(|(_, f)| f.focused)
             || self.board_pad.as_ref().is_some_and(|(_, f)| f.focused)
             || self.game_keys && self.play.is_some();
         if self.dialog.is_none()
@@ -2415,6 +2593,69 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_poke_is_one_line_of_a_length_with_nothing_that_turns_it_around() {
+        assert_eq!(poke_line("  tea?  ").as_deref(), Some("tea?"));
+        assert_eq!(poke_line("").as_deref(), Some(""));
+        // Cut where the core cuts, by characters and not by bytes.
+        let long = "ü".repeat(schatter_core::wire::MAX_POKE_TEXT + 50);
+        assert_eq!(
+            poke_line(&long).map(|l| l.chars().count()),
+            Some(schatter_core::wire::MAX_POKE_TEXT)
+        );
+        // Not markup, not read as anything: it stays what it is.
+        assert_eq!(poke_line("**<b>x</b>**").as_deref(), Some("**<b>x</b>**"));
+        for bad in [
+            "a\nb",
+            "a\tb",
+            "a\u{0}b",
+            "\u{202E}evil",
+            "a\u{2066}b",
+            "a\u{2028}b",
+        ] {
+            assert_eq!(poke_line(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn pokes_from_a_server_that_misbehaves_stay_few_and_short() {
+        let mut s = Server::new("https://s".into(), String::new());
+        s.blocked.push("blocked".into());
+        assert_eq!(s.take_poke("olivia", "1", "tea?").as_deref(), Some("tea?"));
+        // The same again, from someone blocked, too long, turned around: nothing.
+        assert_eq!(s.take_poke("olivia", "1", "tea?"), None);
+        assert_eq!(s.take_poke("blocked", "2", "tea?"), None);
+        assert_eq!(s.take_poke("olivia", "3", &"x".repeat(101)), None);
+        assert_eq!(s.take_poke("olivia", "4", "a\nb"), None);
+        assert_eq!(s.take_poke("olivia", "5", "\u{202E}tea"), None);
+        assert_eq!(s.pokes.len(), 1);
+        // However many come, and however long their ids and senders are.
+        let long = "i".repeat(10_000);
+        for n in 0..1000 {
+            s.take_poke(&long, &format!("{long}{n}"), "");
+            s.take_poke(&long, &format!("n{n}"), "");
+        }
+        assert_eq!(s.pokes.len(), MAX_POKES_SHOWN);
+        assert!(s.pokes_seen.len() <= MAX_POKES_SEEN);
+        assert!(s.pokes.iter().all(|p| p.id.chars().count() <= 65));
+        assert!(s.pokes.iter().all(|p| p.from.chars().count() <= 129));
+        assert!(s.pokes_seen.iter().all(|id| id.chars().count() <= 65));
+    }
+
+    #[test]
+    fn the_tone_of_a_poke_knocks_twice_and_ends() {
+        let one = crate::net::Tone::Join.samples(1.0).len();
+        let poke = crate::net::Tone::Poke.samples(f32::NAN);
+        assert!(poke.len() > one && poke.len() < 48_000);
+        assert!(poke.iter().all(|s| *s == 0.0), "no volume, no sound");
+        assert!(
+            crate::net::Tone::Poke
+                .samples(1.0)
+                .iter()
+                .any(|s| s.abs() > 0.1)
+        );
+    }
 
     #[test]
     fn the_files_of_an_ephemeral_message_are_only_its_authors() {

@@ -3,8 +3,8 @@
 //! `settings.json`; the name and the picture go to every server.
 
 use rune::{
-    Align, Cursor, Cx, El, FileDialogOptions, KeyEvent, ScrollSpec, Shadow, TextEdit, Tx, col, el,
-    row, text, text_input,
+    Align, Cursor, Cx, Drag, El, FileDialogOptions, KeyEvent, Phase, ScrollSpec, Shadow, Span,
+    TextEdit, Tx, col, el, rich, row, text, text_input,
 };
 
 use super::i18n::{LOCALES, t, tp};
@@ -34,6 +34,8 @@ pub struct SettingsDialog {
     pub capturing_global: Option<bool>,
     /// The keys the desktop did not give.
     pub refused: Vec<String>,
+    /// The select whose list is open, by its key.
+    pub open_select: Option<&'static str>,
 }
 
 impl SettingsDialog {
@@ -44,6 +46,7 @@ impl SettingsDialog {
             capturing: false,
             capturing_global: None,
             refused: Vec::new(),
+            open_select: None,
         }
     }
 }
@@ -252,29 +255,54 @@ impl Client {
                     }),
             );
         }
+        // The options of the select that is open: over the page, not in it.
+        let mut list = None;
         let page = match d.tab {
             Tab::Profile => self.profile_tab(d, cx),
-            Tab::Voice => self.voice_tab(d, cx),
-            Tab::Screen => self.screen_tab(cx),
+            Tab::Voice => self.voice_tab(d, &mut list, cx),
+            Tab::Screen => self.screen_tab(d, &mut list, cx),
             Tab::Messages => self.messages_tab(cx),
-            Tab::Look => self.look_tab(cx),
+            Tab::Look => self.look_tab(d, &mut list, cx),
             Tab::About => self.about_tab(cx),
         };
+        // `.layout`: as tall as the dialog gets with a short page, so that
+        // it does not jump from tab to tab; a long page makes it as tall
+        // as a dialog may be, and scrolls from there.
         col()
             .gap(S4)
+            .shrink()
+            .min_h(0.0)
             .child(self.title(t("settings.title"), cx))
             .child(
-                row().items_start().gap(S5).h(600.0).child(tabs).child(
-                    col()
-                        .key("set-page")
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .h_full()
-                        .gap(S5)
-                        .scroll(ScrollSpec::default())
-                        .child(page),
-                ),
+                row()
+                    .items_stretch()
+                    .gap(S5)
+                    .min_h(600.0)
+                    .shrink()
+                    .child(tabs.self_start())
+                    .child(
+                        col()
+                            .key("set-page")
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .min_h(0.0)
+                            .gap(S5)
+                            // Room for what is drawn around a control (the ring
+                            // of the chosen theme, of the focus), which the
+                            // scrolling would cut off; the page stays where it
+                            // was.
+                            .padding(S1)
+                            .mt(-S1)
+                            .ml(-S1)
+                            .mr(-S1)
+                            // And down into the dialog's own margin, where
+                            // the web's page is still seen while it scrolls.
+                            .mb(-S3)
+                            .scroll(ScrollSpec::default())
+                            .child(page),
+                    ),
             )
+            .children(list)
     }
 
     fn profile_tab(&self, d: &SettingsDialog, cx: &mut Cx<Client>) -> El {
@@ -412,6 +440,20 @@ impl Client {
                                     Kind::Plain,
                                     th,
                                 )
+                                // Only here: where the file is, to carry it
+                                // by hand.
+                                .help(tp(
+                                    "native.identity.file",
+                                    &[(
+                                        "path",
+                                        &self
+                                            .store
+                                            .dir()
+                                            .join("identity.json")
+                                            .display()
+                                            .to_string(),
+                                    )],
+                                ))
                                 .on_press_tx(|this: &mut Client, tx| this.export_identity(tx)),
                             )
                             .child(
@@ -423,23 +465,62 @@ impl Client {
                                 )
                                 .on_press_tx(|this: &mut Client, tx| this.import_identity(tx)),
                             ),
-                    )
-                    // Only here: where the file is, to carry it by hand.
-                    .child(parts::hint(
-                        tp(
-                            "native.identity.file",
-                            &[(
-                                "path",
-                                &self.store.dir().join("identity.json").display().to_string(),
-                            )],
-                        ),
-                        th,
-                    )),
+                    ),
             )
     }
 
-    fn voice_tab(&self, d: &SettingsDialog, cx: &mut Cx<Client>) -> El {
-        use schatter_gate::{MAX_SENSITIVITY, Mode};
+    /// A `.select`: the chosen one of `options` (value, words) in a box
+    /// that opens their list. The list floats over the page, so it is
+    /// handed to the dialog (`list`) to draw.
+    fn setting_select(
+        &self,
+        d: &SettingsDialog,
+        list: &mut Option<El>,
+        id: &'static str,
+        options: Vec<(String, String)>,
+        chosen: &str,
+        set: fn(&mut Client, &str, &mut Tx),
+    ) -> El {
+        let th = &self.th;
+        // What is chosen and no longer offered (a device taken away) is
+        // shown as it is kept.
+        let label = options
+            .iter()
+            .find(|(value, _)| value == chosen)
+            .map_or_else(|| cut(chosen, 60), |(_, label)| label.clone());
+        if d.open_select == Some(id) {
+            let options = options
+                .into_iter()
+                .enumerate()
+                .map(|(i, (value, label))| {
+                    let picked = value == chosen;
+                    parts::select_option(format!("{id}-{i}"), label, picked, th).on_press_tx(
+                        move |this: &mut Client, tx| {
+                            if let Some(d) = settings(this) {
+                                d.open_select = None;
+                            }
+                            set(this, &value, tx);
+                        },
+                    )
+                })
+                .collect();
+            *list = Some(
+                parts::select_list(id, options, th).modal(true, |this: &mut Client| {
+                    if let Some(d) = settings(this) {
+                        d.open_select = None;
+                    }
+                }),
+            );
+        }
+        parts::select(id, label, th).on_press(move |this: &mut Client| {
+            if let Some(d) = settings(this) {
+                d.open_select = Some(id);
+            }
+        })
+    }
+
+    fn voice_tab(&self, d: &SettingsDialog, list: &mut Option<El>, cx: &mut Cx<Client>) -> El {
+        use schatter_gate::Mode;
         let th = &self.th;
         let gate = self.gate;
         let ptt = self.prefs.push_to_talk;
@@ -475,138 +556,232 @@ impl Client {
                 ),
             );
         }
-        let mut sensitivity = parts::seg(th);
-        for n in 0..=MAX_SENSITIVITY {
-            sensitivity = sensitivity.child(
-                parts::seg_option(
-                    format!("set-sens-{n}"),
-                    n.to_string(),
-                    gate.sensitivity == n,
-                    th,
-                )
-                .on_press(move |this: &mut Client| {
-                    this.set_gate(schatter_gate::Settings {
-                        sensitivity: n,
-                        ..this.gate
-                    });
-                }),
-            );
-        }
-        let key_label = if d.capturing {
-            t("settings.pressKey")
-        } else {
-            self.prefs.ptt_key.clone()
-        };
         let devices = schatter_audio::names();
-        let mut inputs = col().gap(S1);
-        for (i, name) in std::iter::once(String::new())
-            .chain(devices.0.into_iter().take(16))
-            .enumerate()
-        {
-            let chosen = self.prefs.input_device == name;
-            let label = if name.is_empty() {
-                t("native.device.default")
-            } else {
-                cut(&name, 60)
-            };
-            inputs = inputs.child(
-                parts::check(format!("set-in-{i}"), label, chosen, th).on_press(
-                    move |this: &mut Client| {
-                        this.prefs.input_device = name.clone();
-                        this.save_prefs();
-                        this.send(Cmd::Devices {
-                            input: this.prefs.input_device.clone(),
-                            output: this.prefs.output_device.clone(),
-                        });
-                    },
-                ),
-            );
+        let offered = |names: Vec<String>| {
+            std::iter::once((String::new(), t("settings.voice.systemDefault")))
+                .chain(
+                    names
+                        .into_iter()
+                        .take(16)
+                        .map(|name| (name.clone(), cut(&name, 60))),
+                )
+                .collect::<Vec<_>>()
+        };
+        fn use_devices(this: &mut Client) {
+            this.save_prefs();
+            this.send(Cmd::Devices {
+                input: this.prefs.input_device.clone(),
+                output: this.prefs.output_device.clone(),
+            });
         }
-        let mut outputs = col().gap(S1);
-        for (i, name) in std::iter::once(String::new())
-            .chain(devices.1.into_iter().take(16))
-            .enumerate()
-        {
-            let chosen = self.prefs.output_device == name;
-            let label = if name.is_empty() {
-                t("native.device.default")
-            } else {
-                cut(&name, 60)
-            };
-            outputs = outputs.child(
-                parts::check(format!("set-out-{i}"), label, chosen, th).on_press(
-                    move |this: &mut Client| {
-                        this.prefs.output_device = name.clone();
-                        this.save_prefs();
-                        this.send(Cmd::Devices {
-                            input: this.prefs.input_device.clone(),
-                            output: this.prefs.output_device.clone(),
-                        });
-                    },
-                ),
-            );
-        }
-        let mut page = col()
-            .gap(S5)
-            .child(parts::field(t("settings.voice.microphone"), inputs, th))
-            .child(parts::field(t("native.device.output"), outputs, th))
+        let input = self.setting_select(
+            d,
+            list,
+            "set-in",
+            offered(devices.0),
+            &self.prefs.input_device,
+            |this, name, _| {
+                this.prefs.input_device = name.into();
+                use_devices(this);
+            },
+        );
+        let output = self.setting_select(
+            d,
+            list,
+            "set-out",
+            offered(devices.1),
+            &self.prefs.output_device,
+            |this, name, _| {
+                this.prefs.output_device = name.into();
+                use_devices(this);
+            },
+        );
+        let section = || col().gap(S3);
+        let heading = |key: &str| parts::words(t(key), th.text);
+        let mut hear = section()
+            .child(parts::field(t("settings.voice.microphone"), input, th))
             .child(parts::field(t("settings.voice.othersHearMe"), modes, th));
         if ptt {
-            page = page.child(parts::field(
-                t("settings.voice.ptt"),
-                parts::btn("set-ptt-key", key_label, Kind::Plain, th)
-                    .on_press(|this: &mut Client| {
-                        if let Some(d) = settings(this) {
-                            d.capturing = true;
-                        }
-                    })
-                    // The button has the keys once it is pressed: the one
-                    // it waits for is not to press it again.
-                    .on_key(|this: &mut Client, e, tx| this.captured(e, tx)),
-                th,
-            ));
-        }
-        if !ptt && gate.mode == Mode::Voice {
-            page = page.child(parts::field(t("native.gate.sensitivity"), sensitivity, th));
-        }
-        page.child(self.mic_test(cx))
-            .child(self.global_keys(d, cx))
-            .child(parts::section(t("settings.sound.title"), th))
-            .child(
-                parts::check_with(
-                    "set-echo",
-                    self.term(
-                        "echo-term",
-                        &t("settings.sound.echo"),
-                        t("settings.sound.echoTip"),
-                        FS_M,
-                        cx,
+            let key_label = if d.capturing {
+                t("settings.pressKey")
+            } else {
+                self.prefs.ptt_key.clone()
+            };
+            hear = hear.child(
+                row()
+                    .items_end()
+                    .gap(S2)
+                    .child(
+                        parts::hint(t("settings.voice.pttHint"), th)
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0),
                     )
-                    .color(th.text_2)
-                    .wrap(),
-                    self.prefs.echo_cancellation,
-                    th,
+                    .child(
+                        parts::btn("set-ptt-key", key_label, Kind::Plain, th)
+                            .on_press(|this: &mut Client| {
+                                if let Some(d) = settings(this) {
+                                    d.capturing = true;
+                                }
+                            })
+                            // The button has the keys once it is pressed: the
+                            // one it waits for is not to press it again.
+                            .on_key(|this: &mut Client, e, tx| this.captured(e, tx)),
+                    ),
+            );
+        } else if gate.mode == Mode::Always {
+            hear = hear.child(parts::hint(t("settings.voice.openHint"), th));
+        } else {
+            // The web's rows (`SettingsDialog.svelte`): the level that opens
+            // the microphone, set on the meter, and the time it stays open.
+            // This gate's level is one of eleven: what its sensitivity
+            // stands for.
+            let live = self
+                .mic
+                .filter(|_| self.mic_testing || self.voice.connected);
+            let seconds = format!("{:.2}", f32::from(gate.hold_ms) / 1000.0);
+            let seconds = if super::i18n::language() == "de" {
+                seconds.replace('.', ",")
+            } else {
+                seconds
+            };
+            // `<term>Keep it open after speech</term> for <value>0.30 s</value>`:
+            // the term, and what stands in `value` in the other face.
+            let words = tp("settings.voice.hold", &[("seconds", &seconds)]);
+            let mut hold_label = row().items_end().pt(1.0);
+            let mut before = String::new();
+            for (tag, part) in super::i18n::parts(&words) {
+                match tag.as_deref() {
+                    Some("value") => {
+                        hold_label = hold_label
+                            .child(
+                                self.term(
+                                    "hold-term",
+                                    &std::mem::take(&mut before),
+                                    t("settings.voice.holdTip"),
+                                    FS_S,
+                                    cx,
+                                )
+                                .color(th.text_3),
+                            )
+                            .child(text(part).font(TEXT_S.mono()).color(th.text_3));
+                    }
+                    Some(tag) => before.push_str(&format!("<{tag}>{part}</{tag}>")),
+                    None => before.push_str(&part),
+                }
+            }
+            if !before.is_empty() {
+                hold_label = hold_label.child(parts::small(before, th.text_3));
+            }
+            let steps = (schatter_gate::MAX_HOLD_MS - schatter_gate::MIN_HOLD_MS)
+                / schatter_gate::HOLD_STEP_MS;
+            // The hold `by` steps from the shortest, held to the range.
+            let hold = move |this: &mut Client, steps_up: f32| {
+                let up = steps_up.clamp(0.0, f32::from(steps)).round() as u16;
+                this.set_gate(schatter_gate::Settings {
+                    hold_ms: schatter_gate::MIN_HOLD_MS
+                        .saturating_add(up.saturating_mul(schatter_gate::HOLD_STEP_MS)),
+                    ..this.gate
+                });
+            };
+            let held = |ms: u16| {
+                f32::from(ms.saturating_sub(schatter_gate::MIN_HOLD_MS))
+                    / f32::from(schatter_gate::HOLD_STEP_MS)
+            };
+            hear = hear
+                .child(
+                    parts::field_with(
+                        row()
+                            .items_end()
+                            .pt(1.0)
+                            .mb(-1.0)
+                            .gap(S1)
+                            .child(parts::small(t("settings.voice.gate"), th.text_3))
+                            .child(
+                                self.term(
+                                    "gate-term",
+                                    &format!("{} dB", gate.floor_db().round() as i32),
+                                    t("settings.voice.gateTip"),
+                                    FS_S,
+                                    cx,
+                                )
+                                .font(TEXT_S.mono())
+                                .color(th.text_3),
+                            ),
+                        self.mic_meter(),
+                        // By the picture: the web's hint stands a pixel lower.
+                    )
+                    .pb(1.0),
                 )
-                .on_press(|this: &mut Client| {
-                    this.prefs.echo_cancellation = !this.prefs.echo_cancellation;
-                    this.save_prefs();
-                    this.send(Cmd::EchoCancellation(this.prefs.echo_cancellation));
-                }),
+                .child(parts::hint(
+                    if live.is_some() {
+                        t("native.mic.level")
+                    } else {
+                        t("settings.voice.levelIdle")
+                    },
+                    th,
+                ))
+                .child(parts::field_with(
+                    hold_label,
+                    parts::slider("set-hold", held(gate.hold_ms) / f32::from(steps), th)
+                        .label(t("settings.voice.holdTip"))
+                        // A range input's own margin, which the web leaves it.
+                        .mt(2.0)
+                        .mb(2.0)
+                        .on_drag(move |this: &mut Client, drag: &mut Drag, _tx| {
+                            if drag.phase == Phase::Down {
+                                drag.data = held(this.gate.hold_ms);
+                            }
+                            // Let go of beside the window: as it was.
+                            let to = if drag.phase == Phase::Up && drag.cancelled() {
+                                drag.data
+                            } else {
+                                parts::slider_part(drag.x, drag.w) * f32::from(steps)
+                            };
+                            hold(this, to);
+                        })
+                        .on_step(move |this: &mut Client, by, _tx| {
+                            hold(this, held(this.gate.hold_ms) + by as f32);
+                        }),
+                ));
+        }
+        hear = hear.child(self.mic_test()).child(
+            parts::check(
+                "set-join-muted",
+                t("settings.voice.joinMuted"),
+                self.prefs.join_muted,
+                th,
             )
-            .child(
-                parts::check_with(
-                    "set-clean",
-                    self.term(
-                        "noise-term",
-                        &t("settings.sound.noise"),
-                        t("settings.sound.noiseTip"),
-                        FS_M,
-                        cx,
-                    )
+            .on_press(|this: &mut Client| {
+                this.prefs.join_muted = !this.prefs.join_muted;
+                this.save_prefs();
+            }),
+        );
+        let term_check = |key: &'static str,
+                          term: &'static str,
+                          words: &str,
+                          tip: &str,
+                          on: bool,
+                          cx: &mut Cx<Client>| {
+            parts::check_with(
+                key,
+                self.term(term, &t(words), t(tip), FS_M, cx)
                     .color(th.text_2)
                     .wrap(),
+                on,
+                th,
+            )
+        };
+        let clean = section()
+            .child(heading("settings.sound.title"))
+            .child(
+                term_check(
+                    "set-clean",
+                    "noise-term",
+                    "settings.sound.noise",
+                    "settings.sound.noiseTip",
                     gate.clean,
-                    th,
+                    cx,
                 )
                 .on_press(|this: &mut Client| {
                     this.set_gate(schatter_gate::Settings {
@@ -616,19 +791,28 @@ impl Client {
                 }),
             )
             .child(
-                parts::check_with(
+                term_check(
+                    "set-echo",
+                    "echo-term",
+                    "settings.sound.echo",
+                    "settings.sound.echoTip",
+                    self.prefs.echo_cancellation,
+                    cx,
+                )
+                .on_press(|this: &mut Client| {
+                    this.prefs.echo_cancellation = !this.prefs.echo_cancellation;
+                    this.save_prefs();
+                    this.send(Cmd::EchoCancellation(this.prefs.echo_cancellation));
+                }),
+            )
+            .child(
+                term_check(
                     "set-gain",
-                    self.term(
-                        "gain-term",
-                        &t("settings.sound.gain"),
-                        t("settings.sound.gainTip"),
-                        FS_M,
-                        cx,
-                    )
-                    .color(th.text_2)
-                    .wrap(),
+                    "gain-term",
+                    "settings.sound.gain",
+                    "settings.sound.gainTip",
                     gate.level,
-                    th,
+                    cx,
                 )
                 .on_press(|this: &mut Client| {
                     this.set_gate(schatter_gate::Settings {
@@ -636,72 +820,161 @@ impl Client {
                         ..this.gate
                     });
                 }),
+            );
+        let mut tones = section().child(heading("settings.tones.title")).child(
+            parts::check(
+                "set-sounds",
+                t("settings.tones.toggle"),
+                self.prefs.sounds,
+                th,
             )
-            .child(
-                parts::check(
-                    "set-join-muted",
-                    t("settings.voice.joinMuted"),
-                    self.prefs.join_muted,
-                    th,
-                )
-                .on_press(|this: &mut Client| {
-                    this.prefs.join_muted = !this.prefs.join_muted;
-                    this.save_prefs();
-                }),
-            )
-            .child(
-                parts::check(
-                    "set-sounds",
-                    t("settings.tones.toggle"),
-                    self.prefs.sounds,
-                    th,
-                )
-                .on_press(|this: &mut Client| {
-                    this.prefs.sounds = !this.prefs.sounds;
-                    this.save_prefs();
-                }),
-            )
-            .child(self.volume_row(
-                "cue",
+            .on_press(|this: &mut Client| {
+                this.prefs.sounds = !this.prefs.sounds;
+                this.save_prefs();
+            }),
+        );
+        if self.prefs.sounds {
+            // 5 % to 100 %, in steps of five, as on the web; a tone at the
+            // new volume once it is chosen.
+            let volume = |part: f32| ((0.05 + part * 0.95) * 20.0).round() / 20.0;
+            let chosen = |this: &mut Client| {
+                this.save_prefs();
+                this.cue(super::Cue::Join);
+            };
+            tones = tones.child(parts::field(
                 t("settings.tones.volume"),
-                self.prefs.cue_volume,
-                |p, v| p.cue_volume = v,
-                cx,
-            ))
+                parts::slider("set-cue", (self.prefs.cue_volume - 0.05) / 0.95, th)
+                    .label(t("settings.tones.volume"))
+                    .on_drag(move |this: &mut Client, drag: &mut Drag, _tx| {
+                        if drag.phase == Phase::Down {
+                            drag.data = this.prefs.cue_volume;
+                        }
+                        if drag.phase == Phase::Up && drag.cancelled() {
+                            this.prefs.cue_volume = drag.data;
+                            return;
+                        }
+                        this.prefs.cue_volume = volume(parts::slider_part(drag.x, drag.w));
+                        if drag.phase == Phase::Up {
+                            chosen(this);
+                        }
+                    })
+                    .on_step(move |this: &mut Client, by, _tx| {
+                        let part = (this.prefs.cue_volume - 0.05) / 0.95 + by as f32 / 19.0;
+                        this.prefs.cue_volume = volume(part.clamp(0.0, 1.0));
+                        chosen(this);
+                    }),
+                th,
+            ));
+        }
+        // What only this program has comes after what the web client shows.
+        col()
+            .gap(S5)
+            .child(hear)
+            .child(clean)
+            .child(tones)
+            .child(parts::field(t("native.device.output"), output, th))
+            .child(self.global_keys(d, cx))
+            // With what else only a program on a desktop has: after all
+            // that the web client shows too.
+            .child(
+                parts::check("set-tray", t("native.tray.keep"), self.prefs.tray, th).on_press(
+                    |this: &mut Client| {
+                        this.prefs.tray = !this.prefs.tray;
+                        this.save_prefs();
+                        this.take_keys();
+                    },
+                ),
+            )
     }
 
-    /// The microphone's level as the gate hears it, a test outside a call,
-    /// and hearing oneself (`SettingsDialog.svelte`).
-    fn mic_test(&self, _cx: &mut Cx<Client>) -> El {
-        let th = &self.th;
-        let in_call = self.voice.connected;
-        let live = self.mic.filter(|_| self.mic_testing || in_call);
+    /// `.meter`: the microphone's level as the gate hears it, in the
+    /// accent while the gate is open; and on it, as a line across, the
+    /// level that opens the gate, which is dragged to set it.
+    fn mic_meter(&self) -> El {
+        use schatter_gate::MAX_SENSITIVITY;
+        /// The line's width (`.meter input::-webkit-slider-thumb`).
+        const MARK: f32 = 4.0;
         // -70 dB is the left end, -10 dB the right, as on the web.
-        let fill = live.map_or(0.0, |(db, _)| ((db + 70.0) / 60.0).clamp(0.0, 1.0));
+        fn on_meter(db: f32) -> f32 {
+            if db.is_finite() {
+                ((db + 70.0) / 60.0).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        }
+        // The sensitivity whose level is nearest to `part` of the meter.
+        fn nearest(part: f32) -> u8 {
+            let db = -70.0 + 60.0 * part.clamp(0.0, 1.0);
+            ((-30.0 - db) / 4.0)
+                .round()
+                .clamp(0.0, f32::from(MAX_SENSITIVITY)) as u8
+        }
+        fn set(this: &mut Client, sensitivity: u8) {
+            this.set_gate(schatter_gate::Settings {
+                sensitivity: sensitivity.min(MAX_SENSITIVITY),
+                ..this.gate
+            });
+        }
+        let th = &self.th;
+        let live = self
+            .mic
+            .filter(|_| self.mic_testing || self.voice.connected);
+        let fill = live.map_or(0.0, |(db, _)| on_meter(db));
         let open = live.is_some_and(|(_, o)| o);
+        let at = on_meter(self.gate.floor_db());
         // It changes many times a second: where the level is, at once.
-        let meter = el()
-            .key("set-mic-meter")
-            .h(8.0)
+        el().key("set-mic-meter")
+            .role("slider")
+            .label(t("settings.voice.gate"))
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .h(H_SMALL)
             .w_full()
-            .radius(4.0)
+            .radius(RADIUS_S)
             .fill(th.fill)
-            .clip_rounded(4.0)
+            .clip_rounded(RADIUS_S)
             .instant_changes()
             .child(
                 el().h_full()
                     .w_frac(fill)
-                    .fill(if open { th.accent } else { th.text_3 }),
-            );
-        let gated = !self.prefs.push_to_talk && self.gate.mode == schatter_gate::Mode::Voice;
-        let hint = if live.is_some() && gated {
-            t("native.mic.level")
-        } else if live.is_some() {
-            t("native.mic.levelOpen")
-        } else {
-            t("settings.voice.levelIdle")
-        };
-        let mut controls = row().flex_wrap().center_y().gap(S3);
+                    .fill(if open { th.accent } else { th.text_3 })
+                    .opacity(if open { 0.7 } else { 0.45 }),
+            )
+            // The line, its middle where a range's thumb has it.
+            .child(
+                row()
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .child(el().grow(at))
+                    .child(el().w(MARK).h_full().radius(MARK / 2.0).fill(th.text))
+                    .child(el().grow(1.0 - at)),
+            )
+            .on_drag(|this: &mut Client, drag: &mut Drag, _tx| {
+                if drag.phase == Phase::Down {
+                    drag.data = f32::from(this.gate.sensitivity);
+                }
+                // Let go of beside the window: as it was.
+                if drag.phase == Phase::Up && drag.cancelled() {
+                    set(this, drag.data.clamp(0.0, f32::from(MAX_SENSITIVITY)) as u8);
+                    return;
+                }
+                let part = (drag.x - MARK / 2.0) / (drag.w - MARK);
+                if drag.w > MARK && part.is_finite() {
+                    set(this, nearest(part));
+                }
+            })
+            // To the right is a higher level: a gate that opens less readily.
+            .on_step(|this: &mut Client, by, _tx| {
+                let next = i32::from(this.gate.sensitivity).saturating_sub(by);
+                set(this, next.clamp(0, i32::from(MAX_SENSITIVITY)) as u8);
+            })
+    }
+
+    /// A test of the microphone outside a call, and hearing oneself
+    /// (`SettingsDialog.svelte`): the button, the switch beside it.
+    fn mic_test(&self) -> El {
+        let th = &self.th;
+        let in_call = self.voice.connected;
+        let mut controls = row().items_end().gap(S2);
         if self.mic_testing {
             controls = controls.child(
                 parts::btn(
@@ -722,26 +995,19 @@ impl Client {
                 ),
             );
         }
-        let can_monitor = self.mic_testing || in_call;
-        let monitor = parts::check(
-            "set-mic-monitor",
-            t("settings.voice.monitor"),
-            self.monitoring,
-            th,
-        );
-        controls = controls.child(if can_monitor {
-            monitor.on_press(|this: &mut Client| {
-                this.monitoring = !this.monitoring;
-                this.send(Cmd::Monitor(this.monitoring));
-            })
-        } else {
-            monitor.opacity(0.5).cursor(Cursor::Default)
-        });
-        col()
-            .gap(S2)
-            .child(meter)
-            .child(parts::hint(hint, th))
-            .child(controls)
+        let (key, label) = ("set-mic-monitor", t("settings.voice.monitor"));
+        controls.child(
+            if self.mic_testing || in_call {
+                parts::check(key, label, self.monitoring, th).on_press(|this: &mut Client| {
+                    this.monitoring = !this.monitoring;
+                    this.send(Cmd::Monitor(this.monitoring));
+                })
+            } else {
+                parts::check_disabled(key, label, self.monitoring, th)
+            }
+            .grow(1.0)
+            .min_w(0.0),
+        )
     }
 
     /// Keys that work while another program has the focus: mute, deafen.
@@ -868,67 +1134,31 @@ impl Client {
         true
     }
 
-    fn volume_row(
-        &self,
-        id: &'static str,
-        label: String,
-        value: f32,
-        set: fn(&mut crate::store::Prefs, f32),
-        _cx: &mut Cx<Client>,
-    ) -> El {
+    fn screen_tab(&self, d: &SettingsDialog, list: &mut Option<El>, cx: &mut Cx<Client>) -> El {
         let th = &self.th;
-        let mut seg = parts::seg(th);
-        for step in [0.05f32, 0.2, 0.4, 0.6, 0.8, 1.0] {
-            seg = seg.child(
+        let p = &self.prefs;
+        let mut what = parts::seg(th);
+        for (value, label) in [
+            ("detail", t("settings.screen.detail")),
+            ("motion", t("settings.screen.motion")),
+        ] {
+            what = what.child(
                 parts::seg_option(
-                    format!("set-{id}-{step}"),
-                    format!("{:.0} %", step * 100.0),
-                    (value - step).abs() < 0.01,
+                    format!("set-hint-{value}"),
+                    label,
+                    p.screen_hint == value,
                     th,
                 )
                 .on_press(move |this: &mut Client| {
-                    set(&mut this.prefs, step);
+                    this.prefs.screen_hint = value.into();
                     this.save_prefs();
-                    if id == "cue" {
-                        this.cue(super::Cue::Join);
-                    }
                 }),
             );
         }
-        parts::field(label, seg, th)
-    }
-
-    fn screen_tab(&self, cx: &mut Cx<Client>) -> El {
-        let th = &self.th;
-        let p = &self.prefs;
-        let choice = |id: &'static str,
-                      options: Vec<(String, String)>,
-                      chosen: String,
-                      set: fn(&mut crate::store::Prefs, &str)| {
-            let mut seg = parts::seg(th).flex_wrap();
-            for (value, label) in options {
-                let key = format!("set-{id}-{value}");
-                let picked = chosen == value;
-                seg = seg.child(parts::seg_option(key, label, picked, th).on_press(
-                    move |this: &mut Client| {
-                        set(&mut this.prefs, &value);
-                        this.save_prefs();
-                    },
-                ));
-            }
-            seg
-        };
-        let hint = choice(
-            "hint",
-            vec![
-                ("detail".into(), t("sidebar.share.detail")),
-                ("motion".into(), t("sidebar.share.motion")),
-            ],
-            p.screen_hint.clone(),
-            |p, v| p.screen_hint = v.into(),
-        );
-        let res = choice(
-            "res",
+        let res = self.setting_select(
+            d,
+            list,
+            "set-res",
             ["720", "1080", "1440", "source"]
                 .iter()
                 .map(|r| {
@@ -942,144 +1172,125 @@ impl Client {
                     )
                 })
                 .collect(),
-            p.screen_res.clone(),
-            |p, v| p.screen_res = v.into(),
+            &p.screen_res,
+            |this, v, _| {
+                this.prefs.screen_res = v.into();
+                this.save_prefs();
+            },
         );
-        let fps = choice(
-            "fps",
+        // Each kind of share keeps its own frame rate.
+        let fps = self.setting_select(
+            d,
+            list,
+            "set-fps",
             [15, 30, 60]
                 .iter()
-                .map(|f| (f.to_string(), format!("{f}")))
+                .map(|f| (f.to_string(), f.to_string()))
                 .collect(),
-            if p.screen_hint == "motion" {
+            &if p.screen_hint == "motion" {
                 p.screen_game_fps
             } else {
                 p.screen_fps
             }
             .to_string(),
-            |p, v| {
+            |this, v, _| {
                 let n = v.parse().unwrap_or(30);
-                if p.screen_hint == "motion" {
-                    p.screen_game_fps = n
+                if this.prefs.screen_hint == "motion" {
+                    this.prefs.screen_game_fps = n
                 } else {
-                    p.screen_fps = n
+                    this.prefs.screen_fps = n
                 }
+                this.save_prefs();
             },
         );
-        let mbit = choice(
-            "mbit",
+        let mbit = self.setting_select(
+            d,
+            list,
+            "set-mbit",
             [0u32, 2, 4, 6, 8, 12, 16]
                 .iter()
                 .map(|m| {
                     (
                         m.to_string(),
-                        // The unit once, in the label: seven choices fit
-                        // on one line.
                         if *m == 0 {
                             t("settings.screen.auto")
                         } else {
-                            m.to_string()
+                            format!("{m} Mbit/s")
                         },
                     )
                 })
                 .collect(),
-            p.screen_mbit.to_string(),
-            |p, v| p.screen_mbit = v.parse().unwrap_or(0),
+            &p.screen_mbit.to_string(),
+            |this, v, _| {
+                this.prefs.screen_mbit = v.parse().unwrap_or(0);
+                this.save_prefs();
+            },
         );
-        let targets = schatter_video::capture::targets();
-        let mut targets_list = col().gap(S1);
-        for target in targets.into_iter().take(32) {
-            use schatter_video::capture::Target;
-            let value = target.key();
-            let label = match &target {
-                Target::Screen => t("native.share.screen"),
-                Target::Monitor {
-                    n, width, height, ..
-                } => tp(
-                    "native.share.monitor",
-                    &[
-                        ("n", &n.to_string()),
-                        ("size", &format!("{width} × {height}")),
-                    ],
-                ),
-                Target::Window { title, .. } => title.clone(),
-                Target::Portal => t("native.share.portal"),
-            };
-            let chosen = p.share_target == value;
-            targets_list = targets_list.child(
-                parts::check(format!("set-target-{value}"), cut(&label, 60), chosen, th).on_press(
-                    move |this: &mut Client| {
-                        this.prefs.share_target = value.clone();
-                        this.save_prefs();
-                    },
-                ),
-            );
-        }
+        // What a share would be sent with here: under what the server one
+        // is on passes on; 20 Mbit/s where there is none to say, as on the
+        // web.
+        let passed = self
+            .active_server()
+            .and_then(|s| s.state.as_ref())
+            .map_or(20, |st| st.server.limits.screen_mbit);
+        let tenths = (self.share_options().bitrate(passed) as f32 / 100_000.0).round() as u32;
+        let point = if super::i18n::language() == "de" {
+            ","
+        } else {
+            "."
+        };
+        let up_to = match (tenths / 10, tenths % 10) {
+            (whole, 0) => whole.to_string(),
+            (whole, part) => format!("{whole}{point}{part}"),
+        };
+        let field = |term: El, select: El| {
+            parts::field_with(term.color(th.text_3), select)
+                .grow(1.0)
+                .min_w(0.0)
+        };
         col()
-            .gap(S5)
-            .child(parts::field(t("native.share.what"), targets_list, th))
-            .child(parts::field(t("sidebar.share.question"), hint, th))
-            .child(parts::field_with(
-                self.term(
-                    "res-term",
-                    &t("settings.screen.res"),
-                    t("settings.screen.resTip"),
-                    FS_S,
-                    cx,
-                )
-                .color(th.text_3),
-                res,
-            ))
-            .child(parts::field_with(
-                self.term(
-                    "fps-term",
-                    &t("settings.screen.fps"),
-                    t("settings.screen.fpsTip"),
-                    FS_S,
-                    cx,
-                )
-                .color(th.text_3),
-                fps,
-            ))
-            .child(parts::field_with(
+            .gap(S3)
+            .child(parts::field(t("settings.screen.what"), what, th))
+            .child(parts::hint(t("settings.screen.hint"), th))
+            .child(
+                // `.pair`: two fields side by side.
                 row()
-                    .child(
+                    .gap(S4)
+                    .child(field(
                         self.term(
-                            "bitrate-term",
-                            &t("settings.screen.bitrate"),
-                            t("settings.screen.bitrateTip"),
+                            "res-term",
+                            &t("settings.screen.res"),
+                            t("settings.screen.resTip"),
                             FS_S,
                             cx,
-                        )
-                        .color(th.text_3),
-                    )
-                    .child(parts::small(" (Mbit/s)", th.text_3)),
+                        ),
+                        res,
+                    ))
+                    .child(field(
+                        self.term(
+                            "fps-term",
+                            &t("settings.screen.fps"),
+                            t("settings.screen.fpsTip"),
+                            FS_S,
+                            cx,
+                        ),
+                        fps,
+                    )),
+            )
+            .child(field(
+                self.term(
+                    "bitrate-term",
+                    &t("settings.screen.bitrate"),
+                    t("settings.screen.bitrateTip"),
+                    FS_S,
+                    cx,
+                ),
                 mbit,
             ))
-            .child(
-                parts::check(
-                    "set-pointer",
-                    t("native.share.pointer"),
-                    p.share_pointer,
-                    th,
-                )
-                .on_press(|this: &mut Client| {
-                    this.prefs.share_pointer = !this.prefs.share_pointer;
-                    this.save_prefs();
-                }),
-            )
-            .child(
-                parts::check(
-                    "set-share-sound",
-                    t("native.share.sound"),
-                    p.share_sound,
-                    th,
-                )
-                .on_press(|this: &mut Client| {
-                    this.prefs.share_sound = !this.prefs.share_sound;
-                    this.save_prefs();
-                }),
-            )
+            .child(parts::hint(
+                tp("settings.screen.upTo", &[("mbit", &up_to)]),
+                th,
+            ))
     }
 
     fn messages_tab(&self, _cx: &mut Cx<Client>) -> El {
@@ -1093,8 +1304,24 @@ impl Client {
                 })
             };
         let heading = |key: &str| parts::words(t(key), th.text);
+        // What a notification says is chosen where there are any.
+        let preview = if p.notifications {
+            toggle(
+                "set-preview",
+                t("settings.messages.preview"),
+                p.notify_preview,
+                |p| p.notify_preview = !p.notify_preview,
+            )
+        } else {
+            parts::check_disabled(
+                "set-preview",
+                t("settings.messages.preview"),
+                p.notify_preview,
+                th,
+            )
+        };
         // Sections as the web client has them, a heading over each; the
-        // tray, which only this program has, with the notifications.
+        // tray, which only this program has, after them.
         col()
             .gap(S5)
             .child(
@@ -1107,16 +1334,8 @@ impl Client {
                         p.notifications,
                         |p| p.notifications = !p.notifications,
                     ))
-                    .child(toggle(
-                        "set-preview",
-                        t("settings.messages.preview"),
-                        p.notify_preview,
-                        |p| p.notify_preview = !p.notify_preview,
-                    ))
-                    .child(parts::hint(t("settings.messages.countHint"), th))
-                    .child(toggle("set-tray", t("native.tray.keep"), p.tray, |p| {
-                        p.tray = !p.tray
-                    })),
+                    .child(preview)
+                    .child(parts::hint(t("settings.messages.countHint"), th)),
             )
             .child(
                 col()
@@ -1131,23 +1350,25 @@ impl Client {
             )
     }
 
-    fn look_tab(&self, cx: &mut Cx<Client>) -> El {
+    fn look_tab(&self, d: &SettingsDialog, list: &mut Option<El>, cx: &mut Cx<Client>) -> El {
         let th = &self.th;
         let p = &self.prefs;
-        let mut languages = parts::seg(th);
-        for (id, name) in std::iter::once(("system", t("settings.language.system")))
-            .chain(LOCALES.iter().map(|(id, n)| (*id, n.to_string())))
-        {
-            languages = languages.child(
-                parts::seg_option(format!("set-lang-{id}"), name, p.language == id, th)
-                    .on_press_tx(move |this: &mut Client, tx| {
-                        this.prefs.language = id.into();
-                        this.save_prefs();
-                        this.apply_look(tx);
-                        this.rebuild();
-                    }),
-            );
-        }
+        let language = self.setting_select(
+            d,
+            list,
+            "set-lang",
+            std::iter::once(("system", t("settings.language.system")))
+                .chain(LOCALES.iter().map(|(id, n)| (*id, n.to_string())))
+                .map(|(id, name)| (id.to_owned(), name))
+                .collect(),
+            &p.language,
+            |this, id, tx| {
+                this.prefs.language = id.into();
+                this.save_prefs();
+                this.apply_look(tx);
+                this.rebuild();
+            },
+        );
         // `.themes`: three to a row, each a small picture of the theme in
         // its own colours with its name below; the chosen one ringed.
         let mut themes = row().flex_wrap().gap(S3);
@@ -1272,9 +1493,9 @@ impl Client {
             }
         }
         let mut page = col()
-            .gap(S5)
-            .child(parts::field(t("settings.language.label"), languages, th))
-            .child(parts::field(t("settings.look.theme"), themes, th))
+            .gap(S3)
+            .child(parts::field(t("settings.language.label"), language, th))
+            .child(themes)
             .child(
                 parts::check_with(
                     "set-own-accent",
@@ -1320,15 +1541,36 @@ impl Client {
 
     fn about_tab(&self, _cx: &mut Cx<Client>) -> El {
         let th = &self.th;
+        // The web client's line; where it names its build, this says what
+        // it is.
+        let (line, mono) = marked_mono(&tp(
+            "settings.about.version",
+            &[
+                ("version", env!("CARGO_PKG_VERSION")),
+                ("build", env!("SCHATTER_BUILD")),
+            ],
+        ));
         col()
             .gap(S3)
-            .child(text("Schatter").font(TEXT_L).color(th.text))
-            .child(parts::hint(
-                format!("schatter-native {}", env!("CARGO_PKG_VERSION")),
-                th,
-            ))
-            .child(parts::hint(t("native.about.lead"), th))
+            .child(rich(line, mono).font(TEXT_S).color(th.text_3).wrap())
     }
+}
+
+/// `text` without its `<mono>` marks, and the spans that were between
+/// them, in the face of code.
+fn marked_mono(text: &str) -> (String, Vec<Span>) {
+    let mut plain = String::with_capacity(text.len());
+    let mut spans = Vec::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once("<mono>") {
+        plain.push_str(before);
+        let (inside, after) = after.split_once("</mono>").unwrap_or((after, ""));
+        spans.push(Span::new(plain.len(), plain.len() + inside.len()).mono());
+        plain.push_str(inside);
+        rest = after;
+    }
+    plain.push_str(rest);
+    (plain, spans)
 }
 
 /// A picture made ready to send: a PNG, JPEG or GIF; for a person a
@@ -1415,8 +1657,19 @@ fn theme_key(id: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::key_name;
+    use super::{key_name, marked_mono};
     use rune::Key;
+
+    #[test]
+    fn the_marks_of_code_are_taken_out_wherever_they_stand() {
+        let (plain, spans) = marked_mono("A <mono>1.0</mono>, b <mono>x</mono>");
+        assert_eq!(plain, "A 1.0, b x");
+        assert_eq!(spans.len(), 2);
+        assert_eq!(marked_mono("plain").0, "plain");
+        // A mark that is not closed takes the rest.
+        assert_eq!(marked_mono("a <mono>b").0, "a b");
+        assert_eq!(marked_mono("</mono><mono>").0, "</mono>");
+    }
 
     #[test]
     fn a_key_is_named_as_the_settings_keep_it() {

@@ -56,7 +56,29 @@ const cleanup = () => {
 process.on('exit', cleanup);
 
 const claim = await waitFor(() => log.match(/https?:\/\/\S+#claim=\S+/)?.[0]);
-const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
+// The browser's made-up microphone is silent (a second of nothing, played over and over): its
+// beeps would mark Gus as speaking in one picture and not in the other, by chance.
+const silence = join(dataDir, 'silence.wav');
+{
+  const rate = 48000;
+  const wav = Buffer.alloc(44 + rate * 2);
+  wav.write('RIFF', 0);
+  wav.writeUInt32LE(36 + rate * 2, 4);
+  wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(rate, 24);
+  wav.writeUInt32LE(rate * 2, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write('data', 36);
+  wav.writeUInt32LE(rate * 2, 40);
+  writeFileSync(silence, wav);
+}
+const browser = await chromium.launch({
+  args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${silence}`],
+});
 async function enter(name, url, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: scheme, reducedMotion: 'reduce' });
   const page = await context.newPage();
@@ -100,16 +122,20 @@ app.stdout.on('data', (d) => (appLog += d));
 await waitFor(() => appLog.includes('TRACE ready'));
 await say(gus, 'Morning. The water is calm today.');
 await say(olivia, 'Then let us not disturb it.');
-const welcome = row(gus, 'Welcome to');
+// Olivia reacts and replies to herself, so that neither Gus (on the web) nor Mo (here) is the
+// one who reacted or was answered: the two pictures then show the same message the same way.
+const welcome = row(olivia, 'Welcome to');
 await welcome.hover();
 await welcome.getByTestId('message-react').click();
-await gus.getByTestId('emoji-search').fill('thumbs up');
-await gus.getByTestId('emoji-picker').getByRole('button', { name: 'thumbs up' }).click();
+await olivia.getByTestId('emoji-search').fill('thumbs up');
+await olivia.getByTestId('emoji-picker').getByRole('button', { name: 'thumbs up' }).click();
 await sleep(300);
-const calm = row(olivia, 'calm today');
+const calm = row(olivia, 'not disturb');
 await calm.hover();
 await calm.getByTestId('message-reply').click();
 await say(olivia, 'Noted, and welcome aboard.');
+// The line to write in has the keys in both.
+await gus.getByTestId('composer').focus();
 await gus.mouse.move(W - 2, H - 2);
 await sleep(1500);
 
@@ -172,7 +198,13 @@ const scenes = [
   ['settings-voice', async () => gus.getByTestId('settings-tab-voice').click(), async () => nclick(448, 206)],
   ['settings-screen', async () => gus.getByTestId('settings-tab-screen').click(), async () => nclick(448, 238)],
   ['settings-messages', async () => gus.getByTestId('settings-tab-messages').click(), async () => nclick(448, 270)],
-  ['settings-look', async () => gus.getByTestId('settings-tab-look').click(), async () => nclick(448, 302)],
+  // The program is given its theme by name (no desktop here says light or dark), so the web
+  // side picks the same one, and the same picture is ringed in both.
+  ['settings-look', async () => {
+    await gus.getByTestId('settings-tab-look').click();
+    await gus.getByTestId(`theme-moss-${scheme}`).click();
+    await gus.mouse.move(W - 2, H - 2);
+  }, async () => nclick(448, 302)],
   ['settings-about', async () => gus.getByTestId('settings-tab-about').click(), async () => nclick(448, 334)],
   ['menu', async () => {
     await gus.keyboard.press('Escape');

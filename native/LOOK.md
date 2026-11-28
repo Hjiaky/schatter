@@ -83,27 +83,27 @@ purpose, and what still differs.
 These were looked at and kept, because here the native client does better
 or does something the web client cannot:
 
-- **The microphone's gate** is a sensitivity from 0 to 10 (the gate crate's),
-  not the web's threshold in dB with a meter; the devices are a list to
-  choose from rather than a select; and the keys that work in other
-  programs are there. The quick gate controls that sat in the voice panel
+- **The microphone's gate** is set as on the web, on the meter in dB and
+  with the time it stays open; but the level is one of eleven, -70 to
+  -30 dB in steps of 4 (the gate crate's sensitivity, 10 to 0, which also
+  says how sure of a voice the gate has to be), and comes as -54 dB, not
+  -45. After everything the web's page has come what only a program on
+  a desktop has: the speakers to play on, the keys that work in other
+  programs (the web shows those too, in its desktop app), and whether
+  closing the window keeps the program in the tray. The quick gate controls that sat in the voice panel
   went: they ran over its edge, and Settings → Voice and Ctrl+G do the same.
-- **Screen sharing** offers what is shown (screen, monitor, window), the
-  pointer and the screen's sound, which a browser decides for itself; the
-  bitrate is chosen from a row (the unit is in its label, so the row fits).
+- **Screen sharing**: what is shown (screen, monitor, window), the pointer
+  and the screen's sound, which a browser asks or decides for itself when a
+  share starts, are chosen with a right click on the Share button of the
+  voice panel; Settings → Screen sharing is the web client's page.
 - **Unread dot** in the rail: to the left of a server here, at its top right
   on the web.
-- **Language** is a segmented row instead of a select: there are three
-  choices, all in view.
-- **About** names the program and what it is, where the web shows a build.
-- **Profile** says where the identity file is kept, to carry it by hand.
-- **Adding a server** has a field for the invite of its own.
+- **Where the identity file is kept**, to carry it by hand, is said when
+  "Export to a file" in Settings → Profile is pointed at.
 - **The rail's menu** on a right click exists only here.
-- **Times** follow the system's clock (24 hours here), not the browser's.
 
 ## What still differs
 
-- **Poke** is not in a member's card yet.
 - **Words explained** have a solid line under them, where the web's is
   dotted: Rune underlines no other way.
 - **Tooltips** are Rune's own, not the web's `.tip`.
@@ -111,13 +111,9 @@ or does something the web client cannot:
   system's; code is in the system's monospace.
 - **Things move**: Rune eases new rows of the chat in and fades what a
   hover reveals, where the old window and the web cut.
-- **Small offsets**: the start of a channel ("This is where #general
-  begins", "Today") stands about 9 px higher; the voice panel is 4 px
-  taller; hints have about 1 px more between lines.
-- **A game's table** is as large as the web's (72 % of the window's height
-  less 96, or the tile's width).
-- **Your own reaction** looks the same in both (a tint and an accent ring);
-  in the pictures of `compare.sh` only Gus has reacted, so only the web's
-  chip wears it.
+- **Small offsets** of a pixel or two here and there.
+- In the pictures of `compare.sh`, what cannot be the same: the names (Gus
+  on the web, Mo here), their keys, the number in "Open the microphone
+  above" (-45 there, -54 here), and the build in Settings → About.
 - The emoji picker takes some seconds to appear the first time in a debug
   build on a software Vulkan driver (about 1900 glyphs are drawn).

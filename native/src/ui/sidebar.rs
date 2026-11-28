@@ -414,7 +414,11 @@ impl Client {
             return Vec::new();
         };
         let mut out = Vec::new();
-        for v in state.voices_in(channel).take(100) {
+        // By name, as the web client lists them (`occupants`), so that the
+        // same people stand in the same order in both.
+        let mut voices: Vec<_> = state.voices_in(channel).take(100).collect();
+        voices.sort_by_cached_key(|v| (state.name_of(&v.user).to_lowercase(), v.user.clone()));
+        for v in voices {
             let name = cut(&state.name_of(&v.user), 64);
             let user = v.user.clone();
             let mine = user == me;
@@ -627,7 +631,18 @@ impl Client {
                 .help(if sharing {
                     t("sidebar.voice.stopShare")
                 } else {
-                    t("sidebar.voice.share")
+                    format!(
+                        "{} ({})",
+                        t("sidebar.voice.share"),
+                        t("native.share.choose")
+                    )
+                })
+                // What a browser asks when a share starts is chosen here.
+                .on_secondary_press(|s: &mut Client, p, _tx| {
+                    s.menu = Some(Menu {
+                        at: Some((p.x, p.y)),
+                        kind: MenuKind::Share,
+                    });
                 })
                 // As the key for it does (`ui.rs`).
                 .on_press(|s: &mut Client| {

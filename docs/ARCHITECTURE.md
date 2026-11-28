@@ -689,7 +689,8 @@ versions the server does not (`native/README.md`). It runs on Linux
   stands out of the noise floor of four speech bands (the lowest each was
   in the last 1.6 s), that RNNoise keeps most of when it takes out noise,
   and that is louder than the floor the sensitivity sets; it stays open
-  300 ms after the voice, and a steady sound starting out of quiet opens it
+  after the voice for as long as the person chose (100 ms to 1.5 s, 300 ms
+  unless they did), and a steady sound starting out of quiet opens it
   on trial for 150 ms (the hiss before a vowel). The sound is delayed 30 ms
   so that the gate is open before a word arrives. While it is closed nothing
   is encoded or sent. A level control raises a quiet voice by up to 20 dB,
@@ -823,7 +824,9 @@ It holds to the rules of the core, with these ends of its own:
   at the server's end; levels are dropped first), of which one at a time is
   handed to the window and the next only once that one was taken in; 16 frames from the media
   threads, 64 from the network tasks; 8 frames before each decoder; 4
-  notifications; requests for pictures and files as above; 256 inputs and
+  notifications; 4 pokes shown for a server (8 drawn in all), the ids of
+  200 that came and of 16 on their way, and a tone or notification for one
+  every two seconds at most; requests for pictures and files as above; 256 inputs and
   messages into the game thread and 64 events out of it (dropped when full;
   the line that says a game finished, and the one that says it stopped, are
   kept aside and never dropped), 64 sealed messages between the game thread

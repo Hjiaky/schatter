@@ -1,12 +1,13 @@
 //! Who is on a server (`Members.svelte`): online and offline, by rank and
 //! name, and a card for each with what one may do about them.
 
-use rune::{Cursor, Cx, El, ScrollSpec, Tx, col, row, text};
+use rune::{Cursor, Cx, El, ScrollSpec, TextEdit, Tx, col, row, text, text_input};
+use schatter_core::wire::MAX_POKE_TEXT;
 use schatter_core::wire::{Action, Member, Request, Role};
 
 use super::dialogs::{Moderate, ModerateKind};
 use super::i18n::{t, tp};
-use super::parts::{self, Face, small};
+use super::parts::{self, Face, Kind, small};
 use super::theme::*;
 use super::{Acting, Client, Dialog, Menu, MenuKind, cut, time};
 use crate::net::Cmd;
@@ -172,6 +173,7 @@ impl Client {
                             },
                         });
                         s.card_details = false;
+                        s.card_poke = None;
                         if s.server(&k).is_some_and(|sv| sv.has("presence")) {
                             s.send(Cmd::Request {
                                 server: k.clone(),
@@ -203,6 +205,7 @@ impl Client {
         let has = |f: &str| s.has(f);
         let (dm, presence_on, moderation, acl) =
             (has("dm"), has("presence"), has("mod"), has("acl"));
+        let poke = has("poke") && m.online && !mine;
         let blocked = s.blocked.iter().any(|b| b == user);
         let presence = s.presence.get(user).cloned();
         let in_voice = state.voice.get(user).cloned();
@@ -312,6 +315,49 @@ impl Client {
                 item("card-dm", "send", t("people.message"), false)
                     .on_press_tx(move |s: &mut Client, tx| s.open_dm(&k, &u2, tx)),
             );
+        }
+        // Poke: first the word, then a line for why, which may stay empty.
+        if poke {
+            match self.card_poke.as_ref().filter(|(who, _)| who == user) {
+                None => {
+                    let u2 = u.clone();
+                    out.push(item("card-poke", "bell", t("people.poke"), false).on_press(
+                        move |s: &mut Client| {
+                            let mut line = TextEdit::new("");
+                            line.focused = true;
+                            s.card_poke = Some((u2.clone(), line));
+                        },
+                    ));
+                }
+                Some((_, line)) => out.push(
+                    row()
+                        .gap(S2)
+                        .px(S2)
+                        .py(S1)
+                        .child(
+                            row().grow(1.0).min_w(0.0).child(parts::input(
+                                text_input(line, TEXT_M)
+                                    .key("card-poke-text")
+                                    .single_line()
+                                    .placeholder(t("people.poke.placeholder"), th.text_3)
+                                    .on_edit(rune::edit_access(|s: &mut Client| {
+                                        s.edit(|s| s.card_poke.as_mut().map(|(_, line)| line))
+                                    }))
+                                    .on_input_change(|s: &mut Client, _tx| {
+                                        if let Some((_, line)) = &mut s.card_poke {
+                                            parts::cap(line, MAX_POKE_TEXT);
+                                        }
+                                    })
+                                    .on_submit(|s: &mut Client, _tx| s.poke_go()),
+                                th,
+                            )),
+                        )
+                        .child(
+                            parts::btn("card-poke-send", t("people.poke.send"), Kind::Primary, th)
+                                .on_press(|s: &mut Client| s.poke_go()),
+                        ),
+                ),
+            }
         }
         {
             let u2 = u.clone();
@@ -507,6 +553,117 @@ impl Client {
             }
         }
         out
+    }
+
+    /// Sends the poke written in the open card, as the web client does
+    /// (`ServerConn.poke`): only where the server has pokes, and only a
+    /// line it would take.
+    fn poke_go(&mut self) {
+        let Some((to, line)) = self.card_poke.take() else {
+            return;
+        };
+        let Some(key) = self.active.clone() else {
+            return;
+        };
+        let Some(s) = self.server(&key).filter(|s| s.has("poke")) else {
+            return;
+        };
+        let Some(text) = super::poke_line(&line.text) else {
+            return self.say_notice(t("people.poke.badText"));
+        };
+        let name = s
+            .state
+            .as_ref()
+            .map_or_else(String::new, |st| cut(&st.name_of(&to), 32));
+        self.trace(|| format!("poke to {name} {text}"));
+        self.send(Cmd::Poke {
+            server: key,
+            to,
+            text,
+        });
+    }
+
+    /// The pokes that came and are not dismissed (`Pokes.svelte`): at the
+    /// top of the window, over whatever is looked at, of every server.
+    pub(super) fn pokes_view(&self) -> Option<El> {
+        let th = &self.th;
+        let several = self.servers.len() > 1;
+        let mut list = col().gap(S2).w(420.0);
+        let mut any = false;
+        // Each server keeps a few; no more than eight are drawn in all.
+        for (s, p) in self
+            .servers
+            .iter()
+            .flat_map(|s| s.pokes.iter().map(move |p| (s, p)))
+            .take(8)
+        {
+            any = true;
+            let name = s
+                .state
+                .as_ref()
+                .map_or_else(String::new, |st| cut(&st.name_of(&p.from), 32));
+            let title = if several {
+                tp(
+                    "people.poke.titleOn",
+                    &[("name", &name), ("server", &s.name())],
+                )
+            } else {
+                tp("people.poke.titleHere", &[("name", &name)])
+            };
+            let mut words = col().gap(S1).grow(1.0).min_w(0.0).child(
+                text(title)
+                    .font(weight(TEXT_M, MEDIUM))
+                    .color(th.text)
+                    .truncate(),
+            );
+            if !p.text.is_empty() {
+                // As it was written: nothing in it is read as markup.
+                words = words.child(parts::words(cut(&p.text, MAX_POKE_TEXT), th.text_2).wrap());
+            }
+            let (k, id) = (s.key.clone(), p.id.clone());
+            list = list.child(
+                parts::float(true, th).child(
+                    row()
+                        .center_y()
+                        .gap(S3)
+                        .py(S3)
+                        .pr(S3)
+                        .pl(S4)
+                        .child(parts::avatar(
+                            Face {
+                                user: &p.from,
+                                name: &name,
+                                picture: self.face(&s.key, &p.from),
+                                size: 32.0,
+                                online: true,
+                                speaking: false,
+                            },
+                            th,
+                        ))
+                        .child(words)
+                        .child(
+                            parts::btn(
+                                format!("poke-dismiss-{}-{}", s.key, p.id),
+                                t("sidebar.dismiss"),
+                                Kind::Quiet,
+                                th,
+                            )
+                            .on_press(move |c: &mut Client| {
+                                if let Some(s) = c.server_mut(&k) {
+                                    s.pokes.retain(|p| p.id != id);
+                                }
+                            }),
+                        ),
+                ),
+            );
+        }
+        any.then(|| {
+            row()
+                .key("pokes")
+                .pin(Some(0.0), Some(S4), Some(0.0), None)
+                .justify_center()
+                .child(list)
+        })
     }
 
     /// Opens the conversation with someone, asking the server for it if

@@ -18,6 +18,7 @@ export default {
   'native.share.what': 'What is shown',
   'native.share.pointer': 'Show the mouse pointer in the picture',
   'native.share.sound': 'Share the sound of the screen too',
+  'native.share.choose': 'right click: what is shown',
   'native.tray.keep': 'Closing the window keeps Schatter running in the tray',
   'native.about.lead': 'The desktop program written in Rust. Same servers, same identity as the web client.',
   'native.share.screen': 'The whole screen',

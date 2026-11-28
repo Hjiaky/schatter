@@ -52,7 +52,6 @@ fn boxed(
 
 pub struct AddServer {
     pub address: TextEdit,
-    pub invite: TextEdit,
     pub error: Option<String>,
 }
 
@@ -62,7 +61,6 @@ impl AddServer {
         address.focused = true;
         Self {
             address,
-            invite: TextEdit::new(""),
             error: None,
         }
     }
@@ -371,6 +369,45 @@ fn join_folder(folder: &str, name: &str) -> String {
     }
 }
 
+/// What is typed where a server is added, as the web client reads it
+/// (`parseServerAddress`): a bare host, an address, or a link that carries
+/// an invite or a claim after `#`. The server's key, the invite, the claim.
+pub(super) fn parse_address(input: &str) -> Option<(Key, Option<String>, Option<String>)> {
+    let raw = input.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let (address, hash) = raw.split_once('#').unwrap_or((raw, ""));
+    let schemed = address.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+    });
+    let address = if schemed {
+        address.to_owned()
+    } else {
+        let host = address.to_ascii_lowercase();
+        let local = ["localhost", "127.", "10.", "192.168.", "[::1]"]
+            .iter()
+            .any(|p| host.starts_with(p));
+        format!("{}://{address}", if local { "http" } else { "https" })
+    };
+    let key = crate::store::canonical(&address).ok()?;
+    let (mut invite, mut claim) = (None, None);
+    let hash = hash.strip_prefix('/').unwrap_or(hash);
+    // shortcut: a code is taken as written, not percent-decoded as the
+    // web does; decode here if codes ever hold more than letters and digits.
+    for part in hash.split('&').take(8) {
+        match part.split_once('=') {
+            Some(("invite", v)) if !v.is_empty() => invite = Some(v.to_owned()),
+            Some(("claim", v)) if !v.is_empty() => claim = Some(v.to_owned()),
+            _ => {}
+        }
+    }
+    Some((key, invite, claim))
+}
+
 /// Where a file is, as the server names it in a move or a delete.
 fn place_of(e: &FileEntry) -> String {
     let folder = folder_of(&e.folder);
@@ -386,26 +423,13 @@ impl Client {
         let Some(Dialog::AddServer(d)) = &mut self.dialog else {
             return;
         };
-        let raw = trimmed(&d.address);
-        let code = trimmed(&d.invite);
-        // An invite link carries the server's address and the code.
-        let (address, from_link) = match raw.split_once('#') {
-            Some((a, rest)) => (a.to_owned(), rest.to_owned()),
-            None => (raw.clone(), String::new()),
-        };
-        let address = if address.contains("://") || address.is_empty() {
-            address
-        } else {
-            let local = ["localhost", "127.", "10.", "192.168.", "[::1]"]
-                .iter()
-                .any(|p| address.starts_with(p));
-            format!("{}://{address}", if local { "http" } else { "https" })
-        };
-        let Ok(key) = crate::store::canonical(&address) else {
-            d.error = Some(t("core.add.notAddress"));
+        let Some((key, invite, claim)) = parse_address(&d.address.text) else {
+            // Nothing typed: the button is not to be pressed, and Enter does nothing.
+            if !trimmed(&d.address).is_empty() {
+                d.error = Some(t("core.add.notAddress"));
+            }
             return;
         };
-        let (invite, claim) = super::split_code(if code.is_empty() { &from_link } else { &code });
         self.send(Cmd::Connect {
             address: key.clone(),
             invite,
@@ -414,6 +438,24 @@ impl Client {
         self.add_server(key.clone(), String::new());
         self.dialog = None;
         self.go_to(key, tx);
+    }
+
+    /// The invite typed where a server asks for one: a code, a link with
+    /// one, or a claim.
+    fn join_go(&mut self) {
+        let (invite, claim) = super::split_code(&self.join.text);
+        let Some(address) = self.active.clone() else {
+            return;
+        };
+        if invite.is_none() && claim.is_none() {
+            return;
+        }
+        self.join.clear();
+        self.send(Cmd::Connect {
+            address,
+            invite,
+            claim,
+        });
     }
 
     fn confirmed(&mut self, tx: &mut Tx) {
@@ -857,6 +899,7 @@ impl Client {
             MenuKind::Member { server, user } => self.member_card(server, user, cx),
             MenuKind::Volume(user) => self.volume_menu(user, cx),
             MenuKind::Games(key) => self.games_menu(key, cx),
+            MenuKind::Share => self.share_menu(cx),
         }
     }
 
@@ -954,6 +997,73 @@ impl Client {
         ]
     }
 
+    /// What a share shows, its pointer and its sound: what only a desktop
+    /// program is asked, where sharing starts (a browser asks by itself).
+    fn share_menu(&self, _cx: &mut Cx<Client>) -> Vec<El> {
+        let th = &self.th;
+        let p = &self.prefs;
+        let mut targets_list = col().gap(S1);
+        for target in schatter_video::capture::targets().into_iter().take(32) {
+            use schatter_video::capture::Target;
+            let value = target.key();
+            let label = match &target {
+                Target::Screen => t("native.share.screen"),
+                Target::Monitor {
+                    n, width, height, ..
+                } => tp(
+                    "native.share.monitor",
+                    &[
+                        ("n", &n.to_string()),
+                        ("size", &format!("{width} × {height}")),
+                    ],
+                ),
+                Target::Window { title, .. } => title.clone(),
+                Target::Portal => t("native.share.portal"),
+            };
+            let chosen = p.share_target == value;
+            targets_list = targets_list.child(
+                parts::check(format!("set-target-{value}"), cut(&label, 60), chosen, th).on_press(
+                    move |this: &mut Client| {
+                        this.prefs.share_target = value.clone();
+                        this.save_prefs();
+                        this.trace(|| format!("share target {value}"));
+                    },
+                ),
+            );
+        }
+        vec![
+            col()
+                .w(288.0)
+                .padding(S2)
+                .gap(S3)
+                .child(parts::field(t("native.share.what"), targets_list, th))
+                .child(
+                    parts::check(
+                        "set-pointer",
+                        t("native.share.pointer"),
+                        p.share_pointer,
+                        th,
+                    )
+                    .on_press(|this: &mut Client| {
+                        this.prefs.share_pointer = !this.prefs.share_pointer;
+                        this.save_prefs();
+                    }),
+                )
+                .child(
+                    parts::check(
+                        "set-share-sound",
+                        t("native.share.sound"),
+                        p.share_sound,
+                        th,
+                    )
+                    .on_press(|this: &mut Client| {
+                        this.prefs.share_sound = !this.prefs.share_sound;
+                        this.save_prefs();
+                    }),
+                ),
+        ]
+    }
+
     /// The dialog open over everything, if one is.
     pub(super) fn dialog_view(&self, cx: &mut Cx<Client>) -> Option<El> {
         let th = &self.th;
@@ -1041,7 +1151,7 @@ impl Client {
                 boxed(
                     &d.address,
                     "dlg-add-address",
-                    "https://chat.example.org",
+                    "chat.example.org",
                     300,
                     |s| match &mut s.dialog {
                         Some(Dialog::AddServer(d)) => Some(&mut d.address),
@@ -1052,29 +1162,19 @@ impl Client {
                 .on_submit(|s: &mut Client, tx| s.add_server_go(tx)),
                 th,
             ))
-            .child(parts::field(
-                t("sidebar.conn.inviteField"),
-                boxed(
-                    &d.invite,
-                    "dlg-add-invite",
-                    t("sidebar.conn.inviteField"),
-                    300,
-                    |s| match &mut s.dialog {
-                        Some(Dialog::AddServer(d)) => Some(&mut d.invite),
-                        _ => None,
-                    },
-                    th,
-                )
-                .on_submit(|s: &mut Client, tx| s.add_server_go(tx)),
-                th,
-            ))
             .children(d.error.clone().map(|e| parts::error_text(e, th)))
-            .child(
-                row().justify_end().gap(S2).child(
-                    parts::btn("dlg-add-go", t("common.add"), Kind::Primary, th)
-                        .on_press_tx(|s: &mut Client, tx| s.add_server_go(tx)),
-                ),
-            )
+            .child(row().justify_end().gap(S2).child({
+                let add = parts::btn("dlg-add-go", t("common.add"), Kind::Primary, th);
+                // `button:disabled`: faded, and nothing to press.
+                if trimmed(&d.address).is_empty() {
+                    add.disabled(true)
+                        .opacity(0.5)
+                        .hover_fill(th.accent)
+                        .cursor(Cursor::Default)
+                } else {
+                    add.on_press_tx(|s: &mut Client, tx| s.add_server_go(tx))
+                }
+            }))
     }
 
     fn confirm_view(&self, c: &Confirm, cx: &mut Cx<Client>) -> El {
@@ -2766,19 +2866,37 @@ impl Client {
                         });
                     }),
                 ),
-            ConnStatus::NeedsInvite => center
-                .child(parts::words(t("sidebar.conn.inviteOnly"), th.text_2))
-                .child(
-                    parts::btn("dlg-conn-join", t("sidebar.conn.join"), Kind::Primary, th)
-                        .on_press_tx(move |s: &mut Client, tx| {
-                            // The address is known: the keys go to the invite.
-                            let mut d = AddServer::new();
-                            d.address.replace_text(key.clone());
-                            d.address.focused = false;
-                            d.invite.focused = true;
-                            s.open(Dialog::AddServer(d), tx);
-                        }),
-                ),
+            // As the web's: the invite is asked for where the channel would be.
+            ConnStatus::NeedsInvite => {
+                let join = parts::btn("dlg-conn-join", t("sidebar.conn.join"), Kind::Primary, th);
+                center
+                    .child(parts::words(t("sidebar.conn.inviteOnly"), th.text_2))
+                    .child(
+                        col()
+                            .w(320.0)
+                            .gap(S4)
+                            .child(parts::input(
+                                text_input(&self.join, TEXT_M)
+                                    .key("dlg-conn-invite")
+                                    .single_line()
+                                    .placeholder(t("sidebar.conn.inviteField"), th.text_3)
+                                    .on_edit(|s: &mut Client| &mut s.join)
+                                    .on_input_change(|s: &mut Client, _tx| {
+                                        parts::cap(&mut s.join, 300);
+                                    })
+                                    .on_submit(|s: &mut Client, _tx| s.join_go()),
+                                th,
+                            ))
+                            .child(if trimmed(&self.join).is_empty() {
+                                join.disabled(true)
+                                    .opacity(0.5)
+                                    .hover_fill(th.accent)
+                                    .cursor(Cursor::Default)
+                            } else {
+                                join.on_press(|s: &mut Client| s.join_go())
+                            }),
+                    )
+            }
             ConnStatus::Failed { why, changed } => {
                 let (k1, k2) = (key.clone(), key.clone());
                 let mut tries = row().gap(S2).child(
@@ -2948,6 +3066,69 @@ fn describe(e: &AuditEntry, name_of: &dyn Fn(&str) -> String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_typed_for_a_server_is_read_as_the_web_reads_it() {
+        let key = |s: &str| parse_address(s).map(|(k, _, _)| k);
+        assert_eq!(
+            key("chat.example.org").as_deref(),
+            Some("https://chat.example.org")
+        );
+        assert_eq!(
+            key("  https://Chat.example.org/ ").as_deref(),
+            Some("https://chat.example.org")
+        );
+        assert_eq!(
+            key("localhost:8080").as_deref(),
+            Some("http://localhost:8080")
+        );
+        assert_eq!(
+            key("LOCALHOST:8080").as_deref(),
+            Some("http://localhost:8080")
+        );
+        assert_eq!(
+            key("192.168.1.4:9000").as_deref(),
+            Some("http://192.168.1.4:9000")
+        );
+        assert_eq!(
+            key("http://chat.example.org:81").as_deref(),
+            Some("http://chat.example.org:81")
+        );
+        assert_eq!(
+            parse_address("https://chat.example.org/#invite=abc123"),
+            Some((
+                "https://chat.example.org".into(),
+                Some("abc123".into()),
+                None
+            ))
+        );
+        assert_eq!(
+            parse_address("chat.example.org/#/claim=tok&x=1"),
+            Some(("https://chat.example.org".into(), None, Some("tok".into())))
+        );
+        assert_eq!(
+            parse_address("http://127.0.0.1:4000#claim=tok"),
+            Some(("http://127.0.0.1:4000".into(), None, Some("tok".into())))
+        );
+        // No code where none is given, and no address where none is.
+        assert_eq!(
+            parse_address("chat.example.org#invite="),
+            Some(("https://chat.example.org".into(), None, None))
+        );
+        for bad in [
+            "",
+            "   ",
+            "#invite=abc",
+            "ftp://chat.example.org",
+            "https://",
+            "a b",
+        ] {
+            assert_eq!(parse_address(bad), None, "{bad:?}");
+        }
+        // Long, odd, hostile: an answer, not a panic.
+        let _ = parse_address(&"#&=".repeat(10_000));
+        let _ = parse_address(&format!("é://{}", "ü".repeat(5_000)));
+    }
 
     #[test]
     fn file_names_and_folders_follow_the_servers_rule() {

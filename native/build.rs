@@ -43,9 +43,38 @@ fn main() {
     std::fs::write(out_dir.join("words.rs"), out).expect("words.rs written");
     icons(&here, &out_dir);
     resources(&here);
+    build_id(&here);
     let emoji = here.join("../client/src/data/emoji.json");
     println!("cargo:rerun-if-changed={}", emoji.display());
     std::fs::copy(&emoji, out_dir.join("emoji.json")).expect("emoji.json copied");
+}
+
+/// Which build this is, for Settings → About, found as the web client
+/// finds its own (`client/vite.config.ts`): a `build-id` file where a
+/// package brings one, else the commit, else just "native".
+fn build_id(here: &Path) {
+    println!("cargo:rerun-if-changed={}", here.join("build-id").display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        here.join("../.git/HEAD").display()
+    );
+    let from_file = std::fs::read_to_string(here.join("build-id")).ok();
+    let from_git = std::process::Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .current_dir(here)
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok());
+    let id = [from_file, from_git]
+        .into_iter()
+        .flatten()
+        .map(|id| id.trim().to_owned())
+        .find(|id| {
+            !id.is_empty() && id.len() <= 40 && id.chars().all(|c| c.is_ascii_alphanumeric())
+        })
+        .unwrap_or_else(|| "native".to_owned());
+    println!("cargo:rustc-env=SCHATTER_BUILD={id}");
 }
 
 /// On Windows, the program's resources: its icon, which the window and
