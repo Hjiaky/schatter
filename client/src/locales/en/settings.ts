@@ -164,6 +164,7 @@ export default {
   'settings.theme.plum': 'Plum',
   'settings.theme.tide': 'Tide',
   'settings.theme.dawn': 'Dawn',
+  'settings.theme.oxblood': 'Oxblood',
 
   'settings.about.version': 'Schatter <mono>{version}</mono>, build <mono>{build}</mono>',
   'settings.about.versionDesktop': 'Schatter <mono>{version}</mono>, build <mono>{build}</mono>, desktop app <mono>{desktop}</mono>',

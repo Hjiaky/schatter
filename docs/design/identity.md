@@ -259,6 +259,7 @@ lightness and lift, `--on-accent`, the four surfaces); the theme check holds it 
 | `plum` | Plum | Aubergine ground, gold accent |
 | `tide` | Tide | Night-sea ground, aqua accent |
 | `dawn` | Dawn | Light, peach ground, plum accent |
+| `oxblood` | Oxblood | Deep red ground, controls in #550101, gold accent |
 
 The last three are the "colourful" ones. Their grounds carry a hue at a chroma of about 0.04;
 writing and controls are tinted the same way, so the room is coloured evenly rather than

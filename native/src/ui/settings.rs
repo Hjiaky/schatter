@@ -1711,6 +1711,7 @@ fn theme_key(id: &str) -> &'static str {
         "plum" => "settings.theme.plum",
         "tide" => "settings.theme.tide",
         "dawn" => "settings.theme.dawn",
+        "oxblood" => "settings.theme.oxblood",
         "glass" => "native.theme.glass",
         "glass-clear" => "native.theme.glassClear",
         "metal" => "native.theme.metal",

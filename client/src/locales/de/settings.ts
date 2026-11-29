@@ -169,6 +169,7 @@ const de: Record<keyof typeof en, string> = {
   'settings.theme.plum': 'Pflaume',
   'settings.theme.tide': 'Gezeiten',
   'settings.theme.dawn': 'Morgenrot',
+  'settings.theme.oxblood': 'Ochsenblut',
 
   'settings.about.version': 'Schatter <mono>{version}</mono>, Build <mono>{build}</mono>',
   'settings.about.versionDesktop':

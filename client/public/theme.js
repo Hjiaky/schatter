@@ -25,6 +25,7 @@
     plum: { l: 0.8, lift: 0.045, on: '#1c1505', grounds: ['#241225', '#2b192c', '#342135', '#412d42'] },
     tide: { l: 0.8, lift: 0.045, on: '#041a18', grounds: ['#001d29', '#012530', '#0a2d3a', '#183a47'] },
     dawn: { l: 0.442, lift: -0.05, on: '#fde8dc', grounds: ['#e9d5c8', '#f1ddd0', '#fde8dc', '#ecd8cb'] },
+    oxblood: { l: 0.82, lift: 0.045, on: '#1f1404', grounds: ['#200404', '#2b0606', '#370808', '#550101'] },
   };
   // Writing on the accent and the accent as writing need 4.5:1; a little more
   // is asked here, so that rounding to what the screen shows cannot take it below.

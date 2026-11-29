@@ -3,6 +3,47 @@
 The version number belongs to the desktop app. The web client is served by
 the server and gets the same changes as soon as the server is updated.
 
+## Unreleased
+
+**Look**
+- A new theme, Oxblood: a deep red ground with controls in #550101 and a
+  gold accent. In the web client, the desktop app and the native client.
+
+## 0.1.5 (2026-11-29)
+
+**Direct messages**
+- Direct messages have a place of their own in the server rail.
+
+**Notifications**
+- A bell with a list of what happened, including reactions to one's own
+  messages.
+- The taskbar icon can blink on chosen events (desktop app).
+
+**Chat**
+- Pictures open in a viewer of their own that zooms.
+- Only what people wrote can be selected, and it copies cleanly.
+
+**Look**
+- An accent colour of one's own can be any colour, red included, and stays
+  readable.
+- The server tile is square and lines up with the name.
+
+**Other**
+- The patch notes are in Settings → About.
+- Servers that cannot be reached are given up on, and every server can be
+  removed.
+- "Kick" reads "Kick from server".
+
+## 0.1.4 (2026-11-25)
+
+**Games**
+- Pool at the tables, against someone on the same server, in the web
+  client, the desktop app and the native client. Balls slide and roll, and
+  the cue ball follows or comes back as on a real table. An admin switches
+  the tables on.
+- Games sit behind one button, and a running game stands where a watched
+  screen does.
+
 ## 0.1.3 (2026-11-24)
 
 **Native client 0.1.0**
@@ -26,6 +67,9 @@ the server and gets the same changes as soon as the server is updated.
 - Someone who was deafened for a long time hears the others again at once.
 
 **Chat**
+- Poke someone to get their attention.
+- Ephemeral messages: they are not kept by the server, and neither is what
+  was typed for one as a draft.
 - Scrolling back reaches the first message.
 - Reply previews and reaction counts are checked against what was signed.
 - Every entry of the audit log reads as a sentence, and moderators can page

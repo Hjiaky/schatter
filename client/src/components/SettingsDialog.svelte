@@ -33,6 +33,7 @@
     plum: 'settings.theme.plum',
     tide: 'settings.theme.tide',
     dawn: 'settings.theme.dawn',
+    oxblood: 'settings.theme.oxblood',
   };
 
   const voice = app.voice;

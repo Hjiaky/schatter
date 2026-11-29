@@ -81,7 +81,7 @@ pub const fn weight(style: TextStyle, weight: f32) -> TextStyle {
 // ------------------------------------------------------------ colour
 
 /// The themes there are, in the order they are offered.
-pub const THEMES: [(&str, &str); 11] = [
+pub const THEMES: [(&str, &str); 12] = [
     ("moss-dark", "Moss"),
     ("moss-light", "Moss, light"),
     ("contrast-dark", "High contrast"),
@@ -90,6 +90,7 @@ pub const THEMES: [(&str, &str); 11] = [
     ("plum", "Plum"),
     ("tide", "Tide"),
     ("dawn", "Dawn"),
+    ("oxblood", "Oxblood"),
     ("glass", "Glass"),
     ("glass-clear", "Clear glass"),
     ("metal", "Liquid metal"),
@@ -279,6 +280,25 @@ fn palette(id: &str) -> Palette {
             danger: 0xa8353a,
             on_danger: 0xfde8dc,
             veil: 0x502d2857,
+        },
+        "oxblood" => Palette {
+            dark: true,
+            surface_rail: 0x200404,
+            surface_side: 0x2b0606,
+            surface: 0x370808,
+            fill: 0x550101,
+            fill_hover: 0x660e0e,
+            ring: 0xffd7cd1a,
+            shadow: 0x0c000066,
+            text: 0xf5e6e2,
+            text_2: 0xd7c0bb,
+            text_3: 0xc9aea8,
+            accent: (0.82, 0.12, 80.0),
+            accent_lift: 0.045,
+            on_accent: 0x1f1404,
+            danger: 0xffa792,
+            on_danger: 0x370808,
+            veil: 0x120202a3,
         },
         // The colours Glass has where nothing may show through (the
         // system asks for less transparency), and what its panes are mixed

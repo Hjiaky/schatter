@@ -17,6 +17,7 @@ export const THEMES: Theme[] = [
   { id: 'plum', name: 'Plum' },
   { id: 'tide', name: 'Tide' },
   { id: 'dawn', name: 'Dawn' },
+  { id: 'oxblood', name: 'Oxblood' },
 ];
 
 /** An accent of one's own: its hue in degrees and how strong it is (OKLCH chroma). How light it is, theme.js works out. */
