@@ -39,7 +39,7 @@ const de: Record<keyof typeof en, string> = {
   'people.voiceKick': 'Vom Sprachkanal trennen',
   'people.endTimeout': 'Auszeit beenden',
   'people.timeOut': 'Auszeit geben…',
-  'people.kick': 'Rauswerfen…',
+  'people.kick': 'Vom Server werfen…',
   'people.ban': 'Sperren…',
 
   'people.poke': 'Anstupsen',
