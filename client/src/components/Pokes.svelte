@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
   import { t } from '../lib/i18n.svelte';
+  import { entryKey } from '../lib/inbox';
   import Avatar from './Avatar.svelte';
 
   // Pokes of every server: someone wants our attention wherever we look.
@@ -23,7 +24,10 @@
             <p class="text" data-testid="poke-message">{poke.text}</p>
           {/if}
         </div>
-        <button class="btn quiet" data-testid="poke-dismiss" onclick={() => conn.dismissPoke(poke.id)}>
+        <button class="btn quiet" data-testid="poke-dismiss" onclick={() => {
+            conn.dismissPoke(poke.id);
+            app.inbox.markRead(entryKey({ kind: 'poke', base: conn.base, channel: '', msg: poke.id, from: poke.from, emoji: '' }));
+          }}>
           {t('sidebar.dismiss')}
         </button>
       </div>

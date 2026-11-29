@@ -707,6 +707,16 @@
             />
             <span>{t('settings.messages.preview')}</span>
           </label>
+          <label class="check">
+            <input
+              type="checkbox"
+              data-testid="notify-reactions"
+              bind:checked={s.notifyReactions}
+              disabled={!s.notifications}
+              onchange={() => changed(false)}
+            />
+            <span>{t('settings.messages.reactions')}</span>
+          </label>
           <p class="hint">{t('settings.messages.countHint')}</p>
         </section>
         <section>

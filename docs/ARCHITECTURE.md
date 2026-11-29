@@ -198,6 +198,23 @@ writing (joiners, direction marks) and nothing that turns it around. The client 
 poke until it is dismissed and, with the window in the background, sends a
 system notification.
 
+The web client lists what was meant for its person behind a bell in the
+header: messages that mention them and direct messages that arrived while
+they looked elsewhere, pokes, and reactions of others to their messages. The
+list is the client's own and asks the server for nothing: it is made of
+frames every client gets anyway (a `reaction` goes to whoever may view the
+channel, signed by who gave it) and kept in browser storage, at most 100
+entries, read back strictly (`client/src/lib/inbox.ts`). Whose a message is,
+the client knows from the messages it has seen of its own (sent from any of
+its devices, or loaded with history), the last 500 for each server, also
+kept in browser storage. A reaction it watched happen is listed as read; one
+taken back leaves the list; a channel set to notify about nothing lists
+nothing. Opening the channel reads what was said there, not reactions. "Mark
+all as read" also reads the channels with unread mentions in the list, with
+`read` as opening them would. A system notification for a reaction is a
+setting of its own, off until chosen. What happened while no client was open
+is not on the list (Known gaps).
+
 Formatting (bold, italic, code, quotes, spoilers) is a matter of display only:
 the client parses the text into a tree and renders elements, never HTML.
 
@@ -1170,6 +1187,16 @@ and are smaller, or would need a change of design:
     them. A client that misses frames (more than 1 MB unread, a full
     queue) cannot catch up yet: the native client stops the game at the
     gap, as it does after a lost connection.
+22. The list of notifications behind the web client's bell is made of
+    what reaches an open page. A reaction given while no page was open, or
+    to a message of one's own that page never saw (older than its last 500
+    of them, or written only on another device that the page never loaded
+    history from), is not listed; nor is a mention or a direct message that
+    came while no page was open (the unread counts of `ready` still show it).
+    Closing this needs the server to keep, for each member, what was done
+    to their messages, on a budget and with an end, and a feature to ask
+    for it. Two tabs of one browser each keep their own list and write it
+    over the other's.
 
 ## Encryption
 

@@ -1,9 +1,11 @@
 import { importIdentity, loadIdentity, saveIdentity, type Identity } from './identity';
 import { filesLabel } from './files';
+import { Inbox } from './inbox.svelte';
+import type { InboxEntry } from './inbox';
 import { t, tn } from './i18n.svelte';
 import { plainText } from './markup';
 import { MAX_NAME_LEN, desktopOffer, limitOf, nameProblem, shouldNotice, type ChannelKind, type DesktopKey, type DesktopWord, type Ephemeral, type Message } from './protocol';
-import { ServerConn, type ConnHooks, type Poke } from './server.svelte';
+import { ServerConn, type ConnHooks, type Poke, type ReactionToMine } from './server.svelte';
 import { LocalSounds } from './sounds.svelte';
 import { Settings } from './settings.svelte';
 import { cleanName, loadJson, parseHashParams, parseServerAddress, saveJson, preparePicture } from './util';
@@ -49,6 +51,8 @@ export class App {
   focused = $state(typeof document !== 'undefined' ? document.hasFocus() : true);
   /** Which side panel is open as an overlay on narrow screens. */
   drawer = $state<'none' | 'nav' | 'members'>('none');
+  /** The notifications behind the bell. */
+  inbox = new Inbox(this.identity.pub);
   started = false;
 
   private hooks: ConnHooks = {
@@ -64,7 +68,10 @@ export class App {
     },
     onDisconnected: (conn) => this.voice.onConnDisconnected(conn),
     onInfo: () => this.persistServers(),
-    onUnseen: (conn, m, ping) => this.notify(conn, m, ping),
+    onUnseen: (conn, m, ping) => {
+      this.listUnseen(conn, m, ping);
+      this.notify(conn, m, ping);
+    },
     onEphemeral: (conn, e) => this.notifyEphemeral(conn, e),
     onLeft: (conn) => this.removeServer(conn.base),
     onVoiceAnswer: (conn, sdp) => this.voice.onAnswer(conn, sdp),
@@ -74,6 +81,9 @@ export class App {
     onVoiceRefused: (conn, what, message) => this.voice.onRefused(conn, what, message),
     onVoiceState: (conn, state, prev) => this.voice.onState(conn, state, prev),
     onPoke: (conn, poke) => this.poked(conn, poke),
+    onReactionToMine: (conn, r) => this.reacted(conn, r),
+    onChannelRead: (conn, channelId) => this.inbox.channelRead(conn.base, channelId),
+    onMessageGone: (conn, _channelId, id) => this.inbox.gone(conn.base, id),
   };
 
   constructor() {
@@ -268,9 +278,101 @@ export class App {
     };
   }
 
+  /** A message that mentions us, or a direct message, goes on the list behind the bell. */
+  private listUnseen(conn: ServerConn, m: Message, ping: boolean): void {
+    if (!ping || conn.notifyLevel(m.channel) === 'none') return;
+    this.inbox.add({
+      kind: conn.channel(m.channel)?.kind === 'dm' ? 'dm' : 'mention',
+      base: conn.base,
+      channel: m.channel,
+      msg: m.id,
+      from: m.author,
+      emoji: '',
+      text: conn.wordsOf(m.content, m.meta),
+      at: Date.now(),
+      read: false,
+    });
+  }
+
+  /**
+   * Someone reacted to a message of ours: it goes on the list (read already if we watched it
+   * happen), and a system notification if that was asked for. One taken back leaves the list.
+   */
+  private reacted(conn: ServerConn, r: ReactionToMine): void {
+    if (!r.on) return this.inbox.takeBack(conn.base, r.id, r.user, r.emoji);
+    if (conn.notifyLevel(r.channel) === 'none') return;
+    const seen = this.hooks.isViewing(conn, r.channel);
+    this.inbox.add({
+      kind: 'reaction',
+      base: conn.base,
+      channel: r.channel,
+      msg: r.id,
+      from: r.user,
+      emoji: r.emoji,
+      text: r.text,
+      at: Date.now(),
+      read: seen,
+    });
+    if (seen || this.settings.data.notifyReactions !== true || !this.settings.data.notifications || this.focused) return;
+    const desktop = window.schatterDesktop;
+    if (!desktop && (typeof Notification === 'undefined' || Notification.permission !== 'granted')) return;
+    const ch = conn.channel(r.channel);
+    const where =
+      ch?.kind === 'dm'
+        ? t('core.notify.inDm', { server: conn.name })
+        : t('core.notify.inChannel', { channel: ch?.name ?? '…', server: conn.name });
+    const title = t('chat.inbox.reactionNotify', { name: conn.memberName(r.user), emoji: r.emoji, where });
+    const body = this.settings.data.notifyPreview ? r.text : '';
+    const tag = `${r.id} ${r.user.slice(0, 16)} ${r.emoji}`;
+    if (desktop) return desktop.notify({ title, body, tag, server: conn.base, channel: r.channel });
+    const n = new Notification(title, { body, tag });
+    n.onclick = () => {
+      window.focus();
+      this.selectServer(conn.base);
+      this.selectChannel(conn, r.channel);
+      conn.jump(r.channel, r.id);
+      n.close();
+    };
+  }
+
+  /** An entry of the list was opened: to its server, its channel and its message, and it is read. */
+  openEntry(e: InboxEntry): void {
+    this.inbox.markRead(e.key);
+    const conn = this.servers.find((s) => s.base === e.base);
+    if (!conn) return;
+    this.selectServer(conn.base);
+    if (e.kind === 'poke' || !conn.channel(e.channel)) return;
+    // Jumping first: it loads the place around the message, which selecting then leaves alone.
+    if (!conn.logs[e.channel]?.loading) conn.jump(e.channel, e.msg);
+    this.selectChannel(conn, e.channel);
+  }
+
+  /**
+   * Every entry read, and the channels in which something was said to us read too: the same as
+   * opening each of them, told to the server the way reading always is.
+   */
+  readAll(): void {
+    for (const e of this.inbox.entries) {
+      if (e.read || (e.kind !== 'mention' && e.kind !== 'dm')) continue;
+      this.servers.find((s) => s.base === e.base)?.markRead(e.channel);
+    }
+    this.inbox.markAllRead();
+  }
+
   /** Someone wants our attention: a sound, and a notification if the window is not in front. */
   private poked(conn: ServerConn, poke: Poke): void {
     this.voice.cue('poke');
+    this.inbox.add({
+      kind: 'poke',
+      base: conn.base,
+      channel: '',
+      msg: poke.id,
+      from: poke.from,
+      emoji: '',
+      text: poke.text,
+      at: poke.at,
+      read: false,
+    });
     if (!this.settings.data.notifications || this.focused) return;
     const desktop = window.schatterDesktop;
     if (!desktop && (typeof Notification === 'undefined' || Notification.permission !== 'granted')) return;
@@ -379,6 +481,7 @@ export class App {
     if (!conn) return;
     this.voice.onConnRemoved(conn);
     conn.dispose();
+    this.inbox.forgetServer(base);
     this.servers = this.servers.filter((s) => s.base !== base);
     this.persistServers();
     if (this.activeBase === base) {
@@ -470,6 +573,7 @@ export class App {
     }
     this.identity = next;
     saveIdentity(next);
+    this.inbox.setUser(next.pub);
     if (this.started) {
       for (const s of this.servers) s.reconnect();
     } else if (next.name) {

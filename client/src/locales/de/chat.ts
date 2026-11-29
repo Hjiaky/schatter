@@ -110,6 +110,21 @@ const de: Record<keyof typeof en, string> = {
   'chat.eph.behind': 'Deine Verbindung kam nicht hinterher.',
   'chat.eph.access': 'Du kannst diesen Kanal nicht mehr sehen.',
   'chat.eph.nobody': 'Niemand ist mehr da, um sie zu bekommen.',
+
+  'chat.inbox.open': 'Benachrichtigungen',
+  'chat.inbox.unread_one': '{count} ungelesene Benachrichtigung',
+  'chat.inbox.unread_other': '{count} ungelesene Benachrichtigungen',
+  'chat.inbox.title': 'Benachrichtigungen',
+  'chat.inbox.readAll': 'Alle als gelesen markieren',
+  'chat.inbox.clear': 'Leeren',
+  'chat.inbox.empty': 'Noch nichts. Erwähnungen, Direktnachrichten, Anstupser und Reaktionen auf deine Nachrichten erscheinen hier.',
+  'chat.inbox.mention': '{name} hat dich erwähnt',
+  'chat.inbox.dm': '{name} hat dir geschrieben',
+  'chat.inbox.poke': '{name} hat dich angestupst',
+  'chat.inbox.reaction': '{name} hat mit {emoji} reagiert',
+  'chat.inbox.onServer': 'auf {server}',
+  'chat.inbox.unreadMark': 'Ungelesen',
+  'chat.inbox.reactionNotify': '{name} hat mit {emoji} reagiert, in {where}',
 };
 
 export default de;

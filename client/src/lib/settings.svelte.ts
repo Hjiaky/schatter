@@ -57,6 +57,8 @@ export interface SettingsData {
   notifications: boolean;
   /** A notification shows what the message says; off, it only says who wrote and where. */
   notifyPreview: boolean;
+  /** Also a system notification when someone reacts to a message of ours; the bell lists them either way. */
+  notifyReactions: boolean;
   /** The microphone is muted on joining a voice channel. */
   joinMuted: boolean;
   /** Per-user playback volume 0..`MAX_VOLUME`, keyed by user id. */
@@ -109,6 +111,7 @@ const defaults: SettingsData = {
   soundVolume: 0.6,
   notifications: false,
   notifyPreview: true,
+  notifyReactions: false,
   joinMuted: false,
   volumes: {},
   screenRes: '1080',
