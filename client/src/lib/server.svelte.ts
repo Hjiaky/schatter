@@ -48,6 +48,7 @@ import {
 } from './protocol';
 import { parseMetaFiles, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
 import { forgetJson, formatBytes, loadJson, randomHex, saveJson, ulid } from './util';
+import { CONNECT_TIMEOUT_MS, RETRY_LIMIT, nextRetry } from './retry';
 import { t, tn } from './i18n.svelte';
 
 export interface UiMessage extends Message {
@@ -325,7 +326,11 @@ export class ServerConn {
   readonly host: string;
 
   status = $state<ConnStatus>('offline');
-  /** Why the status is `error` or `needs_invite`, for the person. `offline` has no reason: it is being tried again. */
+  /**
+   * Why the status is `error` or `needs_invite`, for the person. `offline` has no reason: it is
+   * being tried again. A server that could not be reached `RETRY_LIMIT` times in a row is an
+   * `error` with the code `unreachable`: it is not tried again until the person asks.
+   */
   error = $state<string | null>(null);
   errorCode = $state<string | null>(null);
   /** Transient, non-fatal error from the server (shown as a toast). */
@@ -404,8 +409,12 @@ export class ServerConn {
    * id: it is what the address is pinned to and what every signature we make or check is bound to.
    */
   private provenId: string | null = null;
-  private retry = 0;
+  /** Attempts in a row that did not reach the server; the next one waits longer (retry.ts). */
+  failures = $state(0);
+  readonly retryLimit = RETRY_LIMIT;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** Ends an attempt that has not been let in after `CONNECT_TIMEOUT_MS`. */
+  private attemptTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
   /** Pieces of ephemeral files on their way in, by message and file. Not reactive: they can be megabytes. */
   private ephParts = new Map<string, Uint8Array[][]>();
@@ -670,6 +679,14 @@ export class ServerConn {
       return;
     }
     this.ws = ws;
+    // A host that swallows the connection would leave it `connecting` for minutes: it counts as
+    // an attempt that failed, like one refused.
+    this.attemptTimer = setTimeout(() => {
+      this.attemptTimer = null;
+      if (this.ws !== ws || this.phase === 'ready') return;
+      this.closeSocket();
+      this.onClosed();
+    }, CONNECT_TIMEOUT_MS);
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.clientNonce = randomHex(32);
@@ -698,7 +715,7 @@ export class ServerConn {
 
   /** Reconnect right away, clearing a fatal state. */
   reconnect(): void {
-    this.retry = 0;
+    this.failures = 0;
     this.error = null;
     this.errorCode = null;
     this.connect();
@@ -728,6 +745,7 @@ export class ServerConn {
   }
 
   private closeSocket(): void {
+    this.clearAttemptTimer();
     const ws = this.ws;
     this.ws = null;
     if (ws) {
@@ -745,7 +763,13 @@ export class ServerConn {
     this.timer = null;
   }
 
+  private clearAttemptTimer(): void {
+    if (this.attemptTimer) clearTimeout(this.attemptTimer);
+    this.attemptTimer = null;
+  }
+
   private onClosed(): void {
+    this.clearAttemptTimer();
     // Whatever was asked for on this connection and not answered will not be.
     this.tables.clear();
     this.invitePending = null;
@@ -758,9 +782,15 @@ export class ServerConn {
     this.ephBrokeOff();
     if (wasReady) this.hooks.onDisconnected(this);
     if (this.disposed || this.status === 'needs_invite' || this.status === 'error') return;
+    // A connection that was in counts from the start again: `onReady` set `failures` to 0.
+    this.failures = Math.min(this.failures + 1, RETRY_LIMIT);
+    const delay = nextRetry(this.failures);
+    if (delay === null) {
+      // Given up: said so, and left to the person (try again, or remove it from the list).
+      this.fatal('unreachable', t('core.conn.unreachable', { name: this.name }));
+      return;
+    }
     this.status = 'offline';
-    const delay = Math.min(30000, 1000 * 2 ** this.retry) * (0.75 + Math.random() * 0.5);
-    this.retry = Math.min(this.retry + 1, 6);
     this.timer = setTimeout(() => this.connect(), delay);
   }
 
@@ -1295,7 +1325,8 @@ export class ServerConn {
     const proven = this.provenId;
     if (!this.sameServer(msg.server) || proven === null) return;
     this.phase = 'ready';
-    this.retry = 0;
+    this.clearAttemptTimer();
+    this.failures = 0;
     this.error = null;
     this.errorCode = null;
     this.invite = undefined;

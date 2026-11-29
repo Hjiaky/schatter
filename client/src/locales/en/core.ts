@@ -3,6 +3,7 @@ export default {
   // The connection to a server
   'core.conn.httpsOnly': 'This page is served over HTTPS and cannot connect to a server without HTTPS.',
   'core.conn.badAddress': 'The server address is not valid.',
+  'core.conn.unreachable': '{name} cannot be reached. Check the address, or try again later.',
   'core.conn.lostMessage': 'Connection lost before the server confirmed this message.',
   'core.conn.inviteInvalid': 'That invite is not valid (anymore).',
   'core.conn.inviteOnly': 'This server is invite-only.',

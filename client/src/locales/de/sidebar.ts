@@ -99,7 +99,7 @@ const de: Record<keyof typeof en, string> = {
   'sidebar.conn.join': 'Beitreten',
   'sidebar.conn.trustIdentity': 'Der neuen Identität vertrauen',
   'sidebar.conn.tryAgain': 'Erneut versuchen',
-  'sidebar.conn.offline': '{name} ist nicht erreichbar. Neue Versuche laufen im Hintergrund.',
+  'sidebar.conn.offline': '{name} ist nicht erreichbar. Neuer Versuch läuft (Versuch {tries} von {limit}).',
   'sidebar.conn.tryNow': 'Jetzt versuchen',
   'sidebar.conn.noChannels': 'Hier gibt es noch keine Textkanäle.',
   'sidebar.conn.connecting': 'Verbindung zu {name} wird hergestellt',

@@ -46,20 +46,26 @@
       <button class="btn primary" data-testid="invite-submit" disabled={!invite.trim()}>{t('sidebar.conn.join')}</button>
     </form>
   {:else if conn.status === 'error'}
-    <p>{conn.error}</p>
+    <p data-testid="conn-error">{conn.error}</p>
     {#if conn.errorCode === 'identity_changed'}
       <button class="btn danger" onclick={() => conn.trustNewIdentity()}>{t('sidebar.conn.trustIdentity')}</button>
     {:else}
-      <button class="btn" onclick={() => conn.reconnect()}>{t('sidebar.conn.tryAgain')}</button>
+      <button class="btn" data-testid="conn-retry" onclick={() => conn.reconnect()}>{t('sidebar.conn.tryAgain')}</button>
     {/if}
   {:else if conn.status === 'offline'}
-    <p>{t('sidebar.conn.offline', { name: conn.name })}</p>
-    <button class="btn" onclick={() => conn.reconnect()}>{t('sidebar.conn.tryNow')}</button>
+    <p>{t('sidebar.conn.offline', { name: conn.name, tries: conn.failures + 1, limit: conn.retryLimit })}</p>
+    <button class="btn" data-testid="conn-retry" onclick={() => conn.reconnect()}>{t('sidebar.conn.tryNow')}</button>
   {:else if conn.status === 'ready'}
     <p>{t('sidebar.conn.noChannels')}</p>
   {:else}
     <span class="breath" aria-hidden="true"></span>
     <p>{t('sidebar.conn.connecting', { name: conn.name })}</p>
+  {/if}
+  <!-- Whatever came of the address, the way to take it off the list is right here. -->
+  {#if conn && conn.status !== 'ready'}
+    <button class="btn quiet" data-testid="conn-remove" onclick={() => app.askRemove(conn)}>
+      {t('sidebar.menu.removeFromList')}
+    </button>
   {/if}
 </div>
 
