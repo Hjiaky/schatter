@@ -56,7 +56,7 @@ const de: Record<keyof typeof en, string> = {
   'dialogs.notify.dmOpen': 'Mitglieder dürfen mir eine Direktnachricht schreiben',
 
   'dialogs.moderate.titleTimeout': 'Auszeit für {name}',
-  'dialogs.moderate.titleKick': '{name} rauswerfen',
+  'dialogs.moderate.titleKick': '{name} vom Server werfen',
   'dialogs.moderate.titleBan': '{name} sperren',
   'dialogs.moderate.timeoutLead': 'Die Person kann weiter lesen, aber bis zum Ende der Auszeit nicht schreiben, sprechen oder teilen.',
   'dialogs.moderate.kickLead': 'Die Person ist dann kein Mitglied mehr und braucht eine Einladung, um zurückzukommen.',
@@ -81,7 +81,7 @@ const de: Record<keyof typeof en, string> = {
   'dialogs.moderate.blockAddr': 'Außerdem die Netzwerkadresse der Person 24 Stunden lang abweisen',
   'dialogs.moderate.reasonLabel': 'Grund (wird der Person gezeigt und im Protokoll festgehalten)',
   'dialogs.moderate.actionTimeout': 'Auszeit geben',
-  'dialogs.moderate.actionKick': 'Rauswerfen',
+  'dialogs.moderate.actionKick': 'Vom Server werfen',
   'dialogs.moderate.actionBan': 'Sperren',
 
   'dialogs.channel.title': 'Kanal: {name}',
@@ -145,8 +145,8 @@ const de: Record<keyof typeof en, string> = {
   'dialogs.audit.timeout': 'hat {name} bis {date} eine Auszeit gegeben',
   'dialogs.audit.timeoutReason': 'hat {name} bis {date} eine Auszeit gegeben — {reason}',
   'dialogs.audit.timeoutEnded': 'hat die Auszeit von {name} beendet',
-  'dialogs.audit.kick': 'hat {name} rausgeworfen',
-  'dialogs.audit.kickReason': 'hat {name} rausgeworfen — {reason}',
+  'dialogs.audit.kick': 'hat {name} vom Server geworfen',
+  'dialogs.audit.kickReason': 'hat {name} vom Server geworfen — {reason}',
   'dialogs.audit.ban': 'hat {name} gesperrt',
   'dialogs.audit.banReason': 'hat {name} gesperrt — {reason}',
   'dialogs.audit.banPurge': 'hat {name} gesperrt und die letzten Nachrichten gelöscht',

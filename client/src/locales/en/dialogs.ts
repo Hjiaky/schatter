@@ -55,7 +55,7 @@ export default {
   'dialogs.notify.dmOpen': 'Members may start a direct message with me',
 
   'dialogs.moderate.titleTimeout': 'Time out {name}',
-  'dialogs.moderate.titleKick': 'Kick {name}',
+  'dialogs.moderate.titleKick': 'Kick {name} from server',
   'dialogs.moderate.titleBan': 'Ban {name}',
   'dialogs.moderate.timeoutLead': 'They can still read, but not write, speak or share until it ends.',
   'dialogs.moderate.kickLead': 'They stop being a member and need an invite to come back.',
@@ -79,7 +79,7 @@ export default {
   'dialogs.moderate.blockAddr': 'Also refuse their network address for 24 hours',
   'dialogs.moderate.reasonLabel': 'Reason (shown to them and kept in the audit log)',
   'dialogs.moderate.actionTimeout': 'Time out',
-  'dialogs.moderate.actionKick': 'Kick',
+  'dialogs.moderate.actionKick': 'Kick from server',
   'dialogs.moderate.actionBan': 'Ban',
 
   'dialogs.channel.title': 'Channel: {name}',
@@ -143,8 +143,8 @@ export default {
   'dialogs.audit.timeout': 'timed out {name} until {date}',
   'dialogs.audit.timeoutReason': 'timed out {name} until {date} — {reason}',
   'dialogs.audit.timeoutEnded': 'ended the timeout of {name}',
-  'dialogs.audit.kick': 'kicked {name}',
-  'dialogs.audit.kickReason': 'kicked {name} — {reason}',
+  'dialogs.audit.kick': 'kicked {name} from the server',
+  'dialogs.audit.kickReason': 'kicked {name} from the server — {reason}',
   'dialogs.audit.ban': 'banned {name}',
   'dialogs.audit.banReason': 'banned {name} — {reason}',
   'dialogs.audit.banPurge': 'banned {name} and deleted their recent messages',
