@@ -11,7 +11,7 @@
   import type { DesktopKey } from '../lib/protocol';
   import { GATE_MAX_DB, GATE_MIN_DB, SCREEN_MBIT, type ScreenFps, keyLabel } from '../lib/settings.svelte';
   import { shareDetail } from '../lib/voice.svelte';
-  import { THEMES, accentNow } from '../lib/themes';
+  import { ACCENT_MAX_CHROMA, ACCENT_PICKS, THEMES, accentColour, accentNow } from '../lib/themes';
   import { LOCALES, formatNumber, t, type Key } from '../lib/i18n.svelte';
   import { cleanName, copyText, formatBytes, nameError, shortId } from '../lib/util';
   import Avatar from './Avatar.svelte';
@@ -127,8 +127,29 @@
   let notifyDenied = $state(false);
 
   // The page follows these two settings by itself (App.svelte); here they are only stored.
-  const maxChroma = window.schatterTheme?.maxChroma ?? 0.15;
+  const maxChroma = ACCENT_MAX_CHROMA;
   const hues = Array.from({ length: 13 }, (_, i) => i * 30);
+  const parts = [0, 0.25, 0.5, 0.75, 1];
+  const PICK_NAME: Record<(typeof ACCENT_PICKS)[number]['key'], Key> = {
+    red: 'settings.look.pick.red',
+    orange: 'settings.look.pick.orange',
+    yellow: 'settings.look.pick.yellow',
+    green: 'settings.look.pick.green',
+    teal: 'settings.look.pick.teal',
+    blue: 'settings.look.pick.blue',
+    violet: 'settings.look.pick.violet',
+    pink: 'settings.look.pick.pink',
+  };
+  // What the sliders and quick picks would look like in the theme worn now: theme.js may move
+  // the lightness of a strong colour, so a plain oklch() of hue and strength would show something else.
+  const pickColours = $derived(ACCENT_PICKS.map((p) => accentColour(s.theme, p)));
+  const hueColours = $derived(s.accent ? hues.map((hue) => accentColour(s.theme, { hue, chroma: s.accent!.chroma })) : []);
+  const partColours = $derived(s.accent ? parts.map((part) => accentColour(s.theme, { hue: s.accent!.hue, chroma: part * maxChroma })) : []);
+
+  function pickAccent(hue: number, chroma: number) {
+    s.accent = { hue, chroma };
+    app.settings.save();
+  }
 
   function pickTheme(id: string) {
     s.theme = id;
@@ -794,12 +815,30 @@
               </T>
             </span>
           </label>
+          <div class="picks" role="group" aria-label={t('settings.look.picks')}>
+            {#each ACCENT_PICKS as pick, i (pick.key)}
+              <button
+                type="button"
+                class="pick"
+                data-testid="accent-pick-{pick.key}"
+                aria-pressed={s.accent?.hue === pick.hue && s.accent?.chroma === pick.chroma}
+                title={t(PICK_NAME[pick.key])}
+                aria-label={t(PICK_NAME[pick.key])}
+                style:--pick={pickColours[i]}
+                onclick={() => pickAccent(pick.hue, pick.chroma)}
+              ></button>
+            {/each}
+          </div>
           {#if s.accent}
+            <div class="preview" data-testid="accent-preview" aria-hidden="true">
+              <span class="sample">{t('settings.look.preview')}</span>
+              <span class="sample-text">{t('settings.look.preview')}</span>
+            </div>
             <div class="pair">
               <label class="field">
                 <span class="label">{t('settings.look.colour')}</span>
                 <span class="spectrum" aria-hidden="true">
-                  {#each hues as h (h)}<i style:--hue={h}></i>{/each}
+                  {#each hueColours as colour, i (i)}<i style:background={colour}></i>{/each}
                 </span>
                 <input
                   type="range"
@@ -815,7 +854,7 @@
               <label class="field">
                 <span class="label">{t('settings.look.strength')}</span>
                 <span class="spectrum" aria-hidden="true">
-                  {#each [0, 0.25, 0.5, 0.75, 1] as part (part)}<i class="own" style:--part={part * maxChroma}></i>{/each}
+                  {#each partColours as colour, i (i)}<i style:background={colour}></i>{/each}
                 </span>
                 <input
                   type="range"
@@ -1045,11 +1084,45 @@
 
   .spectrum i {
     flex: 1;
-    background: oklch(var(--accent-l) var(--accent-c) var(--hue));
   }
 
-  .spectrum i.own {
-    background: oklch(var(--accent-l) var(--part) var(--accent-h));
+  /* Quick picks for an accent of one's own, each in the colour it would be in this theme. */
+  .picks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s2);
+  }
+
+  .pick {
+    width: var(--h-small);
+    height: var(--h-small);
+    padding: 2px;
+    border: 2px solid transparent;
+    border-radius: var(--radius-full);
+    background: var(--pick) content-box;
+    cursor: pointer;
+  }
+
+  .pick[aria-pressed='true'] {
+    border-color: var(--text);
+  }
+
+  /* The accent as it is worn: as a ground with writing on it, and as writing. */
+  .preview {
+    display: flex;
+    align-items: center;
+    gap: var(--s3);
+  }
+
+  .preview .sample {
+    padding: var(--s1) var(--s3);
+    border-radius: var(--radius-s);
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+
+  .preview .sample-text {
+    color: var(--accent);
   }
 
   .slider {
