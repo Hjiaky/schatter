@@ -1136,8 +1136,7 @@ impl Client {
             col().child(body)
         } else {
             // `.panel`: the main surface, a larger corner than a float's.
-            parts::float(true, th)
-                .radius(RADIUS_L)
+            parts::float_r(true, RADIUS_L, th)
                 .w(width)
                 .shrink()
                 .max_h(720.0)
@@ -1158,7 +1157,7 @@ impl Client {
             if float {
                 veil.items_end().justify_end().pr(S5).pb(96.0)
             } else {
-                veil.fill(th.veil).center().padding(S4)
+                super::material::veil(veil, th).center().padding(S4)
             }
             .child(panel),
         )

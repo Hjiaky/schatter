@@ -14,6 +14,7 @@
 mod desktop;
 mod fetch;
 mod icon;
+mod metal;
 mod net;
 mod offer;
 mod play;
@@ -184,6 +185,8 @@ fn main() {
     // window's root hears them first (`ui::view`).
     spec.on_key = Some(|s: &mut ui::Client, e, tx| s.key(e, tx));
     let app = rune::App::new(spec)
+        // Draws what Rune would, and the Liquid metal theme's metal.
+        .compositor(metal::Metal::default())
         // The program's own arguments are not Rune's.
         .args(Vec::new())
         .on_focus(|s: &mut ui::Client, active, tx| s.fronted(active, tx))

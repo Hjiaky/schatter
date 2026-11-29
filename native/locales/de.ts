@@ -2,6 +2,8 @@
 export default {
   'native.mic.level':
     'Sprich: Der Balken sollte sich bewegen und die Akzentfarbe annehmen. Bleib still oder tippe: Er sollte grau bleiben, denn nur eine Stimme öffnet das Mikrofon.',
+  'native.theme.glass': 'Glas',
+  'native.theme.metal': 'Flüssiges Metall',
   'native.saved': '{name} ist gespeichert.',
   'native.identity.file':
     'Deine Identität liegt in {path}. Es ist die Datei, die der Web-Client exportiert und importiert: So bist du in beiden dieselbe Person.',

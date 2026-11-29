@@ -1418,15 +1418,37 @@ impl Client {
             )
         };
         let look = |preview: &Theme, rail: bool| {
-            let mut picture = row().grow(1.0).h_full().fill(preview.surface);
+            // The picture is 152 points wide where the window is some
+            // 1400: glass has its lights as near in it.
+            let mut picture = super::material::root(row().grow(1.0).h_full(), preview)
+                .children(super::material::ground(preview, 152.0 / 1400.0));
             if rail {
+                let mut strip = el().w_frac(0.1).h_full().fill(preview.surface_rail);
+                if preview.material == Material::Metal {
+                    // The rail's metal, standing still: a light across steel.
+                    strip = strip.linear_gradient(
+                        2.6,
+                        [
+                            (0.0, rgb(0x1b1d21)),
+                            (0.35, rgb(0x8d949e)),
+                            (0.5, rgb(0x2a2d32)),
+                            (0.8, rgb(0x5d636c)),
+                            (1.0, rgb(0x121316)),
+                        ],
+                    );
+                }
                 picture = picture
-                    .child(el().w_frac(0.1).h_full().fill(preview.surface_rail))
+                    .child(strip)
                     .child(el().w_frac(0.24).h_full().fill(preview.surface_side));
             }
             picture.child(
                 col()
                     .grow(1.0)
+                    // Under glass the middle is a pane like the others.
+                    .fill(match preview.material {
+                        Material::Glass => preview.surface,
+                        _ => transparent(),
+                    })
                     .justify_end()
                     .gap(S1)
                     .padding(S2)
@@ -1684,6 +1706,8 @@ fn theme_key(id: &str) -> &'static str {
         "plum" => "settings.theme.plum",
         "tide" => "settings.theme.tide",
         "dawn" => "settings.theme.dawn",
+        "glass" => "native.theme.glass",
+        "metal" => "native.theme.metal",
         _ => "settings.theme.mossDark",
     }
 }

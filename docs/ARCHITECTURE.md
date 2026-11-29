@@ -654,6 +654,18 @@ versions the server does not (`native/README.md`). It runs on Linux
   read when the program is built (`build.rs`). Only what the web client
   has no words for is in `native/locales`. The same server state gives the
   same screen.
+- **Two themes of its own**, Glass and Liquid metal, which set what
+  surfaces are made of as well as their colours (`ui/material.rs`), and
+  still no size or place. Glass is Rune's own drawing and stands still:
+  lights under the window, panes that let them through, floats that blur
+  what is under them; where the system asks for less transparency it is
+  its colours alone. Liquid metal is drawn by `metal.rs`, which Rune hands
+  every frame: Rune's own frame, and a layer of `rune-fx` (the same
+  repository, the same commit) in each place the window marks. Without a
+  marked place, in every other theme, the frame is Rune's and the window
+  rests as before. With them the window draws on while the metal flows,
+  which it does only while the window is in front and the system does not
+  ask for less motion.
 - **One thread owns the connections.** The window sends it commands and is
   sent frames and statuses; it never waits for the network. Each server
   has a connection of its own, a task that reads it, and a number that
@@ -835,7 +847,7 @@ It holds to the rules of the core, with these ends of its own:
   the window and asks from the desktop are not bounded, and only the
   person makes them.
 - **Pictures and media:** 8 screens on the stage, 400 pictures in the
-  window, 64 voices in the mixer, 10 s of sound of its own and 16 of a
+  window, 48 layers of liquid metal in a frame, 64 voices in the mixer, 10 s of sound of its own and 16 of a
   game's sounds playing at once, 300 ms of
   what was played for the echo canceller, 1 s of a screen's sound waiting
   to be framed on Windows.

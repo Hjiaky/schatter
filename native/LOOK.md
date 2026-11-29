@@ -83,6 +83,24 @@ purpose, and what still differs.
 These were looked at and kept, because here the native client does better
 or does something the web client cannot:
 
+- **Glass and Liquid metal**, two themes the web client does not have
+  (Settings → Appearance, after the web's eight). They change what
+  surfaces are made of, never a size or a place, so everything above holds
+  in them too. `LOOK_THEME=glass ./e2e.sh shots` photographs the window in
+  one of them.
+  - *Glass*: five lights under the window (sea green, violet, rose, blue,
+    a little amber), the columns as panes of smoke with a hairline of
+    light where two meet, the middle darker so that it reads; menus,
+    cards, a message's toolbar and dialogs blur what is under them, and
+    under a dialog the whole window goes out of focus. Nothing in it
+    moves by itself.
+  - *Liquid metal*: dark steel with a silver accent. The rail is a slab
+    of metal that flows slowly; a rim of chrome runs round dialogs, menus
+    and cards, round the server in view and round the button that goes on
+    (which is told by its rim, not by a fill). The metal flows only while
+    the window is in front, and stands still where the system asks for
+    less motion.
+
 - **The microphone's gate** is set as on the web, on the meter in dB and
   with the time it stays open; but the level is one of eleven, -70 to
   -30 dB in steps of 4 (the gate crate's sensitivity, 10 to 0, which also

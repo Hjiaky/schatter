@@ -14,6 +14,7 @@ pub mod game;
 pub mod i18n;
 pub mod icons;
 pub mod markup;
+pub mod material;
 pub mod members;
 pub mod parts;
 pub mod rail;
@@ -506,6 +507,11 @@ pub struct Client {
     /// last drew).
     pub th: Theme,
     system_dark: std::cell::Cell<bool>,
+    /// Whether one surface may show another through it: not where the
+    /// system asks for less transparency (Glass is plain there).
+    system_clear: std::cell::Cell<bool>,
+    /// Whether the system asks for less motion: liquid metal stands still.
+    system_calm: std::cell::Cell<bool>,
     me: String,
     my_name: String,
 
@@ -684,6 +690,8 @@ impl Client {
             th,
             // Until the window has drawn once and said otherwise.
             system_dark: std::cell::Cell::new(true),
+            system_clear: std::cell::Cell::new(true),
+            system_calm: std::cell::Cell::new(false),
             me,
             servers,
             active,
@@ -924,7 +932,7 @@ impl Client {
 
     /// The theme as it now is, everywhere.
     fn restyle(&mut self) {
-        let mut th = Theme::new(&self.look, self.system_dark.get());
+        let mut th = Theme::with(&self.look, self.system_dark.get(), self.system_clear.get());
         th.faces = self.prefs.faces;
         self.th = th;
         self.rebuild();
@@ -2262,14 +2270,12 @@ pub fn cut_id(id: &str) -> String {
 
 /// The whole window, drawn from its state.
 pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
-    s.follow_system(cx.system_dark());
+    s.follow_system(cx.system_dark(), !cx.system_reduced_transparency());
+    s.system_calm.set(cx.system_reduced_motion());
     cx.focus_ring(2.0, 2.0, s.th.accent);
     let th = &s.th;
-    let root = row()
-        .key("schatter")
-        .w_full()
-        .h_full()
-        .fill(th.surface)
+    let root = material::root(row().key("schatter").w_full().h_full(), th)
+        .children(material::ground(th, 1.0))
         // Before a text field takes them: the window's keys work while
         // one is written in.
         .on_key_preview(|s: &mut Client, e: &KeyEvent, tx| s.key(e, tx))
@@ -2298,10 +2304,27 @@ pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
 }
 
 impl Client {
+    /// Whether liquid metal stands as it is (`crate::metal`): while the
+    /// window is not the one in front, and where the system asks for less
+    /// motion. The window then draws no frames of its own accord.
+    pub fn metal_rests(&self) -> bool {
+        !self.window_active || self.system_calm.get()
+    }
+
+    /// Whether liquid metal takes the one pose it has for those who want
+    /// less motion.
+    pub fn metal_calm(&self) -> bool {
+        self.system_calm.get()
+    }
+
     /// The system turned light or dark: seen while drawing, which may
     /// change nothing, so the theme follows on the next turn.
-    fn follow_system(&self, dark: bool) {
-        if self.system_dark.replace(dark) != dark {
+    fn follow_system(&self, dark: bool, clear: bool) {
+        let was = (
+            self.system_dark.replace(dark),
+            self.system_clear.replace(clear),
+        );
+        if was != (dark, clear) {
             // At once: the first picture of a light system would
             // otherwise fade in from the dark.
             self.app.update(|s: &mut Client, tx| {

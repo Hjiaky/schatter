@@ -4,6 +4,8 @@ export default {
   'native.mic.level':
     'Speak: the bar should move and turn to the accent colour. Stay quiet, or type: it should stay grey, as only a voice opens the microphone.',
   'native.saved': '{name} is saved.',
+  'native.theme.glass': 'Glass',
+  'native.theme.metal': 'Liquid metal',
   'native.identity.file':
     'Your identity is kept in {path}. It is the file the web client exports and imports, so you can be the same person in both.',
   'native.device.output': 'Speakers or headphones',

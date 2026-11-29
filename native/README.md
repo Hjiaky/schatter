@@ -115,7 +115,8 @@ branch, and with it the eight crates Rune has changed (`[patch.crates-io]`:
 Cargo does not take a dependency's patches, so they are named here, all at
 the same commit). To move to another commit, change every `rev` at once
 and compare the list with `[patch.crates-io]` in Rune's own `Cargo.toml`
-at that commit.
+at that commit. `rune-fx`, Rune's effects (the Liquid metal theme,
+`src/metal.rs`), comes from the same repository and moves with it.
 
 Rune asks for less than it needs of a few crates it shares with this
 program (it is built with its own lockfile), so `Cargo.lock` here decides
