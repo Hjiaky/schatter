@@ -1446,7 +1446,7 @@ impl Client {
                     .grow(1.0)
                     // Under glass the middle is a pane like the others.
                     .fill(match preview.material {
-                        Material::Glass => preview.surface,
+                        m if m.glass() => preview.surface,
                         _ => transparent(),
                     })
                     .justify_end()
@@ -1553,6 +1553,11 @@ impl Client {
             .gap(S3)
             .child(parts::field(t("settings.language.label"), language, th))
             .child(themes)
+            // Clear glass, and the window shows its lights: why.
+            .children(
+                (p.theme == "glass-clear" && !th.through)
+                    .then(|| parts::small(t("native.theme.glassClearHint"), th.text_3).wrap()),
+            )
             .child(
                 parts::check_with(
                     "set-own-accent",
@@ -1707,6 +1712,7 @@ fn theme_key(id: &str) -> &'static str {
         "tide" => "settings.theme.tide",
         "dawn" => "settings.theme.dawn",
         "glass" => "native.theme.glass",
+        "glass-clear" => "native.theme.glassClear",
         "metal" => "native.theme.metal",
         _ => "settings.theme.mossDark",
     }

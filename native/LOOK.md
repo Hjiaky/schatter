@@ -83,8 +83,8 @@ purpose, and what still differs.
 These were looked at and kept, because here the native client does better
 or does something the web client cannot:
 
-- **Glass and Liquid metal**, two themes the web client does not have
-  (Settings → Appearance, after the web's eight). They change what
+- **Glass, Clear glass and Liquid metal**, three themes the web client
+  does not have (Settings → Appearance, after the web's eight). They change what
   surfaces are made of, never a size or a place, so everything above holds
   in them too. `LOOK_THEME=glass ./e2e.sh shots` photographs the window in
   one of them.
@@ -94,6 +94,15 @@ or does something the web client cannot:
     cards, a message's toolbar and dialogs blur what is under them, and
     under a dialog the whole window goes out of focus. Nothing in it
     moves by itself.
+  - *Clear glass*: the same under lights of a morning (sky blue, peach,
+    mint, lilac, a small sun) and panes hardly smoked. What floats is a
+    lens: it blurs what is under it only a little, bends it along its
+    edge and has light on its rim (the lens is drawn once the float has
+    come in; while it fades in it is a pane). Where the desktop hands
+    over what is behind the window (Windows 11; Wayland with a blur
+    protocol), the lights are left out and the desktop shows through the
+    whole window, blurred, from the next start after the theme was chosen;
+    the settings say so while it does not.
   - *Liquid metal*: dark steel with a silver accent. The rail is a slab
     of metal that flows slowly; a rim of chrome runs round dialogs, menus
     and cards, round the server in view and round the button that goes on

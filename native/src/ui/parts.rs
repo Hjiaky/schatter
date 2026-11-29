@@ -149,12 +149,16 @@ pub fn input(field: El, th: &Theme) -> El {
 /// The two shadows of `.float`: a ring one pixel wide, and a soft one
 /// below.
 fn lifted(e: El, th: &Theme) -> El {
-    e.box_shadow(Shadow {
+    let e = e.box_shadow(Shadow {
         spread: 1.0,
         color: th.ring,
         ..Shadow::default()
-    })
-    .box_shadow(Shadow {
+    });
+    if th.material == Material::Clear {
+        // A lens would bend its own shadow, and be dark with it.
+        return e;
+    }
+    e.box_shadow(Shadow {
         y: 8.0,
         blur: 32.0,
         color: th.shadow,
@@ -172,7 +176,10 @@ pub fn float(ground: bool, th: &Theme) -> El {
 /// know (a rim of metal runs along it).
 pub fn float_r(ground: bool, radius: f32, th: &Theme) -> El {
     material::sheen(
-        lifted(material::pane(col().radius(radius), ground, false, th), th),
+        lifted(
+            material::pane(col().radius(radius), ground, false, radius, th),
+            th,
+        ),
         th,
     )
     .children(material::metal(material::Metal::Rim(1.5), radius, th))
@@ -181,7 +188,7 @@ pub fn float_r(ground: bool, radius: f32, th: &Theme) -> El {
 /// `.toolbar`: icon buttons that belong together, on one piece of ground
 /// held by a hairline.
 pub fn toolbar(th: &Theme) -> El {
-    material::pane(row().radius(RADIUS_S), false, true, th).box_shadow(Shadow {
+    material::pane(row().radius(RADIUS_S), false, true, RADIUS_S, th).box_shadow(Shadow {
         spread: 1.0,
         color: th.ring,
         ..Shadow::default()
