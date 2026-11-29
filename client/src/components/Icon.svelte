@@ -20,6 +20,7 @@
     unarchive: 'M4 5h16v4H4zM5.5 9v10h13V9M12 17v-5M9.5 14.5 12 12l2.5 2.5',
     download: 'M12 4v11M7 11l5 5 5-5M5 20h14',
     upload: 'M12 16V5M7 9l5-5 5 5M5 20h14',
+    chat: 'M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H10l-4.5 4v-4h0A1.5 1.5 0 0 1 4 14.5v-9z',
     send: 'M4 12 20 4l-6 16-3-7-7-1z',
     screen: 'M4 5h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM8 21h8M12 17v4',
     expand: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
@@ -36,6 +37,11 @@
     file: 'M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM14 3v5h5',
     gamepad:
       'M7 7h10a5 5 0 0 1 5 5v1a3.5 3.5 0 0 1-6.3 2.1L14.5 14h-5l-1.2 1.1A3.5 3.5 0 0 1 2 13v-1a5 5 0 0 1 5-5zM7.5 9.5v4M5.5 11.5h4M15.5 10.5h.01M17.5 12.5h.01',
+    minus: 'M5 12h14',
+    left: 'M14.5 6l-6 6 6 6',
+    right: 'M9.5 6l6 6-6 6',
+    external: 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
+    bell: 'M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15L6 16zM10 20.5a2 2 0 0 0 4 0',
   } as const;
   export type IconName = keyof typeof paths;
   /** Every icon there is, for the specimen page. */

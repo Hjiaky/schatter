@@ -355,6 +355,9 @@ export class Voice {
   /** Watched screens turned up past 100 %, by user: the tile's element is silent and this plays instead. */
   private screenBoosts = new Map<string, ScreenBoost>();
 
+  /** Someone else came into our voice channel, left it, or started to share their screen there. */
+  onPeer: ((kind: 'join' | 'leave' | 'stream') => void) | null = null;
+
   constructor(settings: Settings) {
     this.settings = settings;
     window.addEventListener('keydown', (e) => this.onKey(e, true));
@@ -1013,12 +1016,19 @@ export class Voice {
       return;
     }
     const wasHere = prev?.channel === this.channelId;
-    if (here && !wasHere) this.cue('join');
+    if (here && !wasHere) {
+      this.cue('join');
+      this.onPeer?.('join');
+    }
     if (!here && wasHere) {
       this.cue('leave');
+      this.onPeer?.('leave');
       this.removeRemote(state.user);
     }
-    if (here && wasHere && state.screen && !prev?.screen) this.cue('stream');
+    if (here && wasHere && state.screen && !prev?.screen) {
+      this.cue('stream');
+      this.onPeer?.('stream');
+    }
     // A watched screen that ended, or whose owner left, closes by itself.
     if (this.watching[state.user] && (!here || !state.screen)) this.unwatchLocal(state.user);
   }

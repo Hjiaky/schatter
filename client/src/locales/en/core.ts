@@ -3,6 +3,7 @@ export default {
   // The connection to a server
   'core.conn.httpsOnly': 'This page is served over HTTPS and cannot connect to a server without HTTPS.',
   'core.conn.badAddress': 'The server address is not valid.',
+  'core.conn.unreachable': '{name} cannot be reached. Check the address, or try again later.',
   'core.conn.lostMessage': 'Connection lost before the server confirmed this message.',
   'core.conn.inviteInvalid': 'That invite is not valid (anymore).',
   'core.conn.inviteOnly': 'This server is invite-only.',
@@ -63,6 +64,9 @@ export default {
   'core.notify.inChannel': '#{channel} · {server}',
   'core.notify.newMessage': 'New message',
   'core.notify.ephemeral': 'An ephemeral message: open the app to see it before it is gone.',
+
+  // The tab's title while it blinks for attention
+  'core.attention.title': 'New activity',
 
   // Adding a server
   'core.add.notAddress': 'That does not look like a server address or invite link.',

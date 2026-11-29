@@ -161,8 +161,9 @@ The same in every theme, because a film is not themed: `--media` (black behind v
 `--on-media` (white on it and on a colour somebody chose), `--media-scrim`, `--media-veil`.
 
 **Why the accent is three numbers.** A person may choose an accent of their own (§7.3). They
-choose hue and strength; the theme keeps the lightness, and lightness is what contrast is made
-of. The theme check proves it for every hue and strength (§10.2).
+choose hue and strength; the theme sets the lightness, and lightness is what contrast is made
+of. Where a strong colour does not exist at that lightness, `theme.js` moves it only as far as
+contrast allows (§7.3). The theme check proves it for every hue and strength (§10.2).
 
 ### 6.3 Fixed
 
@@ -210,18 +211,31 @@ picture of each theme in its own colours.
 ### 7.3 An accent of one's own
 
 Settings → Appearance → "An accent colour of my own": two sliders, **Colour** (hue, 0–359°) and
-**Strength** (chroma, 0–0.15). Stored as `accent: { hue, chroma } | null`. It starts at the
-theme's own accent, so switching it on changes nothing until a slider moves.
+**Strength** (chroma, 0–0.3, about the most any hue reaches on a screen), a preview, and eight quick
+picks (red, orange, yellow, green, teal, blue, violet, pink) that switch it on at once. Stored as
+`accent: { hue, chroma } | null`; a stored value is brought onto the circle and into range on
+load, and anything else is none. It starts at the theme's own accent, so switching it on changes
+nothing until a slider moves. The slider tracks and the picks are drawn in the colours they would
+be worn in, worked out by the same function as the page.
 
-The safety is in what is *not* offered: lightness. The page sets `--accent-h` and `--accent-c` on
-`<html>`; `--accent-l` stays the theme's. `--live`, the unread count, focus and the primary
-button follow, because they are all the accent.
+Lightness is not offered; `theme.js` works it out. It starts at the theme's `--accent-l`. A
+strength that cannot be shown there (a deep red on a dark ground: at Moss dark's 0.756 the most
+red there is, is salmon; a full yellow on a light one) moves the lightness towards where that hue
+is strongest, step by step, and stops where writing on the accent or the accent as writing would
+fall below 4.5:1 (it asks 4.56, for rounding). What still cannot be shown is taken off the
+strength, so the browser never bends the colour and the hue stays the one chosen; the hovered tone
+(`--accent-lift`) has to fit as well. The page sets `--accent-l`, `--accent-c` and `--accent-h` on
+`<html>`. `--live`, the unread count, focus and the primary button follow, because they are all
+the accent.
+
+`theme.js` runs before the stylesheet is loaded, so it carries a small table per theme (accent
+lightness and lift, `--on-accent`, the four surfaces); the theme check holds it to `themes.css`.
 
 ### 7.4 Before the first paint, and outside the page
 
 - `client/public/theme.js` is a plain script in `<head>`, ahead of the stylesheet. It reads the
-  settings from `localStorage`, sets `data-theme` on `<html>` and, for an own accent, the two
-  properties. Nothing is painted in the wrong theme. It is a file, not an inline script: the
+  settings from `localStorage`, sets `data-theme` on `<html>` and, for an own accent, the three
+  properties (§7.3). Nothing is painted in the wrong theme. It is a file, not an inline script: the
   content security policy is `script-src 'self'` and stays that way.
 - The same function is what the app calls when a setting changes (`window.schatterTheme.apply`,
   typed in `lib/themes.ts`). One place turns the setting into what the page wears.
@@ -269,7 +283,7 @@ Checked by `client/scripts/theme.check.mjs`, not by eye:
 | `--text`, `--text-2` on every surface, on a control and on a hovered control | 4.5:1 |
 | `--text-3` on every surface and on a control | 4.5:1 |
 | `--danger` as writing on every surface and on a control; `--on-danger` on `--danger` | 4.5:1 |
-| `--accent` as writing on every surface and on a control, **at every hue and every strength up to 0.15** | 4.5:1 |
+| `--accent` as writing on every surface and on a control, **at every hue and every strength up to 0.3, as theme.js wears it** | 4.5:1 |
 | `--on-accent` on `--accent` and on `--accent-strong`, likewise | 4.5:1 |
 | `--live` against every surface | 3:1 |
 
@@ -386,9 +400,12 @@ other; every pair of §7.7 reaches its minimum; the themes in the stylesheet and
 `lib/themes.ts` are the same list; both Moss themes exist, because the system setting needs them.
 `--table` prints every measured pair.
 
-For the accent it walks the hue circle in steps of 2° at five strengths up to `MAX_CHROMA`, which
-it reads from `theme.js`. A colour too strong for the screen is cut to what the screen can show,
-channel by channel, as browsers do, and measured as cut.
+For the accent it runs `theme.js` itself (in a sandbox, without a page) and walks the hue circle
+in steps of 1° at eleven strengths from 0 to `MAX_CHROMA`, which it reads from `theme.js` and
+holds `ACCENT_MAX_CHROMA` in `lib/themes.ts` to. Every accent `theme.js` would wear must keep
+the hue, be no stronger than asked, fit the screen at its own and its hovered lightness, and reach
+its pairs. It also holds the table in `theme.js` to `themes.css`, and feeds it settings no honest
+version writes (a hue of 10⁹, a strength of 5, NaN, strings, objects).
 
 ### 10.3 Specimen page
 
@@ -445,7 +462,8 @@ Decided by the builder, open to objection:
   The client is the person's, not the server's: a server that can restyle the client can imitate
   another server or hide a warning.
 - **Lightness is not offered for an own accent.** It is the one part that can make writing
-  unreadable.
+  unreadable; `theme.js` moves it only where a colour does not exist at the theme's, and only
+  within contrast.
 
 ## 13. Not known yet
 

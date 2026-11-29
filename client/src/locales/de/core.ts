@@ -4,6 +4,7 @@ const de: Record<keyof typeof en, string> = {
   // The connection to a server
   'core.conn.httpsOnly': 'Diese Seite wird über HTTPS ausgeliefert und kann sich ohne HTTPS nicht mit einem Server verbinden.',
   'core.conn.badAddress': 'Die Serveradresse ist ungültig.',
+  'core.conn.unreachable': '{name} ist nicht erreichbar. Prüfe die Adresse oder versuche es später erneut.',
   'core.conn.lostMessage': 'Die Verbindung ist abgebrochen, bevor der Server diese Nachricht bestätigt hat.',
   'core.conn.inviteInvalid': 'Diese Einladung ist nicht (mehr) gültig.',
   'core.conn.inviteOnly': 'Dieser Server ist nur mit Einladung zugänglich.',
@@ -64,6 +65,9 @@ const de: Record<keyof typeof en, string> = {
   'core.notify.inChannel': '#{channel} · {server}',
   'core.notify.newMessage': 'Neue Nachricht',
   'core.notify.ephemeral': 'Eine flüchtige Nachricht: Öffne die App, um sie zu sehen, bevor sie verschwindet.',
+
+  // The tab's title while it blinks for attention
+  'core.attention.title': 'Neue Aktivität',
 
   // Adding a server
   'core.add.notAddress': 'Das sieht weder nach einer Serveradresse noch nach einem Einladungslink aus.',

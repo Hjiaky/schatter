@@ -50,6 +50,8 @@ export default defineConfig(({ mode }) => {
     sourcemap: false,
   },
   server: {
+    // The patch notes at the top of the repository are bundled (Changelog.svelte).
+    fs: { allow: ['.', '../CHANGELOG.md'] },
     proxy: {
       '/ws': { target: server, ws: true, changeOrigin: false },
       '/api': { target: server, changeOrigin: false },

@@ -121,8 +121,19 @@ const de: Record<keyof typeof en, string> = {
   'settings.messages.notify': 'Mich über neue Nachrichten benachrichtigen, solange dieses Fenster im Hintergrund ist',
   'settings.messages.denied': 'Der Browser hat Benachrichtigungen für diese Seite nicht erlaubt.',
   'settings.messages.preview': 'Den Inhalt der Nachricht in der Benachrichtigung zeigen',
+  'settings.messages.reactions': 'Auch benachrichtigen, wenn jemand auf eine meiner Nachrichten reagiert',
   'settings.messages.countHint':
     'Welche Nachrichten zählen (alle, nur Erwähnungen, keine), wird pro Server und pro Kanal gewählt: im Menü des Servers unter Benachrichtigungen. Dieser Schalter gilt nur für dieses Gerät.',
+  'settings.messages.blink': 'Symbol in der Taskleiste blinken lassen',
+  'settings.messages.blinkJoin': 'Wenn jemand meinen Sprachkanal betritt',
+  'settings.messages.blinkDm': 'Wenn eine Direktnachricht ankommt',
+  'settings.messages.blinkPoke': 'Wenn mich jemand anstupst',
+  'settings.messages.blinkStream': 'Wenn jemand in meinem Sprachkanal beginnt, den Bildschirm zu teilen',
+  'settings.messages.blinkLeave': 'Wenn jemand meinen Sprachkanal verlässt',
+  'settings.messages.blinkHint':
+    'Nur solange dieses Fenster im Hintergrund ist; es hört auf, sobald du zurückkehrst. Ob und wie das Symbol blinkt, hängt vom System ab.',
+  'settings.messages.blinkHintBrowser':
+    'Nur solange dieser Tab im Hintergrund ist; es hört auf, sobald du zurückkehrst. Im Browser blinkt statt des Symbols der Titel des Tabs.',
   'settings.messages.photos': 'Fotos',
   'settings.messages.location': 'Standortdaten aus Fotos entfernen, bevor sie gesendet werden',
 
@@ -133,8 +144,18 @@ const de: Record<keyof typeof en, string> = {
     'Die eine Farbe, die zeigt, was dir gehört oder neu ist: der Hauptknopf, Zähler für Ungelesenes, deine Reaktionen und wer gerade spricht.',
   'settings.look.colour': 'Farbe',
   'settings.look.strength': 'Stärke',
+  'settings.look.picks': 'Schnellauswahl',
+  'settings.look.pick.red': 'Rot',
+  'settings.look.pick.orange': 'Orange',
+  'settings.look.pick.yellow': 'Gelb',
+  'settings.look.pick.green': 'Grün',
+  'settings.look.pick.teal': 'Türkis',
+  'settings.look.pick.blue': 'Blau',
+  'settings.look.pick.violet': 'Violett',
+  'settings.look.pick.pink': 'Pink',
+  'settings.look.preview': 'Vorschau',
   'settings.look.accentHint':
-    'Das Design bestimmt, wie hell die Akzentfarbe ist, damit Schrift auf ihr und neben ihr lesbar bleibt.',
+    'Jede Farbe geht. Das Design bestimmt, wie hell sie ist; eine kräftige Farbe, die es in dieser Helligkeit nicht gibt, etwa ein tiefes Rot in einem dunklen Design, wird nur so weit verschoben, dass Schrift auf ihr und neben ihr lesbar bleibt.',
   'settings.look.faces': 'Personen ohne Bild bekommen ein kleines, sprechendes Gesicht statt ihrer Initialen',
 
   'settings.language.label': 'Sprache',
@@ -152,6 +173,10 @@ const de: Record<keyof typeof en, string> = {
   'settings.about.version': 'Schatter <mono>{version}</mono>, Build <mono>{build}</mono>',
   'settings.about.versionDesktop':
     'Schatter <mono>{version}</mono>, Build <mono>{build}</mono>, Desktop-App <mono>{desktop}</mono>',
+  'settings.about.changes': 'Was sich geändert hat',
+  'settings.about.changesHint': 'Jede Version der Desktop-App, die neueste zuerst. Der Web-Client bekommt dieselben Änderungen, sobald sein Server aktualisiert wird.',
+  'settings.about.unreleased': 'Noch nicht veröffentlicht',
+  'settings.about.current': 'Diese Version',
   'settings.about.getApp': 'Desktop-App holen',
   'settings.about.appHint':
     'Ein eigenes Fenster, ein Symbol im Infobereich, das zeigt, ob du stumm bist, und Tasten zum Stummschalten, die auch bei einem Spiel im Vordergrund wirken.',

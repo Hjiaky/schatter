@@ -57,6 +57,10 @@ async function person(name, url, viewport = { width: 1280, height: 800 }, from =
   return enter(context, name, url);
 }
 
+// Direct messages have their own place in the rail; a server's channels are under its icon.
+const toDms = (page) => page.getByTestId('rail-dms').click();
+const toServer = (page) => page.locator('nav.rail button.server:not(.dms):not(.add)').first().click();
+
 async function shot(page, name) {
   if (shots) await page.screenshot({ path: join(shots, `${name}.png`) });
 }
@@ -163,6 +167,42 @@ try {
   if ((await formatted.locator('b').count()) !== 0) throw new Error('message text became markup');
   step('formatting is shown; markup in a message stays text');
 
+  const copied = await gus.evaluate(() => {
+    const texts = [...document.querySelectorAll('[data-testid="message"] .text')];
+    const copy = () => {
+      const data = new DataTransfer();
+      document.querySelector('[role="log"]').querySelector('.text').dispatchEvent(
+        new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }),
+      );
+      return data.getData('text/plain');
+    };
+    const range = document.createRange();
+    range.setStart(texts[0], 0);
+    range.setEnd(texts[2], texts[2].childNodes.length);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    const many = copy();
+    // A part of one message's text is left to the browser.
+    const walker = document.createTreeWalker(texts[0], NodeFilter.SHOW_TEXT, (n) => (n.nodeValue.length > 7 ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP));
+    const word = walker.nextNode();
+    getSelection().setBaseAndExtent(word, 0, word, 7);
+    const one = copy();
+    getSelection().removeAllRanges();
+    const style = (el) => getComputedStyle(el).userSelect;
+    return {
+      many,
+      one,
+      chrome: [document.querySelector('[data-testid="channel-title"]'), document.querySelector('.meta .author'), document.querySelector('[data-testid="composer"]')].map(style),
+      text: style(texts[0]),
+    };
+  });
+  const lines = copied.many.split('\n');
+  const want = [/^Olivia \(.+\): Morning\. The water is calm today\.$/, /^Gus \(.+\): Then let us not disturb it\.$/, /^Olivia \(.+\): Some bold words, code and <b>no markup<\/b>\.$/];
+  if (lines.length !== 3 || !want.every((re, i) => re.test(lines[i]))) throw new Error(`copied messages read ${JSON.stringify(copied.many)}`);
+  if (copied.one !== '') throw new Error(`a part of one message was not left to the browser: ${JSON.stringify(copied.one)}`);
+  if (copied.chrome.join() !== 'none,none,text' || copied.text !== 'text') throw new Error(`selectable: ${JSON.stringify(copied)}`);
+  step('messages copy as "Name (time): text", one line each; names and labels cannot be selected');
+
   await formatted.hover();
   await formatted.getByTestId('message-reply').click();
   await gus.getByTestId('replying').waitFor();
@@ -198,6 +238,39 @@ try {
   await formatted.hover();
   await shot(gus, 'reactions');
   step('reactions are counted for everyone');
+
+  // Olivia starts from a list with nothing unread, then looks elsewhere while Gus reacts.
+  await olivia.getByTestId('inbox-bell').click();
+  const readAll = olivia.getByTestId('inbox-read-all');
+  if (await readAll.isEnabled()) await readAll.click();
+  await olivia.getByTestId('inbox-count').waitFor({ state: 'detached' });
+  await olivia.getByTestId('inbox-bell').click();
+  await olivia.getByTestId('inbox').waitFor({ state: 'detached' });
+  await olivia.getByTestId('server-menu').click();
+  await olivia.getByTestId('menu-notifications').click();
+  await formatted.hover();
+  await formatted.getByTestId('message-react').click();
+  await gus.getByTestId('emoji-search').fill('party popper');
+  await gus.getByTestId('emoji-picker').getByRole('button', { name: 'party popper' }).click();
+  await olivia.getByTestId('inbox-count').filter({ hasText: '1' }).waitFor();
+  await olivia.keyboard.press('Escape');
+  // Reading the channel reads what was said there, not a reaction to an older message.
+  await olivia.waitForTimeout(300);
+  await olivia.getByTestId('inbox-count').filter({ hasText: '1' }).waitFor();
+  await olivia.getByTestId('inbox-bell').click();
+  const reacted = olivia.getByTestId('inbox-entry').filter({ hasText: '🎉' });
+  await reacted.filter({ hasText: 'Gus' }).filter({ hasText: 'no markup' }).waitFor();
+  if ((await reacted.getAttribute('data-kind')) !== 'reaction') throw new Error('the entry is not a reaction');
+  await shot(olivia, 'inbox');
+  await olivia.getByTestId('inbox-read-all').click();
+  await olivia.getByTestId('inbox-count').waitFor({ state: 'detached' });
+  if (await olivia.getByTestId('inbox-read-all').isEnabled()) throw new Error('nothing is unread, yet all can be marked read');
+  // Taken back, the reaction leaves the list.
+  await formatted.getByTestId('reaction').filter({ hasText: '🎉' }).click();
+  await reacted.waitFor({ state: 'detached' });
+  await olivia.keyboard.press('Escape');
+  await olivia.getByTestId('inbox').waitFor({ state: 'detached' });
+  step('a reaction to my message is listed behind the bell, read with the rest, and gone when taken back');
 
   const mine = messageRow(olivia, 'no markup');
   await mine.hover();
@@ -241,15 +314,30 @@ try {
   });
   await pictured.getByTestId('file-image').click();
   await gus.getByTestId('viewer').waitFor();
-  const large = gus.getByTestId('viewer').locator('img');
+  const large = gus.getByTestId('viewer').locator('img[data-state="ready"]');
   await waitFor('the picture to open', async () => (await large.evaluate((i) => i.naturalWidth).catch(() => 0)) > 0);
   const largeSrc = await large.getAttribute('src');
+  if (!largeSrc.startsWith('blob:')) throw new Error(`the viewer shows ${largeSrc}, not the checked picture`);
+  // A picture smaller than the window shows at its own size, and zooms in place: by key and by wheel.
+  const scale = () => gus.getByTestId('viewer-scale').innerText();
+  if ((await scale()) !== '100%') throw new Error(`a small picture opens at ${await scale()}`);
+  await gus.keyboard.press('+');
+  await waitFor('the + key to zoom in', async () => (await scale()) === '125%');
+  const box = await large.boundingBox();
+  await gus.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await gus.mouse.wheel(0, -200);
+  await waitFor('the wheel to zoom in', async () => parseInt(await scale(), 10) > 125);
+  await gus.keyboard.press('0');
+  await waitFor('0 to fit again', async () => (await scale()) === '100%');
+  await large.dblclick();
+  await waitFor('a double click to zoom to twice the size', async () => (await scale()) === '200%');
+  if (!(await gus.getByTestId('viewer-external').getAttribute('href')).includes('/f/')) throw new Error('"open in browser" does not point at the file');
   await gus.keyboard.press('Escape');
   await gus.getByTestId('viewer').waitFor({ state: 'detached' });
   // The original is let go of when the viewer closes; only thumbnails are kept.
   const letGo = await gus.evaluate((u) => window.revoked.includes(u), largeSrc);
   if (!letGo) throw new Error('the opened picture stays in memory after the viewer closed');
-  step('a picture attached to a message shows as a thumbnail for the others');
+  step('a picture attached to a message shows as a thumbnail for the others, and opens in a viewer that zooms');
 
   await olivia.getByTestId('attach-file').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('some notes\n') });
   await olivia.locator('[data-testid="chip"][data-state="done"]').waitFor();
@@ -674,6 +762,10 @@ try {
   await gus.getByTestId('dm-notice').waitFor();
   if ((await gus.getByTestId('attach').count()) !== 0) throw new Error('a direct message offers files');
   await say(gus, 'Psst, only for you.');
+  // The server's icon does not count it; the direct messages' place does.
+  await olivia.getByTestId('rail-dms').locator('.count').filter({ hasText: '1' }).waitFor();
+  await toDms(olivia);
+  if ((await olivia.locator('[data-testid="channel-general"]').count()) !== 0) throw new Error('the direct messages show channels');
   await olivia.getByTestId('dm-badge').filter({ hasText: '1' }).waitFor();
   await olivia.getByTestId(`dm-${gusId}`).click();
   await messageRow(olivia, 'Psst, only for you.').waitFor();
@@ -695,7 +787,10 @@ try {
   if ((await mei.locator('[data-testid^="dm-"]').count()) > 0 || (await messageRow(mei, 'Psst, only for you.').count()) > 0) {
     throw new Error('a third person is shown a conversation between two others');
   }
-  for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
+  for (const page of [olivia, gus]) {
+    await toServer(page);
+    await page.getByTestId('channel-general').click();
+  }
   step('a direct message reaches the other person; a third who is connected is sent nothing of it and shown nothing of it');
 
   // A poke.
@@ -766,6 +861,7 @@ try {
   const inChat = (page, name) => page.getByTestId('channel-title').filter({ hasText: name }).waitFor();
 
   // The button is reached with the keyboard and shows itself there, without a pointer over it.
+  await toDms(olivia);
   await gusRow.focus();
   await olivia.keyboard.press('Tab');
   const reached = await olivia
@@ -796,9 +892,13 @@ try {
   await folded(archiveFold, true);
   step('the archive folds and unfolds while a conversation in it is open, and the conversation stays open');
 
+  await toServer(olivia);
   await olivia.getByTestId('channel-general').click();
+  await toDms(gus);
   await gus.getByTestId(`dm-${oliviaId}`).click();
   await say(gus, 'Are you still there?');
+  await olivia.getByTestId('rail-dms').locator('.count').filter({ hasText: '1' }).waitFor();
+  await toDms(olivia);
   await gusRow.getByTestId('dm-badge').filter({ hasText: '1' }).waitFor();
   await archiveFold.waitFor({ state: 'detached' });
   step('a new message brings an archived conversation back into the list');
@@ -809,6 +909,7 @@ try {
   await olivia.getByTestId('dms-fold-badge').filter({ hasText: '1' }).waitFor();
   await olivia.reload();
   await olivia.getByTestId('composer').waitFor();
+  await toDms(olivia);
   await folded(dmsFold, true);
   if ((await gusRow.count()) !== 0) throw new Error('the direct messages did not stay folded');
   await olivia.locator('[data-testid="dms-fold-badge"], [data-testid="dms-fold-unread"]').waitFor();
@@ -832,24 +933,32 @@ try {
   await folded(archiveFold, false);
   await olivia.reload();
   await olivia.getByTestId('composer').waitFor();
+  await toDms(olivia);
   await folded(archiveFold, false);
   if ((await dmsFold.count()) !== 0) throw new Error('the conversation did not stay archived');
   await olivia.getByTestId(`dm-unarchive-${gusId}`).click();
   await olivia.getByTestId(`dm-archive-${gusId}`).waitFor();
   await archiveFold.waitFor({ state: 'detached' });
-  for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
+  for (const page of [olivia, gus]) {
+    await toServer(page);
+    await page.getByTestId('channel-general').click();
+  }
   step('the archive is kept over a reload, open as it was left, and a conversation is taken out of it by hand');
 
   // Clients before kept the archive in the browser, and the folded list as `dmFolded`.
   // What is unread is not put away, so the conversation is read first, as far as the server knows.
+  await toDms(gus);
   await gus.getByTestId(`dm-${oliviaId}`).click();
   await say(gus, 'Still here.');
+  await toServer(gus);
   await gus.getByTestId('channel-general').click();
+  await toDms(olivia);
   await gusRow.click();
   await messageRow(olivia, 'Still here.').waitFor();
   const readTo = await olivia.evaluate((id) => window.__schatter.active.channel(id).last_seq, conversation);
   await waitFor('the server to know it is read', () =>
     olivia.received.some((frame) => frame.includes(`"t":"read","channel":"${conversation}","seq":${readTo}`)) || null);
+  await toServer(olivia);
   await olivia.getByTestId('channel-general').click();
   const oldKey = await olivia.evaluate((gus) => {
     const conn = window.__schatter.active;
@@ -859,6 +968,7 @@ try {
   }, gusId);
   await olivia.reload();
   await olivia.getByTestId('composer').waitFor();
+  await toDms(olivia);
   await archiveFold.waitFor();
   if ((await dmsFold.count()) !== 0) throw new Error('a conversation archived in the browser is not archived on the server');
   if ((await olivia.evaluate((key) => localStorage.getItem(key), oldKey)) !== null) throw new Error('the old archive is kept');
@@ -871,12 +981,14 @@ try {
   });
   await olivia.reload();
   await olivia.getByTestId('composer').waitFor();
+  await toDms(olivia);
   await folded(dmsFold, true);
   await dmsFold.click();
   await folded(dmsFold, false);
   step('the archive and the folded list of a client from before carry over');
 
   // Pictures and who is connected how.
+  for (const page of [olivia, gus]) await toServer(page);
   const dot = {
     name: 'dot.png',
     mimeType: 'image/png',
@@ -1758,6 +1870,10 @@ try {
   const themeHue = await hue(kit);
   await kit.getByTestId('accent-own').check();
   if (Math.abs((await hue(kit)) - themeHue) > 1) throw new Error(`an own accent started at hue ${await hue(kit)}, the theme's is ${themeHue}`);
+  // A quick pick is worn as it is chosen; red is one of them.
+  await kit.getByTestId('accent-pick-red').click();
+  if ((await hue(kit)) !== '27') throw new Error(`picked red, the accent's hue is ${await hue(kit)}`);
+  if ((await kit.getByTestId('accent-pick-red').getAttribute('aria-pressed')) !== 'true') throw new Error('red was picked and is not shown as picked');
   await kit.getByTestId('accent-hue').fill('250');
   if ((await hue(kit)) !== '250') throw new Error(`the accent's hue is ${await hue(kit)}, the slider says 250`);
   await kit.getByTestId('accent-hue').scrollIntoViewIfNeeded();

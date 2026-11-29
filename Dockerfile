@@ -6,6 +6,8 @@ RUN corepack enable
 COPY client/package.json client/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY client/ ./
+# The patch notes in Settings → About are bundled from the top of the repository.
+COPY CHANGELOG.md /src/CHANGELOG.md
 RUN pnpm build
 
 FROM rust:1-slim AS server

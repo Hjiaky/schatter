@@ -9,22 +9,38 @@
   import { formatBytes } from '../lib/util';
   import { t } from '../lib/i18n.svelte';
   import Icon from './Icon.svelte';
-  import Modal from './Modal.svelte';
+  import Lightbox, { type Picture } from './Lightbox.svelte';
 
   let { conn, message }: { conn: ServerConn; message: UiMessage } = $props();
 
   const files = $derived(conn.filesOf(message));
-  let viewing = $state<ShownFile | null>(null);
+  /** The key of the picture open in the viewer. */
+  let viewing = $state<string | null>(null);
 
   const isPicture = (f: ShownFile) => !!f.t && f.m.startsWith('image/');
-
-  // The original is fetched for each opening and let go of when the viewer closes: it may be 25 MB.
-  const original = $derived(viewing ? conn.checkedOriginal(viewing.h, viewing.name) : null);
-  $effect(() => {
-    const p = original;
-    return () => void p?.then(URL.revokeObjectURL, () => {});
-  });
   const key = (f: ShownFile) => `${message.id}:${f.h}`;
+
+  // The pictures of this message the viewer steps through: a covered spoiler only once revealed.
+  // The original is fetched for each opening and let go of when it is no longer shown: it may be 25 MB.
+  const pictures = $derived(
+    files
+      .filter((f) => isPicture(f) && !f.gone && !(f.sp && !revealed.has(key(f))))
+      .map(
+        (f): Picture => ({
+          key: f.h,
+          name: f.name,
+          size: f.s,
+          w: f.w,
+          h: f.ht,
+          preview: () => conn.checkedUrl(f.t!, f.name),
+          load: () => conn.checkedOriginal(f.h, f.name),
+          release: (url) => URL.revokeObjectURL(url),
+          download: conn.fileUrl(f.h, f.name),
+          external: conn.fileUrl(f.h, f.name),
+        }),
+      ),
+  );
+  const start = $derived(pictures.findIndex((p) => p.key === viewing));
   // `w` and `ht` are the original's size: the box in the chat is at most 400 by 300.
   const boxWidth = (f: ShownFile) => (f.w && f.ht ? Math.round(f.w * Math.min(1, 400 / f.w, 300 / f.ht)) : undefined);
 </script>
@@ -46,7 +62,7 @@
               style:aspect-ratio={f.w ? `${f.w} / ${f.ht}` : undefined}
               style:width={boxWidth(f) ? `${boxWidth(f)}px` : undefined}
               aria-label={t('chat.file.open', { name: f.name })}
-              onclick={() => (viewing = f)}
+              onclick={() => (viewing = f.h)}
             >
               {#await conn.checkedUrl(f.t!, f.name)}
                 <span class="hint">{t('chat.loading')}</span>
@@ -89,20 +105,8 @@
   </div>
 {/if}
 
-{#if viewing}
-  {@const f = viewing}
-  <Modal title={f.name} wide onclose={() => (viewing = null)}>
-    <div class="viewer" data-testid="viewer">
-      {#await original}
-        <p class="hint">{t('chat.loading')}</p>
-      {:then url}
-        <img src={url} alt={f.name} />
-      {:catch e}
-        <p class="error-text">{e.message}</p>
-      {/await}
-      <a href={conn.fileUrl(f.h, f.name)} target="_blank" rel="noopener">{t('chat.file.openOriginal')}</a>
-    </div>
-  </Modal>
+{#if viewing !== null && start >= 0}
+  <Lightbox {pictures} {start} onclose={() => (viewing = null)} />
 {/if}
 
 <style>
@@ -168,16 +172,5 @@
     background: color-mix(in srgb, var(--fill) 60%, transparent);
     backdrop-filter: blur(16px);
     cursor: pointer;
-  }
-
-  .viewer {
-    display: grid;
-    gap: var(--s3);
-    justify-items: start;
-  }
-
-  .viewer img {
-    max-width: 100%;
-    max-height: 70vh;
   }
 </style>

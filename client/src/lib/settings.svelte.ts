@@ -1,5 +1,6 @@
+import { ATTENTION_DEFAULTS, attentionPrefs, type AttentionPrefs } from './attention';
 import { i18n, t, type Key } from './i18n.svelte';
-import { type Accent, THEMES } from './themes';
+import { type Accent, THEMES, cleanAccent } from './themes';
 import { forgetJson, loadJson, saveJson } from './util';
 
 const KEY = 'schatter.settings';
@@ -57,6 +58,10 @@ export interface SettingsData {
   notifications: boolean;
   /** A notification shows what the message says; off, it only says who wrote and where. */
   notifyPreview: boolean;
+  /** Which events make the taskbar icon (in a browser, the tab's title) blink while the window is away. */
+  attention: AttentionPrefs;
+  /** Also a system notification when someone reacts to a message of ours; the bell lists them either way. */
+  notifyReactions: boolean;
   /** The microphone is muted on joining a voice channel. */
   joinMuted: boolean;
   /** Per-user playback volume 0..`MAX_VOLUME`, keyed by user id. */
@@ -109,6 +114,8 @@ const defaults: SettingsData = {
   soundVolume: 0.6,
   notifications: false,
   notifyPreview: true,
+  attention: { ...ATTENTION_DEFAULTS },
+  notifyReactions: false,
   joinMuted: false,
   volumes: {},
   screenRes: '1080',
@@ -174,15 +181,13 @@ function load(): SettingsData {
       ([, v]) => typeof v === 'string' && /^\d+\.\d+\.\d+$/.test(v),
     ),
   ) as Record<string, string>;
+  data.attention = attentionPrefs(stored.attention);
   const sound = data.shareSound as unknown;
   data.shareSound = Array.isArray(sound) ? sound.filter((n): n is string => typeof n === 'string').slice(0, 64) : null;
   // A theme this version does not have (a newer one was here before): the system decides.
   if (!THEMES.some((t) => t.id === data.theme)) data.theme = 'system';
-  const a = data.accent as Partial<Accent> | null;
-  data.accent =
-    a && typeof a === 'object' && Number.isFinite(a.hue) && Number.isFinite(a.chroma)
-      ? { hue: Number(a.hue), chroma: Number(a.chroma) }
-      : null;
+  // An accent written by hand or by another version: brought onto the circle and into range, or none.
+  data.accent = cleanAccent(data.accent);
   // The words are there before anything is drawn. A language this version does not have follows the system.
   i18n.use(data.language);
   data.language = i18n.choice;

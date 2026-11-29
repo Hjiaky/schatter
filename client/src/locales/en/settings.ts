@@ -116,8 +116,19 @@ export default {
   'settings.messages.notify': 'Notify me about new messages while this window is in the background',
   'settings.messages.denied': 'The browser did not allow notifications for this page.',
   'settings.messages.preview': 'Show what the message says in the notification',
+  'settings.messages.reactions': 'Also notify me when someone reacts to a message of mine',
   'settings.messages.countHint':
     'Which messages count (every one, only mentions, none) is chosen per server and per channel: the server\'s menu, Notifications. This switch is for this device only.',
+  'settings.messages.blink': 'Blink the taskbar icon',
+  'settings.messages.blinkJoin': 'When someone joins my voice channel',
+  'settings.messages.blinkDm': 'When a direct message arrives',
+  'settings.messages.blinkPoke': 'When someone pokes me',
+  'settings.messages.blinkStream': 'When someone in my voice channel starts sharing their screen',
+  'settings.messages.blinkLeave': 'When someone leaves my voice channel',
+  'settings.messages.blinkHint':
+    'Only while this window is in the background; it stops when you return to it. Whether and how the icon blinks depends on the system.',
+  'settings.messages.blinkHintBrowser':
+    'Only while this tab is in the background; it stops when you return to it. In a browser the tab\'s title blinks instead of the icon.',
   'settings.messages.photos': 'Photos',
   'settings.messages.location': 'Remove location data from photos before they are sent',
 
@@ -128,7 +139,18 @@ export default {
     'The one colour that marks what is yours or new: the main button, unread counts, your reactions, who is speaking.',
   'settings.look.colour': 'Colour',
   'settings.look.strength': 'Strength',
-  'settings.look.accentHint': 'The theme decides how light the accent is, so writing stays readable on it and next to it.',
+  'settings.look.picks': 'Quick picks',
+  'settings.look.pick.red': 'Red',
+  'settings.look.pick.orange': 'Orange',
+  'settings.look.pick.yellow': 'Yellow',
+  'settings.look.pick.green': 'Green',
+  'settings.look.pick.teal': 'Teal',
+  'settings.look.pick.blue': 'Blue',
+  'settings.look.pick.violet': 'Violet',
+  'settings.look.pick.pink': 'Pink',
+  'settings.look.preview': 'Preview',
+  'settings.look.accentHint':
+    'Any colour works. The theme decides how light it is; a strong colour that does not exist at that lightness, like a deep red on a dark theme, is moved only as far as writing on it and next to it stays readable.',
   'settings.look.faces': 'People without a picture get a small face that talks, instead of their initials',
 
   'settings.language.label': 'Language',
@@ -145,6 +167,10 @@ export default {
 
   'settings.about.version': 'Schatter <mono>{version}</mono>, build <mono>{build}</mono>',
   'settings.about.versionDesktop': 'Schatter <mono>{version}</mono>, build <mono>{build}</mono>, desktop app <mono>{desktop}</mono>',
+  'settings.about.changes': 'What changed',
+  'settings.about.changesHint': 'Each version of the desktop app, newest first. The web client gets the same changes when its server is updated.',
+  'settings.about.unreleased': 'Not released yet',
+  'settings.about.current': 'This version',
   'settings.about.getApp': 'Get the desktop app',
   'settings.about.appHint':
     'Its own window, a tray icon that shows whether you are muted, and keys for muting that work while a game is in front.',

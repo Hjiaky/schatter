@@ -272,7 +272,7 @@ an open server under attack should be closed (`--open` off, existing members una
 ### 3.6 Interface
 
 - Member context menu (right-click / long-press on a name anywhere): *Message* (§8),
-  *Time out…*, *Kick…*, *Ban…*, *Role ▸*. Entries the viewer may not use are absent, not grey.
+  *Time out…*, *Kick from server…*, *Ban…*, *Role ▸*. Entries the viewer may not use are absent, not grey.
 - Server menu → **Moderation**: tabs *Members* (search, role, joined, invited by), *Bans*,
   *Invites*, *Audit log* (newest first, each entry with a "signature valid" mark, filter by
   actor or target).

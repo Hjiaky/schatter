@@ -24,6 +24,8 @@ export default {
   // Sections and channels.
   'sidebar.section.directMessages': 'Direct messages',
   'sidebar.section.archived': 'Archived',
+  'sidebar.dm.none': "No direct messages yet. Open one from a member's menu.",
+  'sidebar.dm.pick': 'Pick a conversation on the left.',
   'sidebar.section.archivedDms': 'Archived direct messages',
   'sidebar.dm.archive': 'Archive the conversation with {name}',
   'sidebar.dm.archiveShort': 'Archive',
@@ -98,7 +100,7 @@ export default {
   'sidebar.conn.join': 'Join',
   'sidebar.conn.trustIdentity': 'Trust the new identity',
   'sidebar.conn.tryAgain': 'Try again',
-  'sidebar.conn.offline': '{name} is out of reach. Trying again quietly.',
+  'sidebar.conn.offline': '{name} cannot be reached. Trying again (attempt {tries} of {limit}).',
   'sidebar.conn.tryNow': 'Try now',
   'sidebar.conn.noChannels': 'No text channels here yet.',
   'sidebar.conn.connecting': 'Connecting to {name}',

@@ -476,6 +476,13 @@ function start() {
       note.show();
     });
 
+    // The taskbar icon blinks while the window is away; it stops when the window is focused. The
+    // page can only start or stop it, and cannot start it on a window that is in front.
+    ipcMain.on('flash', (_e, on) => {
+      if (win.isDestroyed()) return;
+      win.flashFrame(on === true && !win.isFocused());
+    });
+
     // The window wears the theme's ground before the page has loaded, so it does not
     // start white. The page says which colour that is (lib/themes.ts); it is kept for next time.
     const lookFile = path.join(app.getPath('userData'), 'look.json');
@@ -523,6 +530,7 @@ function start() {
       external(url);
       return { action: 'deny' };
     });
+    win.on('focus', () => win.flashFrame(false));
     setupTray(win);
     win.loadURL(ORIGIN + '/');
     if (auto) win.webContents.once('did-finish-load', () => runChecks(win));
@@ -783,6 +791,28 @@ async function runChecks(win) {
     return got.length === 1 && got[0].server === 'https://s.example' && got[0].channel === 'c1' && win.isVisible()
       ? ''
       : `page got ${JSON.stringify(got)}, visible ${win.isVisible()}`;
+  });
+  await check('flash', async () => {
+    const calls = [];
+    const flashFrame = win.flashFrame;
+    let focused = false;
+    const isFocused = win.isFocused;
+    win.flashFrame = (on) => calls.push(on);
+    win.isFocused = () => focused;
+    try {
+      // Only a boolean true starts it, and never on a window in front; focus stops it.
+      for (const v of [true, 'yes', 1, {}, false]) await run(`schatterDesktop.flash(${JSON.stringify(v)})`);
+      await new Promise((r) => setTimeout(r, 300));
+      focused = true;
+      await run(`schatterDesktop.flash(true)`);
+      await new Promise((r) => setTimeout(r, 300));
+      win.emit('focus');
+    } finally {
+      win.flashFrame = flashFrame;
+      win.isFocused = isFocused;
+    }
+    // The page itself stops it too when it sees the focus, which may add more of the same.
+    return calls.length >= 7 && calls[0] === true && calls.slice(1).every((c) => c === false) ? '' : `flashFrame calls ${calls}`;
   });
   await check('close', async () => {
     win.show();

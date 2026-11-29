@@ -18,11 +18,13 @@
   import { app } from '../lib/app.svelte';
   import { limitOf, type Channel, type MetaFile } from '../lib/protocol';
   import { REACT_NAMES, type EphItem, type ServerConn, type ShownReaction, type UiMessage } from '../lib/server.svelte';
-  import { plainText } from '../lib/markup';
+  import { parseMarkup, plainText } from '../lib/markup';
+  import { blocksText, formatCopy, selectedIn, type CopyPart } from '../lib/copy';
   import { t, tn } from '../lib/i18n.svelte';
   import { filesLabel } from '../lib/files';
   import { dayKey, formatDay, formatFull, formatTime, formatBytes } from '../lib/util';
   import EmojiPicker from './EmojiPicker.svelte';
+  import Inbox from './Inbox.svelte';
   import Rich from './Rich.svelte';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
@@ -98,6 +100,42 @@
     if (el.scrollTop < 160) conn.loadOlder(channel.id);
     if (fromEnd < 160) conn.loadNewer(channel.id);
     lookForReactions();
+  }
+
+  // Copying from the list (#75): the text of each message the selection touches, as
+  // "Name (time): text", without the names, times, labels and empty rows of the layout. A
+  // selection inside one message's text is left to the browser, which keeps its links.
+  function onCopy(e: ClipboardEvent) {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0 || !e.clipboardData || !scroller) return;
+    const range = sel.getRangeAt(0);
+    const common = range.commonAncestorContainer;
+    const start = common.nodeType === 1 ? (common as Element) : common.parentElement;
+    if (start?.closest('.msg .text, .eph .text, input, textarea, [contenteditable]')) return;
+    const parts: CopyPart[] = [];
+    for (const row of scroller.querySelectorAll<HTMLElement>('article.msg, article.eph')) {
+      const text = row.querySelector<HTMLElement>(':scope > .body > .text');
+      if (!text || text.hidden || !range.intersectsNode(row)) continue;
+      const got = selectedIn(range, text);
+      if (!got) continue;
+      const id = row.dataset.id;
+      const m = row.classList.contains('msg') ? items.find((x) => x.id === id) : undefined;
+      const eph = m ? undefined : ephs.find((x) => x.id === id);
+      const found = m ?? eph;
+      if (!found) continue;
+      let body = got.text;
+      if (got.whole) {
+        body = found.content ? blocksText(parseMarkup(found.content), nameOf) : '';
+        if (!body && m) body = filesLabel(m.meta, (n) => tn('files.count', n));
+        if (!body && eph?.files.length)
+          body = eph.files.length === 1 ? `📎 ${eph.files[0].n}` : `📎 ${tn('files.count', eph.files.length)}`;
+      }
+      parts.push({ name: conn.memberName(found.author), time: formatTime(found.at), text: body, whole: got.whole });
+    }
+    const out = formatCopy(parts);
+    if (!out) return;
+    e.clipboardData.setData('text/plain', out);
+    e.preventDefault();
   }
 
   // Reaction counts that come with history are the server's word. The connection fetches the
@@ -667,18 +705,21 @@
   </button>
   <h1 class="truncate" data-testid="channel-title">
     <span class="glyph">{dm ? '@' : '#'}</span>{conn.channelLabel(channel)}
-    {#if channel.topic}<span class="topic" data-testid="topic">{channel.topic}</span>{/if}
+    {#if channel.topic}<span class="topic selectable" data-testid="topic">{channel.topic}</span>{/if}
   </h1>
+  <Inbox />
   {#if channel.kind !== 'voice'}<GameMenu {conn} {channel} />{/if}
-  <button
-    class="icon-btn members-toggle"
-    aria-label={t('chat.members.toggle')}
-    title={t('chat.members')}
-    data-testid="toggle-members"
-    onclick={() => app.toggleMembers()}
-  >
-    <Icon name="users" />
-  </button>
+  {#if !dm}
+    <button
+      class="icon-btn members-toggle"
+      aria-label={t('chat.members.toggle')}
+      title={t('chat.members')}
+      data-testid="toggle-members"
+      onclick={() => app.toggleMembers()}
+    >
+      <Icon name="users" />
+    </button>
+  {/if}
 </header>
 
 <ScreenStage />
@@ -689,7 +730,7 @@
   {/key}
 {/if}
 
-<div class="messages scroll" bind:this={scroller} onscroll={onScroll} role="log" aria-label={t('chat.log', { label })}>
+<div class="messages scroll" bind:this={scroller} onscroll={onScroll} oncopy={onCopy} role="log" aria-label={t('chat.log', { label })}>
   <div class="inner">
     {#if log?.loaded && !log.more}
       {#if dm}
@@ -746,7 +787,7 @@
             </button>
           {/if}
           <div
-            class="text"
+            class="text selectable"
             class:clamped={isLong(m.content) && !expanded[m.id]}
             title={head ? undefined : formatFull(m.at)}
             hidden={conn.blocked.includes(m.author) && !unfolded[m.id]}
@@ -1173,6 +1214,9 @@
 
   .edited {
     font-size: var(--fs-s);
+    /* A label, not part of what was written: it is not copied with the text. */
+    -webkit-user-select: none;
+    user-select: none;
   }
 
   .reactions {
