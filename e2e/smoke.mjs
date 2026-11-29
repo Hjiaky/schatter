@@ -281,15 +281,30 @@ try {
   });
   await pictured.getByTestId('file-image').click();
   await gus.getByTestId('viewer').waitFor();
-  const large = gus.getByTestId('viewer').locator('img');
+  const large = gus.getByTestId('viewer').locator('img[data-state="ready"]');
   await waitFor('the picture to open', async () => (await large.evaluate((i) => i.naturalWidth).catch(() => 0)) > 0);
   const largeSrc = await large.getAttribute('src');
+  if (!largeSrc.startsWith('blob:')) throw new Error(`the viewer shows ${largeSrc}, not the checked picture`);
+  // A picture smaller than the window shows at its own size, and zooms in place: by key and by wheel.
+  const scale = () => gus.getByTestId('viewer-scale').innerText();
+  if ((await scale()) !== '100%') throw new Error(`a small picture opens at ${await scale()}`);
+  await gus.keyboard.press('+');
+  await waitFor('the + key to zoom in', async () => (await scale()) === '125%');
+  const box = await large.boundingBox();
+  await gus.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await gus.mouse.wheel(0, -200);
+  await waitFor('the wheel to zoom in', async () => parseInt(await scale(), 10) > 125);
+  await gus.keyboard.press('0');
+  await waitFor('0 to fit again', async () => (await scale()) === '100%');
+  await large.dblclick();
+  await waitFor('a double click to zoom to twice the size', async () => (await scale()) === '200%');
+  if (!(await gus.getByTestId('viewer-external').getAttribute('href')).includes('/f/')) throw new Error('"open in browser" does not point at the file');
   await gus.keyboard.press('Escape');
   await gus.getByTestId('viewer').waitFor({ state: 'detached' });
   // The original is let go of when the viewer closes; only thumbnails are kept.
   const letGo = await gus.evaluate((u) => window.revoked.includes(u), largeSrc);
   if (!letGo) throw new Error('the opened picture stays in memory after the viewer closed');
-  step('a picture attached to a message shows as a thumbnail for the others');
+  step('a picture attached to a message shows as a thumbnail for the others, and opens in a viewer that zooms');
 
   await olivia.getByTestId('attach-file').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('some notes\n') });
   await olivia.locator('[data-testid="chip"][data-state="done"]').waitFor();
