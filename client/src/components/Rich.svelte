@@ -92,6 +92,8 @@
   }
 
   .copy {
+    -webkit-user-select: none;
+    user-select: none;
     position: absolute;
     top: var(--s1);
     right: var(--s1);

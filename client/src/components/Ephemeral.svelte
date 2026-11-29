@@ -41,7 +41,7 @@
       </button>
     </div>
     {#if e.content}
-      <div class="text" data-testid="eph-text"><Rich content={e.content} {nameOf} me={conn.me?.id} /></div>
+      <div class="text selectable" data-testid="eph-text"><Rich content={e.content} {nameOf} me={conn.me?.id} /></div>
     {/if}
     {#if e.files.length}
       <div class="files">
