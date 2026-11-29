@@ -33,6 +33,8 @@ Renderer to main:
 - `setUnread(n)` — a dot on the tray icon when `n > 0` (mentions and direct messages only).
 - `setKeys({mute, deafen, talk})` — accelerators, or `null` for none.
 - `notify({title, body, tag, server, channel})` — a system notification.
+- `flash(on)` — the taskbar icon blinks (`flashFrame`) or stops. Only `true` starts it, and main
+  does not start it on a focused window; focusing the window stops it.
 - `setBackground('#rrggbb')` — the theme's main surface. The window takes it as its background and
   keeps it in `look.json` in its data directory, so the next start is not white before the page has
   loaded ([identity.md](identity.md), section 7.4).
@@ -79,6 +81,12 @@ The preload script exposes exactly these with `contextBridge`. `nodeIntegration`
 The client's `notify` calls the bridge when it exists, the browser's `Notification` otherwise.
 Same rules as today (per-channel level, not while focused). A click shows the window and opens
 the channel. No permission prompt in the app.
+
+The taskbar icon blinks on the events chosen in the settings (Messages → "Blink the taskbar icon":
+someone joining our voice channel, a direct message and a poke by default; someone sharing a screen
+there or leaving it if asked for), only while the window is away, until it is focused. The choice is
+`shouldBlink` in `lib/attention.ts`. A browser, or an app older than `flash`, blinks the tab's title
+instead. Whether a taskbar shows the blinking is up to the system.
 
 ## 7. Permissions and safety
 

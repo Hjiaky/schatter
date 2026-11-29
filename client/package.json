@@ -9,7 +9,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json && node scripts/style.check.mjs && node scripts/theme.check.mjs && node scripts/i18n.check.mjs",
-    "test": "node scripts/markup.check.mjs && node scripts/names.check.mjs && node scripts/files.check.mjs && node scripts/desktop.check.mjs && node scripts/gate.check.mjs"
+    "test": "node scripts/markup.check.mjs && node scripts/names.check.mjs && node scripts/files.check.mjs && node scripts/desktop.check.mjs && node scripts/gate.check.mjs && node scripts/attention.check.mjs"
   },
   "dependencies": {
     "@jitsi/rnnoise-wasm": "0.2.1",

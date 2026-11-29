@@ -118,6 +118,16 @@ export default {
   'settings.messages.preview': 'Show what the message says in the notification',
   'settings.messages.countHint':
     'Which messages count (every one, only mentions, none) is chosen per server and per channel: the server\'s menu, Notifications. This switch is for this device only.',
+  'settings.messages.blink': 'Blink the taskbar icon',
+  'settings.messages.blinkJoin': 'When someone joins my voice channel',
+  'settings.messages.blinkDm': 'When a direct message arrives',
+  'settings.messages.blinkPoke': 'When someone pokes me',
+  'settings.messages.blinkStream': 'When someone in my voice channel starts sharing their screen',
+  'settings.messages.blinkLeave': 'When someone leaves my voice channel',
+  'settings.messages.blinkHint':
+    'Only while this window is in the background; it stops when you return to it. Whether and how the icon blinks depends on the system.',
+  'settings.messages.blinkHintBrowser':
+    'Only while this tab is in the background; it stops when you return to it. In a browser the tab\'s title blinks instead of the icon.',
   'settings.messages.photos': 'Photos',
   'settings.messages.location': 'Remove location data from photos before they are sent',
 

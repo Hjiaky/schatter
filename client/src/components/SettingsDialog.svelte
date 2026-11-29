@@ -6,6 +6,7 @@
 
 <script lang="ts">
   import { app } from '../lib/app.svelte';
+  import type { AttentionTrigger } from '../lib/attention';
   import { exportIdentity } from '../lib/identity';
   import type { DesktopKey } from '../lib/protocol';
   import { GATE_MAX_DB, GATE_MIN_DB, SCREEN_MBIT, type ScreenFps, keyLabel } from '../lib/settings.svelte';
@@ -35,6 +36,15 @@
 
   const voice = app.voice;
   const s = app.settings.data;
+
+  /** What may make the taskbar icon blink, in the order the settings list it. */
+  const ATTENTION_LABEL: [AttentionTrigger, Key][] = [
+    ['join', 'settings.messages.blinkJoin'],
+    ['dm', 'settings.messages.blinkDm'],
+    ['poke', 'settings.messages.blinkPoke'],
+    ['stream', 'settings.messages.blinkStream'],
+    ['leave', 'settings.messages.blinkLeave'],
+  ];
 
   const tabs = $derived(
     (
@@ -708,6 +718,16 @@
             <span>{t('settings.messages.preview')}</span>
           </label>
           <p class="hint">{t('settings.messages.countHint')}</p>
+        </section>
+        <section>
+          <h3>{t('settings.messages.blink')}</h3>
+          {#each ATTENTION_LABEL as [trigger, label] (trigger)}
+            <label class="check">
+              <input type="checkbox" data-testid="blink-{trigger}" bind:checked={s.attention[trigger]} onchange={() => app.settings.save()} />
+              <span>{t(label)}</span>
+            </label>
+          {/each}
+          <p class="hint">{t(window.schatterDesktop ? 'settings.messages.blinkHint' : 'settings.messages.blinkHintBrowser')}</p>
         </section>
         <section>
           <h3>{t('settings.messages.photos')}</h3>

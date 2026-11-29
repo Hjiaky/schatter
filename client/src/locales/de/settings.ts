@@ -123,6 +123,16 @@ const de: Record<keyof typeof en, string> = {
   'settings.messages.preview': 'Den Inhalt der Nachricht in der Benachrichtigung zeigen',
   'settings.messages.countHint':
     'Welche Nachrichten zählen (alle, nur Erwähnungen, keine), wird pro Server und pro Kanal gewählt: im Menü des Servers unter Benachrichtigungen. Dieser Schalter gilt nur für dieses Gerät.',
+  'settings.messages.blink': 'Symbol in der Taskleiste blinken lassen',
+  'settings.messages.blinkJoin': 'Wenn jemand meinen Sprachkanal betritt',
+  'settings.messages.blinkDm': 'Wenn eine Direktnachricht ankommt',
+  'settings.messages.blinkPoke': 'Wenn mich jemand anstupst',
+  'settings.messages.blinkStream': 'Wenn jemand in meinem Sprachkanal beginnt, den Bildschirm zu teilen',
+  'settings.messages.blinkLeave': 'Wenn jemand meinen Sprachkanal verlässt',
+  'settings.messages.blinkHint':
+    'Nur solange dieses Fenster im Hintergrund ist; es hört auf, sobald du zurückkehrst. Ob und wie das Symbol blinkt, hängt vom System ab.',
+  'settings.messages.blinkHintBrowser':
+    'Nur solange dieser Tab im Hintergrund ist; es hört auf, sobald du zurückkehrst. Im Browser blinkt statt des Symbols der Titel des Tabs.',
   'settings.messages.photos': 'Fotos',
   'settings.messages.location': 'Standortdaten aus Fotos entfernen, bevor sie gesendet werden',
 

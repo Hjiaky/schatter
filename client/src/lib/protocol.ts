@@ -657,6 +657,11 @@ export interface DesktopBridge {
   setKeys(keys: Record<DesktopKey, string | null>): Promise<DesktopKey[]>;
   notify(n: { title: string; body: string; tag: string; server: string; channel: string }): void;
   /**
+   * Starts (true) or stops (false) the taskbar icon blinking. The app starts it only while the
+   * window is not focused and stops it when it is. Absent in an app older than the blinking.
+   */
+  flash?(on: boolean): void;
+  /**
    * Linux: starts or stops a virtual microphone that carries the sound of the other programs,
    * for a screen share. Resolves to its label, or null where there is none.
    */
