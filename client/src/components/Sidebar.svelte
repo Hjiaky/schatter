@@ -97,16 +97,7 @@
   }
 
   function confirmRemove() {
-    if (!conn) return;
-    const target = conn;
-    app.dialog = {
-      kind: 'confirm',
-      title: t('sidebar.confirm.removeTitle', { name: target.name }),
-      body: t('sidebar.confirm.removeBody'),
-      action: t('common.remove'),
-      danger: true,
-      run: () => app.removeServer(target.base),
-    };
+    if (conn) app.askRemove(conn);
   }
 </script>
 

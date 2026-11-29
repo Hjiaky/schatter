@@ -98,7 +98,7 @@ export default {
   'sidebar.conn.join': 'Join',
   'sidebar.conn.trustIdentity': 'Trust the new identity',
   'sidebar.conn.tryAgain': 'Try again',
-  'sidebar.conn.offline': '{name} is out of reach. Trying again quietly.',
+  'sidebar.conn.offline': '{name} cannot be reached. Trying again (attempt {tries} of {limit}).',
   'sidebar.conn.tryNow': 'Try now',
   'sidebar.conn.noChannels': 'No text channels here yet.',
   'sidebar.conn.connecting': 'Connecting to {name}',

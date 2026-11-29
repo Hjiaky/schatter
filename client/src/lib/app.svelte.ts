@@ -116,6 +116,12 @@ export class App {
       this.focused = document.visibilityState === 'visible' && document.hasFocus();
     });
 
+    // Back on the network: the servers that were given up on get another try.
+    window.addEventListener('online', () => {
+      if (!this.started) return;
+      for (const s of this.servers) if (s.status === 'error' && s.errorCode === 'unreachable') s.reconnect();
+    });
+
     this.bridgeDesktop();
     void this.checkUpdate();
     setInterval(() => void this.checkUpdate(), UPDATE_CHECK_MS);
@@ -374,6 +380,19 @@ export class App {
     return null;
   }
 
+  /** Ask before taking a server off the list. Offered whatever state its connection is in. */
+  askRemove(conn: ServerConn): void {
+    this.dialog = {
+      kind: 'confirm',
+      title: t('sidebar.confirm.removeTitle', { name: conn.name }),
+      body: t('sidebar.confirm.removeBody'),
+      action: t('common.remove'),
+      danger: true,
+      run: () => this.removeServer(conn.base),
+    };
+  }
+
+  /** Off the list, and its connection ends at once: no attempt to reach it is left waiting. */
   removeServer(base: string): void {
     const conn = this.servers.find((s) => s.base === base);
     if (!conn) return;
