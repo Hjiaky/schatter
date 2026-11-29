@@ -15,6 +15,16 @@
 
   const conn = $derived(app.active);
   const channel = $derived(conn?.status === 'ready' ? conn.channel(conn.activeChannel) : undefined);
+  // In the direct messages only a conversation is shown; in a server's view only its channels.
+  const shown = $derived(channel && (channel.kind === 'dm') === app.dmView ? channel : undefined);
+
+  // A conversation opened from anywhere (a member's menu, a notification) shows the direct messages.
+  $effect(() => {
+    if (channel?.kind === 'dm' && conn) {
+      app.dmView = true;
+      app.noteDm(conn, channel.id);
+    }
+  });
 
   // The tab says how many messages are waiting that mention you, and blinks while something
   // chosen in the settings wants you to look (lib/attention.ts).
@@ -52,7 +62,7 @@
     class="shell"
     class:nav-open={app.drawer === 'nav'}
     class:members-open={app.drawer === 'members'}
-    class:members-hidden={app.settings.data.membersFolded || !conn || conn.status !== 'ready'}
+    class:members-hidden={app.settings.data.membersFolded || app.dmView || !conn || conn.status !== 'ready'}
   >
     <div class="nav">
       <ServerRail />
@@ -60,16 +70,18 @@
     </div>
 
     <main>
-      {#if conn && channel}
+      {#if conn && shown}
         {#key conn.base}
-          <Chat {conn} {channel} />
+          <Chat {conn} channel={shown} />
         {/key}
+      {:else if app.dmView}
+        <p class="dm-pick hint">{t(app.servers.some((s) => s.dmChannels.length) ? 'sidebar.dm.pick' : 'sidebar.dm.none')}</p>
       {:else}
         <ConnState {conn} />
       {/if}
     </main>
 
-    {#if conn && conn.status === 'ready'}
+    {#if conn && conn.status === 'ready' && !app.dmView}
       <aside class="members">
         <Members {conn} />
       </aside>
@@ -144,6 +156,12 @@
     display: flex;
     flex-direction: column;
     background: var(--surface);
+  }
+
+  .dm-pick {
+    margin: auto;
+    padding: var(--s4);
+    text-align: center;
   }
 
   .members {

@@ -57,6 +57,10 @@ async function person(name, url, viewport = { width: 1280, height: 800 }, from =
   return enter(context, name, url);
 }
 
+// Direct messages have their own place in the rail; a server's channels are under its icon.
+const toDms = (page) => page.getByTestId('rail-dms').click();
+const toServer = (page) => page.locator('nav.rail button.server:not(.dms):not(.add)').first().click();
+
 async function shot(page, name) {
   if (shots) await page.screenshot({ path: join(shots, `${name}.png`) });
 }
@@ -710,6 +714,10 @@ try {
   await gus.getByTestId('dm-notice').waitFor();
   if ((await gus.getByTestId('attach').count()) !== 0) throw new Error('a direct message offers files');
   await say(gus, 'Psst, only for you.');
+  // The server's icon does not count it; the direct messages' place does.
+  await olivia.getByTestId('rail-dms').locator('.count').filter({ hasText: '1' }).waitFor();
+  await toDms(olivia);
+  if ((await olivia.locator('[data-testid="channel-general"]').count()) !== 0) throw new Error('the direct messages show channels');
   await olivia.getByTestId('dm-badge').filter({ hasText: '1' }).waitFor();
   await olivia.getByTestId(`dm-${gusId}`).click();
   await messageRow(olivia, 'Psst, only for you.').waitFor();
@@ -731,7 +739,10 @@ try {
   if ((await mei.locator('[data-testid^="dm-"]').count()) > 0 || (await messageRow(mei, 'Psst, only for you.').count()) > 0) {
     throw new Error('a third person is shown a conversation between two others');
   }
-  for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
+  for (const page of [olivia, gus]) {
+    await toServer(page);
+    await page.getByTestId('channel-general').click();
+  }
   step('a direct message reaches the other person; a third who is connected is sent nothing of it and shown nothing of it');
 
   // A poke.
@@ -802,6 +813,7 @@ try {
   const inChat = (page, name) => page.getByTestId('channel-title').filter({ hasText: name }).waitFor();
 
   // The button is reached with the keyboard and shows itself there, without a pointer over it.
+  await toDms(olivia);
   await gusRow.focus();
   await olivia.keyboard.press('Tab');
   const reached = await olivia
@@ -832,9 +844,13 @@ try {
   await folded(archiveFold, true);
   step('the archive folds and unfolds while a conversation in it is open, and the conversation stays open');
 
+  await toServer(olivia);
   await olivia.getByTestId('channel-general').click();
+  await toDms(gus);
   await gus.getByTestId(`dm-${oliviaId}`).click();
   await say(gus, 'Are you still there?');
+  await olivia.getByTestId('rail-dms').locator('.count').filter({ hasText: '1' }).waitFor();
+  await toDms(olivia);
   await gusRow.getByTestId('dm-badge').filter({ hasText: '1' }).waitFor();
   await archiveFold.waitFor({ state: 'detached' });
   step('a new message brings an archived conversation back into the list');
@@ -845,6 +861,7 @@ try {
   await olivia.getByTestId('dms-fold-badge').filter({ hasText: '1' }).waitFor();
   await olivia.reload();
   await olivia.getByTestId('composer').waitFor();
+  await toDms(olivia);
   await folded(dmsFold, true);
   if ((await gusRow.count()) !== 0) throw new Error('the direct messages did not stay folded');
   await olivia.locator('[data-testid="dms-fold-badge"], [data-testid="dms-fold-unread"]').waitFor();
@@ -868,24 +885,32 @@ try {
   await folded(archiveFold, false);
   await olivia.reload();
   await olivia.getByTestId('composer').waitFor();
+  await toDms(olivia);
   await folded(archiveFold, false);
   if ((await dmsFold.count()) !== 0) throw new Error('the conversation did not stay archived');
   await olivia.getByTestId(`dm-unarchive-${gusId}`).click();
   await olivia.getByTestId(`dm-archive-${gusId}`).waitFor();
   await archiveFold.waitFor({ state: 'detached' });
-  for (const page of [olivia, gus]) await page.getByTestId('channel-general').click();
+  for (const page of [olivia, gus]) {
+    await toServer(page);
+    await page.getByTestId('channel-general').click();
+  }
   step('the archive is kept over a reload, open as it was left, and a conversation is taken out of it by hand');
 
   // Clients before kept the archive in the browser, and the folded list as `dmFolded`.
   // What is unread is not put away, so the conversation is read first, as far as the server knows.
+  await toDms(gus);
   await gus.getByTestId(`dm-${oliviaId}`).click();
   await say(gus, 'Still here.');
+  await toServer(gus);
   await gus.getByTestId('channel-general').click();
+  await toDms(olivia);
   await gusRow.click();
   await messageRow(olivia, 'Still here.').waitFor();
   const readTo = await olivia.evaluate((id) => window.__schatter.active.channel(id).last_seq, conversation);
   await waitFor('the server to know it is read', () =>
     olivia.received.some((frame) => frame.includes(`"t":"read","channel":"${conversation}","seq":${readTo}`)) || null);
+  await toServer(olivia);
   await olivia.getByTestId('channel-general').click();
   const oldKey = await olivia.evaluate((gus) => {
     const conn = window.__schatter.active;
@@ -895,6 +920,7 @@ try {
   }, gusId);
   await olivia.reload();
   await olivia.getByTestId('composer').waitFor();
+  await toDms(olivia);
   await archiveFold.waitFor();
   if ((await dmsFold.count()) !== 0) throw new Error('a conversation archived in the browser is not archived on the server');
   if ((await olivia.evaluate((key) => localStorage.getItem(key), oldKey)) !== null) throw new Error('the old archive is kept');
@@ -907,12 +933,14 @@ try {
   });
   await olivia.reload();
   await olivia.getByTestId('composer').waitFor();
+  await toDms(olivia);
   await folded(dmsFold, true);
   await dmsFold.click();
   await folded(dmsFold, false);
   step('the archive and the folded list of a client from before carry over');
 
   // Pictures and who is connected how.
+  for (const page of [olivia, gus]) await toServer(page);
   const dot = {
     name: 'dot.png',
     mimeType: 'image/png',

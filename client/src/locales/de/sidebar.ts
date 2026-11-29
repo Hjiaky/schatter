@@ -25,6 +25,8 @@ const de: Record<keyof typeof en, string> = {
   // Sections and channels.
   'sidebar.section.directMessages': 'Direktnachrichten',
   'sidebar.section.archived': 'Archiviert',
+  'sidebar.dm.none': 'Noch keine Direktnachrichten. Öffne eine über das Menü eines Mitglieds.',
+  'sidebar.dm.pick': 'Wähle links eine Unterhaltung.',
   'sidebar.section.archivedDms': 'Archivierte Direktnachrichten',
   'sidebar.dm.archive': 'Unterhaltung mit {name} archivieren',
   'sidebar.dm.archiveShort': 'Archivieren',

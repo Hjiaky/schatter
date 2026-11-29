@@ -53,6 +53,12 @@ export class App {
   focused = $state(typeof document !== 'undefined' ? document.hasFocus() : true);
   /** Which side panel is open as an overlay on narrow screens. */
   drawer = $state<'none' | 'nav' | 'members'>('none');
+  /**
+   * The direct messages of every server are in view, as their own place in the rail, instead of
+   * one server's channels. It follows the open conversation: opening a direct message from
+   * anywhere (a member's menu, a notification) shows this view.
+   */
+  dmView = $state(false);
   started = false;
   /** A game in this window: two at it, or a table on a server. One at a time. */
   game = $state<GameSession | null>(null);
@@ -410,6 +416,58 @@ export class App {
   selectChannel(conn: ServerConn, channelId: string): void {
     conn.select(channelId);
     this.drawer = 'none';
+  }
+
+  /** A server from the rail: its channels, and a channel of its own rather than a conversation. */
+  openServer(base: string): void {
+    this.dmView = false;
+    this.selectServer(base);
+    const conn = this.active;
+    if (conn && conn.channel(conn.activeChannel)?.kind === 'dm') {
+      const back = conn.channel(conn.lastText)?.kind === 'text' ? conn.lastText : conn.textChannels[0]?.id;
+      if (back) conn.select(back);
+      else conn.activeChannel = null;
+    }
+  }
+
+  /** The conversation last open in the direct messages, to come back to. */
+  private lastDm: { base: string; id: string } | null = null;
+
+  /**
+   * Every server's direct messages, with the conversation last open there if nothing new came
+   * into it since. None is opened for you otherwise: that would mark it read before you chose to look.
+   */
+  openDms(): void {
+    const open = this.active;
+    const now = open && open.channel(open.activeChannel)?.kind === 'dm' ? open : null;
+    if (!now && this.lastDm) {
+      const { base, id } = this.lastDm;
+      const conn = this.servers.find((s) => s.base === base);
+      const dm = conn?.channel(id);
+      // Not if something new is in it: that would be read before you chose to look.
+      if (conn && dm?.kind === 'dm' && !conn.isUnread(dm)) {
+        this.selectServer(base);
+        conn.select(id);
+      }
+    }
+    this.dmView = true;
+  }
+
+  /** The direct messages follow the conversation in view (App.svelte). */
+  noteDm(conn: ServerConn, id: string): void {
+    this.lastDm = { base: conn.base, id };
+  }
+
+  /** Mentions waiting in direct messages, on every server. */
+  get dmMentions(): number {
+    return this.servers.reduce(
+      (sum, s) => sum + [...s.dmChannels, ...s.archivedDms].reduce((n, c) => n + (s.mentions[c.id] ?? 0), 0),
+      0,
+    );
+  }
+
+  get dmUnread(): boolean {
+    return this.servers.some((s) => s.dmChannels.some((c) => s.isUnread(c)));
   }
 
   /** On a narrow screen the member list is a drawer; on a wide one it folds away, and stays so (the settings keep it). */

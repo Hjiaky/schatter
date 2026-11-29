@@ -365,6 +365,8 @@ export class ServerConn {
   /** Notification level by scope (`server` or a channel id). */
   prefs = $state<Record<string, NotifyLevel>>({});
   activeChannel = $state<string | null>(null);
+  /** The text channel last open here: where the server's own view goes back to after a conversation. */
+  lastText: string | null = null;
   /** Most recently created invite code (response to `invite_create`). */
   lastInvite = $state<string | null>(null);
   /** Why the server would not make the invite that was asked for last. */
@@ -585,6 +587,16 @@ export class ServerConn {
 
   get hasUnread(): boolean {
     return this.channels.some((c) => this.isUnread(c));
+  }
+
+  /** Unread in the server's own channels; direct messages have their own place in the rail. */
+  get channelsUnread(): boolean {
+    return this.channels.some((c) => c.kind !== 'dm' && this.isUnread(c));
+  }
+
+  /** Unread messages that ping us in the server's own channels, not in direct messages. */
+  get channelMentions(): number {
+    return this.channels.reduce((sum, c) => sum + (c.kind === 'dm' ? 0 : (this.mentions[c.id] ?? 0)), 0);
   }
 
   /** Unread messages that ping us, on the whole server. */
@@ -2503,6 +2515,7 @@ export class ServerConn {
     const ch = this.channel(channelId);
     if (!ch || ch.kind === 'voice') return;
     this.activeChannel = channelId;
+    if (ch.kind === 'text') this.lastText = channelId;
     this.ensureHistory(channelId);
     if (this.hooks.isViewing(this, channelId)) this.markRead(channelId);
   }

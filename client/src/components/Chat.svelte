@@ -707,15 +707,17 @@
     {#if channel.topic}<span class="topic selectable" data-testid="topic">{channel.topic}</span>{/if}
   </h1>
   {#if channel.kind !== 'voice'}<GameMenu {conn} {channel} />{/if}
-  <button
-    class="icon-btn members-toggle"
-    aria-label={t('chat.members.toggle')}
-    title={t('chat.members')}
-    data-testid="toggle-members"
-    onclick={() => app.toggleMembers()}
-  >
-    <Icon name="users" />
-  </button>
+  {#if !dm}
+    <button
+      class="icon-btn members-toggle"
+      aria-label={t('chat.members.toggle')}
+      title={t('chat.members')}
+      data-testid="toggle-members"
+      onclick={() => app.toggleMembers()}
+    >
+      <Icon name="users" />
+    </button>
+  {/if}
 </header>
 
 <ScreenStage />
