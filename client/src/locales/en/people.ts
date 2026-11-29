@@ -38,7 +38,7 @@ export default {
   'people.voiceKick': 'Disconnect from voice',
   'people.endTimeout': 'End timeout',
   'people.timeOut': 'Time out…',
-  'people.kick': 'Kick…',
+  'people.kick': 'Kick from server…',
   'people.ban': 'Ban…',
 
   'people.poke': 'Poke',

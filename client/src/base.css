@@ -21,6 +21,20 @@ body {
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
   overscroll-behavior: none;
+  /* The interface is not text to select (#74): names, labels, buttons and headings stay
+     put under a dragging pointer. What people wrote, and what they type, opts back in. */
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Text that is read or copied rather than pressed: message bodies, and the few values
+   (a hash, a topic) someone may want to paste elsewhere. */
+.selectable,
+input,
+textarea,
+[contenteditable]:not([contenteditable='false']) {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 button,

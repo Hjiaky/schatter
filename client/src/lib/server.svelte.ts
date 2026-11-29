@@ -46,8 +46,11 @@ import {
   type Storage,
   type VoiceState,
 } from './protocol';
-import { parseMetaFiles, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
+import { filesLabel, parseMetaFiles, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
+import { snippet } from './inbox';
+import { plainText } from './markup';
 import { forgetJson, formatBytes, loadJson, randomHex, saveJson, ulid } from './util';
+import { CONNECT_TIMEOUT_MS, RETRY_LIMIT, nextRetry } from './retry';
 import { t, tn } from './i18n.svelte';
 
 export interface UiMessage extends Message {
@@ -266,6 +269,12 @@ export interface ConnHooks {
   onTableData(conn: ServerConn, id: string, from: string, data: Uint8Array): void;
   /** The server refused something about a table of ours. */
   onTableError(conn: ServerConn, id: string, message: string): void;
+  /** Someone else gave a reaction to a message of ours, or took one back; checked against their signature. */
+  onReactionToMine(conn: ServerConn, r: ReactionToMine): void;
+  /** A channel was read up to its newest message, here or on another device. */
+  onChannelRead(conn: ServerConn, channelId: string): void;
+  /** A message was deleted. */
+  onMessageGone(conn: ServerConn, channelId: string, id: string): void;
   /** Whether photos lose their location data before an upload. */
   stripLocation(): boolean;
 }
@@ -278,6 +287,23 @@ export interface Poke {
   /** When it arrived here. */
   at: number;
 }
+
+/** A reaction to a message of ours, by someone else. */
+export interface ReactionToMine {
+  channel: string;
+  id: string;
+  user: string;
+  emoji: string;
+  on: boolean;
+  /** A few words of the message. */
+  text: string;
+}
+
+/**
+ * Messages of ours remembered, by server, so that a reaction to one is known as such while its
+ * channel is not loaded, also after a reload. An older one gives way to a newer.
+ */
+const MINE_MAX = 500;
 
 /** Pokes shown at once; an older one gives way to a newer. */
 const MAX_POKES_SHOWN = 4;
@@ -325,7 +351,11 @@ export class ServerConn {
   readonly host: string;
 
   status = $state<ConnStatus>('offline');
-  /** Why the status is `error` or `needs_invite`, for the person. `offline` has no reason: it is being tried again. */
+  /**
+   * Why the status is `error` or `needs_invite`, for the person. `offline` has no reason: it is
+   * being tried again. A server that could not be reached `RETRY_LIMIT` times in a row is an
+   * `error` with the code `unreachable`: it is not tried again until the person asks.
+   */
   error = $state<string | null>(null);
   errorCode = $state<string | null>(null);
   /** Transient, non-fatal error from the server (shown as a toast). */
@@ -360,6 +390,8 @@ export class ServerConn {
   /** Notification level by scope (`server` or a channel id). */
   prefs = $state<Record<string, NotifyLevel>>({});
   activeChannel = $state<string | null>(null);
+  /** The text channel last open here: where the server's own view goes back to after a conversation. */
+  lastText: string | null = null;
   /** Most recently created invite code (response to `invite_create`). */
   lastInvite = $state<string | null>(null);
   /** Why the server would not make the invite that was asked for last. */
@@ -404,8 +436,12 @@ export class ServerConn {
    * id: it is what the address is pinned to and what every signature we make or check is bound to.
    */
   private provenId: string | null = null;
-  private retry = 0;
+  /** Attempts in a row that did not reach the server; the next one waits longer (retry.ts). */
+  failures = $state(0);
+  readonly retryLimit = RETRY_LIMIT;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** Ends an attempt that has not been let in after `CONNECT_TIMEOUT_MS`. */
+  private attemptTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
   /** Pieces of ephemeral files on their way in, by message and file. Not reactive: they can be megabytes. */
   private ephParts = new Map<string, Uint8Array[][]>();
@@ -426,6 +462,10 @@ export class ServerConn {
   /** Answers to that, waiting for their signature to be checked. */
   private previewChecks: Message[] = [];
   private jumpTarget: string | null = null;
+  /** Messages of ours, the one remembered first first; see `MINE_MAX`. Loaded for one server and identity. */
+  private mine = new Map<string, { channel: string; text: string }>();
+  private mineFor = '';
+  private mineTimer: ReturnType<typeof setTimeout> | null = null;
   private verifyQueue: { channel: string; id: string }[] = [];
   private verifyScheduled = false;
   private sendTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -578,6 +618,16 @@ export class ServerConn {
     return this.channels.some((c) => this.isUnread(c));
   }
 
+  /** Unread in the server's own channels; direct messages have their own place in the rail. */
+  get channelsUnread(): boolean {
+    return this.channels.some((c) => c.kind !== 'dm' && this.isUnread(c));
+  }
+
+  /** Unread messages that ping us in the server's own channels, not in direct messages. */
+  get channelMentions(): number {
+    return this.channels.reduce((sum, c) => sum + (c.kind === 'dm' ? 0 : (this.mentions[c.id] ?? 0)), 0);
+  }
+
   /** Unread messages that ping us, on the whole server. */
   get mentionTotal(): number {
     return Object.values(this.mentions).reduce((a, b) => a + b, 0);
@@ -670,6 +720,14 @@ export class ServerConn {
       return;
     }
     this.ws = ws;
+    // A host that swallows the connection would leave it `connecting` for minutes: it counts as
+    // an attempt that failed, like one refused.
+    this.attemptTimer = setTimeout(() => {
+      this.attemptTimer = null;
+      if (this.ws !== ws || this.phase === 'ready') return;
+      this.closeSocket();
+      this.onClosed();
+    }, CONNECT_TIMEOUT_MS);
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.clientNonce = randomHex(32);
@@ -698,7 +756,7 @@ export class ServerConn {
 
   /** Reconnect right away, clearing a fatal state. */
   reconnect(): void {
-    this.retry = 0;
+    this.failures = 0;
     this.error = null;
     this.errorCode = null;
     this.connect();
@@ -728,6 +786,7 @@ export class ServerConn {
   }
 
   private closeSocket(): void {
+    this.clearAttemptTimer();
     const ws = this.ws;
     this.ws = null;
     if (ws) {
@@ -745,7 +804,13 @@ export class ServerConn {
     this.timer = null;
   }
 
+  private clearAttemptTimer(): void {
+    if (this.attemptTimer) clearTimeout(this.attemptTimer);
+    this.attemptTimer = null;
+  }
+
   private onClosed(): void {
+    this.clearAttemptTimer();
     // Whatever was asked for on this connection and not answered will not be.
     this.tables.clear();
     this.invitePending = null;
@@ -758,9 +823,15 @@ export class ServerConn {
     this.ephBrokeOff();
     if (wasReady) this.hooks.onDisconnected(this);
     if (this.disposed || this.status === 'needs_invite' || this.status === 'error') return;
+    // A connection that was in counts from the start again: `onReady` set `failures` to 0.
+    this.failures = Math.min(this.failures + 1, RETRY_LIMIT);
+    const delay = nextRetry(this.failures);
+    if (delay === null) {
+      // Given up: said so, and left to the person (try again, or remove it from the list).
+      this.fatal('unreachable', t('core.conn.unreachable', { name: this.name }));
+      return;
+    }
     this.status = 'offline';
-    const delay = Math.min(30000, 1000 * 2 ** this.retry) * (0.75 + Math.random() * 0.5);
-    this.retry = Math.min(this.retry + 1, 6);
     this.timer = setTimeout(() => this.connect(), delay);
   }
 
@@ -898,7 +969,10 @@ export class ServerConn {
         break;
       case 'read': {
         if (msg.seq > (this.lastRead[msg.channel] ?? -1)) this.lastRead[msg.channel] = msg.seq;
-        if (msg.seq >= (this.channel(msg.channel)?.last_seq ?? 0)) this.mentions[msg.channel] = 0;
+        if (msg.seq >= (this.channel(msg.channel)?.last_seq ?? 0)) {
+          this.mentions[msg.channel] = 0;
+          this.hooks.onChannelRead(this, msg.channel);
+        }
         break;
       }
       case 'notify':
@@ -919,6 +993,11 @@ export class ServerConn {
         break;
       case 'edited': {
         const item = this.logs[msg.channel]?.items.find((x) => x.id === msg.id);
+        const ours = this.mine.get(msg.id);
+        if (ours && ours.channel === msg.channel) {
+          ours.text = this.wordsOf(msg.content, msg.meta);
+          this.saveMineSoon();
+        }
         if (item) {
           item.content = msg.content;
           item.meta = msg.meta;
@@ -946,6 +1025,7 @@ export class ServerConn {
         const payload = reactPayload(serverId, msg.channel, msg.id, msg.ts, msg.on, msg.emoji);
         if (!verify(msg.user, payload, msg.sig)) break;
         const item = this.logs[msg.channel]?.items.find((x) => x.id === msg.id);
+        this.reactedToMine(msg, item);
         if (!item) break;
         if (this.reactJob?.id === msg.id) this.reactJob.live.push({ user: msg.user, emoji: msg.emoji, on: msg.on });
         // Where the server asserted nothing, the list is made of what we check ourselves.
@@ -999,6 +1079,8 @@ export class ServerConn {
         if (log) log.items = log.items.filter((x) => x.id !== msg.id);
         if (this.reactJob?.id === msg.id) this.reactJob.gone = true;
         if (msg.id in this.previews) this.previews[msg.id] = null;
+        if (this.mine.delete(msg.id)) this.saveMineSoon();
+        this.hooks.onMessageGone(this, msg.channel, msg.id);
         // Its files went with it.
         this.refreshFiles(msg.channel);
         break;
@@ -1295,7 +1377,8 @@ export class ServerConn {
     const proven = this.provenId;
     if (!this.sameServer(msg.server) || proven === null) return;
     this.phase = 'ready';
-    this.retry = 0;
+    this.clearAttemptTimer();
+    this.failures = 0;
     this.error = null;
     this.errorCode = null;
     this.invite = undefined;
@@ -1428,6 +1511,7 @@ export class ServerConn {
 
   private toUi(m: Message, verified: boolean | null = null): UiMessage {
     this.wantName(m.author);
+    this.noteMine(m);
     const meta = decodeMeta(m.meta);
     // `here` only pinged those online then, which history knows and we do not.
     const ping = m.ping || (m.author !== this.me?.id && (!!meta.all || !!meta.at?.includes(this.me?.id ?? '')));
@@ -1471,6 +1555,7 @@ export class ServerConn {
   }
 
   private onMessage(m: Message): void {
+    this.noteMine(m);
     const ch = this.channels.find((c) => c.id === m.channel);
     if (ch && m.seq > ch.last_seq) ch.last_seq = m.seq;
 
@@ -1500,6 +1585,69 @@ export class ServerConn {
       if (ping) this.mentions[m.channel] = (this.mentions[m.channel] ?? 0) + 1;
       this.hooks.onUnseen(this, m, ping);
     }
+  }
+
+  /** A few words of a message, for a list: what it says, or the files it carries. */
+  wordsOf(content: string, meta: string | undefined): string {
+    return snippet(content ? plainText(content, (id) => this.memberName(id)) : filesLabel(meta, (n) => tn('files.count', n)));
+  }
+
+  /** What is remembered of our messages belongs to one server and one identity. */
+  private get mineKey(): string {
+    return `schatter.mine.${this.info?.id ?? this.base}`;
+  }
+
+  private loadMine(): void {
+    const me = this.me?.id;
+    if (!me || this.mineFor === `${this.mineKey} ${me}`) return;
+    this.mineFor = `${this.mineKey} ${me}`;
+    this.mine.clear();
+    const stored = loadJson<{ user?: unknown; items?: unknown } | null>(this.mineKey, null);
+    if (!stored || typeof stored !== 'object' || stored.user !== me || !Array.isArray(stored.items)) return;
+    for (const x of stored.items.slice(-MINE_MAX)) {
+      if (!Array.isArray(x) || x.length !== 3 || !x.every((v) => typeof v === 'string')) continue;
+      const [id, channel, text] = x as string[];
+      if (id.length > 128 || channel.length > 128 || text.length > 1000) continue;
+      this.mine.set(id, { channel, text: snippet(text) });
+    }
+  }
+
+  /** A message of ours, from any of our devices, sent now or loaded with history. */
+  private noteMine(m: Message): void {
+    if (!this.me || m.author !== this.me.id || typeof m.id !== 'string') return;
+    this.loadMine();
+    if (this.mine.has(m.id)) return;
+    this.mine.set(m.id, { channel: m.channel, text: this.wordsOf(m.content, m.meta) });
+    for (const id of this.mine.keys()) {
+      if (this.mine.size <= MINE_MAX) break;
+      this.mine.delete(id);
+    }
+    this.saveMineSoon();
+  }
+
+  /** Written once for a burst: history brings many at once. */
+  private saveMineSoon(): void {
+    if (this.mineTimer) return;
+    const key = this.mineKey;
+    const user = this.me?.id;
+    this.mineTimer = setTimeout(() => {
+      this.mineTimer = null;
+      if (this.mineFor !== `${key} ${user}`) return;
+      saveJson(key, { user, items: [...this.mine].map(([id, m]) => [id, m.channel, m.text]) });
+    }, 1000);
+  }
+
+  /** A checked reaction: whether it is someone else's to a message of ours, and if so, say so. */
+  private reactedToMine(r: Extract<ServerMsg, { t: 'reaction' }>, item: UiMessage | undefined): void {
+    const me = this.me?.id;
+    if (!me || r.user === me || this.blocked.includes(r.user)) return;
+    if (typeof r.emoji !== 'string' || typeof r.on !== 'boolean') return;
+    this.loadMine();
+    const known = this.mine.get(r.id);
+    // The server names the channel; a message we know of in another one is not this one.
+    if (item ? item.author !== me : !known || known.channel !== r.channel) return;
+    const text = item ? this.wordsOf(item.content, item.meta) : (known?.text ?? '');
+    this.hooks.onReactionToMine(this, { channel: r.channel, id: r.id, user: r.user, emoji: r.emoji, on: r.on, text });
   }
 
   /** Whether a message that just arrived mentions us. */
@@ -2449,6 +2597,7 @@ export class ServerConn {
     const ch = this.channel(channelId);
     if (!ch) return;
     this.mentions[channelId] = 0;
+    this.hooks.onChannelRead(this, channelId);
     if (this.ephUnseen[channelId]) delete this.ephUnseen[channelId];
     if ((this.lastRead[channelId] ?? -1) >= ch.last_seq) return;
     this.lastRead[channelId] = ch.last_seq;
@@ -2472,6 +2621,7 @@ export class ServerConn {
     const ch = this.channel(channelId);
     if (!ch || ch.kind === 'voice') return;
     this.activeChannel = channelId;
+    if (ch.kind === 'text') this.lastText = channelId;
     this.ensureHistory(channelId);
     if (this.hooks.isViewing(this, channelId)) this.markRead(channelId);
   }

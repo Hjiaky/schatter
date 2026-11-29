@@ -97,16 +97,7 @@
   }
 
   function confirmRemove() {
-    if (!conn) return;
-    const target = conn;
-    app.dialog = {
-      kind: 'confirm',
-      title: t('sidebar.confirm.removeTitle', { name: target.name }),
-      body: t('sidebar.confirm.removeBody'),
-      action: t('common.remove'),
-      danger: true,
-      run: () => app.removeServer(target.base),
-    };
+    if (conn) app.askRemove(conn);
   }
 </script>
 
@@ -145,12 +136,16 @@
       {#if !folded}
         {#each list as c (c.id)}
           {@const name = on.channelLabel(c)}
-          <div class="row" class:active={c.id === on.activeChannel} class:unread={on.isUnread(c)}>
+          {@const open = on === app.active && c.id === on.activeChannel}
+          <div class="row" class:active={open} class:unread={on.isUnread(c)}>
             <button
               class="channel"
               data-testid="dm-{c.peer}"
-              aria-current={c.id === on.activeChannel ? 'page' : undefined}
-              onclick={() => app.selectChannel(on, c.id)}
+              aria-current={open ? 'page' : undefined}
+              onclick={() => {
+                app.selectServer(on.base);
+                app.selectChannel(on, c.id);
+              }}
             >
               <Avatar id={c.peer ?? ''} {name} size={20} src={on.avatarOf(c.peer ?? '')} />
               <span class="truncate">{name}</span>
@@ -180,7 +175,9 @@
 
 <div class="sidebar">
   <header>
-    {#if conn}
+    {#if app.dmView}
+      <span class="title static" data-testid="dms-title">{t('sidebar.section.directMessages')}</span>
+    {:else if conn}
       <button
         class="title"
         aria-haspopup="menu"
@@ -290,7 +287,7 @@
     {/if}
   </header>
 
-  {#if conn?.iconUrl}
+  {#if !app.dmView && conn?.iconUrl}
     {@const folded = app.settings.data.bannerFolded}
     <!-- As wide as the list; its height follows from the picture's own shape. -->
     <button
@@ -313,9 +310,19 @@
   {/if}
 
   <div class="channels scroll">
-    {#if conn && ready}
-      {@render dmSection(conn, 'dms', conn.dmChannels)}
-      {@render dmSection(conn, 'archive', conn.archivedDms)}
+    {#if app.dmView}
+      <!-- Every server's conversations; under the server's name once there is more than one with any. -->
+      {@const withDms = app.servers.filter((s) => s.status === 'ready' && (s.dmChannels.length || s.archivedDms.length))}
+      {#each withDms as on (on.base)}
+        {#if withDms.length > 1}
+          <div class="server-label truncate" data-testid="dms-server-{on.host}">{on.name}</div>
+        {/if}
+        {@render dmSection(on, 'dms', on.dmChannels)}
+        {@render dmSection(on, 'archive', on.archivedDms)}
+      {:else}
+        <p class="hint empty" data-testid="dms-empty">{t('sidebar.dm.none')}</p>
+      {/each}
+    {:else if conn && ready}
       <section aria-label={t('sidebar.section.textChannels')}>
         <div class="section-head">
           <span class="label">{t('sidebar.section.text')}</span>
@@ -784,6 +791,18 @@
     justify-content: space-between;
     height: var(--h-icon);
     padding-left: var(--s2);
+  }
+
+  /* In the direct messages, which server the conversations below are on. */
+  .server-label {
+    padding: var(--s3) var(--s2) var(--s1);
+    font-size: var(--fs-s);
+    font-weight: var(--w-strong);
+    color: var(--text-2);
+  }
+
+  .empty {
+    padding: var(--s2);
   }
 
   /* The head of a list that folds: the whole line is the control. */

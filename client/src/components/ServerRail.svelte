@@ -6,25 +6,42 @@
 </script>
 
 <nav class="rail scroll" aria-label={t('sidebar.rail.servers')}>
+  <button
+    class="server dms"
+    class:active={app.dmView}
+    title={t('sidebar.section.directMessages')}
+    aria-label={t('sidebar.section.directMessages')}
+    aria-current={app.dmView ? 'true' : undefined}
+    data-testid="rail-dms"
+    onclick={() => app.openDms()}
+  >
+    <Icon name="chat" />
+    {#if app.dmMentions > 0}
+      <span class="count rides" aria-label={tn('sidebar.mentions', app.dmMentions)}>{app.dmMentions}</span>
+    {:else if app.dmUnread && !app.dmView}
+      <span class="dot" aria-label={t('sidebar.rail.unread')}></span>
+    {/if}
+  </button>
+  <span class="rule" aria-hidden="true"></span>
   {#each app.servers as s (s.base)}
     <button
       class="server"
-      class:active={s.base === app.activeBase}
+      class:active={!app.dmView && s.base === app.activeBase}
       class:away={s.status !== 'ready'}
       title={s.name}
       aria-label={s.name}
-      aria-current={s.base === app.activeBase ? 'true' : undefined}
+      aria-current={!app.dmView && s.base === app.activeBase ? 'true' : undefined}
       data-testid="server-{s.host}"
-      onclick={() => app.selectServer(s.base)}
+      onclick={() => app.openServer(s.base)}
     >
       {#if s.iconUrl}
         <img class="icon" src={s.iconUrl} alt="" draggable="false" />
       {:else}
         <span class="glyph">{initials(s.name)}</span>
       {/if}
-      {#if s.mentionTotal > 0}
-        <span class="count rides" aria-label={tn('sidebar.mentions', s.mentionTotal)}>{s.mentionTotal}</span>
-      {:else if s.hasUnread && s.base !== app.activeBase}
+      {#if s.channelMentions > 0}
+        <span class="count rides" aria-label={tn('sidebar.mentions', s.channelMentions)}>{s.channelMentions}</span>
+      {:else if s.channelsUnread && (app.dmView || s.base !== app.activeBase)}
         <span class="dot" aria-label={t('sidebar.rail.unread')}></span>
       {/if}
     </button>
@@ -107,6 +124,15 @@
   .server.add:hover {
     background: var(--fill);
     color: var(--text);
+  }
+
+  /* Between the conversations and the servers. */
+  .rule {
+    flex: none;
+    width: 24px;
+    height: 2px;
+    border-radius: var(--radius-xs);
+    background: var(--fill);
   }
 
   .glyph {

@@ -25,6 +25,8 @@ const de: Record<keyof typeof en, string> = {
   // Sections and channels.
   'sidebar.section.directMessages': 'Direktnachrichten',
   'sidebar.section.archived': 'Archiviert',
+  'sidebar.dm.none': 'Noch keine Direktnachrichten. Öffne eine über das Menü eines Mitglieds.',
+  'sidebar.dm.pick': 'Wähle links eine Unterhaltung.',
   'sidebar.section.archivedDms': 'Archivierte Direktnachrichten',
   'sidebar.dm.archive': 'Unterhaltung mit {name} archivieren',
   'sidebar.dm.archiveShort': 'Archivieren',
@@ -99,7 +101,7 @@ const de: Record<keyof typeof en, string> = {
   'sidebar.conn.join': 'Beitreten',
   'sidebar.conn.trustIdentity': 'Der neuen Identität vertrauen',
   'sidebar.conn.tryAgain': 'Erneut versuchen',
-  'sidebar.conn.offline': '{name} ist nicht erreichbar. Neue Versuche laufen im Hintergrund.',
+  'sidebar.conn.offline': '{name} ist nicht erreichbar. Neuer Versuch läuft (Versuch {tries} von {limit}).',
   'sidebar.conn.tryNow': 'Jetzt versuchen',
   'sidebar.conn.noChannels': 'Hier gibt es noch keine Textkanäle.',
   'sidebar.conn.connecting': 'Verbindung zu {name} wird hergestellt',
