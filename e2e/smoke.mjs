@@ -163,6 +163,42 @@ try {
   if ((await formatted.locator('b').count()) !== 0) throw new Error('message text became markup');
   step('formatting is shown; markup in a message stays text');
 
+  const copied = await gus.evaluate(() => {
+    const texts = [...document.querySelectorAll('[data-testid="message"] .text')];
+    const copy = () => {
+      const data = new DataTransfer();
+      document.querySelector('[role="log"]').querySelector('.text').dispatchEvent(
+        new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }),
+      );
+      return data.getData('text/plain');
+    };
+    const range = document.createRange();
+    range.setStart(texts[0], 0);
+    range.setEnd(texts[2], texts[2].childNodes.length);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    const many = copy();
+    // A part of one message's text is left to the browser.
+    const walker = document.createTreeWalker(texts[0], NodeFilter.SHOW_TEXT, (n) => (n.nodeValue.length > 7 ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP));
+    const word = walker.nextNode();
+    getSelection().setBaseAndExtent(word, 0, word, 7);
+    const one = copy();
+    getSelection().removeAllRanges();
+    const style = (el) => getComputedStyle(el).userSelect;
+    return {
+      many,
+      one,
+      chrome: [document.querySelector('[data-testid="channel-title"]'), document.querySelector('.meta .author'), document.querySelector('[data-testid="composer"]')].map(style),
+      text: style(texts[0]),
+    };
+  });
+  const lines = copied.many.split('\n');
+  const want = [/^Olivia \(.+\): Morning\. The water is calm today\.$/, /^Gus \(.+\): Then let us not disturb it\.$/, /^Olivia \(.+\): Some bold words, code and <b>no markup<\/b>\.$/];
+  if (lines.length !== 3 || !want.every((re, i) => re.test(lines[i]))) throw new Error(`copied messages read ${JSON.stringify(copied.many)}`);
+  if (copied.one !== '') throw new Error(`a part of one message was not left to the browser: ${JSON.stringify(copied.one)}`);
+  if (copied.chrome.join() !== 'none,none,text' || copied.text !== 'text') throw new Error(`selectable: ${JSON.stringify(copied)}`);
+  step('messages copy as "Name (time): text", one line each; names and labels cannot be selected');
+
   await formatted.hover();
   await formatted.getByTestId('message-reply').click();
   await gus.getByTestId('replying').waitFor();

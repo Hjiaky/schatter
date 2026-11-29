@@ -840,7 +840,7 @@
             </p>
             <p class="hint">
               <!-- i18n-check: an algorithm's name, the same in every language -->
-              <Term tip={t('settings.about.hashTip')}>SHA-256</Term>: <code class="hash">{offer.sha256}</code>
+              <Term tip={t('settings.about.hashTip')}>SHA-256</Term>: <code class="hash selectable">{offer.sha256}</code>
             </p>
           </section>
         {/if}
