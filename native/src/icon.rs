@@ -163,6 +163,38 @@ fn pixels() -> Option<Vec<u32>> {
     Some(out)
 }
 
+/// Whether a window can be seen through on this desktop at all (Clear
+/// glass). Under Wayland every window is put together by the desktop,
+/// and so on Windows. Under X11 only where a compositing manager runs (it
+/// holds `_NET_WM_CM_S<screen>`): without one, what should show through
+/// is black.
+pub fn see_through() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
+            return true;
+        }
+        use x11rb::protocol::xproto::ConnectionExt;
+        let composed = || -> Option<bool> {
+            let (conn, screen) = x11rb::connect(None).ok()?;
+            let name = format!("_NET_WM_CM_S{screen}");
+            let atom = conn
+                .intern_atom(false, name.as_bytes())
+                .ok()?
+                .reply()
+                .ok()?
+                .atom;
+            let owner = conn.get_selection_owner(atom).ok()?.reply().ok()?.owner;
+            Some(owner != x11rb::NONE)
+        };
+        composed().unwrap_or(false)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;

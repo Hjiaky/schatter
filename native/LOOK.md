@@ -98,11 +98,12 @@ or does something the web client cannot:
     mint, lilac, a small sun) and panes hardly smoked. What floats is a
     lens: it blurs what is under it only a little, bends it along its
     edge and has light on its rim (the lens is drawn once the float has
-    come in; while it fades in it is a pane). Where the desktop hands
-    over what is behind the window (Windows 11; Wayland with a blur
-    protocol), the lights are left out and the desktop shows through the
-    whole window, blurred, from the next start after the theme was chosen;
-    the settings say so while it does not.
+    come in; while it fades in it is a pane). From the next start
+    after the theme was chosen, the lights are left out and what is
+    behind the window shows through all of it: blurred where the desktop
+    can do that (Windows 11; Wayland with a blur protocol), as it is and
+    under more smoke elsewhere (seen in Sway). The settings say so while
+    it does not.
   - *Liquid metal*: dark steel with a silver accent. The rail is a slab
     of metal that flows slowly; a rim of chrome runs round dialogs, menus
     and cards, round the server in view and round the button that goes on

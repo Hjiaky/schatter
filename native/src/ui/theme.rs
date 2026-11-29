@@ -519,19 +519,22 @@ impl Theme {
 }
 
 impl Theme {
-    /// This theme where the desktop shows what is behind the window
-    /// (blurred, as the desktop does it): Clear glass stands on a little
-    /// smoke instead of its lights. Any other theme is as it was.
-    pub fn seen_through(self) -> Self {
+    /// This theme where what is behind the window shows through it:
+    /// Clear glass stands on smoke instead of its lights. `blurred`:
+    /// whether the desktop blurs what is behind; where it does not, there
+    /// is more smoke, since writing has to read over other windows as
+    /// they are. Any other theme is as it was.
+    pub fn seen_through(self, blurred: bool) -> Self {
         if self.material != Material::Clear {
             return self;
         }
         Self {
-            // Windows tints what it hands over; a Wayland desktop does not.
-            ground: rgba(if cfg!(windows) {
-                0x0a102433
-            } else {
-                0x0a102473
+            ground: rgba(match (blurred, cfg!(windows)) {
+                // Windows tints what it hands over; a Wayland desktop
+                // does not.
+                (true, true) => 0x0a102433,
+                (true, false) => 0x0a102473,
+                (false, _) => 0x080c1c8c,
             }),
             through: true,
             ..self
@@ -539,11 +542,13 @@ impl Theme {
     }
 }
 
-/// What the desktop is asked to put behind the window for a theme: for
-/// Clear glass what is behind the window, blurred (Windows 11's acrylic;
-/// the blur of a Wayland desktop that has one), else nothing. The window
-/// gets it only if it was made to be seen through (`main.rs`), and where
-/// the desktop cannot, the theme keeps its lights.
+/// What the desktop is asked to do with what is behind the window for a
+/// theme: for Clear glass to blur it (Windows 11's acrylic; the blur of a
+/// Wayland desktop that has one), else nothing. It is asked only of a
+/// desktop that says it can (`Client::backdrop_wanted`): asked of one
+/// that cannot, Rune makes the window solid, where without the asking
+/// what is behind shows through as it is. The window has to have been
+/// made to be seen through (`main.rs`).
 pub fn backdrop_for(theme: &str, clear: bool) -> WindowBackdrop {
     if theme != "glass-clear" || !clear {
         WindowBackdrop::None
@@ -856,8 +861,11 @@ mod tests {
                 theme: id.into(),
                 accent: None,
             };
-            let made = Theme::new(&look, true).seen_through();
+            let made = Theme::new(&look, true).seen_through(true);
             assert_eq!(made.through, id == "glass-clear", "{id}");
+            // Not blurred, there is more smoke to read on.
+            let plain = Theme::new(&look, true).seen_through(false);
+            assert!(plain.ground.a >= made.ground.a, "{id}");
             assert_eq!(
                 backdrop_for(id, true).is_active(),
                 id == "glass-clear",

@@ -668,13 +668,17 @@ versions the server does not (`native/README.md`). It runs on Linux
   still and asks for no frame. With metal the window draws on while it
   flows, which it does only while the window is in front and the system
   does not ask for less motion.
-- **Clear glass shows what is behind the window** where the desktop hands
-  it over, blurred: Windows 11 (acrylic) and a Wayland desktop with a blur
-  protocol; not X11, where the theme keeps its own lights, as it does
-  wherever the desktop refuses. A window has to be made for it, so only a
-  program started with that theme has such a window (`main.rs`); every
-  other start makes the window it always made. What the desktop grants is
-  read from Rune at every frame, never assumed.
+- **Clear glass shows what is behind the window.** A window has to be
+  made for it, so only a program started with that theme has such a
+  window (`main.rs`); every other start makes the window it always made.
+  Where the desktop says it can blur what is behind (Windows 11's acrylic,
+  a Wayland desktop with a blur protocol), it is asked to; where it does
+  not say so it is not asked, since Rune makes a window solid whose
+  desktop was asked and could not, and what is behind then shows as it
+  is, under more smoke (any other Wayland desktop, X11 with a compositor).
+  Whether the surface lets anything through, and whether the blur came,
+  is read from Rune at every frame, never assumed; where neither holds,
+  the theme keeps its own lights.
 - **One thread owns the connections.** The window sends it commands and is
   sent frames and statuses; it never waits for the network. Each server
   has a connection of its own, a task that reads it, and a number that
