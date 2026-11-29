@@ -1,5 +1,5 @@
 import { i18n, t, type Key } from './i18n.svelte';
-import { type Accent, THEMES } from './themes';
+import { type Accent, THEMES, cleanAccent } from './themes';
 import { forgetJson, loadJson, saveJson } from './util';
 
 const KEY = 'schatter.settings';
@@ -178,11 +178,8 @@ function load(): SettingsData {
   data.shareSound = Array.isArray(sound) ? sound.filter((n): n is string => typeof n === 'string').slice(0, 64) : null;
   // A theme this version does not have (a newer one was here before): the system decides.
   if (!THEMES.some((t) => t.id === data.theme)) data.theme = 'system';
-  const a = data.accent as Partial<Accent> | null;
-  data.accent =
-    a && typeof a === 'object' && Number.isFinite(a.hue) && Number.isFinite(a.chroma)
-      ? { hue: Number(a.hue), chroma: Number(a.chroma) }
-      : null;
+  // An accent written by hand or by another version: brought onto the circle and into range, or none.
+  data.accent = cleanAccent(data.accent);
   // The words are there before anything is drawn. A language this version does not have follows the system.
   i18n.use(data.language);
   data.language = i18n.choice;

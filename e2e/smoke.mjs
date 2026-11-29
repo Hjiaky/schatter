@@ -1677,6 +1677,10 @@ try {
   const themeHue = await hue(kit);
   await kit.getByTestId('accent-own').check();
   if (Math.abs((await hue(kit)) - themeHue) > 1) throw new Error(`an own accent started at hue ${await hue(kit)}, the theme's is ${themeHue}`);
+  // A quick pick is worn as it is chosen; red is one of them.
+  await kit.getByTestId('accent-pick-red').click();
+  if ((await hue(kit)) !== '27') throw new Error(`picked red, the accent's hue is ${await hue(kit)}`);
+  if ((await kit.getByTestId('accent-pick-red').getAttribute('aria-pressed')) !== 'true') throw new Error('red was picked and is not shown as picked');
   await kit.getByTestId('accent-hue').fill('250');
   if ((await hue(kit)) !== '250') throw new Error(`the accent's hue is ${await hue(kit)}, the slider says 250`);
   await kit.getByTestId('accent-hue').scrollIntoViewIfNeeded();

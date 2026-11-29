@@ -9,13 +9,14 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { contrast, hex, oklch } from './color.mjs';
+import { runInNewContext } from 'node:vm';
+import { contrast, hex, inGamut, oklch } from './color.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const file = resolve(here, '../src/theme/themes.css');
 const listFile = resolve(here, '../src/lib/themes.ts');
 const scriptFile = resolve(here, '../public/theme.js');
-const table = process.argv.includes('--table');
+const printTable = process.argv.includes('--table');
 
 /** What a theme sets. `color-scheme` tells the browser which controls to draw. */
 export const TOKENS = [
@@ -52,6 +53,19 @@ const PAIRS = [
   ['--live', SURFACES, 3],
 ];
 
+/** Runs public/theme.js as a page would, without one, and hands back what it sets up. */
+export function runScript(script) {
+  const style = { setProperty() {}, removeProperty() {} };
+  const window = {
+    matchMedia: () => ({ matches: true, addEventListener() {} }),
+    localStorage: { getItem: () => null },
+    dispatchEvent() {},
+  };
+  const document = { documentElement: { setAttribute() {}, style } };
+  runInNewContext(script, { window, document, Event: class {} });
+  return window.schatterTheme;
+}
+
 /** Every block of the file: [{ name, decls: Map }]. */
 export function themes(css) {
   const bare = css.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -72,8 +86,8 @@ export function themes(css) {
   return out;
 }
 
-function check(theme, maxChroma) {
-  const strengths = [0, 0.25, 0.5, 0.75, 1].map((part) => +(part * maxChroma).toFixed(4));
+function check(theme, maxChroma, look) {
+  const strengths = Array.from({ length: 11 }, (_, i) => +((i / 10) * maxChroma).toFixed(4));
   const problems = [];
   const rows = [];
   const { decls } = theme;
@@ -92,17 +106,17 @@ function check(theme, maxChroma) {
   number('--accent-h');
   // A colour too strong for the screen is cut to what the screen can show,
   // channel by channel, as browsers do; contrast() measures what is left.
-  const colour = (name, hue, chroma) => {
-    if (name === '--accent') return oklch(l, chroma, hue);
-    if (name === '--accent-strong') return oklch(l + lift, chroma, hue);
+  const colour = (name, hue, chroma, at) => {
+    if (name === '--accent') return oklch(at.l, chroma, hue);
+    if (name === '--accent-strong') return oklch(at.l + lift, chroma, hue);
     const value = decls.get(name);
     const ref = /^var\((--[\w-]+)\)$/.exec(value);
-    if (ref) return colour(ref[1], hue, chroma);
+    if (ref) return colour(ref[1], hue, chroma, at);
     return hex(value);
   };
-  const measure = (fg, bg, least, hue, chroma = ownChroma) => {
+  const measure = (fg, bg, least, hue, chroma = ownChroma, at = { l }) => {
     try {
-      return contrast(colour(fg, hue, chroma), colour(bg, hue, chroma));
+      return contrast(colour(fg, hue, chroma, at), colour(bg, hue, chroma, at));
     } catch (e) {
       problems.push(`${fg} on ${bg}: ${e.message}`);
       return Infinity;
@@ -119,23 +133,40 @@ function check(theme, maxChroma) {
     }
   }
   // The accent may take any hue and any strength up to maxChroma that a person
-  // picks (settings, Appearance), so it has to hold at all of them.
-  const accentPairs = [
-    ...SURFACES.map((bg) => ['--accent', bg, 4.5]),
-    ['--on-accent', '--accent', 4.5],
-    ['--on-accent', '--accent-strong', 4.5],
-  ];
-  for (const [fg, bg, least] of accentPairs) {
-    let worst = Infinity;
-    let at = 0;
-    for (let hue = 0; hue < 360; hue += 2) {
+  // picks (settings, Appearance); theme.js works out how it is worn (`look`),
+  // and every one of those has to be readable and showable as it is.
+  if (look) {
+    const accentPairs = [
+      ...SURFACES.map((bg) => ['--accent', bg, 4.5]),
+      ['--on-accent', '--accent', 4.5],
+      ['--on-accent', '--accent-strong', 4.5],
+    ];
+    const worst = accentPairs.map(() => [Infinity, '']);
+    const id = theme.ids[0];
+    for (let hue = 0; hue < 360; hue++) {
       for (const chroma of [ownChroma, ...strengths]) {
-        const ratio = measure(fg, bg, least, hue, chroma);
-        if (ratio < worst) [worst, at] = [ratio, `hue ${hue}, strength ${chroma}`];
+        const worn = look(id, hue, chroma);
+        const at = `hue ${hue}, strength ${chroma}`;
+        if (!worn || ![worn.l, worn.c, worn.h].every(Number.isFinite)) {
+          problems.push(`theme.js wears nothing at ${at}`);
+          continue;
+        }
+        if (Math.abs(worn.h - hue) > 1e-9) problems.push(`theme.js turns ${at} to hue ${worn.h}`);
+        if (worn.c > chroma + 1e-9) problems.push(`theme.js makes ${at} stronger: ${worn.c}`);
+        if (!inGamut(oklch(worn.l, worn.c, worn.h)) || !inGamut(oklch(worn.l + lift, worn.c, worn.h)))
+          problems.push(`theme.js asks the screen for more than it shows at ${at}`);
+        const ownL = { l: worn.l };
+        accentPairs.forEach(([fg, bg, least], i) => {
+          const ratio = measure(fg, bg, least, worn.h, worn.c, ownL);
+          if (ratio < worst[i][0]) worst[i] = [ratio, at];
+        });
       }
     }
-    rows.push([fg, bg, measure(fg, bg, least, ownHue), least, worst, at]);
-    if (worst < least) problems.push(`${fg} on ${bg} is ${worst.toFixed(2)}:1 at ${at}; needs ${least}:1 with any accent`);
+    accentPairs.forEach(([fg, bg, least], i) => {
+      const [ratio, at] = worst[i];
+      rows.push([fg, bg, measure(fg, bg, least, ownHue), least, ratio, at]);
+      if (ratio < least) problems.push(`${fg} on ${bg} is ${ratio.toFixed(2)}:1 at ${at}; needs ${least}:1 with any accent`);
+    });
   }
   return { problems, rows };
 }
@@ -148,8 +179,51 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     failed++;
   };
 
-  const maxChroma = Number(/MAX_CHROMA = ([\d.]+)/.exec(readFileSync(scriptFile, 'utf8'))?.[1]);
+  const script = readFileSync(scriptFile, 'utf8');
+  const maxChroma = Number(/MAX_CHROMA = ([\d.]+)/.exec(script)?.[1]);
   if (!(maxChroma > 0)) fail('public/theme.js: no MAX_CHROMA found');
+  const offeredMax = Number(/ACCENT_MAX_CHROMA = ([\d.]+)/.exec(readFileSync(listFile, 'utf8'))?.[1]);
+  if (offeredMax !== maxChroma) fail(`lib/themes.ts: ACCENT_MAX_CHROMA is ${offeredMax}, theme.js says ${maxChroma}`);
+  const bridge = runScript(script);
+  const look = bridge?.accent;
+  if (typeof look !== 'function') fail('public/theme.js: window.schatterTheme.accent is missing');
+  // theme.js runs before the stylesheet is loaded, so it carries what it measures an accent
+  // against; it has to be what the stylesheet says.
+  const table = bridge?.themes ?? {};
+  for (const theme of all) {
+    const id = theme.ids[0];
+    const row = table[id];
+    const d = theme.decls;
+    const want = {
+      l: Number(d.get('--accent-l')),
+      lift: Number(d.get('--accent-lift')),
+      on: d.get('--on-accent'),
+      grounds: SURFACES.map((n) => d.get(n)),
+    };
+    if (!row) fail(`${id}: public/theme.js does not know this theme`);
+    else if (JSON.stringify(row) !== JSON.stringify(want))
+      fail(`${id}: public/theme.js has ${JSON.stringify(row)}, themes.css says ${JSON.stringify(want)}`);
+  }
+  for (const id of Object.keys(table)) if (!all.some((t) => t.ids.includes(id))) fail(`${id}: in public/theme.js, not in themes.css`);
+  // Settings written by hand or by another version reach theme.js before the app can clean them.
+  if (typeof look === 'function') {
+    const odd = [
+      ['neon', 130, 0.06],
+      ['moss-dark', -30, 5],
+      ['moss-dark', 1e9, -1],
+      ['moss-light', 720.5, 0.15],
+      ['moss-dark', NaN, 0.1],
+      ['moss-dark', 27, Infinity],
+      ['moss-dark', '27', '0.2'],
+      ['moss-dark', null, undefined],
+      ['moss-dark', {}, []],
+    ];
+    for (const [id, hue, chroma] of odd) {
+      const worn = look(id, hue, chroma);
+      const ok = worn && [worn.l, worn.c, worn.h].every(Number.isFinite) && worn.h >= 0 && worn.h < 360 && worn.c >= 0 && worn.c <= maxChroma;
+      if (!ok) fail(`public/theme.js: ${JSON.stringify([id, hue, chroma])} gives ${JSON.stringify(worn)}`);
+    }
+  }
 
   // One block per theme, and the same themes as the settings offer.
   const inCss = all.flatMap((t) => t.ids);
@@ -161,8 +235,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   for (const id of ['moss-dark', 'moss-light']) if (!inCss.includes(id)) fail(`${id}: the system setting needs this theme`);
 
   for (const theme of all) {
-    const { problems, rows } = check(theme, maxChroma || 0);
-    if (table) {
+    const { problems, rows } = check(theme, maxChroma || 0, typeof look === 'function' ? look : null);
+    if (printTable) {
       console.log(`\n${theme.name}`);
       for (const [fg, bg, ratio, least, worst, at] of rows) {
         const any = worst === undefined ? '' : `   any accent ≥ ${worst.toFixed(2)} (${at})`;
