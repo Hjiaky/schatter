@@ -121,6 +121,7 @@ const de: Record<keyof typeof en, string> = {
   'settings.messages.notify': 'Mich über neue Nachrichten benachrichtigen, solange dieses Fenster im Hintergrund ist',
   'settings.messages.denied': 'Der Browser hat Benachrichtigungen für diese Seite nicht erlaubt.',
   'settings.messages.preview': 'Den Inhalt der Nachricht in der Benachrichtigung zeigen',
+  'settings.messages.reactions': 'Auch benachrichtigen, wenn jemand auf eine meiner Nachrichten reagiert',
   'settings.messages.countHint':
     'Welche Nachrichten zählen (alle, nur Erwähnungen, keine), wird pro Server und pro Kanal gewählt: im Menü des Servers unter Benachrichtigungen. Dieser Schalter gilt nur für dieses Gerät.',
   'settings.messages.blink': 'Symbol in der Taskleiste blinken lassen',

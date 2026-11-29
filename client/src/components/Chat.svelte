@@ -24,6 +24,7 @@
   import { filesLabel } from '../lib/files';
   import { dayKey, formatDay, formatFull, formatTime, formatBytes } from '../lib/util';
   import EmojiPicker from './EmojiPicker.svelte';
+  import Inbox from './Inbox.svelte';
   import Rich from './Rich.svelte';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
@@ -706,6 +707,7 @@
     <span class="glyph">{dm ? '@' : '#'}</span>{conn.channelLabel(channel)}
     {#if channel.topic}<span class="topic selectable" data-testid="topic">{channel.topic}</span>{/if}
   </h1>
+  <Inbox />
   {#if channel.kind !== 'voice'}<GameMenu {conn} {channel} />{/if}
   {#if !dm}
     <button

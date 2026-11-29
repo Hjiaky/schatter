@@ -60,6 +60,8 @@ export interface SettingsData {
   notifyPreview: boolean;
   /** Which events make the taskbar icon (in a browser, the tab's title) blink while the window is away. */
   attention: AttentionPrefs;
+  /** Also a system notification when someone reacts to a message of ours; the bell lists them either way. */
+  notifyReactions: boolean;
   /** The microphone is muted on joining a voice channel. */
   joinMuted: boolean;
   /** Per-user playback volume 0..`MAX_VOLUME`, keyed by user id. */
@@ -113,6 +115,7 @@ const defaults: SettingsData = {
   notifications: false,
   notifyPreview: true,
   attention: { ...ATTENTION_DEFAULTS },
+  notifyReactions: false,
   joinMuted: false,
   volumes: {},
   screenRes: '1080',

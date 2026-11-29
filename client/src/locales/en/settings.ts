@@ -116,6 +116,7 @@ export default {
   'settings.messages.notify': 'Notify me about new messages while this window is in the background',
   'settings.messages.denied': 'The browser did not allow notifications for this page.',
   'settings.messages.preview': 'Show what the message says in the notification',
+  'settings.messages.reactions': 'Also notify me when someone reacts to a message of mine',
   'settings.messages.countHint':
     'Which messages count (every one, only mentions, none) is chosen per server and per channel: the server\'s menu, Notifications. This switch is for this device only.',
   'settings.messages.blink': 'Blink the taskbar icon',

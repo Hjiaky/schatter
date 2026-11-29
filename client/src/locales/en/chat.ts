@@ -113,4 +113,20 @@ export default {
   'chat.eph.behind': 'Your connection could not keep up.',
   'chat.eph.access': 'You can no longer see this channel.',
   'chat.eph.nobody': 'Nobody is left to receive it.',
+
+  // The bell in the header and the list of notifications behind it
+  'chat.inbox.open': 'Notifications',
+  'chat.inbox.unread_one': '{count} unread notification',
+  'chat.inbox.unread_other': '{count} unread notifications',
+  'chat.inbox.title': 'Notifications',
+  'chat.inbox.readAll': 'Mark all as read',
+  'chat.inbox.clear': 'Clear',
+  'chat.inbox.empty': 'Nothing yet. Mentions, direct messages, pokes and reactions to your messages show up here.',
+  'chat.inbox.mention': '{name} mentioned you',
+  'chat.inbox.dm': '{name} wrote to you',
+  'chat.inbox.poke': '{name} poked you',
+  'chat.inbox.reaction': '{name} reacted with {emoji}',
+  'chat.inbox.onServer': 'on {server}',
+  'chat.inbox.unreadMark': 'Unread',
+  'chat.inbox.reactionNotify': '{name} reacted with {emoji} in {where}',
 } as const;

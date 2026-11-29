@@ -239,6 +239,39 @@ try {
   await shot(gus, 'reactions');
   step('reactions are counted for everyone');
 
+  // Olivia starts from a list with nothing unread, then looks elsewhere while Gus reacts.
+  await olivia.getByTestId('inbox-bell').click();
+  const readAll = olivia.getByTestId('inbox-read-all');
+  if (await readAll.isEnabled()) await readAll.click();
+  await olivia.getByTestId('inbox-count').waitFor({ state: 'detached' });
+  await olivia.getByTestId('inbox-bell').click();
+  await olivia.getByTestId('inbox').waitFor({ state: 'detached' });
+  await olivia.getByTestId('server-menu').click();
+  await olivia.getByTestId('menu-notifications').click();
+  await formatted.hover();
+  await formatted.getByTestId('message-react').click();
+  await gus.getByTestId('emoji-search').fill('party popper');
+  await gus.getByTestId('emoji-picker').getByRole('button', { name: 'party popper' }).click();
+  await olivia.getByTestId('inbox-count').filter({ hasText: '1' }).waitFor();
+  await olivia.keyboard.press('Escape');
+  // Reading the channel reads what was said there, not a reaction to an older message.
+  await olivia.waitForTimeout(300);
+  await olivia.getByTestId('inbox-count').filter({ hasText: '1' }).waitFor();
+  await olivia.getByTestId('inbox-bell').click();
+  const reacted = olivia.getByTestId('inbox-entry').filter({ hasText: '🎉' });
+  await reacted.filter({ hasText: 'Gus' }).filter({ hasText: 'no markup' }).waitFor();
+  if ((await reacted.getAttribute('data-kind')) !== 'reaction') throw new Error('the entry is not a reaction');
+  await shot(olivia, 'inbox');
+  await olivia.getByTestId('inbox-read-all').click();
+  await olivia.getByTestId('inbox-count').waitFor({ state: 'detached' });
+  if (await olivia.getByTestId('inbox-read-all').isEnabled()) throw new Error('nothing is unread, yet all can be marked read');
+  // Taken back, the reaction leaves the list.
+  await formatted.getByTestId('reaction').filter({ hasText: '🎉' }).click();
+  await reacted.waitFor({ state: 'detached' });
+  await olivia.keyboard.press('Escape');
+  await olivia.getByTestId('inbox').waitFor({ state: 'detached' });
+  step('a reaction to my message is listed behind the bell, read with the rest, and gone when taken back');
+
   const mine = messageRow(olivia, 'no markup');
   await mine.hover();
   await mine.getByTestId('message-edit').click();
