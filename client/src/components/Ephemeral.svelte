@@ -5,6 +5,7 @@
   import { t, tn } from '../lib/i18n.svelte';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
+  import Lightbox, { type Picture } from './Lightbox.svelte';
   import Rich from './Rich.svelte';
 
   let { conn, e, now, nameOf }: { conn: ServerConn; e: EphItem; now: number; nameOf: (id: string) => string } = $props();
@@ -19,6 +20,17 @@
   });
   const total = $derived(e.files.reduce((a, f) => a + f.s, 0));
   const sent = $derived(e.files.reduce((a, f) => a + f.got, 0));
+
+  // The pictures that have arrived, for the viewer. Their addresses belong to this message, not to the viewer.
+  const pictures = $derived(
+    e.files.flatMap((f, i): Picture[] =>
+      f.url && f.m.startsWith('image/') && !(f.sp && !revealed.has(i))
+        ? [{ key: String(i), name: f.n, size: f.s, load: () => Promise.resolve(f.url!), download: f.url }]
+        : [],
+    ),
+  );
+  let viewing = $state<string | null>(null);
+  const start = $derived(pictures.findIndex((p) => p.key === viewing));
 </script>
 
 <article class="eph" class:mine={e.mine} data-testid="eph" data-id={e.id} data-author={e.author}>
@@ -50,9 +62,9 @@
           <div class="item" data-testid="eph-file" data-state={f.url ? 'done' : f.error ? 'failed' : 'arriving'}>
             <div class="content" inert={covered}>
               {#if f.url && f.m.startsWith('image/')}
-                <a class="picture" href={f.url} download={f.n} aria-label={t('chat.file.download', { name: f.n })}>
+                <button class="picture" data-testid="eph-image" aria-label={t('chat.file.open', { name: f.n })} onclick={() => (viewing = String(i))}>
                   <img src={f.url} alt={f.n} />
-                </a>
+                </button>
               {/if}
               <div class="tile">
                 <Icon name="file" size={24} />
@@ -95,6 +107,10 @@
     {/if}
   </div>
 </article>
+
+{#if viewing !== null && start >= 0}
+  <Lightbox {pictures} {start} onclose={() => (viewing = null)} />
+{/if}
 
 <style>
   .eph {
@@ -180,6 +196,10 @@
   .picture {
     display: block;
     max-width: min(100%, 400px);
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: zoom-in;
   }
 
   .picture img {
