@@ -3,7 +3,7 @@
 The version number belongs to the desktop app. The web client is served by
 the server and gets the same changes as soon as the server is updated.
 
-## Unreleased
+## 0.1.6 (2026-11-30)
 
 **Look**
 - A new theme, Oxblood: a deep red ground with controls in #550101 and a
