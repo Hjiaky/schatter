@@ -152,6 +152,10 @@ const de: Record<keyof typeof en, string> = {
   'settings.about.version': 'Schatter <mono>{version}</mono>, Build <mono>{build}</mono>',
   'settings.about.versionDesktop':
     'Schatter <mono>{version}</mono>, Build <mono>{build}</mono>, Desktop-App <mono>{desktop}</mono>',
+  'settings.about.changes': 'Was sich geändert hat',
+  'settings.about.changesHint': 'Jede Version der Desktop-App, die neueste zuerst. Der Web-Client bekommt dieselben Änderungen, sobald sein Server aktualisiert wird.',
+  'settings.about.unreleased': 'Noch nicht veröffentlicht',
+  'settings.about.current': 'Diese Version',
   'settings.about.getApp': 'Desktop-App holen',
   'settings.about.appHint':
     'Ein eigenes Fenster, ein Symbol im Infobereich, das zeigt, ob du stumm bist, und Tasten zum Stummschalten, die auch bei einem Spiel im Vordergrund wirken.',

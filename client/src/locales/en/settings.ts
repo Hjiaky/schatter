@@ -145,6 +145,10 @@ export default {
 
   'settings.about.version': 'Schatter <mono>{version}</mono>, build <mono>{build}</mono>',
   'settings.about.versionDesktop': 'Schatter <mono>{version}</mono>, build <mono>{build}</mono>, desktop app <mono>{desktop}</mono>',
+  'settings.about.changes': 'What changed',
+  'settings.about.changesHint': 'Each version of the desktop app, newest first. The web client gets the same changes when its server is updated.',
+  'settings.about.unreleased': 'Not released yet',
+  'settings.about.current': 'This version',
   'settings.about.getApp': 'Get the desktop app',
   'settings.about.appHint':
     'Its own window, a tray icon that shows whether you are muted, and keys for muting that work while a game is in front.',

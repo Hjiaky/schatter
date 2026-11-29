@@ -14,6 +14,7 @@
   import { LOCALES, formatNumber, t, type Key } from '../lib/i18n.svelte';
   import { cleanName, copyText, formatBytes, nameError, shortId } from '../lib/util';
   import Avatar from './Avatar.svelte';
+  import Changelog from './Changelog.svelte';
   import Modal from './Modal.svelte';
   import ShareSound from './ShareSound.svelte';
   import T from './T.svelte';
@@ -828,6 +829,11 @@
               </T>
             {/if}
           </p>
+        </section>
+        <section>
+          <h3>{t('settings.about.changes')}</h3>
+          <p class="hint">{t('settings.about.changesHint')}</p>
+          <Changelog desktopVersion={desktop?.version} />
         </section>
         {#if app.homeOffer}
           {@const offer = app.homeOffer}
