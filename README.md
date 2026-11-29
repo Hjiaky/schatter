@@ -216,7 +216,7 @@ rules a change to it is held to are in
 [Clients are not trusted](docs/ARCHITECTURE.md#clients-are-not-trusted).
 `pnpm --dir client test` runs the checks of the client that need no browser:
 how messages are formatted, file names and what is taken out of a photo, the
-offer of the desktop app, and the voice gate with made-up sound. Three of them
+offer of the desktop app, the patch notes, and the voice gate with made-up sound. Three of them
 import TypeScript files as they are, which Node does without a flag from 22.18
 on; that is where the Node version above comes from.
 `pnpm --dir client check` checks the types and holds the stylesheets to the design
