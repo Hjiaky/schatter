@@ -12,6 +12,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod desktop;
+mod effects;
 mod fetch;
 mod icon;
 mod net;
@@ -183,7 +184,24 @@ fn main() {
     // Where nothing in the window has the keys; where something has, the
     // window's root hears them first (`ui::view`).
     spec.on_key = Some(|s: &mut ui::Client, e, tx| s.key(e, tx));
-    let app = rune::App::new(spec)
+    // Clear glass shows what is behind the window, where the desktop hands
+    // it over. A window has to be made for that, and is only for that
+    // theme: every other one gets the window it always had.
+    let backdrop = ui::theme::backdrop_for(&store.prefs().theme, true);
+    let mut app = rune::App::new(spec);
+    if backdrop.is_active() {
+        app = app
+            .window_options(rune::WindowOptions {
+                transparent: true,
+                min_size: Some((720.0, 480.0)),
+                ..Default::default()
+            })
+            .window_backdrop(backdrop);
+    }
+    let app = app
+        // Draws what Rune would, and what two themes are made of: liquid
+        // metal, and clear glass.
+        .compositor(effects::Effects::default())
         // The program's own arguments are not Rune's.
         .args(Vec::new())
         .on_focus(|s: &mut ui::Client, active, tx| s.fronted(active, tx))

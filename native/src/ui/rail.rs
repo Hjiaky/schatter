@@ -15,15 +15,19 @@ use crate::net::ConnStatus;
 impl Client {
     pub(super) fn rail(&self, _cx: &mut Cx<Client>) -> El {
         let th = &self.th;
-        let mut column = col()
-            .key("rail")
-            .w(RAIL)
-            .h_full()
-            .fill(th.surface_rail)
-            .items_center()
-            .gap(S2)
-            .py(S2)
-            .scroll(ScrollSpec::default());
+        let mut column = super::material::edge(
+            col().key("rail").w(RAIL).h_full().fill(match th.material {
+                // The slab under the column is the rail.
+                Material::Metal => transparent(),
+                _ => th.surface_rail,
+            }),
+            super::material::Edge::Right,
+            th,
+        )
+        .items_center()
+        .gap(S2)
+        .py(S2)
+        .scroll(ScrollSpec::default());
         for s in &self.servers {
             let key = s.key.clone();
             let name = s.name();
@@ -45,12 +49,14 @@ impl Client {
             // in line with the server's name beside it (the web client has
             // the same).
             let radius = if active { RADIUS_L } else { 22.0 };
+            // Of metal, the server in view is told by its rim.
+            let metal = th.material == Material::Metal;
             let mut tile = el()
                 .size(H_CONTROL, H_CONTROL)
                 .radius(radius)
                 .clip_rounded(radius)
                 .center()
-                .fill(if active { th.accent } else { th.fill });
+                .fill(if active && !metal { th.accent } else { th.fill });
             if !ready {
                 tile = tile.opacity(0.55);
             }
@@ -60,7 +66,11 @@ impl Client {
                     .pixels_fit(&p, SurfaceFit::Fit),
                 None => text(initials(&name))
                     .font(TEXT_S)
-                    .color(if active { th.on_accent } else { th.text_2 })
+                    .color(match (active, metal) {
+                        (true, false) => th.on_accent,
+                        (true, true) => th.text,
+                        _ => th.text_2,
+                    })
                     .nowrap(),
             });
             let mut server = el()
@@ -68,6 +78,13 @@ impl Client {
                 .cursor(Cursor::Pointer)
                 .help(name)
                 .child(tile);
+            if active {
+                server = server.children(super::material::metal(
+                    super::material::Metal::Rim(2.5),
+                    radius,
+                    th,
+                ));
+            }
             if mentions > 0 {
                 // A ring in the rail's tone around the count, two pixels wide.
                 server = server.child(
@@ -92,7 +109,7 @@ impl Client {
                     }),
             );
         }
-        column.child(
+        let column = column.child(
             el().key("add-server")
                 .size(H_CONTROL, H_CONTROL)
                 .radius(H_CONTROL / 2.0)
@@ -105,6 +122,12 @@ impl Client {
                 .on_press_tx(|s: &mut Client, tx| {
                     s.open(Dialog::AddServer(AddServer::new()), tx);
                 }),
-        )
+        );
+        // Of metal, the rail is a slab that stays where it is while the
+        // servers on it scroll.
+        match super::material::metal(super::material::Metal::Slab, 0.0, th) {
+            Some(slab) => el().w(RAIL).h_full().child(slab).child(column),
+            None => column,
+        }
     }
 }

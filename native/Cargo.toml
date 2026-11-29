@@ -16,6 +16,10 @@ repository = "https://github.com/hjiaky/schatter"
 # with `[patch.crates-io]` in Rune's own Cargo.toml at that commit.
 [workspace.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
+# Rune's effects, for the Liquid metal and Clear glass themes
+# (src/effects.rs): the same
+# repository at the same commit, moved together with `rune`.
+rune-fx = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
 
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "2f15e4a906489e6d6c84498fd1c01d819132466e" }
@@ -48,6 +52,10 @@ schatter-video = { path = "crates/video" }
 schatter-gate = { path = "crates/gate" }
 schatter-game = { path = "crates/game" }
 rune = { workspace = true }
+rune-fx = { workspace = true }
+# Only for the names of what Rune hands src/effects.rs to draw with: the
+# version Rune itself has, with what Rune asks of it.
+wgpu = { version = "~30.0.1", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 getrandom = "0.4"
 log = "0.4"

@@ -17,7 +17,11 @@ use crate::net::{Cmd, ConnStatus};
 impl Client {
     pub(super) fn sidebar(&self, cx: &mut Cx<Client>) -> El {
         let th = &self.th;
-        let column = col().w(SIDEBAR).h_full().fill(th.surface_side);
+        let column = super::material::edge(
+            col().w(SIDEBAR).h_full().fill(th.surface_side),
+            super::material::Edge::Right,
+            th,
+        );
         let Some(key) = self.active.clone() else {
             return column
                 .child(el().grow(1.0))

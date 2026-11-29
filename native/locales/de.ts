@@ -2,6 +2,11 @@
 export default {
   'native.mic.level':
     'Sprich: Der Balken sollte sich bewegen und die Akzentfarbe annehmen. Bleib still oder tippe: Er sollte grau bleiben, denn nur eine Stimme öffnet das Mikrofon.',
+  'native.theme.glass': 'Glas',
+  'native.theme.glassClear': 'Klares Glas',
+  'native.theme.glassClearHint':
+    'Wo der Desktop es kann (Windows 11, oder Wayland mit Unschärfe), scheint durch das Fenster, was dahinter liegt, ab dem nächsten Start von Schatter. Sonst behält das Glas sein eigenes Licht.',
+  'native.theme.metal': 'Flüssiges Metall',
   'native.saved': '{name} ist gespeichert.',
   'native.identity.file':
     'Deine Identität liegt in {path}. Es ist die Datei, die der Web-Client exportiert und importiert: So bist du in beiden dieselbe Person.',

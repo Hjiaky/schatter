@@ -15,6 +15,7 @@ use rune::{
 };
 
 use super::icons::{icon, icon_hover};
+use super::material;
 use super::theme::*;
 
 /// How a button looks.
@@ -50,6 +51,10 @@ fn btn_sized(
 ) -> El {
     let (bg, fg, hover_bg, hover_fg) = match kind {
         Kind::Plain => (th.fill, th.text, th.fill_hover, th.text),
+        // Of metal, the button that goes on is told by its rim.
+        Kind::Primary if th.material == Material::Metal => {
+            (th.fill, th.text, th.fill_hover, th.text)
+        }
         Kind::Primary => (th.accent, th.on_accent, th.accent_strong, th.on_accent),
         Kind::Danger => (th.danger_soft, th.danger, th.danger, th.on_danger),
         Kind::Quiet => (transparent(), th.text_2, th.fill, th.text),
@@ -65,6 +70,11 @@ fn btn_sized(
         .hover_fill(hover_bg)
         .hover_group()
         .cursor(Cursor::Pointer)
+        .children(
+            (kind == Kind::Primary)
+                .then(|| material::metal(material::Metal::Rim(1.5), RADIUS_S, th))
+                .flatten(),
+        )
         .child(
             text(label)
                 .font(style)
@@ -139,12 +149,16 @@ pub fn input(field: El, th: &Theme) -> El {
 /// The two shadows of `.float`: a ring one pixel wide, and a soft one
 /// below.
 fn lifted(e: El, th: &Theme) -> El {
-    e.box_shadow(Shadow {
+    let e = e.box_shadow(Shadow {
         spread: 1.0,
         color: th.ring,
         ..Shadow::default()
-    })
-    .box_shadow(Shadow {
+    });
+    if th.material == Material::Clear {
+        // A lens would bend its own shadow, and be dark with it.
+        return e;
+    }
+    e.box_shadow(Shadow {
         y: 8.0,
         blur: 32.0,
         color: th.shadow,
@@ -155,18 +169,26 @@ fn lifted(e: El, th: &Theme) -> El {
 /// `.float`: one corner, a ring and a shadow. `ground`: stands on the main
 /// surface (a dialog, the emoji picker); else on the tone of a control.
 pub fn float(ground: bool, th: &Theme) -> El {
-    lifted(
-        col()
-            .radius(RADIUS)
-            .fill(if ground { th.surface } else { th.fill }),
+    float_r(ground, RADIUS, th)
+}
+
+/// [`float`] with a corner of its own, which what it is made of has to
+/// know (a rim of metal runs along it).
+pub fn float_r(ground: bool, radius: f32, th: &Theme) -> El {
+    material::sheen(
+        lifted(
+            material::pane(col().radius(radius), ground, false, radius, th),
+            th,
+        ),
         th,
     )
+    .children(material::metal(material::Metal::Rim(1.5), radius, th))
 }
 
 /// `.toolbar`: icon buttons that belong together, on one piece of ground
 /// held by a hairline.
 pub fn toolbar(th: &Theme) -> El {
-    row().radius(RADIUS_S).fill(th.fill).box_shadow(Shadow {
+    material::pane(row().radius(RADIUS_S), false, true, RADIUS_S, th).box_shadow(Shadow {
         spread: 1.0,
         color: th.ring,
         ..Shadow::default()

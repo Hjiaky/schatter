@@ -28,15 +28,19 @@ pub fn role_label(role: Role) -> String {
 impl Client {
     pub(super) fn members(&self, cx: &mut Cx<Client>) -> El {
         let th = &self.th;
-        let mut column = col()
-            .key("members")
-            .w(MEMBERS)
-            .h_full()
-            .fill(th.surface_side)
-            .px(S2)
-            .pt(S3)
-            .pb(S4)
-            .scroll(ScrollSpec::default());
+        let mut column = super::material::edge(
+            col()
+                .key("members")
+                .w(MEMBERS)
+                .h_full()
+                .fill(th.surface_side),
+            super::material::Edge::Left,
+            th,
+        )
+        .px(S2)
+        .pt(S3)
+        .pb(S4)
+        .scroll(ScrollSpec::default());
         let Some(key) = self.active.clone() else {
             return column;
         };

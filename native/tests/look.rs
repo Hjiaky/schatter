@@ -2,6 +2,7 @@
 //! formatted messages, a reply, a mention, reactions, a picture, a second
 //! server in the rail, a member's card, a dialog. Screenshots go to
 //! `$E2E_SHOTS`; what the program prints is checked as it goes.
+//! `LOOK_THEME` names the theme it is shown in, where not the system's.
 //!
 //! Needs a display with a window manager, `xdotool` and `import`: run
 //! `./e2e.sh`, which runs this after `e2e.rs`.
@@ -187,6 +188,15 @@ async fn the_window_with_something_in_it() {
     session.react(&general, &welcome, "🎉", true).await.unwrap();
 
     let app_dir = scratch.join("app");
+    // Another theme than the system's, to look at it: `LOOK_THEME=glass`.
+    if let Ok(theme) = std::env::var("LOOK_THEME") {
+        std::fs::create_dir_all(&app_dir).unwrap();
+        std::fs::write(
+            app_dir.join("settings.json"),
+            serde_json::json!({ "theme": theme }).to_string(),
+        )
+        .unwrap();
+    }
     let mut app = App::start(
         &["--address", &url, "--invite", &invite, "--name", "Mo"],
         &app_dir,

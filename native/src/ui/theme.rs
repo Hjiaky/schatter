@@ -2,11 +2,13 @@
 //! (`docs/design/identity.md`) in Rune. Areas differ by tone, not by lines;
 //! one accent marks what is the person's own or new; three sizes of type.
 //!
-//! A theme sets colours and nothing else, so no theme can break a layout.
-//! The values are those of `client/src/theme/themes.css`, one block per
-//! theme; the fixed sizes are those of `tokens.css`.
+//! A theme sets colours and what surfaces are made of ([`Material`]), and
+//! nothing else, so no theme can break a layout. The values are those of
+//! `client/src/theme/themes.css`, one block per theme; the fixed sizes are
+//! those of `tokens.css`. Glass and Liquid metal are this program's own:
+//! what they are made of (`material.rs`) a style sheet does not have.
 
-use rune::{Color, TextStyle};
+use rune::{Color, TextStyle, WindowBackdrop};
 
 // ------------------------------------------------------------- fixed
 
@@ -79,7 +81,7 @@ pub const fn weight(style: TextStyle, weight: f32) -> TextStyle {
 // ------------------------------------------------------------ colour
 
 /// The themes there are, in the order they are offered.
-pub const THEMES: [(&str, &str); 8] = [
+pub const THEMES: [(&str, &str); 11] = [
     ("moss-dark", "Moss"),
     ("moss-light", "Moss, light"),
     ("contrast-dark", "High contrast"),
@@ -88,7 +90,37 @@ pub const THEMES: [(&str, &str); 8] = [
     ("plum", "Plum"),
     ("tide", "Tide"),
     ("dawn", "Dawn"),
+    ("glass", "Glass"),
+    ("glass-clear", "Clear glass"),
+    ("metal", "Liquid metal"),
 ];
+
+/// What a theme's surfaces are made of (`material.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Material {
+    /// Colour and nothing else: every theme of the web client.
+    #[default]
+    Plain,
+    /// Smoked panes over a picture of light; what floats blurs what is
+    /// under it.
+    Glass,
+    /// Glass that is not smoked: the panes let nearly all of the light
+    /// through, and what floats is a lens that bends what is under it,
+    /// with light on its rim.
+    Clear,
+    /// Dark steel, with liquid metal where the window is held: the rail,
+    /// the rim of what floats, of the button that goes on and of the
+    /// server in view.
+    Metal,
+}
+
+impl Material {
+    /// Whether it is one of the two of glass, which share the lights under
+    /// the window and the hairlines between its panes.
+    pub fn glass(self) -> bool {
+        matches!(self, Material::Glass | Material::Clear)
+    }
+}
 
 /// What a theme sets: `themes.css`, by role.
 #[derive(Debug, Clone, Copy)]
@@ -248,6 +280,48 @@ fn palette(id: &str) -> Palette {
             on_danger: 0xfde8dc,
             veil: 0x502d2857,
         },
+        // The colours Glass has where nothing may show through (the
+        // system asks for less transparency), and what its panes are mixed
+        // from: night blue, the accent the colour of ice.
+        "glass" | "glass-clear" => Palette {
+            dark: true,
+            surface_rail: 0x0a0e1c,
+            surface_side: 0x0f1528,
+            surface: 0x141b31,
+            fill: 0x222a45,
+            fill_hover: 0x2e3857,
+            ring: 0xffffff26,
+            shadow: 0x02040c80,
+            text: 0xf3f6fc,
+            text_2: 0xc5cce0,
+            text_3: 0xa0aac6,
+            accent: (0.85, 0.09, 205.0),
+            accent_lift: 0.045,
+            on_accent: 0x04202a,
+            danger: 0xffa39e,
+            on_danger: 0x141b31,
+            veil: 0x0407108c,
+        },
+        // Dark steel; the accent is polished silver.
+        "metal" => Palette {
+            dark: true,
+            surface_rail: 0x0c0d0f,
+            surface_side: 0x121316,
+            surface: 0x18191d,
+            fill: 0x23252a,
+            fill_hover: 0x2f3238,
+            ring: 0xe6ebf524,
+            shadow: 0x00000073,
+            text: 0xeef0f3,
+            text_2: 0xb6bac2,
+            text_3: 0x9197a0,
+            accent: (0.87, 0.012, 250.0),
+            accent_lift: 0.05,
+            on_accent: 0x15171b,
+            danger: 0xe89a8e,
+            on_danger: 0x18191d,
+            veil: 0x050506a6,
+        },
         // Moss, dark: also what shows for an id that is not known.
         _ => Palette {
             dark: true,
@@ -277,6 +351,14 @@ fn palette(id: &str) -> Palette {
 pub struct Theme {
     /// Whether it is a dark theme.
     pub dark: bool,
+    /// What its surfaces are made of.
+    pub material: Material,
+    /// What lies under everything: the window's own colour. The same as
+    /// `surface` in a plain theme; under glass, what the panes stand on.
+    pub ground: Color,
+    /// What floats (a menu, a dialog) is filled with where it is not
+    /// plain: under glass it lets through what it blurs.
+    pub pane: Color,
     pub surface_rail: Color,
     pub surface_side: Color,
     pub surface: Color,
@@ -307,6 +389,10 @@ pub struct Theme {
     /// Faces for people without a picture, else their initials (a
     /// setting, kept here because every picture of a person reads it).
     pub faces: bool,
+    /// Whether what is behind the window shows through it: Clear glass,
+    /// where the desktop hands the window what is behind it
+    /// ([`backdrop_for`]). The lights under the window are then left out.
+    pub through: bool,
 }
 
 /// The theme as the person chose it: an id or `system`, and perhaps an
@@ -330,6 +416,13 @@ impl Theme {
     /// The theme `look` stands for, where the system is dark or light as
     /// `system_dark` says.
     pub fn new(look: &Look, system_dark: bool) -> Self {
+        Self::with(look, system_dark, true)
+    }
+
+    /// [`Theme::new`]; `clear`: whether one surface may show another
+    /// through it. Where it may not (the system asks for less
+    /// transparency), Glass is its colours and nothing else.
+    pub fn with(look: &Look, system_dark: bool, clear: bool) -> Self {
         let id = resolve(&look.theme, system_dark);
         let p = palette(id);
         let (l, mut c, mut h) = p.accent;
@@ -350,8 +443,17 @@ impl Theme {
         let accent_strong = oklch(l + p.accent_lift, c, h);
         let fill = Srgb::rgb(p.fill);
         let danger = Srgb::rgb(p.danger);
-        Self {
+        let material = match id {
+            "glass" if clear => Material::Glass,
+            "glass-clear" if clear => Material::Clear,
+            "metal" => Material::Metal,
+            _ => Material::Plain,
+        };
+        let plain = Self {
             dark: p.dark,
+            material,
+            ground: rgb(p.surface),
+            pane: fill.colour(),
             surface_rail: rgb(p.surface_rail),
             surface_side: rgb(p.surface_side),
             surface: rgb(p.surface),
@@ -376,7 +478,79 @@ impl Theme {
             on_media: rgb(0xffffff),
             media_scrim: rgba(0x000000b3),
             faces: true,
+            through: false,
+        };
+        match material {
+            // Smoke over the light: the rail darkest, the middle dark
+            // enough to read on, the columns beside it let most through.
+            // Controls are a breath of white, so they read on every pane.
+            Material::Glass => Self {
+                ground: rgb(0x080b1a),
+                surface_rail: rgba(0x05071266),
+                surface_side: rgba(0x0a0e1e3d),
+                surface: rgba(0x0a0f2080),
+                fill: rgba(0xffffff17),
+                fill_hover: rgba(0xffffff29),
+                pane: rgba(0x1c244685),
+                ..plain
+            },
+            // Clear: a breath of smoke, no more. The middle keeps enough
+            // to read on; what floats is a lens (`material::pane`) over a
+            // little of `pane`, which is all it has where no lens is drawn.
+            Material::Clear => Self {
+                ground: rgb(0x0a1024),
+                surface_rail: rgba(0x05071238),
+                surface_side: rgba(0x0a0e1e1f),
+                surface: rgba(0x080c1a57),
+                fill: rgba(0xffffff1c),
+                fill_hover: rgba(0xffffff30),
+                ring: rgba(0xffffff33),
+                veil: rgba(0x04071052),
+                pane: rgba(0x141b3880),
+                ..plain
+            },
+            Material::Metal => Self {
+                pane: rgb(p.surface),
+                ..plain
+            },
+            Material::Plain => plain,
         }
+    }
+}
+
+impl Theme {
+    /// This theme where the desktop shows what is behind the window
+    /// (blurred, as the desktop does it): Clear glass stands on a little
+    /// smoke instead of its lights. Any other theme is as it was.
+    pub fn seen_through(self) -> Self {
+        if self.material != Material::Clear {
+            return self;
+        }
+        Self {
+            // Windows tints what it hands over; a Wayland desktop does not.
+            ground: rgba(if cfg!(windows) {
+                0x0a102433
+            } else {
+                0x0a102473
+            }),
+            through: true,
+            ..self
+        }
+    }
+}
+
+/// What the desktop is asked to put behind the window for a theme: for
+/// Clear glass what is behind the window, blurred (Windows 11's acrylic;
+/// the blur of a Wayland desktop that has one), else nothing. The window
+/// gets it only if it was made to be seen through (`main.rs`), and where
+/// the desktop cannot, the theme keeps its lights.
+pub fn backdrop_for(theme: &str, clear: bool) -> WindowBackdrop {
+    if theme != "glass-clear" || !clear {
+        WindowBackdrop::None
+    } else if cfg!(windows) {
+        WindowBackdrop::Acrylic
+    } else {
+        WindowBackdrop::Blur
     }
 }
 
@@ -647,6 +821,25 @@ mod tests {
         for (id, _) in THEMES {
             assert_eq!(resolve(id, false), id);
             let p = palette(id);
+            let made = Theme::new(
+                &Look {
+                    theme: id.into(),
+                    accent: None,
+                },
+                false,
+            );
+            assert_eq!(
+                made.material,
+                match id {
+                    "glass" => Material::Glass,
+                    "glass-clear" => Material::Clear,
+                    "metal" => Material::Metal,
+                    _ => Material::Plain,
+                },
+                "{id}"
+            );
+            // Writing is always solid, whatever it stands on.
+            assert_eq!(made.text.a, 1.0, "{id}");
             assert_eq!(
                 p.dark,
                 !matches!(id, "moss-light" | "paper" | "dawn"),
@@ -654,6 +847,50 @@ mod tests {
             );
         }
         assert_eq!(resolve("nonsense", true), "moss-dark");
+    }
+
+    #[test]
+    fn only_clear_glass_is_seen_through() {
+        for (id, _) in THEMES {
+            let look = Look {
+                theme: id.into(),
+                accent: None,
+            };
+            let made = Theme::new(&look, true).seen_through();
+            assert_eq!(made.through, id == "glass-clear", "{id}");
+            assert_eq!(
+                backdrop_for(id, true).is_active(),
+                id == "glass-clear",
+                "{id}"
+            );
+            assert!(!backdrop_for(id, false).is_active(), "{id}");
+        }
+        assert!(!backdrop_for("nonsense", true).is_active());
+    }
+
+    #[test]
+    fn glass_is_solid_where_nothing_may_show_through() {
+        for id in ["glass", "glass-clear"] {
+            let look = Look {
+                theme: id.into(),
+                accent: None,
+            };
+            let glass = Theme::with(&look, true, true);
+            assert!(glass.material.glass(), "{id}");
+            assert!(glass.surface.a < 1.0 && glass.pane.a < 1.0, "{id}");
+            let solid = Theme::with(&look, true, false);
+            assert_eq!(solid.material, Material::Plain, "{id}");
+            for c in [
+                solid.surface_rail,
+                solid.surface_side,
+                solid.surface,
+                solid.fill,
+                solid.pane,
+                solid.ground,
+            ] {
+                assert_eq!(c.a, 1.0, "{id}");
+            }
+        }
     }
 
     #[test]
