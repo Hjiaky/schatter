@@ -65,6 +65,9 @@ export default {
   'core.notify.newMessage': 'New message',
   'core.notify.ephemeral': 'An ephemeral message: open the app to see it before it is gone.',
 
+  // The tab's title while it blinks for attention
+  'core.attention.title': 'New activity',
+
   // Adding a server
   'core.add.notAddress': 'That does not look like a server address or invite link.',
   'core.add.httpsOnly': 'This page is served over HTTPS, so it can only connect to servers that use HTTPS too.',

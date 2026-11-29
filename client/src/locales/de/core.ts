@@ -66,6 +66,9 @@ const de: Record<keyof typeof en, string> = {
   'core.notify.newMessage': 'Neue Nachricht',
   'core.notify.ephemeral': 'Eine flüchtige Nachricht: Öffne die App, um sie zu sehen, bevor sie verschwindet.',
 
+  // The tab's title while it blinks for attention
+  'core.attention.title': 'Neue Aktivität',
+
   // Adding a server
   'core.add.notAddress': 'Das sieht weder nach einer Serveradresse noch nach einem Einladungslink aus.',
   'core.add.httpsOnly': 'Diese Seite wird über HTTPS ausgeliefert und kann sich deshalb nur mit Servern verbinden, die ebenfalls HTTPS nutzen.',

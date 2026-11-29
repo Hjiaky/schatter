@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('schatterDesktop', {
   setWords: (words) => ipcRenderer.send('words', words),
   setKeys: (keys) => ipcRenderer.invoke('keys', keys),
   notify: (n) => ipcRenderer.send('notify', n),
+  flash: (on) => ipcRenderer.send('flash', on === true),
   shareAudio: (on, pick) => ipcRenderer.invoke('share-audio', on, pick),
   shareSources: () => ipcRenderer.invoke('share-sources').catch(() => null),
   sharePick: (pick) => ipcRenderer.invoke('share-pick', pick),

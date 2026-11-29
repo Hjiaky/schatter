@@ -442,7 +442,7 @@ ignored. The Windows installer is unsigned until there is a certificate.
 files from `app://schatter/` (with the server's CSP) and runs the page with
 `nodeIntegration` off, `contextIsolation` on and the sandbox on. The page's
 only way out is `window.schatterDesktop`: `version`, `setVoiceState`,
-`setUnread`, `setKeys`, `setWords`, `notify`, `onKey`, `onOpen`. Main treats every
+`setUnread`, `setKeys`, `setWords`, `notify`, `flash`, `onKey`, `onOpen`. Main treats every
 argument as untrusted: states and keys are checked against fixed sets, text is
 cut short, and only `app://schatter` gets the microphone, screen capture,
 notification, full screen and clipboard-write permissions. Other links open

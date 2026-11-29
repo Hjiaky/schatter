@@ -1,3 +1,4 @@
+import { ATTENTION_DEFAULTS, attentionPrefs, type AttentionPrefs } from './attention';
 import { i18n, t, type Key } from './i18n.svelte';
 import { type Accent, THEMES } from './themes';
 import { forgetJson, loadJson, saveJson } from './util';
@@ -57,6 +58,8 @@ export interface SettingsData {
   notifications: boolean;
   /** A notification shows what the message says; off, it only says who wrote and where. */
   notifyPreview: boolean;
+  /** Which events make the taskbar icon (in a browser, the tab's title) blink while the window is away. */
+  attention: AttentionPrefs;
   /** The microphone is muted on joining a voice channel. */
   joinMuted: boolean;
   /** Per-user playback volume 0..`MAX_VOLUME`, keyed by user id. */
@@ -109,6 +112,7 @@ const defaults: SettingsData = {
   soundVolume: 0.6,
   notifications: false,
   notifyPreview: true,
+  attention: { ...ATTENTION_DEFAULTS },
   joinMuted: false,
   volumes: {},
   screenRes: '1080',
@@ -174,6 +178,7 @@ function load(): SettingsData {
       ([, v]) => typeof v === 'string' && /^\d+\.\d+\.\d+$/.test(v),
     ),
   ) as Record<string, string>;
+  data.attention = attentionPrefs(stored.attention);
   const sound = data.shareSound as unknown;
   data.shareSound = Array.isArray(sound) ? sound.filter((n): n is string => typeof n === 'string').slice(0, 64) : null;
   // A theme this version does not have (a newer one was here before): the system decides.

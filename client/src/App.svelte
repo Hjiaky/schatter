@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app } from './lib/app.svelte';
+  import { tabTitle } from './lib/attention';
   import { t } from './lib/i18n.svelte';
   import { applyTheme, followTheme } from './lib/themes';
   import Chat from './components/Chat.svelte';
@@ -15,10 +16,10 @@
   const conn = $derived(app.active);
   const channel = $derived(conn?.status === 'ready' ? conn.channel(conn.activeChannel) : undefined);
 
-  // The tab says how many messages are waiting that mention you.
+  // The tab says how many messages are waiting that mention you, and blinks while something
+  // chosen in the settings wants you to look (lib/attention.ts).
   $effect(() => {
-    const n = app.mentionTotal;
-    document.title = n > 0 ? `(${n}) Schatter` : 'Schatter';
+    document.title = tabTitle(app.mentionTotal, app.blinking, t('core.attention.title'));
   });
 
   // The page wears the chosen theme and accent. theme.js has set them once

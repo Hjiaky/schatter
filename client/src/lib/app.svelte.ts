@@ -1,3 +1,4 @@
+import { BLINK_MS, shouldBlink, type AttentionTrigger } from './attention';
 import { importIdentity, loadIdentity, saveIdentity, type Identity } from './identity';
 import { filesLabel } from './files';
 import { t, tn } from './i18n.svelte';
@@ -66,6 +67,9 @@ export class App {
   private gameStarting = false;
   /** What games did, newest last (the browser test reads it). */
   gameTrace: string[] = [];
+  /** Browser: the tab's title is in the other half of a blink (App.svelte). */
+  blinking = $state(false);
+  private blinkTimer: ReturnType<typeof setInterval> | null = null;
 
   private hooks: ConnHooks = {
     identity: () => this.identity,
@@ -142,8 +146,10 @@ export class App {
       this.servers[0]?.base ??
       null;
 
+    this.voice.onPeer = (kind) => this.attend(kind);
     window.addEventListener('focus', () => {
       this.focused = true;
+      this.stopAttention();
       this.markActiveRead();
     });
     window.addEventListener('blur', () => {
@@ -152,6 +158,7 @@ export class App {
     // A window hidden to the tray may not blur.
     document.addEventListener('visibilitychange', () => {
       this.focused = document.visibilityState === 'visible' && document.hasFocus();
+      if (this.focused) this.stopAttention();
     });
 
     // Back on the network: the servers that were given up on get another try.
@@ -285,9 +292,31 @@ export class App {
     return this.servers.reduce((sum, s) => sum + s.mentionTotal, 0);
   }
 
+  /**
+   * The window asks to be looked at, if this event is one chosen for it and it is not in front:
+   * the desktop app blinks the taskbar icon until the window is focused, a browser the tab's title.
+   * Best effort: some systems show neither.
+   */
+  private attend(trigger: AttentionTrigger, muted = false): void {
+    if (!shouldBlink(trigger, this.settings.data.attention, this.focused, muted)) return;
+    const desktop = window.schatterDesktop;
+    if (desktop?.flash) return desktop.flash(true);
+    if (this.blinkTimer) return;
+    this.blinking = true;
+    this.blinkTimer = setInterval(() => (this.blinking = !this.blinking), BLINK_MS);
+  }
+
+  private stopAttention(): void {
+    window.schatterDesktop?.flash?.(false);
+    if (this.blinkTimer) clearInterval(this.blinkTimer);
+    this.blinkTimer = null;
+    this.blinking = false;
+  }
+
   /** A system notification, if the user asked for them and wants this one. */
   private notify(conn: ServerConn, m: Message, ping: boolean): void {
     const level = conn.notifyLevel(m.channel);
+    if (conn.channel(m.channel)?.kind === 'dm') this.attend('dm', level === 'none');
     if (level === 'none' || (level === 'mentions' && !ping)) return;
     if (!this.settings.data.notifications || this.focused) return;
     const desktop = window.schatterDesktop;
@@ -315,6 +344,7 @@ export class App {
   /** Someone wants our attention: a sound, and a notification if the window is not in front. */
   private poked(conn: ServerConn, poke: Poke): void {
     this.voice.cue('poke');
+    this.attend('poke');
     if (!this.settings.data.notifications || this.focused) return;
     const desktop = window.schatterDesktop;
     if (!desktop && (typeof Notification === 'undefined' || Notification.permission !== 'granted')) return;
@@ -336,6 +366,7 @@ export class App {
   private notifyEphemeral(conn: ServerConn, e: Ephemeral): void {
     const level = conn.notifyLevel(e.channel);
     const dm = conn.channel(e.channel)?.kind === 'dm';
+    if (dm) this.attend('dm', level === 'none');
     if (level === 'none' || (level === 'mentions' && !dm)) return;
     if (!this.settings.data.notifications || this.focused) return;
     const desktop = window.schatterDesktop;
