@@ -4,6 +4,7 @@
 pub mod app;
 pub mod auth;
 pub mod budget;
+pub mod cases;
 pub mod config;
 pub mod db;
 pub mod desktop;
@@ -250,6 +251,30 @@ impl Server {
                 }));
                 if swept.is_err() {
                     tracing::error!("the sweep of ephemeral transfers did not finish");
+                }
+            }
+        });
+
+        // Time in voice is counted towards cases (`cases.rs`), in turn
+        // with the requests.
+        let counting = app.clone();
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(cases::TICK);
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut last = tokio::time::Instant::now();
+            loop {
+                every.tick().await;
+                let now = tokio::time::Instant::now();
+                // A machine that slept, or a server that stood still, did
+                // not keep anyone company meanwhile.
+                let elapsed = now.duration_since(last).min(cases::TICK * 2);
+                last = now;
+                let _turn = counting.turn().await;
+                let counted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    counting.cases_tick(elapsed, db::now_ms());
+                }));
+                if counted.is_err() {
+                    tracing::error!("counting time in voice did not finish");
                 }
             }
         });

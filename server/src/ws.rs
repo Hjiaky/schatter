@@ -539,6 +539,8 @@ fn ready_for(app: &App, me: &Member) -> Result<ServerMsg> {
                 sounds
             },
         },
+        cases: app.db.case_state(&me.id, today())?,
+        cases_group: app.cases_group()?,
     })
 }
 
@@ -933,6 +935,83 @@ impl Conn {
                     .map(|(hash, mime, data)| (&**hash, *mime, &**data));
                 app.db.set_avatar(Some(&self.user), image)?;
                 self.broadcast_member(&self.user)
+            }
+
+            ClientMsg::SetCard { data } => {
+                self.limit(&self.budgets.profile)?;
+                active(&me)?;
+                let image = data.as_deref().map(check_card).transpose()?;
+                let image = image
+                    .as_ref()
+                    .map(|(hash, mime, data)| (&**hash, *mime, &**data));
+                // The picture they have already: nothing is written and
+                // nobody is told.
+                if app.db.set_card(&self.user, image)? {
+                    self.broadcast_member(&self.user)?;
+                }
+                Ok(())
+            }
+
+            ClientMsg::CaseOpen => {
+                self.limit(&self.budgets.cases)?;
+                active(&me)?;
+                self.cases_on()?;
+                // Rolled here, from the system's generator, before the
+                // database is asked whether there is a case: nothing the
+                // client sent, and nothing it could have seen, goes in.
+                let id = auth::random_hex::<8>();
+                match app.db.open_case(&self.user, &id, crate::cases::roll())? {
+                    db::Opened::Item(item) => {
+                        app.send_to(self.session, &ServerMsg::CaseOpened { item });
+                        app.tell_cases(&self.user, today(), None);
+                        Ok(())
+                    }
+                    db::Opened::NoCase => Err(Reject::new("no_case", "You have no case to open.")),
+                    db::Opened::Full => Err(Reject::new(
+                        "full",
+                        "You hold as many items as one can. Throw one away first.",
+                    )),
+                }
+            }
+
+            ClientMsg::CaseWear { id } => {
+                self.limit(&self.budgets.cases)?;
+                active(&me)?;
+                // Someone else's item and one that is not there are
+                // refused alike.
+                if id.as_deref().is_some_and(|id| !auth::is_hex(id, 16)) {
+                    return Err(Reject::not_found("Item"));
+                }
+                match app.db.wear(&self.user, id.as_deref())? {
+                    None => Err(Reject::not_found("Item")),
+                    // What they wear already: nobody is told.
+                    Some(false) => Ok(()),
+                    Some(true) => {
+                        self.broadcast_member(&self.user)?;
+                        app.tell_cases(&self.user, today(), None);
+                        Ok(())
+                    }
+                }
+            }
+
+            ClientMsg::CaseDrop { id } => {
+                self.limit(&self.budgets.cases)?;
+                active(&me)?;
+                if !auth::is_hex(&id, 16) {
+                    return Err(Reject::not_found("Item"));
+                }
+                match app.db.drop_item(&self.user, &id)? {
+                    None => Err(Reject::not_found("Item")),
+                    Some(worn) => {
+                        // Everyone saw it on the card; nobody else knew of
+                        // an item that was only held.
+                        if worn {
+                            self.broadcast_member(&self.user)?;
+                        }
+                        app.tell_cases(&self.user, today(), None);
+                        Ok(())
+                    }
+                }
             }
 
             ClientMsg::SoundAdd {
@@ -1378,6 +1457,15 @@ impl Conn {
         }
     }
 
+    /// Cases off: nothing is opened and nothing given.
+    fn cases_on(&self) -> Reply {
+        if self.app.cases_on() {
+            Ok(())
+        } else {
+            Err(Reject::new("cases_off", "Cases are off on this server."))
+        }
+    }
+
     /// Tables off: said in a few words, the same for every table request.
     fn tables_on(&self) -> Reply {
         if self.app.tables_on() {
@@ -1743,6 +1831,8 @@ impl Conn {
                 role: Role::Member,
                 muted_until: None,
                 avatar: None,
+                card: None,
+                skin: None,
                 ..member.clone()
             },
         });
@@ -1776,6 +1866,8 @@ impl Conn {
                             gone: true,
                             role: Role::Member,
                             avatar: None,
+                            card: None,
+                            skin: None,
                             ..me.clone()
                         },
                     });
@@ -2324,6 +2416,68 @@ impl Conn {
                 })?;
                 if done.is_some() {
                     app.tables_switched(on);
+                }
+            }
+
+            // The owner's: who earns cases, and whether there are any.
+            Action::Cases { on, group } => {
+                require(me, Role::Owner)?;
+                // `""` names no group. A group that is named has to be one.
+                let group = group.map(|g| Some(g).filter(|g| !g.is_empty()));
+                if let Some(Some(id)) = &group
+                    && !app.db.groups()?.iter().any(|g| &g.id == id)
+                {
+                    return Err(Reject::not_found("Group"));
+                }
+                let on = on.filter(|on| *on != app.cases_on());
+                let now_group = app.cases_group()?;
+                let group = group.filter(|g| *g != now_group);
+                if on.is_none() && group.is_none() {
+                    return Err(Reject::bad("Nothing to change."));
+                }
+                let done = self.commit(audit, |tx| {
+                    if let Some(on) = on {
+                        db::set_meta(tx, crate::cases::SETTING, if on { "on" } else { "off" })?;
+                    }
+                    if let Some(group) = &group {
+                        db::set_cases_group(tx, group.as_deref())?;
+                    }
+                    Ok(())
+                })?;
+                if done.is_some() {
+                    if let Some(on) = on {
+                        app.cases_switched(on);
+                    }
+                    // Who earns is said in `ready`, to everyone.
+                    if group.is_some() {
+                        resync(app, None)?;
+                    }
+                }
+            }
+
+            Action::CaseGift { user, n } => {
+                require(me, Role::Owner)?;
+                self.cases_on()?;
+                let most = crate::cases::MAX_GIFT;
+                if n == 0 || n > most {
+                    return Err(Reject::bad(format!("A gift is 1 to {most} cases.")));
+                }
+                if app.db.user(&user)?.is_none() {
+                    return Err(Reject::not_found("Member"));
+                }
+                // Not dropped silently: what does not fit is not given.
+                let held = app.db.case_count(&user)?;
+                if held.saturating_add(n) > crate::cases::MAX_CASES {
+                    return Err(Reject::new(
+                        "full",
+                        "That is more cases than one member holds.",
+                    ));
+                }
+                if self
+                    .commit(audit, |tx| db::give_cases(tx, &user, n))?
+                    .is_some()
+                {
+                    app.tell_cases(&user, today(), Some((n, "gift")));
                 }
             }
         }
@@ -3086,6 +3240,35 @@ fn check_image(base64: &str) -> Reply<(String, &'static str, Vec<u8>)> {
             MAX_AVATAR_LEN / 1024
         ))
     })
+}
+
+/// The picture behind a card: a PNG, JPEG or GIF that is a wide band, at
+/// least twice and at most four times as wide as it is high, so that
+/// every client can show what it is handed.
+fn check_card(base64: &str) -> Reply<(String, &'static str, Vec<u8>)> {
+    let band = |data: &[u8]| {
+        crate::media::probe(data)
+            .filter(|(_, w, h)| {
+                let (w, h) = (u64::from(*w), u64::from(*h));
+                (1..=u64::from(MAX_CARD_WIDTH)).contains(&w)
+                    && (1..=u64::from(MAX_CARD_HEIGHT)).contains(&h)
+                    && w >= 2 * h
+                    && w <= 4 * h
+            })
+            .map(|(mime, _, _)| mime)
+    };
+    check_inline_file(base64, band, || {
+        Reject::bad(format!(
+            "A card's picture is a PNG, JPEG or GIF of at most {} KB, at most \
+             {MAX_CARD_WIDTH} by {MAX_CARD_HEIGHT} pixels, two to four times as wide as high.",
+            MAX_CARD_LEN / 1024
+        ))
+    })
+}
+
+/// Today, as the days of cases are counted: the UTC day.
+fn today() -> i64 {
+    db::now_ms().div_euclid(86_400_000)
 }
 
 /// A file that came as base64 inside a frame: its hash, its media type as
