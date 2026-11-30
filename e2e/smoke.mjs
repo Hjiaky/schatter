@@ -1305,6 +1305,12 @@ try {
     await page.locator('[data-testid="message"][data-verified="true"]').first().waitFor();
   }
   await hears(olivia, gusId);
+  // The page of a voice channel shows who is in it, and who of them speaks. Someone in the
+  // call is not offered to join it.
+  for (const id of [oliviaId, gusId]) await olivia.getByTestId(`stage-user-${id}`).waitFor();
+  await olivia.locator(`[data-testid="stage-user-${gusId}"][data-speaking="true"]`).waitFor();
+  if ((await olivia.getByTestId('stage-join').count()) > 0) throw new Error('someone in the call is offered to join it');
+  await shot(olivia, 'voice-stage');
   // Read is kept by the server for it as for a text channel: nothing is unread after a look.
   await waitFor('the server to be told what was read in the voice channel', async () => {
     const lounge = await viewing(gus);
@@ -1406,8 +1412,18 @@ try {
   await hears(olivia, gusId);
   step('a sound of one\'s own, kept in the browser, plays the same way');
 
-  await mei.getByTestId('channel-Lounge').click();
+  // From the page of the voice channel one sees who is there before joining, and joins.
+  await mei.getByTestId('open-chat-Lounge').click();
+  for (const id of [oliviaId, gusId]) await mei.getByTestId(`stage-user-${id}`).waitFor();
+  if ((await mei.locator('[data-testid^="stage-user-"][data-speaking="true"]').count()) > 0) {
+    throw new Error('someone outside the call is shown who speaks in it');
+  }
+  await mei.getByTestId('stage-join').click();
   await connected(mei);
+  await mei.getByTestId(`stage-user-${meiId}`).waitFor();
+  await mei.getByTestId('stage-join').waitFor({ state: 'detached' });
+  await mei.getByTestId('channel-general').click();
+  await mei.getByTestId('voice-stage').waitFor({ state: 'detached' });
   await hears(mei, oliviaId);
   await hears(mei, gusId);
   await hears(olivia, meiId);

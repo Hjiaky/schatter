@@ -2,6 +2,9 @@ import type en from '../en/voice';
 
 const de: Record<keyof typeof en, string> = {
   'voice.stage.label': 'Geteilte Bildschirme',
+  'voice.people.label': 'Leute in {name}',
+  'voice.people.none': 'Niemand ist in {name}.',
+  'voice.people.join': 'Sprachkanal beitreten',
 
   'voice.tile.waiting': 'Warte auf den Bildschirm',
   'voice.tile.volume': 'Lautstärke des Bildschirms von {name}: {percent} %',

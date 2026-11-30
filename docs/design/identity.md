@@ -366,6 +366,28 @@ always visible anyway; the toolbar starts below them, not below the row's edge.
 **Later candidates**, if they are ever built: a presence dot on an avatar, a "new messages"
 marker. The day label is not one: there is no line between days to ride (L1).
 
+### 9.1 The voice stage
+
+The page of a voice channel (what is written there, feature `voice_text`) shows who is in it,
+above the messages: `VoiceStage.svelte`. It is the mark drawn with the people who are there:
+their discs on `--surface-rail`, joined by a line, and under each its name in `--fs-s`.
+
+- **Where a disc stands follows from who it is** (a little above or below the middle, by the
+  person's id), so nobody jumps when somebody else comes or goes. The row is one line and scrolls
+  sideways where it does not fit.
+- **The line is `--fill-hover`; to whoever speaks it is the accent**, as the ring around their
+  disc and their name in `--text`. Only someone in the call is shown who speaks. This is the
+  accent as `--live` (L2), and it changes tone and nothing moves (L7).
+- **A disc is cut out of the line** by a rim in the colour of the ground, as an edge control is
+  (§9), wide enough to hold the ring.
+- **One action: "Join voice"**, the primary button, for someone who is not in the call. The
+  controls of a call stay under the channel list, where they are on every page.
+- **An empty channel states the fact:** "Nobody is in Lounge."
+- **A watched screen takes its place.** The stage is not shown while a screen is watched; the
+  channel list still says who is there.
+
+The first screen (`Welcome.svelte`) shows the mark above the name, in its own colours (§4).
+
 ## 10. Keeping it consistent
 
 Rules that nothing checks last about a month. Three checks, all in the repository, none with a

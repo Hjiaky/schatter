@@ -1,6 +1,9 @@
 // English, the source language. Keys start with `voice.`.
 export default {
   'voice.stage.label': 'Shared screens',
+  'voice.people.label': 'People in {name}',
+  'voice.people.none': 'Nobody is in {name}.',
+  'voice.people.join': 'Join voice',
 
   'voice.tile.waiting': 'Waiting for the screen',
   'voice.tile.volume': 'Volume of the screen of {name}: {percent} %',
