@@ -57,22 +57,27 @@ export function sound(ctx: BaseAudioContext, t0: number, p: Plan, volume: number
   master.gain.value = volume;
   out.connect(master).connect(ctx.destination);
 
-  // A little room: two echoes that feed each other, dulled.
+  // A little room: a tail that fades evenly, with no single echo to be heard in it. It is
+  // noise that dies away, dulled, and every sound sent to `room` is spread over it.
   const room = ctx.createGain();
-  room.gain.value = 0.5;
-  const dull = ctx.createBiquadFilter();
-  dull.type = 'lowpass';
-  dull.frequency.value = 1700;
-  const echoes = [0.113, 0.171].map((s) => {
-    const d = ctx.createDelay(1);
-    d.delayTime.value = s;
-    const back = ctx.createGain();
-    back.gain.value = 0.42;
-    room.connect(d).connect(back).connect(dull).connect(d);
-    d.connect(out);
-    return d;
-  });
-  void echoes;
+  room.gain.value = 0.55;
+  const tail = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 1.5), ctx.sampleRate);
+  const fall = tail.getChannelData(0);
+  let r = 0x51f15e3;
+  let held = 0;
+  for (let i = 0; i < fall.length; i++) {
+    r ^= r << 13;
+    r ^= r >>> 17;
+    r ^= r << 5;
+    // Held back towards the last value: the high part of the noise goes, more as it fades.
+    held += (((r >>> 0) / 0xffffffff) * 2 - 1 - held) * 0.12;
+    const t = i / ctx.sampleRate;
+    fall[i] = held * Math.exp(-t / 0.32) * Math.min(1, t / 0.012);
+  }
+  const hall = ctx.createConvolver();
+  hall.normalize = true;
+  hall.buffer = tail;
+  room.connect(hall).connect(out);
 
   const hiss = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
   const data = hiss.getChannelData(0);
