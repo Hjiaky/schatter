@@ -3,6 +3,27 @@
 The version number belongs to the desktop app. The web client is served by
 the server and gets the same changes as soon as the server is updated.
 
+## Unreleased
+
+**Voice**
+- Every voice channel can be written in as well; a button beside it opens
+  what is written there.
+- The page of a voice channel shows who is in it, sitting around a fire.
+  The fire burns higher while someone speaks. A shared screen stands
+  beside it, with whoever watches it in front; from there one can join
+  the call or start watching.
+
+**People**
+- Everyone has a card: pointing at a person opens it, a click keeps it
+  open. It has Message, Poke and, in a call, their volume. A right click
+  opens everything else. The background of a card follows from the
+  person's key.
+
+**Look**
+- "Show less motion" in Settings → Appearance: the fire and the faces
+  stand still and nothing fades.
+- The first screen shows the mark.
+
 ## 0.1.6 (2026-11-30)
 
 **Look**
