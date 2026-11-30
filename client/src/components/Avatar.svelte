@@ -26,7 +26,7 @@
   const face = $derived(app.settings.data.faces && !(src && broken !== src));
   let frame = $state(-1);
   $effect(() => {
-    if (!speaking || !face) return;
+    if (!speaking || !face || app.settings.data.lessMotion) return;
     frame = 0;
     const timer = setInterval(() => (frame = (frame + 1) % TALKING.length), 130);
     return () => {

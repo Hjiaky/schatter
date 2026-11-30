@@ -116,7 +116,7 @@ answers.
 | L4 | **Three sizes of type, two weights.** 13 / 15 / 20 px, weight 400 and 500. Emphasis comes from tone (`--text` against `--text-2`), not from bold or size. | "Should this be bigger or bolder?" No, make the rest quieter. |
 | L5 | **Controls appear when wanted.** Secondary controls are hidden until the pointer or focus is on their object, and are always reachable by keyboard and on touch. | "Where do I put these four buttons?" |
 | L6 | **Small controls ride the edge** of what they belong to (§9). | "Where does the toolbar, the count, the reaction go?" |
-| L7 | **Motion settles.** One duration (140 ms), one curve, movement of at most 4 px. Nothing loops except a waiting indicator. Reduced-motion turns all of it off. | "Should this animate?" Only to show where something came from. |
+| L7 | **Motion settles.** One duration (140 ms), one curve, movement of at most 4 px. Nothing loops except a waiting indicator and the fire of a voice channel (§9.1). Reduced-motion turns all of it off, and so does "Show less motion" in the settings. | "Should this animate?" Only to show where something came from. |
 
 ## 6. Tokens
 
@@ -369,22 +369,33 @@ marker. The day label is not one: there is no line between days to ride (L1).
 ### 9.1 The voice stage
 
 The page of a voice channel (what is written there, feature `voice_text`) shows who is in it,
-above the messages: `VoiceStage.svelte`. It is the mark drawn with the people who are there:
-their discs on `--surface-rail`, joined by a line, and under each its name in `--fs-s`.
+above the messages: `VoiceStage.svelte`, on `--surface-rail`. The people sit around a fire
+drawn in letters, as their faces are (`--mono`, `--fs-s`).
 
-- **Where a disc stands follows from who it is** (a little above or below the middle, by the
-  person's id), so nobody jumps when somebody else comes or goes. The row is one line and scrolls
-  sideways where it does not fit.
-- **The line is `--fill-hover`; to whoever speaks it is the accent**, as the ring around their
-  disc and their name in `--text`. Only someone in the call is shown who speaks. This is the
-  accent as `--live` (L2), and it changes tone and nothing moves (L7).
-- **A disc is cut out of the line** by a rim in the colour of the ground, as an edge control is
-  (§9), wide enough to hold the ring.
-- **One action: "Join voice"**, the primary button, for someone who is not in the call. The
-  controls of a call stay under the channel list, where they are on every page.
-- **An empty channel states the fact:** "Nobody is in Lounge."
-- **A watched screen takes its place.** The stage is not shown while a screen is watched; the
+- **The fire says what the room does.** Nobody there: it glows, in `--text-3`. People there: it
+  burns low, in `--live`. One of them speaks: it burns high. Only someone in the call is shown
+  who speaks, so from outside the fire burns low whoever talks.
+- **The fire moves.** It is the one thing besides the waiting indicator that loops (L7): three
+  pictures in turn, slowly while it burns low, faster while it burns high. It stands still
+  where the system asks for less motion, and where the settings do (below).
+- **Seats** are columns of three on either side of the fire, the nearest first; as many
+  columns as the width holds. Who finds no seat is counted in the last one ("+2"). Under each
+  disc its name in `--fs-s`, and what the channel list says of them: muted, deafened, sharing.
+- **A shared screen stands beside the fire**, one for each, and whoever watches it sits in
+  front of it and not at the fire; the server says who watches (`viewers`). At most six are
+  shown there, the rest counted. The screen shows a picture only where the picture is here
+  already: one's own share. Video is sent to those who asked for it and to nobody else
+  (ARCHITECTURE.md, "Opt-in"), so to the others it is a dark screen with the sharer's name;
+  for someone in the call it is the button that starts watching.
+- **Watching takes the stage's place.** While a screen is watched the stage is not shown; the
   channel list still says who is there.
+- **One more action: "Join voice"**, the primary button, for someone who is not in the call.
+  The controls of a call stay under the channel list, where they are on every page.
+- **An empty channel states the fact:** "Nobody is in Lounge."
+
+**Less motion.** Settings → Appearance → "Show less motion" (`lessMotion`, per device) does
+what the system's setting does (`data-less-motion` on `<html>`, `base.css`): no fades, no
+transitions, the fire stands still, and the faces do not move their mouths.
 
 The first screen (`Welcome.svelte`) shows the mark above the name, in its own colours (§4).
 

@@ -5,7 +5,6 @@ const de: Record<keyof typeof en, string> = {
   'voice.people.label': 'Leute in {name}',
   'voice.people.none': 'Niemand ist in {name}.',
   'voice.people.join': 'Sprachkanal beitreten',
-  'voice.people.sharing': '{name} teilt einen Bildschirm.',
 
   'voice.tile.waiting': 'Warte auf den Bildschirm',
   'voice.tile.volume': 'Lautstärke des Bildschirms von {name}: {percent} %',

@@ -1311,6 +1311,29 @@ try {
   await olivia.locator(`[data-testid="stage-user-${gusId}"][data-speaking="true"]`).waitFor();
   if ((await olivia.getByTestId('stage-join').count()) > 0) throw new Error('someone in the call is offered to join it');
   await shot(olivia, 'voice-stage');
+  // The fire they sit around moves while they are there, and stands still where the settings
+  // ask for less motion.
+  const fire = () => olivia.getByTestId('stage-fire').textContent();
+  const burns = async () => {
+    const seen = new Set();
+    for (let i = 0; i < 12; i++) {
+      seen.add(await fire());
+      await olivia.waitForTimeout(120);
+    }
+    return seen.size > 1;
+  };
+  if (!shots && !(await burns())) throw new Error('the fire does not move with people around it');
+  await olivia.getByTestId('open-settings').click();
+  await olivia.getByTestId('settings-tab-look').click();
+  await olivia.getByTestId('less-motion-toggle').check();
+  await olivia.keyboard.press('Escape');
+  await olivia.waitForFunction(() => document.documentElement.hasAttribute('data-less-motion'));
+  if (await burns()) throw new Error('the fire moves although less motion was asked for');
+  await olivia.getByTestId('open-settings').click();
+  await olivia.getByTestId('settings-tab-look').click();
+  await olivia.getByTestId('less-motion-toggle').uncheck();
+  await olivia.keyboard.press('Escape');
+  await olivia.waitForFunction(() => !document.documentElement.hasAttribute('data-less-motion'));
   // Read is kept by the server for it as for a text channel: nothing is unread after a look.
   await waitFor('the server to be told what was read in the voice channel', async () => {
     const lounge = await viewing(gus);

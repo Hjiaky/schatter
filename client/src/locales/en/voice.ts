@@ -4,7 +4,6 @@ export default {
   'voice.people.label': 'People in {name}',
   'voice.people.none': 'Nobody is in {name}.',
   'voice.people.join': 'Join voice',
-  'voice.people.sharing': '{name} is sharing a screen.',
 
   'voice.tile.waiting': 'Waiting for the screen',
   'voice.tile.volume': 'Volume of the screen of {name}: {percent} %',
