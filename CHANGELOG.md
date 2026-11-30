@@ -3,6 +3,17 @@
 The version number belongs to the desktop app. The web client is served by
 the server and gets the same changes as soon as the server is updated.
 
+## 0.1.7 (2026-11-30)
+
+**Voice**
+- Every voice channel has a chat of its own as well.
+- The page of a voice channel shows who is in it, sitting around a fire
+  that moves; shared screens stand beside it.
+- A setting for less motion.
+
+**Screen sharing**
+- A shared game is never sent smaller than two thirds of its size.
+
 ## 0.1.6 (2026-11-30)
 
 **Look**
