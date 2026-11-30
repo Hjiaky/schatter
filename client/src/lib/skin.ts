@@ -157,6 +157,78 @@ function lights(next: () => number, count: number): string {
   return out;
 }
 
+/** The pictures of metal already worked out: each costs a hundred thousand points, and a face is shown many times. */
+const cast = new Map<string, string>();
+
+/**
+ * Metal that has not set, as a picture. A surface of slow swells mirrors a bright room: a white
+ * ceiling, a dark line where wall meets floor, a grey floor with one more light in it. Which of
+ * them a point shows follows from which way the surface leans there, and the steps between them
+ * are hard, as on anything polished. It is silver. Only near the top of the heat does it turn to
+ * gold, and steeply: at 0.9 a touch of it, at 0.99 nearly all.
+ */
+function metal(skin: Skin): string {
+  const key = `${skin.seed}:${skin.angle}:${skin.heat}`;
+  const have = cast.get(key);
+  if (have) return have;
+  if (typeof document === 'undefined') return '';
+  const [w, h] = [W * 2, H * 2];
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+  const next = dice(`metal:${skin.seed}:${skin.angle}`);
+  // Swells: a few long waves, each with its own way and length, and two that bend the others.
+  const waves = Array.from({ length: 6 }, (_, i) => {
+    const turn = next() * 6.283;
+    const length = (i < 2 ? 0.9 : 0.35) + next() * (i < 2 ? 0.9 : 0.5);
+    return { kx: (Math.cos(turn) * 6.283) / (length * 1.9), ky: (Math.sin(turn) * 6.283) / length, shift: next() * 6.283, tall: (i < 2 ? 1 : 0.28) * (0.6 + next() * 0.6) };
+  });
+  const [bx, by, bs] = [1.3 + next() * 1.4, 1.1 + next() * 1.6, next() * 6.283];
+  const height = (x: number, y: number) => {
+    const u = x + 0.3 * Math.sin(y * by * 2 + bs);
+    const v = y + 0.26 * Math.sin(x * bx * 2 + bs * 1.7);
+    let z = 0;
+    for (const wave of waves) z += wave.tall * Math.sin(u * wave.kx + v * wave.ky + wave.shift);
+    return z;
+  };
+  const step = (edge: number, x: number, soft = 0.012) => Math.min(1, Math.max(0, (x - edge) / soft + 0.5));
+  const room = (t: number) => {
+    // The ceiling is grey, growing lighter upwards, with one long white lamp in it.
+    const ceiling = Math.max(0.34 + 0.4 * Math.min(1, Math.max(0, (t - 0.585) / 0.4)), step(0.7, t, 0.03) * (1 - step(0.84, t, 0.05)));
+    const floor = 0.03 + 0.2 * Math.min(1, Math.max(0, (0.44 - t) / 0.44));
+    const lamp = 0.5 * step(0.13, t, 0.03) * (1 - step(0.2, t, 0.03));
+    const below = Math.max(floor, lamp);
+    const dark = 0.008;
+    return dark + (below - dark) * (1 - step(0.44, t)) + (ceiling - dark) * step(0.585, t);
+  };
+  const gold = Math.pow(skin.heat, 16);
+  const tint = [1, 1 - gold * 0.22, 1.02 - gold * 0.74];
+  const shade = [0.02 + gold * 0.06, 0.02 + gold * 0.03, 0.035 - gold * 0.03];
+  const image = ctx.createImageData(w, h);
+  const e = 0.004;
+  for (let py = 0; py < h; py++) {
+    for (let px = 0; px < w; px++) {
+      // The band is about three times as wide as high; the swells are measured in its heights.
+      const [x, y] = [(px / h) * 1.0, py / h];
+      const z = height(x, y);
+      const lean = (height(x, y + e) - z) / e;
+      const side = (height(x + e, y) - z) / e;
+      const t = 0.5 - Math.atan(lean * 0.3 + side * 0.12) / 3.1416;
+      const light = room(t);
+      const at = (py * w + px) * 4;
+      for (let c = 0; c < 3; c++) image.data[at + c] = Math.round(255 * Math.min(1, shade[c] + light * tint[c]));
+      image.data[at + 3] = 255;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+  const out = canvas.toDataURL('image/png');
+  if (cast.size > 64) cast.clear();
+  cast.set(key, out);
+  return out;
+}
+
 function body(skin: Skin, id: string): string {
   const c = skin.colours.map(hex);
   const next = dice(`${id}:${skin.seed}`);
@@ -293,21 +365,8 @@ function body(skin: Skin, id: string): string {
         `<rect width="${W}" height="${H}" fill="#000" opacity="${((1 - skin.heat) * 0.3).toFixed(2)}"/>`
       );
     }
-    case 'liquid metal': {
-      // Metal that has not set: light and dark running into each other as on anything polished.
-      // It is silver. Only near the top of the heat does it turn to gold, and steeply: at 0.9
-      // a touch of it, at 0.99 nearly all.
-      const gold = Math.pow(skin.heat, 16);
-      const shine = [0.08, 0.92, 0.22, 1, 0.14, 0.78, 0.3, 0.96, 0.1, 0.7, 0.18];
-      const tint = [1 - gold * 0.02, 1 - gold * 0.24, 1.04 - gold * 0.78];
-      const table = (channel: number) => shine.map((v) => Math.min(1, v * tint[channel]).toFixed(3)).join(' ');
-      return (
-        `<filter id="f" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.007 0.013" numOctaves="1" seed="${skin.seed}"/>` +
-        `<feColorMatrix values="2.8 0 0 0 -0.9  2.8 0 0 0 -0.9  2.8 0 0 0 -0.9  0 0 0 0 1"/>` +
-        `<feComponentTransfer><feFuncR type="table" tableValues="${table(0)}"/><feFuncG type="table" tableValues="${table(1)}"/><feFuncB type="table" tableValues="${table(2)}"/></feComponentTransfer><feGaussianBlur stdDeviation="0.9"/></filter>` +
-        `<rect x="-150" y="-150" width="600" height="400" filter="url(#f)" transform="rotate(${skin.angle} 150 48)"/>`
-      );
-    }
+    case 'liquid metal':
+      return `<image width="${W}" height="${H}" preserveAspectRatio="none" href="${metal(skin)}"/>`;
     case 'haze': {
       const stops = [c[0], c[1], c[0], c[2], c[1], c[3], c[2], c[0]];
       return (
