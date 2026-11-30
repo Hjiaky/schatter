@@ -6,7 +6,7 @@
   import Term from '../components/Term.svelte';
   import UserCard from '../components/UserCard.svelte';
   import SkinBand from '../components/SkinBand.svelte';
-  import { FINISHES, ODDS, TIERS, skinOf, type Tier } from '../lib/skin';
+  import { FINISHES, METAL_SHEET, ODDS, TIERS, metalPiece, metalSheet, skinOf, type Tier } from '../lib/skin';
   import Unbox from './Unbox.svelte';
   import { THEMES } from '../lib/themes';
 
@@ -285,6 +285,25 @@
         </div>
       </div>
     {/each}
+    <div class="tier" data-testid="metal-sheet">
+      <p class="tier-name">Liquid metal, the whole sheet <span class="hint">each box is the piece of one pattern number</span></p>
+      {#each [0.3, 1] as heat (heat)}
+        <div class="sheet">
+          <img src={metalSheet(heat, 40)} alt="" />
+          {#each samples('gold', 'liquid metal', 6) as k (k)}
+            {@const pattern = skinOf(k, 'gold').seed}
+            {@const piece = metalPiece(pattern)}
+            <span
+              class="piece"
+              style:left="{(piece.x / METAL_SHEET.wide) * 100}%"
+              style:top="{(piece.y / METAL_SHEET.high) * 100}%"
+              style:width="{(300 / 96 / METAL_SHEET.wide) * 100}%"
+              style:height="{(1 / METAL_SHEET.high) * 100}%"
+            >{pattern}</span>
+          {/each}
+        </div>
+      {/each}
+    </div>
     <h2>Opening a case (prototype)</h2>
     <Unbox />
     <h2>Cards</h2>
@@ -406,6 +425,27 @@
     align-items: baseline;
     gap: var(--s2);
     font-size: var(--fs-l);
+  }
+
+  .sheet {
+    position: relative;
+  }
+
+  .sheet img {
+    display: block;
+    width: 100%;
+    border-radius: var(--radius-s);
+  }
+
+  .piece {
+    position: absolute;
+    display: grid;
+    place-items: center;
+    border-radius: var(--radius-xs);
+    outline: 2px solid var(--accent);
+    background: var(--media-veil);
+    color: var(--on-media);
+    font-size: var(--fs-s);
   }
 
   .skins {

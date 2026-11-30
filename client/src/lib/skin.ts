@@ -161,53 +161,67 @@ function lights(next: () => number, count: number): string {
 const cast = new Map<string, string>();
 
 /**
- * Metal that has not set, as a picture. A surface of slow swells mirrors a bright room: a white
- * ceiling, a dark line where wall meets floor, a grey floor with one more light in it. Which of
- * them a point shows follows from which way the surface leans there, and the steps between them
- * are hard, as on anything polished. It is silver. Only near the top of the heat does it turn to
- * gold, and steeply: at 0.9 a touch of it, at 0.99 nearly all.
+ * Liquid metal is one sheet, the same for everyone, as tempered steel is: 24 heights of a band
+ * wide and 8 high. A pattern number says which piece of it a picture is. Two with the same
+ * number have the same piece, and what is rare on the sheet is rare to own.
  */
-function metal(skin: Skin): string {
-  const key = `${skin.seed}:${skin.angle}:${skin.heat}`;
-  const have = cast.get(key);
-  if (have) return have;
+export const METAL_SHEET = { wide: 24, high: 8 };
+
+/** Where on the sheet the piece of a pattern number lies: its left and its top, in heights of a band. */
+export function metalPiece(pattern: number): { x: number; y: number } {
+  return { x: ((pattern % 40) / 39) * (METAL_SHEET.wide - W / H), y: (Math.floor(pattern / 40) / 24) * (METAL_SHEET.high - 1) };
+}
+
+// The sheet's surface: long swells and short ones, each with its own way, and a slow rise and
+// fall of how rough it is, so that the sheet has calm reaches and broken ones.
+const swells = (() => {
+  const next = dice('liquid metal');
+  return Array.from({ length: 8 }, (_, i) => {
+    const turn = next() * 6.283;
+    const length = (i < 3 ? 1.1 : 0.4) + next() * (i < 3 ? 1.2 : 0.5);
+    return { kx: (Math.cos(turn) * 6.283) / (length * 1.8), ky: (Math.sin(turn) * 6.283) / length, shift: next() * 6.283, tall: (i < 3 ? 1 : 0.3) * (0.6 + next() * 0.6) };
+  });
+})();
+
+function metalHeight(x: number, y: number): number {
+  const u = x + 0.3 * Math.sin(y * 3.1 + 0.4) + 0.5 * Math.sin(y * 0.7 + x * 0.23);
+  const v = y + 0.26 * Math.sin(x * 2.3 + 1.9) + 0.4 * Math.sin(x * 0.45 + 2.2);
+  const rough = 0.75 + 0.45 * Math.sin(x * 0.37 + 1.1) * Math.sin(y * 0.8 + 0.3);
+  let z = 0;
+  for (const wave of swells) z += wave.tall * Math.sin(u * wave.kx + v * wave.ky + wave.shift);
+  return z * rough;
+}
+
+const edge = (at: number, x: number, soft = 0.012) => Math.min(1, Math.max(0, (x - at) / soft + 0.5));
+
+/** What the surface mirrors where it leans by `t`, 0 looking down and 1 looking up: a bright room. */
+function metalRoom(t: number): number {
+  // The ceiling is grey, growing lighter upwards, with one long white lamp in it.
+  const ceiling = Math.max(0.34 + 0.4 * Math.min(1, Math.max(0, (t - 0.585) / 0.4)), edge(0.7, t, 0.03) * (1 - edge(0.84, t, 0.05)));
+  const floor = 0.03 + 0.2 * Math.min(1, Math.max(0, (0.44 - t) / 0.44));
+  const lamp = 0.5 * edge(0.13, t, 0.03) * (1 - edge(0.2, t, 0.03));
+  const dark = 0.008;
+  return dark + (Math.max(floor, lamp) - dark) * (1 - edge(0.44, t)) + (ceiling - dark) * edge(0.585, t);
+}
+
+// One metal, one colour: from its dark to its light there is nothing but that metal. Silver
+// runs from near black to white; gold from a dark brown through amber to a pale yellow.
+const SILVER = [[0.03, 0.03, 0.035], [0.3, 0.3, 0.31], [0.62, 0.62, 0.63], [0.88, 0.88, 0.89], [1, 1, 1]];
+const GOLD = [[0.09, 0.05, 0.01], [0.4, 0.25, 0.05], [0.78, 0.56, 0.15], [0.97, 0.82, 0.42], [1, 0.97, 0.84]];
+
+/**
+ * A part of the sheet as a picture: `w` by `h` points, starting at `x0`, `y0` on the sheet,
+ * `per` heights of a band to a point. It is silver. Only near the top of the heat does it turn
+ * to gold, and steeply: at 0.9 a touch of it, at 0.99 nearly all.
+ */
+function metalPaint(w: number, h: number, x0: number, y0: number, per: number, heat: number): string {
   if (typeof document === 'undefined') return '';
-  const [w, h] = [W * 2, H * 2];
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d');
   if (!ctx) return '';
-  const next = dice(`metal:${skin.seed}:${skin.angle}`);
-  // Swells: a few long waves, each with its own way and length, and two that bend the others.
-  const waves = Array.from({ length: 6 }, (_, i) => {
-    const turn = next() * 6.283;
-    const length = (i < 2 ? 0.9 : 0.35) + next() * (i < 2 ? 0.9 : 0.5);
-    return { kx: (Math.cos(turn) * 6.283) / (length * 1.9), ky: (Math.sin(turn) * 6.283) / length, shift: next() * 6.283, tall: (i < 2 ? 1 : 0.28) * (0.6 + next() * 0.6) };
-  });
-  const [bx, by, bs] = [1.3 + next() * 1.4, 1.1 + next() * 1.6, next() * 6.283];
-  const height = (x: number, y: number) => {
-    const u = x + 0.3 * Math.sin(y * by * 2 + bs);
-    const v = y + 0.26 * Math.sin(x * bx * 2 + bs * 1.7);
-    let z = 0;
-    for (const wave of waves) z += wave.tall * Math.sin(u * wave.kx + v * wave.ky + wave.shift);
-    return z;
-  };
-  const step = (edge: number, x: number, soft = 0.012) => Math.min(1, Math.max(0, (x - edge) / soft + 0.5));
-  const room = (t: number) => {
-    // The ceiling is grey, growing lighter upwards, with one long white lamp in it.
-    const ceiling = Math.max(0.34 + 0.4 * Math.min(1, Math.max(0, (t - 0.585) / 0.4)), step(0.7, t, 0.03) * (1 - step(0.84, t, 0.05)));
-    const floor = 0.03 + 0.2 * Math.min(1, Math.max(0, (0.44 - t) / 0.44));
-    const lamp = 0.5 * step(0.13, t, 0.03) * (1 - step(0.2, t, 0.03));
-    const below = Math.max(floor, lamp);
-    const dark = 0.008;
-    return dark + (below - dark) * (1 - step(0.44, t)) + (ceiling - dark) * step(0.585, t);
-  };
-  const gold = Math.pow(skin.heat, 16);
-  // One metal, one colour: from its dark to its light there is nothing but that metal. Silver
-  // runs from near black to white; gold from a dark brown through amber to a pale yellow.
-  const SILVER = [[0.03, 0.03, 0.035], [0.3, 0.3, 0.31], [0.62, 0.62, 0.63], [0.88, 0.88, 0.89], [1, 1, 1]];
-  const GOLD = [[0.09, 0.05, 0.01], [0.4, 0.25, 0.05], [0.78, 0.56, 0.15], [0.97, 0.82, 0.42], [1, 0.97, 0.84]];
+  const gold = Math.pow(heat, 16);
   const ramp = (light: number, c: number) => {
     const at = Math.min(3.999, Math.max(0, light) * 4);
     const i = Math.floor(at);
@@ -218,24 +232,33 @@ function metal(skin: Skin): string {
   const e = 0.004;
   for (let py = 0; py < h; py++) {
     for (let px = 0; px < w; px++) {
-      // The band is about three times as wide as high; the swells are measured in its heights.
-      const [x, y] = [(px / h) * 1.0, py / h];
-      const z = height(x, y);
-      const lean = (height(x, y + e) - z) / e;
-      const side = (height(x + e, y) - z) / e;
-      const t = 0.5 - Math.atan(lean * 0.3 + side * 0.12) / 3.1416;
-      const light = room(t);
+      const [x, y] = [x0 + px * per, y0 + py * per];
+      const z = metalHeight(x, y);
+      const lean = (metalHeight(x, y + e) - z) / e;
+      const side = (metalHeight(x + e, y) - z) / e;
+      const light = metalRoom(0.5 - Math.atan(lean * 0.3 + side * 0.12) / 3.1416);
       const at = (py * w + px) * 4;
       for (let c = 0; c < 3; c++) image.data[at + c] = Math.round(255 * ramp(light, c));
       image.data[at + 3] = 255;
     }
   }
   ctx.putImageData(image, 0, 0);
-  const out = canvas.toDataURL('image/png');
+  return canvas.toDataURL('image/png');
+}
+
+function metal(skin: Skin): string {
+  const key = `${skin.seed}:${skin.heat}`;
+  const have = cast.get(key);
+  if (have) return have;
+  const piece = metalPiece(skin.seed);
+  const out = metalPaint(W * 2, H * 2, piece.x, piece.y, 1 / (H * 2), skin.heat);
   if (cast.size > 64) cast.clear();
-  cast.set(key, out);
+  if (out) cast.set(key, out);
   return out;
 }
+
+/** The whole sheet at a heat, `points` to the height of a band: to look at, not to wear. */
+export const metalSheet = (heat: number, points = 48) => metalPaint(METAL_SHEET.wide * points, METAL_SHEET.high * points, 0, 0, 1 / points, heat);
 
 function body(skin: Skin, id: string): string {
   const c = skin.colours.map(hex);
