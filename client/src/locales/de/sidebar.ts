@@ -52,7 +52,6 @@ const de: Record<keyof typeof en, string> = {
   'sidebar.banner.hide': 'Serverbild ausblenden',
 
   // People in a voice channel.
-  'sidebar.occupant.adjustVolume': 'Lautstärke anpassen',
   'sidebar.occupant.mutedByModerator': 'Von einem Moderator stummgeschaltet',
   'sidebar.occupant.listenOnly': 'Darf hier nicht sprechen',
   'sidebar.occupant.deafened': 'Ton ausgeschaltet',

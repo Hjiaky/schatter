@@ -2,6 +2,7 @@
   import { app } from '../lib/app.svelte';
   import { t } from '../lib/i18n.svelte';
   import { entryKey } from '../lib/inbox';
+  import { person } from '../lib/people.svelte';
   import Avatar from './Avatar.svelte';
 
   // Pokes of every server: someone wants our attention wherever we look.
@@ -13,7 +14,9 @@
     {#each pokes as { conn, poke } (conn.base + poke.id)}
       {@const member = conn.members[poke.from]}
       <div class="poke" role="alert" data-testid="poke">
-        <Avatar id={poke.from} name={conn.memberName(poke.from)} size={32} src={conn.pictureUrl(member?.avatar)} />
+        <button class="from" data-testid="poke-from" aria-label={conn.memberName(poke.from)} use:person={{ conn, id: poke.from }}>
+          <Avatar id={poke.from} name={conn.memberName(poke.from)} size={32} src={conn.pictureUrl(member?.avatar)} />
+        </button>
         <div class="words">
           <p class="who truncate">
             {app.servers.length > 1
@@ -59,6 +62,12 @@
       0 0 0 1px var(--ring),
       var(--shadow);
     animation: knock var(--dur) var(--ease);
+  }
+
+  .from {
+    flex: none;
+    display: grid;
+    border-radius: var(--radius-full);
   }
 
   .words {

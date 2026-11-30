@@ -189,10 +189,17 @@ Built 2026-11-17, not deployed. Checked by a program with a one-pixel picture.
 - [ ] **Faces.** Someone without a picture shows a face like `*_*` instead of initials. In the
   voice list its mouth moves while they speak and closes when they stop. It is readable at that
   size. Settings → Appearance → the checkbox brings the initials back.
-- [ ] **Member card.** Click a member: "Connected for" and "Idle for" are right. Leave the keyboard
-  alone for two minutes: "Idle for" counts up for the others. Speaking in voice counts as active.
-- [ ] **Details.** Open "Details" on someone in voice: ping, loss and data rates are there and
-  change every few seconds. No network address anywhere.
+- [ ] **A person's card.** Rest the pointer on a member, on someone in a voice channel and on a
+  seat of the voice stage: the card opens after a moment and goes when the pointer leaves it. On
+  the author of a message it opens on a click only. A click keeps it until Escape or a click
+  elsewhere. Its picture is the same for that person on every device.
+- [ ] **A person's menu.** Right click someone (or the last button of their card): what a member
+  may not do is not offered. With the keyboard: Enter on a member, Tab to the last button, Enter,
+  arrow keys, Escape twice; the focus is back on the member.
+- [ ] **Connection details.** In the menu, "Connection details": "Connected for" and "Idle for" are
+  right. Leave the keyboard alone for two minutes: "Idle for" counts up for the others. Speaking
+  in voice counts as active. On someone in voice: ping, loss and data rates are there and change
+  every few seconds. No network address anywhere.
 
 ## Soundboard
 

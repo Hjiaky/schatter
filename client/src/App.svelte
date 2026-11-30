@@ -7,6 +7,7 @@
   import ConnState from './components/ConnState.svelte';
   import Dialogs from './components/Dialogs.svelte';
   import Members from './components/Members.svelte';
+  import PersonCard from './components/PersonCard.svelte';
   import Pokes from './components/Pokes.svelte';
   import ServerRail from './components/ServerRail.svelte';
   import Sidebar from './components/Sidebar.svelte';
@@ -119,6 +120,9 @@
 {/if}
 
 <Pokes />
+
+<!-- The one card and the one menu of a person, for wherever someone is shown. -->
+<PersonCard />
 
 <Dialogs />
 

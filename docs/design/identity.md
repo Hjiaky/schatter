@@ -309,6 +309,7 @@ components. A component's own `<style>` holds layout: grid, flex, gaps, position
 | Segmented control | `.seg`: one of a few, all in view |
 | Swatch | `.swatch` (`.small`): a colour somebody chose |
 | Explained term | `Term` (`.term`, `.tip`): a word that needs explaining. See below |
+| Person | `use:person={{ conn, id }}` (`lib/people.svelte.ts`) on whatever shows someone: it opens the one card and the one menu of the app (`PersonCard`, which draws the card with `UserCard` and `SkinBand`). §9.2 |
 | Tabs beside a page | `.seg` as a `tablist`, laid out by the component: in a column beside the page, three to a row above it under 640 px (the settings) |
 | Dialog, avatar, icon, emoji picker | `Modal`, `Avatar`, `Icon`, `EmojiPicker` |
 
@@ -398,6 +399,78 @@ what the system's setting does (`data-less-motion` on `<html>`, `base.css`): no 
 transitions, the fire stands still, and the faces do not move their mouths.
 
 The first screen (`Welcome.svelte`) shows the mark above the name, in its own colours (§4).
+
+### 9.2 A person's card
+
+Wherever a person is shown, they are the same thing to the pointer, the finger and the
+keyboard, and they open the same card. There is one card and one menu in the whole app
+(`PersonCard.svelte`, placed once in `App.svelte`); a place that shows someone marks them with
+`use:person={{ conn, id }}` (`lib/people.svelte.ts`) and builds nothing of its own.
+
+**The three gestures.**
+
+| Gesture | Does | Why |
+|---|---|---|
+| Resting the pointer (400 ms) | Opens the card. It goes when the pointer has left both the person and the card | A look costs nothing |
+| Click, tap, Enter or Space | Opens the card and keeps it, until Escape, a click elsewhere, or a second click on the person | What one does often is one step away |
+| Right click, the menu key, the card's last button | Opens the menu | What one does seldom, and what can hurt, is two steps away |
+
+- **Not on hover: the author of a message and a mention.** Too many pass under the pointer
+  while reading. They open the card on a click.
+- **Where a click already means something else** (a conversation in the list of direct
+  messages, an entry of the inbox) the click keeps its meaning: the card opens on hover, and the
+  menu (right click, menu key) has "Show card" as its first entry, so nothing is reachable by
+  hover alone.
+- **Touch** has no hover: a tap opens the card, and the card's last button (three dots) stands
+  in for the right click.
+- **Doing something in a card that only passed by keeps it:** a press or the focus inside it
+  counts as having asked for it.
+
+**The card** (`UserCard.svelte`, a `.float.ground`, 300 px or the window's width less a margin):
+
+- **The picture** behind the top is `SkinBand` with the person's key as seed and no tier given, so the commonest: the
+  same for that person on every device and to everyone, with nothing stored or sent. The props
+  `background`, `seed`, `tier` and `heat` are there for a picture someone uploaded or wears;
+  nothing fills them yet. **No writing stands on the picture**, so no picture can make a card
+  unreadable. Its colours are data (§7.6).
+- **The avatar rides the picture's lower edge** (L6, `.rides`), then the name in `--fs-l`, the
+  short identity key in `--mono`, the role, and a swatch per group.
+- **One status line**, the first of these that holds: in a voice channel and which one, with
+  "sharing a screen" or "speaking" (who speaks is known only to someone in the same call);
+  no longer a member; not connected; idle for how long; online. A line about now is in `--live`.
+- **What one does often:** "Message" (the primary button), "Poke" (it opens its one-line field
+  in the card), and while both are in the same call, the slider for how loud they are.
+- **One's own card** has neither; it has "Edit profile", which opens the settings on the profile.
+- **The last button** opens the menu.
+
+**The menu** (`.popover`, `role="menu"`): "Show card" where it was not opened from the card,
+"Copy identity key", "Connection details" (the facts open inside the menu), "Block", and for
+those who may: admin and moderator, groups, and the moderation actions, the ones that cannot be
+undone last and in `--danger`. Nothing is offered that the server would refuse; whether it does
+refuse is the server's business alone.
+
+**Where they stand.** Both are fixed to the window (`--z-float`, over a drawer and under a
+dialog). The card stands beside its person: to the right where there is room, else to the left,
+else under or above; never past the window's sides, and it follows its person when the page
+scrolls. The menu stands where the pointer was, or under what opened it. Neither is open over a
+dialog.
+
+**Keyboard and screen reader.** A person that is not a button already becomes one
+(`role="button"`, in the tab order), with `aria-haspopup` and `aria-expanded`. Beside the name
+of a message's author their picture is a second way in for the pointer only, so that nobody
+meets the same person twice. A card that was asked for takes the focus (`role="dialog"`); the
+menu's first entry does, and the arrow keys, Home and End walk it. Escape closes the menu
+first, then the card, and each gives the focus back to what opened it.
+
+**What it costs the server.** A card that only passes by asks nothing. A card that was asked for
+asks once how long the person has been idle. Only "Connection details", open in the menu, asks
+again every few seconds, and one menu is open at a time.
+
+**Where a person is one:** the member list, the people in a voice channel (channel list and
+stage), the author of a message and of an ephemeral one, a mention, a conversation in the list
+of direct messages, an entry of the inbox, a poke. **Where not:** inside the card, in the
+settings and the other dialogs (the moderation lists, the file browser), and on a shared screen,
+where a name is a label on a film.
 
 ## 10. Keeping it consistent
 

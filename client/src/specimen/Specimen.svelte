@@ -283,7 +283,7 @@
         {#snippet actions()}
           <button class="btn primary">Message</button>
           <button class="btn">Poke</button>
-          <button class="icon-btn" aria-label="More about Gus" aria-expanded={menuFor} onclick={() => (menuFor = !menuFor)}><Icon name="menu" /></button>
+          <button class="icon-btn" aria-label="More about Gus" aria-expanded={menuFor} onclick={() => (menuFor = !menuFor)}><Icon name="more" /></button>
         {/snippet}
         {#snippet extra()}
           <label class="field">
@@ -297,7 +297,7 @@
         {#snippet actions()}
           <button class="btn primary">Message</button>
           <button class="btn">Poke</button>
-          <button class="icon-btn" aria-label="More about Mei"><Icon name="menu" /></button>
+          <button class="icon-btn" aria-label="More about Mei"><Icon name="more" /></button>
         {/snippet}
       </UserCard>
 
@@ -311,7 +311,7 @@
       <UserCard id="d4" name="Bartholomew Fitzgerald-Montgomery" key="9a00b3f7…" seed="77c0ffee" tier="starlight" heat={0.6} status="Not connected. Member since 3 March" away>
         {#snippet actions()}
           <button class="btn primary">Message</button>
-          <button class="icon-btn" aria-label="More about Bartholomew"><Icon name="menu" /></button>
+          <button class="icon-btn" aria-label="More about Bartholomew"><Icon name="more" /></button>
         {/snippet}
       </UserCard>
 

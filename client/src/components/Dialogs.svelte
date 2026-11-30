@@ -164,7 +164,7 @@
 </script>
 
 {#if dialog?.kind === 'settings'}
-  <SettingsDialog onclose={close} />
+  <SettingsDialog onclose={close} open={dialog.tab} />
 {:else if dialog?.kind === 'add-server'}
   <Modal title={t('dialogs.addServer.title')} onclose={close}>
     <form onsubmit={addServer}>

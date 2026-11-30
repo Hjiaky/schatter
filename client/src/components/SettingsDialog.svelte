@@ -21,7 +21,8 @@
   import T from './T.svelte';
   import Term from './Term.svelte';
 
-  let { onclose }: { onclose: () => void } = $props();
+  // `open`: the page asked for by whoever opened the settings (one's own card asks for the profile).
+  let { onclose, open }: { onclose: () => void; open?: 'profile' } = $props();
 
   // The names of the themes, which are kept in lib/themes.ts in English. An id not listed here shows its own name.
   const THEME_NAME: Record<string, Key> = {
@@ -62,7 +63,8 @@
       .filter(([id]) => id !== 'screen' || voice.canShare)
       .map(([id, label]) => ({ id, label })),
   );
-  let picked = $state<Tab>(last);
+  // svelte-ignore state_referenced_locally
+  let picked = $state<Tab>(open ?? last);
   const tab = $derived(tabs.some((x) => x.id === picked) ? picked : 'profile');
 
   function pick(id: Tab) {

@@ -726,7 +726,8 @@ try {
 
   await olivia.getByTestId('channel-hideout').click();
   await say(olivia, 'Welcome to the hideout.');
-  await olivia.getByTestId(`member-${gusId}`).click();
+  // What is done seldom is in a person's menu: a right click away.
+  await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
   await olivia.getByTestId('member-group-crew').check();
   await olivia.keyboard.press('Escape');
   await gus.getByTestId('channel-hideout').click();
@@ -1053,13 +1054,21 @@ try {
   await waitFor('the name to be back', async () => (await gus.getByTestId('server-menu').innerText()).trim() === 'Still Water');
   step('a server name longer than a person\'s is kept whole; a hidden character in it is refused');
 
-  await olivia.getByTestId(`member-${gusId}`).click();
-  await olivia.getByTestId('presence-online').waitFor();
+  // How someone is connected is asked of the server only once it is asked for here.
+  const askedPresence = () => olivia.sent.filter((f) => f.includes('"presence_get"')).length;
+  const askedBefore = askedPresence();
+  await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
+  await olivia.getByTestId('presence-details').waitFor();
+  if ((await olivia.getByTestId('presence').count()) > 0 || askedPresence() !== askedBefore) {
+    throw new Error('the menu of a member asks how they are connected before anyone wanted to know');
+  }
   await olivia.getByTestId('presence-details').click();
+  await olivia.getByTestId('presence-online').waitFor();
   await olivia.getByText('Member since').waitFor();
   await shot(olivia, 'member-details');
   await olivia.keyboard.press('Escape');
-  step('a member card says since when someone is connected, with details on request');
+  await olivia.getByTestId('person-menu').waitFor({ state: 'detached' });
+  step('the menu of a member says since when someone is connected, with details, on request');
 
   // The settings are groups behind tabs: one is shown, the arrow keys move between them, and
   // the tab that has the focus is the one whose page is there.
@@ -1311,6 +1320,14 @@ try {
   await olivia.locator(`[data-testid="stage-user-${gusId}"][data-speaking="true"]`).waitFor();
   if ((await olivia.getByTestId('stage-join').count()) > 0) throw new Error('someone in the call is offered to join it');
   await shot(olivia, 'voice-stage');
+  // Whoever sits there opens their card, like anywhere: resting on them is enough, and for
+  // someone in the same call it holds their volume.
+  await olivia.getByTestId(`stage-user-${gusId}`).getByRole('button').hover();
+  await olivia.locator(`[data-testid="person-card"][data-user="${gusId}"]`).getByTestId('voice-volume').waitFor();
+  await olivia.getByTestId('card-status').filter({ hasText: 'In Lounge' }).waitFor();
+  await shot(olivia, 'card-stage');
+  await olivia.mouse.move(640, 790);
+  await olivia.getByTestId('person-card').waitFor({ state: 'detached' });
   // The fire they sit around moves while they are there, and stands still where the settings
   // ask for less motion.
   const fire = () => olivia.getByTestId('stage-fire').textContent();
@@ -1360,6 +1377,129 @@ try {
     if ((await olivia.getByTestId(inside).count()) > 0) throw new Error(`a second click on ${opener} opened its popover again`);
   }
   step('a second click on the button of a popover closes it');
+
+  // --- a person's card ------------------------------------------------------
+  // One card for wherever someone is shown. Resting the pointer on them in a list opens it,
+  // and it goes when the pointer does.
+  const card = olivia.getByTestId('person-card');
+  const cardOf = (id) => olivia.locator(`[data-testid="person-card"][data-user="${id}"]`);
+  const menuOf = (id) => olivia.locator(`[data-testid="person-menu"][data-user="${id}"]`);
+  const focusOn = () => olivia.evaluate(() => document.activeElement?.dataset.testid ?? document.activeElement?.tagName);
+  const presenceAsked = olivia.sent.filter((f) => f.includes('"presence_get"')).length;
+  await olivia.getByTestId(`member-${gusId}`).hover();
+  await cardOf(gusId).waitFor();
+  for (const inside of ['member-message', 'member-poke', 'member-menu', 'voice-volume']) await cardOf(gusId).getByTestId(inside).waitFor();
+  if (!(await cardOf(gusId).innerText()).includes('Gus')) throw new Error('the card does not say whose it is');
+  if ((await olivia.getByTestId(`member-${gusId}`).getAttribute('aria-expanded')) !== 'true') throw new Error('a member with their card open does not say so');
+  // A card that only passes by asks the server nothing.
+  if (olivia.sent.filter((f) => f.includes('"presence_get"')).length !== presenceAsked) throw new Error('a card opened by resting on someone asked the server how they are connected');
+  await shot(olivia, 'card-member');
+  // From the person onto their card: it stays.
+  await cardOf(gusId).getByTestId('card-status').hover();
+  await olivia.waitForTimeout(500);
+  await cardOf(gusId).waitFor();
+  await olivia.mouse.move(500, 400);
+  await card.waitFor({ state: 'detached' });
+  step('resting the pointer on a member opens their card, and leaving both closes it');
+
+  // The author of a message: too many pass under the pointer for that, so a click it is.
+  const author = olivia.locator(`[data-testid="message"][data-author="${gusId}"] [data-testid="author"]`).last();
+  await author.hover();
+  await olivia.waitForTimeout(900);
+  if ((await card.count()) > 0) throw new Error('resting on the author of a message opened their card');
+  await author.click();
+  await cardOf(gusId).waitFor();
+  await shot(olivia, 'card-author');
+  // It was asked for, so it stays when the pointer goes.
+  await olivia.mouse.move(640, 790);
+  await olivia.waitForTimeout(500);
+  await cardOf(gusId).waitFor();
+  await olivia.keyboard.press('Escape');
+  await card.waitFor({ state: 'detached' });
+  if ((await focusOn()) !== 'author') throw new Error(`after Escape the focus is on ${await focusOn()}, not back on the author`);
+  // Their picture is the same door.
+  await olivia.locator(`[data-testid="message"][data-author="${gusId}"] [data-testid="author-face"]`).last().click();
+  await cardOf(gusId).waitFor();
+  await olivia.getByTestId('composer').click();
+  await card.waitFor({ state: 'detached' });
+  step('the author of a message opens their card on a click and not on hover; a click elsewhere closes it');
+
+  // A right click: the menu, with what is done seldom, and without the card.
+  await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
+  await menuOf(gusId).waitFor();
+  for (const inside of ['member-card', 'member-copy-id', 'presence-details', 'member-block', 'make-admin', 'make-mod', 'mod-voice-mute', 'mod-timeout', 'mod-kick', 'mod-ban']) {
+    await menuOf(gusId).getByTestId(inside).waitFor();
+  }
+  if ((await card.count()) > 0) throw new Error('a right click opened the card as well');
+  if ((await olivia.locator('[data-testid="person-menu"] [data-testid="member-message"]').count()) > 0) throw new Error('the menu repeats what is in the card');
+  await shot(olivia, 'card-menu');
+  await olivia.keyboard.press('Escape');
+  await menuOf(gusId).waitFor({ state: 'detached' });
+  await author.click({ button: 'right' });
+  await menuOf(gusId).waitFor();
+  await olivia.getByTestId('member-card').click();
+  await cardOf(gusId).waitFor();
+  await olivia.keyboard.press('Escape');
+  await card.waitFor({ state: 'detached' });
+  step('a right click on a person opens their menu, and the menu leads to the card');
+
+  // The keyboard: Enter on a person opens the card and the focus goes into it; its last button
+  // opens the menu, the arrow keys walk it, and Escape closes the menu first, then the card,
+  // and gives the focus back each time.
+  await olivia.getByTestId(`member-${gusId}`).focus();
+  await olivia.keyboard.press('Enter');
+  await cardOf(gusId).waitFor();
+  await waitFor('the focus to be in the card', () => olivia.evaluate(() => !!document.activeElement?.closest('[data-testid="person-card"]')));
+  for (const want of ['member-message', 'member-poke', 'member-menu']) {
+    await olivia.keyboard.press('Tab');
+    if ((await focusOn()) !== want) throw new Error(`Tab in the card reached ${await focusOn()}, not ${want}`);
+  }
+  await olivia.keyboard.press('Enter');
+  await menuOf(gusId).waitFor();
+  await waitFor('the first entry of the menu to have the focus', async () => (await focusOn()) === 'member-copy-id');
+  await olivia.keyboard.press('ArrowDown');
+  if ((await focusOn()) !== 'presence-details') throw new Error(`the arrow key moved to ${await focusOn()}`);
+  await olivia.keyboard.press('ArrowUp');
+  await olivia.keyboard.press('ArrowUp');
+  if ((await focusOn()) !== 'mod-ban') throw new Error(`the arrow key up from the first entry moved to ${await focusOn()}, not to the last`);
+  await shot(olivia, 'card-with-menu');
+  await olivia.keyboard.press('Escape');
+  await menuOf(gusId).waitFor({ state: 'detached' });
+  await cardOf(gusId).waitFor();
+  if ((await focusOn()) !== 'member-menu') throw new Error(`after Escape in the menu the focus is on ${await focusOn()}`);
+  await olivia.keyboard.press('Escape');
+  await card.waitFor({ state: 'detached' });
+  if ((await focusOn()) !== `member-${gusId}`) throw new Error(`after Escape in the card the focus is on ${await focusOn()}`);
+  // The menu key on a person is a right click.
+  await olivia.getByTestId(`member-${gusId}`).dispatchEvent('contextmenu', { button: 0 });
+  await menuOf(gusId).waitFor();
+  await olivia.keyboard.press('Escape');
+  await menuOf(gusId).waitFor({ state: 'detached' });
+  step('the keyboard opens the card and the menu, walks the menu, and Escape closes the menu first, then the card');
+
+  // Someone in the same call: their volume is in the card.
+  await olivia.getByTestId(`voice-user-${gusId}`).click();
+  const slider = cardOf(gusId).getByTestId('voice-volume').locator('input');
+  await slider.fill('50');
+  await waitFor('the volume to be kept', () => olivia.evaluate((id) => window.__schatter.settings.volumeOf(id) === 0.5, gusId));
+  await cardOf(gusId).getByTestId('voice-volume').filter({ hasText: '50 %' }).waitFor();
+  await slider.fill('100');
+  await waitFor('the volume to be back', () => olivia.evaluate((id) => window.__schatter.settings.volumeOf(id) === 1, gusId));
+  await olivia.keyboard.press('Escape');
+  await card.waitFor({ state: 'detached' });
+  // One's own card: nothing to write or poke oneself with, and the way to one's profile.
+  await olivia.getByTestId(`member-${oliviaId}`).click();
+  await cardOf(oliviaId).getByTestId('card-profile').waitFor();
+  for (const absent of ['member-message', 'member-poke', 'voice-volume']) {
+    if ((await card.getByTestId(absent).count()) > 0) throw new Error(`one's own card offers ${absent}`);
+  }
+  await shot(olivia, 'card-own');
+  await olivia.getByTestId('card-profile').click();
+  await olivia.locator('[data-testid="settings-tab-profile"][aria-selected="true"]').waitFor();
+  if ((await card.count()) > 0) throw new Error('the card stays open over the settings');
+  await olivia.keyboard.press('Escape');
+  await olivia.getByTestId('settings-panel').waitFor({ state: 'detached' });
+  step("the card of someone in the same call holds their volume; one's own leads to the profile");
 
   // A threshold nothing reaches: the gate closes and the other one hears nothing.
   const gate = (page, db) =>
@@ -1802,7 +1942,7 @@ try {
   await messageRow(gus, 'please delete me').waitFor({ state: 'detached' });
   step('a moderator deletes a message; it disappears for its author too');
 
-  await olivia.getByTestId(`member-${gusId}`).click();
+  await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
   await olivia.getByTestId('mod-voice-kick').click();
   await olivia.getByTestId(`voice-user-${gusId}`).waitFor({ state: 'detached' });
   await gus.waitForTimeout(3000); // an automatic rejoin would have happened by now
@@ -1815,7 +1955,7 @@ try {
   await olivia.getByTestId(`voice-user-${gusId}`).waitFor();
   step('a moderator disconnects someone from voice; they stay out until they join again');
 
-  await olivia.getByTestId(`member-${gusId}`).click();
+  await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
   await olivia.getByTestId('mod-timeout').click();
   await olivia.getByTestId('mod-reason').fill('a short break');
   await olivia.getByTestId('mod-submit').click();
@@ -1860,7 +2000,7 @@ try {
   await olivia.keyboard.press('Escape');
   step('the audit log shows who did what, with verified signatures');
 
-  await olivia.getByTestId(`member-${gusId}`).click();
+  await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
   await olivia.getByTestId('mod-kick').click();
   await olivia.getByTestId('mod-reason').fill('enough');
   await olivia.getByTestId('mod-submit').click();
@@ -1991,6 +2131,38 @@ try {
     });
     if (clash) throw new Error(`on a phone: ${clash}`);
     step('on a phone the toolbar sits under the reactions');
+
+    // A person on a phone: a tap opens the card, inside the window, and its last button
+    // stands in for the right click.
+    const inWindow = (what) =>
+      page.getByTestId(what).evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight && box.width > 0;
+      });
+    await page.locator('[data-testid="message"] [data-testid="author"]').last().tap();
+    await page.getByTestId('person-card').waitFor();
+    if (!(await inWindow('person-card'))) throw new Error('on a phone the card of an author does not fit the window');
+    await shot(page, 'card-phone-light');
+    await page.getByTestId('member-menu').tap();
+    await page.getByTestId('person-menu').getByTestId('member-copy-id').waitFor();
+    if (!(await inWindow('person-menu'))) throw new Error('on a phone the menu of a person does not fit the window');
+    if (shots) await page.waitForTimeout(300); // the menu fades in
+    await shot(page, 'card-menu-phone-light');
+    // A tap elsewhere puts both away.
+    await page.getByTestId('channel-title').tap();
+    await page.getByTestId('person-card').waitFor({ state: 'detached' });
+    await page.getByTestId('person-menu').waitFor({ state: 'detached' });
+    // In the drawer of the members too.
+    await page.locator('.members-toggle').tap();
+    await page.locator('[data-testid^="member-"]').first().tap();
+    await page.getByTestId('person-card').waitFor();
+    if (!(await inWindow('person-card'))) throw new Error('on a phone the card of a member does not fit the window');
+    if (shots) await page.waitForTimeout(300); // the card fades in
+    await shot(page, 'card-drawer-phone-light');
+    await page.keyboard.press('Escape');
+    await page.getByTestId('person-card').waitFor({ state: 'detached' });
+    await page.evaluate(() => (window.__schatter.drawer = 'none'));
+    step('on a phone a tap opens the card, its button the menu, and both fit the window');
 
     // The settings on a phone: every tab in view without scrolling sideways, and an
     // explanation opens on a tap and stays inside the window.
