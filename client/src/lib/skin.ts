@@ -71,7 +71,7 @@ export const FINISHES = {
   green: ['camo', 'marble', 'scales'],
   blue: ['flames', 'ember', 'haze', 'tempered'],
   purple: ['ribbons', 'nebula', 'crystal'],
-  gold: ['eclipse', 'meteors', 'sunrise'],
+  gold: ['eclipse', 'meteors', 'sunrise', 'liquid metal'],
 } as const satisfies Record<Tier, readonly string[]>;
 export type Finish = (typeof FINISHES)[Tier][number];
 
@@ -292,6 +292,21 @@ function body(skin: Skin, id: string): string {
         `<feComponentTransfer><feFuncR type="table" tableValues="${table(0)}"/><feFuncG type="table" tableValues="${table(1)}"/><feFuncB type="table" tableValues="${table(2)}"/></feComponentTransfer></filter>` +
         `<g transform="translate(${150 - ox} ${48 - oy}) rotate(${(skin.seed * 37) % 360} ${ox} ${oy})"><rect x="${ox - 180}" y="${oy - 180}" width="360" height="360" filter="url(#f)"/></g>` +
         `<rect width="${W}" height="${H}" fill="#000" opacity="${((1 - skin.heat) * 0.3).toFixed(2)}"/>`
+      );
+    }
+    case 'liquid metal': {
+      // Metal that has not set: light and dark running into each other as on anything polished.
+      // It is silver. Only near the top of the heat does it turn to gold, and steeply: at 0.9
+      // a touch of it, at 0.99 nearly all.
+      const gold = Math.pow(skin.heat, 16);
+      const shine = [0.08, 0.92, 0.22, 1, 0.14, 0.78, 0.3, 0.96, 0.1, 0.7, 0.18];
+      const tint = [1 - gold * 0.02, 1 - gold * 0.24, 1.04 - gold * 0.78];
+      const table = (channel: number) => shine.map((v) => Math.min(1, v * tint[channel]).toFixed(3)).join(' ');
+      return (
+        `<filter id="f" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.007 0.013" numOctaves="1" seed="${skin.seed}"/>` +
+        `<feColorMatrix values="2.8 0 0 0 -0.9  2.8 0 0 0 -0.9  2.8 0 0 0 -0.9  0 0 0 0 1"/>` +
+        `<feComponentTransfer><feFuncR type="table" tableValues="${table(0)}"/><feFuncG type="table" tableValues="${table(1)}"/><feFuncB type="table" tableValues="${table(2)}"/></feComponentTransfer><feGaussianBlur stdDeviation="0.9"/></filter>` +
+        `<rect x="-150" y="-150" width="600" height="400" filter="url(#f)" transform="rotate(${skin.angle} 150 48)"/>`
       );
     }
     case 'haze': {

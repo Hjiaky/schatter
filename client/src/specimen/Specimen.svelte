@@ -274,10 +274,11 @@
         <p class="tier-name">{tier[0].toUpperCase() + tier.slice(1)} <span class="hint">{ODDS[tier]} in 100</span></p>
         <div class="skins">
           {#each FINISHES[tier] as finish (finish)}
-            {#each samples(tier, finish, finish === 'tempered' ? 6 : 2) as k, i (k)}
+            {@const heats = finish === 'liquid metal' ? [0.3, 0.8, 0.9, 0.95, 0.99, 1] : finish === 'tempered' ? [0.3, 0.9, 0.9, 0.9, 0.9, 0.9] : [0.3, 0.9]}
+            {#each samples(tier, finish, heats.length) as k, i (k)}
               <figure>
-                <span class="skin"><SkinBand seed={k} {tier} heat={i ? 0.9 : 0.3} /></span>
-                <figcaption class="hint">{finish} {skinOf(k, tier).seed}, heat {i ? '0.90' : '0.30'}</figcaption>
+                <span class="skin"><SkinBand seed={k} {tier} heat={heats[i]} /></span>
+                <figcaption class="hint">{finish} {skinOf(k, tier).seed}, heat {heats[i].toFixed(2)}</figcaption>
               </figure>
             {/each}
           {/each}

@@ -3,7 +3,7 @@
   // follows the pointer, foil, and for the rarest, stars in letters. Colour here is data, as a
   // group's colour is; the gradients come from lib/skin.ts.
   import { app } from '../lib/app.svelte';
-  import { FIRELIGHT, FOIL, GLARE, SHEEN, TIERS, skinPicture, stars, type Tier } from '../lib/skin';
+  import { FIRELIGHT, FOIL, GLARE, SHEEN, TIERS, skinOf, skinPicture, stars, type Tier } from '../lib/skin';
 
   let {
     seed,
@@ -36,7 +36,7 @@
   {#if rank >= 1}<span class="layer sheen" style:background-image={SHEEN}></span>{/if}
   {#if rank >= 3}<span class="layer foil" style:background-image={FOIL}></span>{/if}
   {#if rank >= 2 && !still}<span class="layer glare" style:background-image={GLARE}></span>{/if}
-  {#if rank >= 4 && !still}
+  {#if rank >= 4 && !still && skinOf(seed, tier).finish !== 'liquid metal'}
     {#each stars(seed) as star, i (i)}
       <span class="star" style:left="{star.x}%" style:top="{star.y}%" style:animation-delay="{star.delay}ms">{star.sign}</span>
     {/each}
