@@ -2,9 +2,10 @@
   import { app } from '../lib/app.svelte';
   import { t, tn } from '../lib/i18n.svelte';
   import { dismissable } from '../lib/actions';
+  import { person } from '../lib/people.svelte';
   import type { Channel } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
-  import { MAX_VOLUME, type ScreenHint } from '../lib/settings.svelte';
+  import type { ScreenHint } from '../lib/settings.svelte';
   import { shareDetail, shareLine } from '../lib/voice.svelte';
   import { copyText } from '../lib/util';
   import ShareSound from './ShareSound.svelte';
@@ -18,10 +19,6 @@
   const voice = app.voice;
   let menuOpen = $state(false);
   let menuButton = $state<HTMLButtonElement>();
-  /** `${channelId}:${userId}` of the occupant whose volume popover is open. */
-  let volumeFor = $state<string | null>(null);
-  /** The occupants' buttons by the same key: each is the opener of its volume popover. */
-  let occupantButtons = $state<Record<string, HTMLButtonElement | null>>({});
   /** The question what is about to be shared is open. */
   let shareMenu = $state(false);
   let shareButton = $state<HTMLButtonElement>();
@@ -146,6 +143,7 @@
             <button
               class="channel"
               data-testid="dm-{c.peer}"
+              use:person={c.peer ? { conn: on, id: c.peer, click: false } : null}
               aria-current={open ? 'page' : undefined}
               onclick={() => {
                 app.selectServer(on.base);
@@ -452,19 +450,15 @@
           <ul class="occupants">
             {#each conn.occupants(c.id) as o (o.user)}
               {@const self = o.user === conn.me?.id}
-              {@const key = `${c.id}:${o.user}`}
               {@const quiet = conn.silenced(o)}
               <li>
                 <div class="occupant-row">
                   <button
                     class="occupant"
                     data-testid="voice-user-{o.user}"
-                    bind:this={occupantButtons[key]}
                     data-speaking={here && voice.speaking[o.user] ? 'true' : 'false'}
                     data-silenced={quiet}
-                    disabled={self || !here}
-                    title={self || !here ? undefined : t('sidebar.occupant.adjustVolume')}
-                    onclick={() => (volumeFor = volumeFor === key ? null : key)}
+                    use:person={{ conn, id: o.user }}
                   >
                     <Avatar
                       id={o.user}
@@ -508,27 +502,6 @@
                     </span>
                   {/if}
                 </div>
-                {#if volumeFor === key}
-                  <div
-                    class="popover volume"
-                    data-testid="voice-volume"
-                    use:dismissable={{ close: () => (volumeFor = null), opener: occupantButtons[key] }}
-                  >
-                    <label class="field">
-                      <span class="label">
-                        {t('sidebar.volume.label', { name: conn.memberName(o.user), percent: Math.round(app.settings.volumeOf(o.user) * 100) })}
-                      </span>
-                      <input
-                        type="range"
-                        min="0"
-                        max={MAX_VOLUME * 100}
-                        step="5"
-                        value={Math.round(app.settings.volumeOf(o.user) * 100)}
-                        oninput={(e) => voice.setUserVolume(o.user, Number(e.currentTarget.value) / 100)}
-                      />
-                    </label>
-                  </div>
-                {/if}
               </li>
             {/each}
           </ul>
@@ -968,7 +941,8 @@
     border-radius: var(--radius-s);
   }
 
-  .occupant-row:has(button:not(:disabled)):hover {
+  .occupant-row:hover,
+  .occupant-row:has(:global([aria-expanded='true'])) {
     background: var(--surface);
   }
 
@@ -1003,26 +977,9 @@
     color: var(--text-2);
   }
 
-  .occupant:disabled {
-    opacity: 1;
-  }
-
-
   .state {
     margin-left: auto;
     color: var(--text-3);
-  }
-
-  .volume {
-    top: 34px;
-    left: 0;
-    right: 0;
-    padding: var(--s3);
-  }
-
-  .volume input {
-    width: 100%;
-    accent-color: var(--accent);
   }
 
   .voice {

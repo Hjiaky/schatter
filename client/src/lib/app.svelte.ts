@@ -25,7 +25,7 @@ interface SavedServer {
 }
 
 export type Dialog =
-  | { kind: 'settings' }
+  | { kind: 'settings'; tab?: 'profile' }
   | { kind: 'add-server' }
   | { kind: 'invite'; conn: ServerConn }
   | { kind: 'create-channel'; conn: ServerConn; channelKind: ChannelKind }

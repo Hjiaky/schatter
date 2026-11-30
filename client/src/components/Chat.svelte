@@ -26,6 +26,7 @@
   import EmojiPicker from './EmojiPicker.svelte';
   import Inbox from './Inbox.svelte';
   import Rich from './Rich.svelte';
+  import { person } from '../lib/people.svelte';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import Attachments from './Attachments.svelte';
@@ -771,13 +772,16 @@
       >
         <div class="gutter">
           {#if head}
-            <Avatar id={m.author} name={conn.memberName(m.author)} size={36} src={conn.avatarOf(m.author)} />
+            <!-- The picture is a second way to the author's card, for the pointer; the name is the button. -->
+            <span class="face" data-testid="author-face" use:person={{ conn, id: m.author, hover: false, quiet: true }}>
+              <Avatar id={m.author} name={conn.memberName(m.author)} size={36} src={conn.avatarOf(m.author)} />
+            </span>
           {/if}
         </div>
         <div class="body">
           {#if head}
             <div class="meta">
-              <span class="author truncate">{conn.memberName(m.author)}</span>
+              <span class="author truncate" data-testid="author" use:person={{ conn, id: m.author, hover: false }}>{conn.memberName(m.author)}</span>
               <time datetime={new Date(m.at).toISOString()} title={formatFull(m.at)}>{formatTime(m.at)}</time>
             </div>
           {/if}
@@ -798,7 +802,7 @@
             title={head ? undefined : formatFull(m.at)}
             hidden={conn.blocked.includes(m.author) && !unfolded[m.id]}
           >
-            <Rich content={m.content} {nameOf} me={conn.me?.id} />
+            <Rich content={m.content} {nameOf} me={conn.me?.id} {conn} />
             {#if m.edit}
               <span class="edited hint" title={t('chat.editedAt', { time: formatFull(m.edit.ts) })}>{t('chat.edited')}</span>
             {/if}
@@ -1364,6 +1368,23 @@
 
   .author {
     font-weight: var(--w-strong);
+    cursor: pointer;
+    border-radius: var(--radius-xs);
+  }
+
+  /* A person: their card opens on a click (lib/people.svelte.ts). */
+  .author:hover,
+  .author:global([aria-expanded='true']) {
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+  }
+
+  .face {
+    display: grid;
+    align-self: flex-start;
+    border-radius: 50%;
+    cursor: pointer;
   }
 
   .meta time {

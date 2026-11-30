@@ -1,4 +1,4 @@
-// PROTOTYPE. The picture behind a person's card: a finish, a pattern and its colours, all
+// The picture behind a person's card: a finish, a pattern and its colours, all
 // worked out from a seed. For whoever owns none, the seed is their identity key: the same
 // picture on every device and to everyone, and nothing stored or sent for it. A picture out of
 // a case has a seed of its own, a tier and a heat.

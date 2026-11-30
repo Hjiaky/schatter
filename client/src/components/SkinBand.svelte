@@ -1,5 +1,5 @@
 <script lang="ts">
-  // PROTOTYPE. A picture from lib/skin.ts with what its tier lays over it: a sheen, a gloss that
+  // A picture from lib/skin.ts with what its tier lays over it: a sheen, a gloss that
   // follows the pointer, foil, and for the rarest, stars in letters. Colour here is data, as a
   // group's colour is; the gradients come from lib/skin.ts.
   import { app } from '../lib/app.svelte';

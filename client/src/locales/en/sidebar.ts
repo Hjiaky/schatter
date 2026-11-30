@@ -51,7 +51,6 @@ export default {
   'sidebar.banner.hide': 'Hide the server picture',
 
   // People in a voice channel.
-  'sidebar.occupant.adjustVolume': 'Adjust volume',
   'sidebar.occupant.mutedByModerator': 'Muted by a moderator',
   'sidebar.occupant.listenOnly': 'May not speak here',
   'sidebar.occupant.deafened': 'Deafened',

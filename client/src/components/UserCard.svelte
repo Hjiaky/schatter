@@ -1,6 +1,6 @@
 <script lang="ts">
-  // PROTOTYPE, shown on the specimen page only. A person's card: who they are, what they are
-  // doing, and what one does most with them. Behind the top is a picture of their choosing, or
+  // A person's card: who they are, what they are doing, and what one does most with them.
+  // What it says and does is its caller's (PersonCard.svelte, the one card of the app). Behind the top is a picture of their choosing, or
   // the one their key works out to (lib/skin.ts). The picture carries no writing, so no picture
   // can make the card unreadable.
   import type { Snippet } from 'svelte';
@@ -12,6 +12,7 @@
     id,
     name,
     key,
+    fullKey,
     src,
     background,
     tier,
@@ -30,6 +31,8 @@
     name: string;
     /** Their identity key, shortened. */
     key: string;
+    /** The whole key, for whoever rests on the short one. */
+    fullKey?: string;
     /** Their picture. */
     src?: string;
     /** The picture they chose for their card; without one, the one their key works out to. */
@@ -39,7 +42,7 @@
     tier?: Tier;
     heat?: number;
     role?: string;
-    groups?: { name: string; color: string }[];
+    groups?: { name: string; color: string | null }[];
     /** What they are doing, in a line. */
     status: string;
     /** That line is about now: in a call, speaking, sharing. */
@@ -64,7 +67,7 @@
     <div class="who">
       <h3 class="truncate selectable">{name}</h3>
       <p class="hint key">
-        <span class="mono">{key}</span>
+        <span class="mono" title={fullKey}>{key}</span>
         {#if role}<span>{role}</span>{/if}
         {#each groups as g (g.name)}
           <span class="swatch small" title={g.name} style:background={g.color}></span>
@@ -72,7 +75,7 @@
       </p>
     </div>
   </header>
-  <p class="status" class:live role="status">{status}</p>
+  <p class="status" class:live data-testid="card-status">{status}</p>
   {#if actions}
     <div class="actions">{@render actions()}</div>
   {/if}
@@ -81,7 +84,7 @@
 
 <style>
   .card {
-    width: 300px;
+    width: min(300px, calc(100vw - 2 * var(--s2)));
     display: grid;
     gap: var(--s3);
     padding: var(--s4);
@@ -99,6 +102,8 @@
 
   /* Half of the disc is on the picture; the name starts under it, never on it. */
   header {
+    /* Over the picture, which is a layer of its own. */
+    position: relative;
     display: flex;
     align-items: flex-start;
     gap: var(--s3);

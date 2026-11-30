@@ -167,7 +167,10 @@ try {
     await offersOnly(gus, 'the menu of a member', ['menu-leave'], ['menu-notifications', 'menu-moderation', 'open-files']);
     await gus.keyboard.press('Escape');
     await olivia.getByTestId(`member-${gusId}`).click();
-    await offersOnly(olivia, 'the card of a member', ['make-admin'], [/^presence/, 'member-message', 'member-block', /^member-group-/, /^mod-/, 'make-mod']);
+    await offersOnly(olivia, 'the card of a member', ['person-card', 'member-menu'], [/^presence/, 'member-message', 'member-poke', 'voice-volume']);
+    await olivia.keyboard.press('Escape');
+    await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
+    await offersOnly(olivia, 'the menu of a member', ['make-admin', 'member-copy-id'], [/^presence/, 'member-message', 'member-block', /^member-group-/, /^mod-/, 'make-mod']);
     await olivia.keyboard.press('Escape');
     for (const [name, page] of [['Olivia', olivia], ['Gus', gus]]) {
       await offersOnly(page, `the lists of ${name}`, ['channel-general', 'channel-Lounge'], [/^channel-settings-/, /^open-files/, /^open-chat-/, /^dm-/, /^dms-/, /^archive-/]);
@@ -258,7 +261,7 @@ try {
     await olivia.getByTestId('server-name').fill('Older Harbour');
     await olivia.getByTestId('server-name-save').click();
     await asked('server_rename');
-    await olivia.getByTestId(`member-${gusId}`).click();
+    await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
     await olivia.getByTestId('make-admin').click();
     await asked('set_role');
     // This server takes none of the four, and says so; the page passes that on.
