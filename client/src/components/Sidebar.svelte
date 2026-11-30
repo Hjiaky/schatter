@@ -65,6 +65,16 @@
     return () => clearTimeout(timer);
   });
 
+  /**
+   * Whether this click joins a voice channel: the second of a double click with a mouse, so that
+   * a click that missed its mark puts nobody into a call. A key press (no click counted) and a
+   * finger or pen join at once: they have no double click that is easy to make.
+   */
+  function joinOn(e: MouseEvent): boolean {
+    const pointer = (e as PointerEvent).pointerType;
+    return e.detail !== 1 || pointer === 'touch' || pointer === 'pen';
+  }
+
   function menu(run: () => void) {
     menuOpen = false;
     run();
@@ -182,6 +192,17 @@
   <header>
     {#if app.dmView}
       <span class="title static" data-testid="dms-title">{t('sidebar.section.directMessages')}</span>
+      {#if app.servers.some((s) => s.status === 'ready' && s.has('dm'))}
+        <button
+          class="icon-btn new-dm"
+          data-testid="dm-new"
+          aria-label={t('sidebar.dm.new')}
+          title={t('sidebar.dm.new')}
+          onclick={() => (app.dialog = { kind: 'new-dm' })}
+        >
+          <Icon name="plus" size={16} />
+        </button>
+      {/if}
     {:else if conn}
       <button
         class="title"
@@ -406,7 +427,8 @@
               class="channel"
               data-testid="channel-{c.name}"
               aria-pressed={here}
-              onclick={() => void voice.join(conn, c.id)}
+              title={here ? undefined : t('sidebar.channel.joinHint')}
+              onclick={(e) => joinOn(e) && void voice.join(conn, c.id)}
             >
               <span class="glyph"><Icon name="speaker" size={16} /></span>
               <span class="truncate">{c.name}</span>
@@ -771,6 +793,17 @@
 
   .title.static {
     cursor: default;
+  }
+
+  /* Beside the title, which gives way to it. */
+  .title.static:not(:last-child) {
+    width: auto;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .new-dm {
+    flex: none;
   }
 
   button.title:hover,

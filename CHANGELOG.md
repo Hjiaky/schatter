@@ -3,6 +3,17 @@
 The version number belongs to the desktop app. The web client is served by
 the server and gets the same changes as soon as the server is updated.
 
+## Unreleased
+
+**Voice**
+- A voice channel is joined with a double click, so that a click that
+  missed puts nobody into a call. A tap or the Enter key joins as before.
+- A tone when you switch your microphone or the sound off or on.
+
+**Direct messages**
+- A plus in the direct messages picks whom to write to, without going
+  back to a server.
+
 ## 0.1.7 (2026-11-30)
 
 **Voice**

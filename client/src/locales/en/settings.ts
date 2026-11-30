@@ -75,7 +75,7 @@ export default {
     'Turns your microphone up while you are quiet and down while you are loud, so the others hear you at an even level.',
 
   'settings.tones.title': 'Tones',
-  'settings.tones.toggle': 'Tone when someone joins, leaves or shares their screen',
+  'settings.tones.toggle': 'Tone when someone joins, leaves or shares their screen, and when you switch your microphone or the sound off or on',
   'settings.tones.volume': 'Volume of these tones',
   'settings.tones.hint': 'How loud one person is: the slider under their name in the voice channel. The soundboard has its own.',
 
