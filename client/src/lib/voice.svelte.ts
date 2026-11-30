@@ -344,6 +344,7 @@ export class Voice {
   private settling: { sender: RTCRtpSender; until: number } | null = null;
   /** Whether our share for games is held at a size it fell below (`floor.ts`). */
   private floor = noFloor();
+  private encodingQueue: Promise<void> = Promise.resolve();
   private statsTimer: ReturnType<typeof setInterval> | null = null;
   private statsBefore: { bytes: number; at: number } | null = null;
   private sharePending = false;
@@ -1558,7 +1559,12 @@ export class Voice {
       // A share for games that got too small is held at a size (`floor.ts`). While it is new it
       // holds its size anyway, and what it sends then says nothing yet.
       const p = this.screenProfile;
-      if (p.hint !== 'motion' || this.settling?.sender !== sender || Date.now() < this.settling.until) return;
+      if (p.hint !== 'motion') {
+        // Text is never held; a share that becomes a game again starts as a new one would.
+        this.floor = noFloor();
+        return;
+      }
+      if (this.settling?.sender !== sender || Date.now() < this.settling.until) return;
       const floor = nextFloor(
         this.floor,
         { asked: sender.track.getSettings().height ?? 0, sent: o.frameHeight, estimate: estimate as number | null, ceiling: p.maxBitrate },
@@ -1572,8 +1578,17 @@ export class Voice {
     }
   }
 
-  /** Bitrate, frame rate and what to give up first under pressure. */
-  private async applyScreenEncoding(): Promise<void> {
+  /**
+   * Bitrate, frame rate and what to give up first under pressure. One at a time: a browser
+   * refuses parameters that were read before another change of them went through, and what was
+   * decided here (a share held at the floor, say) would then never reach the encoder.
+   */
+  private applyScreenEncoding(): Promise<void> {
+    this.encodingQueue = this.encodingQueue.then(() => this.setScreenEncoding()).catch(() => {});
+    return this.encodingQueue;
+  }
+
+  private async setScreenEncoding(): Promise<void> {
     const p = this.screenProfile;
     const video = this.capture?.getVideoTracks()[0];
     const sender = this.screenVideo?.sender;
@@ -1597,7 +1612,10 @@ export class Voice {
       const held = p.hint === 'motion' && this.floor.held;
       params.encodings[0].maxBitrate = p.maxBitrate;
       params.encodings[0].maxFramerate = held ? Math.min(p.fps, FLOOR_FPS) : p.fps;
-      params.encodings[0].scaleResolutionDownBy = held ? FLOOR_SCALE : 1;
+      // Left alone where it was never set: a browser that knows nothing of it is told nothing.
+      if (held || params.encodings[0].scaleResolutionDownBy !== undefined) {
+        params.encodings[0].scaleResolutionDownBy = held ? FLOOR_SCALE : 1;
+      }
       params.degradationPreference = p.hint === 'detail' || !settled || held ? 'maintain-resolution' : 'maintain-framerate';
       await sender.setParameters(params);
     } catch (err) {

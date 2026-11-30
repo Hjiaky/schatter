@@ -29,6 +29,13 @@ export const FLOOR_GOOD_MS = 10_000;
 /** How long a share is held at least; twice as long each time it fell again, up to the longest. */
 export const FLOOR_HOLD_MS = 30_000;
 export const FLOOR_HOLD_MOST_MS = 240_000;
+/**
+ * For how long a share has to be below the floor before it is held: more than one reading, so
+ * that a window that was just made larger (captured at its new size, the last picture sent still
+ * at the old one) is not taken for a share that shrank. Readings are two seconds apart, give or
+ * take what a timer is late by: this is the second one.
+ */
+export const FLOOR_LOW_MS = 1500;
 
 export interface Floor {
   held: boolean;
@@ -38,19 +45,24 @@ export interface Floor {
   holds: number;
   /** Since when the connection has carried enough without a break; null when it does not. */
   goodSince: number | null;
+  /** Since when a share that is not held has been below the floor; null when it is not. */
+  lowSince: number | null;
 }
 
 export interface FloorReading {
   /** The height of what is captured, and of what is sent. */
   asked: number;
   sent: number;
-  /** What the browser thinks the connection carries upwards, in bits a second; null where it does not say. */
+  /**
+   * What the browser thinks the connection carries upwards, in bits a second; null where it does
+   * not say (Firefox).
+   */
   estimate: number | null;
   /** The share's upper bitrate. */
   ceiling: number;
 }
 
-export const noFloor = (): Floor => ({ held: false, since: 0, holds: 0, goodSince: null });
+export const noFloor = (): Floor => ({ held: false, since: 0, holds: 0, goodSince: null, lowSince: null });
 
 const real = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0;
 
@@ -62,20 +74,27 @@ export function floorHold(holds: number): number {
 
 /**
  * The floor after one more reading at `now` (milliseconds). The same object when nothing changed.
- * A reading that says nothing (a size of nothing, a number that is none) changes nothing, except
- * that a connection that does not say what it carries is not taken to carry enough.
+ *
+ * A reading that says nothing (a size of nothing, a number that is none) holds no share and lets
+ * none go. A browser that does not say what the connection carries at all is another matter:
+ * its share would stay held for good, so it is let go when the hold is over, to see whether it
+ * stays up. If not it is held again, for twice as long.
  */
 export function nextFloor(floor: Floor, reading: FloorReading, now: number): Floor {
   if (!Number.isFinite(now)) return floor;
   if (!floor.held) {
-    if (!real(reading.asked) || !real(reading.sent) || reading.sent >= reading.asked * FLOOR_BELOW) return floor;
-    return { held: true, since: now, holds: floor.holds + 1, goodSince: null };
+    const low = real(reading.asked) && real(reading.sent) && reading.sent < reading.asked * FLOOR_BELOW;
+    if (!low) return floor.lowSince === null ? floor : { ...floor, lowSince: null };
+    const lowSince = floor.lowSince ?? now;
+    if (now - lowSince < FLOOR_LOW_MS) return floor.lowSince === null ? { ...floor, lowSince } : floor;
+    return { held: true, since: now, holds: floor.holds + 1, goodSince: null, lowSince: null };
   }
+  const over = now - floor.since >= floorHold(floor.holds);
+  const letGo = (): Floor => ({ held: false, since: floor.since, holds: floor.holds, goodSince: null, lowSince: null });
+  if (reading.estimate === null || reading.estimate === undefined) return over ? letGo() : floor;
   const enough = real(reading.estimate) && real(reading.ceiling) && reading.estimate >= reading.ceiling * FLOOR_ENOUGH;
   if (!enough) return floor.goodSince === null ? floor : { ...floor, goodSince: null };
   const goodSince = floor.goodSince ?? now;
-  if (now - floor.since >= floorHold(floor.holds) && now - goodSince >= FLOOR_GOOD_MS) {
-    return { held: false, since: floor.since, holds: floor.holds, goodSince: null };
-  }
+  if (over && now - goodSince >= FLOOR_GOOD_MS) return letGo();
   return floor.goodSince === null ? { ...floor, goodSince } : floor;
 }

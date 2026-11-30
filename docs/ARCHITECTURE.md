@@ -553,11 +553,13 @@ frames when the connection is tight; *games and video* stay smooth (60 fps
 unless changed) and give up sharpness, with half as much bitrate again.
 Sharpness is given up to a floor only (`client/src/lib/floor.ts`): a browser
 left to itself shrinks such a share down to 320 × 180, so one that sends less
-than 0.6 of its height is held at two thirds of its width and height and 30
-fps at most, and gives up frames from then on. It is let go once the
-connection has carried half the share's bitrate ceiling for ten seconds, 30
-seconds after it was held at the earliest, and twice as long each time it
-fell again. The
+than 0.6 of its height for two readings is held at two thirds of its width
+and height and 30 fps at most, and gives up frames from then on. It is let go
+once the connection has carried half the share's bitrate ceiling for ten
+seconds, 30 seconds after it was held at the earliest, and twice as long each
+time it fell again, up to four minutes. A browser that does not say what its
+connection carries has its share let go when that time is over, to see
+whether it stays up. The
 bitrate ceiling follows from resolution and frame rate, or is one of a few
 coarse steps; either way it stays below what the server passes on
 (`limits.screen_mbit`). The sharer's browser adapts its bitrate to its own
