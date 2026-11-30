@@ -19,6 +19,8 @@
   } = $props();
 
   const rank = $derived(TIERS.indexOf(tier));
+  // Metal is one colour, and nothing is laid over it but the gloss.
+  const metal = $derived(skinOf(seed, tier).finish === 'liquid metal');
   const picture = $derived(`url(${JSON.stringify(skinPicture(seed, tier, heat))})`);
   const moving = $derived(!still && !app.settings.data.lessMotion);
 
@@ -33,9 +35,9 @@
 
 <div class="skin" role="presentation" class:moving data-tier={tier} bind:this={el} onpointermove={follow} style:background-image={picture}>
   {#if rank === 2}<span class="layer firelight" style:background-image={FIRELIGHT}></span>{/if}
-  {#if rank >= 3}<span class="layer foil" style:background-image={FOIL}></span>{/if}
+  {#if rank >= 3 && !metal}<span class="layer foil" style:background-image={FOIL}></span>{/if}
   {#if rank >= 1 && !still}<span class="layer glare" style:background-image={GLARE}></span>{/if}
-  {#if rank >= 4 && !still && skinOf(seed, tier).finish !== 'liquid metal'}
+  {#if rank >= 4 && !still && !metal}
     {#each stars(seed) as star, i (i)}
       <span class="star" style:left="{star.x}%" style:top="{star.y}%" style:animation-delay="{star.delay}ms">{star.sign}</span>
     {/each}

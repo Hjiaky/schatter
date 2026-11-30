@@ -204,8 +204,16 @@ function metal(skin: Skin): string {
     return dark + (below - dark) * (1 - step(0.44, t)) + (ceiling - dark) * step(0.585, t);
   };
   const gold = Math.pow(skin.heat, 16);
-  const tint = [1, 1 - gold * 0.22, 1.02 - gold * 0.74];
-  const shade = [0.02 + gold * 0.06, 0.02 + gold * 0.03, 0.035 - gold * 0.03];
+  // One metal, one colour: from its dark to its light there is nothing but that metal. Silver
+  // runs from near black to white; gold from a dark brown through amber to a pale yellow.
+  const SILVER = [[0.03, 0.03, 0.035], [0.3, 0.3, 0.31], [0.62, 0.62, 0.63], [0.88, 0.88, 0.89], [1, 1, 1]];
+  const GOLD = [[0.09, 0.05, 0.01], [0.4, 0.25, 0.05], [0.78, 0.56, 0.15], [0.97, 0.82, 0.42], [1, 0.97, 0.84]];
+  const ramp = (light: number, c: number) => {
+    const at = Math.min(3.999, Math.max(0, light) * 4);
+    const i = Math.floor(at);
+    const of = (set: number[][]) => set[i][c] + (set[i + 1][c] - set[i][c]) * (at - i);
+    return of(SILVER) + (of(GOLD) - of(SILVER)) * gold;
+  };
   const image = ctx.createImageData(w, h);
   const e = 0.004;
   for (let py = 0; py < h; py++) {
@@ -218,7 +226,7 @@ function metal(skin: Skin): string {
       const t = 0.5 - Math.atan(lean * 0.3 + side * 0.12) / 3.1416;
       const light = room(t);
       const at = (py * w + px) * 4;
-      for (let c = 0; c < 3; c++) image.data[at + c] = Math.round(255 * Math.min(1, shade[c] + light * tint[c]));
+      for (let c = 0; c < 3; c++) image.data[at + c] = Math.round(255 * ramp(light, c));
       image.data[at + 3] = 255;
     }
   }
