@@ -67,11 +67,11 @@ export interface Skin {
 
 /** The finishes of each tier. None is to be had in two tiers: a rarer picture is another picture, not the same one with more on it. */
 export const FINISHES = {
-  grey: ['ash', 'blocks', 'weave'],
-  green: ['camo', 'stripes', 'marble'],
-  blue: ['flames', 'ember', 'haze'],
-  purple: ['ribbons', 'slick', 'crystal'],
-  gold: ['sky', 'comet', 'hearth'],
+  grey: ['ash', 'blocks', 'smoke'],
+  green: ['camo', 'marble', 'scales'],
+  blue: ['flames', 'ember', 'haze', 'tempered'],
+  purple: ['ribbons', 'nebula', 'crystal'],
+  gold: ['eclipse', 'meteors', 'sunrise'],
 } as const satisfies Record<Tier, readonly string[]>;
 export type Finish = (typeof FINISHES)[Tier][number];
 
@@ -163,31 +163,137 @@ function body(skin: Skin, id: string): string {
   const next = dice(`${id}:${skin.seed}`);
   const sky = `<linearGradient id="n" x2="0" y2="1"><stop offset="0" stop-color="#05060d"/><stop offset="1" stop-color="${c[0]}"/></linearGradient><rect width="${W}" height="${H}" fill="url(#n)"/>`;
   switch (skin.finish) {
-    case 'weave':
+    case 'smoke':
+      // Wisps, close in tone: something that has nearly gone out.
+      return noise(skin, '0.007 0.022', false, [0, 1, 0, 2, 1, 0, 1]);
+    case 'scales': {
+      const size = 16 + (skin.seed % 3) * 4;
       return (
-        `<pattern id="p" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(${skin.angle})"><rect width="12" height="12" fill="${c[0]}"/>` +
-        `<path d="M0 3h12M0 9h12" stroke="${c[1]}" stroke-width="2.5"/><path d="M3 0v12M9 0v12" stroke="${c[2]}" stroke-width="2" opacity="0.75"/></pattern>` +
-        `<rect width="${W}" height="${H}" fill="url(#p)"/>`
+        `<pattern id="p" width="${size}" height="${size}" patternUnits="userSpaceOnUse" patternTransform="rotate(${(skin.angle % 4) * 90})"><rect width="${size}" height="${size}" fill="${c[0]}"/>` +
+        `<circle cx="${size / 2}" cy="0" r="${size / 2}" fill="${c[1]}" stroke="${c[3]}" stroke-width="1.2"/><circle cx="0" cy="${size / 2}" r="${size / 2}" fill="${c[2]}" stroke="${c[3]}" stroke-width="1.2"/>` +
+        `<circle cx="${size}" cy="${size / 2}" r="${size / 2}" fill="${c[2]}" stroke="${c[3]}" stroke-width="1.2"/><circle cx="${size / 2}" cy="${size}" r="${size / 2}" fill="${c[1]}" stroke="${c[3]}" stroke-width="1.2"/></pattern>` +
+        `<linearGradient id="g" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.45"/></linearGradient>` +
+        `<rect width="${W}" height="${H}" fill="url(#p)"/><rect width="${W}" height="${H}" fill="url(#g)"/>`
       );
-    case 'flames': {
-      // Three rows of tongues, the darkest behind. The hotter, the higher they reach.
-      let out = `<linearGradient id="n" x2="0" y2="1"><stop offset="0" stop-color="#0b0606"/><stop offset="1" stop-color="${c[0]}"/></linearGradient><rect width="${W}" height="${H}" fill="url(#n)"/>${bend(skin.seed, '0.03 0.02', 9)}<g filter="url(#b)">`;
-      [c[1], c[2], c[3]].forEach((fill, layer) => {
-        const reach = (0.95 - layer * 0.24) * (0.55 + skin.heat * 0.45) * H;
-        const width = 34 - layer * 6;
-        let d = `M-20 ${H + 10}`;
-        for (let x = -20; x < W + 20; x += width) {
-          const top = H - reach * (0.45 + next() * 0.55);
-          const peak = x + width / 2 + (next() - 0.5) * width * 0.8;
-          d += `L${x} ${H - reach * 0.15}Q${x + width * 0.15} ${(top + H) / 2} ${peak.toFixed(1)} ${top.toFixed(1)}Q${x + width * 0.85} ${(top + H) / 2} ${x + width} ${H - reach * 0.15}`;
-        }
-        out += `<path d="${d}L${W + 20} ${H + 10}Z" fill="${fill}"/>`;
-      });
-      return out + '</g>';
     }
-    case 'ember':
-      // Where the noise passes through its middle it glows: lines, as in a crust over something molten.
-      return noise(skin, '0.016 0.024', false, [0, 0, 0, 1, 3, 1, 0, 0, 0]) + `<rect width="${W}" height="${H}" fill="${c[2]}" opacity="${(0.05 + skin.heat * 0.12).toFixed(2)}"/>`;
+    case 'flames': {
+      // A fire seen close: tongues in four rows, the darkest behind and the brightest in front,
+      // each a drop that leans. The hotter, the higher they reach. Fire has the colours of fire;
+      // one seed in eight burns blue or green, as salts make it.
+      const odd = skin.seed % 8;
+      const fire = odd === 0 ? ['#071a52', '#1d56c9', '#58b6ff', '#e2f7ff'] : odd === 1 ? ['#06371c', '#17994a', '#7fe38a', '#efffd9'] : ['#6f1206', '#d43d16', '#f79a1f', '#ffe682'];
+      let out =
+        `<linearGradient id="n" x2="0" y2="1"><stop offset="0" stop-color="#090404"/><stop offset="1" stop-color="${fire[0]}"/></linearGradient><rect width="${W}" height="${H}" fill="url(#n)"/>` +
+        bend(skin.seed, '0.022 0.04', 13) +
+        `<filter id="s"><feGaussianBlur stdDeviation="0.7"/></filter><g filter="url(#b)"><g filter="url(#s)">`;
+      fire.forEach((fill, layer) => {
+        const reach = (1.05 - layer * 0.23) * (0.5 + skin.heat * 0.5) * H;
+        const width = 46 - layer * 8;
+        let d = '';
+        for (let x = -30 + next() * 10; x < W + 30; x += width * (0.5 + next() * 0.3)) {
+          const h = reach * (0.5 + next() * 0.5);
+          const lean = (next() - 0.5) * width * 0.9;
+          const w = width * (0.7 + next() * 0.6);
+          const foot = H + 12;
+          d +=
+            `M${(x - w / 2).toFixed(1)} ${foot}C${(x - w * 0.75).toFixed(1)} ${(H - h * 0.35).toFixed(1)} ${(x + lean * 0.3 - w * 0.12).toFixed(1)} ${(H - h * 0.6).toFixed(1)} ${(x + lean).toFixed(1)} ${(H - h).toFixed(1)}` +
+            `C${(x + lean * 0.5 + w * 0.3).toFixed(1)} ${(H - h * 0.55).toFixed(1)} ${(x + w * 0.75).toFixed(1)} ${(H - h * 0.3).toFixed(1)} ${(x + w / 2).toFixed(1)} ${foot}Z`;
+        }
+        out += `<path d="${d}" fill="${fill}"/>`;
+      });
+      out += '</g></g>';
+      // Sparks, gone up.
+      for (let i = 0; i < 6 + Math.round(skin.heat * 10); i++) {
+        out += `<circle cx="${(next() * W).toFixed(1)}" cy="${(next() * H * 0.55).toFixed(1)}" r="${(0.5 + next() * 0.8).toFixed(1)}" fill="${fire[3]}" opacity="${(0.4 + next() * 0.6).toFixed(2)}"/>`;
+      }
+      return out;
+    }
+    case 'ember': {
+      // A bed of coals: dark, and glowing wherever one looks into it.
+      let out =
+        `<linearGradient id="n" x2="0" y2="1"><stop offset="0" stop-color="#0c0605"/><stop offset="1" stop-color="#3a0d05"/></linearGradient><rect width="${W}" height="${H}" fill="url(#n)"/>` +
+        `<filter id="s" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="2.4"/></filter>`;
+      const coals = Array.from({ length: 26 + Math.round(skin.heat * 22) }, () => [next() * W, 12 + next() * (H - 12), 2.5 + next() * 6, next()]);
+      out += `<g filter="url(#s)">${coals.map(([x, y, r, glow]) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(r * 1.5).toFixed(1)}" fill="${glow > 0.5 ? '#f2701c' : '#c7310f'}" opacity="${(0.45 + glow * 0.5).toFixed(2)}"/>`).join('')}</g>`;
+      out += coals.map(([x, y, r, glow]) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(r * 0.45).toFixed(1)}" fill="${glow > 0.7 ? '#fff1b8' : '#ffb347'}" opacity="${(0.5 + glow * 0.5).toFixed(2)}"/>`).join('');
+      return out;
+    }
+    case 'nebula': {
+      // Clouds that light themselves, far off, with the stars through them.
+      let out = sky + `<filter id="s" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="10"/></filter><g filter="url(#s)">`;
+      for (let i = 0; i < 5; i++) {
+        out += `<ellipse cx="${(next() * W).toFixed(0)}" cy="${(20 + next() * 56).toFixed(0)}" rx="${(40 + next() * 50).toFixed(0)}" ry="${(14 + next() * 20).toFixed(0)}" fill="${c[1 + (i % 3)]}" opacity="${(0.45 + skin.heat * 0.4).toFixed(2)}" transform="rotate(${(next() * 50 - 25).toFixed(0)} 150 48)"/>`;
+      }
+      return out + '</g>' + lights(next, 70);
+    }
+    case 'eclipse': {
+      // The moon before the sun, and the sun's crown around it.
+      const [x, y] = [90 + next() * 120, 46 + next() * 6];
+      let rays = '';
+      for (let i = 0; i < 14; i++) {
+        const turn = (i / 14) * 6.283 + next() * 0.3;
+        const long = 30 + next() * (24 + skin.heat * 40);
+        const wide = 0.06 + next() * 0.07;
+        rays += `<path d="M${(x + Math.cos(turn - wide) * 19).toFixed(1)} ${(y + Math.sin(turn - wide) * 19).toFixed(1)}L${(x + Math.cos(turn) * long).toFixed(1)} ${(y + Math.sin(turn) * long).toFixed(1)}L${(x + Math.cos(turn + wide) * 19).toFixed(1)} ${(y + Math.sin(turn + wide) * 19).toFixed(1)}Z" fill="#ffe9a8" opacity="0.55"/>`;
+      }
+      return (
+        sky +
+        lights(next, 36) +
+        `<radialGradient id="m" gradientUnits="userSpaceOnUse" cx="${x}" cy="${y}" r="62"><stop offset="0.28" stop-color="#fff6d2" stop-opacity="0.95"/><stop offset="0.5" stop-color="#f0c24a" stop-opacity="0.5"/><stop offset="1" stop-color="${c[2]}" stop-opacity="0"/></radialGradient>` +
+        `<filter id="s"><feGaussianBlur stdDeviation="1.6"/></filter><circle cx="${x}" cy="${y}" r="62" fill="url(#m)"/><g filter="url(#s)">${rays}</g>` +
+        `<circle cx="${x}" cy="${y}" r="20" fill="#05050a" stroke="#fff8dc" stroke-width="1.1"/>`
+      );
+    }
+    case 'meteors': {
+      // A night when they fall: all from one corner of the sky, as they do.
+      const lean = 0.3 + next() * 0.35;
+      let out = sky + lights(next, 46) + `<linearGradient id="t"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset="0.8" stop-color="#f0c24a" stop-opacity="0.8"/><stop offset="1" stop-color="#fff"/></linearGradient>`;
+      for (let i = 0; i < 5 + Math.round(skin.heat * 9); i++) {
+        const [x, y, long] = [next() * (W + 60), next() * H, 24 + next() * 60];
+        out += `<g transform="translate(${x.toFixed(0)} ${y.toFixed(0)}) rotate(${(Math.atan(lean) * 57.3 + 180 - 2 * Math.atan(lean) * 57.3).toFixed(1)})"><rect x="${-long.toFixed(0)}" y="-0.7" width="${long.toFixed(0)}" height="1.4" rx="0.7" fill="url(#t)"/><circle r="1.4" fill="#fff"/></g>`;
+      }
+      return out;
+    }
+    case 'sunrise': {
+      // The morning after a night by the fire.
+      const x = 80 + next() * 140;
+      let rays = '';
+      for (let i = 0; i < 11; i++) {
+        const turn = 3.1416 + ((i + 0.5) / 11) * 3.1416;
+        rays += `<path d="M${x} 78L${(x + Math.cos(turn - 0.06) * 260).toFixed(0)} ${(78 + Math.sin(turn - 0.06) * 260).toFixed(0)}L${(x + Math.cos(turn + 0.06) * 260).toFixed(0)} ${(78 + Math.sin(turn + 0.06) * 260).toFixed(0)}Z" fill="#fff3c4" opacity="${(0.08 + skin.heat * 0.14).toFixed(2)}"/>`;
+      }
+      let hills = `M0 ${H}L0 80`;
+      for (let hx = 0; hx <= W; hx += 30) hills += `Q${hx + 15} ${(70 + next() * 12).toFixed(0)} ${hx + 30} ${(78 + next() * 6).toFixed(0)}`;
+      return (
+        `<linearGradient id="n" x2="0" y2="1"><stop offset="0" stop-color="${c[0]}"/><stop offset="0.55" stop-color="${c[2]}"/><stop offset="0.82" stop-color="#f0a53a"/><stop offset="1" stop-color="#ffe9a0"/></linearGradient>` +
+        `<rect width="${W}" height="${H}" fill="url(#n)"/>${rays}` +
+        `<radialGradient id="m" gradientUnits="userSpaceOnUse" cx="${x}" cy="78" r="70"><stop offset="0" stop-color="#fff8dc"/><stop offset="0.3" stop-color="#ffd76a" stop-opacity="0.8"/><stop offset="1" stop-color="#ffd76a" stop-opacity="0"/></radialGradient>` +
+        `<circle cx="${x}" cy="78" r="70" fill="url(#m)"/><circle cx="${x}" cy="78" r="17" fill="#fffbe8"/><path d="${hills}L${W} ${H}Z" fill="#1a0f0a"/>`
+      );
+    }
+    case 'tempered': {
+      // Steel that has been in the fire: straw, purple and blue where the heat ran. There is one
+      // sheet of it, the same for everyone, and the pattern number says which piece of it this
+      // is and how it is turned. Nothing else is thrown: a piece that is nearly all blue is rare
+      // because the sheet has little of it, and everyone with that number has the same piece.
+      const [ox, oy] = [(skin.seed % 40) * 90, Math.floor(skin.seed / 40) * 70];
+      const steel: [number, number, number][] = [
+        [0.15, 0.15, 0.19],
+        [0.3, 0.28, 0.3],
+        [0.79, 0.62, 0.2],
+        [0.5, 0.26, 0.6],
+        [0.2, 0.36, 0.82],
+        [0.36, 0.7, 1],
+      ];
+      const table = (channel: number) => [0, 1, 2, 2, 3, 4, 5, 4, 3, 1, 0].map((i) => steel[i][channel].toFixed(3)).join(' ');
+      return (
+        `<filter id="f" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.011 0.014" numOctaves="3" seed="7"/>` +
+        `<feColorMatrix values="2.4 0 0 0 -0.7  2.4 0 0 0 -0.7  2.4 0 0 0 -0.7  0 0 0 0 1"/>` +
+        `<feComponentTransfer><feFuncR type="table" tableValues="${table(0)}"/><feFuncG type="table" tableValues="${table(1)}"/><feFuncB type="table" tableValues="${table(2)}"/></feComponentTransfer></filter>` +
+        `<g transform="translate(${150 - ox} ${48 - oy}) rotate(${(skin.seed * 37) % 360} ${ox} ${oy})"><rect x="${ox - 180}" y="${oy - 180}" width="360" height="360" filter="url(#f)"/></g>` +
+        `<rect width="${W}" height="${H}" fill="#000" opacity="${((1 - skin.heat) * 0.3).toFixed(2)}"/>`
+      );
+    }
     case 'haze': {
       const stops = [c[0], c[1], c[0], c[2], c[1], c[3], c[2], c[0]];
       return (
@@ -212,12 +318,6 @@ function body(skin: Skin, id: string): string {
       }
       return out;
     }
-    case 'slick': {
-      // Oil on water: the whole circle of colours, in the order they lie on it.
-      const start = next() * 360;
-      const round = Array.from({ length: 7 }, (_, i) => hsl((start + i * 55) % 360, 0.75, 0.32 + 0.22 * (i % 2)));
-      return noise({ ...skin, colours: round }, '0.009 0.014', false, [0, 1, 2, 3, 4, 5, 6]);
-    }
     case 'crystal': {
       // Cut faces: a net of points, a little out of line, and each triangle its own shade.
       const hue = next() * 360;
@@ -236,49 +336,10 @@ function body(skin: Skin, id: string): string {
       }
       return out;
     }
-    case 'sky': {
-      // A night with a figure in it: some of the stars joined by a line, as people have always joined them.
-      const figure = Array.from({ length: 5 + Math.floor(next() * 3) }, (_, i) => [30 + i * 38 + next() * 24, 18 + next() * 60]);
-      return (
-        sky +
-        `<radialGradient id="m" cx="${(0.2 + next() * 0.6).toFixed(2)}" cy="0.6" r="0.6"><stop offset="0" stop-color="${c[2]}" stop-opacity="0.55"/><stop offset="1" stop-color="${c[2]}" stop-opacity="0"/></radialGradient>` +
-        `<rect width="${W}" height="${H}" fill="url(#m)"/>` +
-        lights(next, 40 + Math.round(skin.heat * 60)) +
-        `<path d="M${figure.map((v) => v.map((n) => n.toFixed(1)).join(' ')).join('L')}" fill="none" stroke="#fff" stroke-opacity="0.45" stroke-width="0.6"/>` +
-        figure.map((v) => `<circle cx="${v[0].toFixed(1)}" cy="${v[1].toFixed(1)}" r="1.8" fill="${c[3]}"/>`).join('')
-      );
-    }
-    case 'comet': {
-      const [x, y] = [150 + next() * 110, 22 + next() * 30];
-      const lean = 0.25 + next() * 0.3;
-      const long = 110 + skin.heat * 90;
-      const end = [x - long, y + long * lean];
-      return (
-        sky +
-        lights(next, 34) +
-        `<linearGradient id="t" gradientUnits="userSpaceOnUse" x1="${x}" y1="${y}" x2="${end[0]}" y2="${end[1]}"><stop offset="0" stop-color="#fff"/><stop offset="0.12" stop-color="${c[3]}" stop-opacity="0.9"/>` +
-        `<stop offset="1" stop-color="${c[2]}" stop-opacity="0"/></linearGradient><filter id="s"><feGaussianBlur stdDeviation="1.2"/></filter>` +
-        `<path d="M${x} ${y - 4}L${end[0]} ${end[1] - 16}L${end[0]} ${end[1] + 16}L${x} ${y + 4}Z" fill="url(#t)" filter="url(#s)"/>` +
-        `<circle cx="${x}" cy="${y}" r="7" fill="${c[3]}" opacity="0.5" filter="url(#s)"/><circle cx="${x}" cy="${y}" r="3.2" fill="#fff"/>`
-      );
-    }
-    case 'hearth': {
-      // The fire of a voice channel, in its letters, under the stars.
-      const fire = ['    )    ', '   ( )   ', '  ) ( (  ', ' ( \\|/ ) ', ' ==###== '];
-      return (
-        sky +
-        `<radialGradient id="m" cx="0.5" cy="1.05" r="0.75"><stop offset="0" stop-color="${c[3]}" stop-opacity="0.75"/><stop offset="0.5" stop-color="${c[2]}" stop-opacity="0.3"/><stop offset="1" stop-color="${c[2]}" stop-opacity="0"/></radialGradient>` +
-        `<rect width="${W}" height="${H}" fill="url(#m)"/>` +
-        lights(next, 26) +
-        fire.map((line, i) => `<text x="150" y="${30 + i * 14}" text-anchor="middle" xml:space="preserve" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="14" font-weight="700" fill="${i === 4 ? c[1] : i < 2 ? '#fff' : c[3]}">${line}</text>`).join('')
-      );
-    }
     case 'marble':
       return noise(skin, '0.011 0.018', false, [0, 1, 2, 3, 1, 0]);
     case 'camo':
       return noise(skin, '0.022 0.03', true, [0, 1, 2, 1, 3]);
-    case 'stripes':
-      return noise(skin, '0.004 0.06', true, [0, 2, 0, 3, 0, 1]);
     case 'ash':
       return (
         `<linearGradient id="g" gradientTransform="rotate(${skin.angle % 60} 0.5 0.5)">` +
