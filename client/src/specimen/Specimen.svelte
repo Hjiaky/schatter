@@ -5,7 +5,9 @@
   import Icon, { iconNames } from '../components/Icon.svelte';
   import Term from '../components/Term.svelte';
   import UserCard from '../components/UserCard.svelte';
-  import { skinOf, skinPicture } from '../lib/skin';
+  import SkinBand from '../components/SkinBand.svelte';
+  import { ODDS, TIERS, skinOf } from '../lib/skin';
+  import Unbox from './Unbox.svelte';
   import { THEMES } from '../lib/themes';
 
   // /#specimen=<theme id> opens in that theme, for e2e/specimen.mjs.
@@ -261,15 +263,21 @@
   <section>
     <h2>A person's card (prototype)</h2>
     <p class="hint">Opens when the pointer rests on a person, wherever one is shown. A click keeps it open; the other button opens the rest.</p>
-    <div class="skins" data-testid="skins">
-      {#each keys as k (k)}
-        {@const skin = skinOf(k)}
-        <figure>
-          <span class="skin" style:background-image="url({JSON.stringify(skinPicture(k))})"></span>
-          <figcaption class="hint">{skin.finish} {skin.seed}</figcaption>
-        </figure>
-      {/each}
-    </div>
+    {#each TIERS as tier, t (tier)}
+      <p class="hint">{tier}, {ODDS[tier]} in 100</p>
+      <div class="skins" data-testid="skins-{tier}">
+        {#each keys.slice(t * 3, t * 3 + 5) as k, i (k)}
+          {@const heat = (i + 1) / 6}
+          <figure>
+            <span class="skin"><SkinBand seed={k} {tier} {heat} /></span>
+            <figcaption class="hint">{skinOf(k).finish} {skinOf(k).seed}, heat {heat.toFixed(2)}</figcaption>
+          </figure>
+        {/each}
+      </div>
+    {/each}
+    <h2>Opening a case (prototype)</h2>
+    <Unbox />
+    <h2>Cards</h2>
     <div class="row top cards" data-testid="cards">
       <UserCard id="b2" name="Gus" key="7f3a91c2…" background={dusk} role="moderator" groups={[{ name: 'Crew', color: '#c8553d' }]} status="In Lounge, speaking" live speaking>
         {#snippet actions()}
@@ -285,7 +293,7 @@
         {/snippet}
       </UserCard>
 
-      <UserCard id="c3" name="Mei" key="04be7d15…" status="Online for 2 hours">
+      <UserCard id="c3" name="Mei" key="04be7d15…" seed="5ad1f00c" tier="aurora" heat={0.8} status="Online for 2 hours">
         {#snippet actions()}
           <button class="btn primary">Message</button>
           <button class="btn">Poke</button>
@@ -300,7 +308,7 @@
         {/snippet}
       </UserCard>
 
-      <UserCard id="d4" name="Bartholomew Fitzgerald-Montgomery" key="9a00b3f7…" status="Not connected. Member since 3 March" away>
+      <UserCard id="d4" name="Bartholomew Fitzgerald-Montgomery" key="9a00b3f7…" seed="77c0ffee" tier="starlight" heat={0.6} status="Not connected. Member since 3 March" away>
         {#snippet actions()}
           <button class="btn primary">Message</button>
           <button class="icon-btn" aria-label="More about Bartholomew"><Icon name="menu" /></button>
@@ -391,9 +399,8 @@
 
   .skin {
     aspect-ratio: 300 / 96;
+    overflow: hidden;
     border-radius: var(--radius-s);
-    background-size: cover;
-    background-position: center;
   }
 
   .row.top {

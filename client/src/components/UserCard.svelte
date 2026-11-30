@@ -4,7 +4,8 @@
   // the one their key works out to (lib/skin.ts). The picture carries no writing, so no picture
   // can make the card unreadable.
   import type { Snippet } from 'svelte';
-  import { skinPicture } from '../lib/skin';
+  import type { Tier } from '../lib/skin';
+  import SkinBand from './SkinBand.svelte';
   import Avatar from './Avatar.svelte';
 
   let {
@@ -13,6 +14,9 @@
     key,
     src,
     background,
+    tier,
+    heat,
+    seed,
     role,
     groups = [],
     status,
@@ -30,6 +34,10 @@
     src?: string;
     /** The picture they chose for their card; without one, the one their key works out to. */
     background?: string;
+    /** The picture out of a case that they wear: its seed, tier and heat. Without one, their key's. */
+    seed?: string;
+    tier?: Tier;
+    heat?: number;
     role?: string;
     groups?: { name: string; color: string }[];
     /** What they are doing, in a line. */
@@ -42,11 +50,13 @@
     extra?: Snippet;
   } = $props();
 
-  const picture = $derived(`url(${JSON.stringify(background ?? skinPicture(id))})`);
+  const picture = $derived(background ? `url(${JSON.stringify(background)})` : undefined);
 </script>
 
 <article class="float ground card" aria-label={name}>
-  <div class="band" style:background-image={picture}></div>
+  <div class="band" style:background-image={picture}>
+    {#if !background}<SkinBand seed={seed ?? id} {tier} {heat} />{/if}
+  </div>
   <header>
     <span class="disc rides">
       <Avatar {id} {name} size={64} {src} {speaking} dim={away} />
