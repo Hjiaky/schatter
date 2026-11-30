@@ -172,7 +172,7 @@ export function sound(ctx: BaseAudioContext, t0: number, p: Plan, volume: number
     const at = reveal + i * (rank >= 3 ? 0.055 : 0.03);
     const peak = 0.2 / Math.sqrt(VOICES[tier].length);
     tone(at, CHORD[note], peak * 1.8, ring, 'sine');
-    tone(at, CHORD[note] * 2.003, peak * 0.3, ring * 0.6, 'sine', room);
+    if (CHORD[note] < 300) tone(at, CHORD[note] * 2.003, peak * 0.3, ring * 0.6, 'sine', room);
     if (rank >= 2) tone(at, CHORD[note] * 0.997, peak, ring, 'sine', room);
   });
   if (rank >= 2) {
@@ -184,13 +184,13 @@ export function sound(ctx: BaseAudioContext, t0: number, p: Plan, volume: number
     air.connect(room);
   }
   if (rank >= 3) {
-    // Sparks: high notes of the chord, thrown after it.
+    // Sparks: notes from the middle of the chord, thrown after it, soft as a struck bowl.
     let d = 0x9e3779b9 ^ p.tiles[p.won].seed.length;
     const count = rank === 4 ? 22 : 9;
     for (let i = 0; i < count; i++) {
       d = (Math.imul(d ^ (d >>> 15), 0x2c1b3c6d) + i) >>> 0;
       const at = reveal + 0.18 + (i / count) * (rank === 4 ? 2.1 : 1.1) + (d % 40) / 1000;
-      tone(at, CHORD[3 + (d % 5)] * 2, 0.05, 0.6, 'sine', room);
+      tone(at, CHORD[2 + (d % 4)], 0.06, 0.9, 'sine', room);
     }
   }
 }
