@@ -5,6 +5,7 @@
   import Icon, { iconNames } from '../components/Icon.svelte';
   import Term from '../components/Term.svelte';
   import UserCard from '../components/UserCard.svelte';
+  import { skinOf, skinPicture } from '../lib/skin';
   import { THEMES } from '../lib/themes';
 
   // /#specimen=<theme id> opens in that theme, for e2e/specimen.mjs.
@@ -38,6 +39,8 @@
   const dusk = scene('#3d4a5c', '#2c3646', '#1f2733', '#e9b872');
   const marsh = scene('#70806a', '#4f5f4c', '#394638', '#e7e2d7');
   let menuFor = $state(false);
+  // Made-up keys, to see what keys work out to.
+  const keys = Array.from({ length: 15 }, (_, i) => `${(i * 2654435761).toString(16)}f3a91c2${i}`);
 
   const people = [
     ['a1', 'Olivia'],
@@ -258,6 +261,15 @@
   <section>
     <h2>A person's card (prototype)</h2>
     <p class="hint">Opens when the pointer rests on a person, wherever one is shown. A click keeps it open; the other button opens the rest.</p>
+    <div class="skins" data-testid="skins">
+      {#each keys as k (k)}
+        {@const skin = skinOf(k)}
+        <figure>
+          <span class="skin" style:background-image="url({JSON.stringify(skinPicture(k))})"></span>
+          <figcaption class="hint">{skin.finish} {skin.seed}</figcaption>
+        </figure>
+      {/each}
+    </div>
     <div class="row top cards" data-testid="cards">
       <UserCard id="b2" name="Gus" key="7f3a91c2…" background={dusk} role="moderator" groups={[{ name: 'Crew', color: '#c8553d' }]} status="In Lounge, speaking" live speaking>
         {#snippet actions()}
@@ -283,7 +295,8 @@
 
       <UserCard id="a1" name="Olivia (you)" key="c19d0e44…" background={marsh} role="owner" status="Sharing your screen in Lounge" live>
         {#snippet actions()}
-          <button class="btn">Change your card</button>
+          <button class="btn">Choose a picture</button>
+          <button class="btn quiet">Remove it</button>
         {/snippet}
       </UserCard>
 
@@ -362,6 +375,25 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--s3);
+  }
+
+  .skins {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+    gap: var(--s3);
+  }
+
+  .skins figure {
+    margin: 0;
+    display: grid;
+    gap: var(--s1);
+  }
+
+  .skin {
+    aspect-ratio: 300 / 96;
+    border-radius: var(--radius-s);
+    background-size: cover;
+    background-position: center;
   }
 
   .row.top {

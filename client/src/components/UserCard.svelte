@@ -1,8 +1,10 @@
 <script lang="ts">
   // PROTOTYPE, shown on the specimen page only. A person's card: who they are, what they are
-  // doing, and what one does most with them. With a picture of their choosing behind the top,
-  // or plain. The picture carries no writing, so no picture can make the card unreadable.
+  // doing, and what one does most with them. Behind the top is a picture of their choosing, or
+  // the one their key works out to (lib/skin.ts). The picture carries no writing, so no picture
+  // can make the card unreadable.
   import type { Snippet } from 'svelte';
+  import { skinPicture } from '../lib/skin';
   import Avatar from './Avatar.svelte';
 
   let {
@@ -26,7 +28,7 @@
     key: string;
     /** Their picture. */
     src?: string;
-    /** The picture they chose for their card; without one the card is plain. */
+    /** The picture they chose for their card; without one, the one their key works out to. */
     background?: string;
     role?: string;
     groups?: { name: string; color: string }[];
@@ -40,16 +42,14 @@
     extra?: Snippet;
   } = $props();
 
-  const picture = $derived(background ? `url(${JSON.stringify(background)})` : undefined);
+  const picture = $derived(`url(${JSON.stringify(background ?? skinPicture(id))})`);
 </script>
 
-<article class="float ground card" class:plain={!background} aria-label={name}>
-  {#if background}
-    <div class="band" style:background-image={picture}></div>
-  {/if}
+<article class="float ground card" aria-label={name}>
+  <div class="band" style:background-image={picture}></div>
   <header>
     <span class="disc rides">
-      <Avatar {id} {name} size={background ? 64 : 56} {src} {speaking} dim={away} />
+      <Avatar {id} {name} size={64} {src} {speaking} dim={away} />
     </span>
     <div class="who">
       <h3 class="truncate selectable">{name}</h3>
@@ -87,20 +87,19 @@
     background-position: center;
   }
 
+  /* Half of the disc is on the picture; the name starts under it, never on it. */
   header {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: var(--s3);
     min-width: 0;
-  }
-
-  /* Half of the disc is on the picture; the name starts under it, never on it. */
-  .card:not(.plain) header {
-    align-items: flex-start;
     margin-top: calc(-1 * var(--s3) - 32px);
   }
 
-  .card:not(.plain) .who {
+  .who {
+    min-width: 0;
+    display: grid;
+    gap: 2px;
     margin-top: calc(32px + var(--s1));
   }
 
@@ -109,16 +108,6 @@
     display: grid;
     border-radius: 50%;
     background: var(--surface);
-  }
-
-  .plain .disc {
-    box-shadow: none;
-  }
-
-  .who {
-    min-width: 0;
-    display: grid;
-    gap: 2px;
   }
 
   h3 {
