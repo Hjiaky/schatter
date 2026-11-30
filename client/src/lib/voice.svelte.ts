@@ -426,9 +426,11 @@ export class Voice {
 
   setMuted(muted: boolean): void {
     if (!muted && this.deafened) {
+      // Its own tone says that we hear and are heard again.
       this.setDeafened(false);
       this.muted = false;
     } else {
+      if (muted !== this.muted) this.cue(muted ? 'mute' : 'unmute');
       this.muted = muted;
     }
     this.applyGate();
@@ -444,6 +446,7 @@ export class Voice {
       this.muted = this.mutedBeforeDeafen;
     }
     this.deafened = deafened;
+    this.cue(deafened ? 'deafen' : 'undeafen');
     for (const [user, r] of this.remotes) this.applyVolume(user, r);
     this.applyGate();
     this.sendState();
@@ -1809,8 +1812,12 @@ export class Voice {
     }, 50);
   }
 
-  /** Short tone for someone joining, leaving, starting to share their screen, or poking us. */
-  cue(kind: 'join' | 'leave' | 'stream' | 'poke', at = 0): void {
+  /**
+   * Short tone for someone joining, leaving, starting to share their screen or poking us, and for
+   * our own microphone and headphones going off (falling) and on again (rising), so that a key
+   * pressed without looking is answered. Heard here only: it is not part of what we send.
+   */
+  cue(kind: 'join' | 'leave' | 'stream' | 'poke' | 'mute' | 'unmute' | 'deafen' | 'undeafen', at = 0): void {
     if (!this.settings.data.sounds) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
@@ -1835,6 +1842,10 @@ export class Voice {
         leave: [600, 400, 0.16],
         stream: [440, 880, 0.26],
         poke: [880, 1175, 0.12],
+        mute: [480, 320, 0.11],
+        unmute: [320, 480, 0.11],
+        deafen: [400, 220, 0.16],
+        undeafen: [220, 400, 0.16],
       }[kind];
       // Not part of any voice or screen level: the tones have their own.
       const peak = Math.max(0.0002, CUE_PEAK * Math.min(1, Math.max(0, this.settings.data.cueVolume)));

@@ -23,7 +23,7 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
   server, and you can back it up as a file.
 - **Many servers, one client.** Connect to as many servers as you like at
   once.
-- **Drop-in voice.** Click a voice channel and you are talking. Opus audio is
+- **Drop-in voice.** Double-click a voice channel and you are talking. Opus audio is
   forwarded packet by packet, never mixed or buffered on the server. Voice
   activity or push-to-talk, per-person volume, mute and deafen.
 - **Screen sharing** inside voice channels, with the screen's sound in stereo
