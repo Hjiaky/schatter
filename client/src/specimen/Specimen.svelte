@@ -6,7 +6,7 @@
   import Term from '../components/Term.svelte';
   import UserCard from '../components/UserCard.svelte';
   import SkinBand from '../components/SkinBand.svelte';
-  import { ODDS, TIERS, skinOf } from '../lib/skin';
+  import { FINISHES, ODDS, TIERS, skinOf, type Tier } from '../lib/skin';
   import Unbox from './Unbox.svelte';
   import { THEMES } from '../lib/themes';
 
@@ -41,6 +41,12 @@
   const dusk = scene('#3d4a5c', '#2c3646', '#1f2733', '#e9b872');
   const marsh = scene('#70806a', '#4f5f4c', '#394638', '#e7e2d7');
   let menuFor = $state(false);
+  /** Seeds that work out to a finish of a tier: the first few there are. */
+  const samples = (tier: Tier, finish: string, count: number) => {
+    const out: string[] = [];
+    for (let n = 0; out.length < count && n < 400; n++) if (skinOf(`s${n}`, tier).finish === finish) out.push(`s${n}`);
+    return out;
+  };
   // Made-up keys, to see what keys work out to.
   const keys = Array.from({ length: 15 }, (_, i) => `${(i * 2654435761).toString(16)}f3a91c2${i}`);
 
@@ -263,16 +269,19 @@
   <section>
     <h2>A person's card (prototype)</h2>
     <p class="hint">Opens when the pointer rests on a person, wherever one is shown. A click keeps it open; the other button opens the rest.</p>
-    {#each TIERS as tier, t (tier)}
-      <p class="hint">{tier}, {ODDS[tier]} in 100</p>
-      <div class="skins" data-testid="skins-{tier}">
-        {#each keys.slice(t * 3, t * 3 + 5) as k, i (k)}
-          {@const heat = (i + 1) / 6}
-          <figure>
-            <span class="skin"><SkinBand seed={k} {tier} {heat} /></span>
-            <figcaption class="hint">{skinOf(k).finish} {skinOf(k).seed}, heat {heat.toFixed(2)}</figcaption>
-          </figure>
-        {/each}
+    {#each TIERS as tier (tier)}
+      <div class="tier" data-testid="tier-{tier}">
+        <p class="tier-name">{tier[0].toUpperCase() + tier.slice(1)} <span class="hint">{ODDS[tier]} in 100</span></p>
+        <div class="skins">
+          {#each FINISHES[tier] as finish (finish)}
+            {#each samples(tier, finish, 2) as k, i (k)}
+              <figure>
+                <span class="skin"><SkinBand seed={k} {tier} heat={i ? 0.9 : 0.3} /></span>
+                <figcaption class="hint">{finish}, heat {i ? '0.90' : '0.30'}</figcaption>
+              </figure>
+            {/each}
+          {/each}
+        </div>
       </div>
     {/each}
     <h2>Opening a case (prototype)</h2>
@@ -293,7 +302,7 @@
         {/snippet}
       </UserCard>
 
-      <UserCard id="c3" name="Mei" key="04be7d15…" seed="5ad1f00c" tier="aurora" heat={0.8} status="Online for 2 hours">
+      <UserCard id="c3" name="Mei" key="04be7d15…" seed="5ad1f00c" tier="purple" heat={0.8} status="Online for 2 hours">
         {#snippet actions()}
           <button class="btn primary">Message</button>
           <button class="btn">Poke</button>
@@ -308,7 +317,7 @@
         {/snippet}
       </UserCard>
 
-      <UserCard id="d4" name="Bartholomew Fitzgerald-Montgomery" key="9a00b3f7…" seed="77c0ffee" tier="starlight" heat={0.6} status="Not connected. Member since 3 March" away>
+      <UserCard id="d4" name="Bartholomew Fitzgerald-Montgomery" key="9a00b3f7…" seed="77c0ffee" tier="gold" heat={0.6} status="Not connected. Member since 3 March" away>
         {#snippet actions()}
           <button class="btn primary">Message</button>
           <button class="icon-btn" aria-label="More about Bartholomew"><Icon name="more" /></button>
@@ -385,9 +394,22 @@
     gap: var(--s3);
   }
 
+  .tier {
+    display: grid;
+    gap: var(--s2);
+    padding: var(--s3) 0;
+  }
+
+  .tier-name {
+    display: flex;
+    align-items: baseline;
+    gap: var(--s2);
+    font-size: var(--fs-l);
+  }
+
   .skins {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     gap: var(--s3);
   }
 

@@ -7,7 +7,7 @@
 
   let {
     seed,
-    tier = 'ash',
+    tier = 'grey',
     heat = 0.5,
     still = false,
   }: {
@@ -72,7 +72,12 @@
     background-size: 300% 300%;
     background-position: var(--px, 30%) var(--py, 50%);
     mix-blend-mode: color-dodge;
-    opacity: 0.34;
+    opacity: 0.2;
+  }
+
+  /* The night sky keeps its dark: there the foil is only a breath. */
+  [data-tier='gold'] .foil {
+    opacity: 0.1;
   }
 
   .moving .foil {
