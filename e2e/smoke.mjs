@@ -1344,6 +1344,94 @@ try {
   for (const page of [olivia, gus]) await page.getByTestId('channel-title').filter({ hasNotText: 'Lounge' }).waitFor();
   step('a voice channel is written in beside the call: what is said there arrives, is unread until looked at, and the call goes on');
 
+  // Cases and the picture behind a card have no screen of their own yet: this drives them
+  // through the connection, as a screen will. The owner gives two cases, the server rolls
+  // what is in one, what is worn and an uploaded picture are told to everyone, and what is
+  // thrown away is gone for everyone.
+  {
+    const mine = (page) => page.evaluate(() => JSON.parse(JSON.stringify(window.__schatter.active.cases)));
+    if (!(await olivia.evaluate(() => window.__schatter.active.casesOn && window.__schatter.active.canSwitchCases))) {
+      throw new Error('the owner is not offered cases on a server that has them');
+    }
+    // A member is not the owner: nothing is sent.
+    if (await gus.evaluate((id) => window.__schatter.active.giftCases(id, 5), gusId)) throw new Error('a member sent a gift of cases');
+    const before = (await mine(gus)).n;
+    await olivia.evaluate((id) => window.__schatter.active.giftCases(id, 2), gusId);
+    await gus.waitForFunction((n) => {
+      const conn = window.__schatter.active;
+      return conn.cases.n === n + 2 && conn.caseGain?.by === 'gift' && conn.caseGain.n === 2;
+    }, before);
+    if ((await mine(olivia)).n !== 0) throw new Error('the owner was told of cases that are someone else\'s');
+
+    if (!(await gus.evaluate(() => window.__schatter.active.openCase()))) throw new Error('a case could not be asked for');
+    await gus.waitForFunction((n) => {
+      const conn = window.__schatter.active;
+      return conn.caseOpened !== null && conn.cases.n === n + 1 && conn.cases.items.some((i) => i.id === conn.caseOpened.id);
+    }, before);
+    const item = await gus.evaluate(() => JSON.parse(JSON.stringify(window.__schatter.active.caseOpened)));
+    const whole = (v, max) => Number.isInteger(v) && v >= 0 && v <= max;
+    if (!whole(item.tier, 4) || !whole(item.seed, 0xffffffff) || !whole(item.heat, 1000)) {
+      throw new Error(`what came out of the case is no item: ${JSON.stringify(item)}`);
+    }
+
+    await gus.evaluate((id) => window.__schatter.active.wearItem(id), item.id);
+    for (const page of [olivia, gus]) {
+      await page.waitForFunction(
+        ([id, item]) => {
+          const skin = window.__schatter.active.skinOf(id);
+          return skin?.tier === item.tier && skin.seed === item.seed && skin.heat === item.heat;
+        },
+        [gusId, item],
+      );
+    }
+    await gus.waitForFunction((id) => window.__schatter.active.cases.worn === id, item.id);
+
+    // A picture of his own for the card, a band three times as wide as high.
+    await gus.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 300;
+      canvas.height = 100;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#335577';
+      ctx.fillRect(0, 0, 300, 100);
+      return window.__schatter.active.setCard(canvas.toDataURL('image/png'));
+    });
+    await olivia.waitForFunction((id) => window.__schatter.active.cardOf(id) !== undefined, gusId);
+    const served = await olivia.evaluate(async (id) => {
+      const response = await fetch(window.__schatter.active.cardOf(id));
+      return `${response.status} ${response.headers.get('content-type')}`;
+    }, gusId);
+    if (served !== '200 image/png') throw new Error(`the picture behind a card is served as: ${served}`);
+    // Both are told: which one a card shows is the card's business.
+    if (!(await olivia.evaluate((id) => window.__schatter.active.skinOf(id) !== undefined, gusId))) {
+      throw new Error('the item someone wears is no longer told once they uploaded a picture');
+    }
+
+    await gus.evaluate(() => window.__schatter.active.setCard(null));
+    await olivia.waitForFunction((id) => window.__schatter.active.cardOf(id) === undefined, gusId);
+    await gus.evaluate((id) => window.__schatter.active.dropItem(id), item.id);
+    await olivia.waitForFunction((id) => window.__schatter.active.skinOf(id) === undefined, gusId);
+    await gus.waitForFunction((id) => !window.__schatter.active.cases.items.some((i) => i.id === id), item.id);
+
+    // The owner's settings: off, nothing is opened and the case stays; and a group is named.
+    await olivia.evaluate(() => window.__schatter.active.setCases(false));
+    await gus.waitForFunction(() => !window.__schatter.active.casesOn);
+    if (await gus.evaluate(() => window.__schatter.active.openCase())) throw new Error('a case was asked for while cases are off');
+    await olivia.evaluate(() => window.__schatter.active.setCases(true));
+    await gus.waitForFunction(() => window.__schatter.active.casesOn);
+    if ((await mine(gus)).n !== before + 1) throw new Error('switching cases off and on changed what someone holds');
+    const group = await olivia.evaluate(() => window.__schatter.active.groups[0]?.id ?? null);
+    if (group !== null) {
+      await olivia.evaluate((id) => window.__schatter.active.setCasesGroup(id), group);
+      await gus.waitForFunction((id) => window.__schatter.active.casesGroup === id, group);
+      await olivia.evaluate(() => window.__schatter.active.setCasesGroup(null));
+      await gus.waitForFunction(() => window.__schatter.active.casesGroup === null);
+    }
+    const opens = gus.sent.map((f) => JSON.parse(f)).filter((f) => f.t === 'case_open');
+    if (opens.length !== 1 || Object.keys(opens[0]).length !== 1) throw new Error(`opening a case sent: ${JSON.stringify(opens)}`);
+  }
+  step('cases are given, opened by the server\'s dice, worn and thrown away, and a card gets a picture of its own; the owner switches them');
+
   // The button of a popover closes it again, as its `aria-expanded` says it would: the press
   // that puts a popover away is not allowed to do so before the button's own click arrives.
   for (const [opener, inside] of [

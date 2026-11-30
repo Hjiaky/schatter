@@ -20,6 +20,9 @@ import {
   type Action,
   type AuditEntry,
   type Ban,
+  type CaseItem,
+  type CaseState,
+  type WornSkin,
   type InviteInfo,
   type MemberInfo,
   type Presence,
@@ -47,6 +50,7 @@ import {
   type VoiceState,
 } from './protocol';
 import { filesLabel, parseMetaFiles, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
+import { NO_CASES, mendMember, readCases, readCasesGroup, readGain, readItem } from './cases';
 import { snippet } from './inbox';
 import { plainText } from './markup';
 import { forgetJson, formatBytes, loadJson, randomHex, saveJson, ulid } from './util';
@@ -423,6 +427,14 @@ export class ServerConn {
   fileEntries = $state.raw<Record<string, FileEntry[]>>({});
   /** Bytes kept and allowed; admins only. */
   storage = $state<Storage | null>(null);
+  /** What we have of cases: how many unopened, our items, the one we wear. Read strictly from what the server says. */
+  cases = $state<CaseState>(NO_CASES);
+  /** The group whose members earn cases, or null while nobody does. */
+  casesGroup = $state<string | null>(null);
+  /** What was in the case opened last from here, until the next one is asked for. */
+  caseOpened = $state<CaseItem | null>(null);
+  /** The cases that came last, and where from, with a number that goes up each time so that the same news twice is seen twice. */
+  caseGain = $state<{ n: number; by: 'time' | 'gift'; serial: number } | null>(null);
 
   invite: string | undefined;
   claim: string | undefined;
@@ -1069,8 +1081,9 @@ export class ServerConn {
           delete this.voice[msg.member.id];
           break;
         }
-        this.members[msg.member.id] = msg.member;
-        if (this.me && msg.member.id === this.me.id) this.me = msg.member;
+        // What it says of their card is held to what that can be.
+        this.members[msg.member.id] = mendMember(msg.member);
+        if (this.me && msg.member.id === this.me.id) this.me = mendMember(msg.member);
         break;
       case 'members':
         for (const m of msg.members) this.formerNames[m.id] = m.name;
@@ -1266,9 +1279,102 @@ export class ServerConn {
       case 'table_data':
         this.onTableData(msg.id, msg.from, msg.data);
         break;
+      case 'cases': {
+        // Read whole or not at all: a state that cannot be changes nothing here.
+        const cases = readCases(msg.cases);
+        if (!cases) break;
+        this.cases = cases;
+        const gain = readGain(msg.gained, msg.by, cases.n);
+        if (gain) this.caseGain = { ...gain, serial: (this.caseGain?.serial ?? 0) + 1 };
+        break;
+      }
+      case 'case_opened': {
+        // Only the answer to a case we asked to open, and only an item that can be.
+        const item = readItem(msg.item);
+        if (!item || this.caseOpening === 0) break;
+        this.caseOpening -= 1;
+        this.caseOpened = item;
+        break;
+      }
       default:
         break;
     }
+  }
+
+  // ------------------------------------------------------------------- cases
+
+  /** How many `case_open` of ours the server has not answered yet. */
+  private caseOpening = 0;
+
+  /** Whether cases are on here: something can be earned and opened. */
+  get casesOn(): boolean {
+    return this.has('cases');
+  }
+
+  /** Whether we may switch cases, name the group that earns them, and give some away: the owner, on a server that has cases. */
+  get canSwitchCases(): boolean {
+    return this.me?.role === 'owner' && this.has('cases_switch');
+  }
+
+  /** Address of the picture `user` uploaded for the top of their card. A card shows it rather than what they wear. */
+  cardOf(user: string): string | undefined {
+    return this.pictureUrl(this.members[user]?.card);
+  }
+
+  /** The item `user` wears on their card. */
+  skinOf(user: string): WornSkin | undefined {
+    return this.members[user]?.skin;
+  }
+
+  /** Largest picture behind a card this server takes: bytes of the file, pixels wide and high. */
+  get cardLimits(): [number, number, number] {
+    const l = this.info?.limits;
+    const told = (v: unknown, or: number) => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : or);
+    return [told(l?.card, 256 * 1024), told(l?.card_width, 1536), told(l?.card_height, 512)];
+  }
+
+  /** `picture` is a `data:` URL of a wide band, or null to remove the picture. */
+  setCard(picture: string | null): boolean {
+    if (!this.has('card')) return false;
+    return this.send({ t: 'set_card', data: picture?.split(',')[1] });
+  }
+
+  /** Opens one of our cases. What was in it arrives as `caseOpened`; the server rolls. */
+  openCase(): boolean {
+    if (!this.casesOn || this.cases.n === 0) return false;
+    if (!this.send({ t: 'case_open' })) return false;
+    this.caseOpened = null;
+    this.caseOpening += 1;
+    return true;
+  }
+
+  /** Wears one of our items on our card, or none. */
+  wearItem(id: string | null): boolean {
+    if (!this.has('cases_switch')) return false;
+    if (id !== null && !this.cases.items.some((i) => i.id === id)) return false;
+    return this.send(id === null ? { t: 'case_wear' } : { t: 'case_wear', id });
+  }
+
+  /** Throws one of our items away for good. */
+  dropItem(id: string): boolean {
+    if (!this.has('cases_switch') || !this.cases.items.some((i) => i.id === id)) return false;
+    return this.send({ t: 'case_drop', id });
+  }
+
+  /** The owner gives `user` `n` cases; they are told, nobody else is. */
+  giftCases(user: string, n: number): boolean {
+    if (!this.canSwitchCases || !this.casesOn || !Number.isInteger(n) || n < 1) return false;
+    return this.act({ k: 'case_gift', user, n }) !== null;
+  }
+
+  /** Cases on or off: the owner's. Off, nothing is earned or opened; what people have and wear stays. */
+  setCases(on: boolean): void {
+    if (this.canSwitchCases) this.act({ k: 'cases', on });
+  }
+
+  /** Names the group whose members earn cases, or none: the owner's. */
+  setCasesGroup(group: string | null): void {
+    if (this.canSwitchCases) this.act({ k: 'cases', group: group ?? '' });
   }
 
   // ------------------------------------------------------------------ tables
@@ -1404,7 +1510,9 @@ export class ServerConn {
     this.storage = msg.storage ?? null;
     this.info = msg.server;
     this.cachedName = msg.server.name;
-    this.me = msg.me;
+    this.me = mendMember(msg.me);
+    this.cases = readCases(msg.cases) ?? NO_CASES;
+    this.casesGroup = readCasesGroup(msg.cases_group, msg.groups ?? []);
     const dms = (msg.dms ?? []).map(dmChannel);
     // A conversation just opened has no messages yet and is not listed by
     // the server; it stays if the connection never dropped.
@@ -1413,8 +1521,8 @@ export class ServerConn {
     this.blocked = msg.blocked ?? [];
     this.dmOpen = msg.dm_open ?? true;
     const members: Record<string, Member> = {};
-    for (const m of msg.members) members[m.id] = m;
-    if (!members[msg.me.id]) members[msg.me.id] = msg.me;
+    for (const m of msg.members) members[m.id] = mendMember(m);
+    if (!members[msg.me.id]) members[msg.me.id] = mendMember(msg.me);
     this.members = members;
     const voice: Record<string, VoiceState> = {};
     for (const v of msg.voice) if (v.channel) voice[v.user] = v;
