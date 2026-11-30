@@ -39,11 +39,11 @@ export function plan(wonItem: Item, filler: () => Item, next: () => number): Pla
 /** Notes of one chord, low to high; a rarer tier is given more of them. */
 const CHORD = [130.81, 196.0, 261.63, 329.63, 392.0, 493.88, 587.33, 659.25];
 const VOICES: Record<Tier, number[]> = {
-  ash: [2],
-  ember: [2, 4],
-  flame: [1, 2, 3, 4],
-  aurora: [1, 2, 3, 4, 5, 6],
-  starlight: [0, 1, 2, 3, 4, 5, 6, 7],
+  grey: [2],
+  green: [2, 4],
+  blue: [1, 2, 3, 4],
+  purple: [1, 2, 3, 4, 5, 6],
+  gold: [0, 1, 2, 3, 4, 5, 6, 7],
 };
 
 /**

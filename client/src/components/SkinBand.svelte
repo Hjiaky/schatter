@@ -7,7 +7,7 @@
 
   let {
     seed,
-    tier = 'ash',
+    tier = 'grey',
     heat = 0.5,
     still = false,
   }: {
@@ -76,7 +76,7 @@
   }
 
   /* The night sky keeps its dark: there the foil is only a breath. */
-  [data-tier='starlight'] .foil {
+  [data-tier='gold'] .foil {
     opacity: 0.1;
   }
 

@@ -302,7 +302,7 @@
         {/snippet}
       </UserCard>
 
-      <UserCard id="c3" name="Mei" key="04be7d15…" seed="5ad1f00c" tier="aurora" heat={0.8} status="Online for 2 hours">
+      <UserCard id="c3" name="Mei" key="04be7d15…" seed="5ad1f00c" tier="purple" heat={0.8} status="Online for 2 hours">
         {#snippet actions()}
           <button class="btn primary">Message</button>
           <button class="btn">Poke</button>
@@ -317,7 +317,7 @@
         {/snippet}
       </UserCard>
 
-      <UserCard id="d4" name="Bartholomew Fitzgerald-Montgomery" key="9a00b3f7…" seed="77c0ffee" tier="starlight" heat={0.6} status="Not connected. Member since 3 March" away>
+      <UserCard id="d4" name="Bartholomew Fitzgerald-Montgomery" key="9a00b3f7…" seed="77c0ffee" tier="gold" heat={0.6} status="Not connected. Member since 3 March" away>
         {#snippet actions()}
           <button class="btn primary">Message</button>
           <button class="icon-btn" aria-label="More about Bartholomew"><Icon name="menu" /></button>

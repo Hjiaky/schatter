@@ -3,18 +3,18 @@
 // picture on every device and to everyone, and nothing stored or sent for it. A picture out of
 // a case has a seed of its own, a tier and a heat.
 
-/** How rare a picture is, the commonest first. What a key works out to is always the first. */
-export const TIERS = ['ash', 'ember', 'flame', 'aurora', 'starlight'] as const;
+/** How rare a picture is, the commonest first, each known by its colour. What a key works out to is always the first. */
+export const TIERS = ['grey', 'green', 'blue', 'purple', 'gold'] as const;
 export type Tier = (typeof TIERS)[number];
 /** Of a hundred pictures out of a case, how many are of each tier. Said in the app wherever a case is opened. */
-export const ODDS: Record<Tier, number> = { ash: 60, ember: 25, flame: 10, aurora: 4, starlight: 1 };
+export const ODDS: Record<Tier, number> = { grey: 60, green: 25, blue: 10, purple: 4, gold: 1 };
 /** A tier's own colour. Data, as a group's colour is, and shown as a fill or a glow, never as writing on a surface. */
 export const TIER_COLOUR: Record<Tier, string> = {
-  ash: '#8d887b',
-  ember: '#d9904f',
-  flame: '#e4573d',
-  aurora: '#6fd3c0',
-  starlight: '#f3e2a2',
+  grey: '#8d887b',
+  green: '#6dbb74',
+  blue: '#5b9be6',
+  purple: '#a878e8',
+  gold: '#f0c24a',
 };
 
 /** A picture someone owns: which tier, which pattern, and how hot it burns. Two of a finish are never quite alike. */
@@ -29,7 +29,7 @@ export interface Item {
 /** A picture out of a case, by the odds. `next` gives numbers from 0 to 1; the server's dice, once there is one. */
 export function roll(next: () => number, tier?: Tier): Item {
   let at = next() * 100;
-  const rolled = tier ?? TIERS.find((t) => (at -= ODDS[t]) < 0) ?? 'ash';
+  const rolled = tier ?? TIERS.find((t) => (at -= ODDS[t]) < 0) ?? 'grey';
   return { tier: rolled, seed: Math.floor(next() * 0xffffffff).toString(16), heat: Math.round(next() * 1000) / 1000 };
 }
 
@@ -67,11 +67,11 @@ export interface Skin {
 
 /** The finishes of each tier. None is to be had in two tiers: a rarer picture is another picture, not the same one with more on it. */
 export const FINISHES = {
-  ash: ['fade', 'blocks', 'weave'],
-  ember: ['camo', 'stripes', 'marble'],
-  flame: ['flames', 'cracks', 'haze'],
-  aurora: ['ribbons', 'slick', 'crystal'],
-  starlight: ['sky', 'comet', 'hearth'],
+  grey: ['ash', 'blocks', 'weave'],
+  green: ['camo', 'stripes', 'marble'],
+  blue: ['flames', 'ember', 'haze'],
+  purple: ['ribbons', 'slick', 'crystal'],
+  gold: ['sky', 'comet', 'hearth'],
 } as const satisfies Record<Tier, readonly string[]>;
 export type Finish = (typeof FINISHES)[Tier][number];
 
@@ -101,11 +101,11 @@ function hsl(h: number, s: number, l: number): [number, number, number] {
   return [f(0), f(8), f(4)];
 }
 
-export function skinOf(id: string, tier: Tier = 'ash', heat = 0.5): Skin {
+export function skinOf(id: string, tier: Tier = 'grey', heat = 0.5): Skin {
   const next = dice(id);
   // The commonest are a little dull; from there the colours follow the heat.
-  const s = (tier === 'ash' ? 0.42 : 0.85) + heat * 0.3;
-  const l = (tier === 'ash' ? 0.8 : 0.92) + heat * 0.16;
+  const s = (tier === 'grey' ? 0.42 : 0.85) + heat * 0.3;
+  const l = (tier === 'grey' ? 0.8 : 0.92) + heat * 0.16;
   const finish: Finish = FINISHES[tier][Math.floor(next() * FINISHES[tier].length)];
   const seed = Math.floor(next() * 1000);
   const angle = Math.floor(next() * 360);
@@ -185,7 +185,7 @@ function body(skin: Skin, id: string): string {
       });
       return out + '</g>';
     }
-    case 'cracks':
+    case 'ember':
       // Where the noise passes through its middle it glows: lines, as in a crust over something molten.
       return noise(skin, '0.016 0.024', false, [0, 0, 0, 1, 3, 1, 0, 0, 0]) + `<rect width="${W}" height="${H}" fill="${c[2]}" opacity="${(0.05 + skin.heat * 0.12).toFixed(2)}"/>`;
     case 'haze': {
@@ -279,7 +279,7 @@ function body(skin: Skin, id: string): string {
       return noise(skin, '0.022 0.03', true, [0, 1, 2, 1, 3]);
     case 'stripes':
       return noise(skin, '0.004 0.06', true, [0, 2, 0, 3, 0, 1]);
-    case 'fade':
+    case 'ash':
       return (
         `<linearGradient id="g" gradientTransform="rotate(${skin.angle % 60} 0.5 0.5)">` +
         [c[0], c[1], c[2], c[3]].map((stop, i) => `<stop offset="${(i / 3).toFixed(2)}" stop-color="${stop}"/>`).join('') +
@@ -299,7 +299,7 @@ function body(skin: Skin, id: string): string {
 }
 
 /** The picture as an address a stylesheet can show: an SVG, drawn by the browser. */
-export function skinPicture(id: string, tier: Tier = 'ash', heat = 0.5): string {
+export function skinPicture(id: string, tier: Tier = 'grey', heat = 0.5): string {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid slice">${body(skinOf(id, tier, heat), id)}</svg>`;
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
