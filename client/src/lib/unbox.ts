@@ -37,7 +37,7 @@ export function plan(wonItem: Item, filler: () => Item, next: () => number): Pla
 }
 
 /** Notes of one chord, low to high; a rarer tier is given more of them. */
-const CHORD = [261.63, 392.0, 523.25, 659.25, 783.99, 987.77, 1174.66, 1318.51];
+const CHORD = [130.81, 196.0, 261.63, 329.63, 392.0, 493.88, 587.33, 659.25];
 const VOICES: Record<Tier, number[]> = {
   ash: [2],
   ember: [2, 4],
@@ -62,7 +62,7 @@ export function sound(ctx: BaseAudioContext, t0: number, p: Plan, volume: number
   room.gain.value = 0.5;
   const dull = ctx.createBiquadFilter();
   dull.type = 'lowpass';
-  dull.frequency.value = 3200;
+  dull.frequency.value = 1700;
   const echoes = [0.113, 0.171].map((s) => {
     const d = ctx.createDelay(1);
     d.delayTime.value = s;
@@ -117,12 +117,11 @@ export function sound(ctx: BaseAudioContext, t0: number, p: Plan, volume: number
   let reveal = t0;
   if (motion) {
     // The latch: two clicks, then the lid, a low knock with wood in it.
-    tone(t0 + 0.02, 2100, 0.2, 0.03, 'square');
-    tone(t0 + 0.16, 1700, 0.25, 0.035, 'square');
+    tone(t0 + 0.02, 620, 0.3, 0.04, 'triangle');
+    tone(t0 + 0.16, 480, 0.35, 0.05, 'triangle');
     const lid = t0 + JOLT - 0.12;
     tone(lid, 150, 0.9, 0.22, 'sine', out, 48);
     burst(lid, 700, 0.8, 0.5, 0.11, 'lowpass');
-    burst(lid, 2400, 2, 0.12, 0.05);
 
     // The strip running past: air, loud and bright while it is fast.
     const start = t0 + JOLT;
@@ -138,8 +137,8 @@ export function sound(ctx: BaseAudioContext, t0: number, p: Plan, volume: number
     const bright = new Float32Array(steps);
     for (let i = 0; i < steps; i++) {
       const speed = Math.pow(1 - i / (steps - 1), 3);
-      loud[i] = 0.16 * speed;
-      bright[i] = 350 + 2600 * speed;
+      loud[i] = 0.13 * speed;
+      bright[i] = 180 + 700 * speed;
     }
     airGain.gain.setValueCurveAtTime(loud, start, ROLL);
     band.frequency.setValueCurveAtTime(bright, start, ROLL);
@@ -172,8 +171,8 @@ export function sound(ctx: BaseAudioContext, t0: number, p: Plan, volume: number
   VOICES[tier].forEach((note, i) => {
     const at = reveal + i * (rank >= 3 ? 0.055 : 0.03);
     const peak = 0.2 / Math.sqrt(VOICES[tier].length);
-    tone(at, CHORD[note], peak * 1.6, ring, 'triangle');
-    tone(at, CHORD[note] * 2.003, peak * 0.7, ring * 0.7, 'sine', room);
+    tone(at, CHORD[note], peak * 1.8, ring, 'sine');
+    tone(at, CHORD[note] * 2.003, peak * 0.3, ring * 0.6, 'sine', room);
     if (rank >= 2) tone(at, CHORD[note] * 0.997, peak, ring, 'sine', room);
   });
   if (rank >= 2) {
@@ -181,7 +180,7 @@ export function sound(ctx: BaseAudioContext, t0: number, p: Plan, volume: number
     air.gain.setValueAtTime(0.0001, reveal);
     air.gain.exponentialRampToValueAtTime(0.16 + rank * 0.03, reveal + 0.07);
     air.gain.exponentialRampToValueAtTime(0.0001, reveal + 0.8 + rank * 0.2);
-    burst(reveal, 3000, 0.6, 1, 1.4 + rank * 0.2, 'highpass', air);
+    burst(reveal, 700, 0.6, 1, 1.4 + rank * 0.2, 'bandpass', air);
     air.connect(room);
   }
   if (rank >= 3) {
@@ -191,7 +190,7 @@ export function sound(ctx: BaseAudioContext, t0: number, p: Plan, volume: number
     for (let i = 0; i < count; i++) {
       d = (Math.imul(d ^ (d >>> 15), 0x2c1b3c6d) + i) >>> 0;
       const at = reveal + 0.18 + (i / count) * (rank === 4 ? 2.1 : 1.1) + (d % 40) / 1000;
-      tone(at, CHORD[3 + (d % 5)] * 2, 0.07, 0.5, 'sine', room);
+      tone(at, CHORD[3 + (d % 5)] * 2, 0.05, 0.6, 'sine', room);
     }
   }
 }
