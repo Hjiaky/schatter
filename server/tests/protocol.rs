@@ -4709,7 +4709,16 @@ fn some_action(rng: &mut Rng, known: &Known) -> Value {
         35 | 36 => {
             json!({"k": "file_move", "file": "f".repeat(32), "from": "/a.txt", "folder": "/b", "name": "c.txt"})
         }
-        _ => json!({"k": "file_delete", "file": "f".repeat(32), "name": "/a.txt"}),
+        _ => {
+            let (on, n) = (rng.chance(50), rng.below(12));
+            rng.pick(&[
+                json!({"k": "file_delete", "file": "f".repeat(32), "name": "/a.txt"}),
+                json!({"k": "cases", "on": on}),
+                json!({"k": "cases", "group": known.group}),
+                json!({"k": "case_gift", "user": user, "n": n}),
+            ])
+            .clone()
+        }
     }
 }
 
@@ -4905,6 +4914,10 @@ fn some_frame(rng: &mut Rng, known: &Known, who: &Client) -> String {
                         json!({"t": "set_role", "user": user, "role": "mod"}),
                         json!({"t": "sound_delete", "id": "0".repeat(16)}),
                         json!({"t": "file_cancel", "id": id}),
+                        json!({"t": "set_card", "data": b64(&png(300, 100))}),
+                        json!({"t": "case_open"}),
+                        json!({"t": "case_wear", "id": "0".repeat(16)}),
+                        json!({"t": "case_drop", "id": "0".repeat(16)}),
                     ])
                     .clone(),
                 _ => rng
@@ -8495,4 +8508,912 @@ async fn a_voice_channel_is_written_in_by_those_who_may_and_by_nobody_else() {
         )
         .unwrap();
     assert_eq!(kept, 0);
+}
+
+// Cases and the pictures behind a card (features `card`, `cases`,
+// `cases_switch`). What a client that does not behave gets of them.
+
+/// A PNG as wide as a card's picture wants it.
+fn band(width: u32, height: u32) -> Vec<u8> {
+    png(width, height)
+}
+
+impl Client {
+    /// Sets or removes the picture behind the own card.
+    async fn set_card(&mut self, file: Option<&[u8]>) {
+        self.send(json!({"t": "set_card", "data": file.map(b64)}))
+            .await;
+    }
+
+    /// The next `member` frame about `id`.
+    async fn member(&mut self, id: &str) -> Value {
+        loop {
+            let frame = self.recv_t("member").await["member"].clone();
+            if frame["id"] == id {
+                return frame;
+            }
+        }
+    }
+
+    /// Asks to open a case: what was in it, or the refusal.
+    async fn open_case(&mut self, request: Value) -> Value {
+        self.send(request).await;
+        loop {
+            let frame = self.recv().await;
+            if frame["t"] == "case_opened" || frame["t"] == "error" {
+                return frame;
+            }
+        }
+    }
+
+    /// The owner gives `user` `n` cases.
+    async fn give(&mut self, user: &str, n: u32) {
+        self.acted(json!({"k": "case_gift", "user": user, "n": n}))
+            .await;
+    }
+
+    /// Waits until this client has been told that `user` left voice.
+    async fn sees_leave(&mut self, user: &str) {
+        loop {
+            let state = self.recv_t("voice_state").await["state"].clone();
+            if state["user"] == user && state["channel"].is_null() {
+                return;
+            }
+        }
+    }
+
+    /// Joins the voice channel and waits for the server's answer.
+    async fn in_voice(&mut self, channel: &str) {
+        let offer = include_str!("fixtures/chrome_offer.sdp");
+        self.send(json!({"t": "voice_join", "channel": channel, "sdp": offer}))
+            .await;
+        self.recv_t("voice_answer").await;
+    }
+}
+
+/// Whether `item` is what an item can be.
+fn is_item(item: &Value) -> bool {
+    let id = item["id"].as_str().unwrap_or_default();
+    id.len() == 16
+        && id.chars().all(|c| c.is_ascii_hexdigit())
+        && item["tier"].as_u64().is_some_and(|t| t <= 4)
+        && item["seed"]
+            .as_u64()
+            .is_some_and(|s| s <= u64::from(u32::MAX))
+        && item["heat"].as_u64().is_some_and(|h| h <= 1000)
+}
+
+/// The picture behind a card is taken like an avatar, by its own limits,
+/// told to everyone when it changes and only then, and goes with whoever
+/// leaves.
+#[tokio::test]
+async fn the_picture_behind_a_card_is_checked_and_told_only_when_it_changes() {
+    let (server, mut owner, ready, mut others) =
+        server_with(&["Mia", "Mo", "Ada", "Tom", "Uma"]).await;
+    let mut uma = others.pop().unwrap();
+    let mut tom = others.pop().unwrap();
+    let mut ada = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+
+    // The server says what it takes, and that it has cards and cases.
+    let limits = &ready["server"]["limits"];
+    assert_eq!(limits["card"], 256 * 1024);
+    assert_eq!(limits["card_width"], 1536);
+    assert_eq!(limits["card_height"], 512);
+    for feature in ["card", "cases", "cases_switch"] {
+        assert!(lists(&ready["server"], feature), "{feature}");
+    }
+    assert!(ready["me"]["card"].is_null());
+
+    // Mia sets one: everyone learns its name and can fetch it. Her avatar
+    // is another picture and is not touched.
+    let file = band(900, 300);
+    mia.set_card(Some(&file)).await;
+    let told = loop {
+        let m = owner.member(&mia.id).await;
+        if !m["card"].is_null() {
+            break m;
+        }
+    };
+    let hash = told["card"].as_str().unwrap().to_owned();
+    assert_eq!(hash, sha256(&file));
+    assert!(told["avatar"].is_null());
+    let (head, body) = http_get(&server, &format!("/api/avatar/{hash}")).await;
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+    assert!(head.contains("content-type: image/png"), "{head}");
+    assert_eq!(body, file);
+
+    // The same picture again changes nothing, and nobody is told.
+    mia.set_card(Some(&file)).await;
+    owner.expect_no("member").await;
+
+    // What is not a wide band of acceptable size is refused: a square,
+    // one too large, one too narrow a strip, what is no picture, what is
+    // not base64. (Changing the profile is rate limited, so three people
+    // share the attempts.)
+    let svg: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>";
+    for bad in [&band(300, 300), &band(3000, 1000), svg] {
+        mo.set_card(Some(bad)).await;
+        assert_eq!(mo.recv_t("error").await["code"], "bad_request");
+    }
+    for bad in [band(1500, 100), band(1537, 512), vec![0u8; 256 * 1024 + 1]] {
+        tom.set_card(Some(&bad)).await;
+        assert_eq!(tom.recv_t("error").await["code"], "bad_request");
+    }
+    ada.send(json!({"t": "set_card", "data": "not base64 at all!"}))
+        .await;
+    assert_eq!(ada.recv_t("error").await["code"], "bad_request");
+    owner.expect_no("member").await;
+
+    // The largest there is, is taken.
+    let largest = band(1536, 512);
+    ada.set_card(Some(&largest)).await;
+    let ada_hash = sha256(&largest);
+    assert_eq!(owner.member(&ada.id).await["card"], ada_hash.as_str());
+
+    // Whoever comes later reads it in `ready`.
+    let (_, ready) = again(&server, &mo.key, "Mo").await;
+    let listed = ready["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == mia.id.as_str())
+        .unwrap();
+    assert_eq!(listed["card"], hash.as_str());
+
+    // Someone timed out changes nothing about how they appear.
+    owner
+        .acted(json!({"k": "timeout", "user": uma.id, "until": db_now() + 600_000}))
+        .await;
+    owner.member(&uma.id).await;
+    uma.set_card(Some(&file)).await;
+    assert_eq!(uma.recv_t("error").await["code"], "timed_out");
+    owner.expect_no("member").await;
+    owner
+        .acted(json!({"k": "timeout", "user": uma.id, "until": null}))
+        .await;
+    owner.member(&uma.id).await;
+
+    // Taking it away removes the file; taking away what is not there
+    // tells nobody.
+    mia.set_card(None).await;
+    assert!(owner.member(&mia.id).await["card"].is_null());
+    let (head, _) = http_get(&server, &format!("/api/avatar/{hash}")).await;
+    assert!(head.starts_with("http/1.1 404"), "{head}");
+    uma.set_card(None).await;
+    owner.expect_no("member").await;
+
+    // Whoever leaves takes their picture along.
+    ada.act(json!({"k": "leave"})).await;
+    let gone = owner.member(&ada.id).await;
+    assert_eq!(gone["gone"], true);
+    assert!(gone["card"].is_null(), "{gone}");
+    let (head, _) = http_get(&server, &format!("/api/avatar/{ada_hash}")).await;
+    assert!(head.starts_with("http/1.1 404"), "{head}");
+}
+
+/// Only the owner gives cases, a bounded number, to a member, and only as
+/// many as fit; the receiver is told and nobody else.
+#[tokio::test]
+async fn cases_are_given_by_the_owner_alone_and_told_to_the_receiver_alone() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia", "Mo", "Ada"]).await;
+    let mut ada = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    assert_eq!(ready["cases"]["n"], 0);
+    assert_eq!(ready["cases"]["items"], json!([]));
+    assert_eq!(ready["server"]["limits"]["cases"], 20);
+    assert_eq!(ready["server"]["limits"]["case_gift"], 10);
+
+    // Not a member, not a moderator, not an admin: authority is the
+    // owner's, as the database has it at that moment.
+    owner
+        .acted(json!({"k": "role", "user": mo.id, "role": "mod"}))
+        .await;
+    owner
+        .acted(json!({"k": "role", "user": ada.id, "role": "admin"}))
+        .await;
+    for client in [&mut mia, &mut mo, &mut ada] {
+        let me = client.id.clone();
+        assert_eq!(
+            client
+                .refused(json!({"k": "case_gift", "user": me, "n": 1}))
+                .await,
+            "forbidden"
+        );
+    }
+    // An unsigned frame of that name is no request at all.
+    mia.send(json!({"t": "case_gift", "user": mia.id, "n": 5}))
+        .await;
+    assert_eq!(mia.recv_t("error").await["code"], "bad_request");
+
+    // None, too many, a number that is none, someone who is not there.
+    for n in [
+        json!(0),
+        json!(11),
+        json!(4_294_967_295u32),
+        json!(-1),
+        json!("3"),
+        json!(1.5),
+    ] {
+        let code = owner
+            .refused(json!({"k": "case_gift", "user": mia.id, "n": n}))
+            .await;
+        assert!(
+            code == "bad_request" || code == "unsupported",
+            "{n}: {code}"
+        );
+    }
+    let nobody = hex::encode(new_key().verifying_key().to_bytes());
+    for user in [nobody.as_str(), "", "x"] {
+        assert_eq!(
+            owner
+                .refused(json!({"k": "case_gift", "user": user, "n": 1}))
+                .await,
+            "not_found"
+        );
+    }
+    mia.expect_no("cases").await;
+
+    // Given: she is told how many she has and how many are new, on every
+    // device of hers; nobody else is told anything.
+    let (mut phone, _) = again(&server, &mia.key, "Mia").await;
+    owner.give(&mia.id, 3).await;
+    for device in [&mut mia, &mut phone] {
+        let told = device.recv_t("cases").await;
+        assert_eq!(told["cases"]["n"], 3, "{told}");
+        assert_eq!(told["gained"], 3);
+        assert_eq!(told["by"], "gift");
+    }
+    for other in [&mut owner, &mut mo, &mut ada] {
+        other.expect_no("cases").await;
+    }
+
+    // No more than fit: what would pass the most is not given at all.
+    owner.give(&mia.id, 10).await;
+    assert_eq!(mia.recv_t("cases").await["cases"]["n"], 13);
+    assert_eq!(
+        owner
+            .refused(json!({"k": "case_gift", "user": mia.id, "n": 8}))
+            .await,
+        "full"
+    );
+    mia.expect_no("cases").await;
+    owner.give(&mia.id, 7).await;
+    assert_eq!(mia.recv_t("cases").await["cases"]["n"], 20);
+    assert_eq!(
+        owner
+            .refused(json!({"k": "case_gift", "user": mia.id, "n": 1}))
+            .await,
+        "full"
+    );
+
+    // The same action sent again is confirmed again and gives nothing more.
+    let id = auth::random_hex::<10>();
+    let act = json!({"k": "case_gift", "user": mo.id, "n": 2}).to_string();
+    let sig = owner.sign(&auth::act_payload(&owner.server_id, &id, 5, &act));
+    for _ in 0..3 {
+        owner
+            .send(json!({"t": "act", "id": id, "ts": 5, "act": act, "sig": sig}))
+            .await;
+        assert_eq!(owner.recv_t("acted").await["id"], id.as_str());
+    }
+    assert_eq!(mo.recv_t("cases").await["cases"]["n"], 2);
+    mo.expect_no("cases").await;
+
+    // Whoever connects reads their own, and only their own.
+    let (_, ready) = again(&server, &mia.key, "Mia").await;
+    assert_eq!(ready["cases"]["n"], 20);
+    let (_, ready) = again(&server, &ada.key, "Ada").await;
+    assert_eq!(ready["cases"]["n"], 0);
+    assert!(!ready["members"].to_string().contains("\"n\":"), "{ready}");
+}
+
+/// A case is opened by the server's dice: the request carries nothing the
+/// server reads, one without a case changes nothing, and a full shelf
+/// keeps the case.
+#[tokio::test]
+async fn a_case_gives_what_the_server_rolls_and_only_while_there_is_one() {
+    let (server, mut owner, _, mut others) = server_with(&["Mia", "Mo"]).await;
+    let mut mo = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let open = json!({"t": "case_open"});
+
+    // No case: refused, and she has what she had.
+    let refused = mia.open_case(open.clone()).await;
+    assert_eq!(refused["code"], "no_case", "{refused}");
+    let (mut phone, ready) = again(&server, &mia.key, "Mia").await;
+    assert_eq!(
+        ready["cases"],
+        json!({"n": 0, "today": 0, "ms": 0, "items": []})
+    );
+
+    // Twelve cases, each opened with a request that says what should be in
+    // it. None of that is read: the ids are the server's, and not every
+    // item is of the tier that comes once in a hundred.
+    owner.give(&mia.id, 10).await;
+    owner.give(&mia.id, 2).await;
+    for _ in 0..2 {
+        mia.recv_t("cases").await;
+        phone.recv_t("cases").await;
+    }
+    let wish = json!({
+        "t": "case_open", "id": "feedfacefeedface", "tier": 4, "seed": 7,
+        "heat": 1000, "n": 5, "item": {"tier": 4, "seed": 7, "heat": 1000},
+    });
+    let mut items = Vec::new();
+    for left in (0..12).rev() {
+        let opened = mia.open_case(wish.clone()).await;
+        assert_eq!(opened["t"], "case_opened", "{opened}");
+        let item = opened["item"].clone();
+        assert!(is_item(&item), "{item}");
+        items.push(item);
+        // Her devices are told what she holds now; the item itself was the
+        // answer to the one that asked.
+        for device in [&mut mia, &mut phone] {
+            let state = device.recv_t("cases").await;
+            assert_eq!(state["cases"]["n"], left);
+            assert_eq!(state["cases"]["items"], json!(items));
+            assert!(state["gained"].is_null());
+        }
+    }
+    phone.expect_no("case_opened").await;
+    for other in [&mut owner, &mut mo] {
+        other.expect_no("case_opened").await;
+        other.expect_no("cases").await;
+        other.expect_no("member").await;
+    }
+    let ids: std::collections::HashSet<&str> =
+        items.iter().map(|i| i["id"].as_str().unwrap()).collect();
+    assert_eq!(ids.len(), 12);
+    assert!(!ids.contains("feedfacefeedface"));
+    assert!(items.iter().any(|i| i["tier"] != 4), "{items:?}");
+    assert!(
+        items.iter().any(|i| i["seed"] != 7) && items.iter().any(|i| i["heat"] != 1000),
+        "{items:?}"
+    );
+
+    // Used up: the next request changes nothing.
+    assert_eq!(mia.open_case(open.clone()).await["code"], "no_case");
+    phone.expect_no("cases").await;
+
+    // Someone timed out opens nothing, and keeps the case.
+    owner.give(&mo.id, 1).await;
+    mo.recv_t("cases").await;
+    owner
+        .acted(json!({"k": "timeout", "user": mo.id, "until": db_now() + 600_000}))
+        .await;
+    assert_eq!(mo.open_case(open.clone()).await["code"], "timed_out");
+    owner
+        .acted(json!({"k": "timeout", "user": mo.id, "until": null}))
+        .await;
+
+    // As many items as one holds: the case stays closed and stays hers,
+    // until one item is thrown away.
+    {
+        let db = database(&server);
+        for n in 0..63 {
+            db.execute(
+                "INSERT INTO items (id, user, tier, seed, heat, at) VALUES (?1, ?2, 0, ?3, 5, ?3)",
+                rusqlite::params![format!("{n:016x}"), mo.id, n],
+            )
+            .unwrap();
+        }
+    }
+    let first = mo.open_case(open.clone()).await;
+    assert_eq!(first["t"], "case_opened", "{first}");
+    let state = mo.recv_t("cases").await["cases"].clone();
+    assert_eq!(state["items"].as_array().unwrap().len(), 64);
+    assert_eq!(state["n"], 0);
+    owner.give(&mo.id, 1).await;
+    mo.recv_t("cases").await;
+    let full = mo.open_case(open.clone()).await;
+    assert_eq!(full["code"], "full", "{full}");
+    let (mut mo, ready) = again(&server, &mo.key, "Mo").await;
+    assert_eq!(ready["cases"]["n"], 1);
+    assert_eq!(ready["cases"]["items"].as_array().unwrap().len(), 64);
+    mo.send(json!({"t": "case_drop", "id": format!("{:016x}", 0)}))
+        .await;
+    assert_eq!(
+        mo.recv_t("cases").await["cases"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        63
+    );
+    assert_eq!(mo.open_case(open).await["t"], "case_opened");
+}
+
+/// What a member wears is an item of their own, told to everyone when it
+/// changes and only then; an item thrown away is worn no longer.
+#[tokio::test]
+async fn an_item_is_worn_by_its_owner_alone_and_told_when_it_changes() {
+    let (server, mut owner, _, mut others) = server_with(&["Mia", "Mo"]).await;
+    let mut mo = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    owner.give(&mia.id, 2).await;
+    owner.give(&mo.id, 1).await;
+    let open = json!({"t": "case_open"});
+    let first = mia.open_case(open.clone()).await["item"].clone();
+    let second = mia.open_case(open.clone()).await["item"].clone();
+    let theirs = mo.open_case(open).await["item"].clone();
+    let skin =
+        |item: &Value| json!({"tier": item["tier"], "seed": item["seed"], "heat": item["heat"]});
+    let wear = |id: Value| json!({"t": "case_wear", "id": id});
+    // Nobody has been told anything about anyone's items so far.
+    owner.expect_no("member").await;
+
+    // She puts one on: everyone is told what it is, and not which of her
+    // items it is; she is told that too.
+    mia.send(wear(first["id"].clone())).await;
+    let told = owner.member(&mia.id).await;
+    assert_eq!(told["skin"], skin(&first), "{told}");
+    assert!(!told.to_string().contains(first["id"].as_str().unwrap()));
+    let state = loop {
+        let state = mia.recv_t("cases").await["cases"].clone();
+        if !state["worn"].is_null() {
+            break state;
+        }
+    };
+    assert_eq!(state["worn"], first["id"]);
+
+    // The same again: nothing changes, nobody is told.
+    mia.send(wear(first["id"].clone())).await;
+    owner.expect_no("member").await;
+
+    // Someone else's item, one that is not there, and what is no id at
+    // all: refused alike, and nothing changes.
+    let huge = "f".repeat(100_000);
+    for id in [
+        theirs["id"].clone(),
+        json!("0123456789abcdef"),
+        json!(""),
+        json!("' OR 1=1 --"),
+        json!(huge),
+    ] {
+        mia.send(wear(id)).await;
+        let refused = mia.recv_t("error").await;
+        assert_eq!(refused["code"], "not_found", "{refused}");
+        assert_eq!(refused["message"], "Item not found.");
+    }
+    mia.send(json!({"t": "case_wear", "id": 5})).await;
+    assert_eq!(mia.recv_t("error").await["code"], "bad_request");
+    owner.expect_no("member").await;
+
+    // Whoever connects reads what she wears with the rest about her.
+    let (_, ready) = again(&server, &mo.key, "Mo").await;
+    let listed = ready["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == mia.id.as_str())
+        .unwrap();
+    assert_eq!(listed["skin"], skin(&first));
+
+    // Another one, then none, then none again (which tells nobody).
+    mia.send(wear(second["id"].clone())).await;
+    assert_eq!(owner.member(&mia.id).await["skin"], skin(&second));
+    mia.send(json!({"t": "case_wear"})).await;
+    assert!(owner.member(&mia.id).await["skin"].is_null());
+    mia.send(wear(Value::Null)).await;
+    owner.expect_no("member").await;
+
+    // Throwing away: not someone else's; an item nobody saw goes quietly;
+    // the one she wears goes from her card for everyone.
+    mia.send(json!({"t": "case_drop", "id": theirs["id"]}))
+        .await;
+    assert_eq!(mia.recv_t("error").await["code"], "not_found");
+    mia.send(json!({"t": "case_drop", "id": "nonsense"})).await;
+    assert_eq!(mia.recv_t("error").await["code"], "not_found");
+    mia.send(wear(second["id"].clone())).await;
+    owner.member(&mia.id).await;
+    mia.send(json!({"t": "case_drop", "id": first["id"]})).await;
+    owner.expect_no("member").await;
+    mia.send(json!({"t": "case_drop", "id": second["id"]}))
+        .await;
+    assert!(owner.member(&mia.id).await["skin"].is_null());
+    mia.send(json!({"t": "case_drop", "id": second["id"]}))
+        .await;
+    assert_eq!(mia.recv_t("error").await["code"], "not_found");
+    let (_, ready) = again(&server, &mia.key, "Mia").await;
+    assert_eq!(ready["cases"]["items"], json!([]));
+    assert!(ready["cases"]["worn"].is_null());
+    assert!(ready["me"]["skin"].is_null());
+
+    // What lies in the database and is no item is shown to nobody: not on
+    // the card, not on the shelf.
+    {
+        let db = database(&server);
+        db.execute(
+            "INSERT INTO items (id, user, tier, seed, heat, at)
+             VALUES ('bad0bad0bad0bad0', ?1, 5, -4, 99999, 1)",
+            [&mo.id],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE users SET worn = 'bad0bad0bad0bad0' WHERE id = ?1",
+            [&mo.id],
+        )
+        .unwrap();
+    }
+    let (_, ready) = again(&server, &mo.key, "Mo").await;
+    assert!(ready["me"]["skin"].is_null(), "{}", ready["me"]);
+    assert!(ready["cases"]["worn"].is_null());
+    assert_eq!(ready["cases"]["items"], json!([theirs]));
+}
+
+/// The owner, and nobody else, switches cases off and on and names the
+/// group that earns them. Off, nothing is opened or given, and what
+/// people have and wear stays.
+#[tokio::test]
+async fn cases_are_switched_and_their_group_named_by_the_owner_alone() {
+    let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    let server = start_in(dir.clone(), &[]).await;
+    let key = new_key();
+    let join = Join {
+        name: "Olivia",
+        claim: Some(&server.claim),
+        ..Default::default()
+    };
+    let (mut owner, ready) = Client::connect(&server, key.clone(), join).await;
+    assert!(lists(&ready["server"], "cases"));
+    assert!(ready["cases_group"].is_null());
+    let code = owner.invite().await;
+    let join = async |name| {
+        let join = Join {
+            name,
+            invite: Some(&code),
+            ..Default::default()
+        };
+        Client::connect(&server, new_key(), join).await.0
+    };
+    let mut ada = join("Ada").await;
+    let mut mia = join("Mia").await;
+    owner
+        .acted(json!({"k": "role", "user": ada.id, "role": "admin"}))
+        .await;
+    owner
+        .acted(json!({"k": "group_create", "name": "friends"}))
+        .await;
+    let group_of = |ready: &Value| {
+        let groups = ready["groups"].as_array().unwrap();
+        groups
+            .iter()
+            .find(|g| g["name"] == "friends")
+            .map(|g| g["id"].as_str().unwrap().to_owned())
+    };
+    let friends = group_of(&owner.resynced(|r| group_of(r).is_some()).await).unwrap();
+    owner.give(&mia.id, 2).await;
+    let item = mia.open_case(json!({"t": "case_open"})).await["item"].clone();
+    mia.send(json!({"t": "case_wear", "id": item["id"]})).await;
+    assert!(!owner.member(&mia.id).await["skin"].is_null());
+
+    // An admin is not the owner. Nothing changes and nobody is told.
+    for act in [
+        json!({"k": "cases", "on": false}),
+        json!({"k": "cases", "group": friends}),
+        json!({"k": "cases", "group": ""}),
+    ] {
+        assert_eq!(ada.refused(act).await, "forbidden");
+    }
+    mia.expect_no("server").await;
+
+    // A group that is not there, what is no group, and nothing at all.
+    for group in [
+        json!("0123456789abcdef"),
+        json!("x".repeat(3000)),
+        json!("g:all"),
+    ] {
+        assert_eq!(
+            owner.refused(json!({"k": "cases", "group": group})).await,
+            "not_found"
+        );
+    }
+    for same in [
+        json!({"k": "cases"}),
+        json!({"k": "cases", "on": true}),
+        json!({"k": "cases", "group": ""}),
+        json!({"k": "cases", "on": true, "group": ""}),
+    ] {
+        assert_eq!(owner.refused(same).await, "bad_request");
+    }
+    mia.expect_no("server").await;
+    mia.expect_no("ready").await;
+
+    // The group is named: everyone reads who earns.
+    owner.acted(json!({"k": "cases", "group": friends})).await;
+    assert_eq!(
+        mia.resynced(|r| !r["cases_group"].is_null()).await["cases_group"],
+        friends.as_str()
+    );
+    assert_eq!(
+        owner.refused(json!({"k": "cases", "group": friends})).await,
+        "bad_request"
+    );
+
+    // Off: everyone learns that the server has no cases now, and that it
+    // could have. Nothing is opened, nothing given; she keeps her case and
+    // her item, and still decides what she wears.
+    owner.acted(json!({"k": "cases", "on": false})).await;
+    let told = mia.recv_t("server").await["server"].clone();
+    assert!(
+        !lists(&told, "cases") && lists(&told, "cases_switch"),
+        "{told}"
+    );
+    assert_eq!(
+        owner.refused(json!({"k": "cases", "on": false})).await,
+        "bad_request"
+    );
+    let refused = mia.open_case(json!({"t": "case_open"})).await;
+    assert_eq!(refused["code"], "cases_off", "{refused}");
+    assert_eq!(
+        owner
+            .refused(json!({"k": "case_gift", "user": mia.id, "n": 1}))
+            .await,
+        "cases_off"
+    );
+    mia.send(json!({"t": "case_wear"})).await;
+    assert!(owner.member(&mia.id).await["skin"].is_null());
+    mia.send(json!({"t": "case_wear", "id": item["id"]})).await;
+    assert!(!owner.member(&mia.id).await["skin"].is_null());
+
+    // Both settings are the database's: the next start has them.
+    let again = restart_in(&dir, &[]).await;
+    let (mut owner, ready) = Client::connect(&again, key.clone(), Join::default()).await;
+    assert!(!lists(&ready["server"], "cases"));
+    assert!(lists(&ready["server"], "cases_switch"));
+    assert_eq!(ready["cases_group"], friends.as_str());
+    let (mut mia, ready) = Client::connect(&again, mia.key.clone(), Join::default()).await;
+    assert_eq!(ready["cases"]["n"], 1);
+    assert_eq!(ready["cases"]["worn"], item["id"]);
+    assert!(!ready["me"]["skin"].is_null());
+
+    // On again, and the case opens.
+    owner.acted(json!({"k": "cases", "on": true})).await;
+    assert!(lists(&mia.recv_t("server").await["server"], "cases"));
+    assert_eq!(
+        mia.open_case(json!({"t": "case_open"})).await["t"],
+        "case_opened"
+    );
+
+    // A group that is deleted earns nobody anything: the setting goes
+    // with it.
+    owner
+        .acted(json!({"k": "group_delete", "id": friends}))
+        .await;
+    assert!(mia.resynced(|r| group_of(r).is_none()).await["cases_group"].is_null());
+    let kept: i64 = database(&again)
+        .query_row(
+            "SELECT COUNT(*) FROM meta WHERE key = 'cases_group'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 0);
+}
+
+/// A server whose inside the test holds, to let time pass for it.
+async fn bound_in(
+    dir: &std::path::Path,
+) -> (TestServer, std::sync::Arc<schatter_server::app::App>) {
+    let bound = Server::bind(Config::parse_from([
+        "schatter".to_owned(),
+        "--listen=127.0.0.1:0".to_owned(),
+        "--voice-port=0".to_owned(),
+        "--voice-ip=127.0.0.1".to_owned(),
+        format!("--data-dir={}", dir.display()),
+    ]))
+    .await
+    .unwrap();
+    let app = bound.app.clone();
+    let server = TestServer {
+        addr: bound.addr,
+        claim: bound.claim_token.clone().unwrap_or_default(),
+        dir: dir.to_owned(),
+    };
+    tokio::spawn(bound.serve(std::future::pending()));
+    (server, app)
+}
+
+/// The server looks who is in voice, `secs` after its last look, at `now`:
+/// what it does by itself every twenty seconds, in its turn.
+async fn pass(app: &schatter_server::app::App, secs: u64, now: i64) {
+    let _turn = app.turn().await;
+    app.cases_tick(Duration::from_secs(secs), now);
+}
+
+const DAY: i64 = 86_400_000;
+
+/// Cases are earned by time in a voice channel that the server counts:
+/// by the members of the group the owner named, in company, half an hour
+/// a case and four a day, once per member however they are connected, and
+/// kept across a restart. Nothing a client sends counts as time.
+#[tokio::test]
+async fn time_in_voice_is_counted_by_the_server_for_the_group_s_members_only() {
+    let needs_company = schatter_server::cases::NEEDS_COMPANY;
+    let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    let (server, app) = bound_in(&dir).await;
+    let join = Join {
+        name: "Olivia",
+        claim: Some(&server.claim),
+        ..Default::default()
+    };
+    let (mut owner, ready) = Client::connect(&server, new_key(), join).await;
+    let lounge = channel_id(&ready, "voice");
+    assert_eq!(ready["server"]["limits"]["case_minutes"], 30);
+    assert_eq!(ready["server"]["limits"]["cases_daily"], 4);
+    let code = owner.invite().await;
+    let join = async |name| {
+        let join = Join {
+            name,
+            invite: Some(&code),
+            ..Default::default()
+        };
+        Client::connect(&server, new_key(), join).await.0
+    };
+    let mut mia = join("Mia").await;
+    let mut mo = join("Mo").await;
+    owner
+        .acted(json!({"k": "group_create", "name": "friends"}))
+        .await;
+    let group_of = |ready: &Value| {
+        let groups = ready["groups"].as_array().unwrap();
+        groups
+            .iter()
+            .find(|g| g["name"] == "friends")
+            .map(|g| g["id"].as_str().unwrap().to_owned())
+    };
+    let friends = group_of(&owner.resynced(|r| group_of(r).is_some()).await).unwrap();
+    owner
+        .acted(json!({"k": "group_member", "group": friends, "user": mia.id, "on": true}))
+        .await;
+    let t0 = db_now();
+
+    // Two in the lounge, one of them in the group, muted and deafened
+    // (which counts all the same). No group is named yet: nobody earns.
+    mia.in_voice(&lounge).await;
+    mo.in_voice(&lounge).await;
+    mia.send(json!({"t": "voice_state", "muted": true, "deafened": true}))
+        .await;
+    pass(&app, 0, t0).await;
+    pass(&app, 3600, t0).await;
+    mia.expect_no("cases").await;
+
+    owner.acted(json!({"k": "cases", "group": friends})).await;
+    mia.resynced(|r| !r["cases_group"].is_null()).await;
+
+    // Whatever a client says about time, cases or itself is not read.
+    for claim in [
+        json!({"t": "cases", "cases": {"n": 20}, "gained": 20}),
+        json!({"t": "case_time", "ms": 86_400_000}),
+        json!({"t": "case_earn"}),
+    ] {
+        mia.send(claim).await;
+        assert_eq!(mia.recv_t("error").await["code"], "bad_request");
+    }
+    mia.send(json!({"t": "voice_state", "muted": true, "deafened": true,
+                    "since": 0, "ms": 86_400_000, "cases": 4}))
+        .await;
+    mia.send(json!({"t": "active", "elapsed": 86_400_000}))
+        .await;
+
+    // Twenty-nine minutes are no case; the thirtieth makes one. She is
+    // told, with what she has now; nobody else is, and whoever is not in
+    // the group earned nothing in the same room.
+    pass(&app, 0, t0).await;
+    pass(&app, 29 * 60, t0).await;
+    mia.expect_no("cases").await;
+    pass(&app, 60, t0).await;
+    let told = mia.recv_t("cases").await;
+    assert_eq!(told["gained"], 1, "{told}");
+    assert_eq!(told["by"], "time");
+    assert_eq!(told["cases"]["n"], 1);
+    assert_eq!(told["cases"]["today"], 1);
+    mo.expect_no("cases").await;
+    owner.expect_no("cases").await;
+    let mut today = 1;
+    let mut held = 1;
+
+    // A second connection, joining the same room, is the same member:
+    // voice moves to it, and half an hour is one case, not two.
+    let (mut phone, _) = again(&server, &mia.key, "Mia").await;
+    phone.in_voice(&lounge).await;
+    assert_eq!(mia.recv_t("voice_closed").await["reason"], "moved");
+    pass(&app, 0, t0).await;
+    pass(&app, 30 * 60, t0).await;
+    today += 1;
+    held += 1;
+    for device in [&mut mia, &mut phone] {
+        let told = device.recv_t("cases").await;
+        assert_eq!(told["gained"], 1, "{told}");
+        assert_eq!(told["cases"]["n"], held);
+    }
+    phone.expect_no("cases").await;
+
+    // Whoever was out at one look has nothing for the time up to the
+    // next: who counts was there at both.
+    phone.send(json!({"t": "voice_leave"})).await;
+    owner.sees_leave(&mia.id).await;
+    pass(&app, 0, t0).await;
+    phone.in_voice(&lounge).await;
+    pass(&app, 30 * 60, t0).await;
+    phone.expect_no("cases").await;
+
+    // Alone in the room, time stands still (if company is asked for).
+    mo.send(json!({"t": "voice_leave"})).await;
+    owner.sees_leave(&mo.id).await;
+    pass(&app, 0, t0).await;
+    pass(&app, 30 * 60, t0).await;
+    if needs_company {
+        phone.expect_no("cases").await;
+    } else {
+        today += 1;
+        held += 1;
+        assert_eq!(phone.recv_t("cases").await["cases"]["n"], held);
+    }
+    mo.in_voice(&lounge).await;
+
+    // A day gives four, however long it is.
+    pass(&app, 0, t0).await;
+    pass(&app, 10 * 3600, t0).await;
+    let told = phone.recv_t("cases").await;
+    assert_eq!(told["gained"], 4 - today, "{told}");
+    assert_eq!(told["cases"]["today"], 4);
+    held += 4 - today;
+    assert_eq!(told["cases"]["n"], held);
+    pass(&app, 10 * 3600, t0).await;
+    phone.expect_no("cases").await;
+
+    // The next UTC day starts from nothing, with nothing kept over.
+    pass(&app, 29 * 60, t0 + DAY).await;
+    phone.expect_no("cases").await;
+    pass(&app, 60, t0 + DAY).await;
+    let told = phone.recv_t("cases").await;
+    held += 1;
+    assert_eq!(
+        (&told["gained"], &told["cases"]["today"]),
+        (&json!(1), &json!(1))
+    );
+    assert_eq!(told["cases"]["n"], held);
+
+    // Taken out of the group, she earns no more; with cases off, nobody.
+    owner
+        .acted(json!({"k": "group_member", "group": friends, "user": mia.id, "on": false}))
+        .await;
+    pass(&app, 0, t0 + DAY).await;
+    pass(&app, 3600, t0 + DAY).await;
+    phone.expect_no("cases").await;
+    owner
+        .acted(json!({"k": "group_member", "group": friends, "user": mia.id, "on": true}))
+        .await;
+    owner.acted(json!({"k": "cases", "on": false})).await;
+    pass(&app, 0, t0 + DAY).await;
+    pass(&app, 3600, t0 + DAY).await;
+    phone.expect_no("cases").await;
+    owner.acted(json!({"k": "cases", "on": true})).await;
+
+    // Twenty minutes on the day after, and the server starts anew: what
+    // was counted is kept, and eleven minutes more are a case.
+    pass(&app, 0, t0 + 2 * DAY).await;
+    pass(&app, 20 * 60, t0 + 2 * DAY).await;
+    phone.expect_no("cases").await;
+    let (mia_key, mo_key) = (mia.key.clone(), mo.key.clone());
+    drop((mia, phone, mo));
+    let (server, app) = bound_in(&dir).await;
+    let (mut mia, ready) = Client::connect(&server, mia_key, Join::default()).await;
+    assert_eq!(ready["cases"]["n"], held, "{}", ready["cases"]);
+    assert_eq!(ready["cases_group"], friends.as_str());
+    let counted = ready["cases"]["ms"].as_i64().unwrap();
+    assert!((20 * 60_000..21 * 60_000).contains(&counted), "{counted}");
+    let (mut mo, _) = Client::connect(&server, mo_key, Join::default()).await;
+    mia.in_voice(&lounge).await;
+    mo.in_voice(&lounge).await;
+    pass(&app, 0, t0 + 2 * DAY).await;
+    pass(&app, 11 * 60, t0 + 2 * DAY).await;
+    let told = mia.recv_t("cases").await;
+    assert_eq!(told["gained"], 1, "{told}");
+    assert_eq!(told["cases"]["n"], held + 1);
+    assert_eq!(told["cases"]["today"], 1);
+    mo.expect_no("cases").await;
 }

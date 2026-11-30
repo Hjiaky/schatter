@@ -242,6 +242,25 @@ pub enum Request {
         user: String,
         watch: bool,
     },
+    /// Sets (base64 of a PNG, JPEG or GIF, a wide band within
+    /// `limits.card*`) or removes the picture behind the own card
+    /// (feature `card`).
+    SetCard {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        data: Option<String>,
+    },
+    /// Opens one of one's cases (feature `cases`). Answered with
+    /// `case_opened`; what is in it is the server's to roll.
+    CaseOpen,
+    /// Wear the own item `id`, or none.
+    CaseWear {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    /// Throw the own item `id` away.
+    CaseDrop {
+        id: String,
+    },
     /// Sit down at a table (feature `table`); easier made with
     /// [`crate::Handle::table_join`], which the session then keeps track of.
     TableJoin {
@@ -262,6 +281,13 @@ pub enum Request {
 pub const MAX_TABLE_DATA: usize = 4096;
 /// People at a table, as many as a server may seat.
 pub const MAX_TABLE_USERS: usize = 16;
+/// The rarest tier of an item; a tier is its rank, from 0.
+pub const MAX_TIER: u32 = 4;
+/// The highest heat of an item, in per mille.
+pub const MAX_HEAT: u32 = 1000;
+/// Items of one member that a session passes on, whatever a server lists.
+/// A server holds a member to 64.
+pub const MAX_ITEMS: usize = 256;
 
 /// What an `act` frame can state. Signed by whoever takes the action; see
 /// [`crate::Handle::act`].
@@ -377,6 +403,19 @@ pub enum Action {
     Tables {
         on: bool,
     },
+    /// Switches cases on or off, and names the group whose members earn
+    /// them (`""`: none). Feature `cases_switch`; the owner's.
+    Cases {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
+    },
+    /// The owner gives `user` `n` cases.
+    CaseGift {
+        user: String,
+        n: u32,
+    },
 }
 
 // -------------------------------------------------------------- received
@@ -434,6 +473,19 @@ pub struct Limits {
     pub eph_files: u64,
     /// Bytes of one piece of such a file.
     pub eph_piece: usize,
+    /// Bytes of the picture behind a card, and the most pixels it is wide
+    /// and high; 0 where the server has no cards.
+    pub card: usize,
+    pub card_width: u32,
+    pub card_height: u32,
+    /// Unopened cases and items a member holds at most, the minutes in
+    /// voice that give a case, the cases a day gives and the owner gives
+    /// at once; 0 where the server has no cases.
+    pub cases: u32,
+    pub items: usize,
+    pub case_minutes: u32,
+    pub cases_daily: u32,
+    pub case_gift: u32,
 }
 
 impl Default for Limits {
@@ -451,6 +503,14 @@ impl Default for Limits {
             screen_mbit: 1,
             eph_files: 0,
             eph_piece: 192 * 1024,
+            card: 0,
+            card_width: 0,
+            card_height: 0,
+            cases: 0,
+            items: 0,
+            case_minutes: 0,
+            cases_daily: 0,
+            case_gift: 0,
         }
     }
 }
@@ -470,6 +530,103 @@ pub struct Member {
     pub groups: Vec<String>,
     #[serde(default)]
     pub avatar: Option<String>,
+    /// The picture they uploaded for the top of their card:
+    /// `/api/avatar/{card}`. Only ever a hash: anything else a server
+    /// puts here is taken out before it is passed on.
+    #[serde(default)]
+    pub card: Option<String>,
+    /// The item they wear. Only ever within its ranges; see [`Skin`].
+    #[serde(default)]
+    pub skin: Option<Skin>,
+}
+
+/// What an item looks like follows from these three; how is the
+/// program's business. `tier` is a rank from 0, the commonest, to
+/// [`MAX_TIER`]; `heat` is 0 to [`MAX_HEAT`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct Skin {
+    pub tier: u32,
+    pub seed: u32,
+    pub heat: u32,
+}
+
+impl Skin {
+    /// Whether it is what an item can be.
+    pub fn sound(&self) -> bool {
+        self.tier <= MAX_TIER && self.heat <= MAX_HEAT
+    }
+}
+
+/// An item out of a case.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Item {
+    pub id: String,
+    pub tier: u32,
+    pub seed: u32,
+    pub heat: u32,
+}
+
+impl Item {
+    /// Whether it is what an item can be: an id of a few letters and
+    /// digits, a tier and a heat within their ranges.
+    pub fn sound(&self) -> bool {
+        (1..=64).contains(&self.id.len())
+            && self.id.bytes().all(|b| b.is_ascii_alphanumeric())
+            && self.tier <= MAX_TIER
+            && self.heat <= MAX_HEAT
+    }
+}
+
+/// What this member has of cases; told to them alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct CaseState {
+    /// Unopened cases.
+    #[serde(default)]
+    pub n: u32,
+    /// Cases earned on this UTC day.
+    #[serde(default)]
+    pub today: u32,
+    /// Milliseconds counted towards the next case.
+    #[serde(default)]
+    pub ms: u32,
+    /// The id of the item worn; always one of `items`.
+    #[serde(default)]
+    pub worn: Option<String>,
+    /// At most [`MAX_ITEMS`], each [`Item::sound`], no id twice.
+    #[serde(default)]
+    pub items: Vec<Item>,
+}
+
+impl CaseState {
+    /// Whether a server may have meant this: no more items than there can
+    /// be, each one an item, none twice, and what is worn among them.
+    pub fn sound(&self) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        self.items.len() <= MAX_ITEMS
+            && self
+                .items
+                .iter()
+                .all(|i| i.sound() && seen.insert(i.id.as_str()))
+            && self.worn.as_deref().is_none_or(|worn| seen.contains(worn))
+    }
+}
+
+impl Member {
+    /// Takes out what a server said of a member's card that cannot be: a
+    /// picture that is no hash, an item outside its ranges. The member is
+    /// then shown as one who has neither.
+    pub fn mend(&mut self) {
+        if self
+            .card
+            .as_deref()
+            .is_some_and(|hash| !schatter_proto::is_hex(hash, 64))
+        {
+            self.card = None;
+        }
+        if self.skin.is_some_and(|skin| !skin.sound()) {
+            self.skin = None;
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -793,6 +950,35 @@ pub struct Ready {
     pub file_key: String,
     #[serde(default)]
     pub storage: Option<Storage>,
+    /// What this member has of cases; absent on a server without them.
+    /// Only ever [`CaseState::sound`].
+    #[serde(default)]
+    pub cases: Option<CaseState>,
+    /// The group whose members earn cases.
+    #[serde(default)]
+    pub cases_group: Option<String>,
+}
+
+impl Ready {
+    /// Takes out what cannot be, of every member and of one's own cases
+    /// (see [`Member::mend`]); what is left is as a server without it
+    /// would have said it.
+    pub fn mend(&mut self) {
+        self.me.mend();
+        for member in &mut self.members {
+            member.mend();
+        }
+        if self.cases.as_ref().is_some_and(|cases| !cases.sound()) {
+            self.cases = None;
+        }
+        if self
+            .cases_group
+            .as_deref()
+            .is_some_and(|group| group.is_empty() || group.len() > 64)
+        {
+            self.cases_group = None;
+        }
+    }
 }
 
 /// A frame from the server.
@@ -1029,6 +1215,21 @@ pub enum Frame {
         /// `data`, decoded. Not from the server: filled in here.
         #[serde(skip)]
         bytes: Vec<u8>,
+    },
+    /// What this member has of cases changed. Only passed on when it is
+    /// [`CaseState::sound`]. `gained`: so many are new, `by` `time` in
+    /// voice or as a `gift`.
+    Cases {
+        cases: CaseState,
+        #[serde(default)]
+        gained: Option<u32>,
+        #[serde(default)]
+        by: Option<String>,
+    },
+    /// What was in the case this session asked to open. Only passed on
+    /// when it is [`Item::sound`].
+    CaseOpened {
+        item: Item,
     },
     /// A frame of a type this version does not know. Skipped, not an
     /// error: the protocol grows.

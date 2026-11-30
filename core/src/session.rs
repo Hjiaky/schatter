@@ -215,7 +215,7 @@ impl Session {
             claim: options.claim.clone(),
         };
         send(&mut ws, &auth).await?;
-        let ready = match next_frame(&mut ws, t.handshake).await? {
+        let mut ready = match next_frame(&mut ws, t.handshake).await? {
             Frame::Ready(ready) => *ready,
             Frame::Error { code, message, .. } => return Err(refused(code, message)),
             _ => return Err(Error::Protocol("no answer to the login".into())),
@@ -226,6 +226,7 @@ impl Session {
         if ready.me.id != identity.id() {
             return Err(Error::Protocol("logged in as someone else".into()));
         }
+        ready.mend();
 
         let shared = Arc::new(Shared {
             identity: identity.clone(),
@@ -849,6 +850,22 @@ fn check(server_id: &str, me: &str, mut frame: Frame, now: i64) -> Event {
                 what: "ready",
                 user: brief(&ready.me.id, 64),
             };
+        }
+        // What a server says of cards and cases is its word alone; it is
+        // held to what such a thing can be, and what cannot be is not
+        // passed on.
+        Frame::Ready(ready) => ready.mend(),
+        Frame::Member { member } => member.mend(),
+        Frame::Cases { cases, gained, by } => {
+            let known = matches!(by.as_deref(), None | Some("time" | "gift"));
+            if !cases.sound() || !known || gained.is_some_and(|n| n > cases.n) {
+                return Event::Unreadable("cases that cannot be".into());
+            }
+        }
+        Frame::CaseOpened { item } => {
+            if !item.sound() {
+                return Event::Unreadable("an item that cannot be".into());
+            }
         }
         Frame::Poke {
             from,
