@@ -1508,6 +1508,51 @@ try {
   if (!/^\d+p · \d+ fps · [\d.,]+ Mbit\/s$/.test(line)) throw new Error(`the share says it sends "${line}"`);
   step(`shared as a game it is sent at 60 fps with room to move, and says what it sends (${line})`);
 
+  // A game that shrinks too far is held at two thirds of its size. Nothing is short here, so
+  // the browser is made to say that it sends a small picture, as it would on a weak uplink.
+  const encoding = (page) =>
+    page.evaluate(() => {
+      const params = window.__schatter.voice.screenVideo?.sender.getParameters();
+      const e = params?.encodings[0];
+      return e ? { scale: e.scaleResolutionDownBy ?? 1, fps: e.maxFramerate, keeps: params.degradationPreference } : null;
+    });
+  const heightSeen = (page, id) =>
+    page.evaluate((id) => document.querySelector(`[data-testid="screen-tile-${id}"] video`)?.videoHeight ?? 0, oliviaId);
+  const wholeHeight = await heightSeen(gus, oliviaId);
+  await olivia.evaluate(() => {
+    const sender = window.__schatter.voice.screenVideo.sender;
+    const real = sender.getStats.bind(sender);
+    window.__realStats = real;
+    sender.getStats = async () => {
+      const report = await real();
+      return {
+        forEach: (fn) =>
+          report.forEach((s) => fn(s.type === 'outbound-rtp' && s.kind === 'video' ? { ...s, frameWidth: 320, frameHeight: 180 } : s)),
+      };
+    };
+  });
+  const heldAs = await waitFor('the share to be held', async () => {
+    const e = await encoding(olivia);
+    return e?.scale === 1.5 ? e : null;
+  }, 20000);
+  if (heldAs.fps !== 30 || heldAs.keeps !== 'maintain-resolution') throw new Error(`a share held at the floor is sent as ${JSON.stringify(heldAs)}`);
+  const heldHeight = await waitFor('the smaller picture to arrive', async () => {
+    const h = await heightSeen(gus, oliviaId);
+    return h > 0 && h < wholeHeight ? h : null;
+  });
+  if (Math.abs(heldHeight - wholeHeight / 1.5) > 2) throw new Error(`held at two thirds of ${wholeHeight}, the picture arrives ${heldHeight} high`);
+  // Back to what it was, for what follows.
+  await olivia.evaluate(async () => {
+    const voice = window.__schatter.voice;
+    voice.screenVideo.sender.getStats = window.__realStats;
+    voice.floor = { held: false, since: 0, holds: 0, goodSince: null, lowSince: null };
+    await voice.applyScreenEncoding();
+  });
+  const freeAs = await encoding(olivia);
+  if (freeAs.scale !== 1 || freeAs.fps !== 60) throw new Error(`a share let go is sent as ${JSON.stringify(freeAs)}`);
+  await waitFor('the whole picture to arrive again', async () => (await heightSeen(gus, oliviaId)) === wholeHeight);
+  step(`a game that the browser shrinks too far is held at two thirds of its size and 30 fps (${wholeHeight} → ${heldHeight}), giving up frames from then on`);
+
   // The made-up screen has its sound on the left only.
   const sides = await waitFor('the sound of the screen', () =>
     gus.evaluate(async (id) => {
