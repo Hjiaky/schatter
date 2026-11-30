@@ -40,6 +40,11 @@
     applyTheme(app.settings.data.theme, accent ? { hue: accent.hue, chroma: accent.chroma } : null);
   });
 
+  // Less motion, where the settings ask for it (base.css).
+  $effect(() => {
+    document.documentElement.toggleAttribute('data-less-motion', !!app.settings.data.lessMotion);
+  });
+
   // Speaking counts as being there, like typing and clicking do.
   $effect(() => {
     if (app.voice.micOpen && app.voice.status === 'connected' && !app.voice.muted) app.noteActive();

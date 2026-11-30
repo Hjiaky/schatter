@@ -4,6 +4,7 @@
   import Avatar from '../components/Avatar.svelte';
   import Icon, { iconNames } from '../components/Icon.svelte';
   import Term from '../components/Term.svelte';
+  import UserCard from '../components/UserCard.svelte';
   import { THEMES } from '../lib/themes';
 
   // /#specimen=<theme id> opens in that theme, for e2e/specimen.mjs.
@@ -26,6 +27,18 @@
   const spaces = ['s1', 's2', 's3', 's4', 's5', 's6', 's7'];
   const radii = ['radius-xs', 'radius-s', 'radius', 'radius-l', 'radius-full'];
   const heights = ['h-control', 'h-row', 'h-icon', 'h-small', 'h-chip', 'h-count'];
+  // Pictures for the cards, drawn here so that the page needs nothing from anywhere.
+  const scene = (sky: string, far: string, near: string, sun: string) =>
+    'data:image/svg+xml,' +
+    encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 96"><rect width="300" height="96" fill="${sky}"/>` +
+        `<circle cx="214" cy="40" r="17" fill="${sun}"/><path d="M0 62 60 34l48 22 54-30 62 28 76-22v64H0z" fill="${far}"/>` +
+        `<path d="M0 82 70 58l64 20 58-16 108 24v10H0z" fill="${near}"/></svg>`,
+    );
+  const dusk = scene('#3d4a5c', '#2c3646', '#1f2733', '#e9b872');
+  const marsh = scene('#70806a', '#4f5f4c', '#394638', '#e7e2d7');
+  let menuFor = $state(false);
+
   const people = [
     ['a1', 'Olivia'],
     ['b2', 'Gus'],
@@ -239,6 +252,59 @@
       <Avatar id="b2" name="Gus" dim />
       <Avatar id="c3" name="Mei" size={56} />
       <span class="breath" aria-label="Loading"></span>
+    </div>
+  </section>
+
+  <section>
+    <h2>A person's card (prototype)</h2>
+    <p class="hint">Opens when the pointer rests on a person, wherever one is shown. A click keeps it open; the other button opens the rest.</p>
+    <div class="row top cards" data-testid="cards">
+      <UserCard id="b2" name="Gus" key="7f3a91c2…" background={dusk} role="moderator" groups={[{ name: 'Crew', color: '#c8553d' }]} status="In Lounge, speaking" live speaking>
+        {#snippet actions()}
+          <button class="btn primary">Message</button>
+          <button class="btn">Poke</button>
+          <button class="icon-btn" aria-label="More about Gus" aria-expanded={menuFor} onclick={() => (menuFor = !menuFor)}><Icon name="menu" /></button>
+        {/snippet}
+        {#snippet extra()}
+          <label class="field">
+            <span class="label">Volume of Gus: 100 %</span>
+            <input type="range" min="0" max="200" value="100" />
+          </label>
+        {/snippet}
+      </UserCard>
+
+      <UserCard id="c3" name="Mei" key="04be7d15…" status="Online for 2 hours">
+        {#snippet actions()}
+          <button class="btn primary">Message</button>
+          <button class="btn">Poke</button>
+          <button class="icon-btn" aria-label="More about Mei"><Icon name="menu" /></button>
+        {/snippet}
+      </UserCard>
+
+      <UserCard id="a1" name="Olivia (you)" key="c19d0e44…" background={marsh} role="owner" status="Sharing your screen in Lounge" live>
+        {#snippet actions()}
+          <button class="btn">Change your card</button>
+        {/snippet}
+      </UserCard>
+
+      <UserCard id="d4" name="Bartholomew Fitzgerald-Montgomery" key="9a00b3f7…" status="Not connected. Member since 3 March" away>
+        {#snippet actions()}
+          <button class="btn primary">Message</button>
+          <button class="icon-btn" aria-label="More about Bartholomew"><Icon name="menu" /></button>
+        {/snippet}
+      </UserCard>
+
+      <div class="popover still" role="menu" aria-label="More about Gus">
+        <button class="menu-item"><Icon name="copy" /> Copy identity key</button>
+        <button class="menu-item"><Icon name="eye" /> Connection details</button>
+        <button class="menu-item"><Icon name="users" /> Groups</button>
+        <button class="menu-item"><Icon name="plus" /> Make moderator</button>
+        <button class="menu-item"><Icon name="mic-off" /> Mute in voice</button>
+        <button class="menu-item"><Icon name="timer" /> Time out</button>
+        <button class="menu-item danger"><Icon name="x" /> Block</button>
+        <button class="menu-item danger"><Icon name="hangup" /> Kick</button>
+        <button class="menu-item danger"><Icon name="trash" /> Ban</button>
+      </div>
     </div>
   </section>
 

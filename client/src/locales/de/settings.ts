@@ -157,6 +157,7 @@ const de: Record<keyof typeof en, string> = {
   'settings.look.accentHint':
     'Jede Farbe geht. Das Design bestimmt, wie hell sie ist; eine kräftige Farbe, die es in dieser Helligkeit nicht gibt, etwa ein tiefes Rot in einem dunklen Design, wird nur so weit verschoben, dass Schrift auf ihr und neben ihr lesbar bleibt.',
   'settings.look.faces': 'Personen ohne Bild bekommen ein kleines, sprechendes Gesicht statt ihrer Initialen',
+  'settings.look.lessMotion': 'Weniger Bewegung zeigen: Feuer und Gesichter stehen still, nichts blendet ein oder aus',
 
   'settings.language.label': 'Sprache',
   'settings.language.system': 'Systemsprache',

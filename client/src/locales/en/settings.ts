@@ -152,6 +152,7 @@ export default {
   'settings.look.accentHint':
     'Any colour works. The theme decides how light it is; a strong colour that does not exist at that lightness, like a deep red on a dark theme, is moved only as far as writing on it and next to it stays readable.',
   'settings.look.faces': 'People without a picture get a small face that talks, instead of their initials',
+  'settings.look.lessMotion': 'Show less motion: the fire and the faces stand still, and nothing fades',
 
   'settings.language.label': 'Language',
   'settings.language.system': 'System language',

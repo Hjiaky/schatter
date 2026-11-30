@@ -34,6 +34,7 @@
   import GamePanel from './GamePanel.svelte';
   import Ephemeral from './Ephemeral.svelte';
   import ScreenStage from './ScreenStage.svelte';
+  import VoiceStage from './VoiceStage.svelte';
   import T from './T.svelte';
 
   let { conn, channel }: { conn: ServerConn; channel: Channel } = $props();
@@ -726,6 +727,7 @@
   {/if}
 </header>
 
+{#if channel.kind === 'voice'}<VoiceStage {conn} {channel} />{/if}
 <ScreenStage />
 <!-- A game stands where a watched screen does: above the messages, the channel goes on below. -->
 {#if app.game}

@@ -118,3 +118,11 @@ p {
     transition: none !important;
   }
 }
+
+/* The same, asked for in the settings (Appearance, "Show less motion"). */
+[data-less-motion] *,
+[data-less-motion] *::before,
+[data-less-motion] *::after {
+  animation: none !important;
+  transition: none !important;
+}

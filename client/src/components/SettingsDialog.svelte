@@ -885,6 +885,10 @@
             <input type="checkbox" data-testid="faces-toggle" bind:checked={s.faces} onchange={() => changed(false)} />
             <span>{t('settings.look.faces')}</span>
           </label>
+          <label class="check">
+            <input type="checkbox" data-testid="less-motion-toggle" bind:checked={s.lessMotion} onchange={() => changed(false)} />
+            <span>{t('settings.look.lessMotion')}</span>
+          </label>
         </section>
       {:else}
         <section>
