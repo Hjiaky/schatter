@@ -34,7 +34,6 @@ export function roll(next: () => number, tier?: Tier): Item {
 }
 
 /** What lies over a picture of a tier, as backgrounds a stylesheet can show. */
-export const SHEEN = 'linear-gradient(115deg, transparent 30%, rgb(255 255 255 / 0.34) 46%, rgb(255 255 255 / 0.06) 54%, transparent 64%)';
 /** Lit from below, as by a fire. */
 export const FIRELIGHT = 'radial-gradient(120% 110% at 50% 125%, rgb(255 170 70 / 0.85), rgb(255 90 40 / 0.35) 38%, transparent 66%)';
 export const FOIL =

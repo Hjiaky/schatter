@@ -1,9 +1,9 @@
 <script lang="ts">
-  // A picture from lib/skin.ts with what its tier lays over it: a sheen, a gloss that
-  // follows the pointer, foil, and for the rarest, stars in letters. Colour here is data, as a
+  // A picture from lib/skin.ts with what its tier lays over it: a gloss that follows
+  // the pointer, firelight, foil, and for the rarest, stars in letters. Colour here is data, as a
   // group's colour is; the gradients come from lib/skin.ts.
   import { app } from '../lib/app.svelte';
-  import { FIRELIGHT, FOIL, GLARE, SHEEN, TIERS, skinOf, skinPicture, stars, type Tier } from '../lib/skin';
+  import { FIRELIGHT, FOIL, GLARE, TIERS, skinOf, skinPicture, stars, type Tier } from '../lib/skin';
 
   let {
     seed,
@@ -33,9 +33,8 @@
 
 <div class="skin" role="presentation" class:moving data-tier={tier} bind:this={el} onpointermove={follow} style:background-image={picture}>
   {#if rank === 2}<span class="layer firelight" style:background-image={FIRELIGHT}></span>{/if}
-  {#if rank >= 1}<span class="layer sheen" style:background-image={SHEEN}></span>{/if}
   {#if rank >= 3}<span class="layer foil" style:background-image={FOIL}></span>{/if}
-  {#if rank >= 2 && !still}<span class="layer glare" style:background-image={GLARE}></span>{/if}
+  {#if rank >= 1 && !still}<span class="layer glare" style:background-image={GLARE}></span>{/if}
   {#if rank >= 4 && !still && skinOf(seed, tier).finish !== 'liquid metal'}
     {#each stars(seed) as star, i (i)}
       <span class="star" style:left="{star.x}%" style:top="{star.y}%" style:animation-delay="{star.delay}ms">{star.sign}</span>
