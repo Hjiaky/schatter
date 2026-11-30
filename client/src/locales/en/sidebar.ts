@@ -29,7 +29,7 @@ export default {
   'sidebar.dm.new': 'New direct message',
   'sidebar.dm.search': 'Find a member',
   'sidebar.dm.nobody': 'Nobody found.',
-  'sidebar.channel.joinHint': 'Double-click to join',
+  'sidebar.channel.joinHint': 'Click opens the chat, double-click joins',
   'sidebar.dm.pick': 'Pick a conversation on the left.',
   'sidebar.section.archivedDms': 'Archived direct messages',
   'sidebar.dm.archive': 'Archive the conversation with {name}',

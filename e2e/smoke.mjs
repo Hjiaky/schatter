@@ -1275,12 +1275,14 @@ try {
   }
   step('switching tables off ends the game for everyone at the table, with the reason');
 
-  // One click with the mouse joins nothing: it may have missed its mark. Two do, and so does a key.
+  // One click with the mouse opens what is written there and joins nothing. Two join, and so does a key.
   await olivia.getByTestId('channel-Lounge').click();
+  await olivia.getByTestId('channel-title').filter({ hasText: 'Lounge' }).waitFor();
   await olivia.waitForTimeout(600);
   if (await olivia.evaluate(() => window.__schatter.voice.status) !== 'idle') throw new Error('a single click joined a voice channel');
   await olivia.getByTestId('channel-Lounge').dblclick();
   await connected(olivia);
+  await olivia.getByTestId('channel-general').click();
   await gus.getByTestId('channel-Lounge').press('Enter');
   await connected(gus);
   await hears(olivia, gusId);
@@ -1866,7 +1868,7 @@ try {
   if (gusVoice !== 'idle' || (await olivia.getByTestId(`voice-user-${gusId}`).count()) > 0) {
     throw new Error(`disconnected from voice by a moderator, but voice is ${gusVoice}`);
   }
-  await gus.getByTestId('channel-Lounge').dblclick();
+  await gus.getByTestId('channel-Lounge').press('Enter');
   await connected(gus);
   await olivia.getByTestId(`voice-user-${gusId}`).waitFor();
   step('a moderator disconnects someone from voice; they stay out until they join again');
@@ -2153,7 +2155,7 @@ try {
   }, [...tone('Slow.wav', 1).buffer]);
   if (leftLoading.loading !== 'mine:slow') throw new Error(`the sound did not start to load: ${JSON.stringify(leftLoading)}`);
   if (leftLoading.later !== null) throw new Error(`voice was left while a sound loaded, and it still counts as playing: ${JSON.stringify(leftLoading)}`);
-  await olivia.getByTestId('channel-Lounge').dblclick();
+  await olivia.getByTestId('channel-Lounge').press('Enter');
   await connected(olivia);
   await olivia.getByTestId('open-soundboard').waitFor();
   if (await olivia.locator('[data-testid="open-soundboard"].sharing').count()) throw new Error('back in voice, the soundboard shows a sound as playing');
@@ -2198,7 +2200,7 @@ try {
     // Voice waits for a server connection that broke for as long as that connection keeps
     // trying. One that gives up (here: the server is not the one this browser remembers) ends
     // the wait. The socket is closed from inside the page; there is no other way to drop it.
-    await nell.getByTestId('channel-Lounge').dblclick();
+    await nell.getByTestId('channel-Lounge').press('Enter');
     await connected(nell);
     await nell.evaluate(() => {
       const conn = window.__schatter.voice.conn;

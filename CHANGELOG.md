@@ -6,8 +6,8 @@ the server and gets the same changes as soon as the server is updated.
 ## Unreleased
 
 **Voice**
-- A voice channel is joined with a double click, so that a click that
-  missed puts nobody into a call. A tap or the Enter key joins as before.
+- A voice channel is joined with a double click; a single click opens
+  its chat. A tap or the Enter key joins as before.
 - A tone when you switch your microphone or the sound off or on.
 
 **Direct messages**

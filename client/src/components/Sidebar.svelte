@@ -67,8 +67,9 @@
 
   /**
    * Whether this click joins a voice channel: the second of a double click with a mouse, so that
-   * a click that missed its mark puts nobody into a call. A key press (no click counted) and a
-   * finger or pen join at once: they have no double click that is easy to make.
+   * a click that missed its mark puts nobody into a call. The first opens what is written there.
+   * A key press (no click counted) and a finger or pen join at once: they have no double click
+   * that is easy to make, and the button beside the row opens the text for them.
    */
   function joinOn(e: MouseEvent): boolean {
     const pointer = (e as PointerEvent).pointerType;
@@ -428,13 +429,16 @@
               data-testid="channel-{c.name}"
               aria-pressed={here}
               title={here ? undefined : t('sidebar.channel.joinHint')}
-              onclick={(e) => joinOn(e) && void voice.join(conn, c.id)}
+              onclick={(e) => {
+                if (joinOn(e)) void voice.join(conn, c.id);
+                else if (conn.hasChat(c)) app.selectChannel(conn, c.id);
+              }}
             >
               <span class="glyph"><Icon name="speaker" size={16} /></span>
               <span class="truncate">{c.name}</span>
             </button>
             {#if conn.hasChat(c)}
-              <!-- Its text: the row itself joins the call, this opens what is written there. -->
+              <!-- Its text: this opens what is written there, as one click of a mouse on the row does. -->
               {@const open = c.id === conn.activeChannel}
               <button
                 class="icon-btn chat"
