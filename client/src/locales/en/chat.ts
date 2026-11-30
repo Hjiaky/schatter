@@ -7,6 +7,7 @@ export default {
   'chat.dm.notice':
     'Direct messages are private from other members. The person running this server could read them until end-to-end encryption arrives.',
   'chat.start': 'This is where #{name} begins.',
+  'chat.startVoice': 'This is where what is written in {name} begins.',
   'chat.loading': 'Loading',
   'chat.blocked': 'Message from someone you blocked. Show',
   'chat.edited': '(edited)',

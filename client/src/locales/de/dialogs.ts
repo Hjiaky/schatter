@@ -54,6 +54,7 @@ const de: Record<keyof typeof en, string> = {
   'dialogs.notify.all': 'Jede Nachricht',
   'dialogs.notify.mentions': 'Nur wenn ich erwähnt werde',
   'dialogs.notify.none': 'Nichts',
+  'dialogs.notify.voiceChannel': 'Sprachkanal {name}',
   'dialogs.notify.sameAsServer': 'Wie beim Server',
   'dialogs.notify.dmOpen': 'Mitglieder dürfen mir eine Direktnachricht schreiben',
 

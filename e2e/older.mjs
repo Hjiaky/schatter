@@ -170,7 +170,7 @@ try {
     await offersOnly(olivia, 'the card of a member', ['make-admin'], [/^presence/, 'member-message', 'member-block', /^member-group-/, /^mod-/, 'make-mod']);
     await olivia.keyboard.press('Escape');
     for (const [name, page] of [['Olivia', olivia], ['Gus', gus]]) {
-      await offersOnly(page, `the lists of ${name}`, ['channel-general', 'channel-Lounge'], [/^channel-settings-/, /^open-files/, /^dm-/, /^dms-/, /^archive-/]);
+      await offersOnly(page, `the lists of ${name}`, ['channel-general', 'channel-Lounge'], [/^channel-settings-/, /^open-files/, /^open-chat-/, /^dm-/, /^dms-/, /^archive-/]);
     }
     step('nothing is offered for access lists, groups, direct messages, presence, moderation, files, notifications or pictures and sounds of the server');
 

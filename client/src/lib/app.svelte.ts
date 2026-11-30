@@ -526,7 +526,8 @@ export class App {
     this.selectServer(base);
     const conn = this.active;
     if (conn && conn.channel(conn.activeChannel)?.kind === 'dm') {
-      const back = conn.channel(conn.lastText)?.kind === 'text' ? conn.lastText : conn.textChannels[0]?.id;
+      const last = conn.channel(conn.lastText);
+      const back = last && last.kind !== 'dm' && conn.hasChat(last) ? last.id : conn.textChannels[0]?.id;
       if (back) conn.select(back);
       else conn.activeChannel = null;
     }

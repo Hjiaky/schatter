@@ -53,6 +53,7 @@ export default {
   'dialogs.notify.all': 'Every message',
   'dialogs.notify.mentions': 'Only when I am mentioned',
   'dialogs.notify.none': 'Nothing',
+  'dialogs.notify.voiceChannel': 'Voice channel {name}',
   'dialogs.notify.sameAsServer': 'Same as the server',
   'dialogs.notify.dmOpen': 'Members may start a direct message with me',
 

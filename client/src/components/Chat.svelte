@@ -275,7 +275,7 @@
   const dm = $derived(channel.kind === 'dm');
   /** How long a message may be here, as the server says. */
   const maxContent = $derived(limitOf(conn.info, 'content'));
-  const label =$derived(dm ? conn.channelLabel(channel) : `#${channel.name}`);
+  const label = $derived(dm ? conn.channelLabel(channel) : channel.kind === 'voice' ? channel.name : `#${channel.name}`);
   /** Messages of blocked people the reader chose to look at anyway. */
   let unfolded = $state<Record<string, boolean>>({});
   let expanded = $state<Record<string, boolean>>({});
@@ -704,7 +704,11 @@
     <Icon name="menu" />
   </button>
   <h1 class="truncate" data-testid="channel-title">
-    <span class="glyph">{dm ? '@' : '#'}</span>{conn.channelLabel(channel)}
+    {#if channel.kind === 'voice'}
+      <span class="glyph voice-glyph"><Icon name="speaker" size={16} /></span>{conn.channelLabel(channel)}
+    {:else}
+      <span class="glyph">{dm ? '@' : '#'}</span>{conn.channelLabel(channel)}
+    {/if}
     {#if channel.topic}<span class="topic selectable" data-testid="topic">{channel.topic}</span>{/if}
   </h1>
   <Inbox />
@@ -736,7 +740,7 @@
       {#if dm}
         <p class="edge" data-testid="dm-notice">{t('chat.dm.notice')}</p>
       {:else}
-        <p class="edge">{t('chat.start', { name: channel.name })}</p>
+        <p class="edge">{t(channel.kind === 'voice' ? 'chat.startVoice' : 'chat.start', { name: channel.name })}</p>
       {/if}
     {:else if log?.loading}
       <p class="edge"><span class="breath" aria-label={t('chat.loading')}></span></p>
@@ -1087,6 +1091,11 @@
   .glyph {
     color: var(--text-3);
     margin-right: var(--s1);
+  }
+
+  .voice-glyph {
+    display: inline-grid;
+    vertical-align: -2px;
   }
 
   .topic {

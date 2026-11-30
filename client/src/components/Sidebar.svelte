@@ -76,7 +76,12 @@
     app.dialog = {
       kind: 'confirm',
       title: t('sidebar.confirm.deleteTitle', { name: `${c.kind === 'text' ? '#' : ''}${c.name}` }),
-      body: c.kind === 'text' ? t('sidebar.confirm.deleteTextBody') : t('sidebar.confirm.deleteVoiceBody'),
+      body:
+        c.kind === 'text'
+          ? t('sidebar.confirm.deleteTextBody')
+          : target.hasChat(c)
+            ? t('sidebar.confirm.deleteVoiceTextBody')
+            : t('sidebar.confirm.deleteVoiceBody'),
       action: t('common.delete'),
       danger: true,
       run: () => target.deleteChannel(c.id),
@@ -406,6 +411,28 @@
               <span class="glyph"><Icon name="speaker" size={16} /></span>
               <span class="truncate">{c.name}</span>
             </button>
+            {#if conn.hasChat(c)}
+              <!-- Its text: the row itself joins the call, this opens what is written there. -->
+              {@const open = c.id === conn.activeChannel}
+              <button
+                class="icon-btn chat"
+                class:open
+                class:unread={conn.isUnread(c)}
+                data-testid="open-chat-{c.name}"
+                aria-label={t('sidebar.channel.chat', { name: c.name })}
+                aria-current={open ? 'page' : undefined}
+                title={t('sidebar.channel.chat', { name: c.name })}
+                onclick={() => app.selectChannel(conn, c.id)}
+              >
+                {#if conn.mentions[c.id]}
+                  <span class="count" data-testid="mention-badge" aria-label={tn('sidebar.mentions', conn.mentions[c.id])}>
+                    {conn.mentions[c.id]}
+                  </span>
+                {/if}
+                <Icon name="chat" size={16} />
+                {#if !conn.mentions[c.id] && conn.isUnread(c)}<span class="dot" aria-label={t('sidebar.unread')}></span>{/if}
+              </button>
+            {/if}
             {#if conn.canManage && conn.has('acl')}
               <button
                 class="icon-btn reveal"
@@ -869,6 +896,40 @@
   .count,
   .dot {
     margin-left: auto;
+  }
+
+  /* The text of a voice channel: always there, since it says what is unread. */
+  .chat {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--s1);
+    width: auto;
+    min-width: 28px;
+    height: var(--h-small);
+    margin-right: var(--s1);
+    padding: 0 var(--s1);
+  }
+
+  .chat.open,
+  .chat.unread {
+    color: var(--text);
+  }
+
+  .chat.open {
+    background: var(--fill);
+  }
+
+  .chat .dot {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    margin: 0;
+  }
+
+  .chat .count {
+    margin: 0;
   }
 
   /* Secondary controls stay out of sight until they are wanted. */

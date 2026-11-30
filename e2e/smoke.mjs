@@ -1285,6 +1285,36 @@ try {
   if (mouths.size < 2) throw new Error(`the face of someone speaking does not move: ${[...mouths]}`);
   step('two people in a voice channel hear each other');
 
+  // A voice channel is written in as well. Its row still joins the call; the button beside it
+  // opens what is written there, and says that something there is unread.
+  const viewing = (page) => page.evaluate(() => window.__schatter.active.activeChannel);
+  const [oliviaWas, gusWas] = [await viewing(olivia), await viewing(gus)];
+  if ((await gus.getByTestId('open-chat-Lounge').getAttribute('class')).includes('unread')) throw new Error('a voice channel nobody wrote in is unread');
+  await olivia.getByTestId('open-chat-Lounge').click();
+  await olivia.getByTestId('channel-title').filter({ hasText: 'Lounge' }).waitFor();
+  await say(olivia, 'Can you hear me now?');
+  const loungeUnread = gus.locator('[data-testid="open-chat-Lounge"].unread');
+  await loungeUnread.waitFor();
+  await gus.getByTestId('open-chat-Lounge').click();
+  await messageRow(gus, 'Can you hear me now?').waitFor();
+  await loungeUnread.waitFor({ state: 'detached' });
+  await say(gus, 'Loud and clear.');
+  await messageRow(olivia, 'Loud and clear.').waitFor();
+  for (const page of [olivia, gus]) {
+    await connected(page);
+    await page.locator('[data-testid="message"][data-verified="true"]').first().waitFor();
+  }
+  await hears(olivia, gusId);
+  // Read is kept by the server for it as for a text channel: nothing is unread after a look.
+  await waitFor('the server to be told what was read in the voice channel', async () => {
+    const lounge = await viewing(gus);
+    return gus.sent.map((f) => JSON.parse(f)).some((f) => f.t === 'read' && f.channel === lounge);
+  });
+  await olivia.evaluate((id) => window.__schatter.active.select(id), oliviaWas);
+  await gus.evaluate((id) => window.__schatter.active.select(id), gusWas);
+  for (const page of [olivia, gus]) await page.getByTestId('channel-title').filter({ hasNotText: 'Lounge' }).waitFor();
+  step('a voice channel is written in beside the call: what is said there arrives, is unread until looked at, and the call goes on');
+
   // The button of a popover closes it again, as its `aria-expanded` says it would: the press
   // that puts a popover away is not allowed to do so before the button's own click arrives.
   for (const [opener, inside] of [

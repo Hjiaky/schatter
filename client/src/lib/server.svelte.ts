@@ -390,7 +390,7 @@ export class ServerConn {
   /** Notification level by scope (`server` or a channel id). */
   prefs = $state<Record<string, NotifyLevel>>({});
   activeChannel = $state<string | null>(null);
-  /** The text channel last open here: where the server's own view goes back to after a conversation. */
+  /** The channel last open here: where the server's own view goes back to after a conversation. */
   lastText: string | null = null;
   /** Most recently created invite code (response to `invite_create`). */
   lastInvite = $state<string | null>(null);
@@ -555,14 +555,23 @@ export class ServerConn {
     return this.channels.filter((c) => c.kind === 'voice');
   }
 
+  /**
+   * Whether a channel is written in. A voice channel is where the server lists `voice_text`:
+   * it is then a text channel as well, with its history, what is unread in it and its files.
+   */
+  hasChat(c: Channel | undefined): boolean {
+    return !!c && (c.kind !== 'voice' || this.has('voice_text'));
+  }
+
   /** We are an admin or the owner. Whatever asks "admin or above" asks this. */
   get canManage(): boolean {
     return this.me?.role === 'owner' || this.me?.role === 'admin';
   }
 
-  /** Text channels whose files we may manage in the browser. */
+  /** Channels whose files we may manage in the browser: those written in, but no conversation. */
   get managedChannels(): Channel[] {
-    return this.has('files') ? this.textChannels.filter((c) => this.can(c.id, 'manage_messages')) : [];
+    if (!this.has('files')) return [];
+    return this.channels.filter((c) => c.kind !== 'dm' && this.hasChat(c) && this.can(c.id, 'manage_messages'));
   }
 
   /** Whether we may rename, move or delete a file of this uploader: the rule for deleting messages. */
@@ -646,7 +655,7 @@ export class ServerConn {
   }
 
   isUnread(c: Channel): boolean {
-    return c.kind !== 'voice' && (c.last_seq > (this.lastRead[c.id] ?? 0) || !!this.ephUnseen[c.id]);
+    return this.hasChat(c) && (c.last_seq > (this.lastRead[c.id] ?? 0) || !!this.ephUnseen[c.id]);
   }
 
   channel(id: string | null): Channel | undefined {
@@ -1470,7 +1479,7 @@ export class ServerConn {
       // First time we see this channel: do not flag its whole past as unread.
       read[c.id] = local[c.id] ?? c.last_seq;
       if (this.has('read')) {
-        if (c.kind === 'text') this.send({ t: 'read', channel: c.id, seq: read[c.id] });
+        if (this.hasChat(c)) this.send({ t: 'read', channel: c.id, seq: read[c.id] });
       } else if (local[c.id] === undefined) {
         dirty = true;
       }
@@ -1480,7 +1489,7 @@ export class ServerConn {
     if (dirty) this.saveRead();
     if (this.has('archive')) this.moveArchive(proven);
 
-    if (!this.channel(this.activeChannel) || this.channel(this.activeChannel)?.kind === 'voice') {
+    if (!this.hasChat(this.channel(this.activeChannel))) {
       this.activeChannel = this.textChannels[0]?.id ?? null;
     }
     this.status = 'ready';
@@ -2619,9 +2628,9 @@ export class ServerConn {
 
   select(channelId: string): void {
     const ch = this.channel(channelId);
-    if (!ch || ch.kind === 'voice') return;
+    if (!this.hasChat(ch)) return;
     this.activeChannel = channelId;
-    if (ch.kind === 'text') this.lastText = channelId;
+    if (ch?.kind !== 'dm') this.lastText = channelId;
     this.ensureHistory(channelId);
     if (this.hooks.isViewing(this, channelId)) this.markRead(channelId);
   }

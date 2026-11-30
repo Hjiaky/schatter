@@ -444,9 +444,9 @@
           <span>{t('dialogs.notify.dmOpen')}</span>
         </label>
       {/if}
-      {#each c.textChannels as ch (ch.id)}
+      {#each [...c.textChannels, ...c.voiceChannels.filter((v) => c.hasChat(v))] as ch (ch.id)}
         <label class="field">
-          <span class="label"># {ch.name}</span>
+          <span class="label">{ch.kind === 'voice' ? t('dialogs.notify.voiceChannel', { name: ch.name }) : `# ${ch.name}`}</span>
           <select
             class="select"
             value={c.prefs[ch.id] ?? ''}
