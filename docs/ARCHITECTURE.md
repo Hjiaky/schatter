@@ -550,7 +550,14 @@ before it applies the offer; what its answer lists does not decide it.
 
 The person sharing says what it is. *Text and code* stays sharp and gives up
 frames when the connection is tight; *games and video* stay smooth (60 fps
-unless changed) and give up sharpness, with half as much bitrate again. The
+unless changed) and give up sharpness, with half as much bitrate again.
+Sharpness is given up to a floor only (`client/src/lib/floor.ts`): a browser
+left to itself shrinks such a share down to 320 × 180, so one that sends less
+than 0.6 of its height is held at two thirds of its width and height and 30
+fps at most, and gives up frames from then on. It is let go once the
+connection has carried half the share's bitrate ceiling for ten seconds, 30
+seconds after it was held at the earliest, and twice as long each time it
+fell again. The
 bitrate ceiling follows from resolution and frame rate, or is one of a few
 coarse steps; either way it stays below what the server passes on
 (`limits.screen_mbit`). The sharer's browser adapts its bitrate to its own
