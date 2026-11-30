@@ -1093,3 +1093,161 @@ async fn a_huge_page_of_history_is_taken_in_soon() {
     assert_eq!(log.messages.last().unwrap().seq, N - 1);
     assert!(log.more_before);
 }
+
+/// What a server says of cards and cases is its word alone, and it is
+/// held to what such things can be: an item outside its ranges, a picture
+/// that is no hash, a shelf that has no end or lists an item twice are
+/// not passed on, and nothing of it ends the session.
+#[tokio::test]
+async fn cards_and_cases_a_server_makes_up_are_not_passed_on() {
+    let other = me().id().to_owned();
+    let o = other.clone();
+    let options = server(move |mut ws| async move {
+        // The handshake as an honest server does it, up to the `ready`.
+        let key = me();
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof =
+            schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        let challenge = json!({"t": "challenge", "v": 1, "server": info(key.id()),
+                               "nonce": nonce, "sig": key.sign(&proof)});
+        say(&mut ws, challenge).await;
+        let user = hear(&mut ws).await["user"].as_str().unwrap().to_owned();
+        // The first `ready` already lies: about the member, about another
+        // one, and about the cases.
+        let mut first = ready(key.id(), &user);
+        first["me"]["card"] = json!("../../etc/passwd");
+        first["me"]["skin"] = json!({"tier": 5, "seed": 1, "heat": 10});
+        first["members"] = json!([
+            {"id": o, "name": "Mo", "role": "member", "card": "ab".repeat(32),
+             "skin": {"tier": 4, "seed": 4_294_967_295u32, "heat": 1000}},
+            {"id": user, "name": "x", "role": "member", "card": "AB".repeat(40),
+             "skin": {"tier": 0, "seed": 1, "heat": 1001}},
+        ]);
+        first["cases"] = json!({"n": 1, "worn": "nothere", "items": []});
+        first["cases_group"] = json!("g".repeat(100_000));
+        say(&mut ws, first).await;
+
+        let member = |skin: Value, card: Value| {
+            json!({"t": "member", "member": {"id": o, "name": "Mo", "role": "member",
+                   "skin": skin, "card": card}})
+        };
+        // Out of range: the member comes without it.
+        let far = json!({"tier": 99, "seed": 0, "heat": 0});
+        say(&mut ws, member(far, json!("xyz"))).await;
+        // Not what a skin is made of: the frame does not read.
+        for skin in [
+            json!({"tier": "rare", "seed": 0, "heat": 0}),
+            json!({"tier": -1, "seed": 0, "heat": 0}),
+            json!({"tier": 1, "seed": 4_294_967_296u64, "heat": 0}),
+            json!("shiny"),
+        ] {
+            say(&mut ws, member(skin, Value::Null)).await;
+        }
+        // As it should be.
+        let fine = json!({"tier": 1, "seed": 2, "heat": 3});
+        say(&mut ws, member(fine, json!("cd".repeat(32)))).await;
+
+        let item =
+            |id: &str, tier: u64, heat: u64| json!({"id": id, "tier": tier, "seed": 9, "heat": heat});
+        // A shelf without an end, an item twice, an item that cannot be,
+        // wearing what is not on the shelf, more new cases than cases, a
+        // reason nobody knows, numbers that are none.
+        let many: Vec<Value> = (0..100_000)
+            .map(|n| item(&format!("{n:016x}"), 0, 0))
+            .collect();
+        for cases in [
+            json!({"n": 1, "items": many}),
+            json!({"n": 1, "items": [item("aa", 0, 0), item("aa", 1, 1)]}),
+            json!({"n": 1, "items": [item("aa", 5, 0)]}),
+            json!({"n": 1, "items": [item("aa", 0, 1001)]}),
+            json!({"n": 1, "items": [item("", 0, 0)]}),
+            json!({"n": 1, "items": [item("<img src=x>", 0, 0)]}),
+            json!({"n": 1, "worn": "bb", "items": [item("aa", 0, 0)]}),
+            json!({"n": -1, "items": []}),
+            json!({"n": 1, "items": {"a": 1}}),
+        ] {
+            say(&mut ws, json!({"t": "cases", "cases": cases})).await;
+        }
+        let one = json!({"n": 1, "items": []});
+        say(&mut ws, json!({"t": "cases", "cases": one, "gained": 2})).await;
+        let by = "x".repeat(100_000);
+        say(&mut ws, json!({"t": "cases", "cases": one, "gained": 1, "by": by})).await;
+        // As it should be.
+        let shelf = json!({"n": 1, "worn": "aa", "items": [item("aa", 4, 1000)]});
+        say(&mut ws, json!({"t": "cases", "gained": 1, "by": "gift", "cases": shelf})).await;
+
+        // What was in a case nobody opened is the server's word like the
+        // rest; an item that cannot be is not passed on.
+        for item in [item("aa", 7, 0), item("aa", 0, 5000), json!({"id": "aa"})] {
+            say(&mut ws, json!({"t": "case_opened", "item": item})).await;
+        }
+        say(&mut ws, json!({"t": "case_opened", "item": item("aa", 3, 500)})).await;
+
+        // A later `ready` is mended like the first.
+        let mut again = ready(key.id(), &user);
+        again["me"]["skin"] = json!({"tier": 2, "seed": 1, "heat": 2000});
+        again["cases"] = json!({"n": 2, "items": [item("aa", 9, 0)]});
+        say(&mut ws, again).await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, first) = connect(&options).await.unwrap();
+    assert_eq!((first.me.card.clone(), first.me.skin), (None, None));
+    assert_eq!(first.members[0].card, Some("ab".repeat(32)));
+    let skin = first.members[0].skin.unwrap();
+    assert_eq!((skin.tier, skin.seed, skin.heat), (4, u32::MAX, 1000));
+    assert_eq!(
+        (first.members[1].card.clone(), first.members[1].skin),
+        (None, None)
+    );
+    assert_eq!(first.cases, None);
+    assert_eq!(first.cases_group, None);
+
+    let unreadable = async |session: &mut Session, n: usize| {
+        for at in 0..n {
+            match next(session).await {
+                Event::Unreadable(_) => {}
+                other => panic!("{at}: {other:?}"),
+            }
+        }
+    };
+    match next(&mut session).await {
+        Event::Frame(Frame::Member { member }) => {
+            assert_eq!(member.id, other);
+            assert_eq!((member.card, member.skin), (None, None));
+        }
+        other => panic!("{other:?}"),
+    }
+    unreadable(&mut session, 4).await;
+    match next(&mut session).await {
+        Event::Frame(Frame::Member { member }) => {
+            assert_eq!(member.card, Some("cd".repeat(32)));
+            let skin = member.skin.unwrap();
+            assert_eq!((skin.tier, skin.seed, skin.heat), (1, 2, 3));
+        }
+        other => panic!("{other:?}"),
+    }
+    unreadable(&mut session, 11).await;
+    match next(&mut session).await {
+        Event::Frame(Frame::Cases { cases, gained, by }) => {
+            assert_eq!((cases.n, cases.items.len(), gained), (1, 1, Some(1)));
+            assert_eq!(cases.worn.as_deref(), Some("aa"));
+            assert_eq!(by.as_deref(), Some("gift"));
+        }
+        other => panic!("{other:?}"),
+    }
+    unreadable(&mut session, 3).await;
+    match next(&mut session).await {
+        Event::Frame(Frame::CaseOpened { item }) => {
+            assert_eq!((item.id.as_str(), item.tier, item.heat), ("aa", 3, 500));
+        }
+        other => panic!("{other:?}"),
+    }
+    match next(&mut session).await {
+        Event::Frame(Frame::Ready(ready)) => {
+            assert_eq!((ready.me.skin, ready.cases.clone()), (None, None));
+        }
+        other => panic!("{other:?}"),
+    }
+}

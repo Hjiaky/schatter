@@ -499,6 +499,8 @@ mod tests {
             muted_until: None,
             groups: vec![],
             avatar: None,
+            card: None,
+            skin: None,
         }
     }
 
