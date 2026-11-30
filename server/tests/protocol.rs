@@ -8313,3 +8313,186 @@ async fn a_connection_that_does_not_read_misses_table_data_and_stays() {
     assert_eq!(take(&mut unread).0, 1);
     drop(mo);
 }
+
+impl Client {
+    /// Sends what must be refused; returns the code and the words.
+    async fn turned_away(&mut self, frame: Value) -> (String, String) {
+        self.send(frame).await;
+        let e = self.recv_t("error").await;
+        let text = |k: &str| e[k].as_str().unwrap().to_owned();
+        (text("code"), text("message"))
+    }
+}
+
+/// Every voice channel is written in like a text channel (feature
+/// `voice_text`): by those who may see it and may send there, and by
+/// nobody else. To whom it is hidden it stays as if it were not there,
+/// and what was written in it goes with the channel.
+#[tokio::test]
+async fn a_voice_channel_is_written_in_by_those_who_may_and_by_nobody_else() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let lounge = channel_id(&ready, "voice");
+    let general = channel_id(&ready, "text");
+    assert!(
+        ready["server"]["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("voice_text"))
+    );
+
+    // Said, passed on to who sees the channel, kept, read, reacted to.
+    const FIRST: &str = "voicetextvoice01";
+    mia.say(&lounge, FIRST, "anyone here?").await;
+    let mut seq = 0;
+    for c in [&mut mia, &mut max, &mut owner] {
+        let told = c.recv_t("message").await;
+        assert_eq!(told["m"]["channel"], lounge.as_str(), "{told}");
+        assert_eq!(told["m"]["content"], "anyone here?");
+        seq = told["m"]["seq"].as_i64().unwrap();
+    }
+    max.send(json!({"t": "history", "channel": lounge})).await;
+    let history = max.recv_t("history").await;
+    assert_eq!(history["channel"], lounge.as_str());
+    assert_eq!(history["messages"][0]["id"], FIRST);
+    max.send(json!({"t": "read", "channel": lounge, "seq": seq}))
+        .await;
+    let read = max.recv_t("read").await;
+    assert_eq!(read["channel"], lounge.as_str());
+    assert_eq!(read["seq"], seq);
+    max.send(json!({"t": "notify_set", "scope": lounge, "level": "all"}))
+        .await;
+    assert_eq!(max.recv_t("notify").await["scope"], lounge.as_str());
+    let react = |c: &Client, channel: &str, id: &str| {
+        let sig = c.sign(&auth::react_payload(
+            &c.server_id,
+            channel,
+            id,
+            1,
+            true,
+            "👍",
+        ));
+        json!({"t": "react", "channel": channel, "id": id, "emoji": "👍", "on": true,
+               "ts": 1, "sig": sig})
+    };
+    max.send(react(&max, &lounge, FIRST)).await;
+    assert_eq!(mia.recv_t("reaction").await["id"], FIRST);
+
+    // A file goes into it and is listed for whoever keeps files in order
+    // there, and for nobody else.
+    let file = blob(1000);
+    let hash = mia.upload(&server, &lounge, &file).await;
+    let sent = mia
+        .send_meta(&lounge, "voicetextvoice02", "", &file_meta(&hash, 1000))
+        .await;
+    assert_eq!(sent["t"], "message", "{sent}");
+    assert_eq!(max.recv_t("message").await["m"]["id"], "voicetextvoice02");
+    assert!(on_disk(&server, &hash));
+    owner
+        .send(json!({"t": "files_list", "channel": lounge}))
+        .await;
+    let list = owner.recv_t("files").await;
+    assert_eq!(list["entries"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(
+        mia.turned_away(json!({"t": "files_list", "channel": lounge}))
+            .await
+            .0,
+        "forbidden"
+    );
+
+    // Writing in it does not make a text channel a room to join.
+    let offer = include_str!("fixtures/chrome_offer.sdp");
+    assert_eq!(
+        mia.turned_away(json!({"t": "voice_join", "channel": general, "sdp": offer}))
+            .await
+            .0,
+        "not_found"
+    );
+
+    // Who may write is the channel's list, asked at every message: having
+    // written there before counts for nothing. Reading stays.
+    owner
+        .acted(json!({"k": "acl_set", "channel": lounge, "perm": "send", "subjects": ["r:mod"]}))
+        .await;
+    mia.say(&lounge, "voicetextvoice03", "still me").await;
+    assert_eq!(mia.recv_t("error").await["code"], "not_found");
+    max.expect_no("message").await;
+    mia.send(json!({"t": "history", "channel": lounge})).await;
+    assert_eq!(mia.recv_t("history").await["channel"], lounge.as_str());
+
+    // A voice channel only Max sees. What is written there reaches him
+    // and not Mia, and whatever Mia asks of it is answered in the words
+    // for a channel that does not exist.
+    owner
+        .acted(
+            json!({"k": "channel_create", "name": "backroom", "kind": "voice",
+                      "view": [format!("u:{}", max.id)]}),
+        )
+        .await;
+    let ready = max
+        .resynced(|r| channel_named(r, "backroom").is_some())
+        .await;
+    let hidden = channel_named(&ready, "backroom").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    const SECRET: &str = "voicetextvoice04";
+    owner.say(&hidden, SECRET, "between us").await;
+    assert_eq!(max.recv_t("message").await["m"]["id"], SECRET);
+    mia.expect_no("message").await;
+    let nowhere = "0".repeat(24);
+    for at in [&hidden, &nowhere] {
+        mia.say(at, "voicetextvoice05", "let me in").await;
+    }
+    let said = [
+        mia.recv_t("error").await["message"].clone(),
+        mia.recv_t("error").await["message"].clone(),
+    ];
+    assert_eq!(said[0], said[1]);
+    let ask = |n: usize, who: &Client, c: &str| match n {
+        0 => json!({"t": "history", "channel": c}),
+        1 => json!({"t": "messages_get", "channel": c, "ids": [SECRET]}),
+        2 => json!({"t": "read", "channel": c, "seq": 1}),
+        3 => json!({"t": "notify_set", "scope": c, "level": "all"}),
+        4 => json!({"t": "files_list", "channel": c}),
+        5 => json!({"t": "file_begin", "id": "fileidfileidfile9", "channel": c,
+                    "size": 10, "sha256": "ab".repeat(32)}),
+        _ => react(who, c, SECRET),
+    };
+    for n in 0..7 {
+        let there = mia.turned_away(ask(n, &mia, &hidden)).await;
+        let not_there = mia.turned_away(ask(n, &mia, &nowhere)).await;
+        assert_eq!(there, not_there, "{}", ask(n, &mia, &hidden));
+    }
+    // Nor are its reactions hers to read, by the id of a message alone.
+    assert_eq!(
+        mia.turned_away(json!({"t": "reactions_get", "id": SECRET}))
+            .await
+            .0,
+        "not_found"
+    );
+    max.expect_no("reaction").await;
+
+    // Deleted, a voice channel takes along what was written in it: the
+    // messages, and the file from the disk.
+    owner
+        .acted(json!({"k": "channel_delete", "id": lounge}))
+        .await;
+    assert_eq!(mia.recv_t("channel_deleted").await["id"], lounge.as_str());
+    assert_eq!(
+        mia.turned_away(json!({"t": "history", "channel": lounge}))
+            .await
+            .0,
+        "not_found"
+    );
+    assert!(!on_disk(&server, &hash));
+    let kept: i64 = database(&server)
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE channel_id = ?1",
+            [&lounge],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 0);
+}

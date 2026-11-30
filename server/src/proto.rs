@@ -57,6 +57,7 @@ pub const FEATURES: &[&str] = &[
     "poke",
     "table",
     "table_switch",
+    "voice_text",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;

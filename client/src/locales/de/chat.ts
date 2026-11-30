@@ -8,6 +8,7 @@ const de: Record<keyof typeof en, string> = {
   'chat.dm.notice':
     'Direktnachrichten sind vor anderen Mitgliedern privat. Wer diesen Server betreibt, könnte sie lesen, bis Ende-zu-Ende-Verschlüsselung kommt.',
   'chat.start': 'Hier beginnt #{name}.',
+  'chat.startVoice': 'Hier beginnt, was in {name} geschrieben wird.',
   'chat.loading': 'Wird geladen',
   'chat.blocked': 'Nachricht von jemandem, den du blockiert hast. Anzeigen',
   'chat.edited': '(bearbeitet)',

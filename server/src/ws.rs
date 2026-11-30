@@ -639,14 +639,16 @@ impl Conn {
         }
     }
 
-    /// A channel of this kind in which `me` may do `perm`. One that exists
-    /// but is not theirs to see looks the same as one that does not.
-    /// A direct-message conversation counts as a text channel: everything
-    /// that works in one works in it.
+    /// A channel in which `me` may do `perm`, asked for as a place to talk
+    /// in (`Text`) or as a room to be in (`Voice`). One that exists but is
+    /// not theirs to see looks the same as one that does not.
+    /// Every channel can be written in: a direct-message conversation and
+    /// a voice channel count as text channels, and everything that works
+    /// in one works in them. Only a voice channel can be joined.
     fn channel(&self, me: &Member, id: &str, kind: ChannelKind, perm: Perm) -> Reply<Channel> {
         match self.app.db.channel(id)? {
             Some(c)
-                if (c.kind == kind || (kind == ChannelKind::Text && c.kind == ChannelKind::Dm))
+                if (kind == ChannelKind::Text || c.kind == ChannelKind::Voice)
                     && self.app.can(me, perm, &c) =>
             {
                 Ok(c)
@@ -655,13 +657,12 @@ impl Conn {
         }
     }
 
-    /// A text channel whose files `me` may manage. Anything else, a
+    /// A channel whose files `me` may manage: a text channel, or a voice
+    /// channel, which is written in like one. Anything else, a
     /// conversation included, is simply not theirs.
     fn files_channel(&self, me: &Member, id: &str) -> Reply<Channel> {
         match self.app.db.channel(id)? {
-            Some(c)
-                if c.kind == ChannelKind::Text && self.app.can(me, Perm::ManageMessages, &c) =>
-            {
+            Some(c) if c.kind != ChannelKind::Dm && self.app.can(me, Perm::ManageMessages, &c) => {
                 Ok(c)
             }
             _ => Err(Reject::forbidden()),

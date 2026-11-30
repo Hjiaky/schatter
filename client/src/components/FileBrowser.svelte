@@ -254,7 +254,7 @@
       <nav class="tree scroll" data-testid="files-tree" aria-label={t('files.treeLabel')}>
         {#each managed as c (c.id)}
           <button class="node" class:on={c.id === chan && folder === '/'} onclick={() => choose(c.id)}>
-            <Icon name={c.restricted ? 'lock' : 'hash'} size={16} />
+            <Icon name={c.kind === 'voice' ? 'speaker' : c.restricted ? 'lock' : 'hash'} size={16} />
             <span class="truncate">{c.name}</span>
           </button>
           {#if c.id === chan}

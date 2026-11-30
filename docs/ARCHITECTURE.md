@@ -500,6 +500,21 @@ port to open. Behind NAT, set `--voice-ip` to the public address.
 Loss concealment, jitter buffering, echo cancellation and noise suppression
 happen in the clients (Opus in-band FEC and DTX are enabled).
 
+A voice channel is written in as well (feature `voice_text`): it is a text
+channel that can also be joined. Everything a text channel takes it takes
+too, by the same checks and from the same budgets: messages with their
+edits, deletions and reactions, ephemeral messages, files and the file
+browser, what was read, mentions and the notification setting. Who may is
+the channel's own lists (`send`, `react`, `attach`, `mention_everyone`,
+`manage_messages`) next to `speak` and `share`; being in the call is not
+asked, so someone can read along and answer without joining. Only a voice
+channel can be joined (`voice_join` names no text channel), and deleting
+one takes its messages and files along. The web client keeps the row of a
+voice channel for joining and puts a button beside it that opens what is
+written there and says what is unread; it shows neither on a server that
+does not list the feature, and sends nothing about a voice channel's text
+there. The native client does not show it yet (Known gaps).
+
 Two things silence someone in a channel, and `voice_state` says which:
 `listen_only`, when the channel does not let them speak, and `gagged`, when a
 moderator muted them. They are told apart because a moderator can lift only
@@ -1266,6 +1281,16 @@ and are smaller, or would need a change of design:
     to their messages, on a budget and with an end, and a feature to ask
     for it. Two tabs of one browser each keep their own list and write it
     over the other's.
+
+23. What is written in a voice channel (`voice_text`) goes to every
+    connection that may see the channel, and a server cannot tell which
+    client is behind one. A client from before the feature (an older
+    desktop app, the native client, the Rust core's users) is sent those
+    messages and, in `ready`, the mentions it has not read there, and has
+    nowhere to show them: an older web client counts such a mention in
+    the tab's title and notifies about it without a place to read it.
+    Closing this needs clients to say what they understand when they log
+    in, which the handshake does not carry.
 
 ## Encryption
 
