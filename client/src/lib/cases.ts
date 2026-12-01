@@ -9,9 +9,12 @@ import type { CaseItem, CaseState, Member, WornSkin } from './protocol';
 export const MAX_TIER = 4;
 /** The highest heat, in per mille. */
 export const MAX_HEAT = 1000;
-/** Items of ours that are kept, whatever a server lists. A server holds a member to 64. */
-export const MAX_ITEMS = 256;
-/** Unopened cases shown at most; a server holds a member to 20. */
+/**
+ * Items of ours that are kept, whatever a server lists, says its limit is, or adds one at a
+ * time. This is our own bound and no server's: a server holds a member to 640.
+ */
+export const MAX_ITEMS = 1024;
+/** Unopened cases shown at most; a server holds a member to 200. */
 export const MAX_CASES = 100_000;
 const MAX_SEED = 0xffff_ffff;
 
@@ -41,7 +44,7 @@ export function readItem(v: unknown): CaseItem | undefined {
 }
 
 /**
- * What we have of cases, as a server said it, or null if that cannot be: a shelf longer than
+ * What we have of cases, whole, as a server says it in `ready`, or null if that cannot be: a shelf longer than
  * there is one, an entry that is no item, an item twice, wearing what is not on the shelf.
  * Nothing of a state that cannot be is used.
  */
@@ -58,6 +61,41 @@ export function readCases(v: unknown): CaseState | null {
   if (!whole(v.n, MAX_CASES)) return null;
   const worn = v.worn ?? undefined;
   if (worn !== undefined && (typeof worn !== 'string' || !seen.has(worn))) return null;
+  return {
+    n: v.n,
+    today: whole(v.today, MAX_CASES) ? v.today : 0,
+    ms: whole(v.ms, 86_400_000) ? v.ms : 0,
+    worn,
+    items,
+  };
+}
+
+/**
+ * What we have after a `cases` frame, which says what changed and not what we hold: the counts
+ * and what is worn as they are now, at most one item that is new (`add`) and the id of one that
+ * is gone (`drop`). `held` is what we had; it is not touched. Null if the change cannot be, and
+ * then nothing of it is used: an item that is none or that we hold already, one gone that we do
+ * not hold, more than `MAX_ITEMS` after it, wearing what is not on the shelf then. A list of
+ * items in such a frame is not read at all.
+ */
+export function applyCases(held: CaseState, frame: { cases?: unknown; add?: unknown; drop?: unknown }): CaseState | null {
+  const v = frame.cases;
+  if (!isObject(v) || !whole(v.n, MAX_CASES)) return null;
+  let items = held.items;
+  const drop = frame.drop ?? undefined;
+  if (drop !== undefined) {
+    if (typeof drop !== 'string') return null;
+    items = items.filter((i) => i.id !== drop);
+    if (items.length !== held.items.length - 1) return null;
+  }
+  const add = frame.add ?? undefined;
+  if (add !== undefined) {
+    const item = readItem(add);
+    if (!item || items.length >= MAX_ITEMS || held.items.some((i) => i.id === item.id)) return null;
+    items = [...items, item];
+  }
+  const worn = v.worn ?? undefined;
+  if (worn !== undefined && (typeof worn !== 'string' || !items.some((i) => i.id === worn))) return null;
   return {
     n: v.n,
     today: whole(v.today, MAX_CASES) ? v.today : 0,

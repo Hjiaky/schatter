@@ -8571,6 +8571,31 @@ impl Client {
     }
 }
 
+/// The most cases and items a member holds, as the server has them.
+const MAX_CASES: u32 = schatter_server::cases::MAX_CASES;
+const MAX_ITEMS: usize = schatter_server::cases::MAX_ITEMS;
+
+/// Gives `user` `n` items without opening anything, with ids from `from`
+/// counted up: what filling a shelf through the protocol takes hours for.
+fn stock(server: &TestServer, user: &str, from: usize, n: usize) {
+    let mut db = database(server);
+    let tx = db.transaction().unwrap();
+    for at in from..from + n {
+        tx.execute(
+            "INSERT INTO items (id, user, tier, seed, heat, at) VALUES (?1, ?2, ?3, ?4, 5, ?4)",
+            rusqlite::params![format!("{at:016x}"), user, (at % 5) as i64, at as i64],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+}
+
+/// Whether a `cases` frame says what changed and nothing else: never the
+/// items the member holds, and no more than a few hundred bytes.
+fn is_change(frame: &Value) -> bool {
+    frame["t"] == "cases" && frame["cases"]["items"].is_null() && frame.to_string().len() < 400
+}
+
 /// Whether `item` is what an item can be.
 fn is_item(item: &Value) -> bool {
     let id = item["id"].as_str().unwrap_or_default();
@@ -8703,7 +8728,8 @@ async fn cases_are_given_by_the_owner_alone_and_told_to_the_receiver_alone() {
     let mut mia = others.pop().unwrap();
     assert_eq!(ready["cases"]["n"], 0);
     assert_eq!(ready["cases"]["items"], json!([]));
-    assert_eq!(ready["server"]["limits"]["cases"], 20);
+    assert_eq!(ready["server"]["limits"]["cases"], MAX_CASES);
+    assert_eq!(ready["server"]["limits"]["items"], MAX_ITEMS);
     assert_eq!(ready["server"]["limits"]["case_gift"], 10);
 
     // Not a member, not a moderator, not an admin: authority is the
@@ -8765,14 +8791,23 @@ async fn cases_are_given_by_the_owner_alone_and_told_to_the_receiver_alone() {
         assert_eq!(told["cases"]["n"], 3, "{told}");
         assert_eq!(told["gained"], 3);
         assert_eq!(told["by"], "gift");
+        assert!(is_change(&told), "{told}");
+        assert!(told["add"].is_null() && told["drop"].is_null(), "{told}");
     }
     for other in [&mut owner, &mut mo, &mut ada] {
         other.expect_no("cases").await;
     }
 
     // No more than fit: what would pass the most is not given at all.
+    // (She is seven short of the most; gifts alone would take twenty.)
     owner.give(&mia.id, 10).await;
     assert_eq!(mia.recv_t("cases").await["cases"]["n"], 13);
+    database(&server)
+        .execute(
+            "UPDATE users SET cases = ?2 WHERE id = ?1",
+            rusqlite::params![mia.id, MAX_CASES - 7],
+        )
+        .unwrap();
     assert_eq!(
         owner
             .refused(json!({"k": "case_gift", "user": mia.id, "n": 8}))
@@ -8781,7 +8816,7 @@ async fn cases_are_given_by_the_owner_alone_and_told_to_the_receiver_alone() {
     );
     mia.expect_no("cases").await;
     owner.give(&mia.id, 7).await;
-    assert_eq!(mia.recv_t("cases").await["cases"]["n"], 20);
+    assert_eq!(mia.recv_t("cases").await["cases"]["n"], MAX_CASES);
     assert_eq!(
         owner
             .refused(json!({"k": "case_gift", "user": mia.id, "n": 1}))
@@ -8804,7 +8839,7 @@ async fn cases_are_given_by_the_owner_alone_and_told_to_the_receiver_alone() {
 
     // Whoever connects reads their own, and only their own.
     let (_, ready) = again(&server, &mia.key, "Mia").await;
-    assert_eq!(ready["cases"]["n"], 20);
+    assert_eq!(ready["cases"]["n"], MAX_CASES);
     let (_, ready) = again(&server, &ada.key, "Ada").await;
     assert_eq!(ready["cases"]["n"], 0);
     assert!(!ready["members"].to_string().contains("\"n\":"), "{ready}");
@@ -8848,16 +8883,21 @@ async fn a_case_gives_what_the_server_rolls_and_only_while_there_is_one() {
         assert_eq!(opened["t"], "case_opened", "{opened}");
         let item = opened["item"].clone();
         assert!(is_item(&item), "{item}");
-        items.push(item);
-        // Her devices are told what she holds now; the item itself was the
-        // answer to the one that asked.
+        // The answer went to the one that asked. All her devices are told
+        // the same change: one case fewer, this item more, and not again
+        // what she held already.
         for device in [&mut mia, &mut phone] {
             let state = device.recv_t("cases").await;
             assert_eq!(state["cases"]["n"], left);
-            assert_eq!(state["cases"]["items"], json!(items));
-            assert!(state["gained"].is_null());
+            assert_eq!(state["add"], item, "{state}");
+            assert!(is_change(&state), "{state}");
+            assert!(state["gained"].is_null() && state["drop"].is_null());
         }
+        items.push(item);
     }
+    // Whoever connects now reads them all, oldest first.
+    let (_, ready) = again(&server, &mia.key, "Mia").await;
+    assert_eq!(ready["cases"]["items"], json!(items));
     phone.expect_no("case_opened").await;
     for other in [&mut owner, &mut mo] {
         other.expect_no("case_opened").await;
@@ -8891,38 +8931,136 @@ async fn a_case_gives_what_the_server_rolls_and_only_while_there_is_one() {
 
     // As many items as one holds: the case stays closed and stays hers,
     // until one item is thrown away.
-    {
-        let db = database(&server);
-        for n in 0..63 {
-            db.execute(
-                "INSERT INTO items (id, user, tier, seed, heat, at) VALUES (?1, ?2, 0, ?3, 5, ?3)",
-                rusqlite::params![format!("{n:016x}"), mo.id, n],
-            )
-            .unwrap();
-        }
-    }
+    stock(&server, &mo.id, 0, MAX_ITEMS - 1);
     let first = mo.open_case(open.clone()).await;
     assert_eq!(first["t"], "case_opened", "{first}");
-    let state = mo.recv_t("cases").await["cases"].clone();
-    assert_eq!(state["items"].as_array().unwrap().len(), 64);
-    assert_eq!(state["n"], 0);
+    let state = mo.recv_t("cases").await;
+    assert_eq!(
+        (&state["cases"]["n"], &state["add"]),
+        (&json!(0), &first["item"])
+    );
     owner.give(&mo.id, 1).await;
     mo.recv_t("cases").await;
     let full = mo.open_case(open.clone()).await;
     assert_eq!(full["code"], "full", "{full}");
+    mo.expect_no("cases").await;
     let (mut mo, ready) = again(&server, &mo.key, "Mo").await;
     assert_eq!(ready["cases"]["n"], 1);
-    assert_eq!(ready["cases"]["items"].as_array().unwrap().len(), 64);
-    mo.send(json!({"t": "case_drop", "id": format!("{:016x}", 0)}))
-        .await;
-    assert_eq!(
-        mo.recv_t("cases").await["cases"]["items"]
-            .as_array()
-            .unwrap()
-            .len(),
-        63
-    );
+    assert_eq!(ready["cases"]["items"].as_array().unwrap().len(), MAX_ITEMS);
+    let oldest = format!("{:016x}", 0);
+    mo.send(json!({"t": "case_drop", "id": oldest})).await;
+    let state = mo.recv_t("cases").await;
+    assert_eq!(state["drop"], oldest.as_str(), "{state}");
+    assert!(is_change(&state) && state["add"].is_null(), "{state}");
     assert_eq!(mo.open_case(open).await["t"], "case_opened");
+    let (_, ready) = again(&server, &mo.key, "Mo").await;
+    assert_eq!(ready["cases"]["n"], 0);
+    assert_eq!(ready["cases"]["items"].as_array().unwrap().len(), MAX_ITEMS);
+}
+
+/// Someone who holds all the cases and items one can connects like anyone
+/// else and is sent every item, in a `ready` far below what either end
+/// takes as one frame; and what they then do is told as the change it is,
+/// to each of their devices, which end up holding the same.
+#[tokio::test]
+async fn whoever_holds_all_one_can_connects_and_is_told_changes_only() {
+    let (server, mut owner, _, mut others) = server_with(&["Mia", "Mo"]).await;
+    let mut mo = others.pop().unwrap();
+    let mia = others.pop().unwrap();
+    stock(&server, &mia.id, 0, MAX_ITEMS);
+    database(&server)
+        .execute(
+            "UPDATE users SET cases = ?2, worn = ?3 WHERE id = ?1",
+            rusqlite::params![mia.id, MAX_CASES, format!("{:016x}", MAX_ITEMS - 1)],
+        )
+        .unwrap();
+
+    let (mut mia, ready) = again(&server, &mia.key, "Mia").await;
+    let (mut phone, on_phone) = again(&server, &mia.key, "Mia").await;
+    assert_eq!(ready["cases"], on_phone["cases"]);
+    let items = ready["cases"]["items"].as_array().unwrap().clone();
+    assert_eq!(items.len(), MAX_ITEMS);
+    assert!(items.iter().all(is_item));
+    let ids: Vec<&str> = items.iter().map(|i| i["id"].as_str().unwrap()).collect();
+    let expected: Vec<String> = (0..MAX_ITEMS).map(|n| format!("{n:016x}")).collect();
+    assert_eq!(ids, expected, "every item, oldest first");
+    assert_eq!(ready["cases"]["n"], MAX_CASES);
+    assert_eq!(ready["cases"]["worn"], expected[MAX_ITEMS - 1].as_str());
+    // The whole shelf is a small part of the largest frame a server takes
+    // from a client (the tighter of the limits; the core takes 16 MB from
+    // a server, and a server queues 8 MB for a connection).
+    let shelf = ready["cases"].to_string().len();
+    assert!(shelf <= MAX_ITEMS * 70, "{shelf}");
+    assert!(shelf * 4 < schatter_server::proto::MAX_FRAME_LEN, "{shelf}");
+    assert!(
+        shelf * 64 < schatter_server::app::MAX_BACKLOG_BYTES,
+        "{shelf}"
+    );
+    // Nobody else is sent any of it.
+    let (_, theirs) = again(&server, &mo.key, "Mo").await;
+    assert_eq!(theirs["cases"]["items"], json!([]));
+    assert!(!theirs.to_string().contains(expected[0].as_str()));
+
+    // Each device keeps the list as a client does: from `ready`, and from
+    // then on from the changes alone.
+    let mut held = [items.clone(), items];
+    let mut told = async |mia: &mut Client, phone: &mut Client| {
+        let mut last = Value::Null;
+        for (device, held) in [&mut *mia, &mut *phone].into_iter().zip(&mut held) {
+            let frame = device.recv_t("cases").await;
+            assert!(is_change(&frame), "{frame}");
+            if let Some(id) = frame["drop"].as_str() {
+                let before = held.len();
+                held.retain(|i| i["id"] != id);
+                assert_eq!(held.len(), before - 1, "{frame}");
+            }
+            if !frame["add"].is_null() {
+                assert!(held.iter().all(|i| i["id"] != frame["add"]["id"]));
+                held.push(frame["add"].clone());
+            }
+            assert!(held.len() <= MAX_ITEMS);
+            let worn = &frame["cases"]["worn"];
+            assert!(worn.is_null() || held.iter().any(|i| &i["id"] == worn));
+            last = frame;
+        }
+        last
+    };
+
+    // Full: nothing opens. Wearing another, throwing the worn one away,
+    // opening into the room that made, from either device.
+    let open = json!({"t": "case_open"});
+    assert_eq!(mia.open_case(open.clone()).await["code"], "full");
+    phone
+        .send(json!({"t": "case_wear", "id": expected[7]}))
+        .await;
+    let frame = told(&mut mia, &mut phone).await;
+    assert_eq!(frame["cases"]["worn"], expected[7].as_str());
+    assert!(frame["add"].is_null() && frame["drop"].is_null());
+    mia.send(json!({"t": "case_drop", "id": expected[7]})).await;
+    let frame = told(&mut mia, &mut phone).await;
+    assert_eq!(frame["drop"], expected[7].as_str());
+    assert!(frame["cases"]["worn"].is_null(), "{frame}");
+    let opened = phone.open_case(open.clone()).await;
+    assert_eq!(opened["t"], "case_opened", "{opened}");
+    assert!(opened.to_string().len() < 200);
+    let frame = told(&mut mia, &mut phone).await;
+    assert_eq!(frame["add"], opened["item"]);
+    assert_eq!(frame["cases"]["n"], MAX_CASES - 1);
+    // Only the device that asked is shown what was in the case.
+    mia.expect_no("case_opened").await;
+    assert_eq!(mia.open_case(open).await["code"], "full");
+
+    // Both devices hold what a new connection is told; the others heard
+    // of the item that left her card, and of nothing else.
+    let (_, ready) = again(&server, &mia.key, "Mia").await;
+    for held in &held {
+        assert_eq!(&json!(held), &ready["cases"]["items"]);
+    }
+    assert_eq!(held[0].len(), MAX_ITEMS);
+    for other in [&mut owner, &mut mo] {
+        other.expect_no("cases").await;
+        other.expect_no("case_opened").await;
+    }
 }
 
 /// What a member wears is an item of their own, told to everyone when it
@@ -9008,11 +9146,31 @@ async fn an_item_is_worn_by_its_owner_alone_and_told_when_it_changes() {
     assert_eq!(mia.recv_t("error").await["code"], "not_found");
     mia.send(wear(second["id"].clone())).await;
     owner.member(&mia.id).await;
+    let (mut phone, _) = again(&server, &mia.key, "Mia").await;
     mia.send(json!({"t": "case_drop", "id": first["id"]})).await;
     owner.expect_no("member").await;
+    // Her devices are told which one went, and that she still wears the
+    // other.
+    for device in [&mut mia, &mut phone] {
+        let told = loop {
+            let told = device.recv_t("cases").await;
+            if !told["drop"].is_null() {
+                break told;
+            }
+        };
+        assert_eq!(told["drop"], first["id"], "{told}");
+        assert_eq!(told["cases"]["worn"], second["id"], "{told}");
+        assert!(is_change(&told), "{told}");
+    }
     mia.send(json!({"t": "case_drop", "id": second["id"]}))
         .await;
     assert!(owner.member(&mia.id).await["skin"].is_null());
+    for device in [&mut mia, &mut phone] {
+        let told = device.recv_t("cases").await;
+        assert_eq!(told["drop"], second["id"], "{told}");
+        assert!(told["cases"]["worn"].is_null(), "{told}");
+    }
+    owner.expect_no("cases").await;
     mia.send(json!({"t": "case_drop", "id": second["id"]}))
         .await;
     assert_eq!(mia.recv_t("error").await["code"], "not_found");
@@ -9041,6 +9199,29 @@ async fn an_item_is_worn_by_its_owner_alone_and_told_when_it_changes() {
     assert!(ready["me"]["skin"].is_null(), "{}", ready["me"]);
     assert!(ready["cases"]["worn"].is_null());
     assert_eq!(ready["cases"]["items"], json!([theirs]));
+    // Such a row is not there to wear either, and what a `cases` frame
+    // says is worn is never it.
+    let (mut mo, _) = again(&server, &mo.key, "Mo").await;
+    mo.send(wear(json!("bad0bad0bad0bad0"))).await;
+    assert_eq!(mo.recv_t("error").await["code"], "not_found");
+    owner.give(&mo.id, 1).await;
+    assert!(mo.recv_t("cases").await["cases"]["worn"].is_null());
+    // Thrown away, it goes; nobody was shown it, so nobody is told.
+    mo.send(json!({"t": "case_drop", "id": "bad0bad0bad0bad0"}))
+        .await;
+    mo.expect_no("cases").await;
+    owner.expect_no("member").await;
+    let left: i64 = database(&server)
+        .query_row(
+            "SELECT COUNT(*) FROM items WHERE id = 'bad0bad0bad0bad0'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+    mo.send(json!({"t": "case_drop", "id": "bad0bad0bad0bad0"}))
+        .await;
+    assert_eq!(mo.recv_t("error").await["code"], "not_found");
 }
 
 /// The owner, and nobody else, switches cases off and on and names the

@@ -312,6 +312,18 @@ impl FileKey {
     }
 }
 
+/// What a `cases` frame is about, apart from the counts every one carries.
+pub enum CaseChange {
+    /// What is worn, and nothing else.
+    Worn,
+    /// So many cases are new, by `time` or as a `gift`.
+    Gained(u32, &'static str),
+    /// An item came out of a case.
+    Add(crate::proto::Item),
+    /// The item of this id was thrown away.
+    Drop(String),
+}
+
 pub struct App {
     pub cfg: Config,
     pub db: Db,
@@ -1608,26 +1620,40 @@ impl App {
         for user in counted {
             match self.db.count_case_time(&user, day, add) {
                 Ok(0) => {}
-                Ok(gained) => self.tell_cases(&user, day, Some((gained, "time"))),
+                Ok(gained) => self.tell_cases(&user, day, CaseChange::Gained(gained, "time")),
                 Err(e) => tracing::error!("counting time in voice: {e:#}"),
             }
         }
     }
 
-    /// Tells `user`, on all their devices, what they have of cases now;
-    /// with `gained`, how many are new and where from.
-    pub fn tell_cases(&self, user: &str, day: i64, gained: Option<(u32, &'static str)>) {
-        match self.db.case_state(user, day) {
-            Ok(cases) => self.send_to_user(
-                user,
-                &ServerMsg::Cases {
-                    cases,
-                    gained: gained.map(|(n, _)| n),
-                    by: gained.map(|(_, by)| by),
-                },
-            ),
-            Err(e) => tracing::error!("reading the cases of a member: {e:#}"),
+    /// Tells `user`, on all their devices and nobody else, what changed
+    /// in what they have of cases. The frame is small whatever they hold:
+    /// the items themselves travel in `ready` only.
+    pub fn tell_cases(&self, user: &str, day: i64, change: CaseChange) {
+        let cases = match self.db.case_counts(user, day) {
+            Ok(cases) => cases,
+            Err(e) => {
+                tracing::error!("reading the cases of a member: {e:#}");
+                return;
+            }
+        };
+        let (mut add, mut drop, mut gained, mut by) = (None, None, None, None);
+        match change {
+            CaseChange::Worn => {}
+            CaseChange::Gained(n, from) => (gained, by) = (Some(n), Some(from)),
+            CaseChange::Add(item) => add = Some(item),
+            CaseChange::Drop(id) => drop = Some(id),
         }
+        self.send_to_user(
+            user,
+            &ServerMsg::Cases {
+                cases,
+                add,
+                drop,
+                gained,
+                by,
+            },
+        );
     }
 
     pub fn shutdown(&self) {

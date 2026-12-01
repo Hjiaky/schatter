@@ -355,9 +355,10 @@ pub struct Item {
     pub heat: u32,
 }
 
-/// What a member has of cases, told to them alone.
+/// What a member has of cases apart from the items themselves, told to
+/// them alone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct CaseState {
+pub struct CaseCounts {
     /// Unopened cases.
     pub n: u32,
     /// Cases earned today (the UTC day), of `limits.cases_daily`.
@@ -367,6 +368,13 @@ pub struct CaseState {
     /// The id of the item they wear.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worn: Option<String>,
+}
+
+/// What a member has of cases, whole: only `ready` carries it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CaseState {
+    #[serde(flatten)]
+    pub counts: CaseCounts,
     /// Their items, oldest first; at most `limits.items`.
     pub items: Vec<Item>,
 }
@@ -756,7 +764,8 @@ pub enum ClientMsg {
         data: Option<String>,
     },
     /// Opens one of my cases (feature `cases`). It names nothing: the
-    /// server rolls. Answered with `case_opened` to this connection.
+    /// server rolls. Answered with `case_opened` to this connection, and
+    /// with `cases` to all of mine.
     CaseOpen,
     /// Wear the item `id` of mine on my card, or none.
     CaseWear {
@@ -1415,17 +1424,25 @@ pub enum ServerMsg {
         from: String,
         data: String,
     },
-    /// The user's cases and items changed, to all their devices and to
-    /// nobody else. `gained`: so many cases are new, `by` time in voice
+    /// What the user has of cases changed, to all their devices and to
+    /// nobody else. It says what changed, never the items they hold:
+    /// `add` is an item that is new (out of a case), `drop` the id of one
+    /// that is gone. `gained`: so many cases are new, `by` time in voice
     /// (`time`) or from the owner (`gift`).
     Cases {
-        cases: CaseState,
+        cases: CaseCounts,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        add: Option<Item>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        drop: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         gained: Option<u32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         by: Option<&'static str>,
     },
-    /// To the connection that asked with `case_open`: what was in the case.
+    /// To the connection that asked with `case_open`, and to no other:
+    /// what was in the case. The `cases` frame that follows adds the item
+    /// to what they hold, on this device as on their others.
     CaseOpened {
         item: Item,
     },

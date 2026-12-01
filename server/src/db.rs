@@ -8,9 +8,9 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::proto::{
-    AuditEntry, Ban, CaseState, Channel, ChannelKind, Dm, Edit, FileEntry, FileRef, Group,
-    InviteInfo, Item, Member, MemberInfo, MemberName, Message, Reaction, ReactionCount, Role, Skin,
-    Sound,
+    AuditEntry, Ban, CaseCounts, CaseState, Channel, ChannelKind, Dm, Edit, FileEntry, FileRef,
+    Group, InviteInfo, Item, Member, MemberInfo, MemberName, Message, Reaction, ReactionCount,
+    Role, Skin, Sound,
 };
 
 // ponytail: one connection behind a lock, and every query runs where it is
@@ -291,6 +291,16 @@ CREATE TABLE items (
 CREATE INDEX items_by_user ON items (user);
 "#,
 ];
+
+/// What became of a `case_drop` that found its row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dropped {
+    /// Whether it was an item, one its owner was shown. A row that is no
+    /// item goes all the same, and nobody is told.
+    pub shown: bool,
+    /// Whether they wore it, and wear none now.
+    pub worn: bool,
+}
 
 /// What became of a `case_open`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -792,67 +802,29 @@ impl Db {
         Ok(true)
     }
 
-    /// What `user` has of cases, as they are told it; `day` is today.
+    /// What `user` has of cases, whole, as `ready` tells them; `day` is
+    /// today. One read of their rows, at most [`crate::cases::MAX_ITEMS`].
     pub fn case_state(&self, user: &str, day: i64) -> Result<CaseState> {
         let conn = self.conn();
-        let row = conn
-            .query_row(
-                "SELECT cases, case_ms, case_day, case_today, worn FROM users WHERE id = ?1",
-                [user],
-                |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, i64>(2)?,
-                        r.get::<_, i64>(3)?,
-                        r.get::<_, Option<String>>(4)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let (cases, ms, case_day, today, worn) = row.unwrap_or((0, 0, 0, 0, None));
         let mut stmt = conn.prepare(
             "SELECT id, tier, seed, heat FROM items WHERE user = ?1 ORDER BY rowid LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![user, crate::cases::MAX_ITEMS as i64], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                // Read as whatever lies there: a row that is no item
-                // (written by something else) is shown to nobody, rather
-                // than passed on as it is or failing the whole list.
-                r.get::<_, rusqlite::types::Value>(1)?,
-                r.get::<_, rusqlite::types::Value>(2)?,
-                r.get::<_, rusqlite::types::Value>(3)?,
-            ))
-        })?;
-        let whole = |v: &rusqlite::types::Value| match v {
-            rusqlite::types::Value::Integer(n) => Some(*n),
-            _ => None,
-        };
+        let rows = stmt.query_map(params![user, crate::cases::MAX_ITEMS as i64], item_columns)?;
         let mut items = Vec::new();
         for row in rows {
-            let (id, tier, seed, heat) = row?;
-            let skin = match (whole(&tier), whole(&seed), whole(&heat)) {
-                (Some(tier), Some(seed), Some(heat)) => skin_of(tier, seed, heat),
-                _ => None,
-            };
-            if let Some(skin) = skin {
-                items.push(Item {
-                    id,
-                    tier: skin.tier,
-                    seed: skin.seed,
-                    heat: skin.heat,
-                });
-            }
+            // A row that is no item (written by something else) is shown
+            // to nobody, rather than passed on as it is or failing the
+            // whole list.
+            items.extend(row?);
         }
-        let small = |n: i64| u32::try_from(n.max(0)).unwrap_or(u32::MAX);
-        Ok(CaseState {
-            n: small(cases),
-            today: if case_day == day { small(today) } else { 0 },
-            ms: small(ms.min(crate::cases::CASE_MS)),
-            worn: worn.filter(|id| items.iter().any(|i| &i.id == id)),
-            items,
-        })
+        let counts = case_counts(&conn, user, day)?;
+        Ok(CaseState { counts, items })
+    }
+
+    /// What `user` has of cases apart from the items: what a `cases` frame
+    /// says. It costs the same whatever they hold.
+    pub fn case_counts(&self, user: &str, day: i64) -> Result<CaseCounts> {
+        case_counts(&self.conn(), user, day)
     }
 
     /// How many unopened cases `user` holds.
@@ -948,27 +920,15 @@ impl Db {
     pub fn wear(&self, user: &str, id: Option<&str>) -> Result<Option<bool>> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        if let Some(id) = id {
-            let theirs: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM items WHERE id = ?1 AND user = ?2)",
-                [id, user],
-                |r| r.get(0),
-            )?;
-            if !theirs {
-                return Ok(None);
-            }
+        // A row that is no item is not there, to wear as to look at.
+        if let Some(id) = id
+            && item_of(&tx, user, id)?.is_none()
+        {
+            return Ok(None);
         }
         // What is worn is an item they have: an id left over from an item
         // that is gone counts as none.
-        let worn: Option<String> = tx
-            .query_row(
-                "SELECT worn FROM users WHERE id = ?1 AND EXISTS
-                     (SELECT 1 FROM items WHERE items.id = users.worn AND items.user = users.id)",
-                [user],
-                |r| r.get(0),
-            )
-            .optional()?
-            .flatten();
+        let worn = worn_of(&tx, user)?;
         if worn.as_deref() == id {
             return Ok(Some(false));
         }
@@ -981,10 +941,11 @@ impl Db {
     }
 
     /// Throws the item `id` of `user` away. `None`: they have no such
-    /// item. Otherwise whether they wore it (and now wear none).
-    pub fn drop_item(&self, user: &str, id: &str) -> Result<Option<bool>> {
+    /// row. Otherwise what it was to them.
+    pub fn drop_item(&self, user: &str, id: &str) -> Result<Option<Dropped>> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let shown = item_of(&tx, user, id)?.is_some();
         let gone = tx.execute("DELETE FROM items WHERE id = ?1 AND user = ?2", [id, user])?;
         if gone == 0 {
             return Ok(None);
@@ -994,7 +955,10 @@ impl Db {
             [user, id],
         )?;
         tx.commit()?;
-        Ok(Some(worn > 0))
+        Ok(Some(Dropped {
+            shown,
+            worn: shown && worn > 0,
+        }))
     }
 
     /// The server's soundboard, in the order the sounds were added.
@@ -2440,6 +2404,81 @@ fn skin_of(tier: i64, seed: i64, heat: i64) -> Option<Skin> {
         heat: u32::try_from(heat)
             .ok()
             .filter(|h| *h <= crate::cases::MAX_HEAT)?,
+    })
+}
+
+/// One row of `items` as `id, tier, seed, heat`, if it is an item. Read
+/// as whatever lies there, so that a row that is none is no error.
+fn item_columns(r: &rusqlite::Row) -> rusqlite::Result<Option<Item>> {
+    use rusqlite::types::Value;
+    let id: String = r.get(0)?;
+    let whole = |at: usize| match r.get::<_, Value>(at) {
+        Ok(Value::Integer(n)) => Some(n),
+        _ => None,
+    };
+    let skin = match (whole(1), whole(2), whole(3)) {
+        (Some(tier), Some(seed), Some(heat)) => skin_of(tier, seed, heat),
+        _ => None,
+    };
+    Ok(skin.map(|skin| Item {
+        id,
+        tier: skin.tier,
+        seed: skin.seed,
+        heat: skin.heat,
+    }))
+}
+
+/// The item `id` of `user`, if they have it and it is one: one row by its
+/// key, however many they hold.
+fn item_of(conn: &Connection, user: &str, id: &str) -> Result<Option<Item>> {
+    Ok(conn
+        .query_row(
+            "SELECT id, tier, seed, heat FROM items WHERE id = ?1 AND user = ?2",
+            [id, user],
+            item_columns,
+        )
+        .optional()?
+        .flatten())
+}
+
+/// The id of the item `user` wears, if it is an item of theirs: what
+/// `users.worn` names may be gone, or no item.
+// The server never writes more rows for a member than `ready` lists
+// (`open_case`), so what is worn is always among the items they were told.
+fn worn_of(conn: &Connection, user: &str) -> Result<Option<String>> {
+    let worn: Option<String> = conn
+        .query_row("SELECT worn FROM users WHERE id = ?1", [user], |r| r.get(0))
+        .optional()?
+        .flatten();
+    Ok(match worn {
+        Some(id) => item_of(conn, user, &id)?.map(|item| item.id),
+        None => None,
+    })
+}
+
+/// See [`Db::case_counts`].
+fn case_counts(conn: &Connection, user: &str, day: i64) -> Result<CaseCounts> {
+    let row = conn
+        .query_row(
+            "SELECT cases, case_ms, case_day, case_today FROM users WHERE id = ?1",
+            [user],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let (cases, ms, case_day, today) = row.unwrap_or((0, 0, 0, 0));
+    let small = |n: i64| u32::try_from(n.max(0)).unwrap_or(u32::MAX);
+    Ok(CaseCounts {
+        n: small(cases),
+        today: if case_day == day { small(today) } else { 0 },
+        ms: small(ms.min(crate::cases::CASE_MS)),
+        worn: worn_of(conn, user)?,
     })
 }
 
