@@ -968,6 +968,29 @@ fn check(
             ready.mend();
             shelf.ready(ready);
         }
+        // What is kept by the thousand is held to the size it can have
+        // (`wire::MAX_NAME_BYTES` and the like) before it is passed on.
+        Frame::Member { member } if !member.sound() => {
+            return Event::Unreadable("a member larger than one can be".into());
+        }
+        Frame::Channel { channel } if !channel.sound() => {
+            return Event::Unreadable("a channel larger than one can be".into());
+        }
+        Frame::VoiceState { state } if !state.sound() => {
+            return Event::Unreadable("a voice state larger than one can be".into());
+        }
+        Frame::Message { m } if !m.sound() => {
+            return Event::Unreadable("a message larger than one can be".into());
+        }
+        Frame::Edited { content, meta, .. }
+            if content.len() > crate::wire::MAX_TEXT_BYTES
+                || meta
+                    .as_ref()
+                    .is_some_and(|m| m.len() > crate::wire::MAX_META_BYTES) =>
+        {
+            return Event::Unreadable("an edit larger than a message can be".into());
+        }
+        Frame::Members { members } => members.retain(|m| m.sound()),
         Frame::Member { member } => member.mend(),
         Frame::Cases {
             cases,
@@ -1033,6 +1056,7 @@ fn check(
         }
         Frame::Message { m } => m.verified = verify::message(server_id, m),
         Frame::History { messages, .. } | Frame::Messages { messages, .. } => {
+            messages.retain(|m| m.sound());
             for m in messages {
                 m.verified = verify::message(server_id, m);
             }

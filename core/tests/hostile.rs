@@ -1598,3 +1598,102 @@ async fn a_role_nobody_knows_is_read_and_ranks_lowest() {
         other => panic!("{other:?}"),
     }
 }
+
+/// A frame may be 16 MB, and members, channels and messages are kept by
+/// the thousand. Each is held to the size such a thing can have, so a
+/// server cannot have megabytes kept for every one of them.
+#[tokio::test]
+async fn what_is_kept_by_the_thousand_is_no_larger_than_it_can_be() {
+    use schatter_core::wire::{MAX_NAME_BYTES, MAX_TEXT_BYTES};
+    let options = server(move |mut ws| async move {
+        let key = me();
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof =
+            schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                   "sig": key.sign(&proof)}),
+        )
+        .await;
+        let auth = hear(&mut ws).await;
+        let user = auth["user"].as_str().unwrap().to_owned();
+        let long = "n".repeat(1024 * 1024);
+        let member = |id: &str, name: &str| json!({"id": id, "name": name, "role": "member"});
+        let channel = |id: &str, name: &str, topic: &str| {
+            json!({"id": id, "name": name, "kind": "text", "topic": topic})
+        };
+        let mut first = ready(key.id(), &user);
+        first["members"] = json!([
+            member("a", &long),
+            member(&long, "b"),
+            {"id": "c", "name": "c", "role": "member", "groups": vec!["g"; 300]},
+            member("d", &"n".repeat(MAX_NAME_BYTES)),
+        ]);
+        first["channels"] = json!([
+            channel("c", "general", ""),
+            channel("big", &long, ""),
+            channel("deep", "x", &long),
+        ]);
+        first["groups"] = json!([{"id": "g", "name": long}, {"id": "h", "name": "crew"}]);
+        first["voice"] = json!([{"user": "a", "channel": long}]);
+        say(&mut ws, first).await;
+
+        say(&mut ws, json!({"t": "member", "member": member("e", &long)})).await;
+        say(&mut ws, json!({"t": "channel", "channel": channel("more", &long, "")})).await;
+        let message = |id: &str, content: &str| {
+            json!({"seq": 1, "id": id, "channel": "c", "author": "a", "content": content,
+                   "ts": 5, "at": 5, "sig": ""})
+        };
+        let text = "t".repeat(MAX_TEXT_BYTES + 1);
+        say(&mut ws, json!({"t": "message", "m": message("m1", &text)})).await;
+        say(
+            &mut ws,
+            json!({"t": "history", "channel": "c", "more": false,
+                   "messages": [message("m2", &text), message("m3", "short"),
+                                message(&long, "short")]}),
+        )
+        .await;
+        say(
+            &mut ws,
+            json!({"t": "edited", "channel": "c", "id": "m3", "content": text,
+                   "edit": {"ts": 7, "sig": ""}}),
+        )
+        .await;
+        say(
+            &mut ws,
+            json!({"t": "members", "members": [{"id": "f", "name": long}, {"id": "g", "name": "G"}]}),
+        )
+        .await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, ready) = connect(&options).await.unwrap();
+    let ids = |members: &[schatter_core::wire::Member]| {
+        members.iter().map(|m| m.id.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&ready.members), ["d"]);
+    assert_eq!(ready.channels.len(), 1);
+    assert_eq!(ready.channels[0].id, "c");
+    assert_eq!(ready.groups.len(), 1);
+    assert!(ready.voice.is_empty());
+    for _ in 0..3 {
+        assert!(matches!(next(&mut session).await, Event::Unreadable(_)));
+    }
+    match next(&mut session).await {
+        Event::Frame(Frame::History { messages, .. }) => {
+            assert_eq!(messages.len(), 1);
+            assert_eq!(messages[0].id, "m3");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(next(&mut session).await, Event::Unreadable(_)));
+    match next(&mut session).await {
+        Event::Frame(Frame::Members { members }) => {
+            assert_eq!(members.len(), 1);
+            assert_eq!(members[0].id, "g");
+        }
+        other => panic!("{other:?}"),
+    }
+}

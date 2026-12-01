@@ -667,6 +667,11 @@ impl Call {
     /// signalling, which the call has then dealt with.
     pub fn signal(&self, frame: &Frame) -> bool {
         let cmd = match frame {
+            // Too long to be read: not copied into the queue either. The
+            // call ends as it would on reading it.
+            Frame::VoiceAnswer { sdp } | Frame::VoiceOffer { sdp, .. } if sdp.len() > MAX_SDP => {
+                Cmd::Closed("a session description that is too long".into())
+            }
             Frame::VoiceAnswer { sdp } => Cmd::Answer(sdp.clone()),
             Frame::VoiceOffer { sdp, screen } => Cmd::Offer(sdp.clone(), screen.clone()),
             Frame::VoiceClosed { reason } => Cmd::Closed(brief(reason, 100)),
