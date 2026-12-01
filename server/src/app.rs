@@ -1502,7 +1502,7 @@ impl App {
 
     /// After access lists, groups, roles or channels changed: whoever sits
     /// at a table of a channel they may no longer see, or that is gone, is
-    /// taken off it.
+    /// taken off it. So is whoever is timed out (fix-05, R19-2).
     pub fn tables_reconcile(&self) {
         let seats = self.tables().all_seats();
         let mut gone: HashSet<(String, String)> = HashSet::new();
@@ -1512,9 +1512,9 @@ impl App {
                 .entry(user.clone())
                 .or_insert_with(|| self.db.user(&user).ok().flatten());
             let may = self.db.channel_exists(&channel).unwrap_or(false)
-                && member
-                    .as_ref()
-                    .is_some_and(|m| self.allowed(m, Perm::View, &channel));
+                && member.as_ref().is_some_and(|m| {
+                    m.muted_until.is_none() && self.allowed(m, Perm::View, &channel)
+                });
             if !may {
                 gone.insert((id, user));
             }

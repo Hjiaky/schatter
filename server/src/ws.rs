@@ -1481,15 +1481,27 @@ impl Conn {
         }
     }
 
-    /// Sits `me` down at table `id`, bound to `channel`, which they must be
-    /// allowed to see now. A table bound to another channel, a channel
-    /// that is not there and one they may not see are refused alike.
+    /// Whether `me` may take part at tables now. Who is timed out may not,
+    /// and is taken off every table they sit at and told (fix-05, R19-2):
+    /// a timeout committed elsewhere, or one that raced the action, ends
+    /// here at the latest.
+    fn active_at_tables(&self, me: &Member) -> Reply {
+        active(me).inspect_err(|_| {
+            self.app
+                .tables_take_off(|_, _, seat| seat.user == self.user);
+        })
+    }
+
+    /// Sits `me` down at table `id` in `channel`, which they must be
+    /// allowed to see now. A channel that is not there and one they may
+    /// not see are refused alike; an id in use in another channel is
+    /// another table (fix-05, R14-1), unless `me` sits at that one.
     fn table_join(&self, me: &Member, id: &str, channel: &str) -> Reply {
         let app = &self.app;
         self.tables_on()?;
         self.limit(&self.budgets.tables)?;
         // Joining is taking part.
-        active(me)?;
+        self.active_at_tables(me)?;
         if !valid_id(id) {
             return Err(Reject::bad("Invalid table id."));
         }
@@ -1517,7 +1529,7 @@ impl Conn {
         let app = &self.app;
         self.tables_on()?;
         self.limit(&self.budgets.tables)?;
-        active(me)?;
+        self.active_at_tables(me)?;
         let malformed = || Reject::bad("Table data is 1 to 4096 bytes, in base64.");
         // The length first: nothing longer than the most there may be is
         // decoded at all.
@@ -1951,6 +1963,8 @@ impl Conn {
                 {
                     if until.is_some() {
                         app.voice_kick(&user, "timed_out");
+                        // Nor do they sit at a table (fix-05, R19-2).
+                        app.tables_take_off(|_, _, seat| seat.user == user);
                     }
                     self.broadcast_member(&user)?;
                 }

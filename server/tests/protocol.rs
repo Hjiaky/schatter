@@ -7982,11 +7982,17 @@ async fn what_a_table_takes_is_checked() {
     mo.table_join(T2, "000000000000000000000000").await;
     let nowhere = mo.error().await;
     assert_eq!(nowhere.0, "not_found");
-    // A table bound to another channel is refused in the same words.
+    // The same id in another channel is another table (fix-05, R14-1);
+    // while Mo sits there, T1 at #text is refused in the same words as a
+    // table that is not there.
     let voice = channel_id(&ready, "voice");
     mo.table_join(T1, &voice).await;
-    assert_eq!(mo.error().await, nowhere);
+    mo.seated(T1, &[&m]).await;
     owner.expect_no("table").await;
+    mo.table_join(T1, &text).await;
+    assert_eq!(mo.error().await, nowhere);
+    mo.table_leave(T1).await;
+    mo.seated(T1, &[]).await;
     // A field of the wrong type is a frame that does not read.
     mo.send(json!({"t": "table_join", "id": 5, "channel": text}))
         .await;
@@ -8020,8 +8026,7 @@ async fn what_a_table_takes_is_checked() {
 
 #[tokio::test]
 async fn refusals_about_tables_say_little_and_alike() {
-    let (_server, mut owner, ready, mut others) = server_with_tables(&["Mo"]).await;
-    let text = channel_id(&ready, "text");
+    let (_server, mut owner, _ready, mut others) = server_with_tables(&["Mo"]).await;
     let mut mo = others.pop().unwrap();
     // A channel Mo may not see, with a table at it.
     owner
@@ -8041,10 +8046,9 @@ async fn refusals_about_tables_say_little_and_alike() {
     let hidden = mo.error().await;
     mo.table_join(T2, "000000000000000000000000").await;
     let absent = mo.error().await;
-    mo.table_join(T1, &text).await;
-    let elsewhere = mo.error().await;
+    // The same id in a channel Mo sees is another table: see
+    // `a_table_id_in_use_where_one_cannot_see_makes_no_difference` (fix-05).
     assert_eq!(hidden, absent);
-    assert_eq!(hidden, elsewhere);
     assert_eq!(
         hidden,
         ("not_found".to_owned(), "Table not found.".to_owned())
@@ -8219,18 +8223,21 @@ async fn who_may_no_longer_see_the_channel_is_taken_off_its_tables() {
     // A table elsewhere is untouched.
     max.expect_no("table").await;
 
-    // Someone who is timed out may watch, not take part.
+    // Someone who is timed out is taken off and told (fix-05, R19-2),
+    // and may sit down again once the timeout is lifted.
     let until = db_now() + 3_600_000;
     owner
         .acted(json!({"k": "timeout", "user": ia, "until": until}))
         .await;
+    mia.seated(T1, &[]).await;
+    owner.seated(T1, &[&o]).await;
     mia.table_send(T1, b"x").await;
     assert_eq!(mia.error().await.0, "timed_out");
-    owner.table_send(T1, b"seen by the watcher").await;
-    assert_eq!(mia.table_data_from(T1, &o).await, b"seen by the watcher");
     owner
         .acted(json!({"k": "timeout", "user": ia, "until": null}))
         .await;
+    mia.table_join(T1, &games).await;
+    owner.seated(T1, &[&o, &ia]).await;
     mia.table_send(T1, b"back").await;
     assert_eq!(owner.table_data_from(T1, &ia).await, b"back");
 
@@ -9666,4 +9673,151 @@ async fn a_large_purge_goes_in_batches() {
         )
         .unwrap();
     assert_eq!(live, 0);
+}
+
+/// R14-1: a table id is a name within its channel. Joining an id that is
+/// in use at a channel one cannot see answers as joining an unused one:
+/// with a seat free, and with none.
+#[tokio::test]
+async fn a_table_id_in_use_where_one_cannot_see_makes_no_difference() {
+    let (_server, mut owner, ready, mut others) = server_with_tables(&["Mo"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mo = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "channel_create", "name": "staff", "kind": "text", "view": ["r:mod"]}))
+        .await;
+    let staff = owner
+        .resynced(|r| channel_named(r, "staff").is_some())
+        .await;
+    let staff = channel_named(&staff, "staff").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    owner.table_join(T1, &staff).await;
+    owner.table(T1).await;
+
+    let answer = |frame: Value| {
+        (
+            frame["t"].clone(),
+            frame["channel"].clone(),
+            frame["users"].clone(),
+        )
+    };
+    mo.table_join(T1, &text).await;
+    let used = answer(mo.recv_t("table").await);
+    mo.table_join(T2, &text).await;
+    let free = answer(mo.recv_t("table").await);
+    assert_eq!(used, (json!("table"), json!(text), json!([mo.id])));
+    assert_eq!(free, (json!("table"), json!(text), json!([mo.id])));
+    // The two tables of T1 are apart: what Mo sends there, the owner
+    // does not get, nor Mo what is sent at #staff.
+    mo.table_send(T1, b"mine").await;
+    assert_eq!(mo.table_data_from(T1, &mo.id.clone()).await, b"mine");
+    owner.expect_no("table_data").await;
+    owner.table_send(T1, b"theirs").await;
+    let o = owner.id.clone();
+    assert_eq!(owner.table_data_from(T1, &o).await, b"theirs");
+    mo.expect_no("table_data").await;
+
+    // At as many tables as one may, both are refused alike.
+    for id in ["table000000000003", "table000000000004"] {
+        mo.table_join(id, &text).await;
+        mo.table(id).await;
+    }
+    mo.table_leave(T1).await;
+    mo.seated(T1, &[]).await;
+    mo.table_join("table000000000005", &text).await;
+    mo.table("table000000000005").await;
+    mo.table_join(T1, &text).await;
+    let used = mo.error().await;
+    mo.table_join("table000000000006", &text).await;
+    let free = mo.error().await;
+    assert_eq!(used, free);
+    assert_eq!(used.0, "full");
+    owner.expect_no("table").await;
+}
+
+/// R19-2 (V6): a member in a timeout passes nothing on to a table, and
+/// cannot sit down at one.
+#[tokio::test]
+async fn verify_r19_2_a_timed_out_member_sends_nothing_to_a_table() {
+    let (_server, mut owner, ready, mut others) = server_with_tables(&["Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mia = others.pop().unwrap();
+    let (o, m) = (owner.id.clone(), mia.id.clone());
+    owner.table_join(T1, &text).await;
+    owner.seated(T1, &[&o]).await;
+    mia.table_join(T1, &text).await;
+    owner.seated(T1, &[&o, &m]).await;
+
+    owner
+        .acted(json!({"k": "timeout", "user": m, "until": db_now() + 3_600_000}))
+        .await;
+    mia.table_send(T1, b"still here").await;
+    assert_eq!(mia.error().await.0, "timed_out");
+    owner.expect_no("table_data").await;
+    mia.table_join(T2, &text).await;
+    assert_eq!(mia.error().await.0, "timed_out");
+}
+
+/// R19-2 (V6, un-ignored by fix-05): a member who is timed out is taken
+/// off the tables they sit at, the others are told, and they receive no
+/// more `table_data`.
+#[tokio::test]
+async fn verify_r19_2_a_timed_out_member_is_taken_off_tables() {
+    let (_server, mut owner, ready, mut others) = server_with_tables(&["Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mia = others.pop().unwrap();
+    let (o, m) = (owner.id.clone(), mia.id.clone());
+    owner.table_join(T1, &text).await;
+    owner.seated(T1, &[&o]).await;
+    mia.table_join(T1, &text).await;
+    owner.seated(T1, &[&o, &m]).await;
+    mia.seated(T1, &[&o, &m]).await;
+
+    owner
+        .acted(json!({"k": "timeout", "user": m, "until": db_now() + 3_600_000}))
+        .await;
+    // Taken off and told; the owner sits there alone.
+    mia.seated(T1, &[]).await;
+    owner.seated(T1, &[&o]).await;
+    mia.table_send(T1, b"x").await;
+    assert_eq!(mia.error().await.0, "timed_out");
+
+    owner.table_send(T1, b"secret move").await;
+    assert_eq!(owner.table_data_from(T1, &o).await, b"secret move");
+    let got = tokio::time::timeout(Duration::from_millis(500), mia.table_data(T1)).await;
+    assert!(
+        got.is_err(),
+        "R19-2: timed-out member still receives table_data: {:?}",
+        got.ok()
+    );
+}
+
+/// R19-2: a timeout the action did not take off a table (one written by
+/// another process, or one that raced it) ends the seat at the member's
+/// next table request.
+#[tokio::test]
+async fn a_timeout_written_elsewhere_ends_the_seat_too() {
+    let (server, mut owner, ready, mut others) = server_with_tables(&["Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mia = others.pop().unwrap();
+    let (o, m) = (owner.id.clone(), mia.id.clone());
+    owner.table_join(T1, &text).await;
+    owner.seated(T1, &[&o]).await;
+    mia.table_join(T1, &text).await;
+    mia.table_join(T2, &text).await;
+    owner.seated(T1, &[&o, &m]).await;
+    mia.seated(T2, &[&m]).await;
+    database(&server)
+        .execute(
+            "UPDATE users SET muted_until = ?2 WHERE id = ?1",
+            rusqlite::params![m, db_now() + 3_600_000],
+        )
+        .unwrap();
+    mia.table_send(T1, b"x").await;
+    // Off both tables at once and told, then refused; the owner is told.
+    mia.seated(T2, &[]).await;
+    assert_eq!(mia.error().await.0, "timed_out");
+    owner.seated(T1, &[&o]).await;
 }
