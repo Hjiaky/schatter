@@ -10067,3 +10067,113 @@ async fn a_member_fills_only_their_share_of_the_room_for_files() {
     let theirs = owner.begin_with(&text, &blob(600_002)).await;
     assert_eq!(theirs["t"], "file_ticket", "{theirs}");
 }
+
+/// Sends `requests` down one connection at once; returns the status of
+/// each answer, in order.
+async fn pipelined(server: &TestServer, requests: &[String]) -> Vec<u16> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut tcp = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    let mut all = String::new();
+    for (n, path) in requests.iter().enumerate() {
+        let close = if n + 1 == requests.len() {
+            "Connection: close\r\n"
+        } else {
+            ""
+        };
+        all.push_str(&format!(
+            "GET {path} HTTP/1.1\r\nHost: localhost\r\n{close}\r\n"
+        ));
+    }
+    let (mut read, mut write) = tcp.split();
+    let writing = async {
+        let _ = write.write_all(all.as_bytes()).await;
+    };
+    let mut response = Vec::new();
+    let reading = tokio::time::timeout(Duration::from_secs(30), read.read_to_end(&mut response));
+    let (_, done) = tokio::join!(writing, reading);
+    assert!(done.is_ok(), "the answers took too long");
+    let text = String::from_utf8_lossy(&response);
+    text.match_indices("HTTP/1.1 ")
+        .filter_map(|(at, _)| text.get(at + 9..at + 12)?.parse().ok())
+        .collect()
+}
+
+#[tokio::test]
+async fn an_address_asks_over_http_only_so_often() {
+    let server = start(&[]).await;
+    let asks: Vec<String> = (0..1500)
+        .map(|_| format!("/api/file/{}", auth::random_hex::<32>()))
+        .collect();
+    let answers = pipelined(&server, &asks).await;
+    let missing = answers.iter().filter(|s| **s == 404).count();
+    let slowed = answers.iter().filter(|s| **s == 429).count();
+    assert_eq!(missing + slowed, answers.len(), "{answers:?}");
+    assert!(missing >= 1024, "{missing} answered");
+    assert!(slowed > 0, "{missing} answered and none slowed");
+    // Another connection from the same address starts with nothing new.
+    let answers = pipelined(&server, &asks[..200]).await;
+    assert!(answers.contains(&429), "{answers:?}");
+    // What is served from memory is not counted.
+    let answers = pipelined(&server, &vec!["/api/info".to_owned(); 50]).await;
+    assert!(answers.iter().all(|s| *s == 200), "{answers:?}");
+}
+
+#[tokio::test]
+async fn a_member_downloads_only_so_often() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let file = blob(1000);
+    let h = owner.upload(&server, &text, &file).await;
+    let sent = owner
+        .send_meta(&text, "downloaddownload1", "", &file_meta(&h, file.len()))
+        .await;
+    assert_eq!(sent["t"], "message", "{sent}");
+    let key_of = |ready: &Value| ready["file_key"].as_str().unwrap().to_owned();
+    let (_o, r) = again(&server, &owner.key.clone(), "Olivia").await;
+    let owner_key = key_of(&r);
+    let mia = others.pop().unwrap();
+    let (_m, r) = again(&server, &mia.key, "Mia").await;
+    let mia_key = key_of(&r);
+
+    let asks = vec![get_file(&h, "a.bin", &owner_key); 400];
+    let answers = pipelined(&server, &asks).await;
+    let served = answers.iter().filter(|s| **s == 200).count();
+    assert!(served >= 240, "{served} served");
+    assert!(answers.contains(&429), "{served} served and none slowed");
+    // Someone else's downloads are their own.
+    let answers = pipelined(&server, &[get_file(&h, "a.bin", &mia_key)]).await;
+    assert_eq!(answers, [200]);
+}
+
+#[tokio::test]
+async fn http2_is_not_spoken() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let server = start(&[]).await;
+    let mut tcp = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    let mut hello = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+    // An empty SETTINGS frame, as every HTTP/2 client sends next.
+    hello.extend([0, 0, 0, 4, 0, 0, 0, 0, 0]);
+    tcp.write_all(&hello).await.unwrap();
+    let mut answer = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(5), tcp.read_to_end(&mut answer)).await;
+    assert!(read.is_ok(), "the connection was kept open");
+    let settings = answer.len() >= 4 && answer[..3] == [0, 0, answer[2]] && answer[3] == 4;
+    assert!(
+        !settings,
+        "answered with HTTP/2: {:?}",
+        &answer[..answer.len().min(16)]
+    );
+    // HTTP/1.1, and the WebSocket over it, still are.
+    assert!(knock(&server).await.starts_with("HTTP/1.1 200"));
+    let (_owner, ready) = Client::connect(
+        &server,
+        new_key(),
+        Join {
+            name: "Olivia",
+            claim: Some(&server.claim),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(ready["t"], "ready");
+}

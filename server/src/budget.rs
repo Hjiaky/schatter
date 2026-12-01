@@ -77,6 +77,29 @@ impl TokenBucket {
         }
     }
 
+    /// Waits until `n` tokens are there and takes them. More than the
+    /// bucket holds is taken as all of it.
+    pub async fn acquire_n(&self, n: f64) {
+        let n = if n >= 0.0 { n.min(self.capacity) } else { 0.0 };
+        loop {
+            let wait = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let tokens = self.refilled(&mut state, Instant::now());
+                if n <= tokens {
+                    state.0 -= n;
+                    return;
+                }
+                if self.per_second > 0.0 {
+                    Duration::try_from_secs_f64((n - tokens) / self.per_second)
+                        .unwrap_or(Duration::MAX)
+                } else {
+                    Duration::MAX
+                }
+            };
+            tokio::time::sleep(wait.min(Duration::from_secs(3600))).await;
+        }
+    }
+
     /// Whether nothing of it is used up right now.
     fn is_full(&self) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -130,6 +153,12 @@ pub struct Budgets {
     /// Connections opened. Each one costs a full `ready`, and the first and
     /// the last tell everyone that the member came or went.
     pub logins: TokenBucket,
+    /// Downloads of files (`/f/…`) with the member's key: each asks the
+    /// database who may see the file and opens it ...
+    pub downloads: TokenBucket,
+    /// ... and sends its bytes, counted as they are asked for (a range
+    /// counts what it covers).
+    pub download_bytes: TokenBucket,
     /// Held by whichever of the member's connections is waiting for its
     /// turn or having it: a member stands in the line once, however many
     /// connections they send from. Everyone else then waits behind as many
@@ -181,6 +210,12 @@ impl Budgets {
             // A browser restoring its tabs, or a bad link: twenty at once,
             // then one every two seconds. The client backs off by itself.
             logins: TokenBucket::new(20.0, 0.5),
+            // A few pages of history with a picture in every message, then
+            // twenty a second: scrolling, not fetching in a loop.
+            downloads: TokenBucket::new(240.0, 20.0),
+            // 512 MB at once (twenty of the largest files), then 2 MB a
+            // second, about 7 GB an hour.
+            download_bytes: TokenBucket::new(512.0 * 1024.0 * 1024.0, 2.0 * 1024.0 * 1024.0),
             line: tokio::sync::Mutex::new(()),
         }
     }
@@ -206,6 +241,8 @@ impl Budgets {
             &self.table_bytes,
             &self.cases,
             &self.logins,
+            &self.downloads,
+            &self.download_bytes,
         ]
         .iter()
         .all(|b| b.is_full())
@@ -269,6 +306,20 @@ mod tests {
         let bucket = TokenBucket::new(1.0, 1e-30);
         assert!(bucket.take());
         assert_eq!(bucket.try_take(), Err(Duration::MAX));
+    }
+
+    #[tokio::test]
+    async fn bytes_are_waited_for() {
+        let bucket = TokenBucket::new(100.0, 1000.0);
+        let started = std::time::Instant::now();
+        bucket.acquire_n(100.0).await;
+        // Fifty milliseconds for the next fifty; more than it holds is all
+        // of it, and what is no number is nothing.
+        bucket.acquire_n(50.0).await;
+        assert!(started.elapsed() >= Duration::from_millis(45));
+        bucket.acquire_n(f64::NAN).await;
+        bucket.acquire_n(1e12).await;
+        assert!(started.elapsed() >= Duration::from_millis(140));
     }
 
     #[test]

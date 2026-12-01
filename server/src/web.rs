@@ -43,9 +43,15 @@ const CLIENT_MISSING: &str = "<!doctype html><meta charset=utf-8><title>Schatter
     and rebuild the server.</p>";
 
 pub fn router(app: Arc<App>) -> Router {
-    Router::new()
-        .route("/ws", get(ws_upgrade))
-        .route("/api/info", get(info))
+    // What asks the database, the disk or a lock is counted per address,
+    // however many connections it comes over and however many requests
+    // each carries. What is served from memory (the app, `/api/info`) and
+    // the WebSocket (which has limits of its own) are not.
+    let requests = Arc::new(crate::limits::Requests::new(
+        crate::limits::REQUESTS_AT_ONCE,
+        crate::limits::REQUESTS_PER_SECOND,
+    ));
+    let costly = Router::new()
         .route("/api/avatar/{hash}", get(avatar))
         .route("/api/file/{hash}", get(avatar))
         .route("/f/{hash}/{name}", get(download))
@@ -56,8 +62,51 @@ pub fn router(app: Arc<App>) -> Router {
             // The size of a piece is held to where it is read (`upload`).
             put(upload).options(upload_options),
         )
+        .route_layer(axum::middleware::from_fn_with_state(
+            (app.clone(), requests),
+            counted,
+        ));
+    Router::new()
+        .route("/ws", get(ws_upgrade))
+        .route("/api/info", get(info))
+        .merge(costly)
         .fallback(static_file)
         .with_state(app)
+}
+
+/// Too many requests: said so that a page from another address can read
+/// it, as it can read the answer it asked for.
+fn too_many() -> Response {
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        [
+            (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+            (header::RETRY_AFTER, "1"),
+        ],
+    )
+        .into_response()
+}
+
+/// Counts a request against its address (see [`router`]). Behind a proxy
+/// that the server is not told to trust, every request comes from the
+/// proxy: there is no address to count, as for connections (the server
+/// warns of it at start).
+async fn counted(
+    State((app, requests)): State<(Arc<App>, Arc<crate::limits::Requests>)>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let from = match (app.cfg.trust_proxy, app.cfg.behind_proxy()) {
+        // Without the header, counted as whoever sent it, as at `/ws`.
+        (true, _) => Some(forwarded_ip(request.headers()).unwrap_or(peer.ip().to_canonical())),
+        (false, true) => None,
+        (false, false) => Some(peer.ip().to_canonical()),
+    };
+    if from.is_some_and(|ip| !requests.allow(ip)) {
+        return too_many();
+    }
+    next.run(request).await
 }
 
 /// The client address a trusted reverse proxy reports: the last entry of
@@ -262,6 +311,12 @@ async fn download(
     let Some(member) = app.key_owner(&k) else {
         return not_found();
     };
+    // Each download is paid for by the member whose key it is: how often
+    // they ask, and below, the bytes they are sent.
+    let budgets = app.budgets(&member.id);
+    if !budgets.downloads.take() {
+        return too_many();
+    }
     let may = app
         .db
         .channels_of_blob(&hash)
@@ -280,23 +335,27 @@ async fn download(
         return not_found();
     }
     // Chunks read from disk as the client takes them; never the whole file.
+    // Each waits for its bytes in the member's budget: a member who keeps
+    // fetching is slowed down, and a large file still arrives whole.
     let body = axum::body::Body::from_stream(futures_util::stream::unfold(
-        (file, len),
-        |(mut file, left)| async move {
+        (file, len, budgets),
+        |(mut file, left, budgets)| async move {
             if left == 0 {
                 return None;
             }
-            let mut buf = vec![0; left.min(64 * 1024) as usize];
+            let chunk = left.min(64 * 1024);
+            budgets.download_bytes.acquire_n(chunk as f64).await;
+            let mut buf = vec![0; chunk as usize];
             match file.read(&mut buf).await {
                 Ok(0) => None,
                 Ok(n) => {
                     buf.truncate(n);
                     Some((
                         Ok::<_, std::io::Error>(Bytes::from(buf)),
-                        (file, left - n as u64),
+                        (file, left - n as u64, budgets),
                     ))
                 }
-                Err(e) => Some((Err(e), (file, 0))),
+                Err(e) => Some((Err(e), (file, 0, budgets))),
             }
         },
     ));

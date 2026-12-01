@@ -32,6 +32,15 @@ const FIRST_BYTE: Duration = Duration::from_secs(10);
 /// connections ever reach it.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How an HTTP/2 connection starts (`PRI * HTTP/2.0…`). HTTP/1.1 has no
+/// method `PRI`, so these four bytes at the start are HTTP/2 and nothing
+/// else. The server speaks HTTP/1.1 only, and the builder's own switch for
+/// that does not hold where upgrades (the WebSocket) are served: a
+/// connection that starts like this is closed here instead.
+const HTTP2_START: &[u8; 4] = b"PRI ";
+/// [`Guarded::start`] once the connection is known not to be HTTP/2.
+const NOT_HTTP2: u8 = u8::MAX;
+
 pub struct Limits {
     total: Arc<Semaphore>,
     /// `None`: no per-address limit (behind a reverse proxy every
@@ -98,6 +107,79 @@ impl Arrivals {
             return false;
         }
         self.left.insert(from, (left - 1.0, now));
+        true
+    }
+}
+
+/// HTTP requests one address may make, over all its connections: a limit
+/// on connections is none on the requests sent down each of them, and
+/// keep-alive lets one connection ask without end. Only for the requests
+/// that ask the database, the disk or a lock (`web.rs`).
+pub struct Requests {
+    at_once: f64,
+    per_second: f64,
+    state: Mutex<RequestsLeft>,
+}
+
+struct RequestsLeft {
+    /// What each address has left and when that was counted. An address
+    /// that has everything left is not kept.
+    left: HashMap<IpAddr, (f64, std::time::Instant)>,
+    swept: std::time::Instant,
+}
+
+/// A page with a picture of everyone on a large server, or a whole office
+/// behind one address opening it at once; then a hundred and twenty-eight
+/// a second. One connection alone used to be answered thousands of times a
+/// second.
+pub const REQUESTS_AT_ONCE: f64 = 1024.0;
+pub const REQUESTS_PER_SECOND: f64 = 128.0;
+/// Addresses counted at once. Past that, an address not counted yet is
+/// refused until some are full again and forgotten: the map has an end.
+const REQUEST_ADDRESSES: usize = 100_000;
+
+impl Requests {
+    pub fn new(at_once: f64, per_second: f64) -> Self {
+        Self {
+            at_once,
+            per_second,
+            state: Mutex::new(RequestsLeft {
+                left: HashMap::new(),
+                swept: std::time::Instant::now(),
+            }),
+        }
+    }
+
+    /// Whether `from` may make one more request now; counts it if so.
+    pub fn allow(&self, from: IpAddr) -> bool {
+        self.allow_at(group(from), std::time::Instant::now())
+    }
+
+    fn refilled(&self, (left, at): (f64, std::time::Instant), now: std::time::Instant) -> f64 {
+        let since = now.saturating_duration_since(at).as_secs_f64();
+        (left + since * self.per_second).min(self.at_once)
+    }
+
+    fn allow_at(&self, from: IpAddr, now: std::time::Instant) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let full = state.left.len() >= REQUEST_ADDRESSES;
+        if full || now.saturating_duration_since(state.swept) >= Duration::from_secs(10) {
+            state.swept = now;
+            let entries = std::mem::take(&mut state.left);
+            state.left = entries
+                .into_iter()
+                .filter(|(_, entry)| self.refilled(*entry, now) < self.at_once)
+                .collect();
+        }
+        let entry = state.left.get(&from).copied();
+        if entry.is_none() && state.left.len() >= REQUEST_ADDRESSES {
+            return false;
+        }
+        let left = entry.map_or(self.at_once, |entry| self.refilled(entry, now));
+        if left < 1.0 {
+            return false;
+        }
+        state.left.insert(from, (left - 1.0, now));
         true
     }
 }
@@ -200,6 +282,7 @@ where
                 Guarded {
                     inner: stream,
                     idle: Box::pin(tokio::time::sleep(FIRST_BYTE)),
+                    start: 0,
                     _admission: admission,
                 },
                 service,
@@ -213,6 +296,8 @@ where
 pub struct Guarded<T> {
     inner: T,
     idle: Pin<Box<Sleep>>,
+    /// How many bytes of [`HTTP2_START`] the connection began with so far.
+    start: u8,
     _admission: Admission,
 }
 
@@ -228,6 +313,22 @@ impl<T: AsyncRead + Unpin> AsyncRead for Guarded<T> {
             Poll::Ready(Ok(())) => {
                 if buf.filled().len() > before {
                     this.idle.as_mut().reset(Instant::now() + IDLE_TIMEOUT);
+                }
+                for &byte in &buf.filled()[before..] {
+                    let Some(&expected) = HTTP2_START.get(usize::from(this.start)) else {
+                        break;
+                    };
+                    if byte != expected {
+                        this.start = NOT_HTTP2;
+                        break;
+                    }
+                    this.start += 1;
+                    if usize::from(this.start) == HTTP2_START.len() {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "HTTP/2 is not served",
+                        )));
+                    }
                 }
                 Poll::Ready(Ok(()))
             }
@@ -316,8 +417,35 @@ mod tests {
         Guarded {
             inner: stream,
             idle: Box::pin(tokio::time::sleep(IDLE_TIMEOUT)),
+            start: 0,
             _admission: limits.admit("10.0.0.1".parse().unwrap()).unwrap(),
         }
+    }
+
+    // fix-01: HTTP/1.1 only
+    #[tokio::test]
+    async fn a_connection_that_starts_as_http2_is_closed() {
+        // In pieces, as a network may deliver it.
+        let (ours, mut theirs) = duplex(256);
+        let mut conn = guarded(ours).await;
+        theirs.write_all(b"PR").await.unwrap();
+        let mut buf = [0; 64];
+        assert_eq!(conn.read(&mut buf).await.unwrap(), 2);
+        theirs
+            .write_all(b"I * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+            .await
+            .unwrap();
+        let err = conn.read(&mut buf).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        // HTTP/1.1 goes through, whatever comes later in it.
+        let (ours, mut theirs) = duplex(256);
+        let mut conn = guarded(ours).await;
+        let request = b"PUT /PRI HTTP/1.1\r\n\r\nPRI * HTTP/2.0";
+        theirs.write_all(request).await.unwrap();
+        let mut got = vec![0; request.len()];
+        conn.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, request);
     }
 
     #[tokio::test(start_paused = true)]
@@ -365,6 +493,30 @@ mod tests {
         let mut byte = [0];
         let err = conn.read(&mut byte).await.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn an_address_asks_only_so_often_however_it_connects() {
+        let requests = Requests::new(10.0, 5.0);
+        let start = std::time::Instant::now();
+        let a: IpAddr = "10.0.0.1".parse().unwrap();
+        let b: IpAddr = "2001:db8:1:2::1".parse().unwrap();
+        for _ in 0..10 {
+            assert!(requests.allow_at(group(a), start));
+        }
+        assert!(!requests.allow_at(group(a), start));
+        // Another address has its own; an IPv6 network is one address.
+        for n in 0..10 {
+            let ip: IpAddr = format!("2001:db8:1:2::{n:x}").parse().unwrap();
+            assert!(requests.allow_at(group(ip), start));
+        }
+        assert!(!requests.allow_at(group(b), start));
+        // Five a second come back.
+        assert!(!requests.allow_at(group(a), start + Duration::from_millis(150)));
+        assert!(requests.allow_at(group(a), start + Duration::from_millis(250)));
+        // Who has everything left again is forgotten.
+        assert!(requests.allow_at(group(a), start + Duration::from_secs(60)));
+        assert_eq!(requests.state.lock().unwrap().left.len(), 1);
     }
 
     #[test]
