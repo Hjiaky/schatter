@@ -271,11 +271,15 @@ sender                     server                          everyone here now
   (by author and id, for as long as it would count as of now), and for no
   longer than until then: the server holds the signed message meanwhile and
   could hand it out again.
-- Files follow in pieces of at most 192 kB, at most 8 MB in all, in order.
+- Files follow in pieces of 192 kB (the last of a file as short as it
+  is: in pieces of a byte, a small file would be a frame to everyone for
+  every byte), at most 8 MB in all, in order.
   The server hashes each file as it passes and passes on each piece to those
   of the recipients who still may see the channel; the next piece waits for
   `eph_ack`, which comes once every recipient has less than 1 MB unread, or
-  after 15 seconds, when those still behind are left out (`eph_end`
+  after 15 seconds, when those still behind are left out; a connection
+  with 4 MB unread, half of what ends one, is sent no further piece of
+  any transfer, however many senders there are (`eph_end`
   `behind`). A transfer ends with its sender's connection, with a cancel
   (`eph_cancel`), after 30 seconds without a piece, after 15 minutes, when
   the bytes are not those signed, and when nobody is left to receive it. In
@@ -511,14 +515,16 @@ server → cases {cases, add?, drop?, gained?, by?}
   is the client's alone (`client/src/lib/skin.ts`); no name of a tier is
   in the database, in a frame or in the server. What everyone is told of
   a worn item is `skin {tier, seed, heat}`, without the id.
-- **Who earns.** The members of one group, which the owner names
-  (`cases_group` in `ready`, meta `cases_group`); no group, nobody. A
-  group that is deleted takes the setting along. Separately the owner
+- **Who earns.** Whoever has the role `regular` or a higher one; a
+  moderator gives and takes that role (see [Roles](#roles)). Before the
+  role there was a group the owner named (`cases_group` in `ready`, meta
+  `cases_group`): it is still set, sent and logged, and decides nothing.
+  A group that is deleted takes the setting along. Separately the owner
   switches cases off and on: `features` lists `cases` while they are on
   and `cases_switch` always, so a client learns of the switch from the
   `server` frame, as with tables. Off, nothing is earned, opened or
   given; what people hold and wear stays, and they still choose what to
-  wear and what to throw away. A new server has cases on and no group.
+  wear and what to throw away. A new server has cases on.
 - **Earning** is counted by the server and by nothing else (`cases.rs`,
   `App::cases_tick`): every 20 seconds it looks who is in which voice
   channel, and whoever counted at the last look and still does is
@@ -1103,10 +1109,21 @@ It holds to the rules of the core, with these ends of its own:
 
 ## Roles
 
-`owner` > `admin` > `mod` > `member`, and one rule for all of them: whoever
-acts on a person by their role acts only on someone below them.
+`owner` > `admin` > `mod` > `regular` > `member`, and one rule for all of
+them: whoever acts on a person by their role acts only on someone below
+them.
 
-- A **moderator** times people out, kicks and bans them, lifts bans, mutes
+- A **member** is whoever joined: a guest, as the web client lists them,
+  folded away at the end of its member list.
+- A **regular** ("Mitglied") is a member someone vouched for. The role
+  gives no authority; it is what earns cases (see
+  [Cards and cases](#cards-and-cases)). The feature `regular` says that a
+  server has it. A client that reads roles strictly has to read one it
+  does not know as the lowest: the Rust core from before this role could
+  not read a `ready` that named it.
+
+- A **moderator** makes members regulars and regulars members again,
+  times people out, kicks and bans them, lifts bans, mutes
   and disconnects them in voice, lists and revokes invites, and reads the
   audit log as far as it is about people or about channels the moderator can
   see. By default moderators also delete other people's messages, sort and
@@ -1118,7 +1135,8 @@ acts on a person by their role acts only on someone below them.
 - The **owner** also renames the server, sets its picture, decides whether
   members may create invites and how many sounds of their own each role may
   keep, appoints admins, switches cases on and off, names the group that
-  earns them, gives cases away, and can hand the server over.
+  earns them (which decides nothing since the role `regular` does), gives
+  cases away, and can hand the server over.
 
 Who creates invites is a setting of the server: moderators and above, or
 every member. What a member may do in one channel is not a role but a list
@@ -1200,6 +1218,10 @@ What the rules above amount to today:
   seconds, TLS handshakes within 10, a piece of an upload within two
   minutes, and a connection is closed after 60 seconds in which the client
   neither sent anything nor took anything it was sent. HTTP/1.1 only.
+  A connection that is kept open can ask over HTTP as often as it likes,
+  and what it asks for needs no login, so requests are counted by address
+  as well: 1200 at once and as many again each minute, a page that loads
+  a picture for every member it shows included.
 - **One at a time.** A request is checked against the database and then
   changes it, and so is a login. The server deals with one of them at a
   time, from the first check to the last write, so that what was checked
@@ -1221,14 +1243,28 @@ What the rules above amount to today:
   lists, the audit log. The budgets are the member's (`budget.rs`): their
   connections, at most 8, share them, and a new connection starts with what
   the last one left. Connecting has a budget too, because every arrival is
-  sent the whole server and told to everyone.
+  sent the whole server and told to everyone; and so has being let in by
+  a key that is no member (three times, then once in twenty minutes),
+  because each time is told to everyone and logged with the leaving
+  before it. Someone the server removed keeps their connections until
+  what was queued for them is written, and those count as nobody's being
+  here: whoever comes back meanwhile is announced like anyone who comes.
+- **Nothing twice.** What asks for what is so already (a name, a picture,
+  a group, a list, a timeout to the same time, a read mark that does not
+  move) is confirmed to whoever asked and neither passed on nor logged.
 - **Sizes and ranges.** A frame is at most 354 kB. Every time a client names
   lies between 1970 and the last date a browser can show, so a signature the
   server accepted is one every client can check. A member blocks at most
   1000 people and holds at most 50 invites that still work (a moderator
   1000); the lists of invites and of bans show the newest 1000. A server has
   at most 500 channels and 250 groups, a member is in at most 50 groups, a
-  voice channel holds 50 people. Names of people, channels and groups hold
+  voice channel holds 50 people. The list of who reacted to a message
+  shows 2000 and says when there are more. A thumbnail is at most 64 kB
+  and 1024 pixels a side, as its file states it (PNG, JPEG, GIF, WebP;
+  one that states no size is none), since everyone who sees the message
+  is shown it unasked; of a GIF, as a picture or a card too, every
+  picture in the file is held to the screen its header names, a thousand
+  of them at most. Names of people, channels and groups hold
   nothing invisible; topics, reasons and file names nothing that turns the
   text around (they keep what belongs to writing: joiners, soft hyphens).
 - **Text.** The budget for messages is per second, which says nothing about
@@ -1391,8 +1427,11 @@ and are smaller, or would need a change of design:
 6. `ready` lists every member, and what changes what someone may see sends
    it again to everyone online. Fine for hundreds, not for tens of thousands.
 7. The audit log only grows: by at most one entry a second for each
-   moderator, which is slow and signed, but without an end. It is kept
-   whole on purpose, because a log with holes proves less.
+   moderator, which is slow and signed, but without an end; and by a
+   member's leaving, which is free so that nobody is held on a server,
+   as often as they are let in again: three times, then once in twenty
+   minutes. It is kept whole on purpose, because a log with holes proves
+   less.
 8. The limit on new connections counts addresses. Behind a reverse proxy
    without `--trust-proxy` there is one address, the proxy's, and the limit
    is off; the proxy has to do it. With `--trust-proxy` the server believes
@@ -1410,7 +1449,7 @@ and are smaller, or would need a change of design:
     server in their name, which all take the key. The server warns at
     start.
 11. A member's download key is one for all files, sits in every file
-    address, and lasts as long as they are connected. Whoever is given one
+    address, and lasts as long as they are connected and ten minutes more. Whoever is given one
     address, or reads it in a proxy's log, can fetch what that member can.
     A key per file that expires would end that.
 12. Requests take turns, so everyone waits for those ahead. Measured on
