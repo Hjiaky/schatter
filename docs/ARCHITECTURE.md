@@ -962,7 +962,9 @@ versions the server does not (`native/README.md`). It runs on Linux
 - **Screens.** Video is H.264 only, both ways, with OpenH264: the client
   says so when it joins, and the server tells whoever shares in another
   codec to change (`screen_codecs`). Up to four screens are watched at
-  once; each has a decoder thread of its own; frames it cannot keep up
+  once; each has a decoder thread of its own, counted for as long as it
+  runs and gone with its track, so that screens which come and go start
+  no more of them; frames it cannot keep up
   with are dropped before it, and a frame that does not decode asks the
   sharer for a whole picture, once a second at most. Before OpenH264 sees
   a frame, its NAL units are checked and a stream that announces a picture
@@ -983,8 +985,15 @@ versions the server does not (`native/README.md`). It runs on Linux
   file named in a message is checked against the SHA-256 its author signed
   before it is shown or saved. A picture is decoded off the window's
   thread, no larger than 8192 pixels a side and 256 MB while decoding, and
-  made no larger than it is drawn; the window keeps 400 at most. Uploads
-  go in pieces against a ticket, two at a time and 64 at most, and resume
+  made no larger than it is drawn; only PNG, JPEG, GIF and WebP reach a
+  decoder, whatever else the library could read. The window keeps 400 at
+  most and 256 MB of them: past that, whole pictures go first and are
+  fetched again when opened, then the oldest thumbnails, which stay
+  blank; avatars are not let go for room. A file's name is shown as it
+  would be saved, with nothing in it that turns its ending around.
+  Uploads go in pieces against a ticket, which is taken once for each
+  part and only from the server the upload goes to, two at a time and 64
+  at most, and resume
   where the server says they stopped; a photo loses where it was taken
   (JPEG APP1/APP13 but its orientation, PNG text) if the setting says so.
 - **Sounds of the soundboard** (`sounds.rs`) are anyone's files: at most
@@ -1525,8 +1534,7 @@ and are smaller, or would need a change of design:
     waste on one who then falls behind.
 20. A poke is signed but not bound to a time: a server can pass one on
     again later. The web client rings once for an id while the page is
-    open; after a reload it would ring again. The native client receives
-    pokes (the core checks them) but does not show them or send any yet.
+    open; after a reload it would ring again.
 21. Tables (see [Tables](#tables)), checked against the rules above, leave
     these open. Every relayed frame waits for the server's one turn like
     any request, so a full table adds to gap 12 (10 frames a second per
@@ -1575,9 +1583,7 @@ and are smaller, or would need a change of design:
 24. Cards and cases (see [Cards and cases](#cards-and-cases)) leave these
     open. The native client shows none of it: no uploaded picture, no
     item, no cases; the core reads the frames and the program ignores
-    them. The web client has the connection's state and methods and no
-    screen yet (the card and the pictures are a prototype on the
-    specimen page). There is no trading and no giving an item to someone
+    them. There is no trading and no giving an item to someone
     else. Earning asks only that two members are in one voice channel:
     two idle connections of two people, or one person with two
     identities who are both members, earn as well as a conversation
@@ -1610,46 +1616,68 @@ and are smaller, or would need a change of design:
     `features`, asks for nothing.
 
 25. Found when every part was read against these rules (December 2026),
-    by reading and not by attacking, and open since. In the server:
-    someone who leaves or is removed on one connection and logs in on a
-    second that was waiting is a member again without anyone being told,
-    because being announced hangs on having had no connection and the one
-    that is closing still counts. The role `regular` is sent to every
-    client and no feature names it, so a Rust core from before it cannot
-    read `ready`; `cases_group` is still set, logged and sent and decides
-    nothing; and the sections on roles and on cases describe the rule
-    before it. A change that changes nothing is still passed on for
-    `set_avatar`, `set_name`, `set_icon`, `sound_update`, `acl_set`,
-    `group_update` and a timeout to the same time. Leaving is free and
-    coming back costs a login, so a member with a reusable invite writes
-    audit entries at the pace of logins. The owner's `set_icon` and the
-    sound slots are neither signed nor logged. The list of who reacted to
-    a message has no end. A piece of an ephemeral file may be one byte, so
-    far more is passed on than the declared size paid for; senders who
-    act together can fill a recipient's queue past what ends a
-    connection; and one slow recipient holds a transfer back for all. A
-    thumbnail is held to 64 kB and to being a picture, not to a size in
-    pixels, and of a GIF only the screen it declares is measured. Requests
-    over HTTP that need no login have no budget, and downloads none per
-    member. In the Rust core: what is kept is bounded by count and not by
-    bytes, so names and texts of megabytes are kept as they come; and the
-    time of a message's first writing is not checked once it was edited.
-    In the web client: a file that is downloaded, played or opened is not
-    held against its signed hash (pictures are); a name is not bound to a
-    key, and two members may bear the same; nothing bounds what a server
-    sends, and formatting a text takes time with the square of its
-    length. In the desktop app: no fuses are set, the packaged app obeys
-    `SCHATTER_CLIENT`, and a server over `http://` is taken. In the native
-    client: a ticket for an upload sent again starts the upload again; a
-    thread that decodes can outlive its track; a file name may hold
-    characters that turn its ending around; a server can start the
-    capture of the screen over and over; formatting is quadratic there
-    too. Around the code: nothing ran these checks on a push until
-    `.github/workflows/ci.yml`; no lint holds the code to the rules; the
-    native client's lockfile lags behind in rustls and tokio with no way
-    written down for security updates to get in; no tool asks an advisory
-    database; and more than half the kinds of frame have no case in
-    `core/tests/hostile.rs`.
+    by reading and not by attacking. Most of it was closed then; this is
+    what stayed open.
+
+    In the server: the owner's `set_icon` and the sound slots are neither
+    signed nor logged, like the rest of what gap 10 names. One slow
+    recipient who stays just behind holds an ephemeral transfer to about
+    13 kB a second for everyone: a limit on that would cut off honest slow
+    links first. That a connection with 4 MB unread is sent no further
+    piece is tested by nothing. Downloads have no budget per member. Of a
+    WebP thumbnail the size its header states is read, not what its
+    picture data says. `cases_group` is still set, logged and sent and
+    decides nothing. A thread of the voice engine indexes its lists by
+    numbers it counted itself; no lint holds it to checked access.
+
+    In the Rust core: what is kept is held to a size per member, channel
+    and message, not to a sum, so a server that fills every count with the
+    largest of each still has gigabytes kept. The time of a message's
+    first writing is not checked once it was edited. An ephemeral message
+    is passed on once by a session, and a program that connects again
+    without remembering shows it again. A channel a server lists under the
+    id of a conversation it does not list is taken as a channel.
+
+    In the web client: the address of a file is still the link behind its
+    tile, so opening it in another tab or saving the link fetches what
+    was not held against the signed hash, as does a file over 64 MB and
+    everything in the file browser, whose list is the server's word. Two
+    who bear one name are told apart in the member list and above
+    messages, not in notifications, mentions, reply previews, voice or
+    pokes, and look-alike letters of different scripts are not caught. A
+    log grows with what its reader pages back through, and what is kept
+    is bounded by count, not by bytes.
+
+    In the desktop app: none of what was changed there has run, for want
+    of an Electron binary where it was written: the fuses, the check of
+    who sent a message to the main process (should the page's address not
+    be set yet when the bridge asks for the version, the app's own check
+    fails on `bridge`), and that a packaged app ignores `--auto` and
+    `SCHATTER_CLIENT`. `npm run check` in `desktop/` says. The check of
+    the packed archive does nothing on Linux. Addresses of one link only
+    (169.254/16, fe80::/10) count as not one's own, so a server there is
+    not reached over `http://`. The build tools carry six advisories of
+    moderate weight (`minimatch` under `electron-builder`), none in what
+    is shipped.
+
+    In the native client: its lockfile holds `rustls` 0.23.33,
+    `rustls-webpki` 0.103.7, `bytes` 1.10.1 and `curve25519-dalek` 5.0.0,
+    each with advisories that later versions close (four, five, one and
+    one), because nothing is to be updated there at once; the way in is
+    one crate at a time (`cargo update -p rustls --precise 0.23.46`, and
+    so on), then the checks. The parts of `e2e.sh` and `interop.sh` that
+    need a display did not run after the changes of that month, so
+    sharing, watching and uploading were not tried in the running
+    program. A screen the server takes away is known by a rule that was
+    tested alone, not through a call. The whole log is read for marks on
+    every rebuild, in the length of its text now. With more than 400
+    pictures in a log, or 256 MB of them, the oldest are fetched again
+    or stay blank.
+
+    Around the code: `.github/workflows/ci.yml` has not run yet. No tool
+    in it asks an advisory database; the lockfiles were held against
+    RustSec's by hand once. Fuzzing is from a fixed seed. More than half
+    the kinds of frame have no case in `core/tests/hostile.rs`.
 
 ## Encryption
 
