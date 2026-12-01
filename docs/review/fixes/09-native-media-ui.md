@@ -217,39 +217,40 @@ Test: `ui::tests::a_name_of_any_length_is_shown_cut`, with a name of
 to a core session.
 
 ### R15-11, R23-3, R23-5..R23-8: links that mislead; rules that differ from the web (info/low)
-**Fixed (native side)** in `3c09bd2`.
-- An address ends at direction overrides, embeddings, isolates and marks,
-  at zero-width characters (U+200B–U+200F, U+2060, U+061C, U+FEFF), and at
-  controls. So `…/report‮fdp.exe` links only up to the override.
-- A link is drawn between LRI and PDI (isolated, left to right), and these
-  are not copied. An override before a link cannot turn it around.
-- An address needs a host that a URL parser accepts. `http://[`,
-  `http://‮x` and `http://x:port` are text, as on the web.
-- A host with characters beyond ASCII is shown in Punycode
-  (`https://аpple.com` becomes `https://xn--pple-43d.com`). This uses
-  RFC 3492, written in `markup.rs`, with no new dependency.
-- R23-7: whitespace is JavaScript's `\s`: U+FEFF counts as whitespace and
-  U+0085 does not.
-- R23-8: an address is skipped whole at a word start even when it is no
-  link (`http://*****` is text), and only there (`nhttp://x*|*` has an
-  italic `|`).
-- R23-6: native keeps its Unicode word start. The review's suggested fix
-  is on the web side (`(?<![\p{L}\p{N}_])` in place of `\b`).
+**Fixed (native side)** in `3c09bd2`. Aligned with fix-11's "Rules shared
+with native" (`claude/fix-11-web-render-desktop`) in a later commit, so
+both clients read a message the same way:
+1. Whitespace is Unicode's White_Space (`char::is_whitespace`): U+0085 is
+   whitespace, U+FEFF is not.
+2. A word starts after anything that is not a letter or digit of any
+   script, or `_` (unchanged).
+3. An address is `http(s)://` up to whitespace, one of `` <>"'` ``, or a
+   direction control (U+061C, U+200E, U+200F, U+202A–202E, U+2066–2069).
+   Trailing `.,;:!?)]}*|` is dropped, and something other than punctuation
+   must follow the scheme. So `…/report‮fdp.exe` links only up to the
+   override.
+4. An address is skipped whole (its marks do not count) exactly where it is
+   one: at a word start, and by rule 3. In `linked` an address that is no
+   link is skipped whole too. `http://*****` is not an address, so its
+   marks count; `nhttp://x*|*` has an italic `|`.
+5. At most 100 formatted pieces (`MAX_PIECES`) per message, counted across
+   blocks in order, a mark before what it holds. Code blocks do not count.
+   After that the rest is text.
+6. The parse is linear (R15-3 above).
+7. A link is drawn between LRI and PDI (isolated, left to right), and these
+   are not copied. A host with characters beyond ASCII is shown in Punycode
+   (RFC 3492, written in `markup.rs`, with no new dependency).
 
-Tests: `markup::tests::a_link_cannot_be_turned_around_nor_pass_for_another_host`
-and `links_are_found_as_the_web_client_finds_them`.
+Natively, an address must also have a host a URL parser takes (`host_ok`):
+`http://[` and `http://x:port` are text, close to the web's `new URL`. A
+link opens `markup::target(url)`, which also writes controls as `%xx`.
+
+Tests: `markup::tests::a_link_cannot_be_turned_around_nor_pass_for_another_host`,
+`links_are_found_as_the_web_client_finds_them` and
+`a_message_makes_at_most_a_hundred_pieces`.
 
 **Decision taken (conservative):** userinfo (`https://bank.example@evil.example/`)
-is still made a link, as on the web. Showing the Punycode host is done, but
-underlining only the host is not.
-
-**For the web session:** R23-3/R23-5/R23-7 still differ until the web
-client:
-- ends an address at the same characters, and
-- isolates links (`<a dir="ltr">`).
-
-Native now follows JavaScript's whitespace, so the web should not switch to
-Rust's.
+is still made a link, as on the web. Underlining only the host is not done.
 
 ### R15-12: Known gap 20 is out of date (info)
 **Docs only.** See below.

@@ -32,30 +32,29 @@ const MAX_DEPTH: usize = 8;
 
 const MARKS: [(&str, u8); 3] = [("**", b'b'), ("||", b's'), ("*", b'i')];
 
-/// Whitespace as the web client's `\s` reads it (JavaScript): Unicode's
-/// White_Space without U+0085, and U+FEFF. One class for marks, addresses
-/// and fences, so that both clients read a message the same way.
+/// Whitespace as both clients count it (`client/src/lib/markup.ts`):
+/// Unicode's White_Space. One class for marks, addresses and fences.
 fn space(c: char) -> bool {
-    (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
+    c.is_whitespace()
 }
 
 fn is_space(c: Option<char>) -> bool {
     c.is_none_or(space)
 }
 
-/// What could turn an address's text around or hide part of it: direction
-/// overrides, embeddings, isolates and marks, and what has no width.
-fn deceptive(c: char) -> bool {
+/// What changes the direction text is drawn in: overrides, embeddings,
+/// isolates and marks. None is ever inside a link, where it would draw one
+/// address as another (the web client's `BIDI`).
+fn bidi(c: char) -> bool {
     matches!(c,
-        '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200B}'..='\u{200F}'
-        | '\u{2028}' | '\u{2029}' | '\u{2060}' | '\u{061C}' | '\u{FEFF}')
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
-/// What ends an address: whitespace, what usually stands around one, and
-/// anything that could make its text say something else than where it
-/// leads (so `…/report\u{202E}fdp.exe` is no link past the override).
+/// What ends an address: whitespace, what usually stands around one, and a
+/// change of direction (so `…/report\u{202E}fdp.exe` is no link past the
+/// override). The same in both clients.
 fn ends_address(c: char) -> bool {
-    space(c) || matches!(c, '<' | '>' | '"' | '\'' | '`') || c.is_control() || deceptive(c)
+    space(c) || matches!(c, '<' | '>' | '"' | '\'' | '`') || bidi(c)
 }
 
 /// The length of the scheme at the start of `text`, `http://` or
@@ -119,22 +118,28 @@ fn host_ok(url: &str, scheme: usize) -> bool {
 /// trailing punctuation, which is almost never part of it.
 fn url_at(text: &str) -> Option<usize> {
     let scheme = scheme_at(text)?;
-    let end = url_span(text)?;
-    let trimmed =
-        text[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '*', '|']);
-    // Nothing but a scheme and punctuation is no address.
-    (trimmed.len() > scheme && host_ok(trimmed, scheme)).then_some(trimmed.len())
+    let len = address_at(text)?.1;
+    host_ok(&text[..len], scheme).then_some(len)
 }
 
-/// The full address at the start of `text`, whatever it ends with: taken
-/// whole before marks are looked for, so `*` in an address opens nothing
-/// (also where it is no link, as on the web: `http://*****`).
-fn url_span(text: &str) -> Option<usize> {
+/// The address at the start of `text`: all of it up to what ends one, and
+/// its length without trailing punctuation. None when nothing but
+/// punctuation follows the scheme.
+fn address_at(text: &str) -> Option<(usize, usize)> {
     let scheme = scheme_at(text)?;
     let end = text[scheme..]
         .find(ends_address)
         .map_or(text.len(), |at| scheme + at);
-    (end > scheme).then_some(end)
+    let trimmed =
+        text[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '*', '|']);
+    (trimmed.len() > scheme).then_some((end, trimmed.len()))
+}
+
+/// The full address at the start of `text`, whatever it ends with: taken
+/// whole before marks are looked for, so `*` in an address opens nothing.
+/// As on the web, where it is an address at all (not `http://*****`).
+fn url_span(text: &str) -> Option<usize> {
+    address_at(text).map(|(span, _)| span)
 }
 
 /// Whether `i` starts a word of `text`: an address is one only there.
@@ -145,22 +150,26 @@ fn at_word(text: &str, i: usize) -> bool {
         .is_none_or(|c| !c.is_alphanumeric() && c != '_')
 }
 
-/// Plain text with bare addresses made links.
-fn linked(text: &str, out: &mut Vec<Inline>) {
+/// Plain text with bare addresses made links, while `budget` lasts. An
+/// address is taken whole either way: an `h` inside it starts nothing.
+fn linked(text: &str, out: &mut Vec<Inline>, budget: &mut usize) {
     let mut plain = 0;
     let mut i = 0;
     while i < text.len() {
         let rest = &text[i..];
         if rest.starts_with(['h', 'H'])
             && at_word(text, i)
-            && let Some(len) = url_at(rest)
+            && let Some((_, len)) = address_at(rest)
         {
-            if i > plain {
-                out.push(Inline::Text(text[plain..i].to_owned()));
+            if *budget > 0 && url_at(rest).is_some() {
+                if i > plain {
+                    out.push(Inline::Text(text[plain..i].to_owned()));
+                }
+                out.push(Inline::Link(shown(&rest[..len])));
+                *budget -= 1;
+                plain = i + len;
             }
-            out.push(Inline::Link(shown(&rest[..len])));
             i += len;
-            plain = i;
             continue;
         }
         i += rest.chars().next().map_or(1, char::len_utf8);
@@ -229,6 +238,12 @@ pub fn target(url: &str) -> String {
         let hex = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_hexdigit);
         match c {
             '\\' | '^' | '{' | '|' | '}' => out.push_str(&format!("%{:02X}", c as u32)),
+            c if c.is_control() => {
+                let mut bytes = [0u8; 4];
+                for b in c.encode_utf8(&mut bytes).bytes() {
+                    out.push_str(&format!("%{b:02X}"));
+                }
+            }
             '[' | ']' if i >= path_from => out.push_str(&format!("%{:02X}", c as u32)),
             '%' if !(hex(i + 1) && hex(i + 2)) || url.get(i + 1..i + 3) == Some("00") => {
                 out.push_str("%25")
@@ -346,11 +361,19 @@ fn closing(text: &str, mark: &str, from: usize) -> Closing {
     Closing::Never
 }
 
+/// The most formatted pieces (links, mentions, code, bold, italic,
+/// spoilers) one message makes, counted in order, a mark before what it
+/// holds; past this the rest is text. The same in the web client
+/// (`MAX_PIECES`).
+pub const MAX_PIECES: usize = 100;
+
+#[cfg(test)]
 pub fn parse_inline(text: &str) -> Vec<Inline> {
-    inline(text, 0)
+    let mut budget = MAX_PIECES;
+    inline(text, 0, &mut budget)
 }
 
-fn inline(text: &str, depth: usize) -> Vec<Inline> {
+fn inline(text: &str, depth: usize, budget: &mut usize) -> Vec<Inline> {
     let mut out = Vec::new();
     let mut plain = 0;
     let mut i = 0;
@@ -359,9 +382,9 @@ fn inline(text: &str, depth: usize) -> Vec<Inline> {
     // its end once per mark, not once per opening (which made `*a *a *a …`
     // quadratic).
     let mut never = [false; MARKS.len()];
-    let flush = |to: usize, plain: usize, out: &mut Vec<Inline>| {
+    let flush = |to: usize, plain: usize, out: &mut Vec<Inline>, budget: &mut usize| {
         if to > plain {
-            linked(&text[plain..to], out);
+            linked(&text[plain..to], out, budget);
         }
     };
     while i < text.len() {
@@ -373,24 +396,29 @@ fn inline(text: &str, depth: usize) -> Vec<Inline> {
             i += len;
             continue;
         }
-        if let Some(id) = mention_at(rest) {
-            flush(i, plain, &mut out);
+        if *budget > 0
+            && let Some(id) = mention_at(rest)
+        {
+            flush(i, plain, &mut out, budget);
+            *budget = budget.saturating_sub(1);
             out.push(Inline::Mention(id.to_owned()));
             i += 67;
             plain = i;
             continue;
         }
-        if let Some(after) = rest.strip_prefix('`')
+        if *budget > 0
+            && let Some(after) = rest.strip_prefix('`')
             && let Some(end) = after.find('`')
             && end > 0
         {
-            flush(i, plain, &mut out);
+            flush(i, plain, &mut out, budget);
+            *budget = budget.saturating_sub(1);
             out.push(Inline::Code(after[..end].to_owned()));
             i += end + 2;
             plain = i;
             continue;
         }
-        let mark = if depth < MAX_DEPTH {
+        let mark = if depth < MAX_DEPTH && *budget > 0 {
             MARKS
                 .iter()
                 .enumerate()
@@ -412,8 +440,9 @@ fn inline(text: &str, depth: usize) -> Vec<Inline> {
         if let Some((_, (m, kind))) = mark
             && let Some(end) = end
         {
-            flush(i, plain, &mut out);
-            let inner = inline(&text[i + m.len()..end], depth + 1);
+            flush(i, plain, &mut out, budget);
+            *budget = budget.saturating_sub(1);
+            let inner = inline(&text[i + m.len()..end], depth + 1, budget);
             out.push(match kind {
                 b'b' => Inline::Bold(inner),
                 b's' => Inline::Spoiler(inner),
@@ -428,7 +457,7 @@ fn inline(text: &str, depth: usize) -> Vec<Inline> {
             None => rest.chars().next().map_or(1, char::len_utf8),
         };
     }
-    flush(text.len(), plain, &mut out);
+    flush(text.len(), plain, &mut out, budget);
     out
 }
 
@@ -445,9 +474,11 @@ pub fn parse(content: &str) -> Vec<Block> {
     let lines: Vec<&str> = content.split('\n').collect();
     let mut run: Vec<&str> = Vec::new();
     let mut quoting = false;
-    let flush = |run: &mut Vec<&str>, quoting: bool, blocks: &mut Vec<Block>| {
+    // One budget for the whole message, all its blocks.
+    let mut budget = MAX_PIECES;
+    let mut flush = |run: &mut Vec<&str>, quoting: bool, blocks: &mut Vec<Block>| {
         if !run.is_empty() {
-            let c = parse_inline(&run.join("\n"));
+            let c = inline(&run.join("\n"), 0, &mut budget);
             blocks.push(if quoting {
                 Block::Quote(c)
             } else {
@@ -761,7 +792,7 @@ mod tests {
         // One before it is text, and the link holds none.
         let found = links("\u{202E}https://evil.example/moc.knab.www//:sptth");
         assert_eq!(found, vec!["https://evil.example/moc.knab.www//:sptth"]);
-        for c in ['\u{2067}', '\u{200F}', '\u{2066}', '\u{200B}', '\u{FEFF}'] {
+        for c in ['\u{2067}', '\u{200F}', '\u{2066}', '\u{061C}', '\u{202A}'] {
             for l in links(&format!("a{c}https://x.org/a{c}b{c}")) {
                 assert!(!l.contains(c), "{l:?}");
             }
@@ -789,17 +820,52 @@ mod tests {
         );
     }
 
+    /// At most `MAX_PIECES` formatted pieces a message, across its blocks,
+    /// a mark counted before what it holds; then the rest is text.
+    #[test]
+    fn a_message_makes_at_most_a_hundred_pieces() {
+        fn count(nodes: &[Inline]) -> usize {
+            nodes
+                .iter()
+                .map(|n| match n {
+                    Text(_) => 0,
+                    Bold(c) | Italic(c) | Spoiler(c) => 1 + count(c),
+                    _ => 1,
+                })
+                .sum()
+        }
+        let blocks = parse(&("*a* `b` https://c.d ".repeat(50) + "\n> **e**\n```\nx\n```"));
+        let pieces: usize = blocks
+            .iter()
+            .map(|b| match b {
+                Paragraph(c) | Quote(c) => count(c),
+                Pre(_) => 0,
+            })
+            .sum();
+        assert_eq!(pieces, MAX_PIECES);
+        // The quote came after the budget: its marks are text; the code
+        // block is still one.
+        assert!(blocks.contains(&Quote(vec![text("**e**")])));
+        assert!(blocks.contains(&Pre("x".into())));
+        // An outer mark counts before what it holds.
+        let inner = format!("**{}**", "*a* ".repeat(200).trim_end());
+        let got = parse_inline(&inner);
+        assert_eq!(count(&got), MAX_PIECES);
+    }
+
     #[test]
     fn links_are_found_as_the_web_client_finds_them() {
-        // R23-7: U+FEFF is whitespace, U+0085 is not (JavaScript's `\s`).
-        assert_eq!(links("http://x\u{FEFF}"), vec!["http://x"]);
+        // R23-7: whitespace is Unicode's (U+0085 is, U+FEFF is not), as
+        // the web client now counts it.
+        assert_eq!(links("http://x\u{85}y"), vec!["http://x"]);
+        assert_eq!(links("http://x/\u{FEFF}y"), vec!["http://x/\u{FEFF}y"]);
+        assert_eq!(parse_inline("*a\u{85}*"), vec![text("*a\u{85}*")]);
+        // R23-8: an address is skipped whole where it is one, at the start
+        // of a word; `http://*****` is none, and its marks count.
         assert_eq!(
-            parse_inline("*a\u{85}*"),
-            vec![Italic(vec![text("a\u{85}")])]
+            parse_inline("http://*****"),
+            vec![text("http://"), Bold(vec![text("*")])]
         );
-        // R23-8: an address is skipped whole at the start of a word, also
-        // where it is no link; elsewhere its marks count.
-        assert_eq!(parse_inline("http://*****"), vec![text("http://*****")]);
         assert_eq!(
             parse_inline("nhttp://x*|*"),
             vec![text("nhttp://x"), Italic(vec![text("|")])]
