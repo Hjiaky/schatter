@@ -139,12 +139,12 @@ async fn r12_1_a_long_server_name_does_not_lock_out_every_server() {
         let ready = online(&mut updates, &honest).await.expect("honest online");
         honest_id = ready.server.id.clone();
         connect(&cmds, &hostile, hostile_claim);
-        let ready = online(&mut updates, &hostile)
-            .await
-            .expect("hostile online");
-        eprintln!(
-            "R12-1: the hostile server's name: {} bytes",
-            ready.server.name.len()
+        // The core refuses a `ready` whose server name is over
+        // `wire::MAX_NAME` (fix-07), so this server never comes online and
+        // nothing of it is kept. What follows still has to hold.
+        assert!(
+            online(&mut updates, &hostile).await.is_none(),
+            "a server name over MAX_NAME was let through"
         );
         drop(cmds);
         drop(updates);

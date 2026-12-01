@@ -2961,7 +2961,9 @@ mod tests {
     // fix-09: R15-10, a name from a server is cut before it is shown.
     #[test]
     fn a_name_of_any_length_is_shown_cut() {
-        let long = "n".repeat(100_000);
+        // Longer than is shown, within what the core lets through
+        // (`wire::MAX_NAME`; a longer one never reaches the window).
+        let long = "n".repeat(200);
         let ready: schatter_core::wire::Ready = serde_json::from_value(serde_json::json!({
             "me": {"id": "a".repeat(64), "name": "Me", "role": "member"},
             "server": {"id": "s", "name": "S"},
