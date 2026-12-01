@@ -58,7 +58,7 @@ import { CHECKED_MAX, THUMB_MAX, bodyUpTo, filedAs, filesLabel, mediaType, parse
 import { NO_CASES, applyCases, mendMember, readCases, readCasesGroup, readGain, readItem } from './cases';
 import { snippet } from './inbox';
 import { plainText } from './markup';
-import { forgetJson, formatBytes, loadJson, randomHex, saveJson, shortId, ulid } from './util';
+import { forgetJson, formatBytes, loadJson, randomHex, refusedHere, saveJson, shortId, ulid } from './util';
 import { CONNECT_TIMEOUT_MS, RETRY_LIMIT, nextRetry } from './retry';
 import { t, tn } from './i18n.svelte';
 
@@ -801,16 +801,16 @@ export class ServerConn {
     this.closeSocket();
     this.status = 'connecting';
     this.phase = 'hello';
+    // Also a server that was on the list before the rule was: asked here, where every attempt starts.
+    const refused = refusedHere(this.base);
     let ws: WebSocket;
     try {
+      if (refused) throw new Error(refused);
       ws = new WebSocket(this.wsUrl);
     } catch {
-      const mixed = location.protocol === 'https:' && this.base.startsWith('http:');
       this.fatal(
         'unreachable',
-        mixed
-          ? t('core.conn.httpsOnly')
-          : t('core.conn.badAddress'),
+        refused === 'app' ? t('core.conn.httpsOnlyApp') : refused ? t('core.conn.httpsOnly') : t('core.conn.badAddress'),
       );
       return;
     }

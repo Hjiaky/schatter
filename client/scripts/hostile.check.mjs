@@ -398,6 +398,30 @@ try {
   await settle();
   assert.equal(conn.ephemeral[withAlice].length, 1, 'an ephemeral text cut in two is nobody\'s');
 
+  // --- the desktop app and a server without HTTPS -----------------------------------
+
+  // The app's own origin is not HTTPS, so no browser rule keeps it from a server anyone on the
+  // way can read: it makes no connection to one, also not to one that was on its list before.
+  // This computer and a network of one's own are reached as they were.
+  const sockets = () => (socket === before ? 0 : 1);
+  let before = socket;
+  globalThis.window = { schatterDesktop: {} };
+  const far = new ServerConn('http://chat.example', hooks);
+  far.connect();
+  assert.deepEqual([far.status, sockets()], ['error', 0], 'the app opens no connection without HTTPS');
+  const near = new ServerConn('http://192.168.1.5:8080', hooks);
+  near.connect();
+  assert.deepEqual([near.status, sockets()], ['connecting', 1], 'but to a network of one\'s own');
+  near.dispose();
+  before = socket;
+  delete globalThis.window;
+  // A browser on a page that came without HTTPS is held to no more than before.
+  const plain = new ServerConn('http://chat.example', hooks);
+  plain.connect();
+  assert.deepEqual([plain.status, sockets()], ['connecting', 1]);
+  plain.dispose();
+  far.dispose();
+
   conn.dispose();
   console.log('hostile check: a server that lies about who said what is not believed');
 } finally {

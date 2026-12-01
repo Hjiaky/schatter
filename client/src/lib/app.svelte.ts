@@ -5,11 +5,11 @@ import { Inbox } from './inbox.svelte';
 import type { InboxEntry } from './inbox';
 import { t, tn } from './i18n.svelte';
 import { plainText } from './markup';
-import { MAX_NAME_LEN, desktopOffer, limitOf, nameProblem, shouldNotice, type ChannelKind, type DesktopKey, type DesktopWord, type Ephemeral, type Message } from './protocol';
+import { MAX_NAME_LEN, desktopOffer, desktopUpdate, limitOf, nameProblem, shouldNotice, type ChannelKind, type DesktopKey, type DesktopWord, type Ephemeral, type Message } from './protocol';
 import { ServerConn, type ConnHooks, type Poke, type ReactionToMine } from './server.svelte';
 import { LocalSounds } from './sounds.svelte';
 import { Settings } from './settings.svelte';
-import { cleanName, loadJson, parseHashParams, parseServerAddress, saveJson, prepareCard, preparePicture } from './util';
+import { cleanName, loadJson, parseHashParams, parseServerAddress, refusedHere, saveJson, prepareCard, preparePicture } from './util';
 import { Voice } from './voice.svelte';
 import { createIdentity } from './identity';
 import { GameSession, loadModule } from './game/session.svelte';
@@ -232,7 +232,7 @@ export class App {
     const mine = typeof window !== 'undefined' ? window.schatterDesktop?.version : undefined;
     if (!mine) return null;
     for (const s of this.servers) {
-      const o = s.info && desktopOffer(s.info, s.base);
+      const o = s.info && desktopUpdate(s.info, s.base);
       if (o && shouldNotice(o.version, mine, this.settings.data.desktopNoticed[s.base] ?? '')) {
         // The host, not the name: a server chooses its own name.
         return { version: o.version, href: o.href, server: new URL(s.base).host, base: s.base };
@@ -620,9 +620,8 @@ export class App {
   addServer(input: string): string | null {
     const parsed = parseServerAddress(input);
     if (!parsed) return t('core.add.notAddress');
-    if (location.protocol === 'https:' && parsed.base.startsWith('http:')) {
-      return t('core.add.httpsOnly');
-    }
+    const refused = refusedHere(parsed.base);
+    if (refused) return t(refused === 'app' ? 'core.add.httpsOnlyApp' : 'core.add.httpsOnly');
     let conn = this.servers.find((s) => s.base === parsed.base);
     if (conn) {
       if (parsed.invite && conn.status !== 'ready') conn.submitInvite(parsed.invite);

@@ -97,6 +97,15 @@ export function desktopOffer(
   return { version: d.version, href: href.href, sha256: p.sha256, size: p.size };
 }
 
+/**
+ * The same for the desktop app, which is told of a newer version by the servers it is connected
+ * to: only by one reached over HTTPS. Over anything else, whoever sits on the way could offer a
+ * package of their own, with a checksum to match.
+ */
+export function desktopUpdate(info: ServerInfo, base: string): ReturnType<typeof desktopOffer> {
+  return /^https:\/\//i.test(base) ? desktopOffer(info, base) : null;
+}
+
 export interface Member {
   id: string;
   name: string;
