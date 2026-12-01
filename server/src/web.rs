@@ -42,7 +42,32 @@ const CLIENT_MISSING: &str = "<!doctype html><meta charset=utf-8><title>Schatter
     <code>pnpm --dir client install &amp;&amp; pnpm --dir client build</code> \
     and rebuild the server.</p>";
 
+/// Sent with every answer when the server holds a certificate a browser
+/// trusts: a browser that has been here once never again tries the address
+/// over plain HTTP. Not for subdomains, which may be anyone's; not with a
+/// self-signed certificate, for which browsers ignore it anyway.
+const HSTS: &str = "max-age=31536000";
+
+async fn strict_transport(mut response: Response) -> Response {
+    response.headers_mut().insert(
+        header::STRICT_TRANSPORT_SECURITY,
+        HeaderValue::from_static(HSTS),
+    );
+    response
+}
+
 pub fn router(app: Arc<App>) -> Router {
+    use crate::config::TlsMode;
+    let trusted_tls = matches!(app.cfg.tls_mode(), TlsMode::Files { .. } | TlsMode::Acme);
+    let router = routes(app);
+    if trusted_tls {
+        router.layer(axum::middleware::map_response(strict_transport))
+    } else {
+        router
+    }
+}
+
+fn routes(app: Arc<App>) -> Router {
     Router::new()
         .route("/ws", get(ws_upgrade))
         .route("/api/info", get(info))
@@ -243,8 +268,25 @@ fn content_disposition(inline: bool, name: &str) -> String {
     out
 }
 
+/// How long a browser may keep a download. The bytes never change, but the
+/// address holds a key that ends and access that can be taken away: a
+/// browser on a shared computer keeps the file no longer than a key lives
+/// after its last session (`app.rs`), not for a year.
+const DOWNLOAD_CACHE: &str = "private, max-age=600";
+
+/// The name to save a download under: that of the newest attachment of
+/// it the member may see (`seen` is newest first). A thumbnail has none
+/// of its own, and is saved under no name.
+fn stored_name(seen: &[(String, Option<String>)]) -> &str {
+    seen.iter()
+        .find_map(|(_, name)| name.as_deref())
+        .unwrap_or("")
+}
+
 /// A file's bytes, for a member who may view a channel it is in. The key
-/// names the member; `name` only decorates the save dialog.
+/// names the member. The name in the address is not used: whoever made the
+/// link chose it, and the save dialog gets the name the file was attached
+/// under instead (see [`stored_name`]).
 async fn download(
     State(app): State<Arc<App>>,
     path: Result<Path<(String, String)>, axum::extract::rejection::PathRejection>,
@@ -253,7 +295,7 @@ async fn download(
 ) -> Response {
     use crate::app::Perm;
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
-    let (Ok(Path((hash, name))), Ok(Query(KeyQuery { k }))) = (path, query) else {
+    let (Ok(Path((hash, _))), Ok(Query(KeyQuery { k }))) = (path, query) else {
         return not_found();
     };
     if !crate::auth::is_hex(&hash, 64) {
@@ -262,10 +304,15 @@ async fn download(
     let Some(member) = app.key_owner(&k) else {
         return not_found();
     };
-    let may = app
+    let seen: Vec<_> = app
         .db
-        .channels_of_blob(&hash)
-        .is_ok_and(|channels| channels.iter().any(|c| app.allowed(&member, Perm::View, c)));
+        .attachments_of_blob(&hash)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(channel, _)| app.allowed(&member, Perm::View, channel))
+        .collect();
+    let may = !seen.is_empty();
+    let name = stored_name(&seen);
     let Some((size, mime)) = app.db.blob(&hash).ok().flatten().filter(|_| may) else {
         return not_found();
     };
@@ -314,7 +361,7 @@ async fn download(
     if let Ok(v) = HeaderValue::from_str(&mime) {
         h.insert(header::CONTENT_TYPE, v);
     }
-    if let Ok(v) = HeaderValue::from_str(&content_disposition(crate::media::inline(&mime), &name)) {
+    if let Ok(v) = HeaderValue::from_str(&content_disposition(crate::media::inline(&mime), name)) {
         h.insert(header::CONTENT_DISPOSITION, v);
     }
     h.insert(
@@ -327,7 +374,7 @@ async fn download(
     );
     h.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=31536000, immutable"),
+        HeaderValue::from_static(DOWNLOAD_CACHE),
     );
     // The address holds the member's key: nothing shown from here (a link
     // in a PDF, say) may pass it on.
@@ -361,17 +408,15 @@ async fn desktop(State(app): State<Arc<App>>, path: Option<Path<String>>) -> Res
         return not_found();
     };
     let path = app.cfg.data_dir.join("desktop").join(&package.file);
-    // The scan listed a regular file of this size; a name swapped for a link
-    // or another file since is refused.
-    let intact = tokio::fs::symlink_metadata(&path)
-        .await
-        .is_ok_and(|m| m.is_file() && m.len() == package.size);
-    let Ok(file) = tokio::fs::File::open(&path).await else {
+    // The scan listed this very file; a name swapped for a link or another
+    // file since, or a file changed in place, is refused. Checked on the
+    // open file, so nothing can change between the check and the read.
+    let stamp = package.stamp;
+    let opened = tokio::task::spawn_blocking(move || crate::desktop::open(&path, stamp)).await;
+    let Ok(Some(file)) = opened else {
         return not_found();
     };
-    if !intact {
-        return not_found();
-    }
+    let file = tokio::fs::File::from_std(file);
     // Chunks read from disk as the client takes them; never the whole file.
     let body =
         axum::body::Body::from_stream(futures_util::stream::unfold(file, |mut file| async {
@@ -478,21 +523,47 @@ async fn upload_options() -> Response {
         .into_response()
 }
 
+/// Whether an unknown path is one of the server's own, under `/api/` or
+/// `/f/`: a client asking for one that does not exist is told so, not
+/// handed the app shell.
+fn api_path(path: &str) -> bool {
+    ["api", "f"]
+        .iter()
+        .any(|p| path == *p || path.strip_prefix(p).is_some_and(|r| r.starts_with('/')))
+}
+
+/// The page sent when the binary has no web client: static, and held to
+/// as little as the page needs.
+fn client_missing() -> Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; \
+                 form-action 'none'; frame-ancestors 'none'",
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        CLIENT_MISSING,
+    )
+        .into_response()
+}
+
 async fn static_file(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
+    if api_path(path) {
+        return not_found();
+    }
     let (path, file) = match Assets::get(path) {
         Some(file) if !path.is_empty() => (path, file),
         // Unknown paths fall back to the app shell.
         _ => match Assets::get("index.html") {
             Some(file) => ("index.html", file),
-            None => {
-                return (
-                    StatusCode::OK,
-                    [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-                    CLIENT_MISSING,
-                )
-                    .into_response();
-            }
+            None => return client_missing(),
         },
     };
 
