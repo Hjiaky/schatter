@@ -16,6 +16,8 @@ export default {
   'native.share.sound': 'Auch den Ton des Bildschirms teilen',
   'native.share.gone':
     'Was zum Teilen gewählt war, ist nicht mehr da. Wähle neu: Rechtsklick auf „Bildschirm teilen“.',
+  'native.share.windowNote':
+    'Ein Fenster wird als der Teil des Bildschirms geteilt, den es bedeckt: Was darüber liegt, wird ebenfalls geteilt.',
   'native.share.choose': 'Rechtsklick: was gezeigt wird',
   'native.tray.keep': 'Schließen des Fensters lässt Schatter im Infobereich weiterlaufen',
   'native.share.screen': 'Der ganze Bildschirm',
