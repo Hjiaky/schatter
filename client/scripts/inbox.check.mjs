@@ -85,6 +85,28 @@ assert.equal(many.length, INBOX_MAX);
 assert.equal(many[0].msg, `n${INBOX_MAX + 29}`);
 assert.equal(unreadCount(many), INBOX_MAX);
 
+// fix-10 (R16-9): one server cannot push every other server's entries off the list. Past the
+// end, the server with the most entries loses its oldest first.
+{
+  const other = 'https://other.example';
+  let shared = [];
+  for (let i = 0; i < 10; i++) shared = addEntry(shared, mention(`a${i}`, NOW - 5000 + i), NOW);
+  for (let i = 0; i < INBOX_MAX * 2; i++) shared = addEntry(shared, mention(`b${i}`, NOW - 1000 + i, { base: other }), NOW);
+  assert.equal(shared.length, INBOX_MAX);
+  assert.deepEqual(
+    shared.filter((e) => e.base === base).map((e) => e.msg).sort(),
+    [...Array(10).keys()].map((i) => `a${i}`).sort(),
+    'the quiet server keeps its entries',
+  );
+  assert.equal(shared[0].msg, `b${INBOX_MAX * 2 - 1}`, 'the newest is on top');
+  assert.ok(!shared.some((e) => e.msg === 'b0'), 'the busy server lost its oldest');
+  // Two servers both past their share: each keeps about half.
+  let both = [];
+  for (let i = 0; i < INBOX_MAX * 2; i++) both = addEntry(both, mention(`x${i}`, NOW - 2000 + i, { base: i % 2 ? other : base }), NOW);
+  const mine = both.filter((e) => e.base === base).length;
+  assert.ok(mine >= INBOX_MAX / 2 - 1 && mine <= INBOX_MAX / 2 + 1, `${mine}`);
+}
+
 // Words are cut to one short line, between characters.
 assert.equal(snippet('  a\n\n b  '), 'a b');
 const cut = snippet('😀'.repeat(200));
