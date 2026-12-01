@@ -124,8 +124,6 @@
     refusal = null;
     // The sound has to be asked for from the press; the picture waits for the answer.
     scene?.prime();
-    // What the server says next is about this: its notice is emptied before it is asked.
-    conn.notice = null;
     if (!conn.openCase()) {
       refusal = blocked ?? 'cases.refused.silent';
       return;
@@ -137,6 +135,7 @@
     patience = setTimeout(() => {
       if (!asking) return;
       asking = false;
+      conn.caseGivenUp();
       refusal = 'cases.refused.silent';
     }, PATIENCE_MS);
   }
@@ -152,16 +151,16 @@
       void scene?.run(lookOf(item) ?? { tier: 'grey', seed: item.id, heat: 0.5 });
     });
   });
-  // A refusal: the server's notice while it was being asked. Said in our words, by what is
-  // known here of why (nothing to open, no room, switched off); the server's own are put away.
+  // A refusal: the server names the request it refuses, so nothing else it says is taken for
+  // one. Said in our words, by the reason it gives.
+  const REFUSED: Record<string, Key> = { no_case: 'cases.refused.none', full: 'cases.refused.full', cases_off: 'cases.refused.off' };
   $effect(() => {
-    const said = conn.notice;
-    if (!asking || said === null) return;
+    const code = conn.caseRefused;
+    if (!asking || code === null) return;
     untrack(() => {
       asking = false;
       clearTimeout(patience);
-      refusal = blocked ?? 'cases.refused.other';
-      conn.notice = null;
+      refusal = REFUSED[code] ?? 'cases.refused.other';
     });
   });
   // What was in it is the chosen one on the shelf, once it is shown and the shelf has it.

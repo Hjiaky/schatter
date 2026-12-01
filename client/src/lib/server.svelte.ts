@@ -433,6 +433,8 @@ export class ServerConn {
   casesGroup = $state<string | null>(null);
   /** What was in the case opened last from here, until the next one is asked for. */
   caseOpened = $state<CaseItem | null>(null);
+  /** Why the server did not open the case we asked it to open: its code. Emptied when one is asked for. */
+  caseRefused = $state<string | null>(null);
   /** The cases that came last, and where from, with a number that goes up each time so that the same news twice is seen twice. */
   caseGain = $state<{ n: number; by: 'time' | 'gift'; serial: number } | null>(null);
 
@@ -1211,6 +1213,12 @@ export class ServerConn {
           this.tickets.get(msg.ref)!.fail(new Error(msg.message || msg.code));
           break;
         }
+        if (msg.ref === 'case_open') {
+          // Our case was not opened, and this is why. Nothing else waits for that answer now.
+          if (this.caseOpening > 0) this.caseOpening -= 1;
+          this.caseRefused = msg.code;
+          break;
+        }
         if (msg.ref && msg.ref === this.leaveId) this.leaveId = null;
         if (msg.ref && this.tables.has(msg.ref)) {
           this.tables.delete(msg.ref);
@@ -1344,8 +1352,14 @@ export class ServerConn {
     if (!this.casesOn || this.cases.n === 0) return false;
     if (!this.send({ t: 'case_open' })) return false;
     this.caseOpened = null;
+    this.caseRefused = null;
     this.caseOpening += 1;
     return true;
+  }
+
+  /** No answer came to a case we asked to open: one that comes later is nobody's any more. */
+  caseGivenUp(): void {
+    this.caseOpening = 0;
   }
 
   /** Wears one of our items on our card, or none. */

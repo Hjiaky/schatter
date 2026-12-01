@@ -105,7 +105,17 @@ export function skinOf(id: string, tier: Tier = 'grey', heat = 0.5): Skin {
   // The commonest are a little dull; from there the colours follow the heat.
   const s = (tier === 'grey' ? 0.42 : 0.85) + heat * 0.3;
   const l = (tier === 'grey' ? 0.8 : 0.92) + heat * 0.16;
-  const finish: Finish = FINISHES[tier][Math.floor(next() * FINISHES[tier].length)];
+  // Which finish: each of the tier's draws a number from the seed and its own name, and the
+  // highest has it. So the order of the list means nothing, and a finish added later takes
+  // only the items its own number wins; none changes hands between the finishes there were.
+  // A finish is therefore never renamed and never taken out (lib/skin.ts is what an item is).
+  next();
+  let finish: Finish = FINISHES[tier][0];
+  let best = -1;
+  for (const candidate of FINISHES[tier]) {
+    const drawn = dice(`${id}:finish:${candidate}`)();
+    if (drawn > best) [best, finish] = [drawn, candidate];
+  }
   const seed = Math.floor(next() * 1000);
   const angle = Math.floor(next() * 360);
   // A ground, a neighbour of it, and a colour from across the circle for what stands out.
@@ -246,21 +256,31 @@ function metalPaint(w: number, h: number, x0: number, y0: number, per: number, h
   return canvas.toDataURL('image/png');
 }
 
-function metal(skin: Skin): string {
-  const key = `${skin.seed}:${skin.heat}`;
+function metal(skin: Skin, small: boolean): string {
+  // A small picture among many is worked out at half the band's size, a sixteenth of the
+  // points of the large one.
+  const points = small ? H / 2 : H * 2;
+  const key = `${skin.seed}:${skin.heat}:${points}`;
   const have = cast.get(key);
-  if (have) return have;
+  if (have) {
+    // Used again: it goes to the back of the line of those to be forgotten.
+    cast.delete(key);
+    cast.set(key, have);
+    return have;
+  }
   const piece = metalPiece(skin.seed);
-  const out = metalPaint(W * 2, H * 2, piece.x, piece.y, 1 / (H * 2), skin.heat);
-  if (cast.size > 64) cast.clear();
-  if (out) cast.set(key, out);
+  const out = metalPaint(Math.round((W / H) * points), points, piece.x, piece.y, 1 / points, skin.heat);
+  if (!out) return out;
+  // The one longest unused makes room, one at a time.
+  if (cast.size >= 256) cast.delete(cast.keys().next().value as string);
+  cast.set(key, out);
   return out;
 }
 
 /** The whole sheet at a heat, `points` to the height of a band: to look at, not to wear. */
 export const metalSheet = (heat: number, points = 48) => metalPaint(METAL_SHEET.wide * points, METAL_SHEET.high * points, 0, 0, 1 / points, heat);
 
-function body(skin: Skin, id: string): string {
+function body(skin: Skin, id: string, small = false): string {
   const c = skin.colours.map(hex);
   const next = dice(`${id}:${skin.seed}`);
   const sky = `<linearGradient id="n" x2="0" y2="1"><stop offset="0" stop-color="#05060d"/><stop offset="1" stop-color="${c[0]}"/></linearGradient><rect width="${W}" height="${H}" fill="url(#n)"/>`;
@@ -397,7 +417,7 @@ function body(skin: Skin, id: string): string {
       );
     }
     case 'liquid metal':
-      return `<image width="${W}" height="${H}" preserveAspectRatio="none" href="${metal(skin)}"/>`;
+      return `<image width="${W}" height="${H}" preserveAspectRatio="none" href="${metal(skin, small)}"/>`;
     case 'haze': {
       const stops = [c[0], c[1], c[0], c[2], c[1], c[3], c[2], c[0]];
       return (
@@ -464,7 +484,7 @@ function body(skin: Skin, id: string): string {
 }
 
 /** The picture as an address a stylesheet can show: an SVG, drawn by the browser. */
-export function skinPicture(id: string, tier: Tier = 'grey', heat = 0.5): string {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid slice">${body(skinOf(id, tier, heat), id)}</svg>`;
+export function skinPicture(id: string, tier: Tier = 'grey', heat = 0.5, small = false): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid slice">${body(skinOf(id, tier, heat), id, small)}</svg>`;
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
