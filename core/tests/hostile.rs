@@ -1652,6 +1652,8 @@ async fn after_the_login_an_error_is_short_and_a_server_is_itself() {
             json!({"t": "error", "code": "x".repeat(1_000_000), "message": "é".repeat(2_000_000),
                    "ref": "r".repeat(100_000)}),
             json!({"t": "error", "code": "bad", "message": "no", "ref": MSG}),
+            json!({"t": "error", "code": "busy", "message": "no", "ref": "voice_join"}),
+            json!({"t": "error", "code": "bad", "message": "no", "ref": "a\nb"}),
             json!({"t": "server", "server": info(other.id())}),
             json!({"t": "server", "server": info(&k)}),
         ],
@@ -1676,6 +1678,23 @@ async fn after_the_login_an_error_is_short_and_a_server_is_itself() {
             code: "bad".into(),
             message: "no".into(),
             reference: Some(MSG.into())
+        })
+    );
+    // A word the server refers to, as an honest one does.
+    assert_eq!(
+        next(&mut session).await,
+        Event::Frame(Frame::Error {
+            code: "busy".into(),
+            message: "no".into(),
+            reference: Some("voice_join".into())
+        })
+    );
+    assert_eq!(
+        next(&mut session).await,
+        Event::Frame(Frame::Error {
+            code: "bad".into(),
+            message: "no".into(),
+            reference: None
         })
     );
     assert_eq!(

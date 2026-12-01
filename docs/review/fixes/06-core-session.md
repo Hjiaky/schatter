@@ -76,7 +76,10 @@ not brought over.
   starts again when reading does. A program that awaits `Handle::request`
   from the task that takes events no longer deadlocks against a full queue.
 - **R09-3.** After the login, `error` is put through `brief` (`code` 64
-  bytes, `message` 300 bytes) and `ref` is dropped unless it is a valid id.
+  bytes, `message` 300 bytes) and `ref` is dropped unless it is at most 64 bytes of
+  ASCII letters, digits, `_` and `-` (an id, or a word such as `voice_join`
+  or `screen_start`, which the server uses and native relies on; a first
+  version that kept only valid ids broke native's voice e2e test).
 - **R09-4.** After the login, a `server` frame that names another id is
   `Event::Forged { what: "server", … }`.
 - **R09-5.** `Timeouts { ping: 0 }` is refused with
@@ -175,8 +178,8 @@ server of this repository already sends what it now requires:
   and pings still go out, and the server's silence is not counted while
   reading waits."
 - Same section, on errors: "What a server says in an error is quoted in a
-  few hundred bytes" now holds after the login too; add "and the request it
-  refers to only if that is an id".
+  few hundred bytes" now holds after the login too; add "and what it refers
+  to only if that is an id or a word of at most 64 characters".
 - Same section, on signatures: add "Before a signature is checked, what is
   in the signed string is held to the form the server holds a sender to:
   ids are ids, channels and meta are one line, times are within

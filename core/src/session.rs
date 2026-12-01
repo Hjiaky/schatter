@@ -1052,7 +1052,15 @@ fn check(server_id: &str, me: &str, mut frame: Frame, now: i64, kept: &mut Kept)
         } => {
             *code = brief(code, 64);
             *message = brief(message, 300);
-            if reference.as_deref().is_some_and(|r| !proto::valid_id(r)) {
+            // What it refers to is an id, or a word such as `voice_join`;
+            // the server sends no more than 64 bytes of it.
+            let word = |r: &str| {
+                !r.is_empty()
+                    && r.len() <= 64
+                    && r.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            };
+            if reference.as_deref().is_some_and(|r| !word(r)) {
                 *reference = None;
             }
         }
