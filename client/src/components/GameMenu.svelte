@@ -7,7 +7,7 @@
   import { t, tn } from '../lib/i18n.svelte';
   import { dismissable } from '../lib/actions';
   import { GAMES, type GameInfo } from '../lib/game/games';
-  import { playable, readInvitation } from '../lib/game/invitation';
+  import { invitationIn, playable } from '../lib/game/invitation';
   import type { Channel } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
   import Icon from './Icon.svelte';
@@ -31,7 +31,7 @@
     for (let i = items.length - 1; i >= 0; i--) {
       const m = items[i];
       if (m.verified !== true || m.pending) continue;
-      const invitation = readInvitation(m.meta);
+      const invitation = invitationIn(m.meta, m.channel);
       if (!invitation || m.author === conn.me?.id || app.atTableOf(conn, invitation.table)) continue;
       const game = playable(invitation, hashes);
       if (game) return { invitation, game };
