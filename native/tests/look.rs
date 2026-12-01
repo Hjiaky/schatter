@@ -462,7 +462,9 @@ async fn the_window_with_something_in_it() {
     xdotool(&["click", "3"]);
     tokio::time::sleep(Duration::from_millis(600)).await;
     screenshot("look-16b-share-menu");
-    click(447, 679);
+    // The menu hangs above the button: the note on sharing a window (a
+    // window is offered here) stands under the targets and lifts them.
+    click(447, 615);
     app.expect("what is shared chosen", |l| {
         l == "TRACE share target screen"
     })
@@ -515,7 +517,9 @@ async fn the_window_with_something_in_it() {
     games();
     tokio::time::sleep(Duration::from_millis(600)).await;
     screenshot("look-21-games-on");
-    click(1057, 211);
+    // Under the game picked stand what it is ("Eight-ball for two."), then
+    // "Invite this channel" and "Play at this window" (`games_menu`).
+    click(1057, 281);
     app.expect("a game from the button", |l| {
         l == "TRACE game started pool hot-seat"
     })

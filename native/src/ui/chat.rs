@@ -4,7 +4,7 @@
 //! attachments.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use super::i18n::{t, tn, tp};
 use super::icons::icon;
 use super::markup::{self, Block};
-use super::parts::{self, Face};
+use super::parts::{self, Face, Named};
 use super::theme::*;
 use super::{Attachment, Client, EphItem, Pending, cut, pings, time};
 use crate::fetch::{MetaFile, Progress, Upload, Wanted};
@@ -91,7 +91,7 @@ pub struct MsgRow {
     pub head: bool,
     pub time: String,
     pub full: String,
-    pub blocks: Vec<Block>,
+    pub blocks: Rc<Vec<Block>>,
     pub verified: bool,
     pub edited: Option<String>,
     pub pending: bool,
@@ -160,6 +160,25 @@ pub struct Mention {
 /// The author, time and day of the message before, to group by.
 type Group<'a> = (&'a str, i64, Option<(i32, u32)>);
 
+/// The most mentions picked that are kept for a server.
+const MAX_PICKS: usize = 64;
+
+/// `text` with each `@name` that was picked made the token of whom was
+/// picked, the longest names first (so `@Ann` does not take the start of
+/// `@Anna`). Names that were not picked stay as they are.
+fn mentioned(text: &str, picks: &[(String, String)]) -> String {
+    let mut picks: Vec<&(String, String)> = picks.iter().filter(|(n, _)| !n.is_empty()).collect();
+    picks.sort_by_key(|(n, _)| std::cmp::Reverse(n.len()));
+    let mut out = text.to_owned();
+    for (name, id) in picks {
+        let label = format!("@{name}");
+        if out.contains(&label) {
+            out = out.replace(&label, &format!("<@{id}>"));
+        }
+    }
+    out
+}
+
 /// The key of the room the messages scroll in, and of the line to write in.
 const LIST: &str = "chat-scroll";
 const COMPOSER: &str = "chat-composer";
@@ -176,6 +195,62 @@ const MARK_WAIT: Duration = Duration::from_secs(30);
 /// A message longer than this is folded until it is asked for.
 const LONG_CHARS: usize = 1200;
 const LONG_LINES: usize = 16;
+
+/// Messages as parsed, by a key and the text that was parsed: a rebuild
+/// parses only what is new or changed, not every message again. What a
+/// rebuild did not ask for is forgotten, so it holds no more than the rows.
+#[derive(Default)]
+pub struct Parsed {
+    kept: HashMap<String, (String, Rc<Vec<Block>>)>,
+    used: HashMap<String, (String, Rc<Vec<Block>>)>,
+    /// How many texts were parsed, for the tests.
+    #[cfg(test)]
+    parses: usize,
+}
+
+impl Parsed {
+    pub fn get(&mut self, key: &str, text: &str) -> Rc<Vec<Block>> {
+        if let Some((t, blocks)) = self.used.get(key)
+            && t == text
+        {
+            return blocks.clone();
+        }
+        let blocks = match self.kept.remove(key) {
+            Some((t, blocks)) if t == text => blocks,
+            _ => {
+                #[cfg(test)]
+                {
+                    self.parses += 1;
+                }
+                Rc::new(markup::parse(text))
+            }
+        };
+        self.used
+            .insert(key.to_owned(), (text.to_owned(), blocks.clone()));
+        blocks
+    }
+
+    /// A rebuild is done: what it did not ask for goes.
+    pub fn done(&mut self) {
+        self.kept = std::mem::take(&mut self.used);
+    }
+}
+
+/// The text of a long message as it is shown until it is opened: its first
+/// lines, cut; and whether it is long at all.
+fn shortened(content: String, expanded: bool) -> (String, bool) {
+    let long = content.chars().count() > LONG_CHARS || content.lines().count() > LONG_LINES;
+    if long && !expanded {
+        let short: String = content
+            .lines()
+            .take(LONG_LINES)
+            .collect::<Vec<_>>()
+            .join("\n");
+        (cut(&short, LONG_CHARS), true)
+    } else {
+        (content, long)
+    }
+}
 
 /// Whether a message at `at` is too long after the one at `before` to stand
 /// in its group. The times are a server's: any two of them can be told apart.
@@ -375,6 +450,7 @@ impl Client {
     /// where nothing changed, the rows stay the ones they were.
     pub(super) fn rebuild(&mut self) {
         let rows = self.make_rows();
+        self.parsed.borrow_mut().done();
         if *self.rows != rows {
             self.rows = Rc::new(rows);
         }
@@ -458,6 +534,10 @@ impl Client {
             .map(|e| (e.at, self.eph_row(e, state, &me, now)))
             .collect();
         let mut ephs = ephs.into_iter().peekable();
+        // What a message replies to, found by its id at once, not by a walk
+        // through the log for every reply.
+        let by_id: HashMap<&str, &Message> =
+            log.messages.iter().map(|m| (m.id.as_str(), m)).collect();
         for (m, pend) in &all {
             // Ephemeral messages stand where they came, by the server's clock.
             while pend.is_none() && ephs.peek().is_some_and(|(at, _)| *at <= m.at) {
@@ -497,16 +577,17 @@ impl Client {
                     });
             // What it replies to.
             let quote = meta.get("re").and_then(Value::as_str).map(|re| {
-                let found = log
-                    .messages
-                    .iter()
-                    .find(|o| o.id == re)
-                    .cloned()
-                    .map(Some)
+                let found = by_id
+                    .get(re)
+                    .map(|&o| Some(o.clone()))
                     .or_else(|| s.previews.get(re).cloned());
                 let text = match found {
                     Some(Some(o)) => {
-                        let body = markup::plain(&o.content, &|id| state.name_of(id));
+                        let blocks = self
+                            .parsed
+                            .borrow_mut()
+                            .get(&format!("q:{}", o.id), &o.content);
+                        let body = markup::plain_of(&blocks, &|id| state.name_of(id));
                         let body = if body.is_empty() && !o.files.is_empty() {
                             files_label(o.files.len(), &o.files[0].n)
                         } else {
@@ -540,20 +621,8 @@ impl Client {
                     (id, cut(&name, 64))
                 })
                 .collect();
-            let content = cut(&m.content, markup::MAX_TEXT);
-            let long = content.chars().count() > LONG_CHARS || content.lines().count() > LONG_LINES;
             let expanded = self.expanded.contains(&m.id);
-            let shown = if long && !expanded {
-                let mut short: String = content
-                    .lines()
-                    .take(LONG_LINES)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                short = cut(&short, LONG_CHARS);
-                short
-            } else {
-                content
-            };
+            let (shown, long) = shortened(cut(&m.content, markup::MAX_TEXT), expanded);
             let face_hash = state
                 .members
                 .get(&m.author)
@@ -573,7 +642,7 @@ impl Client {
                 head,
                 time: time::clock(m.at),
                 full: time::full(m.at),
-                blocks: markup::parse(&shown),
+                blocks: self.parsed.borrow_mut().get(&format!("m:{}", m.id), &shown),
                 verified: m.verified || pend.is_some(),
                 edited: m
                     .edit
@@ -873,27 +942,29 @@ impl Client {
         true
     }
 
-    /// `@Name` that was picked from the list becomes `<@key>`, the longest
-    /// names first.
+    /// `@Name` that was picked from the list becomes `<@key>` of whom was
+    /// picked; a name typed and not picked stays text (as on the web).
     fn resolve_mentions(&self, text: &str) -> String {
-        let Some(state) = self.active_server().and_then(|s| s.state.as_ref()) else {
-            return text.to_owned();
-        };
-        let mut names: Vec<(&String, &String)> = state
-            .members
-            .values()
-            .filter(|m| m.id != self.me && !m.name.is_empty())
-            .map(|m| (&m.name, &m.id))
-            .collect();
-        names.sort_by_key(|(n, _)| std::cmp::Reverse(n.len()));
-        let mut out = text.to_owned();
-        for (name, id) in names.into_iter().take(5000) {
-            let label = format!("@{name}");
-            if out.contains(&label) {
-                out = out.replace(&label, &format!("<@{id}>"));
-            }
+        match self.active_server() {
+            Some(s) => mentioned(text, &s.mention_picks),
+            None => text.to_owned(),
         }
-        out
+    }
+
+    /// Keeps that `name` in the line stands for `id`.
+    fn keep_pick(&mut self, name: String, id: String) {
+        let Some(key) = self.active.clone() else {
+            return;
+        };
+        let Some(s) = self.server_mut(&key) else {
+            return;
+        };
+        let picks = &mut s.mention_picks;
+        picks.retain(|(n, _)| *n != name);
+        if picks.len() >= MAX_PICKS {
+            picks.remove(0);
+        }
+        picks.push((name, id));
     }
 
     /// The line changed: offers whom to mention.
@@ -967,9 +1038,13 @@ impl Client {
         let Some(mention) = self.mention.take() else {
             return false;
         };
-        let Some((_, name)) = mention.candidates.get(mention.index).cloned() else {
+        let Some((id, name)) = mention.candidates.get(mention.index).cloned() else {
             return false;
         };
+        // The one picked, by key: namesakes are not one person.
+        if id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            self.keep_pick(name.clone(), id);
+        }
         let text = self.composer.text.clone();
         let at = mention.at.min(text.len());
         let cursor = self.composer.focus.clamp(at, text.len());
@@ -1023,11 +1098,15 @@ impl Client {
         };
         // `<@key>` back to `@Name`, as it was written.
         let mut text = m.content.clone();
-        for mentioned in markup::mentions(&m.content) {
-            text = text.replace(
-                &format!("<@{mentioned}>"),
-                &format!("@{}", state.name_of(&mentioned)),
-            );
+        let mut picks = Vec::new();
+        for mentioned in markup::mentions(&m.content).into_iter().take(MAX_PICKS) {
+            let name = cut(&state.name_of(&mentioned), 32);
+            text = text.replace(&format!("<@{mentioned}>"), &format!("@{name}"));
+            picks.push((name, mentioned));
+        }
+        // Saved, each name goes back to whom it was.
+        for (name, id) in picks {
+            self.keep_pick(name, id);
         }
         self.stash_draft(tx);
         self.editing = Some(id);
@@ -1364,7 +1443,7 @@ impl Client {
             .child(games)
             .child(
                 parts::icon_btn("chat-members-toggle", "users", false, th)
-                    .help(t("chat.members.toggle"))
+                    .named(t("chat.members.toggle"))
                     .on_press(|s: &mut Client| {
                         s.prefs.members_open = !s.prefs.members_open;
                         s.save_prefs();
@@ -1651,7 +1730,7 @@ impl Client {
                 .child(
                     parts::icon_btn("chat-stop-eph", "x", false, th)
                         .size(24.0, 24.0)
-                        .help(t("common.cancel"))
+                        .named(t("common.cancel"))
                         .on_press(|s: &mut Client| {
                             s.eph = false;
                             s.eph_picks.clear();
@@ -1662,6 +1741,7 @@ impl Client {
             Some(
                 mode_bar(t("chat.editing"), None, th).child(
                     parts::icon_btn("chat-stop-edit", "x", false, th)
+                        .named(t("common.cancel"))
                         .size(24.0, 24.0)
                         .on_press_tx(|s: &mut Client, tx| s.stop_editing(tx)),
                 ),
@@ -1694,6 +1774,7 @@ impl Client {
                 )
                 .child(
                     parts::icon_btn("chat-stop-reply", "x", false, th)
+                        .named(t("common.cancel"))
                         .size(24.0, 24.0)
                         .on_press(|s: &mut Client| s.replying = None),
                 ),
@@ -1712,11 +1793,7 @@ impl Client {
                 .child(parts::small(cut(name, 80), th.text).truncate().max_w(220.0))
                 .child(parts::small(state, if failed { th.danger } else { th.text_3 }).nowrap())
                 .child(cover)
-                .child(
-                    remove
-                        .size(22.0, 22.0)
-                        .help(tp("chat.file.remove", &[("name", name)])),
-                )
+                .child(remove.size(22.0, 22.0))
         };
         // Files picked for an ephemeral message: read when it is sent.
         if self.eph && !self.eph_picks.is_empty() {
@@ -1737,13 +1814,13 @@ impl Client {
                             p.spoiler = !p.spoiler;
                         }
                     }),
-                    parts::icon_btn(format!("chat-eph-rm-{i}"), "x", false, th).on_press(
-                        move |s: &mut Client| {
+                    parts::icon_btn(format!("chat-eph-rm-{i}"), "x", false, th)
+                        .named(tp("chat.file.remove", &[("name", &pick.name)]))
+                        .on_press(move |s: &mut Client| {
                             if i < s.eph_picks.len() {
                                 s.eph_picks.remove(i);
                             }
-                        },
-                    ),
+                        }),
                 ));
             }
             footer = footer.child(chips);
@@ -1776,12 +1853,12 @@ impl Client {
                                 a.spoiler = !a.spoiler;
                             }
                         }),
-                    parts::icon_btn(format!("chat-rm-{local}"), "x", false, th).on_press(
-                        move |s: &mut Client| {
+                    parts::icon_btn(format!("chat-rm-{local}"), "x", false, th)
+                        .named(tp("chat.file.remove", &[("name", &a.name)]))
+                        .on_press(move |s: &mut Client| {
                             s.attachments.retain(|a| a.local != local);
                             s.send(Cmd::CancelUpload(local));
-                        },
-                    ),
+                        }),
                 ));
             }
             footer = footer.child(chips);
@@ -1789,14 +1866,21 @@ impl Client {
         // Whom to mention.
         if let Some(mention) = &self.mention {
             let mut pop = parts::popover(th).pin(Some(S5), None, Some(S5), Some(80.0));
-            for (i, (_, name)) in mention.candidates.iter().enumerate() {
-                let mut item = parts::menu_item(
-                    format!("chat-mention-{i}"),
-                    None,
-                    format!("@{name}"),
-                    false,
-                    th,
-                );
+            for (i, (id, name)) in mention.candidates.iter().enumerate() {
+                // Namesakes are told apart by the start of their key.
+                let namesake = mention
+                    .candidates
+                    .iter()
+                    .filter(|(_, other)| other == name)
+                    .count()
+                    > 1;
+                let label = if namesake {
+                    format!("@{name}  ·  {}", super::cut_id(id))
+                } else {
+                    format!("@{name}")
+                };
+                let mut item =
+                    parts::menu_item(format!("chat-mention-{i}"), None, label, false, th);
                 if i == mention.index {
                     item = item.fill(th.fill_hover);
                 }
@@ -1880,7 +1964,7 @@ impl Client {
         if can_attach {
             bar = bar.child(
                 parts::icon_btn("chat-attach", "clip", false, th)
-                    .help(t("chat.attach"))
+                    .named(t("chat.attach"))
                     .on_press_tx(|s: &mut Client, tx| s.pick_files(tx)),
             );
         }
@@ -1892,7 +1976,7 @@ impl Client {
                     if self.eph { th.accent } else { th.text_3 },
                     th,
                 )
-                .help(t("chat.eph.toggle"))
+                .named(t("chat.eph.toggle"))
                 .on_press(|s: &mut Client| {
                     s.eph = !s.eph;
                     s.eph_picks.clear();
@@ -1912,7 +1996,7 @@ impl Client {
         if !self.composer.text.is_empty() || has_files {
             bar = bar.child(
                 parts::icon_btn_c("chat-send", "send", th.accent, th)
-                    .help(t("chat.send"))
+                    .named(t("chat.send"))
                     .on_press_tx(|s: &mut Client, tx| s.send_line(tx)),
             );
         }
@@ -2034,6 +2118,9 @@ fn countdown(left: Duration) -> String {
 impl Client {
     fn eph_row(&self, e: &EphItem, state: &schatter_core::State, me: &str, now: Instant) -> EphRow {
         let content = cut(&e.content, markup::MAX_TEXT);
+        // Cut as an ordinary message is, with the same "show more".
+        let expanded = self.expanded.contains(&e.id);
+        let (shown, long) = shortened(content.clone(), expanded);
         let names: BTreeMap<String, String> = markup::mentions(&content)
             .into_iter()
             .take(50)
@@ -2051,7 +2138,7 @@ impl Client {
             head: true,
             time: String::new(),
             full: String::new(),
-            blocks: markup::parse(&content),
+            blocks: self.parsed.borrow_mut().get(&format!("e:{}", e.id), &shown),
             verified: true,
             edited: None,
             pending: false,
@@ -2067,8 +2154,8 @@ impl Client {
             can_react: false,
             can_reply: false,
             blocked: false,
-            long: false,
-            expanded: false,
+            long,
+            expanded,
             names,
             me: me.to_owned(),
             revealed: self
@@ -2341,13 +2428,16 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
         head = head.child(
             parts::icon_btn(format!("chat-eph-x-{id}"), "x", false, th)
                 .size(24.0, 24.0)
-                .help(t("chat.eph.dismiss"))
+                .named(t("chat.eph.dismiss"))
                 .on_press(move |s: &mut Client| s.dismiss_eph(&id)),
         );
     }
     let mut body = col().grow(1.0).min_w(0.0).child(head);
     if !e.m.blocks.is_empty() {
         body = body.child(super::rich::blocks(&e.m, th));
+    }
+    if e.m.long {
+        body = body.child(more_toggle(&e.m, th));
     }
     if !e.files.is_empty() {
         let mut files = row().flex_wrap().gap(S2).pt(S1);
@@ -2395,7 +2485,7 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
                 let (name, data) = (f.name.clone(), data.clone());
                 tile = tile.child(
                     parts::icon_btn(format!("chat-eph-save-{id}-{i}"), "download", false, th)
-                        .help(tp("chat.file.download", &[("name", &f.name)]))
+                        .named(tp("chat.file.download", &[("name", &f.name)]))
                         .on_press_tx(move |s: &mut Client, tx| {
                             s.save_eph(name.clone(), data.clone(), tx)
                         }),
@@ -2625,25 +2715,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
         }
         body = body.child(said);
         if m.long {
-            let id = m.id.clone();
-            body = body.child(
-                parts::small(
-                    if m.expanded {
-                        t("chat.showLess")
-                    } else {
-                        t("chat.showMore")
-                    },
-                    th.accent,
-                )
-                .key(format!("chat-more-{}", m.id))
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut Client| {
-                    if !s.expanded.remove(&id) {
-                        s.expanded.insert(id.clone());
-                    }
-                    s.rebuild();
-                }),
-            );
+            body = body.child(more_toggle(&m, th));
         }
         if !m.files.is_empty() {
             body = body.child(super::rich::files(&m, th));
@@ -2744,7 +2816,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
         let id = m.id.clone();
         tools = tools.child(
             parts::icon_btn(format!("chat-t-react-{}", m.id), "smile", false, th)
-                .help(t("chat.reactionAdd"))
+                .named(t("chat.reactionAdd"))
                 .on_press_tx(move |s: &mut Client, tx| s.pick_reaction(id.clone(), tx)),
         );
     }
@@ -2753,7 +2825,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
         let id = m.id.clone();
         tools = tools.child(
             parts::icon_btn(format!("chat-t-reply-{}", m.id), "reply", false, th)
-                .help(t("chat.reply"))
+                .named(t("chat.reply"))
                 .on_press_tx(move |s: &mut Client, tx| {
                     s.editing = None;
                     s.replying = Some((id.clone(), true));
@@ -2767,7 +2839,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
         let id = m.id.clone();
         tools = tools.child(
             parts::icon_btn(format!("chat-t-edit-{}", m.id), "pencil", false, th)
-                .help(t("chat.editMessage"))
+                .named(t("chat.editMessage"))
                 .on_press_tx(move |s: &mut Client, tx| s.start_editing(id.clone(), tx)),
         );
     }
@@ -2776,7 +2848,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
         let (id, mine) = (m.id.clone(), m.mine);
         tools = tools.child(
             parts::icon_btn(format!("chat-t-del-{}", m.id), "trash", false, th)
-                .help(t("chat.deleteMessage"))
+                .named(t("chat.deleteMessage"))
                 .on_press_tx(move |s: &mut Client, tx| {
                     let Some((key, channel)) = s.rows_for.clone() else {
                         return;
@@ -2867,11 +2939,95 @@ impl Client {
     }
 }
 
+/// "Show more" under a long message, or "show less" once it is open.
+fn more_toggle(m: &MsgRow, th: &Theme) -> El {
+    let id = m.id.clone();
+    parts::small(
+        if m.expanded {
+            t("chat.showLess")
+        } else {
+            t("chat.showMore")
+        },
+        th.accent,
+    )
+    .key(format!("chat-more-{}", m.id))
+    .cursor(Cursor::Pointer)
+    .on_press(move |s: &mut Client| {
+        if !s.expanded.remove(&id) {
+            s.expanded.insert(id.clone());
+        }
+        s.rebuild();
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    // fix-09: R15-3, R15-7, what a rebuild parses, and long ephemeral
+    // messages.
+    // fix-09: R15-2, a mention goes to whom was picked.
+    #[test]
+    fn a_mention_goes_to_whom_was_picked_not_to_a_namesake() {
+        let (low, high) = ("1".repeat(64), "f".repeat(64));
+        // Two named Alice; the one with the larger key was picked.
+        let picks = vec![("Alice".to_owned(), high.clone())];
+        assert_eq!(mentioned("hi @Alice!", &picks), format!("hi <@{high}>!"));
+        assert!(!mentioned("hi @Alice!", &picks).contains(&low));
+        // A name typed and not picked stays text.
+        assert_eq!(mentioned("hi @Bob", &picks), "hi @Bob");
+        // The longer name first.
+        let picks = vec![
+            ("Ann".to_owned(), low.clone()),
+            ("Anna".to_owned(), high.clone()),
+        ];
+        assert_eq!(
+            mentioned("@Anna and @Ann", &picks),
+            format!("<@{high}> and <@{low}>")
+        );
+    }
+
+    #[test]
+    fn a_rebuild_parses_only_what_is_new_or_changed() {
+        let mut parsed = Parsed::default();
+        let rows: Vec<(String, String)> = (0..2000)
+            .map(|i| (format!("m:{i}"), format!("*a {i} ").repeat(50)))
+            .collect();
+        for _ in 0..3 {
+            for (key, text) in &rows {
+                let _ = parsed.get(key, text);
+            }
+            parsed.done();
+        }
+        assert_eq!(parsed.parses, 2000);
+        // An edit is parsed again; the same text under the same key not.
+        let a = parsed.get("m:1", "edited");
+        let b = parsed.get("m:1", "edited");
+        assert!(Rc::ptr_eq(&a, &b));
+        assert_eq!(parsed.parses, 2001);
+        parsed.done();
+        // What the last rebuild did not ask for is gone.
+        assert_eq!(parsed.kept.len(), 1);
+    }
+
+    #[test]
+    fn a_long_message_is_cut_until_it_is_opened_ephemeral_or_not() {
+        let lines = (0..100)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (shown, long) = shortened(lines.clone(), false);
+        assert!(long);
+        assert_eq!(shown.lines().count(), LONG_LINES);
+        let (shown, long) = shortened(lines.clone(), true);
+        assert!(long);
+        assert_eq!(shown, lines);
+        let (shown, long) = shortened("x".repeat(LONG_CHARS * 3), false);
+        assert!(long && shown.chars().count() <= LONG_CHARS + 1);
+        assert_eq!(shortened("short".into(), false), ("short".into(), false));
+    }
 
     #[test]
     fn messages_are_grouped_whatever_times_a_server_gives() {

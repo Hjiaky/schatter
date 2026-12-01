@@ -13,7 +13,7 @@ use rune::{Cursor, Cx, El, KeyEvent, Phase, Tx, col, el, row};
 use schatter_core::wire::{Action, Message};
 
 use super::i18n::{language, t, tn, tp};
-use super::parts::{self, Kind};
+use super::parts::{self, Kind, Named};
 use super::theme::*;
 use super::{Acting, Client, Menu, MenuKind, cut};
 use crate::net::{Cmd, GAMES_OFF, Key, Started};
@@ -351,7 +351,7 @@ impl Client {
                 th,
             )
             .label(t("games.menu"))
-            .help(t("games.menu"))
+            .named(t("games.menu"))
             .on_press(move |s: &mut Client| {
                 s.menu = (!open).then(|| Menu {
                     at: None,

@@ -858,7 +858,7 @@ fn a_painted_window_is_captured() {
         _ => None,
     });
     let id = offered.expect("the window is offered");
-    capturer.aim(&format!("window:{id}"), false);
+    capturer.aim(&format!("window:{id}"), false).unwrap();
     let alone = capturer.grab().unwrap();
     println!(
         "the window: {}x{}, {:.0} % painted",

@@ -12,7 +12,7 @@ use schatter_core::wire::{
 
 use super::i18n::{t, tn, tp};
 use super::icons::icon;
-use super::parts::{self, Kind};
+use super::parts::{self, Kind, Named};
 use super::theme::*;
 use super::{Acting, Client, Dialog, MenuKind, cut, time};
 use crate::fetch::{Progress, Wanted};
@@ -1065,16 +1065,31 @@ impl Client {
                 Target::Window { title, .. } => title.clone(),
                 Target::Portal => t("native.share.portal"),
             };
-            let chosen = p.share_target == value;
+            let chosen = self.share_window.as_deref().unwrap_or(&p.share_target) == value;
             targets_list = targets_list.child(
                 parts::check(format!("set-target-{value}"), cut(&label, 60), chosen, th).on_press(
                     move |this: &mut Client| {
-                        this.prefs.share_target = value.clone();
-                        this.save_prefs();
+                        // A window is kept for this run only: its id names
+                        // another window once its program starts again.
+                        if value.starts_with("window:") {
+                            this.share_window = Some(value.clone());
+                        } else {
+                            this.share_window = None;
+                            this.prefs.share_target = value.clone();
+                            this.save_prefs();
+                        }
                         this.trace(|| format!("share target {value}"));
                     },
                 ),
             );
+        }
+        // A window is read from the screen where it stands (X11, Windows):
+        // said where one is chosen, so nobody takes it for the window alone.
+        let windows = schatter_video::capture::targets()
+            .iter()
+            .any(|t| matches!(t, schatter_video::capture::Target::Window { .. }));
+        if windows {
+            targets_list = targets_list.child(parts::hint(t("native.share.windowNote"), th));
         }
         vec![
             col()
@@ -1180,7 +1195,7 @@ impl Client {
             )
             .child(
                 parts::icon_btn("dlg-close", "x", false, th)
-                    .help(t("common.close"))
+                    .named(t("common.close"))
                     .on_press_tx(|s: &mut Client, tx| s.close(tx)),
             )
     }
@@ -1910,11 +1925,11 @@ impl Client {
                     )
                     .child(parts::hint(tn("dialogs.groups.members", n as i64, &[]), th))
                     .child(
-                        parts::icon_btn(format!("dlg-gdel-{i}"), "trash", false, th).on_press(
-                            move |s: &mut Client| {
+                        parts::icon_btn(format!("dlg-gdel-{i}"), "trash", false, th)
+                            .named(t("common.delete"))
+                            .on_press(move |s: &mut Client| {
                                 s.act(&k, Action::GroupDelete { id: id.clone() }, Acting::Other);
-                            },
-                        ),
+                            }),
                     ),
             );
         }
@@ -2726,14 +2741,14 @@ impl Client {
                 )
                 .child(
                     parts::icon_btn(format!("dlg-fdl-{i}"), "download", false, th)
-                        .help(t("files.download"))
+                        .named(t("files.download"))
                         .on_press_tx(move |s: &mut Client, tx| {
                             s.save_file(k.clone(), hash.clone(), name.clone(), tx);
                         }),
                 )
                 .child(
                     parts::icon_btn(format!("dlg-fshow-{i}"), "eye", false, th)
-                        .help(t("files.showInChat"))
+                        .named(t("files.showInChat"))
                         .on_press_tx(move |s: &mut Client, tx| {
                             s.dialog = None;
                             s.go_to(k3.clone(), tx);
@@ -2744,21 +2759,21 @@ impl Client {
                 entry = entry
                     .child(
                         parts::icon_btn(format!("dlg-fren-{i}"), "pencil", false, th)
-                            .help(t("files.renameTitle"))
+                            .named(t("files.renameTitle"))
                             .on_press_tx(move |s: &mut Client, tx| {
                                 s.files_ask(FileAsk::Rename(e_rename.clone()), tx);
                             }),
                     )
                     .child(
                         parts::icon_btn(format!("dlg-fmove-{i}"), "file", false, th)
-                            .help(t("files.moveTo"))
+                            .named(t("files.moveTo"))
                             .on_press_tx(move |s: &mut Client, tx| {
                                 s.files_ask(FileAsk::Move(e_move.clone()), tx);
                             }),
                     )
                     .child(
                         parts::icon_btn(format!("dlg-fdel-{i}"), "trash", false, th)
-                            .help(t("common.delete"))
+                            .named(t("common.delete"))
                             .on_press_tx(move |s: &mut Client, tx| {
                                 let confirm = Confirm {
                                     title: tp("files.deleteTitle", &[("name", &cut(&name2, 64))]),
@@ -3016,7 +3031,7 @@ fn describe(e: &AuditEntry, name_of: &dyn Fn(&str) -> String) -> String {
         "leave" => t("dialogs.audit.leave"),
         "role" => tp(
             "dialogs.audit.role",
-            &[("name", &user()), ("role", &s("role"))],
+            &[("name", &user()), ("role", &cut(&s("role"), 16))],
         ),
         "timeout" => match action.get("until").and_then(|v| v.as_i64()) {
             Some(until) => with(

@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 /// The most sources kept. A frame of a source beyond these is ignored,
 /// unless one of the kept ones has gone stale and can make room.
 const MAX_SOURCES: usize = 64;
+/// The most gains kept: one for each track of a call, which forgets its
+/// gain when it ends. The core holds a connection to 512 tracks.
+const MAX_GAINS: usize = 1024;
 /// A source that got nothing for this long may be dropped for a new one.
 const STALE: Duration = Duration::from_secs(5);
 /// The most a queue holds, in samples per channel: 200 ms.
@@ -153,16 +156,19 @@ impl Mixer {
         }
     }
 
-    /// Forgets `source` and what is queued for it.
+    /// Forgets `source`, what is queued for it and how loud it is played:
+    /// an id used again later is someone else's.
     pub fn remove(&self, source: u64) {
         let removed = lock(&self.inner.sources).remove(&source);
         drop(removed);
+        lock(&self.inner.gains).remove(&source);
     }
 
-    /// Forgets all sources.
+    /// Forgets all sources, and their gains.
     pub fn clear(&self) {
         let removed = std::mem::take(&mut *lock(&self.inner.sources));
         drop(removed);
+        lock(&self.inner.gains).clear();
     }
 
     /// Fills `out` (interleaved stereo, 48 kHz) with the mix of all
@@ -277,12 +283,26 @@ impl Mixer {
         } else {
             1.0
         };
+        // In the order `mix` takes them.
+        let sources = lock(&self.inner.sources);
         let mut gains = lock(&self.inner.gains);
         if (gain - 1.0).abs() < f32::EPSILON {
             gains.remove(&source);
-        } else if gains.len() < MAX_SOURCES * 4 || gains.contains_key(&source) {
-            gains.insert(source, gain);
+            return;
         }
+        if gains.len() >= MAX_GAINS && !gains.contains_key(&source) {
+            // Full: what is not playing gives way. A gain asked for is never
+            // dropped while one of a source that is gone is kept.
+            gains.retain(|id, _| sources.contains_key(id));
+            if gains.len() >= MAX_GAINS {
+                // All of them playing, which 64 sources cannot be: the
+                // oldest asked for are not known, so any one goes.
+                if let Some(&any) = gains.keys().next() {
+                    gains.remove(&any);
+                }
+            }
+        }
+        gains.insert(source, gain);
     }
 
     /// Plays sound of this side's own (mono, 48 kHz) after what is queued
@@ -1004,5 +1024,78 @@ mod tests {
             pusher.join().unwrap();
         }
         assert!(mixer.sources() <= 4);
+    }
+
+    // fix-09: R13-5, gains go with their source
+    // (`docs/review/verify-08-native-memory.md`).
+
+    /// How loud `source` is heard: the RMS of the mix once 200 ms of a
+    /// voice were pushed to it.
+    fn loudness(mixer: &Mixer, source: u64) -> f32 {
+        let mut voice = Voice::new(440.0);
+        let mut heard = Vec::new();
+        for _ in 0..10 {
+            mixer.push(source, &voice.frame(), true);
+            heard.extend(listen(mixer));
+        }
+        rms(&heard[heard.len() - FRAME * 4..])
+    }
+
+    #[test]
+    fn r13_5_control_a_gain_of_nothing_is_silence() {
+        let mixer = Mixer::new();
+        let full = loudness(&mixer, 1);
+        assert!(full > 0.05, "{full}");
+        mixer.set_gain(2, 0.0);
+        assert!(loudness(&mixer, 2) < 0.001);
+    }
+
+    /// A track id that carried a muted person and is used again for someone
+    /// without a volume (for whom no gain is set).
+    #[test]
+    fn r13_5_a_removed_source_takes_its_gain_with_it() {
+        let mixer = Mixer::new();
+        let full = loudness(&mixer, 1);
+        mixer.set_gain(7, 0.0);
+        assert!(loudness(&mixer, 7) < 0.001);
+        mixer.remove(7);
+        let again = loudness(&mixer, 7);
+        assert!(
+            again > full * 0.8,
+            "the new source 7 is heard at {again}, not {full}"
+        );
+        // And the end of a call forgets them all.
+        mixer.set_gain(8, 0.0);
+        mixer.clear();
+        let again = loudness(&mixer, 8);
+        assert!(again > full * 0.8, "{again}");
+    }
+
+    /// 256 tracks of a muted person came and went; the next is muted too.
+    #[test]
+    fn r13_5_a_muted_person_stays_muted_after_256_tracks() {
+        let mixer = Mixer::new();
+        for track in 0..(MAX_SOURCES * 4) as u64 {
+            mixer.set_gain(track, 0.0);
+            mixer.push(track, &Voice::new(440.0).frame(), true);
+            mixer.remove(track);
+        }
+        assert_eq!(mixer.sources(), 0);
+        mixer.set_gain(10_000, 0.0);
+        let heard = loudness(&mixer, 10_000);
+        assert!(heard < 0.001, "the muted person is heard at {heard}");
+    }
+
+    /// Gains set and never removed, past what is kept: the newest asked for
+    /// still holds, and the map has an end.
+    #[test]
+    fn r13_5_a_gain_asked_for_holds_when_the_map_is_full() {
+        let mixer = Mixer::new();
+        for track in 0..(MAX_GAINS * 2) as u64 {
+            mixer.set_gain(track, 0.5);
+        }
+        assert!(lock(&mixer.inner.gains).len() <= MAX_GAINS);
+        mixer.set_gain(1 << 40, 0.0);
+        assert!(loudness(&mixer, 1 << 40) < 0.001);
     }
 }
