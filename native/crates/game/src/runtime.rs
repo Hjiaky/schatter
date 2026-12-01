@@ -4,11 +4,13 @@
 //! used; a module that breaks a rule, traps or runs out of fuel is dead
 //! from then on, and says why.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use wasmi::{
     Caller, CompilationMode, Config, EnforcedLimits, Engine, Extern, ExternType, Instance, Linker,
-    Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, ValType,
+    Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TrapCode, TypedFunc, ValType,
 };
 
 use crate::shapes::{self, Shape};
@@ -21,10 +23,24 @@ pub mod ends {
     /// Memory, all of it: 256 pages.
     pub const MEMORY: usize = 16 * 1024 * 1024;
     /// Fuel for one call. wasmi spends about one unit per instruction;
-    /// pool's heaviest call (400 ms of a break) takes about 2.5 million,
-    /// some 10 ms here in a release build. A call that needs more is
-    /// stopped, and the game with it.
+    /// what that is in time depends on the instructions and the machine.
+    /// Measured in a release build: 20 million of pool's code take about
+    /// 8 ms (its dearest frame, 40 ms of a break, takes 6.4 million), 20
+    /// million of a tight loop about 25 ms (some 70 ms in a debug build).
+    /// `tests/pool.rs` (`what_a_shot_costs`) and `tests/hostile.rs` print
+    /// it again. A call that needs more is stopped, and the game with it.
     pub const FUEL: u64 = 20_000_000;
+    /// What a call of an import costs in fuel, before what it reads or
+    /// writes. A call into the host does far more than an instruction:
+    /// uncharged, a call of `send` with 4 kB took as long as some 150
+    /// units of a tight loop, `log` some 80. These costs are several times
+    /// that, so that no loop of imports outlasts a loop of instructions.
+    pub const IMPORT: u64 = 1_000;
+    /// And for each byte an import reads, writes or draws.
+    pub const IMPORT_BYTE: u64 = 4;
+    /// `random` asks the system besides: uncharged, a call took as long as
+    /// some 700 units of a tight loop.
+    pub const RANDOM_CALL: u64 = 5_000;
     pub const SHAPES: usize = 10_000;
     /// Bytes of shapes read in one frame.
     pub const SHAPE_BYTES: usize = 1024 * 1024;
@@ -159,6 +175,17 @@ struct State {
     finished: Option<String>,
     /// The rule the module broke inside an import, if it broke one.
     fault: Option<String>,
+    /// Set when the game is closed: the call ends at its next import, and
+    /// no other is made.
+    halt: Option<Arc<AtomicBool>>,
+}
+
+impl State {
+    fn halted(&self) -> bool {
+        self.halt
+            .as_ref()
+            .is_some_and(|h| h.load(Ordering::Relaxed))
+    }
 }
 
 /// What came out of one call.
@@ -263,12 +290,35 @@ fn fault(caller: &mut Caller<'_, State>, why: String) -> wasmi::Error {
     wasmi::Error::new(why)
 }
 
+/// Takes `units` of fuel for the work of an import, before it is done.
+/// What does not have them left is out of fuel, as if it had spent them
+/// in instructions; a game that was closed meanwhile ends here too.
+fn charge(caller: &mut Caller<'_, State>, units: u64) -> Result<(), wasmi::Error> {
+    if caller.data().halted() {
+        return Err(TrapCode::OutOfFuel.into());
+    }
+    let left = caller.get_fuel().unwrap_or(0);
+    let Some(rest) = left.checked_sub(units) else {
+        let _ = caller.set_fuel(0);
+        return Err(TrapCode::OutOfFuel.into());
+    };
+    caller.set_fuel(rest)
+}
+
+/// What an import that handles `len` bytes (as the module says, at most
+/// `max`) costs.
+fn cost(len: i32, max: usize) -> u64 {
+    let bytes = u64::try_from(len).unwrap_or(0).min(max as u64);
+    ends::IMPORT + bytes * ends::IMPORT_BYTE
+}
+
 fn linker(engine: &Engine) -> Result<Linker<State>, wasmi::Error> {
     let mut linker = Linker::new(engine);
     linker.func_wrap(
         "schatter",
         "draw",
         |mut caller: Caller<'_, State>, ptr: i32, len: i32| -> Result<(), wasmi::Error> {
+            charge(&mut caller, cost(len, ends::SHAPE_BYTES))?;
             if !caller.data().drawing {
                 return Ok(());
             }
@@ -291,6 +341,7 @@ fn linker(engine: &Engine) -> Result<Linker<State>, wasmi::Error> {
         "schatter",
         "send",
         |mut caller: Caller<'_, State>, ptr: i32, len: i32| -> Result<i32, wasmi::Error> {
+            charge(&mut caller, cost(len, ends::MESSAGE))?;
             let bytes = match read(&caller, ptr, len, ends::MESSAGE) {
                 Ok(bytes) => bytes,
                 Err(why) => return Err(fault(&mut caller, format!("sent wrongly: {why}"))),
@@ -307,6 +358,7 @@ fn linker(engine: &Engine) -> Result<Linker<State>, wasmi::Error> {
         "schatter",
         "log",
         |mut caller: Caller<'_, State>, ptr: i32, len: i32| -> Result<(), wasmi::Error> {
+            charge(&mut caller, cost(len, ends::LOG))?;
             let bytes = match read(&caller, ptr, len, ends::LOG) {
                 Ok(bytes) => bytes,
                 Err(why) => return Err(fault(&mut caller, format!("logged wrongly: {why}"))),
@@ -321,7 +373,8 @@ fn linker(engine: &Engine) -> Result<Linker<State>, wasmi::Error> {
     linker.func_wrap(
         "schatter",
         "sound",
-        |mut caller: Caller<'_, State>, kind: i32, volume: i32| {
+        |mut caller: Caller<'_, State>, kind: i32, volume: i32| -> Result<(), wasmi::Error> {
+            charge(&mut caller, ends::IMPORT)?;
             // A kind there is not, or no volume, is nothing to hear; a
             // later host may have more kinds, so it is not a fault.
             let state = caller.data_mut();
@@ -330,12 +383,14 @@ fn linker(engine: &Engine) -> Result<Linker<State>, wasmi::Error> {
             {
                 state.sounds.push(sound);
             }
+            Ok(())
         },
     )?;
     linker.func_wrap(
         "schatter",
         "finish",
         |mut caller: Caller<'_, State>, ptr: i32, len: i32| -> Result<(), wasmi::Error> {
+            charge(&mut caller, cost(len, ends::FINISH))?;
             let bytes = match read(&caller, ptr, len, ends::FINISH) {
                 Ok(bytes) => bytes,
                 Err(why) => return Err(fault(&mut caller, format!("ended wrongly: {why}"))),
@@ -350,6 +405,7 @@ fn linker(engine: &Engine) -> Result<Linker<State>, wasmi::Error> {
         "schatter",
         "random",
         |mut caller: Caller<'_, State>, ptr: i32, len: i32| -> Result<(), wasmi::Error> {
+            charge(&mut caller, ends::RANDOM_CALL + cost(len, ends::RANDOM))?;
             let (Ok(at), Ok(n)) = (usize::try_from(ptr), usize::try_from(len)) else {
                 return Err(fault(&mut caller, "asked for randomness wrongly".into()));
             };
@@ -371,6 +427,9 @@ fn linker(engine: &Engine) -> Result<Linker<State>, wasmi::Error> {
     )?;
     Ok(linker)
 }
+
+/// Why a game whose thread was told to stop is dead.
+const CLOSED: &str = "The game was closed.";
 
 /// A line of text from a game, for showing: no control characters.
 fn printable(bytes: &[u8]) -> String {
@@ -435,6 +494,7 @@ impl Game {
             sound_rate: Bucket::new(ends.sounds_burst, ends.sounds_per_second),
             finished: None,
             fault: None,
+            halt: None,
         };
         let mut store = Store::new(&engine, state);
         store.limiter(|state| &mut state.limits);
@@ -500,6 +560,13 @@ impl Game {
         self.view
     }
 
+    /// Ends the game when `halt` is set: a call that runs then ends at
+    /// its next import (one that never calls one at the end of its fuel),
+    /// and no other is made. For a thread whose game was closed.
+    pub fn halt_on(&mut self, halt: Arc<AtomicBool>) {
+        self.store.data_mut().halt = Some(halt);
+    }
+
     /// Why the game stopped, if it did.
     pub fn dead(&self) -> Option<&str> {
         self.dead.as_deref()
@@ -509,6 +576,9 @@ impl Game {
     /// imports collected.
     fn call(&mut self, f: impl FnOnce(&mut Store<State>) -> Result<i32, wasmi::Error>) -> Output {
         let mut out = Output::default();
+        if self.store.data().halted() && self.dead.is_none() {
+            self.dead = Some(CLOSED.into());
+        }
         if self.dead.is_some() {
             return out;
         }
@@ -523,6 +593,7 @@ impl Game {
         let state = self.store.data_mut();
         match result {
             Ok(flags) => out.flags = flags,
+            Err(_) if state.halted() => self.dead = Some(CLOSED.into()),
             Err(e) => self.dead = Some(describe(&e, state)),
         }
         if state.drawing && state.drew && self.dead.is_none() {

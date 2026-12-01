@@ -58,6 +58,19 @@ pub trait Link: Send + 'static {
 pub struct Inlet(SyncSender<Cmd>);
 
 impl Inlet {
+    /// Whether the game thread is gone.
+    pub fn closed(&self) -> bool {
+        matches!(
+            self.0.try_send(Cmd::Input(Input {
+                kind: 0,
+                x: 0,
+                y: 0,
+                key: 0
+            })),
+            Err(TrySendError::Disconnected(_))
+        )
+    }
+
     /// `from` as the relay says. False when the message was not taken (too
     /// long, or the game's queue is full or gone): a full queue shows up
     /// later as a gap in the sender's numbers, and the game stops.
@@ -236,15 +249,7 @@ impl GameHandle {
 
     /// Whether the thread is still there.
     pub fn running(&self) -> bool {
-        !matches!(
-            self.inlet.0.try_send(Cmd::Input(Input {
-                kind: 0,
-                x: 0,
-                y: 0,
-                key: 0
-            })),
-            Err(TrySendError::Disconnected(_))
-        )
+        !self.inlet.closed()
     }
 }
 
@@ -370,10 +375,17 @@ impl Thread {
         };
         for (seat, identity) in starts {
             match Game::start(&self.setup.wasm, seats as u32, seat) {
-                Ok(game) => players.push(Seat {
+                Ok(mut game) => players.push(Seat {
+                    // Closed, the game ends inside the call it is in, if
+                    // that calls the host, and is called no more: the
+                    // thread does not outlive the window's game by more
+                    // than a call.
+                    game: {
+                        game.halt_on(self.stop.clone());
+                        game
+                    },
                     seat,
                     identity,
-                    game,
                     sent: 0,
                     flags: 0,
                     shapes: None,
@@ -420,6 +432,9 @@ impl Thread {
             cmds.extend(self.rx.try_iter().take(QUEUE));
             let mut stopped: Option<String> = None;
             for cmd in cmds {
+                if self.stop.load(Ordering::Relaxed) {
+                    return;
+                }
                 match cmd {
                     Cmd::Frame => {
                         asked = true;
@@ -504,6 +519,9 @@ impl Thread {
                         *newest = Some(Arc::new(picture));
                     }
                 }
+            }
+            if self.stop.load(Ordering::Relaxed) {
+                return;
             }
             if let Some(dead) = players.iter().find_map(|p| p.game.dead()) {
                 stopped.get_or_insert_with(|| dead.to_owned());
