@@ -29,9 +29,6 @@ the server and gets the same changes as soon as the server is updated.
 - A collection of one's backgrounds, to wear one or throw one away.
 - The owner can give cases, and switch them off.
 
-**Look**
-- The first screen shows the mark.
-
 ## 0.1.7 (2026-11-30)
 
 **Voice**
