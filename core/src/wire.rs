@@ -986,14 +986,20 @@ pub struct Ready {
 }
 
 impl Ready {
-    /// Takes out what cannot be, of every member and of one's own cases
-    /// (see [`Member::mend`]); what is left is as a server without it
-    /// would have said it.
+    /// Takes out what cannot be, of every member, of one's own cases
+    /// (see [`Member::mend`]) and of one's conversations; what is left is
+    /// as a server without it would have said it.
     pub fn mend(&mut self) {
         self.me.mend();
         for member in &mut self.members {
             member.mend();
         }
+        // A conversation has the id its two people give it and no other:
+        // under another id a server could show what someone signed in a
+        // channel as said to one alone.
+        let (server, me) = (&self.server.id, &self.me.id);
+        self.dms
+            .retain(|dm| dm.channel == schatter_proto::dm_channel_id(server, me, &dm.peer));
         if self.cases.as_ref().is_some_and(|cases| !cases.sound()) {
             self.cases = None;
         }

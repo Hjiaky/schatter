@@ -139,6 +139,16 @@ pub fn valid_id(id: &str) -> bool {
     (16..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
+/// Whether `field` may stand in a signed string before its last field: on
+/// one line. The text that comes last may hold line breaks; a field before
+/// it that held one would let the same signed bytes be read as other
+/// fields, the first lines of a text as its `meta` or its time. Whoever
+/// signs is held to this, and whoever checks a signature must hold what
+/// they were handed to it too, or a server could cut a text in two.
+pub fn one_line(field: &str) -> bool {
+    !field.contains(['\n', '\r'])
+}
+
 /// Verify `sig_hex` over `payload` by the key `pubkey_hex`.
 pub fn verify(pubkey_hex: &str, payload: &str, sig_hex: &str) -> bool {
     if !is_hex(pubkey_hex, 64) || !is_hex(sig_hex, 128) {
@@ -268,6 +278,19 @@ mod tests {
         ] {
             assert!(!other.starts_with("schatter-game-"));
         }
+    }
+
+    #[test]
+    fn a_field_with_a_line_break_would_read_as_two() {
+        assert!(one_line(""));
+        assert!(one_line("{\"re\":\"x\"}"));
+        assert!(!one_line("a\nb"));
+        assert!(!one_line("a\r"));
+        // Why it matters: the same bytes, split at another place.
+        assert_eq!(
+            edit_payload("srv", "c", "i", 1, "", "Don't\ndo it"),
+            edit_payload("srv", "c", "i", 1, "\nDon't", "do it"),
+        );
     }
 
     #[test]

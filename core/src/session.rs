@@ -232,6 +232,7 @@ impl Session {
         ready.mend();
         let mut shelf = Shelf::default();
         shelf.ready(&ready);
+        let seen = Seen::default();
 
         let shared = Arc::new(Shared {
             identity: identity.clone(),
@@ -240,7 +241,15 @@ impl Session {
         });
         let (requests, request_rx) = mpsc::channel(QUEUE);
         let (event_tx, events) = mpsc::channel(QUEUE);
-        tokio::spawn(run(ws, shared.clone(), request_rx, event_tx, t, shelf));
+        tokio::spawn(run(
+            ws,
+            shared.clone(),
+            request_rx,
+            event_tx,
+            t,
+            shelf,
+            seen,
+        ));
         Ok((
             Session {
                 handle: Handle { shared, requests },
@@ -566,6 +575,44 @@ impl Handle {
     }
 }
 
+/// Ephemeral messages a session may remember having passed on.
+const MAX_SEEN: usize = 4096;
+
+/// The ephemeral messages this session passed on that would still count
+/// as of now. A server holds the signed message and could hand it out
+/// again for as long as it does: once more after it was read and put
+/// away. So each is passed on once. This is the memory of one session:
+/// a program that connects again has to keep its own.
+#[derive(Debug, Default)]
+struct Seen {
+    /// Author and id, and until when (unix ms) the message stays of now.
+    until: HashMap<(String, String), i64>,
+}
+
+impl Seen {
+    /// Whether this message, which is of now, has not been passed on yet;
+    /// it counts as passed on from here. With no room left even after
+    /// what ran out was forgotten, nothing more is taken.
+    fn first(&mut self, e: &crate::wire::Ephemeral, now: i64) -> bool {
+        let key = (e.author.clone(), e.id.clone());
+        if self.until.contains_key(&key) {
+            return false;
+        }
+        if self.until.len() >= MAX_SEEN {
+            self.until.retain(|_, until| *until >= now);
+            if self.until.len() >= MAX_SEEN {
+                return false;
+            }
+        }
+        let shown = i64::from(e.ttl).saturating_mul(1000);
+        let until =
+            e.ts.saturating_add(shown)
+                .saturating_add(crate::ephemeral::SLACK_MS);
+        self.until.insert(key, until);
+        true
+    }
+}
+
 /// The ids of the items this member holds, as the server said it: all of
 /// them in `ready`, and from then on one change at a time. A change is
 /// held against it, so that what is passed on always adds up to a shelf
@@ -809,6 +856,7 @@ async fn run(
     events: mpsc::Sender<Event>,
     t: Timeouts,
     mut shelf: Shelf,
+    mut seen: Seen,
 ) {
     let mut ping = tokio::time::interval(t.ping);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -845,7 +893,7 @@ async fn run(
                     Ok(frame) => {
                         unreadable = 0;
                         let me = shared.identity.id();
-                        check(&shared.server_id, me, frame, now_ms(), &mut shelf)
+                        check(&shared.server_id, me, frame, now_ms(), &mut shelf, &mut seen)
                     }
                     Err(why) => {
                         unreadable += 1;
@@ -895,7 +943,14 @@ async fn write(
 
 /// Checks the signatures a frame carries and says so in it; what is passed
 /// on as someone's without their signature is not passed on.
-fn check(server_id: &str, me: &str, mut frame: Frame, now: i64, shelf: &mut Shelf) -> Event {
+fn check(
+    server_id: &str,
+    me: &str,
+    mut frame: Frame,
+    now: i64,
+    shelf: &mut Shelf,
+    seen: &mut Seen,
+) -> Event {
     match &mut frame {
         // The server and the login were proven at the handshake; a ready
         // that names others would make what was signed for one pass for
@@ -966,6 +1021,15 @@ fn check(server_id: &str, me: &str, mut frame: Frame, now: i64, shelf: &mut Shel
             if !crate::ephemeral::fresh(e, now) {
                 return Event::Unreadable("an ephemeral message from another time".into());
             }
+            if !seen.first(e, now) {
+                return Event::Unreadable("an ephemeral message a second time".into());
+            }
+        }
+        // A conversation is known by the id its two people give it; under
+        // any other a server could file one person's public words as said
+        // in private, or the other way round.
+        Frame::Dm { dm } if dm.channel != proto::dm_channel_id(server_id, me, &dm.peer) => {
+            return Event::Unreadable("a conversation under an id that is not its own".into());
         }
         Frame::Message { m } => m.verified = verify::message(server_id, m),
         Frame::History { messages, .. } | Frame::Messages { messages, .. } => {
