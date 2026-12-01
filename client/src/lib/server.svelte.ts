@@ -52,7 +52,7 @@ import {
   type Storage,
   type VoiceState,
 } from './protocol';
-import { filesLabel, parseMetaFiles, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
+import { CHECKED_MAX, THUMB_MAX, bodyUpTo, filedAs, filesLabel, mediaType, parseMetaFiles, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
 import { NO_CASES, applyCases, mendMember, readCases, readCasesGroup, readGain, readItem } from './cases';
 import { snippet } from './inbox';
 import { plainText } from './markup';
@@ -103,7 +103,10 @@ interface ReactionJob {
 export interface ShownFile extends MetaFile {
   /** The server's id for it; absent while the message is still being sent. */
   id?: string;
+  /** The name its author signed. */
   name: string;
+  /** The name the server has it under now, where that is another: it was renamed, or so the server says. */
+  filed?: string;
   /** The server no longer has it (deleted or moved away from this message). */
   gone: boolean;
 }
@@ -2398,12 +2401,14 @@ export class ServerConn {
    * could otherwise show us anything under that name. The type comes from the bytes, not from the
    * server, so a signed file can never become a page.
    */
-  private async checkedBlob(hash: string, name: string): Promise<Blob> {
+  private async checkedBlob(hash: string, name: string, max = CHECKED_MAX, type?: string): Promise<Blob> {
     const res = await fetch(this.fileUrl(hash, name)).catch(() => null);
     if (!res?.ok) throw new Error(t('core.file.notLoaded'));
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    if ((await sha256Hex(bytes)) !== hash) throw new Error(t('core.file.notSigned'));
-    return new Blob([bytes], { type: pictureType(bytes) });
+    // Held whole to be hashed, so only up to a size; the server does not get to say how much that is.
+    const bytes = await bodyUpTo(res, max).catch(() => null);
+    if (!bytes) throw new Error(t('core.file.notChecked'));
+    if ((await sha256Hex(bytes as BufferSource)) !== hash) throw new Error(t('core.file.notSigned'));
+    return new Blob([bytes as BlobPart], { type: type ?? pictureType(bytes) });
   }
 
   /** A checked `blob:` address of a thumbnail, fetched and checked once: thumbnails are small and shown again and again. */
@@ -2414,7 +2419,7 @@ export class ServerConn {
     // last message that shows it is no longer loaded, and to refuse a thumbnail above a size.
     let p = this.checked.get(hash);
     if (!p) {
-      p = this.checkedBlob(hash, name).then((blob) => URL.createObjectURL(blob));
+      p = this.checkedBlob(hash, name, THUMB_MAX).then((blob) => URL.createObjectURL(blob));
       p.catch(() => this.checked.delete(hash));
       this.checked.set(hash, p);
     }
@@ -2426,6 +2431,15 @@ export class ServerConn {
     return URL.createObjectURL(await this.checkedBlob(hash, name));
   }
 
+  /**
+   * The same for sound and film, to be played from what was checked and not from the server's
+   * address: under the type its sender signed if that is one of the two, which a player needs
+   * and which makes no page of it.
+   */
+  async checkedMedia(hash: string, name: string, type: string): Promise<string> {
+    return URL.createObjectURL(await this.checkedBlob(hash, name, CHECKED_MAX, mediaType(type) ?? undefined));
+  }
+
   /** The files a message shows: what its signed `meta` lists, joined by hash with what the server still holds. */
   filesOf(m: UiMessage): ShownFile[] {
     const listed = decodeMeta(m.meta).files ?? [];
@@ -2433,7 +2447,9 @@ export class ServerConn {
     const refs = Array.isArray(m.files) ? m.files : [];
     return listed.map((f) => {
       const ref = refs.find((r) => r?.h === f.h);
-      if (ref) return { ...f, id: ref.id, name: typeof ref.n === 'string' ? ref.n : f.n, gone: false };
+      // Shown and saved under the name its author signed. The server's name for it is not signed:
+      // it stands beside the other where it differs, as the server's.
+      if (ref) return { ...f, id: ref.id, name: f.n, filed: filedAs(f.n, ref.n), gone: false };
       // Our own message waits for the server's answer, which carries the refs.
       return { ...f, name: f.n, gone: !m.pending };
     });

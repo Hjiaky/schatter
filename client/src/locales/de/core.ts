@@ -27,6 +27,7 @@ const de: Record<keyof typeof en, string> = {
 
   // Files and uploads
   'core.file.notLoaded': 'Die Datei konnte nicht geladen werden.',
+  'core.file.notChecked': 'Diese Datei ist zu groß, um sie mit dem zu vergleichen, was ihr Absender signiert hat.',
   'core.file.notSigned': 'Diese Datei ist nicht die, die ihr Absender signiert hat.',
   'core.file.empty': 'Diese Datei ist leer.',
   'core.file.notAccepted': 'Der Server hat die Datei nicht angenommen.',

@@ -318,6 +318,37 @@ try {
   socket.say({ t: 'reaction', channel: 'general', id: cut.id, user: bob.pub, emoji: wordy, on: true, ts: 5, sig: sign(bob, reactPayload(server.pub, 'general', cut.id, 5, true, wordy)) });
   assert.equal(conn.logs.general.items[0].reactions.length, 64);
 
+  // --- files ------------------------------------------------------------------------
+
+  // A file is shown and saved under the name its author signed; the server's is beside it, as
+  // the server's, and not at all where it would read as something else.
+  const fileHash = hex(sha256(utf8('the real file')));
+  const fileMeta = JSON.stringify({ files: [{ h: fileHash, n: 'report.pdf', s: 13, m: 'application/pdf' }] });
+  const withFile = { id: 'f', channel: 'general', author: alice.pub, content: '', meta: fileMeta, seq: 1, ts: 5, at: 5, sig: '' };
+  const shownAs = (n) => conn.filesOf({ ...withFile, files: [{ id: 'f1', h: fileHash, n }] })[0];
+  assert.deepEqual([shownAs('report.pdf').name, shownAs('report.pdf').filed], ['report.pdf', undefined]);
+  assert.deepEqual([shownAs('invoice.exe').name, shownAs('invoice.exe').filed], ['report.pdf', 'invoice.exe'], 'the signed name is the name');
+  assert.deepEqual([shownAs('report\u202Efdp.exe').name, shownAs('report\u202Efdp.exe').filed], ['report.pdf', undefined]);
+
+  // What is saved or played is fetched whole and held against the signed hash: other bytes
+  // under that address are refused, and so is an answer longer than is held.
+  let served = () => new Response('something else');
+  globalThis.fetch = async () => served();
+  await assert.rejects(conn.checkedOriginal(fileHash, 'report.pdf'), undefined, 'other bytes are not the file');
+  await assert.rejects(conn.checkedMedia(fileHash, 'song.ogg', 'audio/ogg'), undefined, 'nor played');
+  let sent = 0;
+  // 200 MB here, so that a client that reads it all is told so instead of running out of memory.
+  served = () => new Response(new ReadableStream({ pull: (c) => (sent < 200 ? (c.enqueue(new Uint8Array(1024 * 1024)), void (sent += 1)) : c.close()) }));
+  await assert.rejects(conn.checkedOriginal(fileHash, 'report.pdf'));
+  assert.ok(sent <= 70, `read ${sent} MB of an answer that goes on and on`);
+  served = () => new Response('the real file');
+  const played = await conn.checkedMedia(fileHash, 'song.ogg', 'text/html');
+  assert.ok(played.startsWith('blob:'));
+  // Never a page, whatever its sender called it.
+  assert.equal((await (await import('node:buffer')).resolveObjectURL(played)).type, 'application/octet-stream');
+  const song = await conn.checkedMedia(fileHash, 'song.ogg', 'audio/ogg');
+  assert.equal((await import('node:buffer')).resolveObjectURL(song).type, 'audio/ogg');
+
   // --- ephemeral messages -----------------------------------------------------------
 
   const eph = (id, content, ttl, ts = Date.now()) => ({

@@ -26,6 +26,7 @@ export default {
 
   // Files and uploads
   'core.file.notLoaded': 'The file could not be loaded.',
+  'core.file.notChecked': 'This file is too large to be checked against what its sender signed.',
   'core.file.notSigned': 'This file is not what its sender signed.',
   'core.file.empty': 'This file is empty.',
   'core.file.notAccepted': 'The server did not accept the file.',
