@@ -9615,3 +9615,55 @@ async fn time_in_voice_is_counted_by_the_server_for_members_only() {
     assert_eq!(told["cases"]["today"], 1);
     mo.expect_no("cases").await;
 }
+
+// fix-05: database costs, tables, small leaks
+
+/// R03-4: a purge of more than one batch is not done in one transaction
+/// under the turn. The first batch goes with the ban; the rest follows in
+/// turns of their own, each told to everyone, until nothing in the window
+/// is left. Conversations are kept to, as before.
+#[tokio::test]
+async fn a_large_purge_goes_in_batches() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mia = others.pop().unwrap();
+    let many = schatter_server::db::PURGE_BATCH * 2 + 10;
+    {
+        let mut conn = database(&server);
+        let tx = conn.transaction().unwrap();
+        let now = db_now();
+        for n in 0..many {
+            tx.execute(
+                "INSERT INTO messages (id, channel_id, author, content, ts, at, sig)
+                 VALUES (?1, ?2, ?3, 'spam', 1, ?4, 's')",
+                rusqlite::params![format!("{n:032x}"), text, mia.id, now],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    owner
+        .acted(json!({"k": "ban", "user": mia.id, "purge": 3600}))
+        .await;
+    // At least three batches, the last one saying all of the window.
+    let mut told = Vec::new();
+    loop {
+        let purged = owner.recv_t("purged").await;
+        assert_eq!(purged["user"], mia.id.as_str());
+        let since = purged["since_seq"].as_i64().unwrap();
+        told.push(since);
+        if since == 0 {
+            break;
+        }
+    }
+    assert!(told.len() >= 3, "{told:?}");
+    assert!(told.windows(2).all(|w| w[0] > w[1]), "{told:?}");
+    let live: i64 = database(&server)
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE author = ?1 AND del_ts IS NULL",
+            [&mia.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(live, 0);
+}

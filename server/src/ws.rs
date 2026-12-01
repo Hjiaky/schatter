@@ -1999,13 +1999,18 @@ impl Conn {
                         "This server holds {most} bans, which is the most it keeps. Lift some first."
                     )));
                 }
+                // What they wrote at or after this time goes, in batches
+                // (fix-05, R03-4): the first one with the ban, the rest in
+                // turns of their own after it.
+                let cutoff = purge.map(|seconds| now.saturating_sub(seconds.saturating_mul(1000)));
                 let done = self.commit_dropping(audit, |tx| {
                     db::drop_expired_bans(tx)?;
                     db::insert_ban(tx, &user, &me.id, until, reason.as_deref())?;
-                    match purge {
-                        Some(seconds) => {
-                            let (since_seq, gone) = db::purge_messages(tx, &user, &me.id, seconds)?;
-                            Ok((Some(since_seq), gone))
+                    match cutoff {
+                        Some(cutoff) => {
+                            let purge = db::purge_messages(tx, &user, &me.id, cutoff, i64::MAX)?;
+                            let gone = purge.gone.clone();
+                            Ok((Some(purge), gone))
                         }
                         None => Ok((None, Vec::new())),
                     }
@@ -2014,11 +2019,20 @@ impl Conn {
                     if block_addr {
                         app.block_addresses_of(&user);
                     }
-                    if let Some(since_seq) = purged {
+                    if let (Some(purge), Some(cutoff)) = (purged, cutoff) {
                         app.broadcast(&ServerMsg::Purged {
                             user: user.clone(),
-                            since_seq,
+                            since_seq: purge.since_seq,
                         });
+                        if purge.more {
+                            purge_on(
+                                app.clone(),
+                                user.clone(),
+                                me.id.clone(),
+                                cutoff,
+                                purge.since_seq,
+                            );
+                        }
                     }
                     if let Some(target) = target {
                         let reason = reason.map(|r| format!(" Reason: {r}")).unwrap_or_default();
@@ -3278,6 +3292,38 @@ fn check_card(base64: &str) -> Reply<(String, &'static str, Vec<u8>)> {
             MAX_CARD_LEN / 1024
         ))
     })
+}
+
+/// Goes on with a purge that did not fit into one batch (fix-05, R03-4):
+/// one batch per turn, each in a transaction of its own and told to
+/// everyone as it is done, until nothing of the window is left. A batch
+/// that fails ends it; the moderator can ban with a purge again. A
+/// restart ends it too: it is not written down.
+fn purge_on(app: Arc<App>, user: String, by: String, cutoff: i64, upto: i64) {
+    tokio::spawn(async move {
+        let mut upto = upto;
+        loop {
+            // Others get their turn between two batches.
+            tokio::task::yield_now().await;
+            let _turn = app.turn().await;
+            let purge = match app.db.purge_more(&user, &by, cutoff, upto) {
+                Ok(purge) => purge,
+                Err(e) => {
+                    tracing::warn!("a purge stopped: {e:#}");
+                    return;
+                }
+            };
+            app.files.remove(&app.db, &purge.gone);
+            app.broadcast(&ServerMsg::Purged {
+                user: user.clone(),
+                since_seq: purge.since_seq,
+            });
+            if !purge.more {
+                return;
+            }
+            upto = purge.since_seq;
+        }
+    });
 }
 
 /// Today, as the days of cases are counted: the UTC day.
