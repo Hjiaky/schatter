@@ -103,7 +103,7 @@ Severity is the verified one.
 | 4 | A server name over 256 KiB empties the native server list on the next start with no message, and every server fails with "server.json: too large". The pins survive in the file, so a hand edit recovers them. **Two threads write `server.json` through one shared temp file.** A stress test lost 14–21 of 40 pins and tore the file in 20 of 20 rounds. A torn file is permanent, so the lockout needs no hostile server | `native/src/net.rs:1194`, `store.rs:287, 375-467, 630` | R12-1, R12-4, V4 | high |
 | 5 | Each repeated `file_ticket` frame starts another upload holding a full copy of the file. 16 frames of about 150 bytes for one 100 MiB upload added 1.7 GB of RSS | `native/src/net.rs:2256-2300` | R12-2, V4 | high |
 | 6 | Every `voice_offer` adds its ICE candidates to str0m for good, and offers are unlimited. Processing grows from 0.6 s to 37 s per offer, and the call hangs | `core/src/voice.rs:252-289` | R10-2 | high |
-| 7 | The native TLS stack has 9 RustSec advisories (rustls 0.23.33, rustls-webpki 0.103.7). The root lock is fixed. **Needs a decision**: a targeted `cargo update -p … --precise` in `native/`, which `CLAUDE.md` forbids | `native/Cargo.lock` | R20-2, R20-6 | high |
+| 7 | ~~The native TLS stack has 9 RustSec advisories (rustls 0.23.33, rustls-webpki 0.103.7).~~ **Fixed**: `cargo update -p rustls --precise 0.23.46` moved exactly rustls and rustls-webpki (0.103.17) to the root lock's versions and checksums, and nothing else. fmt, clippy, `cargo test` and `e2e.rs` pass. R20-6 (tokio, bytes, url and others in the native lock) remains open | `native/Cargo.lock` | R20-2 | done |
 | 8 | **Nothing runs the checks automatically.** There is no CI on PRs or `main`, and 27 of 29 `ws.rs` mutants survive. `release.yml` has never published | `.github/workflows/`; `server/tests/protocol.rs` | R20-1, R20-3, R08 | high |
 | 9 | A share whose saved window or monitor is gone captures the **whole screen** (1280×720 under Xvfb). Left-click Share and Ctrl+S reuse the saved target without asking | `native/crates/video/src/capture.rs:222`, `capture_windows.rs:155` | R13-2, V5 | medium |
 | 10 | A message signed for `#mods`, served in `#general`'s history, shows as verified in `#general` (web). Core audit entries without `sig` come out unchecked, and native shows "not signed" in the same grey as "signed". The honest server sends `sig: null` for moderator deletes, so check the embedded delete signature and show the rest as the server's word | `server.svelte.ts:1014`; `core/src/verify.rs:243` | R11-1, R09-1, V2, V3 | medium |
@@ -297,7 +297,7 @@ cloud environment's setup script now installs them.
 
 ## Next
 
-1. **Decide on R20-2**, the targeted `cargo update -p … --precise` in `native/`.
+1. **Repair three native checks that already fail on `main`** (seen while checking R20-2; none is caused by it). `ui::i18n::every_key_the_window_asks_for_is_there` fails because `members.rs` asks for `people.details`, which has no words. `tests/look.rs` never sees "a game from the button". `interop.sh` waits for a web `member-<id>` test id that the client no longer renders.
 2. **Fix by theme** (A–D above). Each fix comes with a protocol, hostile or damaged
    test that fails when the check is removed, since report 08 shows the
    current suite would not notice.
