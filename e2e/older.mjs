@@ -36,7 +36,14 @@ const FIRST_ACTIONS = ['invite_create', 'channel_create', 'channel_delete', 'ser
 
 let browser;
 let server;
-const person = async (name, url) => enter(await browser.newContext({ viewport: { width: 1280, height: 800 } }), name, url);
+// Whoever has just joined is a guest, and guests sit folded at the end of the member list.
+const person = async (name, url) => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await context.addInitScript(() => {
+    if (localStorage.getItem('schatter.guestsOpen') === null) localStorage.setItem('schatter.guestsOpen', '1');
+  });
+  return enter(context, name, url);
+};
 const userId = (page) => page.evaluate(() => window.__schatter.identity.pub);
 const sentBy = (page) => page.sent.map((frame) => JSON.parse(frame));
 const sentOf = (page, t) => sentBy(page).filter((frame) => frame.t === t);

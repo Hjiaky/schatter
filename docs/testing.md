@@ -8,10 +8,11 @@ Automated, and not repeated here: `cargo test --workspace` (in `core/tests`: the
 the real server, against a server that lies and stalls, and against damaged input; in `server/tests`: rules of the protocol,
 permissions, direct messages, moderation; in `server/tests/rtc.rs` two Rust WebRTC clients talk
 and share a screen with sound through the server, once with marked bytes and once with real Opus
-and H.264 that are decoded and compared with what was sent), `pnpm --dir client test` (the five checks in
-`client/scripts/` that are not part of `check`: `markup.check.mjs`, how a message is formatted;
+and H.264 that are decoded and compared with what was sent), `pnpm --dir client test` (the checks in
+`client/scripts/` that are not part of `check`, among them: `markup.check.mjs`, how a message is formatted;
 `names.check.mjs`, which names are refused and why, as the server does; `files.check.mjs`, file names and what is taken out of a photo; `desktop.check.mjs`, the desktop
-offer and version rules; `gate.check.mjs`, the voice gate with made-up sounds), `pnpm --dir client check`
+offer and version rules; `gate.check.mjs`, the voice gate with made-up sounds; `hostile.check.mjs`, the
+connection against a server that hands on what people signed in another shape or another place), `pnpm --dir client check`
 (types; no style outside the design tokens; every theme readable with any accent; every text
 translated, none written into markup),
 `node e2e/smoke.mjs` (86 steps in two to three browsers, with fake microphone and screen) and

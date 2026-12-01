@@ -391,7 +391,7 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Member> {
     if ip.is_some_and(|ip| app.is_blocked(ip)) {
         return Err(Reject::new("banned", "You cannot join this server."));
     }
-    if host.contains('\n') || host.len() > 255 {
+    if !auth::one_line(host) || host.len() > 255 {
         return Err(Reject::bad("Invalid host."));
     }
     // Binding the signature to our host stops another server from relaying
@@ -449,6 +449,22 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Member> {
                 .ok_or_else(|| bad_name(name, "Names", MAX_NAME_LEN))?;
             // Someone who left comes back the way a stranger gets in.
             let mut invited_by = None;
+            // And only so often. Looked at before an invite is used up for
+            // it and counted once they are in, all within this turn: an
+            // attempt that fails for another reason costs nothing here.
+            let budgets = app.budgets(user);
+            let joins = &budgets.joins;
+            let often = || {
+                Reject::new(
+                    "rate_limited",
+                    "This identity has joined this server too often. Try again later.",
+                )
+            };
+            if !claims_ownership && app.cfg.open && !joins.has_one() {
+                return Err(often());
+            }
+            // After that: whoever is turned away for coming too often
+            // must not use up what the server admits in an hour.
             if !claims_ownership && app.cfg.open && !app.admit_new_identity(ip) {
                 return Err(Reject::new(
                     "rate_limited",
@@ -458,6 +474,7 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Member> {
             if !claims_ownership && !app.cfg.open {
                 let code = invite.as_deref().filter(|code| !code.is_empty());
                 match code {
+                    Some(_) if !joins.has_one() => return Err(often()),
                     Some(code) if app.db.redeem_invite(code)? => invited_by = Some(code),
                     _ => {
                         return Err(Reject::new(
@@ -467,6 +484,7 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Member> {
                     }
                 }
             }
+            joins.take();
             app.db.admit_user(user, &name, invited_by)?;
             // As the database has them now: someone who comes back may
             // bring a timeout along.
@@ -681,6 +699,16 @@ impl Conn {
             .db
             .file(file)?
             .ok_or_else(|| Reject::not_found("File"))?;
+        // A file in a channel one may not see is refused like one that is
+        // not there.
+        let seen = self
+            .app
+            .db
+            .channel(&entry.channel)?
+            .is_some_and(|c| self.app.can(me, Perm::View, &c));
+        if !seen {
+            return Err(Reject::not_found("File"));
+        }
         self.files_channel(me, &entry.channel)?;
         if entry.uploader != me.id {
             let role = self
@@ -933,6 +961,10 @@ impl Conn {
                 let image = image
                     .as_ref()
                     .map(|(hash, mime, data)| (&**hash, *mime, &**data));
+                // The picture they have already: nothing to tell anyone.
+                if image.map(|(hash, _, _)| hash) == me.avatar.as_deref() {
+                    return Ok(());
+                }
                 app.db.set_avatar(Some(&self.user), image)?;
                 self.broadcast_member(&self.user)
             }
@@ -1062,6 +1094,15 @@ impl Conn {
                 // Each change tells everyone everything again.
                 self.limit(&self.budgets.actions)?;
                 let (name, role) = check_sound(&name, color.as_deref(), role)?;
+                // As it is already: nobody is told everything again.
+                if app
+                    .db
+                    .sounds()?
+                    .iter()
+                    .any(|s| s.id == id && s.name == name && s.color == color && s.role == role)
+                {
+                    return Ok(());
+                }
                 if !app.db.update_sound(&id, &name, color.as_deref(), role)? {
                     return Err(Reject::not_found("Sound"));
                 }
@@ -1116,6 +1157,9 @@ impl Conn {
                 self.limit(&self.budgets.profile)?;
                 let image = data.as_deref().map(check_image).transpose()?;
                 let hash = image.as_ref().map(|(hash, _, _)| hash.clone());
+                if hash == app.server_info().icon {
+                    return Ok(());
+                }
                 let image = image
                     .as_ref()
                     .map(|(hash, mime, data)| (&**hash, *mime, &**data));
@@ -1311,6 +1355,14 @@ impl Conn {
 
             ClientMsg::Read { channel, seq } => {
                 self.channel(&me, &channel, ChannelKind::Text, Perm::View)?;
+                // A mark that does not move is written nowhere and told to
+                // no other device; whoever asked is answered where it is.
+                let before = app.db.read_seq(&self.user, &channel)?;
+                if before.is_some_and(|before| seq <= before) {
+                    let seq = before.unwrap_or_default();
+                    app.send_to(self.session, &ServerMsg::Read { channel, seq });
+                    return Ok(());
+                }
                 let seq = app.db.set_read(&self.user, &channel, seq)?;
                 app.send_to_user(&self.user, &ServerMsg::Read { channel, seq });
                 Ok(())
@@ -1347,8 +1399,11 @@ impl Conn {
                 // A message one may not see is refused like one that is not there.
                 self.channel(&me, &message.channel, ChannelKind::Text, Perm::View)
                     .map_err(|_| Reject::not_found("Message"))?;
-                let items = app.db.reactions(&id)?;
-                app.send_to(self.session, &ServerMsg::Reactions { id, items });
+                // One more than is sent, to know whether there are more.
+                let mut items = app.db.reactions(&id, MAX_REACTIONS_LIST + 1)?;
+                let more = items.len() > MAX_REACTIONS_LIST;
+                items.truncate(MAX_REACTIONS_LIST);
+                app.send_to(self.session, &ServerMsg::Reactions { id, items, more });
                 Ok(())
             }
 
@@ -1357,6 +1412,9 @@ impl Conn {
                 active(&me)?;
                 let name = clean_name(&name, MAX_NAME_LEN)
                     .ok_or_else(|| bad_name(&name, "Names", MAX_NAME_LEN))?;
+                if name == me.name {
+                    return Ok(());
+                }
                 app.db.set_user_name(&self.user, &name)?;
                 self.broadcast_member(&self.user)
             }
@@ -1699,7 +1757,7 @@ impl Conn {
         if !valid_id(id) {
             return Err(Reject::bad("Invalid action id."));
         }
-        if act.len() > MAX_META_LEN || act.contains('\n') {
+        if act.len() > MAX_META_LEN || !auth::one_line(act) {
             return Err(Reject::bad("Invalid action."));
         }
         check_ts(ts)?;
@@ -1744,6 +1802,17 @@ impl Conn {
         change: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
     ) -> Reply<Option<T>> {
         self.commit_dropping(audit, |tx| Ok((change(tx)?, Vec::new())))
+    }
+
+    /// Confirms an action that asks for what is so already. Nothing is
+    /// written, logged or passed on: it changed nothing. It is confirmed
+    /// all the same, since whoever asked is waiting for an answer and the
+    /// server is as they wanted it.
+    fn unchanged(&self, audit: &Audit<'_>) {
+        if audit.sig.is_some() {
+            let id = audit.id.to_owned();
+            self.app.send_to(self.session, &ServerMsg::Acted { id });
+        }
     }
 
     /// Like [`Self::commit`], for a change that may leave blobs unused: it
@@ -1947,6 +2016,10 @@ impl Conn {
                 let most = MAX_TIMEOUT_MS + TIMEOUT_SLACK_MS;
                 if until.is_some_and(|until| until <= now || until - now > most) {
                     return Err(Reject::bad("A timeout lasts at most 28 days."));
+                }
+                if until == target.muted_until {
+                    self.unchanged(audit);
+                    return Ok(());
                 }
                 if self
                     .commit(audit, |tx| db::set_muted_until(tx, &user, until))?
@@ -2214,6 +2287,16 @@ impl Conn {
                 }
                 let scoped = audit.about(&channel);
                 let audit = if channel.is_empty() { audit } else { &scoped };
+                // The list as it stands, in the order the database gives
+                // it, against what is asked for, each subject once.
+                let now_list = app.db.acl(&channel)?.remove(perm.as_str());
+                let mut asked = subjects.clone().unwrap_or_default();
+                asked.sort();
+                asked.dedup();
+                if now_list.unwrap_or_default() == asked {
+                    self.unchanged(audit);
+                    return Ok(());
+                }
                 if self
                     .commit(audit, |tx| {
                         db::set_acl(tx, &channel, perm.as_str(), subjects.as_deref())
@@ -2255,8 +2338,17 @@ impl Conn {
                     None => None,
                 };
                 check_color(color.as_deref())?;
-                if !app.db.groups()?.iter().any(|g| g.id == id) {
+                let groups = app.db.groups()?;
+                let Some(group) = groups.iter().find(|g| g.id == id) else {
                     return Err(Reject::not_found("Group"));
+                };
+                if name.as_ref().is_none_or(|name| *name == group.name)
+                    && color
+                        .as_ref()
+                        .is_none_or(|c| Some(c) == group.color.as_ref())
+                {
+                    self.unchanged(audit);
+                    return Ok(());
                 }
                 if self
                     .commit(audit, |tx| {
@@ -3030,6 +3122,29 @@ impl Conn {
         }
         let viewers = app.audience(&channel);
         let alive = app.sessions_of(&viewers);
+        // Whoever has this much unread is sent no more of it. A transfer
+        // waits for those it sends to, but each only for itself: without
+        // this, many senders at once could each add a piece to one queue
+        // until it is past what ends a connection.
+        let full: Vec<SessionId> = app
+            .relays
+            .with(id, |t| {
+                let full: Vec<SessionId> =
+                    t.to.keys()
+                        .copied()
+                        .filter(|s| app.backlog_of(*s) > ephemeral::FULL)
+                        .collect();
+                t.to.retain(|s, _| !full.contains(s));
+                full
+            })
+            .unwrap_or_default();
+        if !full.is_empty() {
+            let end = ServerMsg::EphEnd {
+                id: id.to_owned(),
+                reason: "behind",
+            };
+            app.send_to_sessions(&full, &end);
+        }
         let Some((took, gone, serial)) = app.relays.with(id, |t| {
             let gone: Vec<SessionId> =
                 t.to.keys()
@@ -3054,6 +3169,9 @@ impl Conn {
             Err(ephemeral::Refused::WrongOffset(got)) => {
                 Err(Reject::bad(format!("That file is at byte {got}.")))
             }
+            Err(ephemeral::Refused::Short) => Err(Reject::bad(
+                "A piece is 192 KB long unless it ends its file.",
+            )),
             Err(ephemeral::Refused::Damaged) => {
                 if let Some(t) = app.relays.remove(id) {
                     app.eph_end(id, &t, "damaged");
@@ -3173,8 +3291,26 @@ impl Conn {
             }
             if let Some(t) = &f.t {
                 let (size, mime) = app.db.uploaded(&me.id, t)?.ok_or_else(missing)?;
+                let small = || {
+                    Reject::bad(format!(
+                        "A thumbnail is a PNG, JPEG, GIF or WebP of at most 64 KB and \
+                         {MAX_THUMB_SIDE} pixels a side."
+                    ))
+                };
                 if size > MAX_THUMB || !mime.starts_with("image/") {
-                    return Err(Reject::bad("A thumbnail is a picture of at most 64 KB."));
+                    return Err(small());
+                }
+                // Everyone who sees the message is shown its thumbnail
+                // unasked. 64 kB can unpack into a picture of any size, so
+                // the size it states is read: the file is small enough to
+                // read here, and one whose size cannot be read is none.
+                let sides = 1..=MAX_THUMB_SIDE;
+                let fits = std::fs::read(app.files.path(t))
+                    .ok()
+                    .and_then(|data| crate::media::picture(&data))
+                    .is_some_and(|(_, w, h)| sides.contains(&w) && sides.contains(&h));
+                if !fits {
+                    return Err(small());
                 }
             }
             if std::iter::once(&f.h)
@@ -3422,8 +3558,15 @@ fn check_content(content: &str, has_files: bool) -> Reply {
 /// below what a connection may have queued.
 const MAX_FILES_LIST: usize = 2000;
 
-/// Bytes a thumbnail may have.
+/// Reactions of one message listed at once, each with its signature (about
+/// 260 bytes): one frame, which has to stay far below what a connection may
+/// have queued. A message can have twenty emoji from every member.
+const MAX_REACTIONS_LIST: usize = 2000;
+
+/// Bytes a thumbnail may have, and pixels a side: twice what the clients
+/// here make theirs.
 const MAX_THUMB: i64 = 64 * 1024;
+const MAX_THUMB_SIDE: u32 = 1024;
 
 /// One of the files `meta` says the message carries.
 #[derive(Debug, PartialEq)]
@@ -3538,7 +3681,7 @@ fn check_file(v: &serde_json::Value) -> Reply<MetaFile> {
 fn check_eph_meta(meta: &str) -> Reply<Vec<(u64, [u8; 32])>> {
     use serde_json::Value;
     let bad = || Reject::bad("Invalid file in the message metadata.");
-    if meta.len() > MAX_META_LEN || meta.contains('\n') {
+    if meta.len() > MAX_META_LEN || !auth::one_line(meta) {
         return Err(Reject::bad("Invalid message metadata."));
     }
     let map: serde_json::Map<String, Value> = serde_json::from_str(meta)
@@ -3598,7 +3741,7 @@ fn check_eph_meta(meta: &str) -> Reply<Vec<(u64, [u8; 32])>> {
 /// `meta` is stored and passed on byte for byte; it is only checked here.
 fn check_meta(meta: &str) -> Reply<MetaInfo> {
     use serde_json::Value;
-    if meta.len() > MAX_META_LEN || meta.contains('\n') {
+    if meta.len() > MAX_META_LEN || !auth::one_line(meta) {
         return Err(Reject::bad("Invalid message metadata."));
     }
     let map: serde_json::Map<String, Value> = serde_json::from_str(meta)

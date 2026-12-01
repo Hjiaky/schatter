@@ -21,6 +21,7 @@ export default {
   'native.sound.ownHere': 'Deine eigenen Klänge bleiben auf diesem Gerät.',
   'native.sound.editHint': 'Klick auf einen Klang, um ihn umzubenennen, ihm eine Farbe zu geben oder ihn zu entfernen.',
   'native.share.portal': 'Was du beim Teilen wählst (dein Desktop fragt)',
+  'native.people.details': 'Details',
   'native.game.off': 'Spiele mit anderen sind auf diesem Server abgeschaltet.',
   'native.game.join': 'Mitspielen',
   'native.game.noteOff': 'Spiele sind auf diesem Server abgeschaltet.',

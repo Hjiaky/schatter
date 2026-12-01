@@ -106,8 +106,21 @@ impl std::fmt::Debug for Picture {
     }
 }
 
+/// Whether `c` turns the text after it around, or breaks the line: the
+/// characters the server refuses in a file's name and a poke's line
+/// (U+202A to U+202E, U+2066 to U+2069, U+2028, U+2029), and the core in
+/// an ephemeral file's. With one of them `photo<U+202E>gpj.exe` reads
+/// `photoexe.jpg` and is saved as a program.
+pub fn turns(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+}
+
 fn cut_name(name: &str) -> String {
-    let name: String = name.chars().filter(|c| !c.is_control()).take(200).collect();
+    let name: String = name
+        .chars()
+        .filter(|c| !c.is_control() && !turns(*c))
+        .take(200)
+        .collect();
     if name.is_empty() { "file".into() } else { name }
 }
 
@@ -182,12 +195,40 @@ impl Fetcher {
     }
 }
 
+/// Which kind of picture `bytes` begin as, of the four that are shown:
+/// PNG, JPEG, GIF and WebP, as the web client shows them. The `image`
+/// crate is built with more decoders than these (Rune asks for BMP and
+/// ICO, and cargo gives a crate every feature anyone asked of it), and
+/// guessing would hand a server's bytes to whichever of them fits. Only
+/// these four are ever given bytes that were sent here.
+fn picture_format(bytes: &[u8]) -> Option<image::ImageFormat> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(image::ImageFormat::Png)
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some(image::ImageFormat::Jpeg)
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(image::ImageFormat::Gif)
+    } else if bytes.get(..4) == Some(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some(image::ImageFormat::WebP)
+    } else {
+        None
+    }
+}
+
+/// Something to decode `bytes` with, if they are a picture of a kind that
+/// is shown.
+fn picture_reader(bytes: &[u8]) -> Option<image::ImageReader<std::io::Cursor<&[u8]>>> {
+    let format = picture_format(bytes)?;
+    Some(image::ImageReader::with_format(
+        std::io::Cursor::new(bytes),
+        format,
+    ))
+}
+
 /// A picture made of a file's bytes, no larger than `side` a side; `None`
 /// for what is no picture, or one too large to decode.
 pub fn decode(bytes: &[u8], side: u32) -> Option<Picture> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
+    let mut reader = picture_reader(bytes)?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
@@ -260,12 +301,14 @@ pub struct MetaFile {
 
 /// A file read and made ready to send: the bytes as they go out, and the
 /// thumbnail of a picture.
+///
+/// The bytes are shared with the task that sends them, never copied for it.
 pub struct Prepared {
-    pub data: Vec<u8>,
+    pub data: Arc<Vec<u8>>,
     pub name: String,
     pub mime: String,
     pub size: (Option<u32>, Option<u32>),
-    pub thumb: Option<Vec<u8>>,
+    pub thumb: Option<Arc<Vec<u8>>>,
 }
 
 /// The longest side of a thumbnail, and its largest size.
@@ -295,10 +338,8 @@ pub fn prepare(path: &std::path::Path, max: u64, strip: bool) -> Result<Prepared
     let mut size = (None, None);
     let mut thumb = None;
     if mime.starts_with("image/")
-        && let Ok(reader) =
-            image::ImageReader::new(std::io::Cursor::new(&data)).with_guessed_format()
+        && let Some(mut reader) = picture_reader(&data)
     {
-        let mut reader = reader;
         let mut limits = image::Limits::default();
         limits.max_image_width = Some(16384);
         limits.max_image_height = Some(16384);
@@ -310,11 +351,11 @@ pub fn prepare(path: &std::path::Path, max: u64, strip: bool) -> Result<Prepared
         }
     }
     Ok(Prepared {
-        data,
+        data: Arc::new(data),
         name,
         mime,
         size,
-        thumb,
+        thumb: thumb.map(Arc::new),
     })
 }
 
@@ -331,13 +372,15 @@ fn thumbnail(image: &image::DynamicImage) -> Option<Vec<u8>> {
     None
 }
 
-/// A name a server takes for a file: no path, no control characters, at
-/// most 200 characters.
+/// A name a server takes for a file, and the name a file a server names
+/// is shown and saved under: no path, no control characters, nothing that
+/// turns the text around ([`turns`]), at most 200 characters. What is
+/// shown is what is written, so the name read is the name on the disk.
 pub fn safe_name(name: &str) -> String {
     let name: String = name
         .chars()
         .map(|c| {
-            if c.is_control() || matches!(c, '/' | '\\') {
+            if c.is_control() || turns(c) || matches!(c, '/' | '\\') {
                 '_'
             } else {
                 c
@@ -667,6 +710,26 @@ mod tests {
     fn names_and_types() {
         assert_eq!(safe_name("../a/b\n.png"), "_a_b_.png");
         assert_eq!(safe_name(""), "file");
+        // A name that reads `photoexe.jpg` and is a program: every
+        // character that turns text around or breaks the line is taken
+        // out, wherever a server's name for a file is shown, asked for or
+        // offered as the name to save under.
+        assert_eq!(safe_name("photo\u{202E}gpj.exe"), "photo_gpj.exe");
+        assert_eq!(cut_name("photo\u{202E}gpj.exe"), "photogpj.exe");
+        for c in ('\u{202A}'..='\u{202E}')
+            .chain('\u{2066}'..='\u{2069}')
+            .chain(['\u{2028}', '\u{2029}'])
+        {
+            assert!(turns(c));
+            assert_eq!(safe_name(&format!("a{c}b.txt")), "a_b.txt", "{c:?}");
+            assert_eq!(cut_name(&format!("a{c}b.txt")), "ab.txt", "{c:?}");
+            assert_eq!(safe_name(&format!("{c}")), "_");
+            assert_eq!(cut_name(&format!("{c}")), "file");
+        }
+        // What only looks unusual stays: other scripts, and marks that
+        // join and do not turn.
+        assert_eq!(safe_name("שלום-عربى.txt"), "שלום-عربى.txt");
+        assert!(!turns('\u{200D}') && !turns('a'));
         assert_eq!(mime_of(b"\x89PNG\r\n\x1a\nxxxx", "x"), "image/png");
         assert_eq!(mime_of(b"hello", "notes.txt"), "text/plain");
         assert_eq!(mime_of(b"", "x"), "application/octet-stream");
@@ -731,5 +794,49 @@ mod tests {
         for n in (0..png.len()).step_by(7) {
             let _ = decode(&png[..n], 160);
         }
+    }
+
+    #[test]
+    fn only_the_four_kinds_of_picture_reach_a_decoder() {
+        use image::ImageFormat::{Bmp, Gif, Ico, Jpeg, Png, WebP};
+        let small = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            8,
+            8,
+            image::Rgba([1, 2, 3, 255]),
+        ));
+        let written = |format| {
+            let mut out = Vec::new();
+            let picture = match format {
+                Jpeg => image::DynamicImage::ImageRgb8(small.to_rgb8()),
+                _ => small.clone(),
+            };
+            picture
+                .write_to(&mut std::io::Cursor::new(&mut out), format)
+                .unwrap();
+            out
+        };
+        for format in [Png, Jpeg, Gif, WebP] {
+            let bytes = written(format);
+            assert_eq!(picture_format(&bytes), Some(format));
+            let picture = decode(&bytes, 160).unwrap();
+            assert_eq!((picture.width, picture.height), (8, 8), "{format:?}");
+        }
+        // The program is built with decoders for these too, and they are
+        // pictures: a server that sends one as a face or a thumbnail finds
+        // that no decoder is given it.
+        for format in [Bmp, Ico] {
+            let bytes = written(format);
+            assert!(image::load_from_memory(&bytes).is_ok(), "{format:?}");
+            assert_eq!(picture_format(&bytes), None);
+            assert!(decode(&bytes, 160).is_none(), "{format:?}");
+        }
+        // Too short to be anything, and one kind dressed as another.
+        for bytes in [&b""[..], b"RIFF", b"RIFF\0\0\0\0WEB", b"GIF8", b"\xff\xd8"] {
+            assert_eq!(picture_format(bytes), None);
+            assert!(decode(bytes, 160).is_none());
+        }
+        let mut dressed = b"\x89PNG\r\n\x1a\n".to_vec();
+        dressed.extend_from_slice(&written(Bmp));
+        assert!(decode(&dressed, 160).is_none());
     }
 }

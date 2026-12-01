@@ -7,6 +7,10 @@ use ed25519_dalek::{Signer, SigningKey};
 
 pub fn random_bytes<const N: usize>() -> [u8; N] {
     let mut buf = [0u8; N];
+    // Without the system's randomness there is no key, no nonce and no id
+    // that could be trusted, and nothing to go on with: the one place
+    // where ending is the answer.
+    #[allow(clippy::expect_used)]
     getrandom::fill(&mut buf).expect("operating system RNG unavailable");
     buf
 }
@@ -26,8 +30,8 @@ pub fn random_code() -> String {
 
 pub use schatter_proto::{
     DM_CHANNEL_ID_LEN, act_payload, auth_payload, delete_payload, dm_channel_id, edit_payload,
-    ephemeral_payload, is_hex, message_payload, message_payload_v2, poke_payload, react_payload,
-    server_proof_payload, verify,
+    ephemeral_payload, is_hex, message_payload, message_payload_v2, one_line, poke_payload,
+    react_payload, server_proof_payload, verify,
 };
 
 /// The server's own identity.

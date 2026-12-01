@@ -34,6 +34,13 @@
       "artifactName": "Schatter-${version}-setup.${ext}"
     },
     "publish": null,
-    "icon": "icons/app.png"
+    "icon": "icons/app.png",
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "onlyLoadAppFromAsar": true,
+      "enableEmbeddedAsarIntegrityValidation": true
+    }
   }
 }

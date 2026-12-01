@@ -71,6 +71,7 @@ pub const FEATURES: &[&str] = &[
     "card",
     "cases",
     "cases_switch",
+    "regular",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -1289,6 +1290,10 @@ pub enum ServerMsg {
     Reactions {
         id: String,
         items: Vec<Reaction>,
+        /// There are more than these: the list has an end, the reactions
+        /// of a message with everyone's on it need not.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        more: bool,
     },
     /// A conversation exists: the answer to `dm_open`, and what the other
     /// side is told with the first message.
