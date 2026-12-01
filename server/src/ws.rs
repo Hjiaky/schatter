@@ -987,8 +987,12 @@ impl Conn {
                 let image = image
                     .as_ref()
                     .map(|(hash, mime, data)| (&**hash, *mime, &**data));
-                app.db.set_avatar(Some(&self.user), image)?;
-                self.broadcast_member(&self.user)
+                // The picture they have already: nothing is written and
+                // nobody is told.
+                if app.db.set_avatar(&self.user, image)? {
+                    self.broadcast_member(&self.user)?;
+                }
+                Ok(())
             }
 
             ClientMsg::SetCard { data } => {
@@ -1093,10 +1097,18 @@ impl Conn {
                     role,
                     file,
                 };
-                if !app.db.add_sound(&sound, mime, &data, MAX_SOUNDS)? {
-                    return Err(Reject::bad(format!(
-                        "The soundboard is full ({MAX_SOUNDS} sounds)."
-                    )));
+                let full = || Reject::bad(format!("The soundboard is full ({MAX_SOUNDS} sounds)."));
+                if app.db.sounds()?.len() >= MAX_SOUNDS {
+                    return Err(full());
+                }
+                let act = serde_json::json!({
+                    "k": "sound_add", "id": sound.id, "name": sound.name,
+                    "color": sound.color, "role": sound.role, "file": sound.file,
+                });
+                let added = self
+                    .server_change(act, |tx| db::add_sound(tx, &sound, mime, &data, MAX_SOUNDS))?;
+                if !added {
+                    return Err(full());
                 }
                 resync(app, None)?;
                 Ok(())
@@ -1113,9 +1125,20 @@ impl Conn {
                 // Each change tells everyone everything again.
                 self.limit(&self.budgets.actions)?;
                 let (name, role) = check_sound(&name, color.as_deref(), role)?;
-                if !app.db.update_sound(&id, &name, color.as_deref(), role)? {
+                let sounds = app.db.sounds()?;
+                let Some(sound) = sounds.iter().find(|s| s.id == id) else {
                     return Err(Reject::not_found("Sound"));
+                };
+                // The sound as it is: nothing is written, logged or told.
+                if sound.name == name && sound.color == color && sound.role == role {
+                    return Ok(());
                 }
+                let act = serde_json::json!({
+                    "k": "sound_update", "id": id, "name": name, "color": color, "role": role,
+                });
+                self.server_change(act, |tx| {
+                    db::update_sound(tx, &id, &name, color.as_deref(), role)
+                })?;
                 resync(app, None)?;
                 Ok(())
             }
@@ -1124,9 +1147,11 @@ impl Conn {
                 require(&me, Role::Admin)?;
                 active(&me)?;
                 self.limit(&self.budgets.actions)?;
-                if !app.db.delete_sound(&id)? {
+                if !app.db.sounds()?.iter().any(|s| s.id == id) {
                     return Err(Reject::not_found("Sound"));
                 }
+                let act = serde_json::json!({"k": "sound_delete", "id": id});
+                self.server_change(act, |tx| db::delete_sound(tx, &id))?;
                 resync(app, None)?;
                 Ok(())
             }
@@ -1155,8 +1180,12 @@ impl Conn {
                 if slots == sound_slots(app)? {
                     return Ok(());
                 }
-                app.db
-                    .set_meta("sound_slots", &format!("{member},{moderator},{admin}"))?;
+                let act = serde_json::json!({
+                    "k": "sound_slots", "member": member, "mod": moderator, "admin": admin,
+                });
+                self.server_change(act, |tx| {
+                    db::set_meta(tx, "sound_slots", &format!("{member},{moderator},{admin}"))
+                })?;
                 resync(app, None)?;
                 Ok(())
             }
@@ -1170,7 +1199,13 @@ impl Conn {
                 let image = image
                     .as_ref()
                     .map(|(hash, mime, data)| (&**hash, *mime, &**data));
-                app.db.set_avatar(None, image)?;
+                // The picture the server has already: nothing is written,
+                // logged or told.
+                if app.db.meta("icon")? == hash {
+                    return Ok(());
+                }
+                let act = serde_json::json!({"k": "icon", "hash": hash});
+                self.server_change(act, |tx| db::set_icon(tx, image))?;
                 app.icon_changed(hash);
                 Ok(())
             }
@@ -1287,7 +1322,7 @@ impl Conn {
                         ));
                     }
                     self.limit(&self.budgets.new_dms)?;
-                    app.db.open_dm(&channel, &self.user, &user)?;
+                    app.db.open_dm(&channel, &self.user, &user, MAX_EMPTY_DMS)?;
                 }
                 if let Some(dm) = app.db.dm(&channel, &self.user)? {
                     app.send_to(self.session, &ServerMsg::Dm { dm });
@@ -1309,8 +1344,12 @@ impl Conn {
                         )));
                     }
                 }
-                app.db.set_block(&self.user, &user, on)?;
-                self.send_dm_settings()
+                // As it stands already: nobody is told, not even the
+                // member's other devices.
+                if app.db.set_block(&self.user, &user, on)? {
+                    self.send_dm_settings()?;
+                }
+                Ok(())
             }
 
             ClientMsg::Poke {
@@ -1334,8 +1373,10 @@ impl Conn {
                         ));
                     }
                 };
-                app.db.set_dm_open(&self.user, open)?;
-                self.send_dm_settings()
+                if app.db.set_dm_open(&self.user, open)? {
+                    self.send_dm_settings()?;
+                }
+                Ok(())
             }
 
             ClientMsg::DmArchive { channel, on, seq } => {
@@ -1373,8 +1414,15 @@ impl Conn {
             ClientMsg::Read { channel, seq } => {
                 self.read()?;
                 self.channel(&me, &channel, ChannelKind::Text, Perm::View)?;
-                let seq = app.db.set_read(&self.user, &channel, seq)?;
-                app.send_to_user(&self.user, &ServerMsg::Read { channel, seq });
+                let (seq, moved) = app.db.set_read(&self.user, &channel, seq)?;
+                let read = ServerMsg::Read { channel, seq };
+                // A mark that does not move is told only to the one that
+                // asked, which may have stood further back.
+                if moved {
+                    app.send_to_user(&self.user, &read);
+                } else {
+                    app.send_to(self.session, &read);
+                }
                 Ok(())
             }
 
@@ -1386,9 +1434,12 @@ impl Conn {
                 if !matches!(level.as_deref(), None | Some("all" | "mentions" | "none")) {
                     return Err(Reject::bad("Unknown notification level."));
                 }
-                app.db
-                    .set_notify_pref(&self.user, &scope, level.as_deref())?;
-                app.send_to_user(&self.user, &ServerMsg::Notify { scope, level });
+                if app
+                    .db
+                    .set_notify_pref(&self.user, &scope, level.as_deref())?
+                {
+                    app.send_to_user(&self.user, &ServerMsg::Notify { scope, level });
+                }
                 Ok(())
             }
 
@@ -1422,8 +1473,12 @@ impl Conn {
                 active(&me)?;
                 let name = clean_name(&name, MAX_NAME_LEN)
                     .ok_or_else(|| bad_name(&name, "Names", MAX_NAME_LEN))?;
-                app.db.set_user_name(&self.user, &name)?;
-                self.broadcast_member(&self.user)
+                // Compared as it is stored, cleaned: the name they have
+                // already is not written and nobody is told.
+                if app.db.set_user_name(&self.user, &name)? {
+                    self.broadcast_member(&self.user)?;
+                }
+                Ok(())
             }
 
             // The frames of clients from before `act`: the same actions,
@@ -1887,6 +1942,30 @@ impl Conn {
         Ok(done)
     }
 
+    /// A change to the server made by a frame that carries no signature:
+    /// the soundboard, the sound slots, the server's picture. It is written
+    /// to the audit log in the same transaction, unsigned (`sig: null`), so
+    /// that the log shows who did it on the server's word.
+    fn server_change<T>(
+        &self,
+        act: serde_json::Value,
+        change: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
+    ) -> Reply<T> {
+        let act = act.to_string();
+        let id = auth::random_hex::<16>();
+        let audit = Audit {
+            id: &id,
+            actor: &self.user,
+            ts: db::now_ms(),
+            act: &act,
+            sig: None,
+            scope: None,
+            free: true,
+        };
+        self.commit(&audit, change)?
+            .ok_or_else(|| Reject::bad("Duplicate action id."))
+    }
+
     /// The member `user` if `me` may moderate them: only someone strictly
     /// below oneself. Someone who is not a member ranks lowest.
     fn below(&self, me: &Member, user: &str) -> Reply<Option<Member>> {
@@ -1897,6 +1976,20 @@ impl Conn {
             return Err(Reject::forbidden());
         }
         Ok(target)
+    }
+
+    /// Whether `me` may lift or replace the ban on `user`, if there is one:
+    /// only someone at or above the rank of who made it. Someone who is no
+    /// longer a member ranks lowest.
+    fn may_change_ban(&self, me: &Member, user: &str) -> Reply {
+        let Some(ban) = self.app.db.active_ban(user)? else {
+            return Ok(());
+        };
+        let by = self.app.db.user(&ban.by)?;
+        if by.map_or(Role::Member, |by| by.role) > me.role {
+            return Err(Reject::forbidden());
+        }
+        Ok(())
     }
 
     fn member_below(&self, me: &Member, user: &str) -> Reply<Member> {
@@ -2081,6 +2174,7 @@ impl Conn {
                     return Err(Reject::bad("Invalid user id."));
                 }
                 let target = self.below(me, &user)?;
+                self.may_change_ban(me, &user)?;
                 check_reason(reason.as_deref())?;
                 if until.is_some_and(|until| until <= now) {
                     return Err(Reject::bad("The ban would already be over."));
@@ -2106,7 +2200,7 @@ impl Conn {
                     match purge {
                         Some(seconds) => {
                             let (since_seq, gone) = db::purge_messages(tx, &user, &me.id, seconds)?;
-                            Ok((Some(since_seq), gone))
+                            Ok((since_seq, gone))
                         }
                         None => Ok((None, Vec::new())),
                     }
@@ -2134,6 +2228,7 @@ impl Conn {
                 if !auth::is_hex(&user, 64) || app.db.active_ban(&user)?.is_none() {
                     return Err(Reject::not_found("Ban"));
                 }
+                self.may_change_ban(me, &user)?;
                 self.commit(audit, |tx| db::delete_ban(tx, &user))?;
             }
 
@@ -2280,6 +2375,12 @@ impl Conn {
                 if position.is_some_and(|p| !(0..=100_000).contains(&p)) {
                     return Err(Reject::bad("Invalid position."));
                 }
+                // Moving a channel to where it is, ahead of none that
+                // shares that place, moves nothing.
+                let position = match position {
+                    Some(p) if p == current.position && !app.db.position_shared(&id, p)? => None,
+                    other => other,
+                };
                 if name.as_deref().is_none_or(|n| n == current.name)
                     && topic.as_deref().is_none_or(|t| t == current.topic)
                     && position.is_none()
@@ -2309,6 +2410,19 @@ impl Conn {
                 let perm = Perm::parse(&perm).ok_or_else(|| Reject::bad("Unknown permission."))?;
                 if let Some(subjects) = &subjects {
                     self.check_subjects(subjects)?;
+                }
+                // The list that holds already, and none where none is set,
+                // change nothing. An empty list is none.
+                let mut wanted = subjects.clone().unwrap_or_default();
+                wanted.sort();
+                wanted.dedup();
+                let held = app
+                    .db
+                    .acl(&channel)?
+                    .remove(perm.as_str())
+                    .unwrap_or_default();
+                if wanted == held {
+                    return Err(Reject::bad("Nothing to change."));
                 }
                 let scoped = audit.about(&channel);
                 let audit = if channel.is_empty() { audit } else { &scoped };
@@ -2353,8 +2467,18 @@ impl Conn {
                     None => None,
                 };
                 check_color(color.as_deref())?;
-                if !app.db.groups()?.iter().any(|g| g.id == id) {
+                let groups = app.db.groups()?;
+                let Some(group) = groups.iter().find(|g| g.id == id) else {
                     return Err(Reject::not_found("Group"));
+                };
+                // Nothing named, or only what it is already called and
+                // coloured: nothing to change.
+                if name.as_deref().is_none_or(|n| n == group.name)
+                    && color
+                        .as_deref()
+                        .is_none_or(|c| Some(c) == group.color.as_deref())
+                {
+                    return Err(Reject::bad("Nothing to change."));
                 }
                 if self
                     .commit(audit, |tx| {
@@ -2909,9 +3033,9 @@ impl Conn {
         if app.db.message_ref(id)?.is_some() {
             return Err(Reject::bad("Duplicate message id."));
         }
-        // "here" pings everyone online; that many rows are not the
-        // author's to pay for, or one such message would be a day's text.
-        self.count_text(content, meta, mentions.len().min(MAX_MENTIONS) + 1)?;
+        // Each person pinged is a row that is kept, "here" one for everyone
+        // online: what is stored is what the author pays for.
+        self.count_text(content, meta, mentions.len().saturating_add(1))?;
         if !info.files.is_empty() {
             for (f, fid) in info.files.iter().zip(&ids) {
                 rows.push(db::FileRow {
