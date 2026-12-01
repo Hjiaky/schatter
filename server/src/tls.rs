@@ -29,7 +29,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls_acme::AcmeConfig;
 use rustls_acme::axum::AxumAcceptor;
 use rustls_acme::caches::DirCache;
-use tracing::{info, warn};
+use tracing::{Level, error, info, warn};
 
 use crate::config::{Config, TlsMode};
 
@@ -131,22 +131,79 @@ fn acme(cfg: &Config) -> Result<AxumAcceptor> {
     // Drives issuance and renewal for as long as the server runs.
     tokio::spawn(async move {
         use futures_util::FutureExt as _;
+        let mut failing_since: Option<std::time::Instant> = None;
         loop {
             // If this loop ends, the certificate is never renewed again and
             // runs out weeks later with nobody having been told.
             let next = std::panic::AssertUnwindSafe(state.next())
                 .catch_unwind()
                 .await;
+            let failed = |since: &mut Option<std::time::Instant>| {
+                loudness(since.get_or_insert_with(std::time::Instant::now).elapsed())
+            };
             match next {
-                Ok(Some(Ok(ok))) => info!("certificate: {ok:?}"),
-                Ok(Some(Err(e))) => warn!("certificate: {e:?}"),
-                Ok(None) => break,
+                Ok(Some(Ok(ok))) => {
+                    failing_since = None;
+                    info!("certificate: {ok:?}");
+                }
+                Ok(Some(Err(e))) => match failed(&mut failing_since) {
+                    Level::ERROR => error!(
+                        "certificate: renewal has failed for a day or more, and the \
+                         certificate runs out unless it succeeds: {e:?}"
+                    ),
+                    _ => warn!("certificate: {e:?}"),
+                },
+                Ok(None) => {
+                    error!(
+                        "certificate: renewal has stopped and will not run again; \
+                         restart the server before the certificate runs out"
+                    );
+                    break;
+                }
                 Err(_) => {
-                    warn!("certificate: renewal hit an internal error; trying again in a minute");
+                    match failed(&mut failing_since) {
+                        Level::ERROR => error!(
+                            "certificate: renewal has failed for a day or more and hit an \
+                             internal error; trying again in a minute"
+                        ),
+                        _ => warn!(
+                            "certificate: renewal hit an internal error; trying again in a minute"
+                        ),
+                    }
                     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                 }
             }
         }
     });
     Ok(acceptor)
+}
+
+/// How loudly a failed renewal is logged, by how long renewals have failed
+/// without one succeeding. A failure or a few are ordinary (the authority
+/// is busy, the network is down for a moment) and are retried. Failing for
+/// a day is not: renewal starts when a third of the certificate's life is
+/// left, so from here the certificate runs out in weeks, and an operator
+/// who watches only errors has to be told.
+fn loudness(failing_for: std::time::Duration) -> Level {
+    const LOUD_AFTER: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+    if failing_for >= LOUD_AFTER {
+        Level::ERROR
+    } else {
+        Level::WARN
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // fix-04: renewal failures that last are errors.
+    #[test]
+    fn renewal_failures_grow_louder_after_a_day() {
+        use super::loudness;
+        use std::time::Duration;
+        use tracing::Level;
+        assert_eq!(loudness(Duration::ZERO), Level::WARN);
+        assert_eq!(loudness(Duration::from_secs(23 * 3600)), Level::WARN);
+        assert_eq!(loudness(Duration::from_secs(24 * 3600)), Level::ERROR);
+        assert_eq!(loudness(Duration::from_secs(30 * 86400)), Level::ERROR);
+    }
 }
