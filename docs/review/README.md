@@ -12,8 +12,7 @@ No code was changed. The fuzz harnesses and the attack harness live on their
 own branches (`claude/review-21-fuzz-server`, `-22-fuzz-core`,
 `-23-fuzz-markup`, `-24-live-attack`); `attack/run.sh` reruns session 24.
 
-> **Status.** Reports 21 (fuzz server) and 22 (fuzz core) were still running
-> when this page was written; they are added below when they land.
+> **Status.** All 24 reports are in.
 > Findings marked *read* were found by reading the code only. Those
 > marked *run* were reproduced or measured. A verification pass of the *read*
 > findings in the first table is still to come.
@@ -42,8 +41,8 @@ own branches (`claude/review-21-fuzz-server`, `-22-fuzz-core`,
 | [18](18-voice-desktop.md) | Web voice, Electron shell, updates | 0 | 2 | 6 | 3 |
 | [19](19-docs.md) | Docs against code | 3 | 12 | 30 | 6 |
 | [20](20-build.md) | Build, CI, release, dependencies | 3 | 4 | 8 | 3 |
-| 21 | Fuzz: server parsers | *pending* | | | |
-| 22 | Fuzz: core parsers and state | *pending* | | | |
+| [21](21-fuzz-server.md) | Fuzz: server parsers, in-process sessions, HTTP (≈ 9.5 CPU-h, 1.36 G execs) | 0 | 0 | 0 | 4 |
+| [22](22-fuzz-core.md) | Fuzz: core parsers, state sequences, real sessions | 0 | 2 | 2 | 2 |
 | [23](23-fuzz-markup.md) | Fuzz: markup, both clients (≈ 2 h CPU) | 0 | 2 | 2 | 4 |
 | [24](24-live-attack.md) | Live hostile clients against a running server | 0 | 2 | 3 | 3 |
 
@@ -55,6 +54,14 @@ everywhere they were checked:
 - **The server survives.** Session 24 sent about 40 malformed frames, HTTP garbage, 3000 bad TLS
   handshakes, floods, churn from 200 addresses and 25 minutes of voice churn.
   None of it caused a panic or crash, or a log line an attacker could force (24).
+  Six cargo-fuzz targets then ran about 1.36 billion executions: signed frame
+  scripts against an in-process server, HTTP with live files and tickets,
+  SDP, media and the signed strings. They found no panic, hang, OOM or broken
+  invariant. Coverage was ws.rs 77 %, db.rs 73 %, voice.rs 43 %, with no UDP
+  media path (21).
+- **The core does not crash.** Eight targets, including whole sessions over a real
+  socket and the str0m and HTTP paths under AddressSanitizer, found no panic and
+  no hang. They found only the growth listed below (22).
 - **Budgets belong to the member.** They are shared across connections and do not
   refill on reconnect. This held for 12 budgets plus logins and requests,
   over 8 parallel connections (05, 24).
@@ -90,7 +97,7 @@ found by reading the code.
 |---|---|---|---|---|
 | 1 | A crafted soundboard sound (MP4, `lpcm`, `frames_per_packet = u32::MAX`) makes symphonia allocate ~64 GiB and **aborts every native client** that receives it; `catch_unwind` cannot catch an allocation failure. Check whether the server checks uploaded sounds at all | `native/src/sounds.rs:90` | R13-1 | run (decoder), read (container) |
 | 2 | **Clients act on what they have not verified.** Notifications and the inbox show text before the signature check. `deleted` is applied unsigned. History filed under the channel asked for is checked against the channel named, so a message signed for `#A` shows verified in `#B`. Audit entries without `sig` are never checked, so a server can show a ban as any moderator's | `server.svelte.ts:1729-1759, 1124, 1014`; `core/src/verify.rs:243` | R16-1, R16-2, R11-1, R09-1, R10-8, R16-11 | read; R11-1 read |
-| 3 | **Client limits count items, not bytes.** The core keeps 2000 log slots per channel of up to 16 MB each (300 × 1 MB were kept: 315 MB in one log). The event queue holds 256 frames of any size (21 → 578 MB measured). The native picture cache holds 400 pictures, ~1.5 GB, and thrashes. Native downloads hold up to 2 GiB each. Web logs have no end | `core/src/state.rs:20-33`, `session.rs:123`; `native/src/ui.rs:409`, `net.rs:2577`; `server.svelte.ts:1841` | R10-1, R09-2, R10-12, R15-1, R12-6, R16-3 | run (core), read (native, web) |
+| 3 | **Client limits count items, not bytes.** The core keeps 2000 log slots per channel of up to 16 MB each (300 × 1 MB were kept: 315 MB in one log). The event queue holds 256 frames of any size (21 → 578 MB measured). The native picture cache holds 400 pictures, ~1.5 GB, and thrashes. Native downloads hold up to 2 GiB each. Web logs have no end | `core/src/state.rs:20-33`, `session.rs:123`; `native/src/ui.rs:409`, `net.rs:2577`; `server.svelte.ts:1841` | R10-1, R22-1, R09-2, R10-12, R15-1, R12-6, R16-3 | run (core, also by fuzzing), read (native, web) |
 | 4 | Every `voice_offer` adds its ICE candidates to str0m for good, and offers are unlimited. Processing grows from 0.6 s to 37 s per offer by the 36th, and **the call hangs** | `core/src/voice.rs:252-289` | R10-2 | run |
 | 5 | A server name over 256 KiB makes the native `server.json` unreadable. **Every server is refused on every start** until the file, with every pinned key, is deleted. Repeated `file_ticket` frames each start an upload holding a full copy of the file (OOM) | `native/src/net.rs:1194`, `store.rs:287,630`; `net.rs:2256-2300` | R12-1, R12-2 | read |
 | 6 | **Privacy in calls.** The server never enforces a member's own `muted` flag, so a client can show as muted while its mic is forwarded. Switching mics leaves the new stream open after leaving. A share whose saved window or monitor is missing falls back to the **whole screen** | `server/src/app.rs:1253-1279`; `voice.svelte.ts:704-734`; `video/src/capture.rs:222`, `capture_windows.rs:155` | R04-2, R18-1, R13-2 | read |
@@ -119,7 +126,10 @@ on received ids (R11-3) belong here too.
 
 **B. Limits on counts, not sizes, in every client.** R09-2, R10-1, R10-3,
 R10-4, R10-12, R12-2, R12-6, R12-8, R15-1, R16-3, R16-6, R16-10, R14-3,
-R19-3. The rule "nothing a server sends may grow without end" holds for
+R19-3, R22-1, R22-2, R22-3. Cost belongs here too: a 40-byte `purged`
+frame costs O(logs × DMs) comparisons in the core, about 0.16 s at 2000
+channels and 10 000 DMs, and each repeat costs the same again (R22-3). A `ready`
+listing a channel twice keeps both copies (R22-4). The rule "nothing a server sends may grow without end" holds for
 lists and fails for what is in them. Give each client store a byte budget,
 not a count. `damaged.rs` should also apply frames to `State`, not only parse
 them (R10).
@@ -177,7 +187,9 @@ The full list, with failure scenarios, fixes and suggested tests, is in each rep
   - R06-5: ACME renewal fails silently.
   - R06-10: private downloads are cacheable for a year.
   - R07-2: moving voice channels leaves stale rosters.
-- **Core** (low).
+- **Core** (low unless marked).
+  - R22-3 (medium): `purged` and `ready` cost O(logs × DMs) each.
+  - R22-4: duplicate channels from `ready` are kept.
   - R09-5: `ping: 0` panics the session task.
   - R09-8: TLS 1.2 is accepted.
   - R10-5: `Call::leave` can hang.
@@ -208,6 +220,10 @@ The full list, with failure scenarios, fixes and suggested tests, is in each rep
   - R14-2: work in imports is not fuel-charged, so one call holds the game thread
     4.1 s.
   - R14-4: the web host checks memory only after a call.
+- **Fuzzing gaps.** These are still not fuzzed: the voice UDP media path, `Transfer::take`,
+  `accept_answer`, a hostile pre-login handshake, and `forwarded_ip`
+  (R21-4). The `proto` payload functions should `debug_assert!` that fields hold no
+  newline (R21-3, which goes with R11-3).
 - **Build.**
   - R20-5: the Docker image is never built in CI.
   - R20-7: the server is also tested under native's older lock.
