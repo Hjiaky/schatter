@@ -37,6 +37,7 @@ impl Client {
             Role::Owner | Role::Admin => slots.admin,
             Role::Mod => slots.moderator,
             Role::Member | Role::Regular => slots.member,
+            Role::Unknown => 0,
         }
         .min(64) as usize
     }

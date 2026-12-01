@@ -2,6 +2,7 @@
 export default {
   // The connection to a server
   'core.conn.httpsOnly': 'This page is served over HTTPS and cannot connect to a server without HTTPS.',
+  'core.conn.httpsOnlyApp': 'The app connects without HTTPS only to this computer or a network of your own. This server needs an address that starts with https://.',
   'core.conn.badAddress': 'The server address is not valid.',
   'core.conn.unreachable': '{name} cannot be reached. Check the address, or try again later.',
   'core.conn.lostMessage': 'Connection lost before the server confirmed this message.',
@@ -26,6 +27,7 @@ export default {
 
   // Files and uploads
   'core.file.notLoaded': 'The file could not be loaded.',
+  'core.file.notChecked': 'This file is too large to be checked against what its sender signed.',
   'core.file.notSigned': 'This file is not what its sender signed.',
   'core.file.empty': 'This file is empty.',
   'core.file.notAccepted': 'The server did not accept the file.',
@@ -74,6 +76,7 @@ export default {
   // Adding a server
   'core.add.notAddress': 'That does not look like a server address or invite link.',
   'core.add.httpsOnly': 'This page is served over HTTPS, so it can only connect to servers that use HTTPS too.',
+  'core.add.httpsOnlyApp': 'The app connects without HTTPS only to this computer or a network of your own. Use an address that starts with https://.',
 
   // Who an access list entry stands for
   'core.acl.deletedGroup': 'a deleted group',

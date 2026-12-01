@@ -3,6 +3,7 @@ import type en from '../en/core';
 const de: Record<keyof typeof en, string> = {
   // The connection to a server
   'core.conn.httpsOnly': 'Diese Seite wird über HTTPS ausgeliefert und kann sich ohne HTTPS nicht mit einem Server verbinden.',
+  'core.conn.httpsOnlyApp': 'Die App verbindet sich ohne HTTPS nur mit diesem Computer oder einem eigenen Netz. Dieser Server braucht eine Adresse, die mit https:// beginnt.',
   'core.conn.badAddress': 'Die Serveradresse ist ungültig.',
   'core.conn.unreachable': '{name} ist nicht erreichbar. Prüfe die Adresse oder versuche es später erneut.',
   'core.conn.lostMessage': 'Die Verbindung ist abgebrochen, bevor der Server diese Nachricht bestätigt hat.',
@@ -27,6 +28,7 @@ const de: Record<keyof typeof en, string> = {
 
   // Files and uploads
   'core.file.notLoaded': 'Die Datei konnte nicht geladen werden.',
+  'core.file.notChecked': 'Diese Datei ist zu groß, um sie mit dem zu vergleichen, was ihr Absender signiert hat.',
   'core.file.notSigned': 'Diese Datei ist nicht die, die ihr Absender signiert hat.',
   'core.file.empty': 'Diese Datei ist leer.',
   'core.file.notAccepted': 'Der Server hat die Datei nicht angenommen.',
@@ -75,6 +77,7 @@ const de: Record<keyof typeof en, string> = {
   // Adding a server
   'core.add.notAddress': 'Das sieht weder nach einer Serveradresse noch nach einem Einladungslink aus.',
   'core.add.httpsOnly': 'Diese Seite wird über HTTPS ausgeliefert und kann sich deshalb nur mit Servern verbinden, die ebenfalls HTTPS nutzen.',
+  'core.add.httpsOnlyApp': 'Die App verbindet sich ohne HTTPS nur mit diesem Computer oder einem eigenen Netz. Nimm eine Adresse, die mit https:// beginnt.',
 
   // Who an access list entry stands for
   'core.acl.deletedGroup': 'eine gelöschte Gruppe',

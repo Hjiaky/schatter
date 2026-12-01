@@ -2466,7 +2466,9 @@ fn meta_files(meta: &Value, m: &Message) -> Vec<FileView> {
         .map(|f| FileView {
             removed: !m.files.iter().any(|r| r.h == f.h) && m.seq != i64::MAX,
             hash: f.h,
-            name: cut(&f.n, 120),
+            // As it would be saved: a name that reads one way and is
+            // written another is not shown as it came.
+            name: cut(&crate::fetch::safe_name(&f.n), 120),
             size: f.s,
             mime: cut(&f.m, 100),
             thumb: f
@@ -2910,6 +2912,29 @@ mod tests {
             rows_version(&a),
             rows_version(&[day(), Row::Older { before: 7 }])
         );
+    }
+
+    #[test]
+    fn a_file_is_shown_under_the_name_it_would_be_saved_under() {
+        // Signed by its author, passed on by the server: a name that reads
+        // `photoexe.jpg` and ends in `.exe`, and one with a path in it.
+        let message: Message = serde_json::from_value(serde_json::json!({
+            "seq": 1, "id": "m", "channel": "c", "author": "a", "content": "",
+            "ts": 0, "at": 0, "sig": "",
+        }))
+        .unwrap();
+        let meta = serde_json::json!({ "files": [
+            { "h": "a".repeat(64), "n": "photo\u{202E}gpj.exe", "s": 1, "m": "image/jpeg" },
+            { "h": "b".repeat(64), "n": "../../.profile\u{2066}\n", "s": 1, "m": "text/plain" },
+        ] });
+        let names: Vec<String> = meta_files(&meta, &message)
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        assert_eq!(names, ["photo_gpj.exe", "_.._.profile__"]);
+        for name in &names {
+            assert_eq!(*name, crate::fetch::safe_name(name));
+        }
     }
 
     #[test]

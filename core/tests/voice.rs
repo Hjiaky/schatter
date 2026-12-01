@@ -1,6 +1,9 @@
 //! Voice through the core, against a real server: two clients in a channel
 //! with real Opus, a screen share, leaving, coming back and being removed.
 
+// Tests may end on what they did not expect; the code they test may not.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 mod common;
 
 use std::collections::HashMap;

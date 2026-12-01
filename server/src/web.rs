@@ -57,7 +57,46 @@ pub fn router(app: Arc<App>) -> Router {
             put(upload).options(upload_options),
         )
         .fallback(static_file)
+        .layer(axum::middleware::from_fn_with_state(app.clone(), counted))
         .with_state(app)
+}
+
+/// Counts each request against its address before anything is done for it
+/// ([`crate::limits::HTTP_PER_MINUTE`]). Needs no login, so it has to hold
+/// for whoever asks: a connection that is kept open can ask as often as
+/// it likes, and several of the answers read the database.
+async fn counted(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    // A piece of an upload is not counted here: it is read only for a
+    // ticket a member was given, and what a member uploads has budgets of
+    // its own. A large file is a great many pieces.
+    let upload = request.uri().path().starts_with("/api/upload/");
+    if app.cfg.counts_http() && !upload {
+        // Behind a trusted proxy: who the proxy says is asking; a request
+        // that does not say is counted as whoever sent it.
+        let from = app
+            .cfg
+            .trust_proxy
+            .then(|| forwarded_ip(request.headers()))
+            .flatten()
+            .unwrap_or_else(|| peer.ip().to_canonical());
+        if !app.http.allow(from) {
+            // Readable from another origin, like the answers it stands
+            // in for: a page elsewhere is to see a refusal, not a
+            // connection that failed.
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")],
+                "Too many requests.",
+            )
+                .into_response();
+        }
+    }
+    next.run(request).await
 }
 
 /// The client address a trusted reverse proxy reports: the last entry of

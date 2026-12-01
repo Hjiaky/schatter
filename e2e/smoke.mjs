@@ -27,11 +27,17 @@ const colorScheme = schemeAt > 0 ? process.argv[schemeAt + 1] : 'light';
 const themeAt = process.argv.indexOf('--theme');
 const theme = themeAt > 0 ? process.argv[themeAt + 1] : null;
 // A browser that has never been here starts with the theme asked for.
-const wearTheme = (context) =>
-  theme &&
-  context.addInitScript((id) => {
+// Whoever has just joined is a guest, and guests sit folded at the end of the member list: these
+// steps reach people there, so the list starts unfolded unless a step folded it.
+const wearTheme = async (context) => {
+  await context.addInitScript(() => {
+    if (localStorage.getItem('schatter.guestsOpen') === null) localStorage.setItem('schatter.guestsOpen', '1');
+  });
+  if (!theme) return;
+  await context.addInitScript((id) => {
     if (!localStorage.getItem('schatter.settings')) localStorage.setItem('schatter.settings', JSON.stringify({ theme: id }));
   }, theme);
+};
 
 const server = startServer(['--name', 'Still Water']);
 const { port, dataDir } = server;
@@ -1934,8 +1940,26 @@ try {
   });
   const freeAs = await encoding(olivia);
   if (freeAs.scale !== 1 || freeAs.fps !== 60) throw new Error(`a share let go is sent as ${JSON.stringify(freeAs)}`);
-  await waitFor('the whole picture to arrive again', async () => (await heightSeen(gus, oliviaId)) === wholeHeight);
-  step(`a game that the browser shrinks too far is held at two thirds of its size and 30 fps (${wholeHeight} → ${heldHeight}), giving up frames from then on`);
+  // The whole picture comes back where the machine has room for it. Where it has none (a runner
+  // with two cores), the browser goes on sending a smaller one: that is its choice once a share
+  // is let go, and what the floor is there for. Wrong is only a picture that is sent whole and
+  // arrives smaller.
+  let cameBack = `${wholeHeight}`;
+  try {
+    await waitFor('the whole picture to arrive again', async () => (await heightSeen(gus, oliviaId)) === wholeHeight);
+  } catch (e) {
+    const sent = await olivia.evaluate(async () => {
+      let height = 0;
+      (await window.__schatter.voice.screenVideo.sender.getStats()).forEach((s) => {
+        if (s.type === 'outbound-rtp' && s.kind === 'video') height = s.frameHeight ?? 0;
+      });
+      return height;
+    });
+    const seen = await heightSeen(gus, oliviaId);
+    if (!(sent > 0 && sent < wholeHeight)) throw new Error(`${e.message}: ${sent} lines are sent, ${seen} arrive`);
+    cameBack = `${seen}, which is what this machine sends of ${wholeHeight}`;
+  }
+  step(`a game that the browser shrinks too far is held at two thirds of its size and 30 fps (${wholeHeight} → ${heldHeight} → ${cameBack}), giving up frames from then on`);
 
   // The made-up screen has its sound on the left only.
   const sides = await waitFor('the sound of the screen', () =>

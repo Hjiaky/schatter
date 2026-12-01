@@ -4,7 +4,7 @@
 // of its own tests are repeated here, so that the two are seen to agree. Characters that
 // cannot be seen are written as numbers.
 import assert from 'node:assert/strict';
-import { limitOf, nameProblem } from '../src/lib/protocol.ts';
+import { limitOf, nameKey, nameProblem, sharedNames } from '../src/lib/protocol.ts';
 
 const c = (...points) => String.fromCodePoint(...points);
 const ok = (name, max = 32) => assert.equal(nameProblem(name, max), null, JSON.stringify(name));
@@ -82,5 +82,30 @@ assert.equal(limitOf(now, 'reason'), 100);
 for (const odd of [0, -5, 1.5, NaN, Infinity, '64', null]) {
   assert.equal(limitOf(info({ content: 4000, meta: 4096, name: odd, channel_name: 48 }), 'name'), 32, String(odd));
 }
+
+// Two people bear the same name where it reads the same: whatever its case, its spaces, and
+// the form its letters are written in.
+const sameAs = (a, b) => assert.equal(nameKey(a), nameKey(b), `${JSON.stringify(a)} and ${JSON.stringify(b)}`);
+const apart = (a, b) => assert.notEqual(nameKey(a), nameKey(b), `${JSON.stringify(a)} and ${JSON.stringify(b)}`);
+sameAs('Alice', 'alice');
+sameAs('Alice', '  ALICE ');
+sameAs('Ada  Lovelace', `Ada${c(0xa0)}Lovelace`);
+sameAs('Alice', c(0xff21, 0xff4c, 0xff49, 0xff43, 0xff45)); // full width
+sameAs('Sofie', `So${c(0xfb01)}e`); // the ligature fi
+sameAs('Zoë', `Zoe${c(0x308)}`); // composed and not
+sameAs('Strasse', 'Straße');
+sameAs('ΟΔΥΣΣΕΥΣ', 'οδυσσευς');
+apart('Alice', 'Alicia');
+apart('Alice', 'Al ice');
+// Known and left open: letters of another script that look the same.
+apart('Alice', `${c(0x410)}lice`);
+
+const shared = (...people) => [...sharedNames(people)].sort();
+assert.deepEqual(shared(['a', 'Alice'], ['b', 'Bob']), []);
+assert.deepEqual(shared(['a', 'Alice'], ['b', 'Bob'], ['s', ' alice']), ['a', 's']);
+assert.deepEqual(shared(['a', 'Alice'], ['s', 'ALICE'], ['t', 'alice'], ['b', 'Bob']), ['a', 's', 't']);
+// One person listed twice bears their own name once; what is no name is nobody's.
+assert.deepEqual(shared(['a', 'Alice'], ['a', 'alice']), []);
+assert.deepEqual(shared(['a', undefined], ['b', undefined], ['c', 7], ['d', 7]), []);
 
 console.log('names: ok');

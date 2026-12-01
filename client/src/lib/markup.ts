@@ -16,12 +16,17 @@ const URL_RE = /\bhttps?:\/\/[^\s<>"'`]+/gi;
 /** The same, matching only at one position. */
 const URL_AT = new RegExp(URL_RE.source, 'iy');
 
+const TRAILING = '.,;:!?)]}*|';
+
 /** Plain text with bare http(s) addresses turned into links. */
 function linked(text: string, out: Inline[]): void {
   let last = 0;
   for (const m of text.matchAll(URL_RE)) {
-    // Trailing punctuation is almost never part of the link.
-    const url = m[0].replace(/[.,;:!?)\]}*|]+$/, '') || m[0];
+    // Trailing punctuation is almost never part of the link. Counted from the end, since a
+    // pattern that ends in `+$` is tried anew at every sign of a long run in the middle.
+    let cut = m[0].length;
+    while (cut > 0 && TRAILING.includes(m[0][cut - 1])) cut--;
+    const url = m[0].slice(0, cut) || m[0];
     try {
       const { protocol } = new URL(url);
       if (protocol !== 'http:' && protocol !== 'https:') continue;
@@ -43,19 +48,30 @@ const MARKS = [
   ['*', 'i'],
 ] as const;
 
-/** Where the span opened by `mark` at `from` closes, or -1 if it does not. */
-function closing(text: string, mark: string, from: number): number {
+/**
+ * Where the span opened by `mark` at `from` closes, or -1 if it does not.
+ *
+ * `none` remembers, per mark, from where on a search found no closer. Whether a mark closes
+ * does not depend on what it would close, so a later search of the same mark finds none
+ * either and is not made: a text of nothing but opening marks is read once per mark, not once
+ * per mark it holds. The author of a text is not trusted with more.
+ */
+function closing(text: string, mark: string, from: number, none: Map<string, number>): number {
   // An opening mark hugs the text it opens; `2 * 3` opens nothing.
   if (/\s|^$/.test(text[from + mark.length] ?? '')) return -1;
-  for (let at = text.indexOf(mark, from + mark.length + 1); at >= 0; at = text.indexOf(mark, at + 1)) {
+  const start = from + mark.length + 1;
+  if (start >= (none.get(mark) ?? Infinity)) return -1;
+  for (let at = text.indexOf(mark, start); at >= 0; at = text.indexOf(mark, at + 1)) {
     if (!/\s/.test(text[at - 1])) return at;
   }
+  none.set(mark, start);
   return -1;
 }
 
 export function parseInline(text: string, depth = 0): Inline[] {
   const out: Inline[] = [];
   let plain = 0;
+  const none = new Map<string, number>();
   const flush = (to: number) => {
     if (to > plain) linked(text.slice(plain, to), out);
   };
@@ -85,7 +101,7 @@ export function parseInline(text: string, depth = 0): Inline[] {
       }
     }
     const mark = depth < 8 ? MARKS.find(([m]) => text.startsWith(m, i)) : undefined;
-    const end = mark ? closing(text, mark[0], i) : -1;
+    const end = mark ? closing(text, mark[0], i, none) : -1;
     if (mark && end >= 0) {
       flush(i);
       out.push({ t: mark[1], c: parseInline(text.slice(i + mark[0].length, end), depth + 1) });
@@ -107,11 +123,16 @@ export function parseMarkup(content: string): Block[] {
     if (run.length > 0) blocks.push({ t: quoting ? 'quote' : 'p', c: parseInline(run.join('\n')) });
     run = [];
   };
+  // Once no line below closes a fence, none does for a fence further down: it is not looked
+  // for again, or a text of opening fences would be read once per line.
+  let unclosed = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (line.startsWith('```')) {
-      const end = lines.findIndex((l, j) => j > i && l.trimEnd() === '```');
-      if (end > i) {
+    if (line.startsWith('```') && !unclosed) {
+      let end = i + 1;
+      while (end < lines.length && lines[end].trimEnd() !== '```') end++;
+      if (end >= lines.length) unclosed = true;
+      else {
         flush();
         // The rest of the opening line is a language name; it is not shown.
         blocks.push({ t: 'pre', text: lines.slice(i + 1, end).join('\n') });
