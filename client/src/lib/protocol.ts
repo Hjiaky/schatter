@@ -742,6 +742,53 @@ export const gamePayload = (serverId: string, tableId: string, moduleSha256: str
 export const pokePayload = (serverId: string, to: string, pokeId: string, ts: number, text: string) =>
   `schatter-poke-v1\n${serverId}\n${to}\n${pokeId}\n${ts}\n${text}`;
 
+/**
+ * Whether each of these is a string on one line. Every signed string is lines, and only the field
+ * that comes last may hold a line break; a field before it that held one would let the same signed
+ * bytes be read as other fields.
+ */
+export const oneLine = (...fields: unknown[]): boolean => fields.every((f) => typeof f === 'string' && !/[\n\r]/.test(f));
+
+const whole = (...numbers: unknown[]): boolean => numbers.every((n) => Number.isSafeInteger(n));
+
+/**
+ * What something a server handed on has to be signed over, or null where it could not have been
+ * signed as it stands. Whoever signs keeps the fields before the text to one line and its numbers
+ * whole; a server need not, and nothing here says what type a field arrives as. Without this a
+ * server could move the first lines of someone's text into `meta`, or into the id and the time,
+ * and the rest would still pass as signed. Every check of a signature takes its string from here.
+ */
+export const signedText = {
+  message(serverId: string, m: Message): string | null {
+    if (!oneLine(serverId, m.channel, m.id) || typeof m.content !== 'string') return null;
+    if (m.edit) return signedText.edit(serverId, m.channel, m.id, m.edit.ts, m.meta, m.content);
+    if (!whole(m.ts)) return null;
+    if (m.meta === undefined) return messagePayload(serverId, m.channel, m.id, m.ts, m.content);
+    return oneLine(m.meta) ? messagePayloadV2(serverId, m.channel, m.id, m.ts, m.meta, m.content) : null;
+  },
+  edit(serverId: string, channel: string, id: string, ts: number, meta: string | undefined, content: string): string | null {
+    if (!oneLine(serverId, channel, id, meta ?? '') || !whole(ts) || typeof content !== 'string') return null;
+    return editPayload(serverId, channel, id, ts, meta ?? '', content);
+  },
+  ephemeral(serverId: string, e: Ephemeral): string | null {
+    if (!oneLine(serverId, e.channel, e.id, e.meta ?? '') || !whole(e.ts, e.ttl) || typeof e.content !== 'string') return null;
+    return ephemeralPayload(serverId, e.channel, e.id, e.ts, e.ttl, e.meta ?? '', e.content);
+  },
+  react(serverId: string, channel: string, id: string, ts: number, on: boolean, emoji: string): string | null {
+    if (!oneLine(serverId, channel, id) || !whole(ts) || typeof on !== 'boolean' || typeof emoji !== 'string') return null;
+    return reactPayload(serverId, channel, id, ts, on, emoji);
+  },
+  delete(serverId: string, channel: string, id: string, ts: number): string | null {
+    return oneLine(serverId, channel, id) && whole(ts) ? deletePayload(serverId, channel, id, ts) : null;
+  },
+  act(serverId: string, id: string, ts: number, act: string): string | null {
+    return oneLine(serverId, id) && whole(ts) && typeof act === 'string' ? actPayload(serverId, id, ts, act) : null;
+  },
+  poke(serverId: string, to: string, id: string, ts: number, text: string): string | null {
+    return oneLine(serverId, to, id) && whole(ts) && typeof text === 'string' ? pokePayload(serverId, to, id, ts, text) : null;
+  },
+};
+
 /** The bridge the Electron shell (`desktop/preload.js`) puts on `window`; absent in a browser. */
 export type DesktopKey = 'mute' | 'deafen';
 export type DesktopWord = 'show' | 'mute' | 'deafen' | 'leave' | 'quit' | 'off' | 'live' | 'muted' | 'deaf' | 'tray';

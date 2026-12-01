@@ -1,3 +1,4 @@
+import { sha256 } from '@noble/hashes/sha2.js';
 import { sign, verify, type Identity } from './identity';
 import {
   actPayload,
@@ -17,6 +18,7 @@ import {
   rankOf,
   reactPayload,
   serverProofPayload,
+  signedText,
   type Action,
   type AuditEntry,
   type Ban,
@@ -148,6 +150,8 @@ const EPH_ITEMS_MAX = 200;
 const EPH_AUTHOR_MAX = 20;
 /** How far an author's clock may be from ours before an ephemeral message counts as old. */
 const EPH_SLACK_MS = 10 * 60 * 1000;
+/** Ephemeral messages remembered as shown, so that none is shown twice. */
+const EPH_SEEN_MAX = 4096;
 const EPH_PIECE_MAX = 192 * 1024;
 const EPH_ACK_MS = 30000;
 
@@ -181,10 +185,14 @@ function parseEphFiles(meta: string | undefined): MetaFile[] | null {
 }
 
 /** The id of the conversation of two members, as the server derives it. */
-async function dmChannelId(serverId: string, a: string, b: string): Promise<string> {
+function dmChannelId(serverId: string, a: string, b: string): string {
   const [low, high] = a <= b ? [a, b] : [b, a];
-  return (await sha256Hex(new TextEncoder().encode(`schatter-dm-v1\n${serverId}\n${low}\n${high}`))).slice(0, 24);
+  const digest = sha256(new TextEncoder().encode(`schatter-dm-v1\n${serverId}\n${low}\n${high}`));
+  return Array.from(digest.subarray(0, 12), (x) => x.toString(16).padStart(2, '0')).join('');
 }
+
+/** Whether `key` signed `text`; false where there was nothing that could have been signed (`signedText`). */
+const signedBy = (key: string, text: string | null, sig: string): boolean => text !== null && verify(key, text, sig);
 
 /** Where a file is, as the server states it: folder and name as one string. */
 const placeOf = (f: FileEntry) => (f.folder === '/' ? '' : f.folder) + '/' + f.name;
@@ -455,6 +463,8 @@ export class ServerConn {
   /** Ends an attempt that has not been let in after `CONNECT_TIMEOUT_MS`. */
   private attemptTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
+  /** Ephemeral messages shown already (author and id), and until when each still counts as of now. */
+  private ephSeen = new Map<string, number>();
   /** Pieces of ephemeral files on their way in, by message and file. Not reactive: they can be megabytes. */
   private ephParts = new Map<string, Uint8Array[][]>();
   /** Bytes of incoming ephemeral files being held. */
@@ -928,6 +938,9 @@ export class ServerConn {
         this.acl[msg.channel] = msg.lists;
         break;
       case 'dm': {
+        // A conversation has the id its two people give it and no other: under a channel's id, what
+        // someone signed for everyone would show as said to us alone.
+        if (!this.info || !this.me || msg.dm?.channel !== dmChannelId(this.info.id, this.me.id, msg.dm.peer)) break;
         const ch = dmChannel(msg.dm);
         const at = this.channels.findIndex((c) => c.id === ch.id);
         if (at >= 0) this.channels[at] = { ...ch, last_seq: Math.max(ch.last_seq, this.channels[at].last_seq) };
@@ -1030,8 +1043,8 @@ export class ServerConn {
         // name the author, the preview does.
         const shown = this.previews[msg.id];
         if (shown && shown !== 'unsigned') {
-          const payload = editPayload(this.info?.id ?? '', msg.channel, msg.id, msg.edit.ts, msg.meta ?? '', msg.content);
-          this.previews[msg.id] = verify(shown.author, payload, msg.edit.sig)
+          const payload = signedText.edit(this.info?.id ?? '', msg.channel, msg.id, msg.edit.ts, msg.meta, msg.content);
+          this.previews[msg.id] = signedBy(shown.author, payload, msg.edit.sig)
             ? { author: shown.author, content: msg.content, meta: msg.meta }
             : 'unsigned';
         }
@@ -1043,8 +1056,8 @@ export class ServerConn {
       }
       case 'reaction': {
         const serverId = this.info?.id ?? '';
-        const payload = reactPayload(serverId, msg.channel, msg.id, msg.ts, msg.on, msg.emoji);
-        if (!verify(msg.user, payload, msg.sig)) break;
+        const payload = signedText.react(serverId, msg.channel, msg.id, msg.ts, msg.on, msg.emoji);
+        if (!signedBy(msg.user, payload, msg.sig)) break;
         const item = this.logs[msg.channel]?.items.find((x) => x.id === msg.id);
         this.reactedToMine(msg, item);
         if (!item) break;
@@ -1513,11 +1526,15 @@ export class ServerConn {
     this.me = mendMember(msg.me);
     this.cases = readCases(msg.cases) ?? NO_CASES;
     this.casesGroup = readCasesGroup(msg.cases_group, msg.groups ?? []);
-    const dms = (msg.dms ?? []).map(dmChannel);
+    // Only conversations under their own id (see `dm`), and no channel that claims to be one.
+    const dms = (msg.dms ?? [])
+      .filter((d) => typeof d?.peer === 'string' && d.channel === dmChannelId(msg.server.id, msg.me.id, d.peer))
+      .map(dmChannel);
     // A conversation just opened has no messages yet and is not listed by
     // the server; it stays if the connection never dropped.
     const fresh = resync ? this.channels.filter((c) => c.kind === 'dm' && !dms.some((d) => d.id === c.id)) : [];
-    this.channels = sortChannels([...msg.channels, ...dms, ...fresh]);
+    const rooms = msg.channels.filter((c) => c.kind !== 'dm' && !dms.some((d) => d.id === c.id));
+    this.channels = sortChannels([...rooms, ...dms, ...fresh]);
     this.blocked = msg.blocked ?? [];
     this.dmOpen = msg.dm_open ?? true;
     const members: Record<string, Member> = {};
@@ -1696,7 +1713,9 @@ export class ServerConn {
     }
     if (this.hooks.isViewing(this, m.channel) && !log?.moreAfter) {
       this.markRead(m.channel);
-    } else if (m.author !== this.me?.id) {
+    } else if (m.author !== this.me?.id && this.info && this.signed(this.info.id, m)) {
+      // Only what its author signed: a notification shows the text under their name, before
+      // anyone has opened the channel where a check would mark it.
       // In a conversation every message is meant for us.
       const ping = this.pingsMe(m) || ch?.kind === 'dm';
       if (ping) this.mentions[m.channel] = (this.mentions[m.channel] ?? 0) + 1;
@@ -1787,9 +1806,12 @@ export class ServerConn {
     this.queueVerify(m.channel, m.id);
   }
 
-  private onHistory(channel: string, messages: Message[], more: boolean, moreAfter: boolean): void {
+  private onHistory(channel: string, all: Message[], more: boolean, moreAfter: boolean): void {
     const log = this.logs[channel];
     if (!log) return;
+    // A page belongs to the channel it was asked for. A message signed for another channel would
+    // pass its check there and be shown here: someone's words to one person, as said to all.
+    const messages = (Array.isArray(all) ? all : []).filter((m) => m?.channel === channel);
     const cursor = this.historyCursor.get(channel) ?? 'newest';
     this.historyCursor.delete(channel);
     log.loading = false;
@@ -2138,8 +2160,17 @@ export class ServerConn {
     const files = parseEphFiles(e.meta);
     if (!files || (!e.content.trim() && !files.length)) return;
     if (typeof e.author !== 'string' || typeof e.channel !== 'string' || typeof e.sig !== 'string') return;
-    if (!verify(e.author, ephemeralPayload(info.id, e.channel, e.id, e.ts, e.ttl, e.meta ?? '', e.content), e.sig)) return;
+    if (!signedBy(e.author, signedText.ephemeral(info.id, e), e.sig)) return;
     if (this.blocked.includes(e.author)) return;
+    // Shown once. The server holds the signed message and could hand it out again after it was
+    // read and put away, for as long as it counts as of now.
+    const once = `${e.author} ${e.id}`;
+    const gone = e.ts + e.ttl * 1000 + EPH_SLACK_MS;
+    if (this.ephSeen.has(once)) return;
+    if (this.ephSeen.size >= EPH_SEEN_MAX) {
+      for (const [key, until] of this.ephSeen) if (until < now) this.ephSeen.delete(key);
+      if (this.ephSeen.size >= EPH_SEEN_MAX) return;
+    }
     const held = Object.values(this.ephemeral).flat();
     if (held.length >= EPH_ITEMS_MAX || held.filter((x) => x.author === e.author && !x.mine).length >= EPH_AUTHOR_MAX) return;
 
@@ -2150,13 +2181,15 @@ export class ServerConn {
       this.ephHeld + total <= EPH_HELD_MAX &&
       this.ephKept + this.ephHeld + total <= EPH_KEPT_MAX;
     const mine = e.author === this.me.id;
+    this.ephSeen.set(once, gone);
     this.ephAdd({
       id: e.id,
       channel: e.channel,
       author: e.author,
       content: e.content,
       at: Number.isSafeInteger(e.at) ? e.at : now,
-      until: now + e.ttl * 1000,
+      // For as long as its author wanted from when it came, and never past when it stops being of now.
+      until: Math.min(now + e.ttl * 1000, gone),
       files: files.map((f) => ({ ...f, got: 0, ...(room ? {} : { error: t('chat.eph.tooMuch') }) })),
       // Even from another device of ours it arrived here; this tab sent nothing.
       mine: false,
@@ -2167,11 +2200,10 @@ export class ServerConn {
     }
     if (this.channel(e.channel)) return this.ephArrived(e);
     // From someone we have no conversation with yet: it is ours if its id says so.
-    void dmChannelId(info.id, this.me.id, e.author).then((id) => {
-      if (id !== e.channel || mine) return this.dismissEphemeral(e.id);
-      if (!this.channel(id)) this.channels.push(dmChannel({ channel: id, peer: e.author, last_seq: 0, read_seq: 0 }));
-      this.ephArrived(e);
-    });
+    const id = dmChannelId(info.id, this.me.id, e.author);
+    if (id !== e.channel || mine) return this.dismissEphemeral(e.id);
+    if (!this.channel(id)) this.channels.push(dmChannel({ channel: id, peer: e.author, last_seq: 0, read_seq: 0 }));
+    this.ephArrived(e);
   }
 
   private ephArrived(e: Ephemeral): void {
@@ -2615,7 +2647,7 @@ export class ServerConn {
       let entry = job.by.find((x) => x.e === r.emoji);
       // The same reaction twice counts once, so the second need not be checked.
       if (entry?.users.includes(r.user) || (!entry && job.by.length >= REACT_EMOJI)) continue;
-      if (!verify(r.user, reactPayload(serverId, job.channel, job.id, r.ts, true, r.emoji), r.sig)) continue;
+      if (!signedBy(r.user, signedText.react(serverId, job.channel, job.id, r.ts, true, r.emoji), r.sig)) continue;
       if (!entry) job.by.push((entry = { e: r.emoji, users: [] }));
       entry.users.push(r.user);
     }
@@ -2669,14 +2701,7 @@ export class ServerConn {
 
   /** Whether the author signed this message as it stands: the original, or its last edit. */
   private signed(serverId: string, m: Message): boolean {
-    if (m.edit) {
-      return verify(m.author, editPayload(serverId, m.channel, m.id, m.edit.ts, m.meta ?? '', m.content), m.edit.sig);
-    }
-    const payload =
-      m.meta === undefined
-        ? messagePayload(serverId, m.channel, m.id, m.ts, m.content)
-        : messagePayloadV2(serverId, m.channel, m.id, m.ts, m.meta, m.content);
-    return verify(m.author, payload, m.sig);
+    return signedBy(m.author, signedText.message(serverId, m), m.edit ? m.edit.sig : m.sig);
   }
 
   /** Verify signatures in small time slices so long histories never block the UI. */
@@ -2861,12 +2886,12 @@ export class ServerConn {
 
   /** Whether the actor really signed this entry; null if it carries no signature. */
   private verifyAudit(serverId: string, e: AuditEntry): boolean | null {
-    if (e.sig !== null) return verify(e.actor, actPayload(serverId, e.id, e.ts, e.act), e.sig);
+    if (e.sig !== null) return signedBy(e.actor, signedText.act(serverId, e.id, e.ts, e.act), e.sig);
     // A deletion by a moderator is logged with what they signed: the deletion.
     try {
       const a = JSON.parse(e.act) as { k?: string; channel?: string; id?: string; ts?: number; sig?: string };
       if (a.k === 'message_delete' && a.channel && a.id && typeof a.ts === 'number' && a.sig) {
-        return verify(e.actor, deletePayload(serverId, a.channel, a.id, a.ts), a.sig);
+        return signedBy(e.actor, signedText.delete(serverId, a.channel, a.id, a.ts), a.sig);
       }
     } catch {
       /* not JSON: unsigned */
@@ -2999,7 +3024,7 @@ export class ServerConn {
     if (!me || !serverId) return;
     if (typeof msg.text !== 'string' || [...msg.text].length > MAX_POKE_LEN || !POKE_TEXT_OK.test(msg.text)) return;
     // Signed by whoever it says, for us: the server cannot make one up or pass one on to someone else.
-    if (!verify(msg.from, pokePayload(serverId, me, msg.id, msg.ts, msg.text), msg.sig)) return;
+    if (!signedBy(msg.from, signedText.poke(serverId, me, msg.id, msg.ts, msg.text), msg.sig)) return;
     if (this.blocked.includes(msg.from) || this.pokesSeen.has(msg.id)) return;
     if (this.pokesSeen.size >= MAX_POKES_SEEN) this.pokesSeen.clear();
     this.pokesSeen.add(msg.id);
