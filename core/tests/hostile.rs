@@ -1336,3 +1336,542 @@ async fn cards_and_cases_a_server_makes_up_are_not_passed_on() {
         (Some(last), None, id(&format!("{:016x}", 0)))
     );
 }
+
+// ------------------------------------------------ fix-06: session, signing
+//
+// The findings of the review of December 2026 (`docs/review/`) about the
+// session, what it verifies and the strings that are signed. R09-1 and
+// R11-3 are the verifier's tests (`verify-03`), no longer ignored.
+
+/// A server whose key is `key`, that logs in and then says `frames`.
+async fn saying(key: Identity, frames: Vec<Value>) -> Options {
+    server(move |mut ws| async move {
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                   "sig": key.sign(&proof)}),
+        )
+        .await;
+        let auth = hear(&mut ws).await;
+        let user = auth["user"].as_str().unwrap().to_owned();
+        let mut ready = ready(key.id(), &user);
+        ready["channels"] = json!([{"id": "c", "name": "c", "kind": "text"}]);
+        say(&mut ws, ready).await;
+        for frame in frames {
+            say(&mut ws, frame).await;
+        }
+        park(ws).await;
+    })
+    .await
+}
+
+const MSG: &str = "msg0000000000000001";
+
+/// A message `author` signed in channel `c` on server `server`.
+fn signed_message(server: &Identity, author: &Identity, ts: i64, content: &str) -> Value {
+    signed_message_as(server, author, MSG, ts, content)
+}
+
+fn signed_message_as(
+    server: &Identity,
+    author: &Identity,
+    id: &str,
+    ts: i64,
+    content: &str,
+) -> Value {
+    let sig = author.sign(&schatter_proto::message_payload(
+        server.id(),
+        "c",
+        id,
+        ts,
+        content,
+    ));
+    json!({"seq": 1, "id": id, "channel": "c", "author": author.id(),
+           "content": content, "ts": ts, "at": ts, "sig": sig})
+}
+
+/// R09-1: an entry the actor did not sign is not taken as theirs. A
+/// moderator's deletion is checked by the signature it carries inside; an
+/// entry with no signature at all is the server's word (`None`), which an
+/// honest server of an older version still serves.
+#[tokio::test]
+async fn an_audit_entry_without_a_signature_is_not_taken_as_the_actors() {
+    let key = me();
+    let moderator = me();
+    let victim = me();
+    let forged_delete = key.sign(&schatter_proto::delete_payload(key.id(), "c", MSG, 5));
+    let honest_delete = moderator.sign(&schatter_proto::delete_payload(key.id(), "c", MSG, 5));
+    let delete_act = |sig: &str| {
+        json!({"k": "message_delete", "channel": "c", "id": MSG,
+               "author": victim.id(), "ts": 5, "sig": sig})
+        .to_string()
+    };
+    let entry = |seq: i64, ts: i64, act: String| {
+        json!({"seq": seq, "id": format!("act{seq:016}"), "actor": moderator.id(),
+               "ts": ts, "at": 5, "act": act, "sig": null})
+    };
+    let entries = vec![
+        // 1. A ban with no signature: only the server says so.
+        entry(1, 5, json!({"k": "ban", "user": victim.id()}).to_string()),
+        // 2. A role change, the same way.
+        entry(
+            2,
+            5,
+            json!({"k": "role", "user": victim.id(), "role": "admin"}).to_string(),
+        ),
+        // 3. A moderator's deletion as the honest server writes it, with a
+        //    deletion signature by somebody else (the server) inside.
+        entry(3, 5, delete_act(&forged_delete)),
+        // 4. The same with the moderator's own signature: what an honest
+        //    server sends.
+        entry(4, 5, delete_act(&honest_delete)),
+        // 5. The moderator's signature, shown at another time than signed.
+        entry(5, 6, delete_act(&honest_delete)),
+        // 6. A deletion whose signature inside is missing, or no text.
+        entry(
+            6,
+            5,
+            json!({"k": "message_delete", "channel": "c", "id": MSG, "ts": 5}).to_string(),
+        ),
+        entry(
+            7,
+            5,
+            json!({"k": "message_delete", "channel": 1, "id": MSG, "ts": "5", "sig": 0})
+                .to_string(),
+        ),
+        // 7. A deletion of a message whose id would end a line.
+        entry(
+            8,
+            5,
+            json!({"k": "message_delete", "channel": "c", "id": format!("{MSG}\n5"),
+                   "ts": 5, "sig": honest_delete})
+            .to_string(),
+        ),
+    ];
+    let options = saying(
+        key,
+        vec![json!({"t": "audit", "more": false, "entries": entries})],
+    )
+    .await;
+    let (mut session, _) = connect(&options).await.unwrap();
+    let verified: Vec<Option<bool>> = match next(&mut session).await {
+        Event::Frame(Frame::Audit { entries, .. }) => entries.iter().map(|e| e.verified).collect(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        verified,
+        [
+            None,
+            None,
+            Some(false),
+            Some(true),
+            Some(false),
+            Some(false),
+            Some(false),
+            Some(false)
+        ],
+        "an unsigned entry passed as the moderator's"
+    );
+}
+
+/// R11-3: a v1 message cut along other lines (the id takes the time, the
+/// time takes the first line of the text) is not the author's, and nor is
+/// anything else whose fields are not of the form signed.
+#[tokio::test]
+async fn a_message_cut_along_other_lines_is_not_verified() {
+    let key = me();
+    let author = me();
+    // What the author signed: v1, text "3\nyes" at ts 1000.
+    let genuine = signed_message(&key, &author, 1000, "3\nyes");
+    // The same bytes cut elsewhere: the id takes the ts, the "3" becomes the
+    // ts, and the text is only "yes".
+    let mut recut = genuine.clone();
+    recut["id"] = json!(format!("{MSG}\n1000"));
+    recut["ts"] = json!(3);
+    recut["content"] = json!("yes");
+    // A time before 1970, and an id that is none, both signed as they are.
+    let before = {
+        let sig = author.sign(&schatter_proto::message_payload(
+            key.id(),
+            "c",
+            MSG,
+            -1,
+            "x",
+        ));
+        json!({"seq": 1, "id": MSG, "channel": "c", "author": author.id(),
+               "content": "x", "ts": -1, "at": 1, "sig": sig})
+    };
+    let short = signed_message_as(&key, &author, "m1", 5, "x");
+    let options = saying(
+        key,
+        vec![
+            json!({"t": "message", "m": genuine}),
+            json!({"t": "message", "m": recut}),
+            json!({"t": "message", "m": before}),
+            json!({"t": "message", "m": short}),
+        ],
+    )
+    .await;
+    let (mut session, _) = connect(&options).await.unwrap();
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        match next(&mut session).await {
+            Event::Frame(Frame::Message { m }) => seen.push(m.verified),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(
+        seen,
+        [true, false, false, false],
+        "a message not of the form signed passed as verified"
+    );
+}
+
+/// The same holds for an edit, a reaction, a deletion and a poke: a field
+/// that would end a line, or a time no sender may name, is not verified.
+#[tokio::test]
+async fn nothing_signed_is_read_along_other_lines() {
+    let key = me();
+    let author = me();
+    let k = key.id().to_owned();
+    // An edit whose meta holds a newline, which moves where the text
+    // starts: signed with meta "{}" and text "\nhi", sent as meta "{}\n"
+    // and text "hi".
+    let sig = author.sign(&schatter_proto::edit_payload(&k, "c", MSG, 7, "{}", "\nhi"));
+    let mut edited = signed_message(&key, &author, 5, "old");
+    edited["meta"] = json!("{}\n");
+    edited["content"] = json!("hi");
+    edited["edit"] = json!({"ts": 7, "sig": sig});
+    // A reaction and a deletion whose id takes the time.
+    let react = author.sign(&schatter_proto::react_payload(&k, "c", MSG, 7, true, "x"));
+    let delete = author.sign(&schatter_proto::delete_payload(&k, "c", MSG, 7));
+    let options = saying(
+        key,
+        vec![
+            json!({"t": "message", "m": edited}),
+            json!({"t": "reaction", "channel": "c", "id": format!("{MSG}\n7"),
+                   "user": author.id(), "emoji": "x", "on": true, "ts": 7, "sig": react}),
+            json!({"t": "deleted", "channel": "c\n", "id": MSG, "by": author.id(), "ts": 7,
+                   "sig": delete}),
+        ],
+    )
+    .await;
+    let (mut session, _) = connect(&options).await.unwrap();
+    match next(&mut session).await {
+        Event::Frame(Frame::Message { m }) => assert!(!m.verified, "{m:?}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(
+        next(&mut session).await,
+        Event::Forged {
+            what: "reaction",
+            ..
+        }
+    ));
+    match next(&mut session).await {
+        Event::Frame(Frame::Deleted { verified, .. }) => assert!(!verified),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// R09-6: a challenge whose nonce is not 64 hex digits, as the server
+/// makes it, ends the handshake, and no login follows.
+#[tokio::test]
+async fn a_challenge_needs_a_nonce_of_its_own() {
+    for nonce in ["", "ab", &"ab".repeat(64), &"AB".repeat(32)] {
+        let nonce = nonce.to_owned();
+        let digits = nonce.len();
+        let (heard, told) = tokio::sync::oneshot::channel();
+        let options = server(move |mut ws| async move {
+            let hello = hear(&mut ws).await;
+            let key = me();
+            let proof =
+                schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+            say(
+                &mut ws,
+                json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                       "sig": key.sign(&proof)}),
+            )
+            .await;
+            let _ = heard.send(hear(&mut ws).await);
+        })
+        .await;
+        assert!(
+            matches!(connect(&options).await, Err(Error::Protocol(_))),
+            "a nonce of {digits} digits"
+        );
+        assert_eq!(told.await.unwrap(), Value::Null, "a login followed");
+    }
+}
+
+/// R09-11: a server that proves another key than the one pinned is
+/// refused before it is told who asks.
+#[tokio::test]
+async fn another_key_at_a_pinned_address_is_told_nothing() {
+    let (heard, told) = tokio::sync::oneshot::channel();
+    let impostor = me();
+    let found = impostor.id().to_owned();
+    let mut options = server(move |mut ws| async move {
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(impostor.id()), "nonce": nonce,
+                   "sig": impostor.sign(&proof)}),
+        )
+        .await;
+        let _ = heard.send(hear(&mut ws).await);
+    })
+    .await;
+    let pinned = me().id().to_owned();
+    options.expect_server = Some(pinned.clone());
+    assert_eq!(
+        connect(&options).await.err(),
+        Some(Error::ServerChanged {
+            expected: pinned,
+            found
+        })
+    );
+    assert_eq!(told.await.unwrap(), Value::Null, "a login followed");
+}
+
+/// R09-3 and R09-4: after the login, an error is quoted in a few words, and
+/// a `server` frame that names another server is not passed on.
+#[tokio::test]
+async fn after_the_login_an_error_is_short_and_a_server_is_itself() {
+    let key = me();
+    let k = key.id().to_owned();
+    let other = me();
+    let options = saying(
+        key,
+        vec![
+            json!({"t": "error", "code": "x".repeat(1_000_000), "message": "é".repeat(2_000_000),
+                   "ref": "r".repeat(100_000)}),
+            json!({"t": "error", "code": "bad", "message": "no", "ref": MSG}),
+            json!({"t": "server", "server": info(other.id())}),
+            json!({"t": "server", "server": info(&k)}),
+        ],
+    )
+    .await;
+    let (mut session, _) = connect(&options).await.unwrap();
+    match next(&mut session).await {
+        Event::Frame(Frame::Error {
+            code,
+            message,
+            reference,
+        }) => {
+            assert!(code.len() <= 64 + 3, "{}", code.len());
+            assert!(message.len() <= 300 + 3, "{}", message.len());
+            assert_eq!(reference, None);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        next(&mut session).await,
+        Event::Frame(Frame::Error {
+            code: "bad".into(),
+            message: "no".into(),
+            reference: Some(MSG.into())
+        })
+    );
+    assert_eq!(
+        next(&mut session).await,
+        Event::Forged {
+            what: "server",
+            user: other.id().to_owned()
+        }
+    );
+    match next(&mut session).await {
+        Event::Frame(Frame::Server { server }) => assert_eq!(server.id, k),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// R09-11: `messages` is checked like `history`.
+#[tokio::test]
+async fn messages_asked_for_by_id_are_checked_too() {
+    let key = me();
+    let author = me();
+    let genuine = signed_message(&key, &author, 5, "mine");
+    let mut forged = genuine.clone();
+    forged["content"] = json!("not mine");
+    let options = saying(
+        key,
+        vec![
+            json!({"t": "messages", "channel": "c", "messages": [genuine, forged],
+                    "gone": []}),
+        ],
+    )
+    .await;
+    let (mut session, _) = connect(&options).await.unwrap();
+    match next(&mut session).await {
+        Event::Frame(Frame::Messages { messages, .. }) => assert_eq!(
+            messages.iter().map(|m| m.verified).collect::<Vec<_>>(),
+            [true, false]
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// R09-5: a ping period of zero is refused, not a panic in the session.
+#[tokio::test]
+async fn a_ping_period_of_zero_is_refused() {
+    let options = server(|mut ws| async move {
+        handshake(&mut ws, &me()).await;
+        park(ws).await;
+    })
+    .await;
+    let mut zero = options.clone();
+    zero.timeouts.ping = Duration::ZERO;
+    assert_eq!(
+        connect(&zero).await.err(),
+        Some(Error::Invalid("a ping period of zero"))
+    );
+}
+
+/// R09-10: who reacted to a message is checked against the channel the
+/// message was seen in; whoever did not sign is left out, and of a message
+/// not seen here nothing is passed on.
+#[tokio::test]
+async fn who_reacted_is_who_signed() {
+    let key = me();
+    let author = me();
+    let k = key.id().to_owned();
+    let genuine = author.sign(&schatter_proto::react_payload(&k, "c", MSG, 7, true, "👍"));
+    let elsewhere = author.sign(&schatter_proto::react_payload(&k, "d", MSG, 7, true, "👍"));
+    let message = signed_message(&key, &author, 5, "hi");
+    let item = |sig: &str| json!({"user": author.id(), "emoji": "👍", "ts": 7, "sig": sig});
+    let options = saying(
+        key,
+        vec![
+            // Before the message was seen.
+            json!({"t": "reactions", "id": MSG, "items": [item(&genuine)]}),
+            json!({"t": "history", "channel": "c", "more": false, "messages": [message]}),
+            json!({"t": "reactions", "id": MSG,
+                   "items": [item(&genuine), item(&elsewhere), item(&"00".repeat(64))]}),
+        ],
+    )
+    .await;
+    let (mut session, _) = connect(&options).await.unwrap();
+    assert!(matches!(next(&mut session).await, Event::Unreadable(_)));
+    assert!(matches!(
+        next(&mut session).await,
+        Event::Frame(Frame::History { .. })
+    ));
+    match next(&mut session).await {
+        Event::Frame(Frame::Reactions { items, .. }) => {
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].sig, genuine);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// R22-6: one frame cannot ask for more than so many signature checks:
+/// past them, messages are passed on as nobody's but the server's.
+#[tokio::test]
+async fn a_page_asks_for_so_many_checks_and_no_more() {
+    let key = me();
+    let author = me();
+    let messages: Vec<Value> = (0..1005)
+        .map(|n| signed_message_as(&key, &author, &format!("msg{n:016}"), 5, "x"))
+        .collect();
+    let options = saying(
+        key,
+        vec![json!({"t": "history", "channel": "c", "more": false, "messages": messages})],
+    )
+    .await;
+    let (mut session, _) = connect(&options).await.unwrap();
+    let event = tokio::time::timeout(Duration::from_secs(60), session.next())
+        .await
+        .unwrap()
+        .unwrap();
+    match event {
+        Event::Frame(Frame::History { messages, .. }) => {
+            assert_eq!(messages.len(), 1005);
+            assert_eq!(messages.iter().filter(|m| m.verified).count(), 1000);
+            assert!(messages[..1000].iter().all(|m| m.verified));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// R09-2: what waits to be taken is bounded in bytes, not only in frames.
+/// A server sends frames of 4 MB that parse to nearly nothing; while none
+/// is taken, reading stops after about 16 MB of them, and goes on once
+/// they are taken.
+#[tokio::test]
+async fn what_waits_to_be_taken_has_an_end_in_bytes() {
+    const FRAMES: usize = 20;
+    let pad = "a".repeat(4 * 1024 * 1024);
+    let frames = (0..FRAMES)
+        .map(|n| json!({"t": "invite", "code": n.to_string(), "pad": pad}))
+        .collect();
+    let mut options = saying(me(), frames).await;
+    options.timeouts.idle = Duration::from_secs(5);
+    let (mut session, _) = connect(&options).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let waiting = session.waiting();
+    assert!(
+        waiting <= 16 * 1024 * 1024 + 4 * 1024 * 1024 + 4096,
+        "{} MB wait to be taken",
+        waiting / 1024 / 1024
+    );
+    for n in 0..FRAMES {
+        match next(&mut session).await {
+            Event::Frame(Frame::Invite { code }) => assert_eq!(code, n.to_string()),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(session.waiting(), 0);
+}
+
+/// R09-9: while events are not taken, requests still go out and pings
+/// still keep the connection, and the time the server may be silent
+/// starts again once reading does.
+#[tokio::test]
+async fn a_consumer_that_takes_nothing_for_a_while_still_speaks() {
+    let (heard, told) = tokio::sync::oneshot::channel();
+    let options = server(move |mut ws| async move {
+        handshake(&mut ws, &me()).await;
+        // More events than the queue holds.
+        for n in 0..300 {
+            say(&mut ws, json!({"t": "invite", "code": n.to_string()})).await;
+        }
+        // Then it waits for what the client asks, and answers it.
+        let asked = loop {
+            let frame = hear(&mut ws).await;
+            if frame.is_null() || frame["t"] == "bans_get" {
+                break frame;
+            }
+        };
+        let _ = heard.send(asked);
+        loop {
+            say(&mut ws, json!({"t": "invite", "code": "still here"})).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    let (mut session, _) = connect(&options).await.unwrap();
+    // Longer than the server may be silent, taking nothing.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    tokio::time::timeout(Duration::from_secs(2), session.request(Request::BansGet))
+        .await
+        .expect("a request waited for events to be taken")
+        .unwrap();
+    let asked = tokio::time::timeout(Duration::from_secs(2), told)
+        .await
+        .expect("the request did not go out while events waited")
+        .unwrap();
+    assert_eq!(asked["t"], "bans_get");
+    for _ in 0..300 {
+        match next(&mut session).await {
+            Event::Frame(Frame::Invite { .. }) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+}
