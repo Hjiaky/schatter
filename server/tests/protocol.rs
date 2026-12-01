@@ -492,6 +492,24 @@ async fn voice_membership_is_tracked_and_cleaned_up() {
     let left = b.recv_t("voice_state").await;
     assert_eq!(left["state"]["user"], a.id);
     assert_eq!(left["state"]["channel"], Value::Null);
+
+    // So is a real offer that names a hundred streams of its own: a client
+    // has a handful, and each one named would be kept for the connection.
+    let mut greedy = include_str!("fixtures/chrome_offer.sdp").to_owned();
+    for n in 0..100 {
+        greedy.push_str(&format!("a=ssrc:{} cname:x\r\n", 5000 + n));
+    }
+    a.send(json!({"t": "voice_join", "channel": lounge, "sdp": greedy}))
+        .await;
+    assert_eq!(
+        a.recv_t("voice_closed").await["reason"],
+        "negotiation_failed"
+    );
+    // The offer without them is taken.
+    a.send(json!({"t": "voice_join", "channel": lounge,
+                  "sdp": include_str!("fixtures/chrome_offer.sdp")}))
+        .await;
+    a.recv_t("voice_answer").await;
 }
 
 /// Built-in HTTPS: a real TLS 1.3 handshake against the self-signed mode,
