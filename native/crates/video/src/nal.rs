@@ -395,11 +395,46 @@ mod tests {
     }
 
     // fix-09: R13-10, the profiles OpenH264 reads otherwise are refused.
+    /// A set of `profile` laid out as the High profiles are: with the
+    /// chroma format, bit depths and no scaling lists after its id.
+    fn sps_high(profile: u8, width_mbs: u32, height_mbs: u32) -> Vec<u8> {
+        let mut bits: Vec<bool> = Vec::new();
+        let ue = |bits: &mut Vec<bool>, value: u32| {
+            let v = value as u64 + 1;
+            let len = 64 - v.leading_zeros();
+            bits.extend(std::iter::repeat_n(false, len as usize - 1));
+            bits.extend((0..len).rev().map(|i| (v >> i) & 1 == 1));
+        };
+        ue(&mut bits, 0); // id
+        ue(&mut bits, 1); // chroma_format_idc 4:2:0
+        ue(&mut bits, 0); // bit depth luma
+        ue(&mut bits, 0); // bit depth chroma
+        bits.push(false); // qpprime_y_zero_transform_bypass
+        bits.push(false); // no scaling matrix
+        ue(&mut bits, 0); // log2_max_frame_num
+        ue(&mut bits, 2); // picture order type
+        ue(&mut bits, 1); // reference frames
+        bits.push(false);
+        ue(&mut bits, width_mbs - 1);
+        ue(&mut bits, height_mbs - 1);
+        bits.push(true); // frames only
+        bits.push(true);
+        let mut out = vec![0x67, profile, 0, 31];
+        for chunk in bits.chunks(8) {
+            let mut byte = 0u8;
+            for (i, &bit) in chunk.iter().enumerate() {
+                byte |= (bit as u8) << (7 - i);
+            }
+            out.push(byte);
+        }
+        out
+    }
+
     #[test]
     fn sps_of_profiles_openh264_reads_otherwise_are_refused() {
+        assert_eq!(sps_size(&sps_high(100, 80, 45)), Ok((1280, 720)));
         for profile in [118u8, 128, 134, 135, 138, 139] {
-            let mut unit = sps(80, 45);
-            unit[1] = profile;
+            let unit = sps_high(profile, 80, 45);
             assert!(sps_size(&unit).is_err(), "profile {profile}");
         }
         // The profiles a screen is sent in still pass.
