@@ -4,7 +4,7 @@
 //! attachments.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -91,7 +91,7 @@ pub struct MsgRow {
     pub head: bool,
     pub time: String,
     pub full: String,
-    pub blocks: Vec<Block>,
+    pub blocks: Rc<Vec<Block>>,
     pub verified: bool,
     pub edited: Option<String>,
     pub pending: bool,
@@ -176,6 +176,62 @@ const MARK_WAIT: Duration = Duration::from_secs(30);
 /// A message longer than this is folded until it is asked for.
 const LONG_CHARS: usize = 1200;
 const LONG_LINES: usize = 16;
+
+/// Messages as parsed, by a key and the text that was parsed: a rebuild
+/// parses only what is new or changed, not every message again. What a
+/// rebuild did not ask for is forgotten, so it holds no more than the rows.
+#[derive(Default)]
+pub struct Parsed {
+    kept: HashMap<String, (String, Rc<Vec<Block>>)>,
+    used: HashMap<String, (String, Rc<Vec<Block>>)>,
+    /// How many texts were parsed, for the tests.
+    #[cfg(test)]
+    parses: usize,
+}
+
+impl Parsed {
+    pub fn get(&mut self, key: &str, text: &str) -> Rc<Vec<Block>> {
+        if let Some((t, blocks)) = self.used.get(key)
+            && t == text
+        {
+            return blocks.clone();
+        }
+        let blocks = match self.kept.remove(key) {
+            Some((t, blocks)) if t == text => blocks,
+            _ => {
+                #[cfg(test)]
+                {
+                    self.parses += 1;
+                }
+                Rc::new(markup::parse(text))
+            }
+        };
+        self.used
+            .insert(key.to_owned(), (text.to_owned(), blocks.clone()));
+        blocks
+    }
+
+    /// A rebuild is done: what it did not ask for goes.
+    pub fn done(&mut self) {
+        self.kept = std::mem::take(&mut self.used);
+    }
+}
+
+/// The text of a long message as it is shown until it is opened: its first
+/// lines, cut; and whether it is long at all.
+fn shortened(content: String, expanded: bool) -> (String, bool) {
+    let long = content.chars().count() > LONG_CHARS || content.lines().count() > LONG_LINES;
+    if long && !expanded {
+        let short: String = content
+            .lines()
+            .take(LONG_LINES)
+            .collect::<Vec<_>>()
+            .join("\n");
+        (cut(&short, LONG_CHARS), true)
+    } else {
+        (content, long)
+    }
+}
 
 /// Whether a message at `at` is too long after the one at `before` to stand
 /// in its group. The times are a server's: any two of them can be told apart.
@@ -375,6 +431,7 @@ impl Client {
     /// where nothing changed, the rows stay the ones they were.
     pub(super) fn rebuild(&mut self) {
         let rows = self.make_rows();
+        self.parsed.borrow_mut().done();
         if *self.rows != rows {
             self.rows = Rc::new(rows);
         }
@@ -458,6 +515,10 @@ impl Client {
             .map(|e| (e.at, self.eph_row(e, state, &me, now)))
             .collect();
         let mut ephs = ephs.into_iter().peekable();
+        // What a message replies to, found by its id at once, not by a walk
+        // through the log for every reply.
+        let by_id: HashMap<&str, &Message> =
+            log.messages.iter().map(|m| (m.id.as_str(), m)).collect();
         for (m, pend) in &all {
             // Ephemeral messages stand where they came, by the server's clock.
             while pend.is_none() && ephs.peek().is_some_and(|(at, _)| *at <= m.at) {
@@ -497,16 +558,17 @@ impl Client {
                     });
             // What it replies to.
             let quote = meta.get("re").and_then(Value::as_str).map(|re| {
-                let found = log
-                    .messages
-                    .iter()
-                    .find(|o| o.id == re)
-                    .cloned()
-                    .map(Some)
+                let found = by_id
+                    .get(re)
+                    .map(|&o| Some(o.clone()))
                     .or_else(|| s.previews.get(re).cloned());
                 let text = match found {
                     Some(Some(o)) => {
-                        let body = markup::plain(&o.content, &|id| state.name_of(id));
+                        let blocks = self
+                            .parsed
+                            .borrow_mut()
+                            .get(&format!("q:{}", o.id), &o.content);
+                        let body = markup::plain_of(&blocks, &|id| state.name_of(id));
                         let body = if body.is_empty() && !o.files.is_empty() {
                             files_label(o.files.len(), &o.files[0].n)
                         } else {
@@ -540,20 +602,8 @@ impl Client {
                     (id, cut(&name, 64))
                 })
                 .collect();
-            let content = cut(&m.content, markup::MAX_TEXT);
-            let long = content.chars().count() > LONG_CHARS || content.lines().count() > LONG_LINES;
             let expanded = self.expanded.contains(&m.id);
-            let shown = if long && !expanded {
-                let mut short: String = content
-                    .lines()
-                    .take(LONG_LINES)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                short = cut(&short, LONG_CHARS);
-                short
-            } else {
-                content
-            };
+            let (shown, long) = shortened(cut(&m.content, markup::MAX_TEXT), expanded);
             let face_hash = state
                 .members
                 .get(&m.author)
@@ -573,7 +623,7 @@ impl Client {
                 head,
                 time: time::clock(m.at),
                 full: time::full(m.at),
-                blocks: markup::parse(&shown),
+                blocks: self.parsed.borrow_mut().get(&format!("m:{}", m.id), &shown),
                 verified: m.verified || pend.is_some(),
                 edited: m
                     .edit
@@ -2034,6 +2084,9 @@ fn countdown(left: Duration) -> String {
 impl Client {
     fn eph_row(&self, e: &EphItem, state: &schatter_core::State, me: &str, now: Instant) -> EphRow {
         let content = cut(&e.content, markup::MAX_TEXT);
+        // Cut as an ordinary message is, with the same "show more".
+        let expanded = self.expanded.contains(&e.id);
+        let (shown, long) = shortened(content.clone(), expanded);
         let names: BTreeMap<String, String> = markup::mentions(&content)
             .into_iter()
             .take(50)
@@ -2051,7 +2104,7 @@ impl Client {
             head: true,
             time: String::new(),
             full: String::new(),
-            blocks: markup::parse(&content),
+            blocks: self.parsed.borrow_mut().get(&format!("e:{}", e.id), &shown),
             verified: true,
             edited: None,
             pending: false,
@@ -2067,8 +2120,8 @@ impl Client {
             can_react: false,
             can_reply: false,
             blocked: false,
-            long: false,
-            expanded: false,
+            long,
+            expanded,
             names,
             me: me.to_owned(),
             revealed: self
@@ -2349,6 +2402,9 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
     if !e.m.blocks.is_empty() {
         body = body.child(super::rich::blocks(&e.m, th));
     }
+    if e.m.long {
+        body = body.child(more_toggle(&e.m, th));
+    }
     if !e.files.is_empty() {
         let mut files = row().flex_wrap().gap(S2).pt(S1);
         for (i, f) in e.files.iter().enumerate() {
@@ -2625,25 +2681,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
         }
         body = body.child(said);
         if m.long {
-            let id = m.id.clone();
-            body = body.child(
-                parts::small(
-                    if m.expanded {
-                        t("chat.showLess")
-                    } else {
-                        t("chat.showMore")
-                    },
-                    th.accent,
-                )
-                .key(format!("chat-more-{}", m.id))
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut Client| {
-                    if !s.expanded.remove(&id) {
-                        s.expanded.insert(id.clone());
-                    }
-                    s.rebuild();
-                }),
-            );
+            body = body.child(more_toggle(&m, th));
         }
         if !m.files.is_empty() {
             body = body.child(super::rich::files(&m, th));
@@ -2867,11 +2905,74 @@ impl Client {
     }
 }
 
+/// "Show more" under a long message, or "show less" once it is open.
+fn more_toggle(m: &MsgRow, th: &Theme) -> El {
+    let id = m.id.clone();
+    parts::small(
+        if m.expanded {
+            t("chat.showLess")
+        } else {
+            t("chat.showMore")
+        },
+        th.accent,
+    )
+    .key(format!("chat-more-{}", m.id))
+    .cursor(Cursor::Pointer)
+    .on_press(move |s: &mut Client| {
+        if !s.expanded.remove(&id) {
+            s.expanded.insert(id.clone());
+        }
+        s.rebuild();
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    // fix-09: R15-3, R15-7, what a rebuild parses, and long ephemeral
+    // messages.
+    #[test]
+    fn a_rebuild_parses_only_what_is_new_or_changed() {
+        let mut parsed = Parsed::default();
+        let rows: Vec<(String, String)> = (0..2000)
+            .map(|i| (format!("m:{i}"), format!("*a {i} ").repeat(50)))
+            .collect();
+        for _ in 0..3 {
+            for (key, text) in &rows {
+                let _ = parsed.get(key, text);
+            }
+            parsed.done();
+        }
+        assert_eq!(parsed.parses, 2000);
+        // An edit is parsed again; the same text under the same key not.
+        let a = parsed.get("m:1", "edited");
+        let b = parsed.get("m:1", "edited");
+        assert!(Rc::ptr_eq(&a, &b));
+        assert_eq!(parsed.parses, 2001);
+        parsed.done();
+        // What the last rebuild did not ask for is gone.
+        assert_eq!(parsed.kept.len(), 1);
+    }
+
+    #[test]
+    fn a_long_message_is_cut_until_it_is_opened_ephemeral_or_not() {
+        let lines = (0..100)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (shown, long) = shortened(lines.clone(), false);
+        assert!(long);
+        assert_eq!(shown.lines().count(), LONG_LINES);
+        let (shown, long) = shortened(lines.clone(), true);
+        assert!(long);
+        assert_eq!(shown, lines);
+        let (shown, long) = shortened("x".repeat(LONG_CHARS * 3), false);
+        assert!(long && shown.chars().count() <= LONG_CHARS + 1);
+        assert_eq!(shortened("short".into(), false), ("short".into(), false));
+    }
 
     #[test]
     fn messages_are_grouped_whatever_times_a_server_gives() {

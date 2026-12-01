@@ -537,6 +537,9 @@ pub struct Client {
     mention: Option<chat::Mention>,
     revealed: HashSet<String>,
     expanded: HashSet<String>,
+    /// The messages of the rows as parsed, kept from one rebuild to the
+    /// next (`chat::Parsed`).
+    parsed: RefCell<chat::Parsed>,
 
     /// Asked for while drawing, which may not change the window's state:
     /// hence the cell.
@@ -720,6 +723,7 @@ impl Client {
             mention: None,
             revealed: HashSet::new(),
             expanded: HashSet::new(),
+            parsed: RefCell::default(),
             pictures: RefCell::default(),
             voice: VoiceStatus::default(),
             muted: false,
