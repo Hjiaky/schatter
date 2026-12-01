@@ -1274,8 +1274,225 @@ pub enum Frame {
 }
 
 impl Frame {
-    /// Reads one text frame. `Err` says why not, in a few words.
+    /// Reads one text frame. `Err` says why not, in a few words. A frame
+    /// that carries more than any server sends ([`Frame::fits`]) is refused
+    /// whole; the reactions a message brings are held to what live ones are
+    /// ([`Message::mend`]).
     pub fn parse(text: &str) -> std::result::Result<Frame, String> {
-        serde_json::from_str(text).map_err(|e| crate::error::brief(&e.to_string(), 200))
+        let mut frame: Frame =
+            serde_json::from_str(text).map_err(|e| crate::error::brief(&e.to_string(), 200))?;
+        if !frame.fits() {
+            return Err("larger than any server sends".into());
+        }
+        match &mut frame {
+            Frame::Message { m } => m.mend(),
+            Frame::History { messages, .. } | Frame::Messages { messages, .. } => {
+                messages.iter_mut().for_each(Message::mend)
+            }
+            _ => {}
+        }
+        Ok(frame)
+    }
+
+    /// Whether what this frame carries for a client to keep is within the
+    /// bounds below: every text, list and message of it.
+    pub fn fits(&self) -> bool {
+        match self {
+            Frame::Challenge { server, .. } | Frame::Server { server } => server.fits(),
+            Frame::Ready(ready) => ready.fits(),
+            Frame::Message { m } => m.fits(),
+            Frame::History {
+                channel, messages, ..
+            }
+            | Frame::Messages {
+                channel, messages, ..
+            } => id_fits(channel) && messages.iter().all(Message::fits),
+            Frame::Edited {
+                channel,
+                id,
+                content,
+                meta,
+                edit,
+            } => {
+                id_fits(channel)
+                    && id_fits(id)
+                    && content.len() <= MAX_CONTENT
+                    && meta.as_ref().is_none_or(|m| m.len() <= MAX_META)
+                    && id_fits(&edit.sig)
+            }
+            Frame::FileChanged {
+                channel,
+                msg,
+                files,
+            } => id_fits(channel) && id_fits(msg) && files_fit(files),
+            Frame::Member { member } => member.fits(),
+            Frame::Members { members } => members
+                .iter()
+                .all(|m| id_fits(&m.id) && m.name.len() <= MAX_NAME),
+            Frame::Channel { channel } => channel.fits(),
+            Frame::Dm { dm } => dm.fits(),
+            Frame::VoiceState { state } => state.fits(),
+            _ => true,
+        }
+    }
+}
+
+// ---------------------------------------------------------------- bounds
+//
+// fix-07: what a client keeps of a server is bounded in count by
+// `crate::state`; these bound each thing in size. They are far above what a
+// server sends (`server/src/proto.rs`: names of 32 characters, 4000
+// characters of text, 4 kB of meta, 50 groups a member, 20 kinds of
+// reaction), so that a server of a later version still fits, and far below
+// the 16 MB a frame may be.
+
+/// Bytes of an id, a key, a hash or a signature.
+pub const MAX_ID: usize = 256;
+/// Bytes of a name: of a member, a channel, a group, a server.
+pub const MAX_NAME: usize = 256;
+/// Bytes of a channel's topic.
+pub const MAX_TOPIC: usize = 1024;
+/// Bytes of a message's text, and of its meta.
+pub const MAX_CONTENT: usize = 64 * 1024;
+pub const MAX_META: usize = 64 * 1024;
+/// Files one message names, and bytes of the name of one.
+pub const MAX_MSG_FILES: usize = 64;
+pub const MAX_FILE_NAME: usize = 1024;
+/// Entries of a short list: the groups of a member, what may be done in a
+/// channel, the features of a server.
+pub const MAX_LIST: usize = 256;
+/// Who may watch one screen: everyone in a voice channel.
+pub const MAX_VIEWERS: usize = 1024;
+/// Groups of a server.
+pub const MAX_GROUPS: usize = 1024;
+/// Bytes of how a server describes the packages of its apps.
+pub const MAX_PACKAGES: usize = 64 * 1024;
+/// Different reactions kept on one message, and the longest, in bytes: an
+/// emoji is a few. One that brings more has the rest left off.
+pub const MAX_REACTIONS: usize = 64;
+pub const MAX_EMOJI: usize = 64;
+
+fn id_fits(id: &str) -> bool {
+    id.len() <= MAX_ID
+}
+
+fn list_fits(list: &[String], most: usize, longest: usize) -> bool {
+    list.len() <= most && list.iter().all(|s| s.len() <= longest)
+}
+
+fn files_fit(files: &[FileRef]) -> bool {
+    files.len() <= MAX_MSG_FILES
+        && files
+            .iter()
+            .all(|f| id_fits(&f.id) && id_fits(&f.h) && f.n.len() <= MAX_FILE_NAME)
+}
+
+fn package_fits(value: &Option<serde_json::Value>) -> bool {
+    value
+        .as_ref()
+        .is_none_or(|v| serde_json::to_vec(v).is_ok_and(|b| b.len() <= MAX_PACKAGES))
+}
+
+impl Message {
+    /// Whether it is within the bounds of a message: ids, text, meta and
+    /// files. Its reactions are [`Message::mend`]ed rather than refused.
+    pub fn fits(&self) -> bool {
+        id_fits(&self.id)
+            && id_fits(&self.channel)
+            && id_fits(&self.author)
+            && id_fits(&self.sig)
+            && self.content.len() <= MAX_CONTENT
+            && self.meta.as_ref().is_none_or(|m| m.len() <= MAX_META)
+            && self.edit.as_ref().is_none_or(|e| id_fits(&e.sig))
+            && files_fit(&self.files)
+    }
+
+    /// Holds the reactions it brings to what live ones are held to: none
+    /// that is empty, longer than [`MAX_EMOJI`] or counted as nobody's, each
+    /// once, at most [`MAX_REACTIONS`]. `me` stays the server's word: no
+    /// signature says whether this user reacted.
+    pub fn mend(&mut self) {
+        let mut kept: Vec<ReactionCount> = Vec::new();
+        for r in std::mem::take(&mut self.reactions) {
+            if kept.len() == MAX_REACTIONS {
+                break;
+            }
+            let ok = !r.e.is_empty() && r.e.len() <= MAX_EMOJI && r.n > 0;
+            if ok && !kept.iter().any(|k| k.e == r.e) {
+                kept.push(r);
+            }
+        }
+        self.reactions = kept;
+    }
+}
+
+impl Member {
+    pub fn fits(&self) -> bool {
+        id_fits(&self.id)
+            && self.name.len() <= MAX_NAME
+            && list_fits(&self.groups, MAX_LIST, MAX_ID)
+            && self.avatar.as_deref().is_none_or(id_fits)
+            && self.card.as_deref().is_none_or(id_fits)
+    }
+}
+
+impl Channel {
+    pub fn fits(&self) -> bool {
+        id_fits(&self.id)
+            && self.name.len() <= MAX_NAME
+            && self.topic.len() <= MAX_TOPIC
+            && list_fits(&self.can, MAX_LIST, MAX_NAME)
+    }
+}
+
+impl Dm {
+    pub fn fits(&self) -> bool {
+        id_fits(&self.channel) && id_fits(&self.peer)
+    }
+}
+
+impl Group {
+    pub fn fits(&self) -> bool {
+        id_fits(&self.id)
+            && self.name.len() <= MAX_NAME
+            && self.color.as_ref().is_none_or(|c| c.len() <= MAX_NAME)
+    }
+}
+
+impl VoiceState {
+    pub fn fits(&self) -> bool {
+        id_fits(&self.user)
+            && self.channel.as_deref().is_none_or(id_fits)
+            && list_fits(&self.viewers, MAX_VIEWERS, MAX_ID)
+    }
+}
+
+impl ServerInfo {
+    pub fn fits(&self) -> bool {
+        id_fits(&self.id)
+            && self.name.len() <= MAX_NAME
+            && self.version.len() <= MAX_NAME
+            && self.build.as_ref().is_none_or(|b| b.len() <= MAX_NAME)
+            && list_fits(&self.features, MAX_LIST, MAX_NAME)
+            && self.icon.as_deref().is_none_or(id_fits)
+            && package_fits(&self.desktop)
+            && package_fits(&self.native)
+    }
+}
+
+impl Ready {
+    /// Whether everything a client keeps of it is within the bounds: each
+    /// member, channel, conversation, group and voice. How many there are
+    /// is the state's to bound.
+    pub fn fits(&self) -> bool {
+        self.me.fits()
+            && self.server.fits()
+            && self.channels.iter().all(Channel::fits)
+            && self.members.iter().all(Member::fits)
+            && self.voice.iter().all(VoiceState::fits)
+            && self.groups.len() <= MAX_GROUPS
+            && self.groups.iter().all(Group::fits)
+            && self.dms.iter().all(Dm::fits)
+            && id_fits(&self.file_key)
     }
 }
