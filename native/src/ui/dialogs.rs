@@ -1826,11 +1826,8 @@ impl Client {
                 }
                 for (i, e) in d.audit.iter().enumerate() {
                     let what = describe(e, &name_of);
-                    let (mark, colour) = match e.verified {
-                        Some(true) => (t("dialogs.audit.signed"), th.text_3),
-                        Some(false) => (t("dialogs.audit.badSignature"), th.danger),
-                        None => (t("dialogs.audit.unsigned"), th.text_3),
-                    };
+                    let (mark, warn) = audit_mark(e.verified);
+                    let (mark, colour) = (t(mark), if warn { th.danger } else { th.text_3 });
                     list = list.child(
                         col()
                             .key(format!("dlg-audit-{i}"))
@@ -2989,6 +2986,17 @@ fn folder_of(folder: &str) -> String {
 }
 
 /// What an entry of the audit log says, in words.
+/// What is said under an entry of the audit log about who stands behind
+/// it, and whether to say it as a warning: only an entry its actor signed
+/// is shown as theirs, quietly. One nobody signed is the server's word.
+fn audit_mark(verified: Option<bool>) -> (&'static str, bool) {
+    match verified {
+        Some(true) => ("dialogs.audit.signed", false),
+        Some(false) => ("dialogs.audit.badSignature", true),
+        None => ("native.audit.serverWord", true),
+    }
+}
+
 fn describe(e: &AuditEntry, name_of: &dyn Fn(&str) -> String) -> String {
     let Ok(action) = serde_json::from_str::<serde_json::Value>(&e.act) else {
         return String::new();
@@ -3094,6 +3102,16 @@ fn describe(e: &AuditEntry, name_of: &dyn Fn(&str) -> String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // fix-06: an audit entry nobody signed is not shown like a signed one
+    #[test]
+    fn an_entry_nobody_signed_is_shown_as_the_servers_word() {
+        assert_eq!(audit_mark(Some(true)), ("dialogs.audit.signed", false));
+        let (unsigned, warn) = audit_mark(None);
+        assert!(warn, "shown like a signed entry");
+        assert_ne!(t(unsigned), unsigned, "no words for it");
+        assert!(audit_mark(Some(false)).1);
+    }
 
     #[test]
     fn a_number_of_sounds_steps_within_its_bounds_whatever_a_server_said() {
