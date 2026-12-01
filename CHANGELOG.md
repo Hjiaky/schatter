@@ -3,7 +3,7 @@
 The version number belongs to the desktop app. The web client is served by
 the server and gets the same changes as soon as the server is updated.
 
-## Unreleased
+## 0.1.11 (2026-12-01)
 
 **Desktop app**
 - The app can update itself. When a server offers a newer version, the
