@@ -50,7 +50,7 @@ import {
   type VoiceState,
 } from './protocol';
 import { filesLabel, parseMetaFiles, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
-import { NO_CASES, mendMember, readCases, readCasesGroup, readGain, readItem } from './cases';
+import { NO_CASES, applyCases, mendMember, readCases, readCasesGroup, readGain, readItem } from './cases';
 import { snippet } from './inbox';
 import { plainText } from './markup';
 import { forgetJson, formatBytes, loadJson, randomHex, saveJson, ulid } from './util';
@@ -1280,8 +1280,8 @@ export class ServerConn {
         this.onTableData(msg.id, msg.from, msg.data);
         break;
       case 'cases': {
-        // Read whole or not at all: a state that cannot be changes nothing here.
-        const cases = readCases(msg.cases);
+        // A change to what `ready` listed, taken whole or not at all: one that cannot be changes nothing here.
+        const cases = applyCases(this.cases, msg);
         if (!cases) break;
         this.cases = cases;
         const gain = readGain(msg.gained, msg.by, cases.n);

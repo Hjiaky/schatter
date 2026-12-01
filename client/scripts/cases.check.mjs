@@ -1,7 +1,7 @@
 // Self-check for src/lib/cases.ts: `node scripts/cases.check.mjs`.
 // What a server says of cards and cases, read as from a server that lies.
 import assert from 'node:assert/strict';
-import { MAX_ITEMS, mendMember, readCard, readCases, readCasesGroup, readGain, readItem, readSkin } from '../src/lib/cases.ts';
+import { MAX_ITEMS, NO_CASES, applyCases, mendMember, readCard, readCases, readCasesGroup, readGain, readItem, readSkin } from '../src/lib/cases.ts';
 
 const HASH = 'ab'.repeat(32);
 
@@ -74,6 +74,71 @@ for (const bad of [
   assert.equal(readCases(bad), null, JSON.stringify(bad)?.slice(0, 80));
 }
 assert.equal(readCases({ n: 1, items: many.slice(1) })?.items.length, MAX_ITEMS);
+// The bound is ours: above what a server holds a member to, and no number a server says moves it.
+assert.ok(MAX_ITEMS >= 640 && MAX_ITEMS <= 4096, String(MAX_ITEMS));
+assert.equal(readCases({ n: 1, max: 1e9, limit: 1e9, items: many }), null);
+
+// A change says what changed. It is held against what we have, and taken whole or not at all.
+const have = readCases(shelf);
+const kept = JSON.stringify(have);
+const counts = (worn) => ({ n: 1, today: 1, ms: 5, worn });
+assert.deepEqual(applyCases(have, { cases: counts('aa') }), { n: 1, today: 1, ms: 5, worn: 'aa', items: have.items });
+assert.deepEqual(applyCases(have, { cases: { n: 0 } }), { n: 0, today: 0, ms: 0, worn: undefined, items: have.items });
+assert.deepEqual(applyCases(have, { cases: counts('ac'), add: item('ac', 2, 7) })?.items, [...have.items, item('ac', 2, 7)]);
+assert.deepEqual(applyCases(have, { cases: counts('ab'), drop: 'aa' })?.items, [item('ab')]);
+assert.deepEqual(applyCases(have, { cases: counts('ac'), drop: 'aa', add: item('ac') })?.items, [item('ab'), item('ac')]);
+assert.deepEqual(applyCases(have, { cases: counts(null), add: null, drop: null })?.items, have.items);
+assert.deepEqual(applyCases(NO_CASES, { cases: counts('aa'), add: item('aa') })?.items, [item('aa')]);
+// Items listed in a change are not ours for that: they are not read, however many.
+assert.deepEqual(applyCases(have, { cases: { n: 1, items: many } })?.items, have.items);
+assert.deepEqual(applyCases(have, { cases: { n: 1 }, items: many })?.items, have.items);
+for (const bad of [
+  {},
+  { cases: null },
+  { cases: [] },
+  { cases: { n: -1 } },
+  { cases: { n: '1' } },
+  { cases: { n: 1e12 } },
+  // An item that is none, or one we hold already.
+  { cases: { n: 1 }, add: item('ac', 9) },
+  { cases: { n: 1 }, add: item('<img src=x>') },
+  { cases: { n: 1 }, add: 'ac' },
+  { cases: { n: 1 }, add: [item('ac')] },
+  { cases: { n: 1 }, add: item('aa', 1) },
+  // One gone that we do not hold, or that is no id.
+  { cases: { n: 1 }, drop: 'zz' },
+  { cases: { n: 1 }, drop: 5 },
+  { cases: { n: 1 }, drop: ['aa'] },
+  { cases: { n: 1 }, drop: { id: 'aa' } },
+  // The same id gone and new at once.
+  { cases: { n: 1 }, drop: 'aa', add: item('aa') },
+  // Wearing what is not on the shelf, what just went, or what is no id.
+  { cases: counts('zz') },
+  { cases: counts('aa'), drop: 'aa' },
+  { cases: counts(5) },
+  { cases: counts('many'), items: [item('many')] },
+]) {
+  assert.equal(applyCases(have, bad), null, JSON.stringify(bad));
+}
+assert.equal(JSON.stringify(have), kept, 'a change that cannot be left its mark');
+// A server that adds for ever: the shelf fills to our bound and takes no more, until one goes.
+let grown = NO_CASES;
+let taken = 0;
+for (let n = 0; n < MAX_ITEMS + 500; n++) {
+  const next = applyCases(grown, { cases: { n: 1 }, add: item(`g${n}`) });
+  if (next) {
+    grown = next;
+    taken += 1;
+  }
+}
+assert.equal(taken, MAX_ITEMS);
+assert.equal(grown.items.length, MAX_ITEMS);
+assert.equal(applyCases(grown, { cases: { n: 1 }, add: item('more') }), null);
+assert.equal(applyCases(grown, { cases: { n: 1 }, drop: 'g0', add: item('more') })?.items.length, MAX_ITEMS);
+// A shelf as long as ours can be, from `ready`, takes no more either.
+const fullShelf = readCases({ n: 1, items: many.slice(1) });
+assert.equal(applyCases(fullShelf, { cases: { n: 1 }, add: item('more') }), null);
+assert.equal(applyCases(fullShelf, { cases: { n: 1 }, drop: 'i1' })?.items.length, MAX_ITEMS - 1);
 
 // New cases: a whole number of them, no more than are held, from a source we know.
 assert.deepEqual(readGain(1, 'time', 3), { n: 1, by: 'time' });

@@ -519,7 +519,7 @@ export type ServerMsg =
       dm_open?: boolean;
       soundboard?: Soundboard;
       storage?: Storage;
-      /** As the server sent it: read with `readCases` (`cases.ts`) before anything is used. */
+      /** What we have of cases, with every item. As the server sent it: read with `readCases` (`cases.ts`) before anything is used. */
       cases?: unknown;
       /** The group whose members earn cases. */
       cases_group?: unknown;
@@ -569,9 +569,14 @@ export type ServerMsg =
   | { t: 'table'; id: string; channel: string; users: string[] }
   /** What `from` sent to a table; `from` is the server's word, `data` base64. */
   | { t: 'table_data'; id: string; from: string; data: string }
-  /** What we have of cases changed; `gained` are new, `by` time in voice (`time`) or from the owner (`gift`). As the server sent it. */
-  | { t: 'cases'; cases?: unknown; gained?: unknown; by?: unknown }
-  /** What was in the case we asked to open. As the server sent it. */
+  /**
+   * What we have of cases changed, told to all our devices: `cases` are the counts and what is worn now (no items),
+   * `add` an item that is new, `drop` the id of one that is gone; `gained` cases are new, `by` time in voice (`time`)
+   * or from the owner (`gift`). As the server sent it: read with `applyCases` (`cases.ts`). Our items come whole in
+   * `ready` only.
+   */
+  | { t: 'cases'; cases?: unknown; add?: unknown; drop?: unknown; gained?: unknown; by?: unknown }
+  /** What was in the case this connection asked to open; the `cases` frame after it puts the item with ours. As the server sent it. */
   | { t: 'case_opened'; item?: unknown };
 
 /** Bytes in one message at a table, and people at one (`core/src/wire.rs`). */
