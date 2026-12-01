@@ -435,9 +435,7 @@ fn an_honest_exchange_still_works() {
 }
 
 // fix-06: whatever a damaged frame says, checking its signatures ends in
-// a yes or a no. The signed strings refuse a field that ends a line where
-// it is built (in debug builds, which the tests are), so a check that let
-// one through to them would panic here.
+// a yes or a no, and never panics.
 #[test]
 fn checking_damaged_frames_ends_in_yes_or_no() {
     use schatter_core::verify;

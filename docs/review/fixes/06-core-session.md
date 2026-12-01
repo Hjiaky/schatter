@@ -26,7 +26,7 @@ its fix reverted (one mutation at a time, see "Mutation check" below).
 | R10-10 | fixed, best effort | `core/src/identity.rs` (`wipe`) | `identity.rs`: `a_copy_of_the_secret_is_wiped` (tests the wipe; that each copy is wiped cannot be observed from a test) |
 | R10-11 | fixed | `core/src/http.rs` | `http.rs`: `a_body_is_framed_one_way_only`, `an_interim_answer_is_not_the_answer` |
 | R11-3 | fixed | `core/src/verify.rs` (every helper) | `hostile.rs`: `a_message_cut_along_other_lines_is_not_verified` (V3's, un-ignored, extended), `nothing_signed_is_read_along_other_lines`; `damaged.rs`: a `message` line whose id, channel and meta end a line, `checking_damaged_frames_ends_in_yes_or_no` |
-| R21-3 | fixed | `proto/src/lib.rs` (`debug_assert!(lines(&[…]))` in every `*_payload`) | `proto`: `a_field_that_ends_a_line_is_caught_where_it_is_signed`, `only_the_last_field_may_hold_a_newline` |
+| R21-3 | left open (tried, reverted) | see "Left open" | none |
 | R22-5 | fixed | `core/src/address.rs` (`MAX_HOST` 253) | `address.rs`: `a_host_is_as_long_as_a_host_may_be_with_a_scheme_or_without` |
 | R22-6 | fixed per frame; per second left open | `core/src/session.rs` (`MAX_CHECKED` 1000) | `hostile.rs`: `a_page_asks_for_so_many_checks_and_no_more` |
 
@@ -60,11 +60,10 @@ not brought over.
   `0..=MAX_TIME_MS`; the server id one line. Whatever fails is not verified
   (`false`, or `Forged` for reactions, pokes and ephemeral messages, as
   before for a bad signature).
-- **R21-3.** Every `*_payload` in `proto` has a `debug_assert!` that no field
-  but the last holds `\n`. The core checks before it builds a string (above;
-  for the challenge nonce, before the proof is checked), so a server cannot
-  reach the assertion. `damaged.rs` runs every verify helper on 100 000
-  damaged frames to hold that.
+- **R21-3.** Tried and reverted, see "Left open". The core itself now
+  checks every field before it builds a signed string (above; the challenge
+  nonce before the proof is checked), and `damaged.rs` runs every verify
+  helper on 100 000 damaged frames.
 - **R09-2 / R10-12.** The session counts the wire bytes of every frame it
   queues as an event and subtracts them when `Session::next` takes it. While
   16 MB (`MAX_QUEUED`) or 256 events wait, nothing more is read. At most
@@ -115,6 +114,22 @@ not brought over.
 
 ### Left open
 
+- **R21-3.** The `debug_assert!`s were added to every `*_payload` in
+  `proto` and broke three tests in `server/tests/protocol.rs`
+  (`a_crowd_of_broken_clients_breaks_nothing`,
+  `requests_no_browser_would_send`, `the_voice_port_answers_no_stranger`):
+  the server builds `message_payload`, `message_payload_v2`, `react_payload`
+  and `act_payload` from what a client sent *before* it checks those
+  fields (it checks the signature first, then that the channel or message
+  exists). The review's premise ("every field it signs is validated first")
+  does not hold. Nothing is forged by it (a later lookup refuses the
+  channel), but with the assertions a hostile client could panic a debug
+  server, so they were taken out again. Proposed: the server session first
+  checks `channel`, `id` and `meta` to be one line before it verifies, then
+  the assertions can go in. Proposed Known-gaps wording: "The signed
+  strings of `proto` do not refuse a field that ends a line; every caller
+  must check its fields first, and the server checks some only after the
+  signature."
 - **R22-6, per second.** Proposed Known-gaps wording: "A server can make a
   client check up to 1000 signatures per frame it sends; how many it can
   ask for in a second is bounded only by how fast it sends."
@@ -126,9 +141,9 @@ not brought over.
 ### Mutation check
 
 Each fix was reverted alone and its test(s) run: R09-1, R11-3 (message,
-edit meta, reaction, deletion, and the `damaged.rs` test), R09-2, R09-3,
-R09-4, R09-5, R09-6, R09-8, R09-9, R09-10, R22-5, R22-6, R10-10, R10-11
-(each of the three checks) and R21-3 all failed with the fix reverted and
+edit meta, reaction, deletion), R09-2, R09-3,
+R09-4, R09-5, R09-6, R09-8, R09-9, R09-10, R22-5, R22-6, R10-10 and R10-11
+(each of the three checks) all failed with the fix reverted and
 pass with it. R09-7 has no test, as the review expected. The R10-11 test of
 a second `Transfer-Encoding` first passed without its fix (the body was
 over the test's limit anyway) and was changed until it did not.
@@ -184,12 +199,9 @@ server of this repository already sends what it now requires:
   deletion the deletion signature inside it. An entry with no signature
   (logged by an older server) is shown as the server's word, in a warning
   colour, never like a signed one."
-- `docs/ARCHITECTURE.md` → `proto`: "Every field of a signed string but the
-  last is one line; the builders in `proto` assert it in debug builds, so a
-  caller that forgets to check fails its tests."
 - `native/README.md` / `docs/testing.md`: the new tests are in the `fix-06`
   blocks of `core/tests/hostile.rs`, `core/tests/damaged.rs`,
-  `core/tests/session.rs`, and in the unit tests of `proto`, `address.rs`,
+  `core/tests/session.rs`, and in the unit tests of `address.rs`,
   `http.rs`, `identity.rs` and `native/src/ui/dialogs.rs`.
 - Known gaps: the two entries under "Left open" above.
 - The web client still shows "not signed" audit entries in the same style
