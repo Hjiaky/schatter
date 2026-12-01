@@ -2594,8 +2594,6 @@ impl Conn {
                 "An edit can remove files from a message, not add or change them.",
             ));
         }
-        // Checked like a new message, but an edit pings nobody.
-        self.check_mentions(me, channel, &info)?;
         if info.re != message.reply_to {
             return Err(Reject::bad(
                 "An edit cannot change what a message replies to.",
@@ -2606,6 +2604,10 @@ impl Conn {
         if !auth::verify(&self.user, &payload, sig) {
             return Err(Reject::new("bad_signature", "Signature check failed."));
         }
+        // Checked like a new message, but an edit pings nobody. After the
+        // signature (fix-05, R07-5): an unsigned probe learns nothing of
+        // who may see the channel.
+        self.check_mentions(me, channel, &info)?;
         self.count_text(content, meta, 0)?;
         let keep: Vec<&str> = info.files.iter().map(|f| f.h.as_str()).collect();
         let gone = app.db.edit_message(id, content, meta, ts, sig, &keep)?;
@@ -2811,6 +2813,12 @@ impl Conn {
                 _ => return Err(Reject::not_found("The message you reply to")),
             }
         }
+        // The signature before the mentions (fix-05, R07-5): whether
+        // someone named may see the channel is told only to a message its
+        // author signed.
+        if !auth::verify(&self.user, &payload, sig) {
+            return Err(Reject::new("bad_signature", "Signature check failed."));
+        }
         let mut mentions = self.check_mentions(me, channel, &info)?;
         if info.here {
             // Everyone online now, which is who would see a ping "here".
@@ -2824,9 +2832,6 @@ impl Conn {
         mentions.retain(|user| user != &me.id);
         mentions.sort();
         mentions.dedup();
-        if !auth::verify(&self.user, &payload, sig) {
-            return Err(Reject::new("bad_signature", "Signature check failed."));
-        }
 
         let ids: Vec<String> = info
             .files

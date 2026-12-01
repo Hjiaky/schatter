@@ -9934,3 +9934,49 @@ async fn ephemeral_counts_do_not_tell_who_blocked() {
     owner.piece(&id, 0, 0, &file).await;
     assert_eq!(owner.recv_t("eph_end").await["reason"], "nobody");
 }
+
+/// R07-5: a `send` or `edit` with a bad signature is refused for that,
+/// whoever it names: an unsigned probe does not tell who may see a
+/// channel with a list.
+#[tokio::test]
+async fn mentions_do_not_tell_who_may_view_a_private_channel() {
+    let (_server, mut owner, _, mut others) = server_with(&["Mia", "Max"]).await;
+    let max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    owner
+        .acted(
+            json!({"k": "channel_create", "name": "club", "kind": "text",
+                      "view": [format!("u:{}", mia.id)]}),
+        )
+        .await;
+    let club = mia.resynced(|r| channel_named(r, "club").is_some()).await;
+    let club = channel_named(&club, "club").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mine = mia
+        .send_meta(&club, "clubmessage00001", "hi", &json!({}))
+        .await;
+    assert_eq!(mine["t"], "message", "{mine}");
+    let bad = "00".repeat(64);
+    let mut answers = Vec::new();
+    // The owner may see it; Max may not.
+    for who in [&owner.id, &max.id] {
+        let meta = json!({"at": [who]}).to_string();
+        mia.send(
+            json!({"t": "send", "channel": club, "id": "clubprobe0000001", "ts": 1,
+                        "content": "x", "meta": meta, "sig": bad}),
+        )
+        .await;
+        let send = mia.recv_t("error").await["code"].clone();
+        mia.send(
+            json!({"t": "edit", "channel": club, "id": "clubmessage00001", "ts": FILE_TS + 1,
+                        "content": "x", "meta": meta, "sig": bad}),
+        )
+        .await;
+        let edit = mia.recv_t("error").await["code"].clone();
+        answers.push((send, edit));
+    }
+    assert_eq!(answers[0], answers[1]);
+    assert_eq!(answers[0], (json!("bad_signature"), json!("bad_signature")));
+}
