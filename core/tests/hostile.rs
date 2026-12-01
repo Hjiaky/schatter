@@ -1866,6 +1866,47 @@ mod fix07 {
         );
     }
 
+    /// R10-7: a signed ephemeral message, passed on again 15 s later
+    /// with 10 s to be shown, is still fresh; but its time is up, and it
+    /// is not taken twice.
+    #[tokio::test]
+    async fn an_ephemeral_message_passed_on_again_is_not_shown_again() {
+        use schatter_core::ephemeral::{self, Seen};
+        let key = me();
+        let author = me();
+        let now_ms = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as i64
+        };
+        let ts = now_ms() - 15_000;
+        let id = "eph0000000000000001";
+        let sig = author.sign(&schatter_proto::ephemeral_payload(
+            key.id(),
+            "c",
+            id,
+            ts,
+            10,
+            "",
+            "hi",
+        ));
+        let eph = json!({"t": "eph", "e": {"id": id, "channel": "c", "author": author.id(),
+            "ts": ts, "ttl": 10, "content": "hi", "sig": sig, "at": ts}});
+        let options = saying(key, vec![eph.clone(), eph]).await;
+        let (mut session, _) = connect(&options).await.unwrap();
+        let mut seen = Seen::new();
+        let mut taken = Vec::new();
+        for _ in 0..2 {
+            let Event::Frame(Frame::Eph { e }) = next(&mut session).await else {
+                panic!("not passed on")
+            };
+            let now = now_ms();
+            taken.push((ephemeral::until(&e, now) > now, seen.first(&e, now)));
+        }
+        assert_eq!(taken, [(false, true), (false, false)]);
+    }
+
     /// Verify 03, R10-9: the author edits twice; the server sends the
     /// second edit, then the first again.
     #[tokio::test]

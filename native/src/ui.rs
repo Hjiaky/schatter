@@ -160,6 +160,9 @@ pub struct Server {
     pub marked: Option<(String, Instant)>,
     /// Ephemeral messages, in the order they came.
     pub ephemeral: Vec<EphItem>,
+    /// Those that came, while a server could still hand them out again:
+    /// one that ran out or was put away is not shown a second time.
+    pub eph_seen: schatter_core::ephemeral::Seen,
     /// Ephemeral messages that came while another channel was looked at.
     pub eph_unseen: HashMap<String, u32>,
     /// Pokes that came and are not dismissed, newest last, at most
@@ -241,6 +244,7 @@ impl Server {
             acting: HashMap::new(),
             marked: None,
             ephemeral: Vec::new(),
+            eph_seen: schatter_core::ephemeral::Seen::new(),
             eph_unseen: HashMap::new(),
             pokes: Vec::new(),
             pokes_seen: HashSet::new(),
@@ -1459,6 +1463,13 @@ impl Client {
                 if s.blocked.contains(&e.author) || s.ephemeral.iter().any(|x| x.id == e.id) {
                     return;
                 }
+                // Shown for what is left of its time, counted from when
+                // it was signed, and once.
+                let now = time::now_ms();
+                let left = schatter_core::ephemeral::until(e, now).saturating_sub(now);
+                if left <= 0 || !s.eph_seen.first(e, now) {
+                    return;
+                }
                 // From someone we have no conversation with yet: it is
                 // ours with them if its id says so; else no place of ours.
                 let known = state.channel(&e.channel).is_some()
@@ -1486,7 +1497,7 @@ impl Client {
                     author: e.author.clone(),
                     content: cut(&e.content, markup::MAX_TEXT),
                     at: e.at,
-                    until: Instant::now() + Duration::from_secs(u64::from(e.ttl)),
+                    until: Instant::now() + Duration::from_millis(left.unsigned_abs()),
                     files: files
                         .into_iter()
                         .map(|f| EphFile {
