@@ -1554,3 +1554,47 @@ async fn an_ephemeral_message_is_passed_on_once() {
     assert!(matches!(next(&mut session).await, Event::Unreadable(_)));
     assert_eq!(id(next(&mut session).await), "eph0000000000000002");
 }
+
+/// A server may have roles this core was not written for. What names one
+/// is read all the same, and the member ranks below everyone: a word that
+/// is not understood gives nobody standing.
+#[tokio::test]
+async fn a_role_nobody_knows_is_read_and_ranks_lowest() {
+    use schatter_core::wire::Role;
+    let options = server(move |mut ws| async move {
+        let key = me();
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                   "sig": key.sign(&proof)}),
+        )
+        .await;
+        let auth = hear(&mut ws).await;
+        let user = auth["user"].as_str().unwrap().to_owned();
+        let mut first = ready(key.id(), &user);
+        first["members"] = json!([
+            {"id": "aa".repeat(32), "name": "Captain", "role": "captain", "online": true},
+            {"id": "bb".repeat(32), "name": "Mia", "role": "regular", "online": true},
+        ]);
+        say(&mut ws, first).await;
+        say(
+            &mut ws,
+            json!({"t": "member", "member":
+                   {"id": "cc".repeat(32), "name": "X", "role": "", "online": true}}),
+        )
+        .await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, ready) = connect(&options).await.unwrap();
+    assert_eq!(ready.members[0].role, Role::Unknown);
+    assert_eq!(ready.members[1].role, Role::Regular);
+    assert!(Role::Unknown < Role::Member && Role::Member < Role::Regular);
+    match next(&mut session).await {
+        Event::Frame(Frame::Member { member }) => assert_eq!(member.role, Role::Unknown),
+        other => panic!("{other:?}"),
+    }
+}

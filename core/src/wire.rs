@@ -19,7 +19,7 @@ pub enum ChannelKind {
     Dm,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Member,
@@ -27,6 +27,39 @@ pub enum Role {
     Mod,
     Admin,
     Owner,
+    /// A role this program does not know. A server may come to have roles
+    /// it was not written for, and a `ready` that names one must still be
+    /// read: such a member ranks below everyone, so nothing is offered or
+    /// shown on the strength of a word that is not understood.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Role {
+    /// Where a role stands: whoever acts on a person by their role acts
+    /// only on someone below them.
+    fn rank(self) -> u8 {
+        match self {
+            Role::Unknown => 0,
+            Role::Member => 1,
+            Role::Regular => 2,
+            Role::Mod => 3,
+            Role::Admin => 4,
+            Role::Owner => 5,
+        }
+    }
+}
+
+impl Ord for Role {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.rank().cmp(&other.rank())
+    }
+}
+
+impl PartialOrd for Role {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// Characters of the line a poke may carry; the server holds senders to

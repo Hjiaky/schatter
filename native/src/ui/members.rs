@@ -21,7 +21,7 @@ pub fn role_label(role: Role) -> String {
         Role::Owner => "people.role.owner",
         Role::Admin => "people.role.admin",
         Role::Mod => "people.role.mod",
-        Role::Member => "people.role.member",
+        Role::Member | Role::Unknown => "people.role.member",
         Role::Regular => "people.role.regular",
     })
 }

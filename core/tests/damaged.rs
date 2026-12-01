@@ -82,6 +82,13 @@ fn frames() -> Vec<String> {
         r##"{"t":"read","channel":"c1","seq":4}"##.into(),
         r##"{"t":"notify","scope":"server","level":null}"##.into(),
         format!(r##"{{"t":"member","member":{member}}}"##),
+        format!(
+            r##"{{"t":"member","member":{{"id":"{user}","name":"Mia","role":"regular","online":true}}}}"##
+        ),
+        // A role from a later server.
+        format!(
+            r##"{{"t":"member","member":{{"id":"{user}","name":"Max","role":"captain","online":true}}}}"##
+        ),
         format!(r##"{{"t":"channel","channel":{channel}}}"##),
         r##"{"t":"channel_deleted","id":"c1"}"##.into(),
         format!(r##"{{"t":"server","server":{server}}}"##),
