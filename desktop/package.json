@@ -1,6 +1,6 @@
 {
   "name": "schatter-desktop",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "private": true,
   "main": "main.js",
   "desktopName": "schatter-desktop.desktop",
