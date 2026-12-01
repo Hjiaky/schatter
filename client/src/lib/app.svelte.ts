@@ -1,15 +1,15 @@
 import { BLINK_MS, shouldBlink, type AttentionTrigger } from './attention';
 import { importIdentity, loadIdentity, saveIdentity, type Identity } from './identity';
-import { filesLabel } from './files';
+import { filesLabel, sha256Hex } from './files';
 import { Inbox } from './inbox.svelte';
 import type { InboxEntry } from './inbox';
 import { t, tn } from './i18n.svelte';
 import { plainText } from './markup';
-import { MAX_NAME_LEN, desktopOffer, desktopUpdate, limitOf, nameProblem, shouldNotice, type ChannelKind, type DesktopKey, type DesktopWord, type Ephemeral, type Message } from './protocol';
+import { MAX_NAME_LEN, desktopOffer, desktopUpdate, limitOf, nameProblem, newerVersion, shouldNotice, type ChannelKind, type DesktopKey, type DesktopWord, type Ephemeral, type Message } from './protocol';
 import { ServerConn, type ConnHooks, type Poke, type ReactionToMine } from './server.svelte';
 import { LocalSounds } from './sounds.svelte';
 import { Settings } from './settings.svelte';
-import { cleanName, loadJson, parseHashParams, parseServerAddress, refusedHere, saveJson, prepareCard, preparePicture } from './util';
+import { cleanName, hasStored, loadJson, parseHashParams, parseServerAddress, refusedHere, saveJson, prepareCard, preparePicture } from './util';
 import { Voice } from './voice.svelte';
 import { createIdentity } from './identity';
 import { GameSession, loadModule } from './game/session.svelte';
@@ -50,6 +50,17 @@ const UPDATE_CHECK_MS = 5 * 60 * 1000;
 function originBase(): string | null {
   if (location.protocol !== 'http:' && location.protocol !== 'https:') return null;
   return location.origin;
+}
+
+/** A newer version of the app on a server: `server` is its host, `self` whether the app can load and install it itself. */
+export interface AppOffer {
+  version: string;
+  href: string;
+  sha256: string;
+  size: number;
+  server: string;
+  base: string;
+  self: boolean;
 }
 
 export class App {
@@ -102,7 +113,7 @@ export class App {
       // The picture kept here is this identity's: a server that has none of us yet gets it.
       if (this.avatar && !conn.me?.avatar) conn.setAvatar(this.avatar);
       // And so with the picture behind our card, where the server knows such a thing.
-      if (this.card && !conn.me?.card) conn.setCard(this.card);
+      void this.syncCard(conn);
     },
     onDisconnected: (conn) => {
       this.voice.onConnDisconnected(conn);
@@ -227,18 +238,51 @@ export class App {
   /** Saved global keys that the desktop could not register (another program holds them). */
   desktopKeysRefused = $state<DesktopKey[]>([]);
 
-  /** The app only: a newer version some connected server hands out, not yet noticed. */
-  get desktopNotice(): { version: string; href: string; server: string; base: string } | null {
-    const mine = typeof window !== 'undefined' ? window.schatterDesktop?.version : undefined;
-    if (!mine) return null;
+  /** The app only: the newer versions the connected servers hand out, in the order of the servers. */
+  private appOffers(): AppOffer[] {
+    const desktop = typeof window !== 'undefined' ? window.schatterDesktop : undefined;
+    if (!desktop?.version) return [];
+    const offers: AppOffer[] = [];
     for (const s of this.servers) {
+      // Only a server reached over HTTPS is heard on this (`desktopUpdate`), so the package comes over HTTPS too.
       const o = s.info && desktopUpdate(s.info, s.base);
-      if (o && shouldNotice(o.version, mine, this.settings.data.desktopNoticed[s.base] ?? '')) {
-        // The host, not the name: a server chooses its own name.
-        return { version: o.version, href: o.href, server: new URL(s.base).host, base: s.base };
-      }
+      if (!o || !newerVersion(o.version, desktop.version)) continue;
+      // The host, not the name: a server chooses its own name.
+      offers.push({ ...o, server: new URL(s.base).host, base: s.base, self: desktop.canUpdate === true && o.href.startsWith('https:') });
     }
-    return null;
+    return offers;
+  }
+
+  /** The app only: a newer version some connected server hands out, not yet noticed. */
+  get desktopNotice(): AppOffer | null {
+    const mine = window.schatterDesktop?.version ?? '';
+    return this.appOffers().find((o) => shouldNotice(o.version, mine, this.settings.data.desktopNoticed[o.base] ?? '')) ?? null;
+  }
+
+  /** The app only: the newest version on offer, noticed or not. */
+  get appOffer(): AppOffer | null {
+    return this.appOffers().reduce<AppOffer | null>((best, o) => (best && !newerVersion(o.version, best.version) ? best : o), null);
+  }
+
+  /** The app only: the version it is loading, or has loaded, to replace itself with. `putOff`: its notice is closed. */
+  appUpdate = $state<{ version: string; server: string; href: string; state: 'loading' | 'ready' | 'failed'; part: number; putOff: boolean } | null>(null);
+
+  /** Loads the offered version. Only ever called from a click: the app replaces itself on the user's word alone. */
+  async loadAppUpdate(o: AppOffer): Promise<void> {
+    const desktop = window.schatterDesktop;
+    if (!desktop?.update || !o.self || this.appUpdate?.state === 'loading' || this.appUpdate?.state === 'ready') return;
+    const mine = { version: o.version, server: o.server, href: o.href, part: 0, putOff: false };
+    this.appUpdate = { ...mine, state: 'loading' };
+    const r = await desktop.update({ url: o.href, sha256: o.sha256, size: o.size, version: o.version }).catch(() => 'failed');
+    // Also when its notice was closed meanwhile: the question about the restart is asked.
+    this.appUpdate = { ...mine, part: 100, state: r === 'ready' ? 'ready' : 'failed' };
+  }
+
+  /** Installs what was loaded and starts the app again; the user said yes to that. */
+  async restartToUpdate(): Promise<void> {
+    if (this.appUpdate?.state !== 'ready') return;
+    const ok = await window.schatterDesktop?.restartToUpdate?.().catch(() => false);
+    if (!ok && this.appUpdate) this.appUpdate = { ...this.appUpdate, state: 'failed', putOff: false };
   }
 
   noticed(base: string, version: string): void {
@@ -289,6 +333,9 @@ export class App {
       });
     });
     void this.applyDesktopKeys(this.settings.data.desktopKeys);
+    desktop.onUpdateProgress?.((part) => {
+      if (this.appUpdate?.state === 'loading' && Number.isFinite(part)) this.appUpdate.part = Math.min(100, Math.max(0, Math.round(part)));
+    });
     desktop.onOpen((o) => {
       const conn = this.servers.find((s) => s.base === o.server);
       if (!conn) return;
@@ -711,6 +758,26 @@ export class App {
    * browser; kept and dropped as `avatar` is.
    */
   card = $state<string | null>(loadJson<string | null>(CARD_KEY, null));
+  /**
+   * Whether a picture was chosen or taken away in this browser. Only then is a server made to
+   * agree: a browser that never decided leaves what a server holds alone.
+   */
+  private cardDecided = hasStored(CARD_KEY);
+
+  /**
+   * A server that has just said who we are is brought to what was decided here: the picture
+   * chosen, or none. That is how a change reaches a server that was away when it was made.
+   */
+  private async syncCard(conn: ServerConn): Promise<void> {
+    if (!this.cardDecided || !conn.has('card')) return;
+    let ours: string | undefined;
+    try {
+      if (this.card) ours = await sha256Hex(Uint8Array.from(atob(this.card.split(',')[1] ?? ''), (c) => c.charCodeAt(0)));
+    } catch {
+      return;
+    }
+    if (conn.connected && conn.me?.card !== ours) conn.setCard(this.card);
+  }
 
   /** The servers that take a picture behind a card and are connected. */
   private get cardServers(): ServerConn[] {
@@ -742,7 +809,7 @@ export class App {
         )
       : null;
     this.card = picture;
-    saveJson(CARD_KEY, picture);
+    this.cardDecided = saveJson(CARD_KEY, picture);
     for (const s of this.cardServers) s.setCard(picture);
   }
 
@@ -986,8 +1053,14 @@ export class App {
       // The picture kept here was chosen for the identity that goes; it is not the new one's to wear.
       this.avatar = null;
       saveJson(AVATAR_KEY, null);
+      // Nothing is decided for the new one: what its servers hold stays.
       this.card = null;
-      saveJson(CARD_KEY, null);
+      this.cardDecided = false;
+      try {
+        localStorage.removeItem(CARD_KEY);
+      } catch {
+        /* storage blocked: nothing was kept anyway */
+      }
     }
     this.identity = next;
     saveIdentity(next);

@@ -59,6 +59,15 @@ export function loadJson<T>(key: string, fallback: T): T {
 }
 
 /** Whether it was stored. */
+/** Whether anything was ever kept under `key`, a kept "nothing" included. */
+export function hasStored(key: string): boolean {
+  try {
+    return localStorage.getItem(key) !== null;
+  } catch {
+    return false;
+  }
+}
+
 export function saveJson(key: string, value: unknown): boolean {
   try {
     localStorage.setItem(key, JSON.stringify(value));

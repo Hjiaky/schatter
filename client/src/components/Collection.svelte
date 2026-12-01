@@ -36,27 +36,12 @@
   // Members ("Mitglied") and above earn cases; guests do not.
   const earning = $derived(rankOf(conn.me?.role ?? 'member') >= rankOf('regular'));
 
-  // The timer to the next case. The server counts (in 20-second looks) and says how far it got
-  // only now and then; between, it runs here while we are in voice with someone else.
+  // The timer to the next case: the connection keeps it running (conn.caseMs), open or not.
   // ponytail: an estimate on this clock, put right whenever the server says how far it is.
-  const caseMs = $derived(minutes === null ? null : minutes * 60_000);
+  const caseMs = $derived(conn.caseStepMs);
   const doneToday = $derived(daily !== null && conn.cases.today >= daily);
-  const inCompany = $derived.by(() => {
-    const id = conn.me?.id;
-    const here = id ? conn.voice[id]?.channel : null;
-    return !!here && Object.values(conn.voice).some((v) => v.user !== id && v.channel === here);
-  });
-  const counting = $derived(conn.casesOn && earning && inCompany && !doneToday && caseMs !== null);
-  let counted = $state(0);
-  $effect(() => {
-    counted = conn.cases.ms;
-  });
-  $effect(() => {
-    if (!counting || caseMs === null) return;
-    const most = caseMs;
-    const tick = setInterval(() => (counted = Math.min(most, counted + 1000)), 1000);
-    return () => clearInterval(tick);
-  });
+  const counting = $derived(conn.casesCounting);
+  const counted = $derived(conn.caseMs);
   const clock = (ms: number) => {
     const s = Math.max(0, Math.ceil(ms / 1000));
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
@@ -82,8 +67,12 @@
   let chosen = $state<string | null>(null);
   let discarding = $state(false);
 
+  /** The ids held when a case was asked for: until its picture has been shown, nothing newer is. */
+  let before = $state<Set<string> | null>(null);
+  const items = $derived(before ? conn.cases.items.filter((i) => before!.has(i.id)) : conn.cases.items);
+
   const shelf = $derived.by((): Shelved[] => {
-    const all = conn.cases.items.map((item): Shelved => {
+    const all = items.map((item): Shelved => {
       // An item is what `cases.ts` let through; were it not, it is shown as the commonest.
       const look = lookOf(item) ?? { tier: 'grey', seed: item.id, heat: 0.5 };
       const facts = factsOf(look);
@@ -100,7 +89,7 @@
     return kept;
   });
   const picked = $derived(chosen ? (shelf.find((i) => i.id === chosen) ?? null) : null);
-  const tiersHeld = $derived(TIERS.filter((tier) => conn.cases.items.some((i) => TIERS[i.tier] === tier)));
+  const tiersHeld = $derived(TIERS.filter((tier) => items.some((i) => TIERS[i.tier] === tier)));
 
   // An item that is gone, or filtered away, is not the chosen one; and a new choice starts at rest.
   $effect(() => {
@@ -143,6 +132,11 @@
   let patience: ReturnType<typeof setTimeout> | undefined;
 
   const busy = $derived(asking || phase === 'opening' || phase === 'rolling');
+  // The shelf shows what was in the case once the picture has: at the reveal, or when nothing came.
+  // Not on `busy`: between the answer and the first frame of the opening nothing is busy.
+  $effect(() => {
+    if (phase === 'reveal' || (!asking && !wonId)) before = null;
+  });
   /** Why no case can be opened now, if none can. */
   const blocked = $derived<Key | null>(!conn.casesOn ? 'cases.refused.off' : held === 0 ? 'cases.refused.none' : full ? 'cases.refused.full' : null);
 
@@ -151,19 +145,19 @@
     refusal = null;
     // The sound has to be asked for from the press; the picture waits for the answer.
     scene?.prime();
-    // What the server says next is about this: its notice is emptied before it is asked.
-    conn.notice = null;
     if (!conn.openCase()) {
       refusal = blocked ?? 'cases.refused.silent';
       return;
     }
     scene?.reset();
     wonId = null;
+    before = new Set(conn.cases.items.map((i) => i.id));
     asking = true;
     clearTimeout(patience);
     patience = setTimeout(() => {
       if (!asking) return;
       asking = false;
+      conn.caseGivenUp();
       refusal = 'cases.refused.silent';
     }, PATIENCE_MS);
   }
@@ -179,16 +173,16 @@
       void scene?.run(lookOf(item) ?? { tier: 'grey', seed: item.id, heat: 0.5 });
     });
   });
-  // A refusal: the server's notice while it was being asked. Said in our words, by what is
-  // known here of why (nothing to open, no room, switched off); the server's own are put away.
+  // A refusal: the server names the request it refuses, so nothing else it says is taken for
+  // one. Said in our words, by the reason it gives.
+  const REFUSED: Record<string, Key> = { no_case: 'cases.refused.none', full: 'cases.refused.full', cases_off: 'cases.refused.off' };
   $effect(() => {
-    const said = conn.notice;
-    if (!asking || said === null) return;
+    const code = conn.caseRefused;
+    if (!asking || code === null) return;
     untrack(() => {
       asking = false;
       clearTimeout(patience);
-      refusal = blocked ?? 'cases.refused.other';
-      conn.notice = null;
+      refusal = REFUSED[code] ?? 'cases.refused.other';
     });
   });
   // What was in it is the chosen one on the shelf, once it is shown and the shelf has it.
@@ -278,9 +272,9 @@
       <section class="shelf">
         <header>
           <h3 data-testid="items-count">
-            {room !== null ? t('cases.items.titleOf', { count: conn.cases.items.length, max: room }) : t('cases.items.title', { count: conn.cases.items.length })}
+            {room !== null ? t('cases.items.titleOf', { count: items.length, max: room }) : t('cases.items.title', { count: items.length })}
           </h3>
-          {#if conn.cases.items.length > 1}
+          {#if items.length > 1}
             <div class="sift">
               <select class="select" data-testid="items-tier" aria-label={t('cases.items.show')} bind:value={only}>
                 <option value="">{t('cases.items.all')}</option>
@@ -295,7 +289,7 @@
             </div>
           {/if}
         </header>
-        {#if conn.cases.items.length === 0}
+        {#if items.length === 0}
           <p class="hint" data-testid="items-none">{t('cases.items.none')}</p>
         {:else}
           <p class="hint">{t('cases.items.hint')}</p>

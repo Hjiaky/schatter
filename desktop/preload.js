@@ -15,6 +15,12 @@ contextBridge.exposeInMainWorld('schatterDesktop', {
   sharePick: (pick) => ipcRenderer.invoke('share-pick', pick),
   gpuEncoding: () => ipcRenderer.sendSync('gpu-encoding'),
   setGpuEncoding: (on) => ipcRenderer.invoke('gpu-encoding-set', on),
+  canUpdate: ipcRenderer.sendSync('update-can'),
+  update: (offer) => ipcRenderer.invoke('update', offer),
+  restartToUpdate: () => ipcRenderer.invoke('update-restart'),
+  onUpdateProgress: (fn) => {
+    ipcRenderer.on('update-progress', (_e, part) => fn(part));
+  },
   onKey: (fn) => {
     ipcRenderer.on('key', (_e, k) => fn(k));
   },

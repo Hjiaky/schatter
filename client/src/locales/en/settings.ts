@@ -173,6 +173,8 @@ export default {
   'settings.about.changesHint': 'Each version of the desktop app, newest first. The web client gets the same changes when its server is updated.',
   'settings.about.unreleased': 'Not released yet',
   'settings.about.current': 'This version',
+  'settings.about.update': 'Update the app',
+  'settings.about.updateHint': 'The new version comes from {server}. Only take it from a server you trust: the app holds your identity for every server.',
   'settings.about.getApp': 'Get the desktop app',
   'settings.about.appHint':
     'Its own window, a tray icon that shows whether you are muted, and keys for muting that work while a game is in front.',

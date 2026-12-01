@@ -1,6 +1,6 @@
 {
   "name": "schatter-desktop",
-  "version": "0.1.9",
+  "version": "0.1.13",
   "private": true,
   "main": "main.js",
   "desktopName": "schatter-desktop.desktop",
@@ -20,6 +20,7 @@
     "files": [
       "main.js",
       "preload.js",
+      "update.js",
       "icons/*.png",
       "client/**"
     ],

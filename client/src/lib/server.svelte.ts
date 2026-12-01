@@ -392,6 +392,16 @@ const sortChannels = (list: Channel[]) =>
   [...list].sort((a, b) => a.position - b.position || a.name.localeCompare(b.name));
 
 /** One connection to one Schatter server, with all of its reactive state. */
+/**
+ * A clock that does not by itself keep a program running. A browser has no such thing; under
+ * Node, where the checks make connections and never end them, a running clock would keep a
+ * check from ever finishing.
+ */
+const quiet = <T>(timer: T): T => {
+  (timer as { unref?: () => void }).unref?.();
+  return timer;
+};
+
 export class ServerConn {
   readonly base: string;
   readonly host: string;
@@ -471,10 +481,24 @@ export class ServerConn {
   storage = $state<Storage | null>(null);
   /** What we have of cases: how many unopened, our items, the one we wear. Read strictly from what the server says. */
   cases = $state<CaseState>(NO_CASES);
+  /**
+   * Time towards the next case as best known here: what the server last said (it says so only on
+   * `ready` and when a case is earned), plus every second since in which it counts (`casesCounting`).
+   * Kept on the connection, so the timer in the collection does not start over when reopened.
+   */
+  caseMs = $state(0);
+  private caseClock = quiet(
+    setInterval(() => {
+      const most = this.caseStepMs;
+      if (most !== null && this.casesCounting) this.caseMs = Math.min(most, this.caseMs + 1000);
+    }, 1000),
+  );
   /** The group whose members earn cases, or null while nobody does. */
   casesGroup = $state<string | null>(null);
   /** What was in the case opened last from here, until the next one is asked for. */
   caseOpened = $state<CaseItem | null>(null);
+  /** Why the server did not open the case we asked it to open: its code. Emptied when one is asked for. */
+  caseRefused = $state<string | null>(null);
   /** The cases that came last, and where from, with a number that goes up each time so that the same news twice is seen twice. */
   caseGain = $state<{ n: number; by: 'time' | 'gift'; serial: number } | null>(null);
 
@@ -881,6 +905,7 @@ export class ServerConn {
 
   dispose(): void {
     this.disposed = true;
+    clearInterval(this.caseClock);
     this.clearTimer();
     this.closeSocket();
     for (const t of this.sendTimers.values()) clearTimeout(t);
@@ -1350,6 +1375,12 @@ export class ServerConn {
           this.tickets.get(msg.ref)!.fail(new Error(msg.message || msg.code));
           break;
         }
+        if (msg.ref === 'case_open') {
+          // Our case was not opened, and this is why. Nothing else waits for that answer now.
+          if (this.caseOpening > 0) this.caseOpening -= 1;
+          this.caseRefused = msg.code;
+          break;
+        }
         if (msg.ref && msg.ref === this.leaveId) this.leaveId = null;
         if (msg.ref && this.tables.has(msg.ref)) {
           this.tables.delete(msg.ref);
@@ -1423,6 +1454,7 @@ export class ServerConn {
         const cases = applyCases(this.cases, msg);
         if (!cases) break;
         this.cases = cases;
+        this.caseMs = cases.ms;
         const gain = readGain(msg.gained, msg.by, cases.n);
         if (gain) this.caseGain = { ...gain, serial: (this.caseGain?.serial ?? 0) + 1 };
         break;
@@ -1446,6 +1478,22 @@ export class ServerConn {
   private caseOpening = 0;
 
   /** Whether cases are on here: something can be earned and opened. */
+  /** Counted time that makes a case, as the server says; null if it does not. */
+  get caseStepMs(): number | null {
+    const minutes = this.info?.limits?.case_minutes;
+    return typeof minutes === 'number' && Number.isInteger(minutes) && minutes > 0 ? minutes * 60_000 : null;
+  }
+
+  /** Whether the server counts our time towards a case now: as it decides (server/src/cases.rs). */
+  get casesCounting(): boolean {
+    const me = this.me;
+    if (!me || !this.casesOn || rankOf(me.role) < rankOf('regular')) return false;
+    const daily = this.info?.limits?.cases_daily;
+    if (typeof daily === 'number' && this.cases.today >= daily) return false;
+    // Alone counts too (NEEDS_COMPANY = false in server/src/cases.rs).
+    return !!this.voice[me.id]?.channel;
+  }
+
   get casesOn(): boolean {
     return this.has('cases');
   }
@@ -1483,8 +1531,14 @@ export class ServerConn {
     if (!this.casesOn || this.cases.n === 0) return false;
     if (!this.send({ t: 'case_open' })) return false;
     this.caseOpened = null;
+    this.caseRefused = null;
     this.caseOpening += 1;
     return true;
+  }
+
+  /** No answer came to a case we asked to open: one that comes later is nobody's any more. */
+  caseGivenUp(): void {
+    this.caseOpening = 0;
   }
 
   /** Wears one of our items on our card, or none. */
@@ -1651,6 +1705,7 @@ export class ServerConn {
     this.cachedName = msg.server.name;
     this.me = mendMember(msg.me);
     this.cases = readCases(msg.cases) ?? NO_CASES;
+    this.caseMs = this.cases.ms;
     this.casesGroup = readCasesGroup(msg.cases_group, msg.groups ?? []);
     // Only conversations under their own id (see `dm`), and no channel that claims to be one.
     const dms = (msg.dms ?? [])

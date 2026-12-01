@@ -169,6 +169,10 @@ packages are not signed.
 
 To verify a download: `sha256sum -c --ignore-missing SHA256SUMS`.
 
+The app updates itself when its user asks it to: a server that offers a
+newer version (below) is named in a notice with an Update button. It needs
+HTTPS, and on Linux an AppImage in a directory the user may write to.
+
 A server offers the app to its users when the two files are in
 `data/desktop/` next to its database, under exactly these names. The server
 reads that directory at start only: restart it after copying new files.

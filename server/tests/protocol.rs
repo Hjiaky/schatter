@@ -8949,6 +8949,8 @@ async fn a_case_gives_what_the_server_rolls_and_only_while_there_is_one() {
     // No case: refused, and she has what she had.
     let refused = mia.open_case(open.clone()).await;
     assert_eq!(refused["code"], "no_case", "{refused}");
+    // The refusal names what was refused.
+    assert_eq!(refused["ref"], "case_open", "{refused}");
     let (mut phone, ready) = again(&server, &mia.key, "Mia").await;
     assert_eq!(
         ready["cases"],
