@@ -50,6 +50,11 @@ export default {
   // Identity files
   'core.identity.notFile': 'This is not a Schatter identity file.',
   'core.identity.damaged': 'The identity file is damaged.',
+  'core.view.failed': 'This part could not be shown: the server sent something it cannot be drawn from.',
+  'core.view.again': 'Try again',
+  'core.identity.setAsideTitle': 'Your saved identity could not be read',
+  'core.identity.setAside':
+    'This browser held an identity that could not be read. It was kept as it was, under “{key}” in this site’s storage, and a new identity was made in its place. If you exported your identity, import that file in the settings.',
 
   // Names of people, channels, groups, sounds and the server
   'core.name.empty': 'A name needs at least one character.',

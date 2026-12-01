@@ -151,7 +151,7 @@ try {
     step('what was read is kept in the browser, over a reload too, and the server is not told');
 
     for (const [name, page] of [['Olivia', olivia], ['Gus', gus]]) {
-      await offersOnly(page, `the messages of ${name}`, ['message', 'composer'], [/^message-/, 'reaction', 'attach', 'attach-file']);
+      await offersOnly(page, `the messages of ${name}`, ['message', 'composer'], [/^message-/, 'reaction', 'attach', 'attach-file', 'eph-toggle', 'open-collection']);
     }
     // The arrow key that takes one's last message into the composer to change it does nothing.
     await gus.getByTestId('composer').press('ArrowUp');
@@ -161,7 +161,7 @@ try {
     await olivia.getByTestId('server-menu').click();
     await offersOnly(olivia, 'the menu of the owner', ['menu-invite', 'menu-new-text', 'menu-rename'], ['menu-groups', 'menu-notifications', 'menu-moderation', 'open-files']);
     await olivia.getByTestId('menu-rename').click();
-    await offersOnly(olivia, 'the settings of the server', ['server-name'], ['icon-file', /^sound-/]);
+    await offersOnly(olivia, 'the settings of the server', ['server-name'], ['icon-file', /^sound-/, 'tables-switch', 'cases-settings']);
     await olivia.keyboard.press('Escape');
     await gus.getByTestId('server-menu').click();
     await offersOnly(gus, 'the menu of a member', ['menu-leave'], ['menu-notifications', 'menu-moderation', 'open-files']);
@@ -276,6 +276,118 @@ try {
 
     for (const [name, page] of [['Olivia', olivia], ['Gus', gus]]) keptTo(name, page, [...FIRST, ...UNSIGNED]);
     step('there too the pages asked for nothing the server did not list');
+  }
+
+  {
+    // fix-10 (R16-14): each feature left out of an otherwise full list, one server after the
+    // other, for what an owner is shown without going far: a message of their own, the composer,
+    // the lists, the server's menu and settings, their own settings. What a feature stands for is
+    // not offered where it is not listed, and was offered where everything is (the first round),
+    // so that no line here looks for a control that is never there.
+    const full = startServer(['--name', 'Full Harbour']);
+    await waitFor('the server', () => full.log.match(/#claim=/));
+    const all = (await (await fetch(`http://127.0.0.1:${full.port}/api/info`)).json()).features;
+    full.stop();
+    // What each feature brings, by test id (a pattern for a family), and the frames that are its own.
+    const SHOWS = {
+      msg2: [/^message-reply$/, /^attach$/],
+      mod: [/^menu-moderation$/, /^message-delete$/],
+      edit: [/^message-edit$/],
+      reply: [/^message-reply$/],
+      react: [/^message-react$/],
+      read: [/^menu-notifications$/],
+      mention: [/^mention-list$/],
+      acl: [/^menu-groups$/, /^channel-settings-/],
+      dm: [/^dm-new$/],
+      avatar: [/^icon-file$/],
+      sound: [/^sound-slots-/],
+      files: [/^attach$/, /^open-files$/],
+      eph: [/^eph-toggle$/],
+      table_switch: [/^tables-switch$/],
+      voice_text: [/^open-chat-/],
+      card: [/^card-picture$/],
+      cases_switch: [/^open-collection$/, /^cases-settings$/],
+    };
+    const FRAMES = {
+      act: ['act'],
+      mod: ['delete'],
+      edit: ['edit'],
+      react: ['react', 'reactions_get'],
+      read: ['read', 'notify_set'],
+      acl: ['acl_get'],
+      dm: ['dm_open', 'block', 'dm_policy', 'dm_archive'],
+      presence: ['presence_get', 'active'],
+      avatar: ['set_avatar', 'set_icon'],
+      sound: ['sound_add', 'sound_update', 'sound_delete', 'sound_slots'],
+      files: ['files_list', 'file_begin'],
+      eph: ['eph'],
+      poke: ['poke'],
+      table: ['table_join', 'table_send'],
+      card: ['set_card'],
+      cases: ['case_open', 'case_wear', 'case_drop'],
+    };
+    // Every test id on the page that one of the patterns picks.
+    const shown = (page) =>
+      page.evaluate(
+        (sources) => {
+          const res = sources.map((s) => new RegExp(s));
+          return [...document.querySelectorAll('[data-testid]')].map((e) => e.dataset.testid).filter((id) => res.some((r) => r.test(id)));
+        },
+        [...new Set(Object.values(SHOWS).flat().map((r) => r.source))],
+      );
+    async function look(page) {
+      const seen = new Set();
+      const add = async () => (await shown(page)).forEach((id) => seen.add(id));
+      await say(page, 'A word of my own.');
+      const row = messageRow(page, 'A word of my own.');
+      await row.waitFor();
+      await row.hover();
+      await add();
+      await page.getByTestId('composer').pressSequentially('@e');
+      await page.waitForTimeout(300);
+      await add();
+      await page.getByTestId('composer').fill('');
+      await page.getByTestId('server-menu').click();
+      await add();
+      await page.getByTestId('menu-rename').click();
+      await page.getByTestId('server-name').waitFor();
+      await add();
+      await page.keyboard.press('Escape');
+      await page.getByTestId('open-settings').click();
+      await page.getByTestId('settings-tab-profile').click().catch(() => {});
+      await page.waitForTimeout(200);
+      await add();
+      await page.keyboard.press('Escape');
+      // Direct messages have a view of their own; it is looked at last.
+      await page.getByTestId('rail-dms').click();
+      await page.getByTestId('dms-title').waitFor();
+      await add();
+      return seen;
+    }
+    const picked = (seen, patterns) => [...seen].filter((id) => patterns.some((r) => r.test(id)));
+
+    for (const left of [null, ...all]) {
+      const listed = all.filter((f) => f !== left);
+      const claimLink = await serverListing(listed);
+      const olivia = await person('Olivia', claimLink);
+      const seen = await look(olivia);
+      if (left === null) {
+        for (const [feature, patterns] of Object.entries(SHOWS)) {
+          for (const r of patterns) if (picked(seen, [r]).length === 0) throw new Error(`with every feature listed, nothing for ${feature} matches ${r}`);
+        }
+      } else {
+        // What is left out, and what needs it (reply, mention and files travel in `msg2`).
+        const needs = left === 'msg2' ? ['msg2', 'reply', 'mention', 'files'] : [left];
+        const extra = picked(seen, needs.flatMap((f) => SHOWS[f] ?? []));
+        if (extra.length) throw new Error(`without ${left}: offered ${extra.join(', ')}`);
+        const own = needs.flatMap((f) => FRAMES[f] ?? []);
+        const sent = sentBy(olivia).filter((frame) => own.includes(frame.t) || (left === 'msg2' && frame.t === 'send' && 'meta' in frame));
+        if (sent.length) throw new Error(`without ${left}: sent ${sent.map((f) => f.t).join(', ')}`);
+      }
+      await olivia.context().close();
+      server.stop();
+    }
+    step(`each of ${all.length} features left out of a full list in turn: none of its controls or frames, which a full list shows`);
   }
 
   console.log(`\nAll ${steps.length} steps passed.`);
