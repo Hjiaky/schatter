@@ -115,6 +115,9 @@ pub struct Budgets {
     /// Bytes passed on at tables, decoded, before they are multiplied by
     /// the people there.
     pub table_bytes: TokenBucket,
+    /// Opening a case, wearing an item, throwing one away: each is a write,
+    /// and what is worn is told to everyone.
+    pub cases: TokenBucket,
     /// Connections opened. Each one costs a full `ready`, and the first and
     /// the last tell everyone that the member came or went.
     pub logins: TokenBucket,
@@ -159,6 +162,12 @@ impl Budgets {
             // at a full table is about 130 kB a second going out.
             tables: TokenBucket::new(20.0, 10.0),
             table_bytes: TokenBucket::new(32.0 * 1024.0, 8.0 * 1024.0),
+            // Twenty in a row, then one every two seconds: a case is
+            // looked at for longer than that, and whoever holds two
+            // hundred opens them over a few minutes. Each is a write and
+            // a small frame to their own devices, whatever they hold;
+            // wearing is told to everyone.
+            cases: TokenBucket::new(20.0, 0.5),
             // A browser restoring its tabs, or a bad link: twenty at once,
             // then one every two seconds. The client backs off by itself.
             logins: TokenBucket::new(20.0, 0.5),
@@ -185,6 +194,7 @@ impl Budgets {
             &self.reads,
             &self.tables,
             &self.table_bytes,
+            &self.cases,
             &self.logins,
         ]
         .iter()

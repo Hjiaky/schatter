@@ -179,4 +179,11 @@ export default {
   'settings.about.download': 'Download version {version}',
   'settings.about.hashTip':
     'A fingerprint of the file. Work it out for the file you downloaded (Linux: sha256sum, Windows: certutil -hashfile FILE SHA256). If it is the same as this one, the file arrived unchanged.',
+
+  // The picture behind the top of one's card.
+  'settings.card.title': 'Card picture',
+  'settings.card.choose': 'Choose a card picture',
+  'settings.card.hint':
+    'PNG, JPEG or GIF. A wide band behind the top of your card, which opens wherever someone points at you. A picture that is not wide is cut to its middle. Without one, your card shows the item you wear, or a picture made from your identity key.',
+  'settings.card.hintSet': 'Your card shows this picture on every server that takes one, in place of an item you wear.',
 } as const;

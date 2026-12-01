@@ -193,11 +193,29 @@ const de: Record<keyof typeof en, string> = {
   'dialogs.audit.serverChange': 'hat die Servereinstellungen geändert',
   'dialogs.audit.tablesOn': 'hat Tische für Spiele eingeschaltet',
   'dialogs.audit.tablesOff': 'hat Tische für Spiele ausgeschaltet',
+  'dialogs.audit.casesOn': 'hat Kisten eingeschaltet',
+  'dialogs.audit.casesOff': 'hat Kisten ausgeschaltet',
+  'dialogs.audit.casesChange': 'hat die Einstellungen für Kisten geändert',
+  'dialogs.audit.casesGroup': 'lässt die Gruppe {group} Kisten verdienen',
+  'dialogs.audit.casesGroupGone': 'lässt eine Gruppe Kisten verdienen, die es nicht mehr gibt',
+  'dialogs.audit.casesGroupNone': 'lässt keine Gruppe mehr Kisten verdienen',
+  'dialogs.audit.caseGift': 'hat {name} Kisten geschenkt: {n}',
   'dialogs.audit.fileMove': 'hat die Datei {from} nach {to} verschoben',
   'dialogs.audit.fileDelete': 'hat die Datei {name} gelöscht',
   'dialogs.audit.messageDelete': 'hat eine Nachricht von {name} gelöscht',
   'dialogs.audit.messageDeleteSomeone': 'hat eine Nachricht von jemandem gelöscht',
   'dialogs.audit.unknown': 'hat etwas getan, das diese Version von Schatter nicht kennt',
+
+  // Kisten, in den Servereinstellungen.
+  'dialogs.serverSettings.cases': 'Kisten',
+  'dialogs.serverSettings.casesNote':
+    'Mitglieder einer Gruppe verdienen Kisten durch Zeit im Sprachkanal, öffnen sie und tragen auf ihrer Karte, was sie darin finden. Ausgeschaltet wird nichts verdient, geöffnet oder geschenkt; was jemand hat und trägt, bleibt.',
+  'dialogs.serverSettings.casesGroup': 'Gruppe, deren Mitglieder Kisten verdienen',
+  'dialogs.serverSettings.casesGroupNone': 'Keine Gruppe: Niemand verdient Kisten',
+  'dialogs.serverSettings.casesGroupNote': 'Wer nicht in dieser Gruppe ist, kann trotzdem Kisten geschenkt bekommen.',
+  'dialogs.serverSettings.casesGroupEmpty': 'Es gibt noch keine Gruppe. Lege eine unter „Gruppen“ im Servermenü an.',
+  'dialogs.serverSettings.casesGive': 'Einem Mitglied Kisten schenken',
+  'dialogs.giftCases.title': '{name} Kisten schenken',
 };
 
 export default de;

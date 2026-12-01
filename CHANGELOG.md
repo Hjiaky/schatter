@@ -24,6 +24,21 @@ the server and gets the same changes as soon as the server is updated.
 - A plus in the direct messages picks whom to write to, without going
   back to a server.
 
+**People**
+- Everyone has a card: pointing at a person opens it, a click keeps it
+  open. It has Message, Poke and, in a call, their volume. A right click
+  opens everything else.
+- The background of a card follows from the person's key, or is a
+  picture of one's own (Settings → Profile).
+
+**Cases**
+- Time in a voice channel with someone else earns cases, at most four a
+  day, for the members of a group the owner chooses. A case holds a
+  background for one's card, in one of five tiers; the odds are shown
+  where a case is opened.
+- A collection of one's backgrounds, to wear one or throw one away.
+- The owner can give cases, and switch them off.
+
 ## 0.1.7 (2026-11-30)
 
 **Voice**

@@ -43,6 +43,9 @@ export default {
   'core.picture.notPrepared': 'The picture could not be prepared.',
   'core.picture.tooLarge': 'The picture is too large: at most {size} KB.',
   'core.picture.notRead': 'The picture could not be read.',
+  'core.card.gifShape':
+    'A GIF is sent as it is, so it has to fit by itself: at most {width} by {height} pixels, and two to four times as wide as it is high.',
+  'core.card.shape': 'This picture is too small to make a wide band of.',
 
   // Identity files
   'core.identity.notFile': 'This is not a Schatter identity file.',

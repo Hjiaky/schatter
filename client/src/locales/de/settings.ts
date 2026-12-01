@@ -185,6 +185,13 @@ const de: Record<keyof typeof en, string> = {
   'settings.about.download': 'Version {version} herunterladen',
   'settings.about.hashTip':
     'Ein Fingerabdruck der Datei. Berechne ihn für die heruntergeladene Datei (Linux: sha256sum, Windows: certutil -hashfile FILE SHA256). Ist er derselbe wie dieser hier, ist die Datei unverändert angekommen.',
+
+  // Das Bild hinter dem Kopf der eigenen Karte.
+  'settings.card.title': 'Kartenbild',
+  'settings.card.choose': 'Kartenbild wählen',
+  'settings.card.hint':
+    'PNG, JPEG oder GIF. Ein breites Band hinter dem Kopf deiner Karte, die sich überall öffnet, wo jemand auf dich zeigt. Ein Bild, das nicht breit ist, wird auf seine Mitte zugeschnitten. Ohne Bild zeigt deine Karte das Stück, das du trägst, oder ein Bild aus deinem Identitätsschlüssel.',
+  'settings.card.hintSet': 'Deine Karte zeigt dieses Bild auf jedem Server, der eines annimmt, anstelle eines Stücks, das du trägst.',
 };
 
 export default de;

@@ -32,10 +32,10 @@ fn frames() -> Vec<String> {
     let user = "ab".repeat(32);
     let sig = "cd".repeat(64);
     let server = format!(
-        r##"{{"id":"{user}","name":"S","open":false,"version":"0.1.0","build":"abc","features":["act","msg2"],"limits":{{"content":4000,"meta":4096,"name":32,"channel_name":48,"avatar":262144,"avatar_side":1024,"upload":100000000,"upload_chunk":524288,"files_per_msg":10,"screen_mbit":8}},"member_invites":false,"icon":"aa","desktop":{{"version":"1.0.0"}},"native":{{"version":"0.2.0","linux":{{"url":"/desktop/schatter-native-0.2.0-x86_64.AppImage","sha256":"ab","size":3}}}}}}"##
+        r##"{{"id":"{user}","name":"S","open":false,"version":"0.1.0","build":"abc","features":["act","msg2"],"limits":{{"content":4000,"meta":4096,"name":32,"channel_name":48,"avatar":262144,"avatar_side":1024,"upload":100000000,"upload_chunk":524288,"files_per_msg":10,"screen_mbit":8,"card":262144,"card_width":1536,"card_height":512,"cases":200,"items":640,"case_minutes":30,"cases_daily":4,"case_gift":10}},"member_invites":false,"icon":"aa","desktop":{{"version":"1.0.0"}},"native":{{"version":"0.2.0","linux":{{"url":"/desktop/schatter-native-0.2.0-x86_64.AppImage","sha256":"ab","size":3}}}}}}"##
     );
     let member = format!(
-        r##"{{"id":"{user}","name":"Mo","role":"mod","online":true,"muted_until":5,"groups":["g1"],"avatar":"aa"}}"##
+        r##"{{"id":"{user}","name":"Mo","role":"mod","online":true,"muted_until":5,"groups":["g1"],"avatar":"aa","card":"{user}","skin":{{"tier":4,"seed":4294967295,"heat":1000}}}}"##
     );
     let channel = r##"{"id":"c1","name":"general","kind":"text","position":1,"last_seq":4,"read_seq":2,"mentions":1,"topic":"t","can":["view","send"],"restricted":true}"##;
     let message = format!(
@@ -47,7 +47,7 @@ fn frames() -> Vec<String> {
     vec![
         format!(r##"{{"t":"challenge","v":1,"server":{server},"nonce":"abcd","sig":"{sig}"}}"##),
         format!(
-            r##"{{"t":"ready","me":{member},"server":{server},"channels":[{channel}],"members":[{member}],"voice":[{voice}],"prefs":{{"server":"all"}},"groups":[{{"id":"g1","name":"crew","color":"#112233"}}],"dms":[{{"channel":"d","peer":"{user}","last_seq":1,"read_seq":null}}],"blocked":["{user}"],"dm_open":true,"soundboard":{{"slots":{{"member":4,"mod":8,"admin":16}},"sounds":[{{"id":"s","name":"n","color":"#112233","role":"member","file":"f"}}]}},"file_key":"k","storage":{{"used":1,"quota":2}}}}"##
+            r##"{{"t":"ready","me":{member},"server":{server},"channels":[{channel}],"members":[{member}],"voice":[{voice}],"prefs":{{"server":"all"}},"groups":[{{"id":"g1","name":"crew","color":"#112233"}}],"dms":[{{"channel":"d","peer":"{user}","last_seq":1,"read_seq":null}}],"blocked":["{user}"],"dm_open":true,"soundboard":{{"slots":{{"member":4,"mod":8,"admin":16}},"sounds":[{{"id":"s","name":"n","color":"#112233","role":"member","file":"f"}}]}},"file_key":"k","storage":{{"used":1,"quota":2}},"cases":{{"n":2,"today":1,"ms":5,"worn":"00000000000000aa","items":[{{"id":"00000000000000aa","tier":0,"seed":7,"heat":12}}]}},"cases_group":"g1"}}"##
         ),
         r##"{"t":"error","code":"bad_request","message":"no","ref":"msg0000000000000001"}"##.into(),
         format!(r##"{{"t":"message","m":{message}}}"##),
@@ -123,6 +123,9 @@ fn frames() -> Vec<String> {
         r##"{"t":"eph_piece","id":"eph0000000000000001","file":0,"at":0,"data":"YWJj"}"##.into(),
         r##"{"t":"eph_ack","id":"eph0000000000000001"}"##.into(),
         r##"{"t":"eph_end","id":"eph0000000000000001","reason":"stalled"}"##.into(),
+        r##"{"t":"cases","cases":{"n":3,"today":1,"ms":60000,"worn":"00000000000000aa"},"gained":1,"by":"time"}"##.into(),
+        r##"{"t":"cases","cases":{"n":2,"today":1,"ms":60000,"worn":"00000000000000ab"},"add":{"id":"00000000000000ab","tier":2,"seed":4294967295,"heat":1000},"drop":"00000000000000aa"}"##.into(),
+        r##"{"t":"case_opened","item":{"id":"00000000000000aa","tier":4,"seed":123456,"heat":999}}"##.into(),
     ]
 }
 

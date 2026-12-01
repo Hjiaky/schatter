@@ -55,7 +55,6 @@ export default {
   'sidebar.banner.hide': 'Hide the server picture',
 
   // People in a voice channel.
-  'sidebar.occupant.adjustVolume': 'Adjust volume',
   'sidebar.occupant.mutedByModerator': 'Muted by a moderator',
   'sidebar.occupant.listenOnly': 'May not speak here',
   'sidebar.occupant.deafened': 'Deafened',
@@ -122,4 +121,8 @@ export default {
   'sidebar.app.reload': 'Reload',
   'sidebar.app.later': 'Later',
   'sidebar.app.closePanel': 'Close panel',
+
+  'sidebar.user.collection': 'Your collection',
+  'sidebar.user.collectionWaiting_one': 'Your collection: {count} case to open',
+  'sidebar.user.collectionWaiting_other': 'Your collection: {count} cases to open',
 } as const;

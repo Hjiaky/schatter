@@ -46,6 +46,18 @@ export interface Limits {
   /** Bytes all files of one ephemeral message may have together, and of one piece of them. */
   eph_files?: number;
   eph_piece?: number;
+  /** Bytes of the picture behind a card, and the most pixels it is wide and high (feature `card`). */
+  card?: number;
+  card_width?: number;
+  card_height?: number;
+  /** Unopened cases and items one member holds at most (feature `cases`). */
+  cases?: number;
+  items?: number;
+  /** Minutes of counted time in voice that give a case, and the cases a UTC day gives at most. */
+  case_minutes?: number;
+  cases_daily?: number;
+  /** Cases the owner gives with one action at most. */
+  case_gift?: number;
 }
 
 export interface DesktopPackage {
@@ -98,6 +110,40 @@ export interface Member {
   groups?: string[];
   /** Their picture: `/api/avatar/{avatar}`. */
   avatar?: string;
+  /** The picture they uploaded for the top of their card: `/api/avatar/{card}`. Shown rather than `skin` where both are there. */
+  card?: string;
+  /** The item they wear on their card. */
+  skin?: WornSkin;
+}
+
+/**
+ * What an item looks like follows from these three, in `skin.ts`. `tier` is a rank, 0 (the
+ * commonest) to 4: what a tier is called is the client's alone. `seed` is 32 bits, `heat` 0 to
+ * 1000 (per mille).
+ */
+export interface WornSkin {
+  tier: number;
+  seed: number;
+  heat: number;
+}
+
+/** An item out of a case. */
+export interface CaseItem extends WornSkin {
+  id: string;
+}
+
+/** What we have of cases; told to us alone. */
+export interface CaseState {
+  /** Unopened cases. */
+  n: number;
+  /** Cases earned on this UTC day, of `limits.cases_daily`. */
+  today: number;
+  /** Milliseconds counted towards the next case, as of the frame that said so. */
+  ms: number;
+  /** The id of the item we wear. */
+  worn?: string;
+  /** Our items, oldest first. */
+  items: CaseItem[];
 }
 
 /** A button of the server's soundboard. */
@@ -214,6 +260,10 @@ export type Action =
   | { k: 'server_update'; name?: string; invites_by?: 'mod' | 'member' }
   /** Tables (the relay of games) on or off: owner and admins, where the server lists `table_switch`. */
   | { k: 'tables'; on: boolean }
+  /** Cases on or off, and the group whose members earn them (`''`: none): the owner, where the server lists `cases_switch`. */
+  | { k: 'cases'; on?: boolean; group?: string }
+  /** The owner gives a member cases, at most `limits.case_gift` at once. */
+  | { k: 'case_gift'; user: string; n: number }
   /** `from` is where the file is now: folder and name as one string (`/maps/a.zip`). */
   | { k: 'file_move'; file: string; from: string; folder: string; name: string }
   | { k: 'file_delete'; file: string; name: string };
@@ -422,6 +472,14 @@ export type ClientMsg =
   | { t: 'active' }
   | { t: 'set_avatar'; data?: string }
   | { t: 'set_icon'; data?: string }
+  /** The picture behind the own card (feature `card`): base64 of a PNG, JPEG or GIF, or nothing to remove it. */
+  | { t: 'set_card'; data?: string }
+  /** Open one of our cases (feature `cases`). It says nothing else: the server rolls. */
+  | { t: 'case_open' }
+  /** Wear the item `id` of ours, or none. */
+  | { t: 'case_wear'; id?: string }
+  /** Throw the item `id` of ours away. */
+  | { t: 'case_drop'; id: string }
   | { t: 'sound_add'; name: string; color?: string; role: Role; data: string }
   | { t: 'sound_update'; id: string; name: string; color?: string; role: Role }
   | { t: 'sound_delete'; id: string }
@@ -461,6 +519,10 @@ export type ServerMsg =
       dm_open?: boolean;
       soundboard?: Soundboard;
       storage?: Storage;
+      /** What we have of cases, with every item. As the server sent it: read with `readCases` (`cases.ts`) before anything is used. */
+      cases?: unknown;
+      /** The group whose members earn cases. */
+      cases_group?: unknown;
     }
   | { t: 'error'; code: string; message: string; ref?: string }
   | { t: 'message'; m: Message }
@@ -506,7 +568,16 @@ export type ServerMsg =
   /** Who sits at a table this client asked to sit at, in the order they sat down; none: it is over. */
   | { t: 'table'; id: string; channel: string; users: string[] }
   /** What `from` sent to a table; `from` is the server's word, `data` base64. */
-  | { t: 'table_data'; id: string; from: string; data: string };
+  | { t: 'table_data'; id: string; from: string; data: string }
+  /**
+   * What we have of cases changed, told to all our devices: `cases` are the counts and what is worn now (no items),
+   * `add` an item that is new, `drop` the id of one that is gone; `gained` cases are new, `by` time in voice (`time`)
+   * or from the owner (`gift`). As the server sent it: read with `applyCases` (`cases.ts`). Our items come whole in
+   * `ready` only.
+   */
+  | { t: 'cases'; cases?: unknown; add?: unknown; drop?: unknown; gained?: unknown; by?: unknown }
+  /** What was in the case this connection asked to open; the `cases` frame after it puts the item with ours. As the server sent it. */
+  | { t: 'case_opened'; item?: unknown };
 
 /** Bytes in one message at a table, and people at one (`core/src/wire.rs`). */
 export const MAX_TABLE_DATA = 4096;

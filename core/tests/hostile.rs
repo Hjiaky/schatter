@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use schatter_core::voice::{Call, VoiceEvent};
-use schatter_core::wire::{Frame, Request};
+use schatter_core::wire::{Frame, MAX_ITEMS, Request};
 use schatter_core::{Closed, Error, Event, Identity, Options, Session};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
@@ -1092,4 +1092,247 @@ async fn a_huge_page_of_history_is_taken_in_soon() {
     assert_eq!(log.messages.len(), schatter_core::state::MAX_LOG);
     assert_eq!(log.messages.last().unwrap().seq, N - 1);
     assert!(log.more_before);
+}
+
+/// What a server says of cards and cases is its word alone, and it is
+/// held to what such things can be: an item outside its ranges, a picture
+/// that is no hash, a shelf that has no end or lists an item twice are
+/// not passed on. Changes are held against what was passed on before: an
+/// item added twice, one taken that is not there, wearing what is not
+/// held, and adding for ever past the most there can be. Nothing of it
+/// ends the session.
+#[tokio::test]
+async fn cards_and_cases_a_server_makes_up_are_not_passed_on() {
+    let other = me().id().to_owned();
+    let o = other.clone();
+    let options = server(move |mut ws| async move {
+        // The handshake as an honest server does it, up to the `ready`.
+        let key = me();
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof =
+            schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        let challenge = json!({"t": "challenge", "v": 1, "server": info(key.id()),
+                               "nonce": nonce, "sig": key.sign(&proof)});
+        say(&mut ws, challenge).await;
+        let user = hear(&mut ws).await["user"].as_str().unwrap().to_owned();
+        // The first `ready` already lies: about the member, about another
+        // one, and about the cases.
+        let mut first = ready(key.id(), &user);
+        first["me"]["card"] = json!("../../etc/passwd");
+        first["me"]["skin"] = json!({"tier": 5, "seed": 1, "heat": 10});
+        first["members"] = json!([
+            {"id": o, "name": "Mo", "role": "member", "card": "ab".repeat(32),
+             "skin": {"tier": 4, "seed": 4_294_967_295u32, "heat": 1000}},
+            {"id": user, "name": "x", "role": "member", "card": "AB".repeat(40),
+             "skin": {"tier": 0, "seed": 1, "heat": 1001}},
+        ]);
+        first["cases"] = json!({"n": 1, "worn": "nothere", "items": []});
+        first["cases_group"] = json!("g".repeat(100_000));
+        say(&mut ws, first).await;
+
+        let member = |skin: Value, card: Value| {
+            json!({"t": "member", "member": {"id": o, "name": "Mo", "role": "member",
+                   "skin": skin, "card": card}})
+        };
+        // Out of range: the member comes without it.
+        let far = json!({"tier": 99, "seed": 0, "heat": 0});
+        say(&mut ws, member(far, json!("xyz"))).await;
+        // Not what a skin is made of: the frame does not read.
+        for skin in [
+            json!({"tier": "rare", "seed": 0, "heat": 0}),
+            json!({"tier": -1, "seed": 0, "heat": 0}),
+            json!({"tier": 1, "seed": 4_294_967_296u64, "heat": 0}),
+            json!("shiny"),
+        ] {
+            say(&mut ws, member(skin, Value::Null)).await;
+        }
+        // As it should be.
+        let fine = json!({"tier": 1, "seed": 2, "heat": 3});
+        say(&mut ws, member(fine, json!("cd".repeat(32)))).await;
+
+        let item =
+            |id: &str, tier: u64, heat: u64| json!({"id": id, "tier": tier, "seed": 9, "heat": heat});
+        // The first `ready` was told of no cases, so nothing is held.
+        // Changes that cannot be: an item that is none, taking or wearing
+        // what is not held, more new cases than cases, a reason nobody
+        // knows, numbers that are none.
+        let one = json!({"n": 1});
+        for add in [
+            item("aa", 5, 0),
+            item("aa", 0, 1001),
+            item("", 0, 0),
+            item("<img src=x>", 0, 0),
+            json!("aa"),
+        ] {
+            say(&mut ws, json!({"t": "cases", "cases": one, "add": add})).await;
+        }
+        say(&mut ws, json!({"t": "cases", "cases": one, "drop": "aa"})).await;
+        say(&mut ws, json!({"t": "cases", "cases": one, "drop": 5})).await;
+        say(&mut ws, json!({"t": "cases", "cases": {"n": 1, "worn": "bb"}})).await;
+        say(&mut ws, json!({"t": "cases", "cases": {"n": -1}})).await;
+        say(&mut ws, json!({"t": "cases", "cases": one, "gained": 2})).await;
+        let by = "x".repeat(100_000);
+        say(&mut ws, json!({"t": "cases", "cases": one, "gained": 1, "by": by})).await;
+        // A list in a change, however long, is not what is held: it is
+        // not read, and wearing one of it is wearing what is not held.
+        let many: Vec<Value> = (0..100_000)
+            .map(|n| item(&format!("{n:016x}"), 0, 0))
+            .collect();
+        say(&mut ws, json!({"t": "cases", "cases": {"n": 1, "items": many}})).await;
+        let listed = json!({"n": 1, "worn": format!("{:016x}", 1)});
+        say(&mut ws, json!({"t": "cases", "cases": listed})).await;
+        // As it should be: a new item, worn at once.
+        let worn = |id: &str| json!({"n": 1, "worn": id});
+        let new = item("aa", 4, 1000);
+        say(&mut ws, json!({"t": "cases", "gained": 1, "by": "gift", "cases": worn("aa"), "add": new})).await;
+        // The same item again; taking what is worn; taking and adding the
+        // same id at once.
+        say(&mut ws, json!({"t": "cases", "cases": one, "add": item("aa", 0, 0)})).await;
+        say(&mut ws, json!({"t": "cases", "cases": worn("aa"), "drop": "aa"})).await;
+        say(&mut ws, json!({"t": "cases", "cases": one, "drop": "aa", "add": item("aa", 1, 1)})).await;
+        // One for another, as it should be.
+        say(&mut ws, json!({"t": "cases", "cases": worn("bb"), "drop": "aa", "add": item("bb", 0, 0)})).await;
+        // A server that adds for ever: up to the most there can be, and
+        // from there on nothing, until one goes.
+        for n in 1..MAX_ITEMS + 20 {
+            say(&mut ws, json!({"t": "cases", "cases": one, "add": item(&format!("i{n}"), 0, 0)})).await;
+        }
+        say(&mut ws, json!({"t": "cases", "cases": one, "drop": "bb", "add": item("cc", 0, 0)})).await;
+
+        // What was in a case nobody opened is the server's word like the
+        // rest; an item that cannot be is not passed on.
+        for item in [item("aa", 7, 0), item("aa", 0, 5000), json!({"id": "aa"})] {
+            say(&mut ws, json!({"t": "case_opened", "item": item})).await;
+        }
+        say(&mut ws, json!({"t": "case_opened", "item": item("aa", 3, 500)})).await;
+
+        // A later `ready` is mended like the first, and what was held
+        // before it is held no longer.
+        let mut again = ready(key.id(), &user);
+        again["me"]["skin"] = json!({"tier": 2, "seed": 1, "heat": 2000});
+        again["cases"] = json!({"n": 2, "items": [item("aa", 9, 0)]});
+        say(&mut ws, again).await;
+        say(&mut ws, json!({"t": "cases", "cases": worn("cc")})).await;
+        // One item more than there can be: no cases. As many as there can
+        // be: all of them, and then not one more.
+        let shelf = |n: usize| -> Vec<Value> {
+            (0..n).map(|n| item(&format!("{n:016x}"), 0, 0)).collect()
+        };
+        let last = format!("{:016x}", MAX_ITEMS - 1);
+        let mut over = ready(key.id(), &user);
+        over["cases"] = json!({"n": 1, "items": shelf(MAX_ITEMS + 1)});
+        say(&mut ws, over).await;
+        let mut full = ready(key.id(), &user);
+        full["cases"] = json!({"n": 1, "worn": last, "items": shelf(MAX_ITEMS)});
+        say(&mut ws, full).await;
+        say(&mut ws, json!({"t": "cases", "cases": one, "add": item("zz", 0, 0)})).await;
+        say(&mut ws, json!({"t": "cases", "cases": worn(&last), "drop": format!("{:016x}", 0)})).await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, first) = connect(&options).await.unwrap();
+    assert_eq!((first.me.card.clone(), first.me.skin), (None, None));
+    assert_eq!(first.members[0].card, Some("ab".repeat(32)));
+    let skin = first.members[0].skin.unwrap();
+    assert_eq!((skin.tier, skin.seed, skin.heat), (4, u32::MAX, 1000));
+    assert_eq!(
+        (first.members[1].card.clone(), first.members[1].skin),
+        (None, None)
+    );
+    assert_eq!(first.cases, None);
+    assert_eq!(first.cases_group, None);
+
+    let unreadable = async |session: &mut Session, n: usize| {
+        for at in 0..n {
+            match next(session).await {
+                Event::Unreadable(_) => {}
+                other => panic!("{at}: {other:?}"),
+            }
+        }
+    };
+    match next(&mut session).await {
+        Event::Frame(Frame::Member { member }) => {
+            assert_eq!(member.id, other);
+            assert_eq!((member.card, member.skin), (None, None));
+        }
+        other => panic!("{other:?}"),
+    }
+    unreadable(&mut session, 4).await;
+    match next(&mut session).await {
+        Event::Frame(Frame::Member { member }) => {
+            assert_eq!(member.card, Some("cd".repeat(32)));
+            let skin = member.skin.unwrap();
+            assert_eq!((skin.tier, skin.seed, skin.heat), (1, 2, 3));
+        }
+        other => panic!("{other:?}"),
+    }
+    unreadable(&mut session, 11).await;
+    // The next frame that is passed on, which has to be a `cases`: its
+    // worn item, what it adds and takes.
+    let change = async |session: &mut Session| match next(session).await {
+        Event::Frame(Frame::Cases {
+            cases, add, drop, ..
+        }) => (cases.worn, add.map(|i| i.id), drop),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(change(&mut session).await, (None, None, None));
+    unreadable(&mut session, 1).await;
+    match next(&mut session).await {
+        Event::Frame(Frame::Cases {
+            cases,
+            add,
+            drop,
+            gained,
+            by,
+        }) => {
+            assert_eq!((cases.n, gained, drop), (1, Some(1), None));
+            assert_eq!(cases.worn.as_deref(), Some("aa"));
+            let add = add.unwrap();
+            assert_eq!((add.id.as_str(), add.tier, add.heat), ("aa", 4, 1000));
+            assert_eq!(by.as_deref(), Some("gift"));
+        }
+        other => panic!("{other:?}"),
+    }
+    unreadable(&mut session, 3).await;
+    let id = |id: &str| Some(id.to_owned());
+    assert_eq!(change(&mut session).await, (id("bb"), id("bb"), id("aa")));
+    // One was held; the rest up to the most are taken, and not one more.
+    for n in 1..MAX_ITEMS {
+        assert_eq!(change(&mut session).await.1, Some(format!("i{n}")));
+    }
+    unreadable(&mut session, 20).await;
+    assert_eq!(change(&mut session).await, (None, id("cc"), id("bb")));
+    unreadable(&mut session, 3).await;
+    match next(&mut session).await {
+        Event::Frame(Frame::CaseOpened { item }) => {
+            assert_eq!((item.id.as_str(), item.tier, item.heat), ("aa", 3, 500));
+        }
+        other => panic!("{other:?}"),
+    }
+    match next(&mut session).await {
+        Event::Frame(Frame::Ready(ready)) => {
+            assert_eq!((ready.me.skin, ready.cases.clone()), (None, None));
+        }
+        other => panic!("{other:?}"),
+    }
+    unreadable(&mut session, 1).await;
+    match next(&mut session).await {
+        Event::Frame(Frame::Ready(ready)) => assert_eq!(ready.cases, None),
+        other => panic!("{other:?}"),
+    }
+    let last = format!("{:016x}", MAX_ITEMS - 1);
+    match next(&mut session).await {
+        Event::Frame(Frame::Ready(ready)) => {
+            let cases = ready.cases.clone().unwrap();
+            assert_eq!(cases.items.len(), MAX_ITEMS);
+            assert_eq!(cases.worn, Some(last.clone()));
+        }
+        other => panic!("{other:?}"),
+    }
+    unreadable(&mut session, 1).await;
+    assert_eq!(
+        change(&mut session).await,
+        (Some(last), None, id(&format!("{:016x}", 0)))
+    );
 }

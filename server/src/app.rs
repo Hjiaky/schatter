@@ -312,6 +312,18 @@ impl FileKey {
     }
 }
 
+/// What a `cases` frame is about, apart from the counts every one carries.
+pub enum CaseChange {
+    /// What is worn, and nothing else.
+    Worn,
+    /// So many cases are new, by `time` or as a `gift`.
+    Gained(u32, &'static str),
+    /// An item came out of a case.
+    Add(crate::proto::Item),
+    /// The item of this id was thrown away.
+    Drop(String),
+}
+
 pub struct App {
     pub cfg: Config,
     pub db: Db,
@@ -341,6 +353,10 @@ pub struct App {
     /// operator keeps them off (`--no-tables`).
     tables_on: AtomicBool,
     tables: Mutex<Tables>,
+    /// Whether cases are on: the owner's setting in the database.
+    cases_on: AtomicBool,
+    /// Whose time in voice was counting at the last look (`cases.rs`).
+    case_counter: Mutex<crate::cases::Counter>,
     next_session: AtomicU64,
     next_voice: AtomicU64,
 }
@@ -375,6 +391,7 @@ impl App {
         let icon = db.meta("icon").ok().flatten();
         let tables_on =
             !cfg.no_tables && db.meta(TABLES_SETTING).ok().flatten().as_deref() == Some("on");
+        let cases_on = db.meta(crate::cases::SETTING).ok().flatten().as_deref() != Some("off");
         let desktop = crate::desktop::scan(&cfg.data_dir.join("desktop"));
         let native =
             crate::desktop::scan_kind(&cfg.data_dir.join("desktop"), crate::desktop::Kind::Native);
@@ -404,6 +421,8 @@ impl App {
             budgets: Mutex::new(HashMap::new()),
             tables_on: AtomicBool::new(tables_on),
             tables: Mutex::new(Tables::default()),
+            cases_on: AtomicBool::new(cases_on),
+            case_counter: Mutex::new(crate::cases::Counter::default()),
             next_session: AtomicU64::new(1),
             next_voice: AtomicU64::new(1),
         }
@@ -450,6 +469,7 @@ impl App {
 
     pub fn server_info(&self) -> ServerInfo {
         let tables_on = self.tables_on();
+        let cases_on = self.cases_on();
         let hub = self.hub();
         ServerInfo {
             id: self.key.id().to_owned(),
@@ -466,6 +486,7 @@ impl App {
                 .filter(|f| match *f {
                     "table" => tables_on,
                     "table_switch" => !self.cfg.no_tables,
+                    "cases" => cases_on,
                     _ => true,
                 })
                 .filter(|f| self.cfg.lists(f))
@@ -1516,6 +1537,123 @@ impl App {
         self.broadcast(&ServerMsg::Server {
             server: self.server_info(),
         });
+    }
+
+    // ----------------------------------------------------------- cases
+
+    pub fn cases_on(&self) -> bool {
+        self.cases_on.load(Ordering::Relaxed)
+    }
+
+    /// Cases were switched on or off (the setting is already written).
+    /// Everyone is told what the server can do now. What people hold and
+    /// wear stays as it is.
+    pub fn cases_switched(&self, on: bool) {
+        self.cases_on.store(on, Ordering::Relaxed);
+        self.broadcast(&ServerMsg::Server {
+            server: self.server_info(),
+        });
+    }
+
+    /// The group whose members earn cases, if the owner named one and it
+    /// is still there.
+    pub fn cases_group(&self) -> Result<Option<String>> {
+        let Some(group) = self.db.meta(crate::cases::GROUP_SETTING)? else {
+            return Ok(None);
+        };
+        let there = self.db.groups()?.iter().any(|g| g.id == group);
+        Ok(there.then_some(group))
+    }
+
+    /// Whose time in voice counts towards a case right now: cases are on,
+    /// the member is in the group that earns them, and in a voice channel
+    /// in the company [`crate::cases::counting`] asks for. All of it as
+    /// the database and the server's own list of who is in voice say it
+    /// now; a client says nothing about it.
+    fn cases_counting(&self) -> HashSet<String> {
+        if !self.cases_on() {
+            return HashSet::new();
+        }
+        let Ok(Some(group)) = self.cases_group() else {
+            return HashSet::new();
+        };
+        // One entry per member: a member is in one voice channel at most,
+        // from however many connections they are here.
+        let voice: Vec<(String, String)> = self
+            .hub()
+            .voice
+            .iter()
+            .map(|(user, p)| (user.clone(), p.channel.clone()))
+            .collect();
+        let mut counting =
+            crate::cases::counting(voice.iter().map(|(u, c)| (u.as_str(), c.as_str())));
+        counting.retain(|user| {
+            self.db
+                .user(user)
+                .ok()
+                .flatten()
+                .is_some_and(|m| m.groups.contains(&group))
+        });
+        counting
+    }
+
+    /// One look at who is in voice: `elapsed` since the last look is
+    /// counted for whoever was counting then and still is, on the UTC day
+    /// of `now_ms`. Whoever that gives a case is told, and nobody else.
+    ///
+    /// Called in turn with the requests ([`App::turn`]), every
+    /// [`crate::cases::TICK`] by the server itself. Time is an argument so
+    /// that a test can let half an hour pass; nothing a client or an
+    /// operator can reach calls this.
+    pub fn cases_tick(&self, elapsed: Duration, now_ms: i64) {
+        let now = self.cases_counting();
+        let counted = self
+            .case_counter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .step(now);
+        let add = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
+        if add == 0 {
+            return;
+        }
+        let day = now_ms.div_euclid(86_400_000);
+        for user in counted {
+            match self.db.count_case_time(&user, day, add) {
+                Ok(0) => {}
+                Ok(gained) => self.tell_cases(&user, day, CaseChange::Gained(gained, "time")),
+                Err(e) => tracing::error!("counting time in voice: {e:#}"),
+            }
+        }
+    }
+
+    /// Tells `user`, on all their devices and nobody else, what changed
+    /// in what they have of cases. The frame is small whatever they hold:
+    /// the items themselves travel in `ready` only.
+    pub fn tell_cases(&self, user: &str, day: i64, change: CaseChange) {
+        let cases = match self.db.case_counts(user, day) {
+            Ok(cases) => cases,
+            Err(e) => {
+                tracing::error!("reading the cases of a member: {e:#}");
+                return;
+            }
+        };
+        let (mut add, mut drop, mut gained, mut by) = (None, None, None, None);
+        match change {
+            CaseChange::Worn => {}
+            CaseChange::Gained(n, from) => (gained, by) = (Some(n), Some(from)),
+            CaseChange::Add(item) => add = Some(item),
+            CaseChange::Drop(id) => drop = Some(id),
+        }
+        self.send_to_user(
+            user,
+            &ServerMsg::Cases {
+                cases,
+                add,
+                drop,
+                gained,
+                by,
+            },
+        );
     }
 
     pub fn shutdown(&self) {

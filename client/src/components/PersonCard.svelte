@@ -1,0 +1,627 @@
+<script lang="ts">
+  // The one card and the one menu of a person, for the whole app: opened through
+  // `use:person` (lib/people.svelte.ts) from wherever someone is shown, and standing next to
+  // that place, inside the window. The card holds what one does often; the menu, a right
+  // click or the card's last button away, holds the rest.
+  // docs/design/identity.md, section 9.2.
+  import { untrack } from 'svelte';
+  import { app } from '../lib/app.svelte';
+  import { formatNumber, t, tn, type Key } from '../lib/i18n.svelte';
+  import { cardLook } from '../lib/look';
+  import { people } from '../lib/people.svelte';
+  import { MAX_POKE_LEN, rankOf, type Role } from '../lib/protocol';
+  import { MAX_VOLUME } from '../lib/settings.svelte';
+  import { ONE_DECIMAL, copyText, formatBytes, formatDay, formatSpan, settle, shortId } from '../lib/util';
+  import Icon from './Icon.svelte';
+  import UserCard from './UserCard.svelte';
+
+  const ROLE_LABEL: Record<Role, Key> = {
+    owner: 'people.role.owner',
+    admin: 'people.role.admin',
+    mod: 'people.role.mod',
+    member: 'people.role.member',
+  };
+  const voice = app.voice;
+
+  const card = $derived(people.card);
+  const menu = $derived(people.menu);
+
+  let cardBox = $state<HTMLDivElement>();
+  let menuBox = $state<HTMLDivElement>();
+  let moreButton = $state<HTMLButtonElement>();
+  let cardAt = $state({ left: 0, top: 0 });
+  let menuAt = $state({ left: 0, top: 0 });
+
+  /** The line of the poke being written, while its field is open. */
+  let pokeText = $state<string | null>(null);
+  let copied = $state(false);
+  /** The menu shows how they are connected. */
+  let details = $state(false);
+  let now = $state(Date.now());
+
+  // --- the card -----------------------------------------------------------
+
+  const member = $derived(card?.conn.members[card.id]);
+  const self = $derived(!!card && card.id === card.conn.me?.id);
+  const inVoice = $derived(card ? card.conn.voice[card.id] : undefined);
+  /** We are in the call they are in: their volume is ours to set, and we know when they speak. */
+  const together = $derived(!!card && !!inVoice?.channel && voice.isIn(card.conn, inVoice.channel) && voice.status !== 'failed');
+  const speaking = $derived(together && !!card && !!voice.speaking[card.id]);
+
+  // What the card says of when they were last active is asked for once, for a card that was
+  // asked for; one that only passes by costs the server nothing. What is known from an
+  // earlier look is old, and is not shown.
+  let asked = $state.raw<{ anchor: HTMLElement; id: string; before: unknown } | null>(null);
+  $effect(() => {
+    const c = card;
+    if (!c?.pinned || !c.conn.has('presence') || !untrack(() => c.conn.members[c.id]?.online)) {
+      asked = null;
+      return;
+    }
+    if (untrack(() => asked?.anchor === c.anchor && asked.id === c.id)) return;
+    // The answer takes the place of what was known; until it does, nothing is of now.
+    asked = { anchor: c.anchor, id: c.id, before: untrack(() => c.conn.presence[c.id]) };
+    now = Date.now();
+    c.conn.loadPresence(c.id);
+  });
+  const fresh = $derived(!!card && !!asked && asked.id === card.id && card.conn.presence[card.id] !== asked.before);
+
+  const status = $derived.by((): { text: string; live: boolean } => {
+    if (!card) return { text: '', live: false };
+    const { conn, id } = card;
+    if (inVoice?.channel) {
+      const channel = conn.channel(inVoice.channel)?.name;
+      if (!channel) return { text: t('people.status.voice'), live: true };
+      if (inVoice.screen) return { text: t('people.status.sharing', { channel }), live: true };
+      if (speaking) return { text: t('people.status.speaking', { channel }), live: true };
+      return { text: t('people.status.inVoice', { channel }), live: true };
+    }
+    if (!member) return { text: t('people.status.gone'), live: false };
+    if (!member.online) return { text: t('people.status.notConnected'), live: false };
+    const p = fresh ? conn.presence[id] : undefined;
+    const idle = p?.active_at ? now - p.active_at : 0;
+    return { text: idle >= 60_000 ? t('people.status.idle', { time: formatSpan(idle) }) : t('people.status.online'), live: false };
+  });
+
+  // --- the menu -----------------------------------------------------------
+
+  const about = $derived(menu?.conn.members[menu.id]);
+  const aboutSelf = $derived(!!menu && menu.id === menu.conn.me?.id);
+  const timedOut = $derived((about?.muted_until ?? 0) > now);
+
+  // While the menu shows how someone is connected, that is asked for anew every few seconds,
+  // and the clock the durations are counted from ticks.
+  // ponytail: asked, not told. A request every four seconds for as long as the details stay
+  // open, whether or not anything changed; one menu is open at a time, so that is what one
+  // window costs the server. The way up is for the server to send `presence` again to
+  // whoever asked, when it changes, and for this to ask once.
+  $effect(() => {
+    const m = menu;
+    if (!m || !details || !m.conn.has('presence')) return;
+    const ask = () => {
+      now = Date.now();
+      m.conn.loadPresence(m.id);
+    };
+    ask();
+    const timer = setInterval(ask, 4000);
+    return () => clearInterval(timer);
+  });
+  const percent = (share: number | undefined) => (share === undefined ? '–' : `${formatNumber(share * 100, ONE_DECIMAL)} %`);
+
+  // A new card or a new menu starts as it is at rest.
+  $effect(() => {
+    void card?.anchor;
+    void card?.id;
+    pokeText = null;
+  });
+  $effect(() => {
+    void menu;
+    copied = false;
+    details = false;
+    now = Date.now();
+  });
+
+  // Nothing stays open over a dialog, or once its server is gone or no longer answers.
+  $effect(() => {
+    const conn = menu?.conn ?? card?.conn;
+    if (!conn) return;
+    if (app.dialog || conn.status !== 'ready' || !app.servers.includes(conn)) people.close();
+  });
+
+  // --- where they stand -----------------------------------------------------
+
+  const EDGE = 8;
+  const fit = (at: number, size: number, room: number) => Math.max(EDGE, Math.min(at, room - size - EDGE));
+
+  // Beside its person where there is room, to the right first; else under them, or above.
+  // Fixed to the window and never past its sides, and it follows its person when the page
+  // scrolls or the window changes.
+  function placeCard() {
+    if (!card || !cardBox) return;
+    if (!card.anchor.isConnected) return;
+    const a = card.anchor.getBoundingClientRect();
+    const b = cardBox.getBoundingClientRect();
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    let left = a.left;
+    let top = a.top;
+    if (a.right + EDGE + b.width + EDGE <= w) left = a.right + EDGE;
+    else if (a.left - EDGE - b.width - EDGE >= 0) left = a.left - EDGE - b.width;
+    else top = a.bottom + EDGE + b.height + EDGE > h && a.top - EDGE - b.height >= EDGE ? a.top - EDGE - b.height : a.bottom + EDGE;
+    cardAt = { left: fit(left, b.width, w), top: fit(top, b.height, h) };
+  }
+
+  function placeMenu() {
+    if (!menu || !menuBox) return;
+    const b = menuBox.getBoundingClientRect();
+    let left: number;
+    let top: number;
+    if (menu.at) {
+      left = menu.at.x;
+      top = menu.at.y;
+    } else if (menu.anchor.isConnected) {
+      const a = menu.anchor.getBoundingClientRect();
+      left = a.left;
+      top = a.bottom + EDGE + b.height + EDGE > window.innerHeight && a.top - EDGE - b.height >= EDGE ? a.top - EDGE - b.height : a.bottom + EDGE;
+    } else return;
+    menuAt = { left: fit(left, b.width, window.innerWidth), top: fit(top, b.height, window.innerHeight) };
+  }
+
+  // A card grows and shrinks (a field for a poke, a slider); a menu too (the details).
+  $effect(() => {
+    void card;
+    if (!cardBox) return;
+    placeCard();
+    const watch = new ResizeObserver(placeCard);
+    watch.observe(cardBox);
+    return () => watch.disconnect();
+  });
+  $effect(() => {
+    void menu;
+    if (!menuBox) return;
+    placeMenu();
+    const watch = new ResizeObserver(placeMenu);
+    watch.observe(menuBox);
+    return () => watch.disconnect();
+  });
+
+  // --- focus, and putting them away ----------------------------------------
+
+  // A card that was asked for takes the focus, so that the keyboard is in it; a menu's first
+  // entry does. Both give it back to where they were opened.
+  $effect(() => {
+    if (card?.pinned && cardBox && !cardBox.contains(document.activeElement) && !menu) cardBox.focus({ preventScroll: true });
+  });
+  $effect(() => {
+    if (menu && menuBox) entries()[0]?.focus({ preventScroll: true });
+  });
+  const entries = () => [...(menuBox?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)') ?? [])];
+
+  function back(to: HTMLElement | null | undefined) {
+    if (to?.isConnected) to.focus({ preventScroll: true });
+  }
+
+  function onDown(e: PointerEvent) {
+    const target = e.target as Node;
+    const inMenu = !!menuBox?.contains(target);
+    const inCard = !!cardBox?.contains(target);
+    // A press on the button of a popover is left to the button: its click closes it.
+    if (menu && !inMenu && !(menu.fromCard && moreButton?.contains(target))) people.closeMenu();
+    if (!card || inMenu) return;
+    if (inCard) people.pin();
+    else if (!card.anchor.contains(target)) people.close();
+  }
+
+  // Escape puts the menu away first, then the card, and nothing behind them.
+  function onKey(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || (!menu && !card)) return;
+    e.stopPropagation();
+    e.preventDefault();
+    if (menu) {
+      const to = menu.fromCard ? moreButton : menu.anchor;
+      people.closeMenu();
+      back(to);
+      return;
+    }
+    const to = card?.pinned || cardBox?.contains(document.activeElement) ? card?.anchor : null;
+    people.close();
+    back(to);
+  }
+
+  // The arrow keys walk a menu, as they do anywhere.
+  function onMenuKey(e: KeyboardEvent) {
+    const step = { ArrowDown: 1, ArrowUp: -1, Home: 0, End: 0 }[e.key];
+    if (step === undefined) return;
+    const list = entries();
+    if (!list.length) return;
+    e.preventDefault();
+    const at = list.indexOf(document.activeElement as HTMLElement);
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? list.length - 1 : (at + step + list.length) % list.length;
+    list[next].focus();
+  }
+
+  // --- what they do ---------------------------------------------------------
+
+  /** Acts, then closes everything: what is acted on is still there to be read while it does. */
+  function act(run: () => void) {
+    run();
+    people.close();
+  }
+
+  function message() {
+    if (!card) return;
+    const { conn, id } = card;
+    act(() => {
+      if (app.active !== conn) app.selectServer(conn.base);
+      conn.openDm(id);
+      app.drawer = 'none';
+    });
+  }
+
+  function poke() {
+    if (!card) return;
+    const { conn, id } = card;
+    const text = pokeText ?? '';
+    act(() => conn.poke(id, text));
+  }
+
+  function toggleMore() {
+    if (!card || !moreButton) return;
+    if (menu?.fromCard) people.closeMenu();
+    else people.openMenu(card, moreButton, null, true);
+  }
+
+  function showCard() {
+    if (!menu) return;
+    const { conn, id, anchor } = menu;
+    people.toggle({ conn, id }, anchor);
+  }
+
+  async function copyId(id: string) {
+    copied = await copyText(id);
+  }
+
+  function setRole(role: Role) {
+    if (!menu) return;
+    const { conn, id } = menu;
+    act(() => conn.setRole(id, role));
+  }
+
+  function moderate(action: 'timeout' | 'kick' | 'ban') {
+    if (!menu) return;
+    const { conn, id } = menu;
+    act(() => (app.dialog = { kind: 'moderate', conn, user: id, action }));
+  }
+</script>
+
+<svelte:window
+  onpointerdowncapture={onDown}
+  onkeydowncapture={onKey}
+  onscrollcapture={() => {
+    placeCard();
+    if (!menu?.at) placeMenu();
+  }}
+  onresize={() => {
+    placeCard();
+    placeMenu();
+  }}
+/>
+
+{#if card}
+  {@const conn = card.conn}
+  {@const id = card.id}
+  {@const name = conn.memberName(id)}
+  {@const look = cardLook(id, conn.skinOf(id))}
+  <div
+    class="card"
+    role="dialog"
+    aria-label={t('people.card.label', { name })}
+    tabindex="-1"
+    data-testid="person-card"
+    data-user={id}
+    bind:this={cardBox}
+    style:left="{cardAt.left}px"
+    style:top="{cardAt.top}px"
+    onpointerenter={() => people.stay()}
+    onpointerleave={(e) => e.pointerType === 'mouse' && people.leave()}
+    onfocusin={() => people.pin()}
+  >
+    <UserCard
+      {id}
+      name={self ? t('people.nameYou', { name }) : name}
+      key={shortId(id)}
+      fullKey={id}
+      src={conn.avatarOf(id)}
+      background={conn.cardOf(id)}
+      seed={look.seed}
+      tier={look.tier}
+      heat={look.heat}
+      role={member && (member.muted_until ?? 0) > now ? t('people.timedOut') : member && member.role !== 'member' ? t(ROLE_LABEL[member.role]) : undefined}
+      groups={conn.groups.filter((g) => member?.groups?.includes(g.id))}
+      status={status.text}
+      live={status.live}
+      {speaking}
+      away={!!member && !member.online}
+    >
+      {#snippet actions()}
+        {#if self}
+          <button class="btn" data-testid="card-profile" onclick={() => act(() => (app.dialog = { kind: 'settings', tab: 'profile' }))}>
+            {t('people.editProfile')}
+          </button>
+          {#if conn.has('cases_switch')}
+            <button class="btn" data-testid="card-collection" onclick={() => act(() => app.openCollection(conn))}>
+              {t('people.collection')}
+              {#if conn.casesOn && conn.cases.n > 0}
+                <span class="count" aria-label={tn('cases.waiting', conn.cases.n)}>{conn.cases.n}</span>
+              {/if}
+            </button>
+          {/if}
+        {:else}
+          {#if member && conn.has('dm')}
+            <button class="btn primary" data-testid="member-message" onclick={message}>{t('people.message')}</button>
+          {/if}
+          {#if member?.online && conn.has('poke')}
+            <button class="btn" data-testid="member-poke" aria-expanded={pokeText !== null} onclick={() => (pokeText = pokeText === null ? '' : null)}>
+              {t('people.poke')}
+            </button>
+          {/if}
+        {/if}
+        <button
+          class="icon-btn more"
+          data-testid="member-menu"
+          aria-label={t('people.more', { name })}
+          title={t('people.more', { name })}
+          aria-haspopup="menu"
+          aria-expanded={!!menu?.fromCard}
+          bind:this={moreButton}
+          onclick={toggleMore}
+        >
+          <Icon name="more" />
+        </button>
+      {/snippet}
+      {#snippet extra()}
+        {#if pokeText !== null && !self}
+          <form
+            class="poke"
+            onsubmit={(e) => {
+              e.preventDefault();
+              poke();
+            }}
+          >
+            <!-- svelte-ignore a11y_autofocus -->
+            <input
+              class="input"
+              data-testid="poke-text"
+              maxlength={MAX_POKE_LEN}
+              placeholder={t('people.poke.placeholder')}
+              aria-label={t('people.poke.placeholder')}
+              autofocus
+              bind:value={pokeText}
+            />
+            <button class="btn primary" data-testid="poke-send">{t('people.poke.send')}</button>
+          </form>
+        {/if}
+        {#if together && !self}
+          <label class="field" data-testid="voice-volume">
+            <span class="label">
+              {t('sidebar.volume.label', { name, percent: Math.round(app.settings.volumeOf(id) * 100) })}
+            </span>
+            <input
+              type="range"
+              min="0"
+              max={MAX_VOLUME * 100}
+              step="5"
+              value={Math.round(app.settings.volumeOf(id) * 100)}
+              oninput={(e) => voice.setUserVolume(id, Number(e.currentTarget.value) / 100)}
+            />
+          </label>
+        {/if}
+      {/snippet}
+    </UserCard>
+  </div>
+{/if}
+
+{#if menu}
+  {@const conn = menu.conn}
+  {@const id = menu.id}
+  {@const myRank = conn.me ? rankOf(conn.me.role) : 0}
+  {@const isOwner = conn.me?.role === 'owner'}
+  <div
+    class="popover menu scroll"
+    role="menu"
+    tabindex="-1"
+    aria-label={t('people.more', { name: conn.memberName(id) })}
+    data-testid="person-menu"
+    data-user={id}
+    bind:this={menuBox}
+    style:left="{menuAt.left}px"
+    style:top="{menuAt.top}px"
+    onkeydown={onMenuKey}
+  >
+    {#if !menu.fromCard && !card}
+      <button class="menu-item" role="menuitem" data-testid="member-card" onclick={showCard}>{t('people.showCard')}</button>
+    {/if}
+    <button class="menu-item" role="menuitem" data-testid="member-copy-id" onclick={() => copyId(id)}>
+      {copied ? t('common.copied') : t('people.copyIdentity')}
+    </button>
+    {#if about && conn.has('presence')}
+      <button class="menu-item" role="menuitem" data-testid="presence-details" aria-expanded={details} onclick={() => (details = !details)}>
+        {t('people.connection')}
+      </button>
+      {#if details && conn.presence[id]}
+        {@const p = conn.presence[id]}
+        {@const idle = now - (p.active_at ?? now)}
+        <dl class="facts" data-testid="presence">
+          {#if p.online_since}
+            <dt>{t('people.connectedFor')}</dt>
+            <dd data-testid="presence-online">{formatSpan(now - p.online_since)}</dd>
+            <dt>{t('people.idleFor')}</dt>
+            <dd>{idle < 60_000 ? t('people.activeNow') : formatSpan(idle)}</dd>
+          {:else}
+            <dt>{t('people.connected')}</dt>
+            <dd>{t('people.notConnected')}</dd>
+          {/if}
+          <dt>{t('people.memberSince')}</dt>
+          <dd>{formatDay(p.joined_at)}</dd>
+          {#if p.online_since}
+            <dt>{t('people.devices')}</dt>
+            <dd>{p.devices}</dd>
+          {/if}
+          {#if p.voice}
+            <dt>{t('people.inVoiceFor')}</dt>
+            <dd>{formatSpan(now - p.voice.since)}</dd>
+            <dt>{t('people.ping')}</dt>
+            <dd>{p.voice.rtt === undefined ? '–' : `${Math.round(p.voice.rtt)} ms`}</dd>
+            <dt>{t('people.lossUp')}</dt>
+            <dd>{percent(p.voice.loss_up)}</dd>
+            <dt>{t('people.lossDown')}</dt>
+            <dd>{percent(p.voice.loss_down)}</dd>
+            <dt>{t('people.sending')}</dt>
+            <dd>{formatBytes(p.voice.rate_up)}/s</dd>
+            <dt>{t('people.receiving')}</dt>
+            <dd>{formatBytes(p.voice.rate_down)}/s</dd>
+            <dt>{t('people.sentInAll')}</dt>
+            <dd>{formatBytes(p.voice.bytes_up)}</dd>
+            <dt>{t('people.receivedInAll')}</dt>
+            <dd>{formatBytes(p.voice.bytes_down)}</dd>
+          {/if}
+        </dl>
+      {/if}
+    {/if}
+    {#if about}
+      {#if conn.has('dm') && !aboutSelf}
+        {@const blocked = conn.blocked.includes(id)}
+        <button class="menu-item" role="menuitem" data-testid="member-block" onclick={() => act(() => conn.block(id, !blocked))}>
+          {blocked ? t('people.unblock') : t('people.block')}
+        </button>
+      {/if}
+      {#if isOwner && !aboutSelf && about.role !== 'admin'}
+        <button class="menu-item" role="menuitem" data-testid="make-admin" onclick={() => setRole('admin')}>
+          {t('people.makeAdmin')}
+        </button>
+      {:else if isOwner && !aboutSelf && about.role === 'admin'}
+        <button class="menu-item" role="menuitem" data-testid="remove-admin" onclick={() => setRole('member')}>
+          {t('people.removeAdmin')}
+        </button>
+      {/if}
+      {#if conn.has('mod') && conn.canManage && !aboutSelf && rankOf(about.role) < myRank}
+        {#if about.role === 'member'}
+          <button class="menu-item" role="menuitem" data-testid="make-mod" onclick={() => setRole('mod')}>
+            {t('people.makeMod')}
+          </button>
+        {:else if about.role === 'mod'}
+          <button class="menu-item" role="menuitem" data-testid="remove-mod" onclick={() => setRole('member')}>
+            {t('people.removeMod')}
+          </button>
+        {/if}
+      {/if}
+      {#if conn.canManage && conn.groups.length > 0}
+        <p class="label groups-head">{t('people.groups')}</p>
+        {#each conn.groups as g (g.id)}
+          <label class="menu-item check">
+            <input
+              type="checkbox"
+              data-testid="member-group-{g.name}"
+              checked={about.groups?.includes(g.id)}
+              onchange={(e) => {
+                conn.setGroupMember(g.id, id, e.currentTarget.checked);
+                settle(e.currentTarget, () => conn.members[id]?.groups?.includes(g.id) ?? false);
+              }}
+            />
+            <span class="truncate">{g.name}</span>
+          </label>
+        {/each}
+      {/if}
+      {#if conn.canSwitchCases && conn.casesOn}
+        <button class="menu-item" role="menuitem" data-testid="member-gift" onclick={() => act(() => (app.dialog = { kind: 'gift-cases', conn, user: id }))}>
+          {t('people.giveCases')}
+        </button>
+      {/if}
+      {#if conn.outranks(id)}
+        {@const theirs = conn.voice[id]}
+        {#if theirs}
+          <button class="menu-item" role="menuitem" data-testid="mod-voice-mute" onclick={() => act(() => conn.voiceMute(id, !theirs.gagged))}>
+            {theirs.gagged ? t('people.voiceUnmute') : t('people.voiceMute')}
+          </button>
+          <button class="menu-item" role="menuitem" data-testid="mod-voice-kick" onclick={() => act(() => conn.voiceKick(id))}>
+            {t('people.voiceKick')}
+          </button>
+        {/if}
+        {#if timedOut}
+          <button class="menu-item" role="menuitem" data-testid="mod-end-timeout" onclick={() => act(() => conn.timeout(id, null))}>
+            {t('people.endTimeout')}
+          </button>
+        {:else}
+          <button class="menu-item" role="menuitem" data-testid="mod-timeout" onclick={() => moderate('timeout')}>
+            {t('people.timeOut')}
+          </button>
+        {/if}
+        <button class="menu-item danger" role="menuitem" data-testid="mod-kick" onclick={() => moderate('kick')}>
+          {t('people.kick')}
+        </button>
+        <button class="menu-item danger" role="menuitem" data-testid="mod-ban" onclick={() => moderate('ban')}>
+          {t('people.ban')}
+        </button>
+      {/if}
+    {/if}
+  </div>
+{/if}
+
+<style>
+  .card {
+    position: fixed;
+    z-index: var(--z-float);
+    border-radius: var(--radius);
+    animation: settle var(--dur) var(--ease);
+  }
+
+  .card:focus {
+    outline: none;
+  }
+
+  .more {
+    margin-left: auto;
+  }
+
+  .poke {
+    display: flex;
+    gap: var(--s2);
+  }
+
+  .poke .input {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .field input {
+    width: 100%;
+    accent-color: var(--accent);
+  }
+
+  .menu {
+    position: fixed;
+    max-width: min(288px, calc(100vw - 2 * var(--s2)));
+    max-height: calc(100dvh - 2 * var(--s2));
+  }
+
+  .groups-head {
+    padding: var(--s2) var(--s3) 0;
+  }
+
+  .facts {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 2px var(--s3);
+    margin: 0;
+    padding: var(--s1) var(--s3) var(--s2);
+    font-size: var(--fs-s);
+    color: var(--text-2);
+  }
+
+  .facts dd {
+    margin: 0;
+    text-align: right;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+  }
+</style>

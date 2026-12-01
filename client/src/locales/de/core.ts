@@ -44,6 +44,9 @@ const de: Record<keyof typeof en, string> = {
   'core.picture.notPrepared': 'Das Bild konnte nicht aufbereitet werden.',
   'core.picture.tooLarge': 'Das Bild ist zu groß: höchstens {size} KB.',
   'core.picture.notRead': 'Das Bild konnte nicht gelesen werden.',
+  'core.card.gifShape':
+    'Ein GIF wird gesendet, wie es ist, und muss deshalb von sich aus passen: höchstens {width} mal {height} Pixel und zwei- bis viermal so breit wie hoch.',
+  'core.card.shape': 'Dieses Bild ist zu klein, um ein breites Band daraus zu machen.',
 
   // Identity files
   'core.identity.notFile': 'Das ist keine Schatter-Identitätsdatei.',

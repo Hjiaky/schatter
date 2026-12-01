@@ -5,6 +5,9 @@
   import Icon, { iconNames } from '../components/Icon.svelte';
   import Term from '../components/Term.svelte';
   import UserCard from '../components/UserCard.svelte';
+  import SkinBand from '../components/SkinBand.svelte';
+  import { FINISHES, METAL_SHEET, ODDS, TIERS, metalPiece, metalSheet, skinOf, type Tier } from '../lib/skin';
+  import Unbox from './Unbox.svelte';
   import { THEMES } from '../lib/themes';
 
   // /#specimen=<theme id> opens in that theme, for e2e/specimen.mjs.
@@ -38,6 +41,14 @@
   const dusk = scene('#3d4a5c', '#2c3646', '#1f2733', '#e9b872');
   const marsh = scene('#70806a', '#4f5f4c', '#394638', '#e7e2d7');
   let menuFor = $state(false);
+  /** Seeds that work out to a finish of a tier: the first few there are. */
+  const samples = (tier: Tier, finish: string, count: number) => {
+    const out: string[] = [];
+    for (let n = 0; out.length < count && n < 400; n++) if (skinOf(`s${n}`, tier).finish === finish) out.push(`s${n}`);
+    return out;
+  };
+  // Made-up keys, to see what keys work out to.
+  const keys = Array.from({ length: 15 }, (_, i) => `${(i * 2654435761).toString(16)}f3a91c2${i}`);
 
   const people = [
     ['a1', 'Olivia'],
@@ -258,12 +269,50 @@
   <section>
     <h2>A person's card (prototype)</h2>
     <p class="hint">Opens when the pointer rests on a person, wherever one is shown. A click keeps it open; the other button opens the rest.</p>
+    {#each TIERS as tier (tier)}
+      <div class="tier" data-testid="tier-{tier}">
+        <p class="tier-name">{tier[0].toUpperCase() + tier.slice(1)} <span class="hint">{ODDS[tier]} in 100</span></p>
+        <div class="skins">
+          {#each FINISHES[tier] as finish (finish)}
+            {@const heats = finish === 'liquid metal' ? [0.3, 0.8, 0.9, 0.95, 0.99, 1] : finish === 'tempered' ? [0.3, 0.9, 0.9, 0.9, 0.9, 0.9] : [0.3, 0.9]}
+            {#each samples(tier, finish, heats.length) as k, i (k)}
+              <figure>
+                <span class="skin"><SkinBand seed={k} {tier} heat={heats[i]} /></span>
+                <figcaption class="hint">{finish} {skinOf(k, tier).seed}, heat {heats[i].toFixed(2)}</figcaption>
+              </figure>
+            {/each}
+          {/each}
+        </div>
+      </div>
+    {/each}
+    <div class="tier" data-testid="metal-sheet">
+      <p class="tier-name">Liquid metal, the whole sheet <span class="hint">each box is the piece of one pattern number</span></p>
+      {#each [0.3, 1] as heat (heat)}
+        <div class="sheet">
+          <img src={metalSheet(heat, 40)} alt="" />
+          {#each samples('gold', 'liquid metal', 6) as k (k)}
+            {@const pattern = skinOf(k, 'gold').seed}
+            {@const piece = metalPiece(pattern)}
+            <span
+              class="piece"
+              style:left="{(piece.x / METAL_SHEET.wide) * 100}%"
+              style:top="{(piece.y / METAL_SHEET.high) * 100}%"
+              style:width="{(300 / 96 / METAL_SHEET.wide) * 100}%"
+              style:height="{(1 / METAL_SHEET.high) * 100}%"
+            >{pattern}</span>
+          {/each}
+        </div>
+      {/each}
+    </div>
+    <h2>Opening a case (prototype)</h2>
+    <Unbox />
+    <h2>Cards</h2>
     <div class="row top cards" data-testid="cards">
       <UserCard id="b2" name="Gus" key="7f3a91c2…" background={dusk} role="moderator" groups={[{ name: 'Crew', color: '#c8553d' }]} status="In Lounge, speaking" live speaking>
         {#snippet actions()}
           <button class="btn primary">Message</button>
           <button class="btn">Poke</button>
-          <button class="icon-btn" aria-label="More about Gus" aria-expanded={menuFor} onclick={() => (menuFor = !menuFor)}><Icon name="menu" /></button>
+          <button class="icon-btn" aria-label="More about Gus" aria-expanded={menuFor} onclick={() => (menuFor = !menuFor)}><Icon name="more" /></button>
         {/snippet}
         {#snippet extra()}
           <label class="field">
@@ -273,24 +322,25 @@
         {/snippet}
       </UserCard>
 
-      <UserCard id="c3" name="Mei" key="04be7d15…" status="Online for 2 hours">
+      <UserCard id="c3" name="Mei" key="04be7d15…" seed="5ad1f00c" tier="purple" heat={0.8} status="Online for 2 hours">
         {#snippet actions()}
           <button class="btn primary">Message</button>
           <button class="btn">Poke</button>
-          <button class="icon-btn" aria-label="More about Mei"><Icon name="menu" /></button>
+          <button class="icon-btn" aria-label="More about Mei"><Icon name="more" /></button>
         {/snippet}
       </UserCard>
 
       <UserCard id="a1" name="Olivia (you)" key="c19d0e44…" background={marsh} role="owner" status="Sharing your screen in Lounge" live>
         {#snippet actions()}
-          <button class="btn">Change your card</button>
+          <button class="btn">Choose a picture</button>
+          <button class="btn quiet">Remove it</button>
         {/snippet}
       </UserCard>
 
-      <UserCard id="d4" name="Bartholomew Fitzgerald-Montgomery" key="9a00b3f7…" status="Not connected. Member since 3 March" away>
+      <UserCard id="d4" name="Bartholomew Fitzgerald-Montgomery" key="9a00b3f7…" seed="77c0ffee" tier="gold" heat={0.6} status="Not connected. Member since 3 March" away>
         {#snippet actions()}
           <button class="btn primary">Message</button>
-          <button class="icon-btn" aria-label="More about Bartholomew"><Icon name="menu" /></button>
+          <button class="icon-btn" aria-label="More about Bartholomew"><Icon name="more" /></button>
         {/snippet}
       </UserCard>
 
@@ -362,6 +412,58 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--s3);
+  }
+
+  .tier {
+    display: grid;
+    gap: var(--s2);
+    padding: var(--s3) 0;
+  }
+
+  .tier-name {
+    display: flex;
+    align-items: baseline;
+    gap: var(--s2);
+    font-size: var(--fs-l);
+  }
+
+  .sheet {
+    position: relative;
+  }
+
+  .sheet img {
+    display: block;
+    width: 100%;
+    border-radius: var(--radius-s);
+  }
+
+  .piece {
+    position: absolute;
+    display: grid;
+    place-items: center;
+    border-radius: var(--radius-xs);
+    outline: 2px solid var(--accent);
+    background: var(--media-veil);
+    color: var(--on-media);
+    font-size: var(--fs-s);
+  }
+
+  .skins {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: var(--s3);
+  }
+
+  .skins figure {
+    margin: 0;
+    display: grid;
+    gap: var(--s1);
+  }
+
+  .skin {
+    aspect-ratio: 300 / 96;
+    overflow: hidden;
+    border-radius: var(--radius-s);
   }
 
   .row.top {

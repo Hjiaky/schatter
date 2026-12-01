@@ -1,16 +1,23 @@
 <script lang="ts">
-  // PROTOTYPE, shown on the specimen page only. A person's card: who they are, what they are
-  // doing, and what one does most with them. With a picture of their choosing behind the top,
-  // or plain. The picture carries no writing, so no picture can make the card unreadable.
+  // A person's card: who they are, what they are doing, and what one does most with them.
+  // What it says and does is its caller's (PersonCard.svelte, the one card of the app). Behind the top is a picture of their choosing, or
+  // the one their key works out to (lib/skin.ts). The picture carries no writing, so no picture
+  // can make the card unreadable.
   import type { Snippet } from 'svelte';
+  import type { Tier } from '../lib/skin';
+  import SkinBand from './SkinBand.svelte';
   import Avatar from './Avatar.svelte';
 
   let {
     id,
     name,
     key,
+    fullKey,
     src,
     background,
+    tier,
+    heat,
+    seed,
     role,
     groups = [],
     status,
@@ -24,12 +31,18 @@
     name: string;
     /** Their identity key, shortened. */
     key: string;
+    /** The whole key, for whoever rests on the short one. */
+    fullKey?: string;
     /** Their picture. */
     src?: string;
-    /** The picture they chose for their card; without one the card is plain. */
+    /** The picture they chose for their card; without one, the one their key works out to. */
     background?: string;
+    /** The picture out of a case that they wear: its seed, tier and heat. Without one, their key's. */
+    seed?: string;
+    tier?: Tier;
+    heat?: number;
     role?: string;
-    groups?: { name: string; color: string }[];
+    groups?: { name: string; color: string | null }[];
     /** What they are doing, in a line. */
     status: string;
     /** That line is about now: in a call, speaking, sharing. */
@@ -43,18 +56,18 @@
   const picture = $derived(background ? `url(${JSON.stringify(background)})` : undefined);
 </script>
 
-<article class="float ground card" class:plain={!background} aria-label={name}>
-  {#if background}
-    <div class="band" style:background-image={picture}></div>
-  {/if}
+<article class="float ground card" aria-label={name}>
+  <div class="band" style:background-image={picture}>
+    {#if !background}<SkinBand seed={seed ?? id} {tier} {heat} />{/if}
+  </div>
   <header>
     <span class="disc rides">
-      <Avatar {id} {name} size={background ? 64 : 56} {src} {speaking} dim={away} />
+      <Avatar {id} {name} size={64} {src} {speaking} dim={away} />
     </span>
     <div class="who">
       <h3 class="truncate selectable">{name}</h3>
       <p class="hint key">
-        <span class="mono">{key}</span>
+        <span class="mono" title={fullKey}>{key}</span>
         {#if role}<span>{role}</span>{/if}
         {#each groups as g (g.name)}
           <span class="swatch small" title={g.name} style:background={g.color}></span>
@@ -62,7 +75,7 @@
       </p>
     </div>
   </header>
-  <p class="status" class:live role="status">{status}</p>
+  <p class="status" class:live data-testid="card-status">{status}</p>
   {#if actions}
     <div class="actions">{@render actions()}</div>
   {/if}
@@ -71,7 +84,7 @@
 
 <style>
   .card {
-    width: 300px;
+    width: min(300px, calc(100vw - 2 * var(--s2)));
     display: grid;
     gap: var(--s3);
     padding: var(--s4);
@@ -87,20 +100,21 @@
     background-position: center;
   }
 
+  /* Half of the disc is on the picture; the name starts under it, never on it. */
   header {
+    /* Over the picture, which is a layer of its own. */
+    position: relative;
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: var(--s3);
     min-width: 0;
-  }
-
-  /* Half of the disc is on the picture; the name starts under it, never on it. */
-  .card:not(.plain) header {
-    align-items: flex-start;
     margin-top: calc(-1 * var(--s3) - 32px);
   }
 
-  .card:not(.plain) .who {
+  .who {
+    min-width: 0;
+    display: grid;
+    gap: 2px;
     margin-top: calc(32px + var(--s1));
   }
 
@@ -109,16 +123,6 @@
     display: grid;
     border-radius: 50%;
     background: var(--surface);
-  }
-
-  .plain .disc {
-    box-shadow: none;
-  }
-
-  .who {
-    min-width: 0;
-    display: grid;
-    gap: 2px;
   }
 
   h3 {

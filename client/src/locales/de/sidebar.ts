@@ -56,7 +56,6 @@ const de: Record<keyof typeof en, string> = {
   'sidebar.banner.hide': 'Serverbild ausblenden',
 
   // People in a voice channel.
-  'sidebar.occupant.adjustVolume': 'Lautstärke anpassen',
   'sidebar.occupant.mutedByModerator': 'Von einem Moderator stummgeschaltet',
   'sidebar.occupant.listenOnly': 'Darf hier nicht sprechen',
   'sidebar.occupant.deafened': 'Ton ausgeschaltet',
@@ -123,6 +122,10 @@ const de: Record<keyof typeof en, string> = {
   'sidebar.app.reload': 'Neu laden',
   'sidebar.app.later': 'Später',
   'sidebar.app.closePanel': 'Leiste schließen',
+
+  'sidebar.user.collection': 'Deine Sammlung',
+  'sidebar.user.collectionWaiting_one': 'Deine Sammlung: {count} Kiste zu öffnen',
+  'sidebar.user.collectionWaiting_other': 'Deine Sammlung: {count} Kisten zu öffnen',
 };
 
 export default de;

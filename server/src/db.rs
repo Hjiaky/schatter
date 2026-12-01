@@ -8,8 +8,9 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::proto::{
-    AuditEntry, Ban, Channel, ChannelKind, Dm, Edit, FileEntry, FileRef, Group, InviteInfo, Member,
-    MemberInfo, MemberName, Message, Reaction, ReactionCount, Role, Sound,
+    AuditEntry, Ban, CaseCounts, CaseState, Channel, ChannelKind, Dm, Edit, FileEntry, FileRef,
+    Group, InviteInfo, Item, Member, MemberInfo, MemberName, Message, Reaction, ReactionCount,
+    Role, Skin, Sound,
 };
 
 // ponytail: one connection behind a lock, and every query runs where it is
@@ -268,7 +269,48 @@ DELETE FROM channel_acl
     r#"
 ALTER TABLE dm_members ADD COLUMN archived INTEGER;
 "#,
+    // 14: the picture behind a member's card (`card`, a file in `avatars`),
+    // and cases (`cases.rs`): how many a member holds unopened, the time
+    // counted towards the next, how many a UTC day gave, the items they
+    // got out of them (in the order of their rows) and the one they wear.
+    r#"
+ALTER TABLE users ADD COLUMN card TEXT;
+ALTER TABLE users ADD COLUMN worn TEXT;
+ALTER TABLE users ADD COLUMN cases      INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN case_ms    INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN case_day   INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN case_today INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE items (
+    id   TEXT PRIMARY KEY,
+    user TEXT NOT NULL,
+    tier INTEGER NOT NULL,
+    seed INTEGER NOT NULL,
+    heat INTEGER NOT NULL,
+    at   INTEGER NOT NULL
+);
+CREATE INDEX items_by_user ON items (user);
+"#,
 ];
+
+/// What became of a `case_drop` that found its row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dropped {
+    /// Whether it was an item, one its owner was shown. A row that is no
+    /// item goes all the same, and nobody is told.
+    pub shown: bool,
+    /// Whether they wore it, and wear none now.
+    pub worn: bool,
+}
+
+/// What became of a `case_open`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Opened {
+    Item(Item),
+    /// The member holds no case.
+    NoCase,
+    /// The member holds as many items as one can.
+    Full,
+}
 
 /// What an audited change was about is not there (any more). Returned from
 /// inside the transaction, it undoes the log entry too.
@@ -729,6 +771,194 @@ impl Db {
         drop_unused_files(&tx)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Gives `user` the picture behind their card (hash, media type, file),
+    /// or takes it away. False, and nothing written, if it is the one they
+    /// have already.
+    pub fn set_card(&self, user: &str, image: Option<(&str, &str, &[u8])>) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let hash = image.map(|(hash, _, _)| hash);
+        let current: Option<String> = tx
+            .query_row("SELECT card FROM users WHERE id = ?1", [user], |r| r.get(0))
+            .optional()?
+            .flatten();
+        if current.as_deref() == hash {
+            return Ok(false);
+        }
+        if let Some((hash, mime, data)) = image {
+            tx.execute(
+                "INSERT OR IGNORE INTO avatars (hash, mime, data) VALUES (?1, ?2, ?3)",
+                params![hash, mime, data],
+            )?;
+        }
+        tx.execute(
+            "UPDATE users SET card = ?2 WHERE id = ?1",
+            params![user, hash],
+        )?;
+        drop_unused_files(&tx)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// What `user` has of cases, whole, as `ready` tells them; `day` is
+    /// today. One read of their rows, at most [`crate::cases::MAX_ITEMS`].
+    pub fn case_state(&self, user: &str, day: i64) -> Result<CaseState> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, tier, seed, heat FROM items WHERE user = ?1 ORDER BY rowid LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![user, crate::cases::MAX_ITEMS as i64], item_columns)?;
+        let mut items = Vec::new();
+        for row in rows {
+            // A row that is no item (written by something else) is shown
+            // to nobody, rather than passed on as it is or failing the
+            // whole list.
+            items.extend(row?);
+        }
+        let counts = case_counts(&conn, user, day)?;
+        Ok(CaseState { counts, items })
+    }
+
+    /// What `user` has of cases apart from the items: what a `cases` frame
+    /// says. It costs the same whatever they hold.
+    pub fn case_counts(&self, user: &str, day: i64) -> Result<CaseCounts> {
+        case_counts(&self.conn(), user, day)
+    }
+
+    /// How many unopened cases `user` holds.
+    pub fn case_count(&self, user: &str) -> Result<u32> {
+        let n: Option<i64> = self
+            .conn()
+            .query_row("SELECT cases FROM users WHERE id = ?1", [user], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(u32::try_from(n.unwrap_or(0).max(0)).unwrap_or(u32::MAX))
+    }
+
+    /// Counts `add` milliseconds in voice for the member `user` on `day`
+    /// (see [`crate::cases::Tally`]). Returns the cases that gave.
+    pub fn count_case_time(&self, user: &str, day: i64, add: i64) -> Result<u32> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let row = tx
+            .query_row(
+                "SELECT cases, case_ms, case_day, case_today FROM users
+                 WHERE id = ?1 AND status = 'member'",
+                [user],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((cases, ms, case_day, today)) = row else {
+            return Ok(0);
+        };
+        let small = |n: i64| u32::try_from(n.max(0)).unwrap_or(u32::MAX);
+        let mut tally = crate::cases::Tally {
+            cases: small(cases),
+            ms,
+            day: case_day,
+            today: small(today),
+        };
+        let gained = tally.count(add, day);
+        tx.execute(
+            "UPDATE users SET cases = ?2, case_ms = ?3, case_day = ?4, case_today = ?5
+             WHERE id = ?1",
+            params![user, tally.cases, tally.ms, tally.day, tally.today],
+        )?;
+        tx.commit()?;
+        Ok(gained)
+    }
+
+    /// Takes one case of `user` and gives them the item `id` that `roll`
+    /// says was in it, or changes nothing.
+    pub fn open_case(&self, user: &str, id: &str, roll: crate::cases::Roll) -> Result<Opened> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let cases: i64 = tx
+            .query_row(
+                "SELECT cases FROM users WHERE id = ?1 AND status = 'member'",
+                [user],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        if cases <= 0 {
+            return Ok(Opened::NoCase);
+        }
+        let held: i64 =
+            tx.query_row("SELECT COUNT(*) FROM items WHERE user = ?1", [user], |r| {
+                r.get(0)
+            })?;
+        if held >= crate::cases::MAX_ITEMS as i64 {
+            return Ok(Opened::Full);
+        }
+        tx.execute("UPDATE users SET cases = cases - 1 WHERE id = ?1", [user])?;
+        tx.execute(
+            "INSERT INTO items (id, user, tier, seed, heat, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, user, roll.tier, roll.seed, roll.heat, now_ms()],
+        )?;
+        tx.commit()?;
+        Ok(Opened::Item(Item {
+            id: id.to_owned(),
+            tier: roll.tier,
+            seed: roll.seed,
+            heat: roll.heat,
+        }))
+    }
+
+    /// `user` wears their item `id`, or none. `None`: they have no such
+    /// item. Otherwise whether that changed anything.
+    pub fn wear(&self, user: &str, id: Option<&str>) -> Result<Option<bool>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        // A row that is no item is not there, to wear as to look at.
+        if let Some(id) = id
+            && item_of(&tx, user, id)?.is_none()
+        {
+            return Ok(None);
+        }
+        // What is worn is an item they have: an id left over from an item
+        // that is gone counts as none.
+        let worn = worn_of(&tx, user)?;
+        if worn.as_deref() == id {
+            return Ok(Some(false));
+        }
+        tx.execute(
+            "UPDATE users SET worn = ?2 WHERE id = ?1",
+            params![user, id],
+        )?;
+        tx.commit()?;
+        Ok(Some(true))
+    }
+
+    /// Throws the item `id` of `user` away. `None`: they have no such
+    /// row. Otherwise what it was to them.
+    pub fn drop_item(&self, user: &str, id: &str) -> Result<Option<Dropped>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let shown = item_of(&tx, user, id)?.is_some();
+        let gone = tx.execute("DELETE FROM items WHERE id = ?1 AND user = ?2", [id, user])?;
+        if gone == 0 {
+            return Ok(None);
+        }
+        let worn = tx.execute(
+            "UPDATE users SET worn = NULL WHERE id = ?1 AND worn = ?2",
+            [user, id],
+        )?;
+        tx.commit()?;
+        Ok(Some(Dropped {
+            shown,
+            worn: shown && worn > 0,
+        }))
     }
 
     /// The server's soundboard, in the order the sounds were added.
@@ -1612,6 +1842,7 @@ impl Db {
 fn drop_unused_files(conn: &Connection) -> Result<()> {
     conn.execute(
         "DELETE FROM avatars WHERE hash NOT IN (SELECT avatar FROM users WHERE avatar IS NOT NULL)
+         AND hash NOT IN (SELECT card FROM users WHERE card IS NOT NULL)
          AND hash NOT IN (SELECT value FROM meta WHERE key = 'icon')
          AND hash NOT IN (SELECT file FROM sounds)",
         [],
@@ -1765,8 +1996,12 @@ pub fn set_user_gone(conn: &Connection, id: &str, status: &str) -> Result<()> {
          WHERE created_by = ?1 AND (expires_at IS NULL OR expires_at > ?2)",
         params![id, now_ms()],
     )?;
-    // Their picture is theirs, and nobody is shown it anymore.
-    conn.execute("UPDATE users SET avatar = NULL WHERE id = ?1", [id])?;
+    // Their pictures are theirs, and nobody is shown them anymore. What
+    // they hold of cases and items stays with the key, should it come back.
+    conn.execute(
+        "UPDATE users SET avatar = NULL, card = NULL WHERE id = ?1",
+        [id],
+    )?;
     drop_unused_files(conn)?;
     Ok(())
 }
@@ -1816,6 +2051,11 @@ pub fn update_group(
 /// Deletes a group and its memberships. Only for a group no access list
 /// names, see [`Db::group_in_use`].
 pub fn delete_group(conn: &Connection, id: &str) -> Result<()> {
+    // A group that is gone earns nobody anything.
+    conn.execute(
+        "DELETE FROM meta WHERE key = ?1 AND value = ?2",
+        [crate::cases::GROUP_SETTING, id],
+    )?;
     conn.execute("DELETE FROM groups WHERE id = ?1", [id])?;
     conn.execute("DELETE FROM group_members WHERE grp = ?1", [id])?;
     Ok(())
@@ -2149,7 +2389,131 @@ fn row_to_ban(r: &rusqlite::Row<'_>) -> rusqlite::Result<Ban> {
 }
 
 const MEMBER_COLUMNS: &str = "id, name, role, muted_until,
-    (SELECT group_concat(grp) FROM group_members WHERE user = users.id), avatar";
+    (SELECT group_concat(grp) FROM group_members WHERE user = users.id), avatar, card,
+    (SELECT tier || ',' || seed || ',' || heat FROM items
+      WHERE items.id = users.worn AND items.user = users.id)";
+
+/// An item's tier, seed and heat as the database holds them, if they are
+/// what an item can be. Anything else is no item: nobody is sent it.
+fn skin_of(tier: i64, seed: i64, heat: i64) -> Option<Skin> {
+    Some(Skin {
+        tier: u32::try_from(tier)
+            .ok()
+            .filter(|t| *t <= crate::cases::MAX_TIER)?,
+        seed: u32::try_from(seed).ok()?,
+        heat: u32::try_from(heat)
+            .ok()
+            .filter(|h| *h <= crate::cases::MAX_HEAT)?,
+    })
+}
+
+/// One row of `items` as `id, tier, seed, heat`, if it is an item. Read
+/// as whatever lies there, so that a row that is none is no error.
+fn item_columns(r: &rusqlite::Row) -> rusqlite::Result<Option<Item>> {
+    use rusqlite::types::Value;
+    let id: String = r.get(0)?;
+    let whole = |at: usize| match r.get::<_, Value>(at) {
+        Ok(Value::Integer(n)) => Some(n),
+        _ => None,
+    };
+    let skin = match (whole(1), whole(2), whole(3)) {
+        (Some(tier), Some(seed), Some(heat)) => skin_of(tier, seed, heat),
+        _ => None,
+    };
+    Ok(skin.map(|skin| Item {
+        id,
+        tier: skin.tier,
+        seed: skin.seed,
+        heat: skin.heat,
+    }))
+}
+
+/// The item `id` of `user`, if they have it and it is one: one row by its
+/// key, however many they hold.
+fn item_of(conn: &Connection, user: &str, id: &str) -> Result<Option<Item>> {
+    Ok(conn
+        .query_row(
+            "SELECT id, tier, seed, heat FROM items WHERE id = ?1 AND user = ?2",
+            [id, user],
+            item_columns,
+        )
+        .optional()?
+        .flatten())
+}
+
+/// The id of the item `user` wears, if it is an item of theirs: what
+/// `users.worn` names may be gone, or no item.
+// The server never writes more rows for a member than `ready` lists
+// (`open_case`), so what is worn is always among the items they were told.
+fn worn_of(conn: &Connection, user: &str) -> Result<Option<String>> {
+    let worn: Option<String> = conn
+        .query_row("SELECT worn FROM users WHERE id = ?1", [user], |r| r.get(0))
+        .optional()?
+        .flatten();
+    Ok(match worn {
+        Some(id) => item_of(conn, user, &id)?.map(|item| item.id),
+        None => None,
+    })
+}
+
+/// See [`Db::case_counts`].
+fn case_counts(conn: &Connection, user: &str, day: i64) -> Result<CaseCounts> {
+    let row = conn
+        .query_row(
+            "SELECT cases, case_ms, case_day, case_today FROM users WHERE id = ?1",
+            [user],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let (cases, ms, case_day, today) = row.unwrap_or((0, 0, 0, 0));
+    let small = |n: i64| u32::try_from(n.max(0)).unwrap_or(u32::MAX);
+    Ok(CaseCounts {
+        n: small(cases),
+        today: if case_day == day { small(today) } else { 0 },
+        ms: small(ms.min(crate::cases::CASE_MS)),
+        worn: worn_of(conn, user)?,
+    })
+}
+
+/// The same from the one string `MEMBER_COLUMNS` reads them as.
+fn skin_from(worn: &str) -> Option<Skin> {
+    let mut parts = worn.split(',');
+    let (tier, seed, heat) = (parts.next()?, parts.next()?, parts.next()?);
+    skin_of(tier.parse().ok()?, seed.parse().ok()?, heat.parse().ok()?)
+}
+
+/// The cases the owner gives `user`; the caller has checked that they fit.
+pub fn give_cases(conn: &Connection, user: &str, n: u32) -> Result<()> {
+    let given = conn.execute(
+        "UPDATE users SET cases = cases + ?2 WHERE id = ?1 AND status = 'member'",
+        params![user, n],
+    )?;
+    if given == 0 {
+        return Err(Gone("Member").into());
+    }
+    Ok(())
+}
+
+/// Names the group whose members earn cases, or none.
+pub fn set_cases_group(conn: &Connection, group: Option<&str>) -> Result<()> {
+    match group {
+        Some(group) => set_meta(conn, crate::cases::GROUP_SETTING, group),
+        None => {
+            conn.execute(
+                "DELETE FROM meta WHERE key = ?1",
+                [crate::cases::GROUP_SETTING],
+            )?;
+            Ok(())
+        }
+    }
+}
 
 fn row_to_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
     let role: String = r.get(2)?;
@@ -2166,6 +2530,11 @@ fn row_to_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
             .map(|g| g.split(',').map(str::to_owned).collect())
             .unwrap_or_default(),
         avatar: r.get(5)?,
+        card: r.get(6)?,
+        skin: r
+            .get::<_, Option<String>>(7)?
+            .as_deref()
+            .and_then(skin_from),
     })
 }
 

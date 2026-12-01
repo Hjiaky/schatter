@@ -13,7 +13,6 @@ export default {
   'people.activeNow': 'active now',
   'people.connected': 'Connected',
   'people.notConnected': 'no',
-  'people.details': 'Details',
   'people.memberSince': 'Member since',
   'people.devices': 'Devices',
   'people.inVoiceFor': 'In voice for',
@@ -40,6 +39,20 @@ export default {
   'people.timeOut': 'Time out…',
   'people.kick': 'Kick from server…',
   'people.ban': 'Ban…',
+
+  'people.connection': 'Connection details',
+  'people.card.label': 'Card of {name}',
+  'people.more': 'More about {name}',
+  'people.showCard': 'Show card',
+  'people.editProfile': 'Edit profile',
+  'people.status.online': 'Online',
+  'people.status.idle': 'Idle for {time}',
+  'people.status.notConnected': 'Not connected',
+  'people.status.gone': 'No longer a member',
+  'people.status.voice': 'In a voice channel',
+  'people.status.inVoice': 'In {channel}',
+  'people.status.speaking': 'In {channel}, speaking',
+  'people.status.sharing': 'In {channel}, sharing a screen',
 
   'people.poke': 'Poke',
   'people.poke.placeholder': 'Say why (optional)',
@@ -82,4 +95,8 @@ export default {
 
   'people.viewers.watching': 'Watching: {names}',
   'people.viewers.none': 'Nobody is watching',
+
+  // Cases.
+  'people.collection': 'Collection',
+  'people.giveCases': 'Give cases…',
 } as const;

@@ -9,6 +9,7 @@
   import { t } from '../lib/i18n.svelte';
   import type { Channel, VoiceState } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
+  import { person as card } from '../lib/people.svelte';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
 
@@ -99,6 +100,8 @@
 {#snippet person(o: VoiceState, disc: number)}
   {@const quiet = conn.silenced(o)}
   {@const speaking = here && !!voice.speaking[o.user]}
+  <!-- Whoever sits here opens their card: with their volume, for someone in the call. -->
+  <button class="who" use:card={{ conn, id: o.user }}>
   <Avatar id={o.user} name={conn.memberName(o.user)} size={disc} src={conn.avatarOf(o.user)} {speaking} />
   <span class="name" class:speaking>
     <span class="truncate">{conn.memberName(o.user)}</span>
@@ -112,6 +115,7 @@
       <span class="state" title={t('sidebar.occupant.sharing')}><Icon name="screen" size={14} /></span>
     {/if}
   </span>
+  </button>
 {/snippet}
 
 {#if !watching}
@@ -292,6 +296,21 @@
     justify-items: center;
     gap: var(--s1);
     transform: translateX(-50%);
+  }
+
+  .who {
+    max-width: 100%;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    gap: var(--s1);
+    border-radius: var(--radius-s);
+  }
+
+  .who:hover .name,
+  .who:global([aria-expanded='true']) .name {
+    color: var(--text);
   }
 
   .name {

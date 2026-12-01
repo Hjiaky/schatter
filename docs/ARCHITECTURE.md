@@ -48,6 +48,7 @@ where it is going. Sections marked **planned** are not implemented.
   │ proto.rs  every frame of the protocol, the features, the fixed limits  │
   │ ws.rs     handshake, request dispatch, permissions, every check        │
   │ budget.rs what one member may ask for in a given time                  │
+  │ cases.rs  cases: the dice, and the time in voice that earns them       │
   │ app.rs    sessions, presence, voice membership, broadcast              │
   │ ephemeral.rs  ephemeral messages on their way through, kept by none    │
   │ voice.rs  SFU: forwards Opus packets between participants (str0m)      │
@@ -127,7 +128,8 @@ client                                   server
         invite?, claim?}
                                  ◀─────  ready {me, server, channels, members, voice,
                                                 prefs, groups, dms, blocked, dm_open,
-                                                soundboard, file_key, storage?}
+                                                soundboard, file_key, storage?,
+                                                cases, cases_group?}
                                           or error {code, message}
 ```
 
@@ -139,8 +141,10 @@ client                                   server
   (`prefs`), the groups, their conversations that have messages (`dms`), whom
   they blocked, whether others may start a conversation with them
   (`dm_open`), the sounds their role may play (`soundboard`), the key that
-  goes into the address of every file they fetch (`file_key`) and, for
-  admins, how much room the files take and how much there is (`storage`).
+  goes into the address of every file they fetch (`file_key`), for
+  admins, how much room the files take and how much there is (`storage`),
+  and what they have of cases (`cases`) with the group that earns them
+  (`cases_group`; see [Cards and cases](#cards-and-cases)).
 - `challenge.sig` is the server's signature over
   `schatter-server-v1\n{Nc}\n{Ns}`. The client verifies it and pins the server
   id for that address (trust on first use); a changed id is refused.
@@ -344,7 +348,8 @@ answered as ever, and the unsigned frames from before `act` stay refused.
 client kept to the list. Next to them, `limits` says what the server holds everyone to, so
 that no client has to have it compiled in: the characters of a message, of
 the names of people, channels and the server, of a topic and of a reason,
-and the sizes of pictures, uploads and a screen share.
+the sizes of pictures, uploads and a screen share, and what holds for
+cards and cases.
 
 The web client knows which build it is: the commit, which `git archive` writes
 into `client/build-id` (a checkout asks git; a build with neither is told apart
@@ -440,6 +445,129 @@ server settings, or on from the Games button where they are off.
 hashes to wasmi's and three seats and a watcher of Schrottdrift to one
 arena; `e2e/smoke.mjs` plays three browsers at one table at each game and
 `native/interop.mjs` the browser against the program.
+
+### Cards and cases
+
+Every member has a card that others see, with a picture behind its top.
+Unless something else is there, the client makes that picture from the
+member's identity key, and the server has nothing to do with it. Two
+things can take its place, and a `member` (in `ready`, and in the frame
+that says a member changed) says both: `card`, the hash of a picture they
+uploaded, and `skin`, the item they wear. Where a member has both, the
+client shows the uploaded picture; the server reports both and decides
+nothing.
+
+**A picture of one's own** (feature `card`) is the avatar a second time:
+`set_card {data?}` carries base64 of a PNG, JPEG or GIF, or nothing to
+remove it. The server reads the format and the claimed size without
+decoding (`media.rs`) and takes a wide band: at most 256 kB (no more than
+an avatar, so that the largest frame stays what it was), at most
+1536 × 512 pixels, at least twice and at most four times as wide as high.
+`limits` says so (`card`, `card_width`, `card_height`). It is stored beside
+the avatars under its SHA-256, served at `/api/avatar/{card}`, deleted
+when nobody uses it, paid for from the budget for the profile, and
+announced with a `member` frame only when it changed. Whoever leaves
+takes it along.
+
+**Cases** (features `cases` and `cases_switch`). Members earn cases by
+being in a voice channel, open them, and get an item; they may wear one
+item on their card.
+
+```
+client → case_open                   no fields; the server rolls
+client → case_wear {id?}             an item of one's own, or none
+client → case_drop {id}              throws an item of one's own away
+client → act {"k":"cases","on"?,"group"?}        the owner: on or off, and who earns
+client → act {"k":"case_gift","user","n"}        the owner: n cases to a member
+server → case_opened {item}          to the connection that asked, and to no other
+server → cases {cases, add?, drop?, gained?, by?}
+                                     to the member's devices, and to nobody else
+```
+
+- An item is `{id, tier, seed, heat}` and means nothing to the server:
+  `tier` is a rank from 0, the commonest, to 4, `seed` 32 bits, `heat` 0
+  to 1000 (per mille). What a tier is called and what an item looks like
+  is the client's alone (`client/src/lib/skin.ts`); no name of a tier is
+  in the database, in a frame or in the server. What everyone is told of
+  a worn item is `skin {tier, seed, heat}`, without the id.
+- **Who earns.** The members of one group, which the owner names
+  (`cases_group` in `ready`, meta `cases_group`); no group, nobody. A
+  group that is deleted takes the setting along. Separately the owner
+  switches cases off and on: `features` lists `cases` while they are on
+  and `cases_switch` always, so a client learns of the switch from the
+  `server` frame, as with tables. Off, nothing is earned, opened or
+  given; what people hold and wear stays, and they still choose what to
+  wear and what to throw away. A new server has cases on and no group.
+- **Earning** is counted by the server and by nothing else (`cases.rs`,
+  `App::cases_tick`): every 20 seconds it looks who is in which voice
+  channel, and whoever counted at the last look and still does is
+  credited the time between. Someone counts while cases are on, they are
+  in the group, and at least one other member is in the same voice
+  channel (`NEEDS_COMPANY`, one constant). Muted, deafened, listening
+  only: it counts. A member is in one voice channel however many
+  connections they have, so more connections are not more time. Thirty
+  minutes are a case, at most four on one UTC day (unix time divided by
+  86 400 s); gifts do not count towards the four. At four for the day,
+  or holding 200 cases, no time is counted and none is kept for later.
+- **What is kept.** In the database, per member: unopened cases, the
+  milliseconds counted towards the next, the day and how many it gave,
+  the items and which is worn; and the two settings. In memory: who
+  counted at the last look. So a restart, like going out and in between
+  two looks, costs at most the time between two looks (40 s), and
+  counted time is written at every look.
+- **Opening** takes one case and stores the item in one transaction. The
+  tier is drawn by the odds 60, 25, 10, 4, 1 of a hundred (rank 0 to 4),
+  seed and heat evenly, all from the operating system's generator
+  (`getrandom`), with the uneven end of the range thrown again. The
+  request has no fields, and whatever else a client puts in it is not
+  read. Without a case: `no_case`. Holding 640 items: `full`, and the
+  case stays closed, until an item is thrown away. The connection that
+  asked is sent `case_opened` with the item, which is its answer and
+  changes nothing held; the `cases` frame after it, with the same item
+  as `add`, is what puts it with the others, on that device as on the
+  member's other ones.
+- **Wearing** names an item of one's own or none; someone else's and
+  one that is not there are refused in the same words. Everyone is told
+  with a `member` frame when what is worn changed, and only then. An item
+  thrown away while worn is worn no longer. Throwing away is told to the
+  member's devices as `cases` with `drop`, the id.
+- **Gifts.** The owner gives 1 to 10 cases a time to a member, as a
+  signed action. What would pass 200 held is refused (`full`), not cut
+  down. The receiver is told (`cases` with `gained` and `by: "gift"`);
+  no other member is sent anything, and the action is in the audit log,
+  which admins read.
+- **What a member holds travels once.** `ready` carries
+  `cases {n, today, ms, worn?, items}`: the unopened cases, the day's
+  count, the time towards the next, the id of the item worn and every
+  item, oldest first, at most 640. At 65 bytes an item at most that is
+  about 42 kB, once per connection, against some 350 kB that a server
+  takes as one frame from a client, 8 MB that it queues for a connection
+  and 16 MB that the core takes as one frame (`MAX_FRAME_LEN`,
+  `MAX_BACKLOG_BYTES`, `MAX_FRAME`).
+- **Changes travel as changes.** After that, each change is one frame
+  `cases {cases: {n, today, ms, worn?}, add?, drop?, gained?, by?}` to
+  all of the member's connections and to nobody else: the counts and
+  what is worn as they are now, never the items; `add`, the item that
+  came out of a case; `drop`, the id of the one thrown away; `gained`
+  with `by: "gift"` or `by: "time"` for cases that are new. It is a few
+  hundred bytes whatever the member holds, and every device of theirs
+  that applies the frames in order holds what a new `ready` would list.
+  A frame is never left out for one connection: one that has more
+  unread than the server queues is closed and reads `ready` again.
+- **A client holds changes against what it has.** The web client
+  (`cases.ts`, `applyCases`) and the core take a `cases` frame whole or
+  not at all: an `add` that is no item or is held already, a `drop` of
+  what is not held, the same id in both, a worn item that is not on the
+  shelf afterwards, or an item more than the client's own bound (1024 in
+  both, above the server's 640 and not moved by `limits`) leave what was
+  held as it was. An honest server sends none of these.
+
+Nothing new is signed apart from the two actions, which are signed as
+every action is (`schatter-act-v1`), so `proto/` is unchanged. A picture,
+what one wears and opening a case are a member's own matters like the
+avatar and the name, which are not signed either; and an item is the
+server's word from the start (it rolled it), so no signature of a member
+could vouch for it.
 
 ### Desktop app download
 
@@ -670,6 +798,26 @@ It holds the server to what the server holds clients to:
   as they come (signature and time), their files read and put together
   (`ephemeral::files`, `ephemeral::Incoming`); see
   [Ephemeral messages](#ephemeral-messages).
+
+- **Cards and cases.** Read, held to what they can be, and passed on;
+  the requests and the two actions are there to be sent. A member's
+  `card` that is no hash and a `skin` outside its ranges (tier 0 to 4,
+  heat 0 to 1000) are taken out, in `ready` and in `member`, and the
+  member is passed on without them. The `cases` of a `ready` are passed
+  on whole or not at all: more than 1024 items (`wire::MAX_ITEMS`, the
+  core's own bound whatever `limits` says), an entry that is no item, an
+  id twice or a worn item that is not among them, and the member is told
+  of no cases. The session keeps the ids of what that `ready` listed (at
+  most 1024 short strings) and holds every `cases` frame against them:
+  an `add` that is no item or is held already, a `drop` of what is not
+  held, an item more than 1024, a worn item that is not held afterwards,
+  more new cases than cases or a source that is neither `time` nor
+  `gift` make the frame unreadable and change nothing; a frame that
+  passes is taken into the ids. So what is passed on always adds up to a
+  shelf that can be, and a server that adds items for ever adds none
+  past the bound. A list of items inside such a frame is not read.
+  `case_opened` with an item that cannot be is unreadable; it changes
+  nothing held. See [Cards and cases](#cards-and-cases).
 
 Not in it: reconnecting, checking a file against its signed hash, and
 everything that makes or plays media.
@@ -944,7 +1092,8 @@ acts on a person by their role acts only on someone below them.
   their own.
 - The **owner** also renames the server, sets its picture, decides whether
   members may create invites and how many sounds of their own each role may
-  keep, appoints admins, and can hand the server over.
+  keep, appoints admins, switches cases on and off, names the group that
+  earns them, gives cases away, and can hand the server over.
 
 Who creates invites is a setting of the server: moderators and above, or
 every member. What a member may do in one channel is not a role but a list
@@ -1084,6 +1233,28 @@ What the rules above amount to today:
   and a game finds the gap in its numbers. Joining a table one sits at
   from the same connection, leaving one one is not at, and switching
   tables to what they are tell nobody and write nothing.
+- **Cards and cases.** Every field is checked here: a card's picture by
+  its format, bytes, claimed size and shape; an item's id by its form
+  before the database is asked; a gift's number and receiver; the group
+  by whether it exists. What a member holds has an end (200 cases, 640
+  items; the items are listed whole in `ready`, about 42 kB at most, and
+  nowhere else), a gift is at most 10, a day earns at most 4. What a
+  request about cases costs does not grow with what the member holds
+  beyond one count over their rows (at most 640, by index, when opening):
+  the frames it causes carry the change and never the list, and the
+  server reads the list only to write a `ready`. Authority is asked of the database at each request: the
+  owner's for the settings and gifts, group membership at every look at
+  who is in voice. Opening, wearing and throwing away draw on a budget of
+  their own (`cases`: 20 at once, one every two seconds), the picture on
+  `profile`, the two actions on `actions`. Asking for what already holds
+  (the same picture, the item already worn, none while wearing none, a
+  setting as it is) writes nothing and tells nobody; a row of `items`
+  that is no item is not there to wear, and thrown away it goes without
+  a frame, since nobody was shown it; the settings are
+  refused in so many words, as with tables. Time is never taken from a
+  client: no frame carries any, and the durations are constants in
+  `cases.rs` that no flag, setting or request changes. A row of `items`
+  that is no item (a tier or a heat out of range) is shown to nobody.
 - **Set by the operator only.** These limits are start flags or environment
   variables. Nothing in the protocol reads or changes them, so no client and
   no role can loosen them. `--no-tables` (`SCHATTER_NO_TABLES`) is one of
@@ -1325,6 +1496,43 @@ and are smaller, or would need a change of design:
     the tab's title and notifies about it without a place to read it.
     Closing this needs clients to say what they understand when they log
     in, which the handshake does not carry.
+
+24. Cards and cases (see [Cards and cases](#cards-and-cases)) leave these
+    open. The native client shows none of it: no uploaded picture, no
+    item, no cases; the core reads the frames and the program ignores
+    them. The web client has the connection's state and methods and no
+    screen yet (the card and the pictures are a prototype on the
+    specimen page). There is no trading and no giving an item to someone
+    else. Earning asks only that two members are in one voice channel:
+    two idle connections of two people, or one person with two
+    identities who are both members, earn as well as a conversation
+    does, and nothing checks that anyone speaks. Time is counted in
+    steps of 20 seconds from who is there at both ends of a step, so up
+    to 20 seconds at each end of a stay are not counted, a restart loses
+    up to 40, and someone who leaves and comes back between two looks is
+    counted as if they had stayed. At the day's four cases, and while
+    holding 200, counted time is dropped, not kept. The day is UTC
+    for everyone, whatever their own midnight is. Cases and items stay
+    with a key that left or was removed, and are there again if it comes
+    back. A gift is in the audit log, so admins can read who was given
+    how many; moderators cannot. An item is the server's word and
+    nothing proves it was rolled fairly: whoever runs a changed server
+    can hand out any item, as they can any picture. `skin` and `card`
+    come with every member in `ready`, about 60 and 75 bytes each, which
+    adds to gap 12; and a member's own items come with every `ready` of
+    theirs, up to about 42 kB, also with the ones the server sends when
+    what they may see changed (a role, a group, a channel), where a
+    change of a few bytes would do. The budget for opening, wearing and
+    throwing away is twenty at once and then one every two seconds, and
+    there is no request for several at once: opening 200 cases takes six
+    minutes and throwing 640 items away twenty-one. A client that
+    refuses a `cases` frame (which an honest server gives it no reason
+    to) keeps what it had until the next `ready`; it does not ask for
+    one. A client from the first version of the feature, where every
+    `cases` frame listed the items, refuses every such frame of this
+    server; that shape was never on `main`. A client from before the feature ignores all of it;
+    one talking to a server without it is told nothing and, keeping to
+    `features`, asks for nothing.
 
 ## Encryption
 

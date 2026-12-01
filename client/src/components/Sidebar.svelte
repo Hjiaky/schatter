@@ -2,9 +2,10 @@
   import { app } from '../lib/app.svelte';
   import { t, tn } from '../lib/i18n.svelte';
   import { dismissable } from '../lib/actions';
+  import { person } from '../lib/people.svelte';
   import type { Channel } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
-  import { MAX_VOLUME, type ScreenHint } from '../lib/settings.svelte';
+  import type { ScreenHint } from '../lib/settings.svelte';
   import { shareDetail, shareLine } from '../lib/voice.svelte';
   import { copyText } from '../lib/util';
   import ShareSound from './ShareSound.svelte';
@@ -18,10 +19,6 @@
   const voice = app.voice;
   let menuOpen = $state(false);
   let menuButton = $state<HTMLButtonElement>();
-  /** `${channelId}:${userId}` of the occupant whose volume popover is open. */
-  let volumeFor = $state<string | null>(null);
-  /** The occupants' buttons by the same key: each is the opener of its volume popover. */
-  let occupantButtons = $state<Record<string, HTMLButtonElement | null>>({});
   /** The question what is about to be shared is open. */
   let shareMenu = $state(false);
   let shareButton = $state<HTMLButtonElement>();
@@ -157,6 +154,7 @@
             <button
               class="channel"
               data-testid="dm-{c.peer}"
+              use:person={c.peer ? { conn: on, id: c.peer, click: false } : null}
               aria-current={open ? 'page' : undefined}
               onclick={() => {
                 app.selectServer(on.base);
@@ -478,19 +476,15 @@
           <ul class="occupants">
             {#each conn.occupants(c.id) as o (o.user)}
               {@const self = o.user === conn.me?.id}
-              {@const key = `${c.id}:${o.user}`}
               {@const quiet = conn.silenced(o)}
               <li>
                 <div class="occupant-row">
                   <button
                     class="occupant"
                     data-testid="voice-user-{o.user}"
-                    bind:this={occupantButtons[key]}
                     data-speaking={here && voice.speaking[o.user] ? 'true' : 'false'}
                     data-silenced={quiet}
-                    disabled={self || !here}
-                    title={self || !here ? undefined : t('sidebar.occupant.adjustVolume')}
-                    onclick={() => (volumeFor = volumeFor === key ? null : key)}
+                    use:person={{ conn, id: o.user }}
                   >
                     <Avatar
                       id={o.user}
@@ -534,27 +528,6 @@
                     </span>
                   {/if}
                 </div>
-                {#if volumeFor === key}
-                  <div
-                    class="popover volume"
-                    data-testid="voice-volume"
-                    use:dismissable={{ close: () => (volumeFor = null), opener: occupantButtons[key] }}
-                  >
-                    <label class="field">
-                      <span class="label">
-                        {t('sidebar.volume.label', { name: conn.memberName(o.user), percent: Math.round(app.settings.volumeOf(o.user) * 100) })}
-                      </span>
-                      <input
-                        type="range"
-                        min="0"
-                        max={MAX_VOLUME * 100}
-                        step="5"
-                        value={Math.round(app.settings.volumeOf(o.user) * 100)}
-                        oninput={(e) => voice.setUserVolume(o.user, Number(e.currentTarget.value) / 100)}
-                      />
-                    </label>
-                  </div>
-                {/if}
               </li>
             {/each}
           </ul>
@@ -697,17 +670,35 @@
     </button>
   {/if}
 
-  <button class="me" aria-label={t('sidebar.user.settings')} data-testid="open-settings" onclick={() => (app.dialog = { kind: 'settings' })}>
-    <Avatar
-      id={app.identity.pub}
-      name={app.identity.name}
-      size={32}
-      src={app.picture}
-      speaking={!!voice.conn?.me && !!voice.speaking[voice.conn.me.id]}
-    />
-    <span class="truncate">{app.identity.name}</span>
-    <span class="gear"><Icon name="sliders" size={16} /></span>
-  </button>
+  <div class="foot">
+    <button class="me" aria-label={t('sidebar.user.settings')} data-testid="open-settings" onclick={() => (app.dialog = { kind: 'settings' })}>
+      <Avatar
+        id={app.identity.pub}
+        name={app.identity.name}
+        size={32}
+        src={app.picture}
+        speaking={!!voice.conn?.me && !!voice.speaking[voice.conn.me.id]}
+      />
+      <span class="truncate">{app.identity.name}</span>
+      <span class="gear"><Icon name="sliders" size={16} /></span>
+    </button>
+    {#if conn && ready && conn.has('cases_switch')}
+      {@const waiting = conn.casesOn ? conn.cases.n : 0}
+      <!-- What we have of cases on this server. A count where cases wait to be opened: the accent marks what is new (L2). -->
+      <button
+        class="icon-btn shelf"
+        data-testid="open-collection"
+        title={t('sidebar.user.collection')}
+        aria-label={waiting > 0 ? tn('sidebar.user.collectionWaiting', waiting) : t('sidebar.user.collection')}
+        onclick={() => app.openCollection(conn)}
+      >
+        <Icon name="case" size={20} />
+        {#if waiting > 0}
+          <span class="count rides" data-testid="cases-waiting" aria-hidden="true">{waiting}</span>
+        {/if}
+      </button>
+    {/if}
+  </div>
 </div>
 
 <style>
@@ -1005,7 +996,8 @@
     border-radius: var(--radius-s);
   }
 
-  .occupant-row:has(button:not(:disabled)):hover {
+  .occupant-row:hover,
+  .occupant-row:has(:global([aria-expanded='true'])) {
     background: var(--surface);
   }
 
@@ -1040,26 +1032,9 @@
     color: var(--text-2);
   }
 
-  .occupant:disabled {
-    opacity: 1;
-  }
-
-
   .state {
     margin-left: auto;
     color: var(--text-3);
-  }
-
-  .volume {
-    top: 34px;
-    left: 0;
-    right: 0;
-    padding: var(--s3);
-  }
-
-  .volume input {
-    width: 100%;
-    accent-color: var(--accent);
   }
 
   .voice {
@@ -1120,13 +1095,36 @@
     border-top: 1px solid var(--ring);
   }
 
-  .me {
+  .foot {
     flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--s1);
+    margin: var(--s2);
+  }
+
+  /* Centred on the corner of its button, cut out of the list behind it. */
+  .shelf {
+    position: relative;
+    width: var(--h-control);
+    height: var(--h-control);
+  }
+
+  .shelf .count {
+    --ground: var(--surface-side);
+    position: absolute;
+    top: 0;
+    right: 0;
+    transform: translate(25%, -25%);
+  }
+
+  .me {
+    flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: var(--s3);
     height: 48px;
-    margin: var(--s2);
     padding: 0 var(--s2);
     border-radius: var(--radius-s);
     transition: background var(--dur) var(--ease);
