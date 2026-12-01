@@ -795,6 +795,15 @@ export class ServerConn {
     return features.includes('msg2') || !['reply', 'mention', 'files'].includes(feature);
   }
 
+  /**
+   * Whether this server has the role between guest and moderator. One that lists the feature has;
+   * so has one from just before the feature was named, which shows by someone bearing the role.
+   * On any other, nobody is a guest, and taking a role away makes someone a plain member again.
+   */
+  get hasRegular(): boolean {
+    return this.has('regular') || Object.values(this.members).some((m) => m.role === 'regular');
+  }
+
   connect(): void {
     if (this.disposed) return;
     this.clearTimer();
