@@ -27,11 +27,17 @@ const colorScheme = schemeAt > 0 ? process.argv[schemeAt + 1] : 'light';
 const themeAt = process.argv.indexOf('--theme');
 const theme = themeAt > 0 ? process.argv[themeAt + 1] : null;
 // A browser that has never been here starts with the theme asked for.
-const wearTheme = (context) =>
-  theme &&
-  context.addInitScript((id) => {
+// Whoever has just joined is a guest, and guests sit folded at the end of the member list: these
+// steps reach people there, so the list starts unfolded unless a step folded it.
+const wearTheme = async (context) => {
+  await context.addInitScript(() => {
+    if (localStorage.getItem('schatter.guestsOpen') === null) localStorage.setItem('schatter.guestsOpen', '1');
+  });
+  if (!theme) return;
+  await context.addInitScript((id) => {
     if (!localStorage.getItem('schatter.settings')) localStorage.setItem('schatter.settings', JSON.stringify({ theme: id }));
   }, theme);
+};
 
 const server = startServer(['--name', 'Still Water']);
 const { port, dataDir } = server;
