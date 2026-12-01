@@ -1,0 +1,10 @@
+{
+  "name": "markup-fuzz-ts",
+  "private": true,
+  "type": "module",
+  "description": "Fuzz harnesses for client/src/lib/markup.ts, copy.ts, look.ts and skin.ts (review 23). Not part of the client's build.",
+  "devDependencies": {
+    "fast-check": "4.3.0",
+    "jsdom": "26.1.0"
+  }
+}
