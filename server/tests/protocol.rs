@@ -478,20 +478,15 @@ async fn voice_membership_is_tracked_and_cleaned_up() {
         .await;
     assert_eq!(a.recv_t("error").await["code"], "not_found");
 
-    // A garbage offer is announced, then closed again by the engine.
+    // A garbage offer is refused before anyone hears of a join (fix-03,
+    // R04-6): not announced as a join and a leave.
     a.send(json!({"t": "voice_join", "channel": lounge, "sdp": "not sdp"}))
         .await;
-    let joined = b.recv_t("voice_state").await;
-    assert_eq!(joined["state"]["user"], a.id);
-    assert_eq!(joined["state"]["channel"], lounge);
-    assert_eq!(joined["state"]["screen"], false);
-    assert_eq!(
-        a.recv_t("voice_closed").await["reason"],
-        "negotiation_failed"
-    );
-    let left = b.recv_t("voice_state").await;
-    assert_eq!(left["state"]["user"], a.id);
-    assert_eq!(left["state"]["channel"], Value::Null);
+    let refused = a.recv_t("error").await;
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+    assert_eq!(refused["ref"], "voice_join", "{refused}");
+    b.expect_no("voice_state").await;
+    a.expect_no("voice_closed").await;
 }
 
 /// Built-in HTTPS: a real TLS 1.3 handshake against the self-signed mode,
@@ -9614,4 +9609,302 @@ async fn time_in_voice_is_counted_by_the_server_for_members_only() {
     assert_eq!(told["cases"]["n"], held + 1);
     assert_eq!(told["cases"]["today"], 1);
     mo.expect_no("cases").await;
+}
+
+// fix-03: voice. Tests for the December 2026 review's findings on the
+// voice requests (docs/review/04-server-voice.md and others); see
+// docs/review/fixes/03-server-voice.md.
+
+/// A private voice channel `name` that only `who` may view.
+async fn private_voice(owner: &mut Client, name: &str, who: &str) -> String {
+    owner
+        .acted(json!({"k": "channel_create", "name": name, "kind": "voice"}))
+        .await;
+    let ready = owner.resynced(|r| channel_named(r, name).is_some()).await;
+    let id = channel_named(&ready, name).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    owner
+        .acted(json!({"k": "acl_set", "channel": id, "perm": "view",
+                      "subjects": [format!("u:{who}")]}))
+        .await;
+    id
+}
+
+/// R04-1 (from verify-06): a moderator's voice mute is kept in the
+/// database. Neither leaving and joining again nor a restart lifts it.
+#[tokio::test]
+async fn a_voice_mute_survives_a_restart() {
+    let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    let server = start_in(dir.clone(), &[]).await;
+    let owner_key = new_key();
+    let join = Join {
+        name: "Olivia",
+        claim: Some(&server.claim),
+        ..Default::default()
+    };
+    let (mut owner, ready) = Client::connect(&server, owner_key.clone(), join).await;
+    let lounge = channel_id(&ready, "voice");
+    let code = owner.invite().await;
+    let mia_key = new_key();
+    let join = Join {
+        name: "Mia",
+        invite: Some(&code),
+        ..Default::default()
+    };
+    let (mut mia, verdict) = Client::connect(&server, mia_key.clone(), join).await;
+    assert_eq!(verdict["t"], "ready", "{verdict}");
+    let offer = include_str!("fixtures/chrome_offer.sdp");
+
+    mia.send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+        .await;
+    assert_eq!(owner.voice_state_of(&mia.id).await["gagged"], Value::Null);
+    owner
+        .acted(json!({"k": "voice_mute", "user": mia.id, "on": true}))
+        .await;
+    assert_eq!(owner.voice_state_of(&mia.id).await["gagged"], true);
+    assert_eq!(audited(&mut owner, "voice_mute").await, 1);
+
+    // Out of voice and in again: still muted.
+    mia.send(json!({"t": "voice_leave"})).await;
+    assert_eq!(owner.voice_state_of(&mia.id).await["channel"], Value::Null);
+    mia.send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+        .await;
+    assert_eq!(owner.voice_state_of(&mia.id).await["gagged"], true);
+
+    // The server restarts (as every update does) on the same data.
+    let again = restart_in(&dir, &[]).await;
+    let (mut owner, _) = Client::connect(&again, owner_key, Join::default()).await;
+    let (mut mia, _) = Client::connect(&again, mia_key, Join::default()).await;
+    mia.send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+        .await;
+    let state = owner.voice_state_of(&mia.id).await;
+    assert_eq!(state["channel"], lounge.as_str(), "{state}");
+    assert_eq!(audited(&mut owner, "voice_mute").await, 1);
+    assert_eq!(
+        state["gagged"], true,
+        "R04-1: mute lifted by the restart: {state}"
+    );
+    // Still a mute to lift, and lifting it is heard.
+    owner
+        .acted(json!({"k": "voice_mute", "user": mia.id, "on": false}))
+        .await;
+    assert_eq!(owner.voice_state_of(&mia.id).await["gagged"], Value::Null);
+    drop(server);
+}
+
+/// R04-9, R07-6: a moderator mutes in voice only where they can see, as
+/// with `voice_kick`; someone in a hidden channel and someone in none get
+/// the same answer. Lifting a mute reaches wherever the member is.
+#[tokio::test]
+async fn a_moderator_does_not_mute_in_a_voice_channel_they_cannot_see() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Mo", "Mia", "Max"]).await;
+    let lounge = channel_id(&ready, "voice");
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "role", "user": mo.id, "role": "mod"}))
+        .await;
+    let backroom = private_voice(&mut owner, "backroom", &mia.id).await;
+    let offer = include_str!("fixtures/chrome_offer.sdp");
+    mia.send(json!({"t": "voice_join", "channel": backroom, "sdp": offer}))
+        .await;
+    mia.recv_t("voice_answer").await;
+    assert_eq!(
+        owner.voice_state_of(&mia.id).await["channel"],
+        backroom.as_str()
+    );
+
+    // Mia in a channel Mo cannot see, and Max in none: the same answer,
+    // and nothing happens to her.
+    let mute = |user: &str| json!({"k": "voice_mute", "user": user, "on": true});
+    assert_eq!(mo.refused(mute(&mia.id)).await, "not_found");
+    assert_eq!(mo.refused(mute(&max.id)).await, "not_found");
+    mia.expect_no("voice_state").await;
+    assert_eq!(audited(&mut owner, "voice_mute").await, 0);
+
+    // In the lounge, which he sees, Mo mutes Max.
+    max.send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+        .await;
+    assert_eq!(mo.voice_state_of(&max.id).await["channel"], lounge.as_str());
+    mo.acted(mute(&max.id)).await;
+    assert_eq!(mo.voice_state_of(&max.id).await["gagged"], true);
+
+    // An admin mutes Mia; Mo can lift it, as anyone's mute: none is left
+    // that cannot be lifted.
+    let mia_id = mia.id.clone();
+    owner.acted(mute(&mia_id)).await;
+    assert_eq!(mia.voice_state_of(&mia_id).await["gagged"], true);
+    mo.acted(json!({"k": "voice_mute", "user": mia_id, "on": false}))
+        .await;
+    assert_eq!(mia.voice_state_of(&mia_id).await["gagged"], Value::Null);
+}
+
+/// R04-6: an offer that is not SDP ends no voice connection the member
+/// already has, on another device.
+#[tokio::test]
+async fn a_garbage_offer_does_not_end_the_other_voice_connection() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let lounge = channel_id(&ready, "voice");
+    let mut mia = others.pop().unwrap();
+    let offer = include_str!("fixtures/chrome_offer.sdp");
+    mia.send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+        .await;
+    mia.recv_t("voice_answer").await;
+    assert_eq!(
+        owner.voice_state_of(&mia.id).await["channel"],
+        lounge.as_str()
+    );
+
+    let (mut other, _) = again(&server, &mia.key, "Mia").await;
+    other
+        .send(json!({"t": "voice_join", "channel": lounge, "sdp": "v=0\r\nnot an offer"}))
+        .await;
+    assert_eq!(other.recv_t("error").await["ref"], "voice_join");
+    mia.expect_no("voice_closed").await;
+    owner.expect_no("voice_state").await;
+}
+
+/// R04-3: starting a share again while it runs (another codec, say)
+/// changes nothing anyone sees, and is not announced again.
+#[tokio::test]
+async fn a_share_started_again_is_not_announced_again() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let lounge = channel_id(&ready, "voice");
+    let mut mia = others.pop().unwrap();
+    let offer = include_str!("fixtures/chrome_offer.sdp");
+    mia.send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+        .await;
+    mia.recv_t("voice_answer").await;
+    assert_eq!(owner.voice_state_of(&mia.id).await["screen"], false);
+    mia.send(json!({"t": "screen_start", "audio": true})).await;
+    assert_eq!(owner.voice_state_of(&mia.id).await["screen"], true);
+    mia.send(json!({"t": "screen_start", "audio": false})).await;
+    mia.send(json!({"t": "screen_start", "audio": true})).await;
+    owner.expect_no("voice_state").await;
+    mia.expect_no("error").await;
+    // Stopping is news again.
+    mia.send(json!({"t": "screen_stop"})).await;
+    assert_eq!(owner.voice_state_of(&mia.id).await["screen"], false);
+}
+
+/// R07-2: who sees the voice channel someone leaves, and not the one they
+/// move to, is told that they left; who sees both, that they moved.
+#[tokio::test]
+async fn moving_between_voice_channels_tells_the_old_channel() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    let lounge = channel_id(&ready, "voice");
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let backroom = private_voice(&mut owner, "backroom", &mia.id).await;
+    let offer = include_str!("fixtures/chrome_offer.sdp");
+    mia.send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+        .await;
+    assert_eq!(
+        max.voice_state_of(&mia.id).await["channel"],
+        lounge.as_str()
+    );
+    assert_eq!(
+        owner.voice_state_of(&mia.id).await["channel"],
+        lounge.as_str()
+    );
+
+    mia.send(json!({"t": "voice_join", "channel": backroom, "sdp": offer}))
+        .await;
+    let state = max.voice_state_of(&mia.id).await;
+    assert_eq!(state["channel"], Value::Null, "{state}");
+    // The owner sees both: one frame, the move.
+    let state = owner.voice_state_of(&mia.id).await;
+    assert_eq!(state["channel"], backroom.as_str(), "{state}");
+    owner.expect_no("voice_state").await;
+    max.expect_no("voice_state").await;
+}
+
+/// R07-9: a member who leaves the server is out of voice at once: the
+/// others hear of it before, or with, the news that they are gone.
+#[tokio::test]
+async fn leaving_ends_voice_at_once() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let lounge = channel_id(&ready, "voice");
+    let mut mia = others.pop().unwrap();
+    let offer = include_str!("fixtures/chrome_offer.sdp");
+    mia.send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+        .await;
+    mia.recv_t("voice_answer").await;
+    assert_eq!(
+        owner.voice_state_of(&mia.id).await["channel"],
+        lounge.as_str()
+    );
+
+    mia.act(json!({"k": "leave"})).await;
+    let mut left_voice = false;
+    loop {
+        let frame = owner.recv().await;
+        if frame["t"] == "voice_state" && frame["state"]["user"] == mia.id.as_str() {
+            assert_eq!(frame["state"]["channel"], Value::Null, "{frame}");
+            left_voice = true;
+        }
+        if frame["t"] == "member" && frame["member"]["id"] == mia.id.as_str() {
+            assert_eq!(frame["member"]["gone"], true, "{frame}");
+            break;
+        }
+    }
+    assert!(left_voice, "still in voice when she was gone");
+}
+
+/// R24-3: joining the voice channel one is in again, as one was, tells
+/// nobody anything new.
+#[tokio::test]
+async fn joining_the_same_voice_channel_again_tells_nobody() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let lounge = channel_id(&ready, "voice");
+    let mut mia = others.pop().unwrap();
+    let offer = include_str!("fixtures/chrome_offer.sdp");
+    let join = json!({"t": "voice_join", "channel": lounge, "sdp": offer});
+    mia.send(join.clone()).await;
+    mia.recv_t("voice_answer").await;
+    assert_eq!(
+        owner.voice_state_of(&mia.id).await["channel"],
+        lounge.as_str()
+    );
+    mia.send(join.clone()).await;
+    mia.recv_t("voice_answer").await;
+    owner.expect_no("voice_state").await;
+
+    // Muted, a join again is news: a fresh stay is not muted.
+    mia.send(json!({"t": "voice_state", "muted": true, "deafened": false}))
+        .await;
+    assert_eq!(owner.voice_state_of(&mia.id).await["muted"], true);
+    mia.send(join).await;
+    assert_eq!(owner.voice_state_of(&mia.id).await["muted"], false);
+}
+
+/// R04-7: when the `ready` of one member cannot be read, voice is still
+/// brought in line with what the database says for everyone else.
+#[tokio::test]
+async fn one_unreadable_member_does_not_keep_others_in_voice() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    let lounge = channel_id(&ready, "voice");
+    let mut max = others.pop().unwrap();
+    let mia = others.pop().unwrap();
+    let offer = include_str!("fixtures/chrome_offer.sdp");
+    max.send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+        .await;
+    max.recv_t("voice_answer").await;
+
+    // Mia, online, has a row the server cannot read.
+    database(&server)
+        .execute(
+            "UPDATE users SET muted_until = 'garbled' WHERE id = ?1",
+            [&mia.id],
+        )
+        .unwrap();
+    // Max may no longer see the lounge.
+    owner
+        .act(json!({"k": "acl_set", "channel": lounge, "perm": "view",
+                    "subjects": [format!("u:{}", owner.id)]}))
+        .await;
+    assert_eq!(max.recv_t("voice_closed").await["reason"], "no_access");
 }
