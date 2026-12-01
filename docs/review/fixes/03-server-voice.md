@@ -185,6 +185,16 @@ id, mod 24. Neighbouring session ids, which is what people who joined
 together have, no longer get thresholds one line apart. The range is
 still 105–128.
 
+### R21-2: silent answers (taken over from fix-04)
+
+Not a bug, and no code change. Rule 5 says that what changes nothing tells
+nobody, and the review asks only for documentation, which fix-04 wrote.
+After R04-5, an unasked `voice_sdp` is still answered with nothing, on
+purpose. An error would reach an honest client as a notice in the rare
+race where it rejoins. A `screen_watch` of someone in the same channel who
+shares nothing is also still answered with nothing. Someone in another
+channel, or in none, gets `not_found` as before.
+
 ## Protocol changes others can see
 
 All are backwards compatible: no new frame, field or code. Older clients
@@ -214,8 +224,10 @@ see the same frames they already handle.
 - `cargo test --workspace`: all pass. That is 99 server unit tests, 117
   protocol and 5 rtc tests, plus the rest of the workspace.
 - `pnpm --dir client build && cargo build`: ok.
-- `node e2e/smoke.mjs` and `node e2e/older.mjs`: **both fail, and both fail
-  the same way on the base without this branch.** They stop at the same
+- `node e2e/smoke.mjs` and `node e2e/older.mjs`: **both fail at the
+  pre-existing `member-…` locator, and the base without this branch fails
+  at the same step.** All 35 steps of smoke.mjs before that point pass,
+  with and without this branch. They stop at the same
   step, waiting for a `member-<id>` test id the client no longer renders
   (smoke: after "a channel restricted to a group disappears for everyone
   else"; older: after "a message offers no reply, …"). That is the
