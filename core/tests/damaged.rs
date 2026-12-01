@@ -556,3 +556,195 @@ fn an_honest_exchange_still_works() {
     voice.close();
     assert!(drain(&mut voice));
 }
+
+// ------------------------------------------------------ fix-07: voice
+//
+// What a server's descriptions make the engine keep has an end: candidates
+// per description and in all (R10-2), m-lines whether or not they are of
+// someone (R10-4), offers at once and over time (R10-2), and peer-reflexive
+// candidates from STUN requests the server never makes (R10-2).
+
+/// A connection that has joined and been answered, and the server's next
+/// offer.
+fn answered() -> (Voice, String, String, String) {
+    let mut voice = Voice::new(local(), Instant::now()).unwrap();
+    let offer = voice.join_offer().unwrap();
+    let (answer, next) = honest(&offer);
+    voice.answer(&answer).unwrap();
+    (voice, offer, answer, next)
+}
+
+/// `sdp` with `n` more candidates, at addresses counted from `from`.
+fn with_candidates(sdp: &str, from: u32, n: u32) -> String {
+    let at = sdp.find("a=candidate:").expect("a candidate");
+    let mut lines = String::new();
+    for i in from..from + n {
+        let ip = std::net::Ipv4Addr::from(0x0a00_0000 + i);
+        lines.push_str(&format!(
+            "a=candidate:{i} 1 udp 2130706431 {ip} {} typ host\r\n",
+            1000 + i % 60_000
+        ));
+    }
+    format!("{}{lines}{}", &sdp[..at], &sdp[at..])
+}
+
+fn ended(voice: &mut Voice) -> Option<String> {
+    let mut why = None;
+    for _ in 0..10_000 {
+        match voice.poll() {
+            Output::Wait(_) => return why,
+            Output::Event(VoiceEvent::Closed(reason)) => why = Some(reason),
+            _ => {}
+        }
+    }
+    panic!("a connection that never comes to rest");
+}
+
+#[test]
+fn fix07_candidates_have_an_end() {
+    // Too many in one offer.
+    let (mut voice, _, _, next) = answered();
+    assert!(voice.offer(&with_candidates(&next, 0, 8), None).is_ok());
+    assert!(voice.offer(&with_candidates(&next, 100, 17), None).is_err());
+    assert_eq!(ended(&mut voice).as_deref(), Some("too many candidates"));
+
+    // A few fresh ones in every offer, as long as the server likes: the
+    // call ends soon, and no offer before it takes long.
+    let (mut voice, _, _, next) = answered();
+    let mut taken = 0;
+    let start = Instant::now();
+    let mut slowest = std::time::Duration::ZERO;
+    for n in 0..200 {
+        let sdp = with_candidates(&next, n * 15, 15);
+        let t = Instant::now();
+        let result = voice.offer(&sdp, None);
+        slowest = slowest.max(t.elapsed());
+        if result.is_err() {
+            break;
+        }
+        taken += 1;
+    }
+    assert!(taken <= 4, "{taken} offers of fresh candidates were taken");
+    assert_eq!(ended(&mut voice).as_deref(), Some("too many candidates"));
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(5),
+        "{:?} for {taken} offers, the slowest {slowest:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn fix07_m_lines_of_nobody_have_an_end() {
+    let mut voice = Voice::new(local(), Instant::now()).unwrap();
+    let offer = voice.join_offer().unwrap();
+    // An engine of opus alone, so that many lines fit in a description.
+    let mut server = Rtc::builder()
+        .set_ice_lite(true)
+        .set_rtp_mode(true)
+        .clear_codecs()
+        .enable_opus(true, false)
+        .build(Instant::now());
+    server.add_local_candidate(Candidate::host("127.0.0.1:50000".parse().unwrap(), "udp").unwrap());
+    let answer = server
+        .sdp_api()
+        .accept_offer(SdpOffer::from_sdp_string(&offer).unwrap())
+        .unwrap();
+    voice.answer(&answer.to_sdp_string()).unwrap();
+    use str0m::media::{Direction, MediaKind};
+    let mut change = server.sdp_api();
+    for _ in 0..515 {
+        // No stream id: a track of nobody.
+        change.add_media(MediaKind::Audio, Direction::SendOnly, None, None, None);
+    }
+    let (next, _pending) = change.apply().unwrap();
+    let sdp = next.to_sdp_string();
+    assert!(sdp.len() <= 512 * 1024, "{} bytes", sdp.len());
+    assert!(voice.offer(&sdp, None).is_err(), "516 lines were taken");
+    assert_eq!(ended(&mut voice).as_deref(), Some("too many tracks"));
+}
+
+#[test]
+fn fix07_offers_have_a_rate() {
+    // At once: no more than a burst.
+    let (mut voice, _, _, next) = answered();
+    let now = Instant::now();
+    let mut taken = 0;
+    for _ in 0..100 {
+        if voice.offer_at(now, &next, None).is_err() {
+            break;
+        }
+        taken += 1;
+    }
+    assert_eq!(taken, 64);
+    assert_eq!(ended(&mut voice).as_deref(), Some("too many offers"));
+
+    // Spread out as a server spreads them: all taken.
+    let (mut voice, _, _, next) = answered();
+    let start = Instant::now();
+    for n in 0..300u32 {
+        let at = start + std::time::Duration::from_millis(250) * n;
+        voice.offer_at(at, &next, None).unwrap();
+    }
+    assert_eq!(ended(&mut voice), None);
+}
+
+/// A STUN binding request to this client, signed with its password, as
+/// only someone who saw its offer can make.
+fn binding_request(offer: &str, answer: &str) -> Vec<u8> {
+    let attr = |sdp: &str, name: &str| {
+        sdp.lines()
+            .find_map(|l| l.trim_end().strip_prefix(name))
+            .unwrap()
+            .to_owned()
+    };
+    let (ufrag, pwd) = (attr(offer, "a=ice-ufrag:"), attr(offer, "a=ice-pwd:"));
+    let theirs = attr(answer, "a=ice-ufrag:");
+    let username = format!("{ufrag}:{theirs}");
+    let message = str0m::ice::StunMessage::binding_request(
+        &username,
+        str0m::ice::TransId::new(),
+        false,
+        7,
+        1_000_000,
+        false,
+    );
+    let provider = str0m::crypto::from_feature_flags();
+    let mut buf = vec![0u8; 1500];
+    let n = message
+        .to_bytes(Some(pwd.as_bytes()), &mut buf, |key, payloads| {
+            provider.sha1_hmac_provider.sha1_hmac(key, payloads)
+        })
+        .unwrap();
+    buf.truncate(n);
+    buf
+}
+
+/// Whether the connection sends anything to `to`.
+fn sends_to(voice: &mut Voice, to: SocketAddr) -> bool {
+    let mut sent = false;
+    for _ in 0..10_000 {
+        match voice.poll() {
+            Output::Wait(_) => return sent,
+            Output::Transmit { to: dest, .. } => sent |= dest == to,
+            _ => {}
+        }
+    }
+    panic!("a connection that never comes to rest");
+}
+
+#[test]
+fn fix07_a_stun_request_from_where_the_server_is_not_is_dropped() {
+    let (mut voice, offer, answer, _) = answered();
+    let request = binding_request(&offer, &answer);
+    let stranger: SocketAddr = "203.0.113.9:9".parse().unwrap();
+    voice.receive(Instant::now(), stranger, &request);
+    assert!(
+        !sends_to(&mut voice, stranger),
+        "a peer-reflexive candidate was taken from a stranger"
+    );
+    // The same from the server's own address is answered: the request is
+    // a good one.
+    let server: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+    voice.receive(Instant::now(), server, &request);
+    assert!(sends_to(&mut voice, server));
+}

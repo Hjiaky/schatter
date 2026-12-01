@@ -15,9 +15,10 @@
 //! this voice connection ([`VoiceEvent::Closed`]) and nothing else: join
 //! again.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -37,9 +38,23 @@ use crate::wire::{Frame, Request, ScreenSlots};
 /// The largest session description taken from a server. The server ends a
 /// connection before its descriptions come near this.
 const MAX_SDP: usize = 512 * 1024;
-/// Tracks one connection can have. The server starts a connection over at
-/// 128 lines.
+/// Tracks one connection can have, counted as the m-lines the engine holds
+/// (live or not, of someone or of nobody), not only as the live tracks of
+/// someone. The server starts a connection over at 128 lines.
 const MAX_TRACKS: usize = 512;
+/// fix-07: candidates one description may carry, and different remote
+/// addresses one connection may take from all of them. The engine keeps
+/// every remote candidate for the life of the connection and compares each
+/// new one with all before it. An honest server has one host candidate per
+/// address it listens on.
+const MAX_SDP_CANDIDATES: usize = 16;
+const MAX_REMOTE_CANDIDATES: usize = 64;
+/// fix-07: offers taken at once, and how soon another may follow. A
+/// server has one offer out at a time and makes the next when something
+/// changes; one that offers faster for long ends the connection. An offer
+/// costs about 0.1 µs a byte, so this holds offers to a tenth of a core.
+const OFFER_BURST: u32 = 64;
+const OFFER_EVERY: Duration = Duration::from_millis(250);
 /// How long the connection may take to come up, as the server allows.
 const CONNECT_WITHIN: Duration = Duration::from_secs(20);
 
@@ -150,6 +165,13 @@ pub struct Voice {
     video_began: Option<Instant>,
     queued: VecDeque<VoiceEvent>,
     dead: Option<String>,
+    /// The server's addresses, from its candidates, and the m-lines it has
+    /// named; both only grow, both are bounded.
+    remote: HashSet<SocketAddr>,
+    lines: HashSet<String>,
+    /// Offers that may be taken now, as of `offered`.
+    offers: u32,
+    offered: Instant,
 }
 
 fn crypto() -> Arc<CryptoProvider> {
@@ -205,6 +227,10 @@ impl Voice {
             video_began: None,
             queued: VecDeque::new(),
             dead: None,
+            remote: HashSet::new(),
+            lines: HashSet::new(),
+            offers: OFFER_BURST,
+            offered: now,
         })
     }
 
@@ -236,6 +262,7 @@ impl Voice {
             if sdp.len() > MAX_SDP {
                 return Err(v.fail("the server's answer is too long"));
             }
+            v.bounded(sdp)?;
             let answer = match SdpAnswer::from_sdp_string(sdp) {
                 Ok(answer) => answer,
                 Err(e) => return Err(v.fail(&format!("the server's answer: {e}"))),
@@ -250,14 +277,37 @@ impl Voice {
     /// A `voice_offer` of the server (someone came or went, a screen was
     /// started, watched or stopped). Returns the answer for `voice_sdp`.
     pub fn offer(&mut self, sdp: &str, screen: Option<&ScreenSlots>) -> Result<String> {
+        self.offer_at(Instant::now(), sdp, screen)
+    }
+
+    /// The same, at `now`: offers are held to [`OFFER_BURST`] at once and
+    /// one every [`OFFER_EVERY`] after.
+    pub fn offer_at(
+        &mut self,
+        now: Instant,
+        sdp: &str,
+        screen: Option<&ScreenSlots>,
+    ) -> Result<String> {
         self.guarded(|v| {
             if v.mic.is_none() || v.pending.is_some() {
                 // The server offers only on a connection it has answered.
                 return Err(v.fail("an offer before the answer"));
             }
+            let since = now.saturating_duration_since(v.offered);
+            let earned = since.as_millis() / OFFER_EVERY.as_millis();
+            if earned > 0 {
+                let earned = u32::try_from(earned).unwrap_or(u32::MAX);
+                v.offers = v.offers.saturating_add(earned).min(OFFER_BURST);
+                v.offered = now;
+            }
+            if v.offers == 0 {
+                return Err(v.fail("too many offers"));
+            }
+            v.offers -= 1;
             if sdp.len() > MAX_SDP {
                 return Err(v.fail("the server's offer is too long"));
             }
+            v.bounded(sdp)?;
             let offer = match SdpOffer::from_sdp_string(sdp) {
                 Ok(offer) => offer,
                 Err(e) => return Err(v.fail(&format!("the server's offer: {e}"))),
@@ -288,9 +338,52 @@ impl Voice {
         })
     }
 
+    /// Holds a description of the server to what the engine may be made to
+    /// keep: at most [`MAX_SDP_CANDIDATES`] candidates in it, at most
+    /// [`MAX_REMOTE_CANDIDATES`] remote addresses and [`MAX_TRACKS`]
+    /// m-lines in all that were taken. Past that, the connection is over.
+    fn bounded(&mut self, sdp: &str) -> Result<()> {
+        let mut candidates = 0;
+        let mut lines = 0;
+        for line in sdp.lines() {
+            let line = line.trim_end_matches('\r');
+            if let Some(candidate) = line.strip_prefix("a=candidate:") {
+                candidates += 1;
+                if candidates > MAX_SDP_CANDIDATES {
+                    return Err(self.fail("too many candidates"));
+                }
+                // foundation, component, transport, priority, address, port
+                let mut fields = candidate.split_ascii_whitespace().skip(4);
+                if let (Some(ip), Some(port)) = (fields.next(), fields.next())
+                    && let (Ok(ip), Ok(port)) = (ip.parse::<IpAddr>(), port.parse::<u16>())
+                {
+                    self.remote.insert(SocketAddr::new(ip, port));
+                    if self.remote.len() > MAX_REMOTE_CANDIDATES {
+                        return Err(self.fail("too many candidates"));
+                    }
+                }
+            } else if line.starts_with("m=") {
+                lines += 1;
+            } else if let Some(mid) = line.strip_prefix("a=mid:")
+                && !self.lines.contains(mid)
+            {
+                self.lines.insert(mid.to_owned());
+            }
+            if lines > MAX_TRACKS || self.lines.len() > MAX_TRACKS {
+                return Err(self.fail("too many tracks"));
+            }
+        }
+        Ok(())
+    }
+
     /// A datagram that arrived on the socket. What is not part of this
-    /// connection is dropped: anyone can send to a UDP port.
+    /// connection is dropped: anyone can send to a UDP port. A server is
+    /// ICE-lite and asks nothing; a STUN request from an address it never
+    /// named would make the engine keep another candidate, and is dropped.
     pub fn receive(&mut self, now: Instant, from: SocketAddr, data: &[u8]) {
+        if stun_request(data) && !self.remote.contains(&from) {
+            return;
+        }
         let _ = self.guarded(|v| {
             let Ok(receive) = Receive::new(Protocol::Udp, from, v.local, data) else {
                 return Ok(());
@@ -565,6 +658,12 @@ impl Voice {
     }
 }
 
+/// Whether a datagram is a STUN binding request (RFC 8489: type 0x0001,
+/// the magic cookie).
+fn stun_request(data: &[u8]) -> bool {
+    data.len() >= 20 && data[..2] == [0x00, 0x01] && data[4..8] == [0x21, 0x12, 0xa4, 0x42]
+}
+
 /// Whose track a stream id names: `{user}` for a voice, `screen-` and the
 /// packed user id for a screen. Anything else is nobody's.
 fn source_of(stream_id: &str) -> Option<Source> {
@@ -602,6 +701,8 @@ enum Cmd {
 /// Events waiting to be taken, and commands waiting to be run. Media that
 /// finds its queue full is dropped: late sound is worth nothing.
 const CALL_QUEUE: usize = 512;
+/// fix-07: how long leaving may take before the task is given up on.
+const LEAVE_WITHIN: Duration = Duration::from_secs(3);
 
 /// A voice connection that runs: a [`Voice`] on a UDP socket, signalling
 /// through a session's [`Handle`].
@@ -613,6 +714,9 @@ pub struct Call {
     cmds: mpsc::Sender<Cmd>,
     events: mpsc::Receiver<VoiceEvent>,
     task: tokio::task::JoinHandle<()>,
+    /// Set when signalling found the command queue full: the call has
+    /// missed something it had to take, and the task ends it.
+    overrun: Arc<AtomicBool>,
 }
 
 impl Call {
@@ -654,12 +758,21 @@ impl Call {
             .await?;
         let (cmds, cmd_rx) = mpsc::channel(CALL_QUEUE);
         let (event_tx, events) = mpsc::channel(CALL_QUEUE);
-        let task = tokio::spawn(run(voice, socket, handle.clone(), cmd_rx, event_tx));
+        let overrun = Arc::new(AtomicBool::new(false));
+        let task = tokio::spawn(run(
+            voice,
+            socket,
+            handle.clone(),
+            cmd_rx,
+            event_tx,
+            overrun.clone(),
+        ));
         Ok(Call {
             handle: handle.clone(),
             cmds,
             events,
             task,
+            overrun,
         })
     }
 
@@ -673,9 +786,10 @@ impl Call {
             _ => return false,
         };
         // Signalling is rare and has to arrive: a full queue means the
-        // call is stuck, and a call that misses an offer is over.
+        // call is stuck, and a call that misses an offer is over. The
+        // queue that is full cannot say so; the flag can.
         if self.cmds.try_send(cmd).is_err() {
-            let _ = self.cmds.try_send(Cmd::Closed("overrun".into()));
+            self.overrun.store(true, Ordering::Release);
         }
         true
     }
@@ -744,15 +858,27 @@ impl Call {
 
     /// Leaves the voice channel. Returns once the server has been told,
     /// so that what is asked of it next (joining another channel, say)
-    /// comes after the leaving and is not undone by it.
+    /// comes after the leaving and is not undone by it; or, should the
+    /// call's task not end within [`LEAVE_WITHIN`], once it is ended and
+    /// the server told from here. It never waits longer than twice that.
     pub async fn leave(self) {
         let Call {
-            cmds, events, task, ..
+            handle,
+            cmds,
+            events,
+            mut task,
+            ..
         } = self;
-        let _ = cmds.send(Cmd::Leave).await;
-        // Nobody takes the events anymore: the task must not wait for that.
+        // Nobody takes the events anymore: the task must not wait for that,
+        // and this must not wait for a task that waits for it.
         drop(events);
-        let _ = tokio::time::timeout(Duration::from_secs(3), task).await;
+        // Leave, or, with the queue full, end when the queue does.
+        let _ = cmds.try_send(Cmd::Leave);
+        drop(cmds);
+        if tokio::time::timeout(LEAVE_WITHIN, &mut task).await.is_err() {
+            task.abort();
+            let _ = tokio::time::timeout(LEAVE_WITHIN, handle.request(Request::VoiceLeave)).await;
+        }
     }
 }
 
@@ -762,12 +888,16 @@ async fn run(
     handle: Handle,
     mut cmds: mpsc::Receiver<Cmd>,
     events: mpsc::Sender<VoiceEvent>,
+    overrun: Arc<AtomicBool>,
 ) {
     let began = Instant::now();
     let mut connected = false;
     let mut told_server = false;
     let mut buf = vec![0u8; 2000];
     'life: loop {
+        if overrun.load(Ordering::Acquire) {
+            voice.fail("overrun");
+        }
         // Everything the engine has to say, then wait for what comes first.
         let wake = loop {
             match voice.poll() {
@@ -814,7 +944,7 @@ async fn run(
                     let _ = voice.answer(&sdp);
                 }
                 Some(Cmd::Offer(sdp, screen)) => {
-                    if let Ok(answer) = voice.offer(&sdp, screen.as_ref())
+                    if let Ok(answer) = voice.offer_at(Instant::now(), &sdp, screen.as_ref())
                         && handle.request(Request::VoiceSdp { sdp: answer }).await.is_err()
                     {
                         voice.fail("the session is closed");

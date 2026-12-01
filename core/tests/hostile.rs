@@ -1734,6 +1734,138 @@ mod fix07 {
         assert_eq!(log.removed[1].by, None, "a purge names nobody");
     }
 
+    /// R10-6: the microphone has filled the call's queue when an offer
+    /// comes. The offer is lost, so the call is over, and says so.
+    #[tokio::test]
+    async fn an_offer_lost_to_a_full_queue_ends_the_call() {
+        let options = server(|mut ws| async move {
+            handshake(&mut ws, &me()).await;
+            assert_eq!(hear(&mut ws).await["t"], "voice_join");
+            park(ws).await;
+        })
+        .await;
+        let (session, _) = connect(&options).await.unwrap();
+        let mut call = Call::join(&session.handle(), "v").await.unwrap();
+        // The call's task has not run since it began (one thread, nothing
+        // awaited): what is sent now waits in its queue.
+        for _ in 0..600 {
+            call.send_voice(b"frame", 960);
+        }
+        let offer = Frame::VoiceOffer {
+            sdp: "v=0\r\n".into(),
+            screen: None,
+        };
+        assert!(call.signal(&offer));
+        let closed = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match call.next().await {
+                    Some(VoiceEvent::Closed(why)) => break why,
+                    Some(_) => {}
+                    None => panic!("the call ended without saying so"),
+                }
+            }
+        })
+        .await
+        .expect("the call went on without the offer");
+        assert_eq!(closed, "overrun");
+    }
+
+    /// R10-5: the server stops reading, so the call's task waits to hand
+    /// on its answer to an offer; meanwhile the microphone fills the call's
+    /// queue. Leaving must not wait for a place in it.
+    #[tokio::test]
+    async fn leaving_a_call_that_is_stuck_ends() {
+        use str0m::change::SdpOffer;
+        use str0m::media::{Direction, MediaKind};
+        use str0m::{Candidate, Rtc};
+        str0m::crypto::from_feature_flags().install_process_default();
+        let mut options = server(|mut ws| async move {
+            handshake(&mut ws, &me()).await;
+            let join = hear(&mut ws).await;
+            assert_eq!(join["t"], "voice_join");
+            let mut rtc = Rtc::builder()
+                .set_ice_lite(true)
+                .set_rtp_mode(true)
+                .clear_codecs()
+                .enable_opus(true, false)
+                .build(std::time::Instant::now());
+            rtc.add_local_candidate(
+                Candidate::host("127.0.0.1:50000".parse().unwrap(), "udp").unwrap(),
+            );
+            let offer = SdpOffer::from_sdp_string(join["sdp"].as_str().unwrap()).unwrap();
+            let answer = rtc.sdp_api().accept_offer(offer).unwrap();
+            let mut change = rtc.sdp_api();
+            change.add_media(
+                MediaKind::Audio,
+                Direction::SendOnly,
+                Some("ab".repeat(32)),
+                None,
+                None,
+            );
+            let (offer, _pending) = change.apply().unwrap();
+            say(
+                &mut ws,
+                json!({"t": "voice_answer", "sdp": answer.to_sdp_string()}),
+            )
+            .await;
+            say(
+                &mut ws,
+                json!({"t": "voice_offer", "sdp": offer.to_sdp_string()}),
+            )
+            .await;
+            // Reads nothing more, for longer than the test takes.
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            drop(ws);
+        })
+        .await;
+        options.timeouts.idle = Duration::from_secs(60);
+        options.timeouts.ping = Duration::from_secs(60);
+        let (mut session, _) = connect(&options).await.unwrap();
+        let handle = session.handle();
+        let call = Call::join(&handle, "v").await.unwrap();
+        let mut signalling = Vec::new();
+        for _ in 0..2 {
+            match next(&mut session).await {
+                Event::Frame(frame) => signalling.push(frame),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(call.signal(&signalling[0]));
+        // Fill the connection to a server that reads nothing.
+        let filler = handle.clone();
+        tokio::spawn(async move {
+            for n in 0..2000 {
+                let request = Request::Send {
+                    channel: "c".into(),
+                    id: format!("msg{n:017}"),
+                    ts: 0,
+                    content: "x".repeat(64 * 1024),
+                    meta: None,
+                    sig: String::new(),
+                };
+                if filler.request(request).await.is_err() {
+                    break;
+                }
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        // The offer is taken, and its answer waits for the connection.
+        assert!(call.signal(&signalling[1]));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        for _ in 0..600 {
+            call.send_voice(b"frame", 960);
+        }
+        let start = std::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(10), call.leave())
+            .await
+            .expect("leaving hung");
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
     /// Verify 03, R10-9: the author edits twice; the server sends the
     /// second edit, then the first again.
     #[tokio::test]
