@@ -42,6 +42,15 @@ const sentBy = (page) => page.sent.map((frame) => JSON.parse(frame));
 const sentOf = (page, t) => sentBy(page).filter((frame) => frame.t === t);
 
 // A server that lists `features` and nothing else, and the link that claims it.
+// Whoever joined with an invite is a guest, and guests sit folded at the
+// bottom of the member list (Members.svelte) until it is opened; it stays
+// open for the page from then on.
+async function openGuests(page) {
+  const fold = page.getByTestId('members-guests');
+  await fold.waitFor();
+  if ((await fold.getAttribute('aria-expanded')) !== 'true') await fold.click();
+}
+
 async function serverListing(features, ...args) {
   server = startServer(['--name', 'Old Harbour', '--only-features', features.join(',') || 'none', ...args]);
   const claimLink = await waitFor('the claim link', () => server.log.match(/https?:\/\/\S+#claim=\S+/)?.[0]);
@@ -166,6 +175,7 @@ try {
     await gus.getByTestId('server-menu').click();
     await offersOnly(gus, 'the menu of a member', ['menu-leave'], ['menu-notifications', 'menu-moderation', 'open-files']);
     await gus.keyboard.press('Escape');
+    await openGuests(olivia);
     await olivia.getByTestId(`member-${gusId}`).click();
     await offersOnly(olivia, 'the card of a member', ['person-card', 'member-menu'], [/^presence/, 'member-message', 'member-poke', 'voice-volume']);
     await olivia.keyboard.press('Escape');
@@ -261,6 +271,7 @@ try {
     await olivia.getByTestId('server-name').fill('Older Harbour');
     await olivia.getByTestId('server-name-save').click();
     await asked('server_rename');
+    await openGuests(olivia);
     await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
     await olivia.getByTestId('make-admin').click();
     await asked('set_role');
