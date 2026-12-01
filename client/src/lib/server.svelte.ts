@@ -350,6 +350,16 @@ const sortChannels = (list: Channel[]) =>
   [...list].sort((a, b) => a.position - b.position || a.name.localeCompare(b.name));
 
 /** One connection to one Schatter server, with all of its reactive state. */
+/**
+ * A clock that does not by itself keep a program running. A browser has no such thing; under
+ * Node, where the checks make connections and never end them, a running clock would keep a
+ * check from ever finishing.
+ */
+const quiet = <T>(timer: T): T => {
+  (timer as { unref?: () => void }).unref?.();
+  return timer;
+};
+
 export class ServerConn {
   readonly base: string;
   readonly host: string;
@@ -435,10 +445,12 @@ export class ServerConn {
    * Kept on the connection, so the timer in the collection does not start over when reopened.
    */
   caseMs = $state(0);
-  private caseClock = setInterval(() => {
-    const most = this.caseStepMs;
-    if (most !== null && this.casesCounting) this.caseMs = Math.min(most, this.caseMs + 1000);
-  }, 1000);
+  private caseClock = quiet(
+    setInterval(() => {
+      const most = this.caseStepMs;
+      if (most !== null && this.casesCounting) this.caseMs = Math.min(most, this.caseMs + 1000);
+    }, 1000),
+  );
   /** The group whose members earn cases, or null while nobody does. */
   casesGroup = $state<string | null>(null);
   /** What was in the case opened last from here, until the next one is asked for. */

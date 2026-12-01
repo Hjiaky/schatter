@@ -1518,21 +1518,6 @@ try {
   {
     const TIER_NAMES = ['grey', 'green', 'blue', 'purple', 'gold'];
     const opened = () => gus.received.filter((f) => f.includes('"case_opened"')).length;
-    let groupName = await olivia.evaluate(() => window.__schatter.active.groups[0]?.name ?? null);
-    if (groupName === null) {
-      groupName = 'Regulars';
-      await olivia.getByTestId('server-menu').click();
-      await olivia.getByTestId('menu-groups').click();
-      await olivia.getByTestId('group-name').fill(groupName);
-      await olivia.getByTestId('group-create').click();
-      await olivia.keyboard.press('Escape');
-    }
-    await olivia.getByTestId('server-menu').click();
-    await olivia.getByTestId('menu-rename').click();
-    await olivia.getByTestId('cases-group').selectOption({ label: groupName });
-    await gus.waitForFunction(() => window.__schatter.active.casesGroup !== null);
-    await olivia.keyboard.press('Escape');
-
     await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
     await olivia.getByTestId('member-gift').click();
     await olivia.getByTestId('gift-count').fill('2');
@@ -1540,7 +1525,7 @@ try {
     await olivia.getByTestId('gift-given').waitFor();
     await olivia.keyboard.press('Escape');
     await gus.locator('[data-testid="case-news"][data-by="gift"]').waitFor();
-    step('the owner names the group that earns and gives cases from a person\'s menu, and the member is told');
+    step('the owner gives cases from a person\'s menu, and the member is told');
 
     // Nothing moves before the server has answered, and what is shown is what it sent.
     await gus.getByTestId('case-news-show').click();
@@ -1617,8 +1602,6 @@ try {
     await olivia.getByTestId('cases-switch').check();
     await gus.waitForFunction(() => window.__schatter.active.casesOn);
     await olivia.keyboard.press('Escape');
-    await olivia.evaluate(() => window.__schatter.active.setCasesGroup(null));
-    await gus.waitForFunction(() => window.__schatter.active.casesGroup === null);
     step('a card picture is chosen and removed in the settings, and with cases off nothing is offered to open');
   }
 

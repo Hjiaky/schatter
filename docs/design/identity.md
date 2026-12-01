@@ -518,8 +518,8 @@ refusal is said in the interface's words, by the reason the server gives.
   every tile that passes, and at the reveal a knock, a drum and struck notes, deeper, longer
   and fuller with the tier, never higher. It follows the sound settings.
 
-**The owner's side** is in the server's settings: cases on or off, the group whose members
-earn, and giving cases (`GiftCases.svelte`, also "Give cases…" in a person's menu).
+**The owner's side** is in the server's settings: cases on or off, and giving cases
+(`GiftCases.svelte`, also "Give cases…" in a person's menu). Who earns follows from the role.
 
 ## 10. Keeping it consistent
 
