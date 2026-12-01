@@ -13,7 +13,7 @@ use super::chat::{MsgRow, size};
 use super::i18n::{t, tp};
 use super::icons::icon;
 use super::markup::{Block, Inline};
-use super::parts;
+use super::parts::{self, Named};
 use super::theme::*;
 use super::{Client, Dialog};
 use crate::fetch::Wanted;
@@ -531,7 +531,7 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                     )
                     .child(
                         parts::icon_btn(format!("dl-{}-{i}", m.id), "download", false, th)
-                            .help(tp("chat.file.download", &[("name", &f.name)]))
+                            .named(tp("chat.file.download", &[("name", &f.name)]))
                             .on_press_tx(move |s: &mut Client, tx| {
                                 if let Some((server, _)) = s.rows_for.clone() {
                                     s.save_file(server, hash.clone(), name.clone(), tx);

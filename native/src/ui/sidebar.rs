@@ -8,7 +8,7 @@ use schatter_core::wire::{ChannelKind, Role};
 use super::dialogs::{ChannelSettings, Confirm, CreateChannel, FileBrowser, Then};
 use super::i18n::{t, tp};
 use super::icons::icon;
-use super::parts::{self, Face, small};
+use super::parts::{self, Face, Named, small};
 use super::theme::*;
 use super::{Client, Dialog, Menu, MenuKind, cut};
 use crate::fetch::Wanted;
@@ -244,7 +244,7 @@ impl Client {
                 parts::icon_btn("new-text", "plus", false, th)
                     .w(28.0)
                     .h(H_SMALL)
-                    .help(t("sidebar.channel.newText"))
+                    .named(t("sidebar.channel.newText"))
                     .on_press_tx(move |s: &mut Client, tx| {
                         let d = CreateChannel::new(add_key.clone(), ChannelKind::Text);
                         s.open(Dialog::CreateChannel(d), tx);
@@ -272,7 +272,7 @@ impl Client {
                     parts::icon_btn(format!("files-{id}"), "file", false, th)
                         .w(28.0)
                         .h(H_SMALL)
-                        .help(tp("sidebar.channel.files", &[("name", &name)]))
+                        .named(tp("sidebar.channel.files", &[("name", &name)]))
                         .on_press_tx(move |s: &mut Client, tx| {
                             let d = FileBrowser::new(k.clone(), Some(c.clone()));
                             s.open_files(d, tx);
@@ -285,7 +285,7 @@ impl Client {
                     parts::icon_btn(format!("set-{id}"), "sliders", false, th)
                         .w(28.0)
                         .h(H_SMALL)
-                        .help(tp("sidebar.channel.settings", &[("name", &name)]))
+                        .named(tp("sidebar.channel.settings", &[("name", &name)]))
                         .on_press_tx(move |s: &mut Client, tx| {
                             let d = ChannelSettings::new(s, k.clone(), c.clone());
                             s.open(Dialog::ChannelSettings(d), tx);
@@ -311,7 +311,7 @@ impl Client {
                 parts::icon_btn("new-voice", "plus", false, th)
                     .w(28.0)
                     .h(H_SMALL)
-                    .help(t("sidebar.channel.newVoice"))
+                    .named(t("sidebar.channel.newVoice"))
                     .on_press_tx(move |s: &mut Client, tx| {
                         let d = CreateChannel::new(add_key.clone(), ChannelKind::Voice);
                         s.open(Dialog::CreateChannel(d), tx);
@@ -387,7 +387,7 @@ impl Client {
         parts::icon_btn(format!("del-{id}"), "trash", false, &self.th)
             .w(28.0)
             .h(H_SMALL)
-            .help(tp("sidebar.channel.delete", &[("name", name)]))
+            .named(tp("sidebar.channel.delete", &[("name", name)]))
             .on_press_tx(move |s: &mut Client, tx| {
                 let confirm = Confirm {
                     title: tp("sidebar.confirm.deleteTitle", &[("name", &n)]),
@@ -491,7 +491,7 @@ impl Client {
                     row = row.child(
                         parts::icon_btn(format!("watch-{user}"), "screen", false, th)
                             .size(24.0, 24.0)
-                            .help(if watching {
+                            .named(if watching {
                                 tp("sidebar.screen.stopWatching", &[("name", &name)])
                             } else {
                                 tp("sidebar.screen.watch", &[("name", &name)])
@@ -594,7 +594,7 @@ impl Client {
             .justify_between()
             .child(
                 parts::icon_btn("mute", if muted { "mic-off" } else { "mic" }, muted, th)
-                    .help(match &silenced {
+                    .named(match &silenced {
                         // While nobody can hear us the button says so.
                         Some(why) => why.clone(),
                         None if muted => t("sidebar.voice.unmute"),
@@ -613,7 +613,7 @@ impl Client {
                     deafened,
                     th,
                 )
-                .help(if deafened {
+                .named(if deafened {
                     t("sidebar.voice.undeafen")
                 } else {
                     t("sidebar.voice.deafen")
@@ -623,7 +623,7 @@ impl Client {
         if board {
             buttons = buttons.child(
                 parts::icon_btn("soundboard", "music", self.board_open, th)
-                    .help(t("sidebar.voice.soundboard"))
+                    .named(t("sidebar.voice.soundboard"))
                     .on_press(|s: &mut Client| s.board_open = !s.board_open),
             );
         }
@@ -635,7 +635,7 @@ impl Client {
                     if sharing { th.live } else { th.text_3 },
                     th,
                 )
-                .help(if sharing {
+                .named(if sharing {
                     t("sidebar.voice.stopShare")
                 } else {
                     format!(
@@ -656,7 +656,7 @@ impl Client {
             )
             .child(
                 parts::icon_btn("leave", "hangup", false, th)
-                    .help(t("sidebar.voice.leave"))
+                    .named(t("sidebar.voice.leave"))
                     .on_press(|s: &mut Client| s.send(Cmd::LeaveVoice)),
             );
         let mut panel = col()

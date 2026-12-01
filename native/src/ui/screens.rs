@@ -10,7 +10,7 @@ use rune::{Cursor, Cx, El, SurfaceFit, col, el, row};
 
 use super::i18n::{t, tp};
 use super::icons::icon;
-use super::parts::{self, small};
+use super::parts::{self, Named, small};
 use super::theme::*;
 use super::{Client, cut};
 use crate::net::Cmd;
@@ -78,7 +78,7 @@ impl Client {
             buttons = buttons.child(
                 parts::icon_btn_c(format!("focus-{user}"), "tiles", th.on_media, th)
                     .fill(th.media_scrim)
-                    .help(if focused {
+                    .named(if focused {
                         t("voice.tile.allFull")
                     } else {
                         t("voice.preview.open")
@@ -96,13 +96,13 @@ impl Client {
             .child(
                 parts::icon_btn_c(format!("full-{user}"), "expand", th.on_media, th)
                     .fill(th.media_scrim)
-                    .help(t("voice.tile.fullScreen"))
+                    .named(t("voice.tile.fullScreen"))
                     .on_press_tx(|_: &mut Client, tx| tx.toggle_full_screen()),
             )
             .child(
                 parts::icon_btn_c(format!("stop-{user}"), "x", th.on_media, th)
                     .fill(th.media_scrim)
-                    .help(tp("voice.tile.stopWatchingLabel", &[("name", &name)]))
+                    .named(tp("voice.tile.stopWatchingLabel", &[("name", &name)]))
                     .on_press(move |s: &mut Client| s.toggle_watch(Some(u2.clone()))),
             );
         el().grow(1.0)
@@ -149,7 +149,7 @@ impl Client {
                 if muted { th.danger } else { th.on_media },
                 th,
             )
-            .help(if muted {
+            .named(if muted {
                 tp("voice.tile.unmuteLabel", &[("name", name)])
             } else {
                 tp("voice.tile.muteLabel", &[("name", name)])

@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use super::i18n::{t, tn, tp};
 use super::icons::icon;
 use super::markup::{self, Block};
-use super::parts::{self, Face};
+use super::parts::{self, Face, Named};
 use super::theme::*;
 use super::{Attachment, Client, EphItem, Pending, cut, pings, time};
 use crate::fetch::{MetaFile, Progress, Upload, Wanted};
@@ -1414,7 +1414,7 @@ impl Client {
             .child(games)
             .child(
                 parts::icon_btn("chat-members-toggle", "users", false, th)
-                    .help(t("chat.members.toggle"))
+                    .named(t("chat.members.toggle"))
                     .on_press(|s: &mut Client| {
                         s.prefs.members_open = !s.prefs.members_open;
                         s.save_prefs();
@@ -1701,7 +1701,7 @@ impl Client {
                 .child(
                     parts::icon_btn("chat-stop-eph", "x", false, th)
                         .size(24.0, 24.0)
-                        .help(t("common.cancel"))
+                        .named(t("common.cancel"))
                         .on_press(|s: &mut Client| {
                             s.eph = false;
                             s.eph_picks.clear();
@@ -1712,6 +1712,7 @@ impl Client {
             Some(
                 mode_bar(t("chat.editing"), None, th).child(
                     parts::icon_btn("chat-stop-edit", "x", false, th)
+                        .named(t("common.cancel"))
                         .size(24.0, 24.0)
                         .on_press_tx(|s: &mut Client, tx| s.stop_editing(tx)),
                 ),
@@ -1744,6 +1745,7 @@ impl Client {
                 )
                 .child(
                     parts::icon_btn("chat-stop-reply", "x", false, th)
+                        .named(t("common.cancel"))
                         .size(24.0, 24.0)
                         .on_press(|s: &mut Client| s.replying = None),
                 ),
@@ -1762,11 +1764,7 @@ impl Client {
                 .child(parts::small(cut(name, 80), th.text).truncate().max_w(220.0))
                 .child(parts::small(state, if failed { th.danger } else { th.text_3 }).nowrap())
                 .child(cover)
-                .child(
-                    remove
-                        .size(22.0, 22.0)
-                        .help(tp("chat.file.remove", &[("name", name)])),
-                )
+                .child(remove.size(22.0, 22.0))
         };
         // Files picked for an ephemeral message: read when it is sent.
         if self.eph && !self.eph_picks.is_empty() {
@@ -1787,13 +1785,13 @@ impl Client {
                             p.spoiler = !p.spoiler;
                         }
                     }),
-                    parts::icon_btn(format!("chat-eph-rm-{i}"), "x", false, th).on_press(
-                        move |s: &mut Client| {
+                    parts::icon_btn(format!("chat-eph-rm-{i}"), "x", false, th)
+                        .named(tp("chat.file.remove", &[("name", &pick.name)]))
+                        .on_press(move |s: &mut Client| {
                             if i < s.eph_picks.len() {
                                 s.eph_picks.remove(i);
                             }
-                        },
-                    ),
+                        }),
                 ));
             }
             footer = footer.child(chips);
@@ -1826,12 +1824,12 @@ impl Client {
                                 a.spoiler = !a.spoiler;
                             }
                         }),
-                    parts::icon_btn(format!("chat-rm-{local}"), "x", false, th).on_press(
-                        move |s: &mut Client| {
+                    parts::icon_btn(format!("chat-rm-{local}"), "x", false, th)
+                        .named(tp("chat.file.remove", &[("name", &a.name)]))
+                        .on_press(move |s: &mut Client| {
                             s.attachments.retain(|a| a.local != local);
                             s.send(Cmd::CancelUpload(local));
-                        },
-                    ),
+                        }),
                 ));
             }
             footer = footer.child(chips);
@@ -1930,7 +1928,7 @@ impl Client {
         if can_attach {
             bar = bar.child(
                 parts::icon_btn("chat-attach", "clip", false, th)
-                    .help(t("chat.attach"))
+                    .named(t("chat.attach"))
                     .on_press_tx(|s: &mut Client, tx| s.pick_files(tx)),
             );
         }
@@ -1942,7 +1940,7 @@ impl Client {
                     if self.eph { th.accent } else { th.text_3 },
                     th,
                 )
-                .help(t("chat.eph.toggle"))
+                .named(t("chat.eph.toggle"))
                 .on_press(|s: &mut Client| {
                     s.eph = !s.eph;
                     s.eph_picks.clear();
@@ -1962,7 +1960,7 @@ impl Client {
         if !self.composer.text.is_empty() || has_files {
             bar = bar.child(
                 parts::icon_btn_c("chat-send", "send", th.accent, th)
-                    .help(t("chat.send"))
+                    .named(t("chat.send"))
                     .on_press_tx(|s: &mut Client, tx| s.send_line(tx)),
             );
         }
@@ -2394,7 +2392,7 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
         head = head.child(
             parts::icon_btn(format!("chat-eph-x-{id}"), "x", false, th)
                 .size(24.0, 24.0)
-                .help(t("chat.eph.dismiss"))
+                .named(t("chat.eph.dismiss"))
                 .on_press(move |s: &mut Client| s.dismiss_eph(&id)),
         );
     }
@@ -2451,7 +2449,7 @@ fn eph_message(e: Rc<EphRow>, th: &Theme) -> El {
                 let (name, data) = (f.name.clone(), data.clone());
                 tile = tile.child(
                     parts::icon_btn(format!("chat-eph-save-{id}-{i}"), "download", false, th)
-                        .help(tp("chat.file.download", &[("name", &f.name)]))
+                        .named(tp("chat.file.download", &[("name", &f.name)]))
                         .on_press_tx(move |s: &mut Client, tx| {
                             s.save_eph(name.clone(), data.clone(), tx)
                         }),
@@ -2782,7 +2780,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
         let id = m.id.clone();
         tools = tools.child(
             parts::icon_btn(format!("chat-t-react-{}", m.id), "smile", false, th)
-                .help(t("chat.reactionAdd"))
+                .named(t("chat.reactionAdd"))
                 .on_press_tx(move |s: &mut Client, tx| s.pick_reaction(id.clone(), tx)),
         );
     }
@@ -2791,7 +2789,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
         let id = m.id.clone();
         tools = tools.child(
             parts::icon_btn(format!("chat-t-reply-{}", m.id), "reply", false, th)
-                .help(t("chat.reply"))
+                .named(t("chat.reply"))
                 .on_press_tx(move |s: &mut Client, tx| {
                     s.editing = None;
                     s.replying = Some((id.clone(), true));
@@ -2805,7 +2803,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
         let id = m.id.clone();
         tools = tools.child(
             parts::icon_btn(format!("chat-t-edit-{}", m.id), "pencil", false, th)
-                .help(t("chat.editMessage"))
+                .named(t("chat.editMessage"))
                 .on_press_tx(move |s: &mut Client, tx| s.start_editing(id.clone(), tx)),
         );
     }
@@ -2814,7 +2812,7 @@ fn message(m: Rc<MsgRow>, th: &Theme) -> El {
         let (id, mine) = (m.id.clone(), m.mine);
         tools = tools.child(
             parts::icon_btn(format!("chat-t-del-{}", m.id), "trash", false, th)
-                .help(t("chat.deleteMessage"))
+                .named(t("chat.deleteMessage"))
                 .on_press_tx(move |s: &mut Client, tx| {
                     let Some((key, channel)) = s.rows_for.clone() else {
                         return;

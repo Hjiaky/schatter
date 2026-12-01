@@ -108,6 +108,20 @@ pub fn icon_btn_c(key: impl Into<String>, name: &str, colour: Color, th: &Theme)
         .child(icon_hover(name, 18.0, colour, th.text))
 }
 
+/// An element's name for a screen reader and its tooltip, in one: an icon
+/// that is a button has no words of its own, and `.help` alone is only a
+/// description (Rune names an element from `.label` or its text).
+pub trait Named {
+    fn named(self, words: impl Into<String>) -> Self;
+}
+
+impl Named for El {
+    fn named(self, words: impl Into<String>) -> Self {
+        let words = words.into();
+        self.label(words.clone()).help(words)
+    }
+}
+
 /// `.field` with `.label`: words above what they name.
 pub fn field(label: impl Into<String>, control: El, th: &Theme) -> El {
     field_with(small(label, th.text_3), control)
@@ -558,6 +572,68 @@ pub fn initials(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // fix-09: R15-4, every icon that is a button is named.
+    /// Each `icon_btn` call in the window's code, with what is chained to
+    /// it: a name (`.named` or `.label`) must be among it.
+    #[test]
+    fn every_icon_button_has_a_name() {
+        let files = [
+            ("chat.rs", include_str!("chat.rs")),
+            ("dialogs.rs", include_str!("dialogs.rs")),
+            ("game.rs", include_str!("game.rs")),
+            ("members.rs", include_str!("members.rs")),
+            ("rail.rs", include_str!("rail.rs")),
+            ("rich.rs", include_str!("rich.rs")),
+            ("screens.rs", include_str!("screens.rs")),
+            ("settings.rs", include_str!("settings.rs")),
+            ("sidebar.rs", include_str!("sidebar.rs")),
+            ("soundboard.rs", include_str!("soundboard.rs")),
+            ("../ui.rs", include_str!("../ui.rs")),
+        ];
+        let mut unnamed = Vec::new();
+        let mut seen = 0;
+        for (file, text) in files {
+            for (at, _) in text.match_indices("icon_btn") {
+                let rest = &text[at..];
+                let Some(open) = rest.find('(') else { continue };
+                if rest[..open].contains(' ') || text[..at].ends_with("fn ") {
+                    continue;
+                }
+                // The call, then each line of the chain that starts with `.`.
+                let mut depth = 0;
+                let mut end = open;
+                for (i, c) in rest[open..].char_indices() {
+                    depth += i32::from(c == '(') - i32::from(c == ')');
+                    if depth == 0 {
+                        end = open + i + 1;
+                        break;
+                    }
+                }
+                let mut chain = &rest[end..end];
+                let mut lines = rest[end..].split_inclusive('\n');
+                let first = lines.next().unwrap_or("");
+                let mut len = first.len();
+                for line in lines {
+                    if !line.trim_start().starts_with('.') {
+                        break;
+                    }
+                    len += line.len();
+                }
+                chain = &rest[end..end + len];
+                seen += 1;
+                if !chain.contains(".named(") && !chain.contains(".label(") {
+                    let line = text[..at].lines().count();
+                    unnamed.push(format!("{file}:{line}"));
+                }
+            }
+        }
+        assert!(seen > 30, "{seen}");
+        assert!(
+            unnamed.is_empty(),
+            "icon buttons without a name: {unnamed:?}"
+        );
+    }
 
     #[test]
     fn a_field_is_cut_to_its_length_between_characters() {
