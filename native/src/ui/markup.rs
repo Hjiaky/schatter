@@ -649,7 +649,9 @@ mod tests {
     /// second built for release (and seconds as tests are built).
     #[test]
     fn marks_and_fences_that_never_close_cost_what_their_length_does() {
-        let nested = "*a **b ||c ".repeat(1) + &"*a ".repeat(3_330);
+        // Spans that close at the end, around the rest: it is read again
+        // inside each.
+        let nested = format!("**a ||b *c {}c* b|| a**", "*a ".repeat(3_300));
         let shapes = [
             "*a ".repeat(3_333),
             "**a ".repeat(2_500),

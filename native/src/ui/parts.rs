@@ -610,7 +610,6 @@ mod tests {
                         break;
                     }
                 }
-                let mut chain = &rest[end..end];
                 let mut lines = rest[end..].split_inclusive('\n');
                 let first = lines.next().unwrap_or("");
                 let mut len = first.len();
@@ -620,7 +619,7 @@ mod tests {
                     }
                     len += line.len();
                 }
-                chain = &rest[end..end + len];
+                let chain = &rest[end..end + len];
                 seen += 1;
                 if !chain.contains(".named(") && !chain.contains(".label(") {
                     let line = text[..at].lines().count();

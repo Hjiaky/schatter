@@ -160,6 +160,25 @@ pub struct Mention {
 /// The author, time and day of the message before, to group by.
 type Group<'a> = (&'a str, i64, Option<(i32, u32)>);
 
+/// The most mentions picked that are kept for a server.
+const MAX_PICKS: usize = 64;
+
+/// `text` with each `@name` that was picked made the token of whom was
+/// picked, the longest names first (so `@Ann` does not take the start of
+/// `@Anna`). Names that were not picked stay as they are.
+fn mentioned(text: &str, picks: &[(String, String)]) -> String {
+    let mut picks: Vec<&(String, String)> = picks.iter().filter(|(n, _)| !n.is_empty()).collect();
+    picks.sort_by_key(|(n, _)| std::cmp::Reverse(n.len()));
+    let mut out = text.to_owned();
+    for (name, id) in picks {
+        let label = format!("@{name}");
+        if out.contains(&label) {
+            out = out.replace(&label, &format!("<@{id}>"));
+        }
+    }
+    out
+}
+
 /// The key of the room the messages scroll in, and of the line to write in.
 const LIST: &str = "chat-scroll";
 const COMPOSER: &str = "chat-composer";
@@ -923,27 +942,29 @@ impl Client {
         true
     }
 
-    /// `@Name` that was picked from the list becomes `<@key>`, the longest
-    /// names first.
+    /// `@Name` that was picked from the list becomes `<@key>` of whom was
+    /// picked; a name typed and not picked stays text (as on the web).
     fn resolve_mentions(&self, text: &str) -> String {
-        let Some(state) = self.active_server().and_then(|s| s.state.as_ref()) else {
-            return text.to_owned();
-        };
-        let mut names: Vec<(&String, &String)> = state
-            .members
-            .values()
-            .filter(|m| m.id != self.me && !m.name.is_empty())
-            .map(|m| (&m.name, &m.id))
-            .collect();
-        names.sort_by_key(|(n, _)| std::cmp::Reverse(n.len()));
-        let mut out = text.to_owned();
-        for (name, id) in names.into_iter().take(5000) {
-            let label = format!("@{name}");
-            if out.contains(&label) {
-                out = out.replace(&label, &format!("<@{id}>"));
-            }
+        match self.active_server() {
+            Some(s) => mentioned(text, &s.mention_picks),
+            None => text.to_owned(),
         }
-        out
+    }
+
+    /// Keeps that `name` in the line stands for `id`.
+    fn keep_pick(&mut self, name: String, id: String) {
+        let Some(key) = self.active.clone() else {
+            return;
+        };
+        let Some(s) = self.server_mut(&key) else {
+            return;
+        };
+        let picks = &mut s.mention_picks;
+        picks.retain(|(n, _)| *n != name);
+        if picks.len() >= MAX_PICKS {
+            picks.remove(0);
+        }
+        picks.push((name, id));
     }
 
     /// The line changed: offers whom to mention.
@@ -1017,9 +1038,13 @@ impl Client {
         let Some(mention) = self.mention.take() else {
             return false;
         };
-        let Some((_, name)) = mention.candidates.get(mention.index).cloned() else {
+        let Some((id, name)) = mention.candidates.get(mention.index).cloned() else {
             return false;
         };
+        // The one picked, by key: namesakes are not one person.
+        if id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            self.keep_pick(name.clone(), id);
+        }
         let text = self.composer.text.clone();
         let at = mention.at.min(text.len());
         let cursor = self.composer.focus.clamp(at, text.len());
@@ -1073,11 +1098,15 @@ impl Client {
         };
         // `<@key>` back to `@Name`, as it was written.
         let mut text = m.content.clone();
-        for mentioned in markup::mentions(&m.content) {
-            text = text.replace(
-                &format!("<@{mentioned}>"),
-                &format!("@{}", state.name_of(&mentioned)),
-            );
+        let mut picks = Vec::new();
+        for mentioned in markup::mentions(&m.content).into_iter().take(MAX_PICKS) {
+            let name = cut(&state.name_of(&mentioned), 32);
+            text = text.replace(&format!("<@{mentioned}>"), &format!("@{name}"));
+            picks.push((name, mentioned));
+        }
+        // Saved, each name goes back to whom it was.
+        for (name, id) in picks {
+            self.keep_pick(name, id);
         }
         self.stash_draft(tx);
         self.editing = Some(id);
@@ -1837,14 +1866,21 @@ impl Client {
         // Whom to mention.
         if let Some(mention) = &self.mention {
             let mut pop = parts::popover(th).pin(Some(S5), None, Some(S5), Some(80.0));
-            for (i, (_, name)) in mention.candidates.iter().enumerate() {
-                let mut item = parts::menu_item(
-                    format!("chat-mention-{i}"),
-                    None,
-                    format!("@{name}"),
-                    false,
-                    th,
-                );
+            for (i, (id, name)) in mention.candidates.iter().enumerate() {
+                // Namesakes are told apart by the start of their key.
+                let namesake = mention
+                    .candidates
+                    .iter()
+                    .filter(|(_, other)| other == name)
+                    .count()
+                    > 1;
+                let label = if namesake {
+                    format!("@{name}  ·  {}", super::cut_id(id))
+                } else {
+                    format!("@{name}")
+                };
+                let mut item =
+                    parts::menu_item(format!("chat-mention-{i}"), None, label, false, th);
                 if i == mention.index {
                     item = item.fill(th.fill_hover);
                 }
@@ -2932,6 +2968,27 @@ mod tests {
 
     // fix-09: R15-3, R15-7, what a rebuild parses, and long ephemeral
     // messages.
+    // fix-09: R15-2, a mention goes to whom was picked.
+    #[test]
+    fn a_mention_goes_to_whom_was_picked_not_to_a_namesake() {
+        let (low, high) = ("1".repeat(64), "f".repeat(64));
+        // Two named Alice; the one with the larger key was picked.
+        let picks = vec![("Alice".to_owned(), high.clone())];
+        assert_eq!(mentioned("hi @Alice!", &picks), format!("hi <@{high}>!"));
+        assert!(!mentioned("hi @Alice!", &picks).contains(&low));
+        // A name typed and not picked stays text.
+        assert_eq!(mentioned("hi @Bob", &picks), "hi @Bob");
+        // The longer name first.
+        let picks = vec![
+            ("Ann".to_owned(), low.clone()),
+            ("Anna".to_owned(), high.clone()),
+        ];
+        assert_eq!(
+            mentioned("@Anna and @Ann", &picks),
+            format!("<@{high}> and <@{low}>")
+        );
+    }
+
     #[test]
     fn a_rebuild_parses_only_what_is_new_or_changed() {
         let mut parsed = Parsed::default();

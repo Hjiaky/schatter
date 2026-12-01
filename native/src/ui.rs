@@ -143,6 +143,9 @@ pub struct Server {
     /// The channel looked at.
     pub selected: Option<String>,
     pub drafts: HashMap<String, String>,
+    /// Who was picked to mention in what is written here, by the name that
+    /// was put in the line: a name alone may be anyone's (`chat::mentioned`).
+    pub mention_picks: Vec<(String, String)>,
     pub pending: Vec<Pending>,
     /// Messages replied to that are not in a log, by id: `None` while
     /// asked for, `Some(None)` when gone.
@@ -232,6 +235,7 @@ impl Server {
             storage: None,
             selected: None,
             drafts: HashMap::new(),
+            mention_picks: Vec::new(),
             pending: Vec::new(),
             previews: HashMap::new(),
             asked_previews: HashSet::new(),
