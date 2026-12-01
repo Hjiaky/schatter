@@ -775,8 +775,9 @@ pub struct AuditEntry {
     pub act: String,
     #[serde(default)]
     pub sig: Option<String>,
-    /// Whether `actor` signed this entry: `None` where it carries no
-    /// signature. Not from the server: filled in here.
+    /// Whether `actor` signed this entry (see [`crate::verify::audit`]):
+    /// `None` where nothing is signed, so that only the server says the
+    /// actor did it. Not from the server: filled in here.
     #[serde(skip)]
     pub verified: Option<bool>,
 }

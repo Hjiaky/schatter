@@ -126,6 +126,15 @@ fn frames() -> Vec<String> {
         r##"{"t":"cases","cases":{"n":3,"today":1,"ms":60000,"worn":"00000000000000aa"},"gained":1,"by":"time"}"##.into(),
         r##"{"t":"cases","cases":{"n":2,"today":1,"ms":60000,"worn":"00000000000000ab"},"add":{"id":"00000000000000ab","tier":2,"seed":4294967295,"heat":1000},"drop":"00000000000000aa"}"##.into(),
         r##"{"t":"case_opened","item":{"id":"00000000000000aa","tier":4,"seed":123456,"heat":999}}"##.into(),
+        // fix-06: what is signed, with fields that would end a line or are
+        // not there.
+        format!(
+            r##"{{"t":"audit","entries":[{{"seq":2,"id":"act0000000000000002","actor":"{user}","ts":5,"at":6,"act":"{{\"k\":\"message_delete\",\"channel\":\"c1\",\"id\":\"msg0000000000000001\",\"author\":\"{user}\",\"ts\":5,\"sig\":\"{sig}\"}}","sig":null}},{{"seq":3,"id":"a","actor":"{user}","ts":5,"at":6,"act":"{{\"k\":\"message_delete\",\"channel\":1,\"ts\":\"5\"}}","sig":null}}],"more":false}}"##
+        ),
+        format!(
+            r##"{{"t":"message","m":{{"seq":3,"id":"msg0000000000000001\n5","channel":"c1\n","author":"{user}","content":"x","meta":"{{}}\n","ts":-5,"at":6,"sig":"{sig}"}}}}"##
+        ),
+        r##"{"t":"error","code":"x","message":"y","ref":"not\nan id"}"##.into(),
     ]
 }
 
@@ -423,4 +432,100 @@ fn an_honest_exchange_still_works() {
     // does that against a real server.
     voice.close();
     assert!(drain(&mut voice));
+}
+
+// fix-06: whatever a damaged frame says, checking its signatures ends in
+// a yes or a no, and never panics.
+#[test]
+fn checking_damaged_frames_ends_in_yes_or_no() {
+    use schatter_core::verify;
+    let server = "ab".repeat(32);
+    let server = server.as_str();
+    let check = |frame: &Frame| match frame {
+        Frame::Message { m } => {
+            verify::message(server, m);
+        }
+        Frame::History { messages, .. } | Frame::Messages { messages, .. } => {
+            for m in messages {
+                verify::message(server, m);
+            }
+        }
+        Frame::Edited {
+            channel,
+            id,
+            content,
+            meta,
+            edit,
+        } => {
+            verify::edited(server, server, channel, id, content, meta.as_deref(), edit);
+        }
+        Frame::Reaction {
+            channel,
+            id,
+            user,
+            emoji,
+            on,
+            ts,
+            sig,
+        } => {
+            verify::reaction(server, channel, id, user, emoji, *on, *ts, sig);
+        }
+        Frame::Reactions { id, items } => {
+            for r in items {
+                verify::reaction_item(server, id, id, r);
+            }
+        }
+        Frame::Poke {
+            from,
+            id,
+            ts,
+            text,
+            sig,
+        } => {
+            verify::poke(server, from, from, id, *ts, text, sig);
+        }
+        Frame::Deleted {
+            channel,
+            id,
+            by,
+            ts,
+            sig,
+            ..
+        } => {
+            verify::deleted(server, channel, id, by, *ts, sig);
+        }
+        Frame::Audit { entries, .. } => {
+            for e in entries {
+                verify::audit(server, e);
+            }
+        }
+        Frame::Eph { e } => {
+            verify::ephemeral(server, e);
+        }
+        _ => {}
+    };
+    let mut rng = Rng(0x0006_0006_0006_0006);
+    let frames = frames();
+    for text in &frames {
+        check(&Frame::parse(text).unwrap());
+    }
+    for n in 0..100_000 {
+        let text = &frames[n % frames.len()];
+        if let Ok(damaged) = String::from_utf8(damage(&mut rng, text))
+            && let Ok(frame) = Frame::parse(&damaged)
+        {
+            check(&frame);
+        }
+    }
+    // Fields that end a line, put there on purpose.
+    for field in ["channel", "id", "meta"] {
+        let text = frames
+            .iter()
+            .find(|f| f.starts_with(r#"{"t":"message""#))
+            .unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(text).unwrap();
+        value["m"]["edit"] = serde_json::Value::Null;
+        value["m"][field] = format!("x\n{}", value["m"][field].as_str().unwrap()).into();
+        check(&Frame::parse(&value.to_string()).unwrap());
+    }
 }
