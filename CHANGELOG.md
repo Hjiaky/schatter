@@ -14,6 +14,7 @@ the server and gets the same changes as soon as the server is updated.
 
 **Cases**
 - Members and everyone above earn cases. Groups no longer decide it.
+- The collection shows a timer to the next case.
 
 ## 0.1.8 (2026-12-01)
 

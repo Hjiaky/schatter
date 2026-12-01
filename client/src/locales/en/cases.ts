@@ -16,6 +16,9 @@ export default {
   'cases.today': 'Earned today: {today} of {daily}.',
   'cases.group.in': 'Members and everyone above earn cases. You are one of them.',
   'cases.group.out': 'Only members and everyone above earn cases. A moderator can make you a member.',
+  'cases.timer.running': 'Next case in {time}.',
+  'cases.timer.paused': 'Next case in {time}. The clock runs while you are in voice with someone else.',
+  'cases.timer.done': 'Every case for today is earned. More tomorrow.',
   'cases.off': 'Cases are switched off on this server. Nothing is earned or opened. What you have stays yours, to wear or to discard.',
 
   // Opening one.

@@ -15,6 +15,9 @@ const de: Record<keyof typeof en, string> = {
   'cases.today': 'Heute verdient: {today} von {daily}.',
   'cases.group.in': 'Mitglieder und alle darüber verdienen Kisten. Du bist dabei.',
   'cases.group.out': 'Nur Mitglieder und alle darüber verdienen Kisten. Ein Moderator kann dich zum Mitglied machen.',
+  'cases.timer.running': 'Nächste Kiste in {time}.',
+  'cases.timer.paused': 'Nächste Kiste in {time}. Die Zeit läuft, sobald du mit jemandem im Sprachkanal bist.',
+  'cases.timer.done': 'Für heute sind alle Kisten verdient. Morgen geht es weiter.',
   'cases.off': 'Kisten sind auf diesem Server ausgeschaltet. Es wird nichts verdient und nichts geöffnet. Was du hast, bleibt deins: zum Tragen oder zum Wegwerfen.',
 
   'cases.open': 'Kiste öffnen',

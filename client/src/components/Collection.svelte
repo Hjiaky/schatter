@@ -36,6 +36,32 @@
   // Members ("Mitglied") and above earn cases; guests do not.
   const earning = $derived(rankOf(conn.me?.role ?? 'member') >= rankOf('regular'));
 
+  // The timer to the next case. The server counts (in 20-second looks) and says how far it got
+  // only now and then; between, it runs here while we are in voice with someone else.
+  // ponytail: an estimate on this clock, put right whenever the server says how far it is.
+  const caseMs = $derived(minutes === null ? null : minutes * 60_000);
+  const doneToday = $derived(daily !== null && conn.cases.today >= daily);
+  const inCompany = $derived.by(() => {
+    const id = conn.me?.id;
+    const here = id ? conn.voice[id]?.channel : null;
+    return !!here && Object.values(conn.voice).some((v) => v.user !== id && v.channel === here);
+  });
+  const counting = $derived(conn.casesOn && earning && inCompany && !doneToday && caseMs !== null);
+  let counted = $state(0);
+  $effect(() => {
+    counted = conn.cases.ms;
+  });
+  $effect(() => {
+    if (!counting || caseMs === null) return;
+    const most = caseMs;
+    const tick = setInterval(() => (counted = Math.min(most, counted + 1000)), 1000);
+    return () => clearInterval(tick);
+  });
+  const clock = (ms: number) => {
+    const s = Math.max(0, Math.ceil(ms / 1000));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  };
+
   // --- words for a tier, a finish, an item ----------------------------------
 
   const tierName = (tier: Tier) => t(`cases.tier.${tier}`);
@@ -364,6 +390,18 @@
           <p data-testid="cases-who">
             {earning ? t('cases.group.in') : t('cases.group.out')}
           </p>
+          {#if earning && caseMs !== null}
+            <div class="timer" data-testid="cases-timer">
+              {#if doneToday}
+                <p>{t('cases.timer.done')}</p>
+              {:else}
+                <progress max={caseMs} value={counted}></progress>
+                <p>
+                  {t(counting ? 'cases.timer.running' : 'cases.timer.paused', { time: clock(caseMs - counted) })}
+                </p>
+              {/if}
+            </div>
+          {/if}
         {/if}
       </section>
     </div>
@@ -371,6 +409,11 @@
 </Modal>
 
 <style>
+  .timer progress {
+    width: 100%;
+    accent-color: var(--accent);
+  }
+
   /* Two columns: what one does on the left, what it comes to on the right. Under 760 px one
      column, in the order of use: the case, how one comes by them, the item picked, the shelf, the card. */
   .collection {
