@@ -13,7 +13,7 @@ import { Checker, hex, seal, sha256 } from '../src/lib/game/seal.ts';
 import { GameThread } from '../src/lib/game/thread.ts';
 import { INPUT, KEY, RATES } from '../src/lib/game/runtime.ts';
 import { GAMES, gameById } from '../src/lib/game/games.ts';
-import { invitationMeta, invitationTo, newTableId, playable, readInvitation } from '../src/lib/game/invitation.ts';
+import { invitationIn, invitationMeta, invitationTo, newTableId, playable, readInvitation } from '../src/lib/game/invitation.ts';
 import { make, VARIANTS } from '../src/lib/game/sound.ts';
 
 const wasm = new Uint8Array(readFileSync(new URL('../src/lib/game/pool.wasm', import.meta.url)));
@@ -389,6 +389,16 @@ assert.ok(Math.max(...lengths) >= 10, 'every game ended at once');
   await crowd.start();
   await crowd.run(3);
   assert.match(crowd.clients[0].finished, /two to eight/);
+}
+
+// fix-12: games. An invitation is offered only in the channel it is for (R14-6).
+{
+  const invitation = invitationTo(gameById('pool'), 2, newTableId(), 'c0ffee', poolHash);
+  const meta = invitationMeta(invitation);
+  assert.deepEqual(invitationIn(meta, 'c0ffee'), invitation);
+  assert.equal(invitationIn(meta, 'beef'), null);
+  assert.equal(invitationIn(meta, ''), null);
+  assert.equal(invitationIn(undefined, 'c0ffee'), null);
 }
 
 // fix-12: games. What the imports do is counted in the native host's fuel

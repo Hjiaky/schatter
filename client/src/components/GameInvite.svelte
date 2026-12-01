@@ -4,12 +4,12 @@
   // server could otherwise invite in anyone's name.
   import { app } from '../lib/app.svelte';
   import { t } from '../lib/i18n.svelte';
-  import { playable, readInvitation } from '../lib/game/invitation';
+  import { invitationIn, playable } from '../lib/game/invitation';
   import type { ServerConn, UiMessage } from '../lib/server.svelte';
 
   let { conn, m }: { conn: ServerConn; m: UiMessage } = $props();
 
-  const invitation = $derived(m.verified === true && !m.pending ? readInvitation(m.meta) : null);
+  const invitation = $derived(m.verified === true && !m.pending ? invitationIn(m.meta, m.channel) : null);
 
   // Which games this client has is known once their modules are loaded.
   $effect(() => {

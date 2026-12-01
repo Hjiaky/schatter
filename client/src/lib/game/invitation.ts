@@ -65,6 +65,16 @@ export function readInvitation(meta: string | undefined): Invitation | null {
 }
 
 /**
+ * The invitation a message in `channel` carries. One for a table in another
+ * channel is none: whoever takes it up would sit down somewhere other than
+ * where it was offered, among people who can see that channel.
+ */
+export function invitationIn(meta: string | undefined, channel: string): Invitation | null {
+  const invitation = readInvitation(meta);
+  return invitation && invitation.channel === channel ? invitation : null;
+}
+
+/**
  * The game of this client the invitation is for, if it has it: the name, the
  * module's hash, and a number of players the game is played by.
  */

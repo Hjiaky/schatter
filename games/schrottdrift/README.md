@@ -159,6 +159,12 @@ draw.
 - The eight bytes a player adds to the seed come with their team, so the
   last to say ready could try bytes until the seed suits them.
 - What a crate holds is known to every client and only not shown.
+- Any seated player can stop the match for everyone, at any moment, by
+  saying a wrong hash for a turn played (or one still to come): every
+  client then shows "your games differ", as for a real difference. It is
+  no more than getting up from the table, which is always possible, but
+  it reads as a fault of the game rather than as a player leaving, and with
+  more than two players one ends it for all.
 - A segment that falls on a machine moves it and does not hurt it.
 - No replays and no figures for balance; the same commands give the same
   match (`the_same_presses_give_the_same_match`).
