@@ -3,6 +3,7 @@
 set -u
 T=${1:-1260}
 cd "$(dirname "$0")"
+mkdir -p logs
 (cd rust && cargo +nightly fuzz run --fuzz-dir . markup_parse --features fuzz corpus/markup_parse -- \
   -max_total_time=$T -max_len=40000 -timeout=2 -dict=fuzz.dict -report_slow_units=1 -print_final_stats=1 \
   > ../logs/rust-markup_parse.log 2>&1) &
