@@ -22,7 +22,7 @@ emoji list.
 | `crates/audio` | Opus, a mixer with a queue per voice and sound of its own (one after another, or a game's, over each other), echo cancellation (WebRTC's AEC3), the sound card (or none) and the choice of device |
 | `crates/video` | H.264 in and out (OpenH264), a decoder guarded against hostile streams, screen capture: X11 (screen, monitor, window, pointer), Wayland (the desktop's portal and PipeWire), Windows (GDI) |
 | `crates/gate` | what of the microphone is sent: a high-pass, noise suppression (RNNoise, compiled in), a voice gate and a level control; and the made-up sounds it is measured with |
-| `crates/game` | the game host: a game module (WebAssembly) in wasmi on a thread of its own, with fuel, a memory limit and the ends of `docs/design/games-proposal.md` §5.4; signing what a game sends and checking what arrives; the few sounds a game may ask for, made here (`cargo run -p schatter-game --example hear -- pool.wav` writes what a break sounds like); pool, built from `../games/pool`, included as `modules/pool.wasm`. Over the server it is wired to a table (`src/net.rs`), at one window to a loopback |
+| `crates/game` | the game host: a game module (WebAssembly) in wasmi on a thread of its own, with fuel, a memory limit and the ends of `docs/design/games-proposal.md` §5.4; signing what a game sends and checking what arrives; the few sounds a game may ask for, made here (`cargo run -p schatter-game --example hear -- pool.wav` writes what a break sounds like); pool and Schrottdrift, built from `../games/pool` and `../games/schrottdrift`, included as `modules/*.wasm`. Over the server it is wired to a table (`src/net.rs`), at one window to a loopback |
 
 ## Build and run
 
@@ -80,8 +80,8 @@ only; the libraries above are the desktop's.
 | Ctrl+Shift+S | share the screen, or stop |
 | Ctrl+Shift+W | watch the screen someone shares, or stop |
 | Ctrl+Tab | next text channel |
-| Ctrl+Shift+P | a game of pool for two at this window, or close it (or the Games button) (in the game: the pointer aims, press and pull back to shoot, Escape lets go without shooting; ← → aim, ↑ ↓ or the wheel power, W S or the dot on the cue ball in the panel where the cue strikes it, space shoots) |
-| Ctrl+Shift+O | invite this channel to a game of pool over the server, or close the game (and get up from its table) (or the Games button) |
+| Ctrl+Shift+P | the game picked in the Games button's list (pool, at first) for its players at this window, or close the game there is (in pool: the pointer aims, press and pull back to shoot, Escape lets go without shooting; ← → aim, ↑ ↓ or the wheel power, W S or the dot on the cue ball in the panel where the cue strikes it, space shoots; in Schrottdrift: A D walk, W jumps, drag aims, space fires, and the rest is said under the panel) |
+| Ctrl+Shift+O | invite this channel to the game picked, over the server, or close the game (and get up from its table) (or the Games button) |
 | Ctrl+Shift+G | join the newest game someone invited to in this channel (or the Games button, or the button under the invitation) |
 | Ctrl+Shift+K | a game's sounds on or off (or the Games button, or the button above the game) |
 | Ctrl+PageDown | next server |
@@ -93,17 +93,21 @@ that work while another program is in front (Settings → Voice). Everything
 is also a button.
 
 **Games** are behind the Games button in the channel's header, here as in
-the web client: pool for two at this window, inviting the channel, joining
-the newest invitation, the game's sounds, closing it; the keys above are
-shortcuts to the same. **Pool with someone else** needs a server that has
+the web client: a row for each game (pool for two, and Schrottdrift, a
+turn-based artillery duel for two to eight: `../games/schrottdrift`), and
+under the one picked how many play, its players at this window, inviting
+the channel; joining the newest invitation, the game's sounds, closing
+it; the keys above are shortcuts to the same. **A game with someone else**
+needs a server that has
 tables on: an owner or admin switches them on, from the Games button or
 in the server's settings ("Tables for games"), and the operator can keep
 them off with `--no-tables`. Where they are off, the Games button says so,
 and so does every invitation.
 An invitation is an ordinary message; clients without games show its text.
-The one who invites breaks and whoever joins first plays; a third who sits
-down before the first shot watches, and one who comes later cannot catch
-up yet (the game stops at the first message it missed).
+The one who invites has the first seat and whoever joins next the others,
+as many as the invitation says play; then the game starts. Who sits down
+after them and before the first move watches, and one who comes later
+cannot catch up yet (the game stops at the first message it missed).
 
 ## This is its own workspace, with a lockfile that matters
 

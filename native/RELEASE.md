@@ -105,6 +105,12 @@ tried", and that list is what stands between this and 0.1.0.
   program is in front.
 - **Coming back.** A lost connection is made again by itself, and the
   voice channel is joined again.
+- **Schrottdrift.** Artillery, turn by turn, for two to eight, each with
+  a team of machines on floating islands of scrap that break
+  (`../games/schrottdrift/README.md`): picked in the Games button's list,
+  with how many play, and then at one window or with the channel as pool
+  is. It starts once as many sit down as it was invited for. Its words
+  come in the window's language.
 - **Pool.** Eight-ball for two, above the messages where a watched screen stands, all of
   it behind the Games button in the channel's header: at one window
   (Ctrl+Shift+P), or with someone else over the server, where an admin has
@@ -135,11 +141,11 @@ Nothing the web client does is missing. Where they differ:
   it is on hands out a newer release of it (servers list the native
   client's packages beside the desktop app's), and the link opens in the
   browser.
-- Games: pool only, for two; a
+- Games: pool and Schrottdrift; a
   lost connection or a missed message ends the game (nothing catches up
-  yet); someone who joins after the two players watches only from what
-  arrives after them, and stops at the first gap; no result posted, no
-  clock per turn. The web client plays the same pool at the same tables,
+  yet); someone who joins after the players watches only from what
+  arrives after them, and stops at the first gap; no result posted; pool
+  has no clock per turn, and Schrottdrift's is the players' own. The web client plays the same pool at the same tables,
   and switches them on and off.
 
 ## Known to be wrong

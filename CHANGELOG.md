@@ -3,6 +3,18 @@
 The version number belongs to the desktop app. The web client is served by
 the server and gets the same changes as soon as the server is updated.
 
+## Unreleased
+
+**Games**
+- A second game, Schrottdrift: artillery, turn by turn, on floating islands
+  of scrap. Two to eight play, each with a team of up to eight machines
+  that walk, jump, shoot and have an ability of their own; the ground
+  breaks, booms fall, crates bring items. At one window or with a channel,
+  in the web client, the desktop app and the native client.
+- The Games button lists the games, and for the one picked how many play.
+  A game with a channel starts once as many sit down as it was invited
+  for.
+
 ## 0.1.7 (2026-11-30)
 
 **Voice**

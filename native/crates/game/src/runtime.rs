@@ -87,7 +87,12 @@ pub mod input {
     pub const DOWN: i32 = 2;
     pub const UP: i32 = 3;
     pub const KEY: i32 = 4;
+    /// A key let go of, for a game that goes by how long one is held.
+    pub const KEY_UP: i32 = 5;
     pub const WHEEL: i32 = 6;
+    /// The window's language, said once at the start: `key` 0 for
+    /// English, 1 for German. Every seat at one window is told.
+    pub const LANGUAGE: i32 = 7;
     pub const ENTER: i32 = 13;
     pub const ESCAPE: i32 = 27;
     pub const SPACE: i32 = 32;

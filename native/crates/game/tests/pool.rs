@@ -314,7 +314,7 @@ fn at_one_window_every_sound_of_a_shot_is_heard() {
     // straight into that corner. As the second and the third end, the game
     // shown turns from one seat's to the other's, and the two may get
     // there a frame apart: the pocket must be heard all the same.
-    let handle = hot_seat(Arc::from(POOL)).unwrap();
+    let handle = hot_seat(Arc::from(POOL), 2).unwrap();
     let key = |key| Input {
         kind: input::KEY,
         x: 0,

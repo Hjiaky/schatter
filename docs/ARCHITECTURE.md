@@ -398,7 +398,19 @@ each message (`schatter-game-v1`, signed by the player's identity,
 numbered per sender) and post an invitation as an ordinary message whose
 `meta` carries `{"game": {"v", "name", "wasm", "table", "channel",
 "seats"}}`, so that a client without games shows its text. The web client
-and the native client sit at the same tables and play the same module.
+and the native client sit at the same tables and play the same modules.
+
+There are two games, each a module built from its directory under
+`games/` and committed where both clients take it from: pool
+(`games/pool`, for two) and Schrottdrift (`games/schrottdrift`, artillery
+turn by turn, for two to eight). An invitation names the game, the hash of
+its module and how many play; a client offers to join only where it has a
+game of that name with those bytes that takes that many, and the game
+starts once that many sit at the table: the first the server named, in the
+order they sat down, are the seats, and whoever comes after watches. Each
+client keeps the list of its games in one place (`client/src/lib/game/
+games.ts`, `GAMES` in `native/src/play.rs`), and the Games button has a
+row for each: a game more is a module, a line in each list and its words.
 
 The web client's host (`client/src/lib/game/`) runs that module, the same
 bytes as the native client's (`games/pool/build.sh --check` compares the
@@ -418,11 +430,15 @@ clock, so every picture is as far on as the screen is, at any rate of the
 screen. A page that is not shown stops asking, and the worker frames every
 16 ms by itself, so that a table still comes to rest. Sounds
 are made as the native host makes them (`sound.ts`), with Web Audio, and
-at one window only the first seat's are heard. The first two at a table
-play, as in the native client. Owners and admins switch tables in the
-server settings, or on from the games bar where they are off.
-`client/scripts/game.check.mjs` plays shots in Node and holds the hashes
-to wasmi's; `e2e/smoke.mjs` plays three browsers at one table and
+at one window only the first seat's are heard. A game is told of keys
+pressed and let go of (so that one can go by how long a key is held; the
+panel lets go of every key when it loses the focus) and, once, of the
+window's language, for a game with words of its own; a game leaves aside a
+kind of input it does not know. Owners and admins switch tables in the
+server settings, or on from the Games button where they are off.
+`client/scripts/game.check.mjs` plays both games in Node, holds pool's
+hashes to wasmi's and three seats and a watcher of Schrottdrift to one
+arena; `e2e/smoke.mjs` plays three browsers at one table at each game and
 `native/interop.mjs` the browser against the program.
 
 ### Desktop app download
@@ -824,7 +840,9 @@ versions the server does not (`native/README.md`). It runs on Linux
   4 ms here; out of fuel once stops the game), 10 000 shapes and 1 MB of
   shapes a frame, messages of at most 4096 bytes, 10 at once and 10 a
   second, log lines of 256 bytes, 5 a second, sounds 16 at once and 60 a
-  second, frames at least 4 ms apart. A game does not send sound: it names one of
+  second, frames at least 4 ms apart. Input is the pointer (moved, pressed,
+  let go of), a key pressed and a key let go of, the wheel, and once the
+  window's language. A game does not send sound: it names one of
   the host's few sounds (a ball on a ball, a cushion, a pocket, a cue; made
   on this machine, from tones and noise) and how loud; at one window, where
   both seats' games compute the same table, one is heard. They are played
@@ -838,14 +856,16 @@ versions the server does not (`native/README.md`). It runs on Linux
   window, the connections and the call go on. What a game sends is
   numbered and signed by the host (`schatter-game-v1`,
   `proto::game_payload`), never by the game, with the player's identity at
-  a table, or with identities made for the game when two play at one
-  window; what arrives is checked (a seat, its signature, the next number)
-  before the game sees it, and a gap in the numbers stops the game.
-  Messages reach the table through one trait, `Link`: a loopback for two
-  at one window (Ctrl+Shift+P), or a server's relay ([Tables](#tables)). A
-  game at a table (one, on one server, at a time) is started by `net`,
-  which holds the identity: when two sit at the table it starts the game
-  thread with the first two the server named as the seats and the
+  a table, or with identities made for the game when its players sit at
+  one window; what arrives is checked (a seat, its signature, the next
+  number) before the game sees it, and a gap in the numbers stops the game.
+  Messages reach the table through one trait, `Link`: a loopback for the
+  players at one window (Ctrl+Shift+P), or a server's relay
+  ([Tables](#tables)). The games are `play::GAMES` (pool, Schrottdrift),
+  their modules compiled in. A game at a table (one, on one server, at a
+  time) is started by `net`, which holds the identity: when as many sit at
+  the table as the invitation said play, it starts the game thread with
+  the first of them the server named as the seats and the
   person's identity for their own seat, hands `table_data` straight to the
   game's queue (never through the window), and sends what the game sealed
   with `table_send`. An invitation is a message carrying `meta.game`; only
@@ -1268,13 +1288,18 @@ and are smaller, or would need a change of design:
     at four tables each fill them, and nobody else can make one until
     tables go. Whoever can see a channel and learns a table's id (every
     invitation names it) can sit down at it; which seats play is the
-    game's business, and the native client takes the first two who sat
-    down, so someone who joins before the one invited takes their seat.
+    game's business, and both clients take the first who sat down, as
+    many as the invitation says play, so someone who joins before the one
+    invited takes their seat. A table whose invitation says more play than
+    ever sit down waits, and its game never starts.
     Every resync checks every seat against the database, up to 16 384 of
     them. A client that misses frames (more than 1 MB unread, a full
     queue) cannot catch up yet: both clients stop the game at the gap,
     as they do after a lost connection. Neither ends a game when the
-    other player leaves the table: it waits for their shot. The web
+    other player leaves the table: pool waits for their shot;
+    Schrottdrift's other players end the turn of one who is silent for 30
+    seconds, by a clock nothing checks (`games/schrottdrift/README.md`
+    says what else a changed client could do to a match). The web
     client checks a module's imports and exports, not the instructions
     the native host refuses (floats, SIMD, threads, a start function): it
     runs only the module it was built with, which the native host takes.
