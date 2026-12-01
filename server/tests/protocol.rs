@@ -9615,3 +9615,633 @@ async fn time_in_voice_is_counted_by_the_server_for_members_only() {
     assert_eq!(told["cases"]["today"], 1);
     mo.expect_no("cases").await;
 }
+
+// fix-14: tests
+//
+// Tests for checks the server already makes, which no test failed without
+// (review 08). Each was seen to fail with its check taken out of
+// `server/src/ws.rs`, and to pass with it back in.
+mod fix14 {
+    use super::*;
+
+    /// What no server takes for a request: its answer is a `bad_request`
+    /// that says the frame was malformed. It costs nothing but the generic
+    /// `requests` budget, so it marks a point in what a connection is sent:
+    /// everything the server did for this connection before it read this
+    /// has been sent before its answer.
+    const FENCE: &str = "fix14_fence";
+
+    fn is_fence(frame: &Value) -> bool {
+        frame["t"] == "error"
+            && frame["code"] == "bad_request"
+            && frame["message"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("Malformed") && m.contains(FENCE))
+    }
+
+    impl Client {
+        /// Sends a fence and returns everything that came before its answer.
+        async fn fenced(&mut self) -> Vec<Value> {
+            self.send(json!({"t": FENCE})).await;
+            let mut before = Vec::new();
+            loop {
+                let frame = self.recv().await;
+                if is_fence(&frame) {
+                    return before;
+                }
+                before.push(frame);
+            }
+        }
+
+        /// How many `rate_limited` errors came before the fence.
+        async fn limited(&mut self) -> usize {
+            self.fenced()
+                .await
+                .iter()
+                .filter(|f| f["t"] == "error" && f["code"] == "rate_limited")
+                .count()
+        }
+
+        /// Sends `frame` and returns the error it is answered with, or
+        /// `None` if none came before the fence.
+        async fn answer(&mut self, frame: Value) -> Option<Value> {
+            self.send(frame).await;
+            self.fenced().await.into_iter().find(|f| f["t"] == "error")
+        }
+
+        async fn code_of(&mut self, frame: Value) -> String {
+            let answer = self.answer(frame).await;
+            answer
+                .as_ref()
+                .and_then(|e| e["code"].as_str())
+                .unwrap_or("none")
+                .to_owned()
+        }
+
+        fn signed_react(&self, channel: &str, id: &str, on: bool) -> Value {
+            let ts = 1_700_000_000_000i64;
+            let sig = self.sign(&auth::react_payload(
+                &self.server_id,
+                channel,
+                id,
+                ts,
+                on,
+                "👍",
+            ));
+            json!({"t": "react", "channel": channel, "id": id, "emoji": "👍", "on": on,
+                   "ts": ts, "sig": sig})
+        }
+
+        fn signed_edit(&self, channel: &str, id: &str, ts: i64) -> Value {
+            let sig = self.sign(&auth::edit_payload(
+                &self.server_id,
+                channel,
+                id,
+                ts,
+                "",
+                "changed",
+            ));
+            json!({"t": "edit", "channel": channel, "id": id, "ts": ts, "content": "changed",
+                   "sig": sig})
+        }
+
+        fn signed_poke(&self, to: &str, ts: i64) -> Value {
+            let id = auth::random_hex::<10>();
+            let sig = self.sign(&auth::poke_payload(&self.server_id, to, &id, ts, "hey"));
+            json!({"t": "poke", "to": to, "id": id, "ts": ts, "text": "hey", "sig": sig})
+        }
+
+        fn signed_act(&self, act: &Value) -> Value {
+            let id = auth::random_hex::<10>();
+            let ts = 1_700_000_000_000i64;
+            let act = act.to_string();
+            let sig = self.sign(&auth::act_payload(&self.server_id, &id, ts, &act));
+            json!({"t": "act", "id": id, "ts": ts, "act": act, "sig": sig})
+        }
+
+        fn signed_delete(&self, channel: &str, id: &str) -> Value {
+            let ts = 1_700_000_000_001i64;
+            let sig = self.sign(&auth::delete_payload(&self.server_id, channel, id, ts));
+            json!({"t": "delete", "channel": channel, "id": id, "ts": ts, "sig": sig})
+        }
+    }
+
+    fn some_user() -> String {
+        hex::encode(new_key().verifying_key().to_bytes())
+    }
+
+    /// Puts `n` messages of `size` bytes into `channel`, as if they had
+    /// been said over a long time.
+    fn fill(server: &TestServer, channel: &str, author: &str, n: usize, size: usize) {
+        let db = database(server);
+        let content = "x".repeat(size);
+        for k in 0..n {
+            db.execute(
+                "INSERT INTO messages (id, channel_id, author, content, ts, at, sig)
+                 VALUES (?1, ?2, ?3, ?4, 1700000000000, 1700000000000, ?5)",
+                rusqlite::params![
+                    format!("filled{}", auth::random_hex::<8>()),
+                    channel,
+                    author,
+                    content,
+                    "0".repeat(128)
+                ],
+            )
+            .unwrap();
+            let _ = k;
+        }
+    }
+
+    // R08-2: the ends of what a member asks for.
+    #[tokio::test]
+    async fn what_a_member_asks_for_has_an_end() {
+        let (server, mut owner, ready, mut others) = server_with(&["Mo"]).await;
+        let general = channel_id(&ready, "text");
+        let mut mo = others.pop().unwrap();
+
+        // Fifty ids are an answer, fifty-one are refused, for members and
+        // for messages alike.
+        let ids: Vec<String> = (0..51).map(|_| some_user()).collect();
+        mo.send(json!({"t": "members_get", "ids": ids[..50]})).await;
+        let before = mo.fenced().await;
+        assert!(before.iter().any(|f| f["t"] == "members"), "{before:?}");
+        assert_eq!(
+            mo.code_of(json!({"t": "members_get", "ids": ids})).await,
+            "bad_request"
+        );
+        let ids: Vec<String> = (0..51).map(|n| format!("nothing{n:010}")).collect();
+        mo.send(json!({"t": "messages_get", "channel": general, "ids": ids[..50]}))
+            .await;
+        let before = mo.fenced().await;
+        assert!(before.iter().any(|f| f["t"] == "messages"), "{before:?}");
+        assert_eq!(
+            mo.code_of(json!({"t": "messages_get", "channel": general, "ids": ids}))
+                .await,
+            "bad_request"
+        );
+
+        // A page of history is at most fifty, whatever is asked for.
+        fill(&server, &general, &owner.id, 120, 10);
+        for limit in [1000u64, u32::MAX as u64] {
+            mo.send(json!({"t": "history", "channel": general, "limit": limit}))
+                .await;
+            let page = mo.recv_t("history").await;
+            assert_eq!(page["messages"].as_array().unwrap().len(), 50, "{limit}");
+            assert_eq!(page["more"], true);
+        }
+
+        // A page of the log is at most a hundred.
+        {
+            let db = database(&server);
+            for n in 0..150 {
+                db.execute(
+                    "INSERT INTO audit_log (id, actor, ts, at, act) VALUES (?1, ?2, 1, 1, ?3)",
+                    rusqlite::params![
+                        format!("auditfill{n:08}"),
+                        owner.id,
+                        json!({"k": "invite_create"}).to_string()
+                    ],
+                )
+                .unwrap();
+            }
+        }
+        for limit in [1000u64, u32::MAX as u64] {
+            owner.send(json!({"t": "audit_get", "limit": limit})).await;
+            let page = owner.recv_t("audit").await;
+            assert_eq!(page["entries"].as_array().unwrap().len(), 100, "{limit}");
+            assert_eq!(page["more"], true);
+        }
+    }
+
+    // R08-3: a timeout holds for every request that checks it.
+    #[tokio::test]
+    async fn a_timeout_holds_for_everything_that_takes_part() {
+        use base64::Engine as _;
+        let (server, mut owner, ready, mut others) = server_with(&["Ada", "Mo"]).await;
+        let general = channel_id(&ready, "text");
+        let mo = others.pop().unwrap();
+        let mut ada = others.pop().unwrap();
+        owner
+            .acted(json!({"k": "role", "user": ada.id, "role": "admin"}))
+            .await;
+        ada.say(&general, "adasownmessage01", "mine").await;
+        ada.recv_t("message").await;
+
+        // Before the timeout each of these gets past it (and is refused for
+        // something else, or done).
+        let picture = base64::engine::general_purpose::STANDARD.encode(png(64, 64));
+        let wav = base64::engine::general_purpose::STANDARD.encode(b"RIFF\0\0\0\0WAVEnot really");
+        let frames = |ada: &Client| {
+            vec![
+                ada.signed_edit(&general, "adasownmessage01", 1_700_000_000_500),
+                ada.signed_react(&general, "adasownmessage01", true),
+                json!({"t": "dm_open", "user": mo.id}),
+                json!({"t": "set_avatar", "data": picture}),
+                json!({"t": "sound_add", "name": "horn", "role": "member", "data": wav}),
+                json!({"t": "sound_update", "id": "0".repeat(16), "name": "horn",
+                       "role": "member"}),
+                json!({"t": "screen_start", "audio": false}),
+            ]
+        };
+        for frame in frames(&ada) {
+            assert_ne!(
+                ada.code_of(frame.clone()).await,
+                "timed_out",
+                "before the timeout: {frame}"
+            );
+        }
+
+        let until = db_now() + 3_600_000;
+        owner
+            .acted(json!({"k": "timeout", "user": ada.id, "until": until}))
+            .await;
+        for frame in frames(&ada) {
+            assert_eq!(ada.code_of(frame.clone()).await, "timed_out", "{frame}");
+        }
+
+        // An owner in a timeout (which only the database can give them)
+        // changes the server's picture no more than anyone else.
+        let icon = json!({"t": "set_icon", "data": picture});
+        assert_ne!(owner.code_of(icon.clone()).await, "timed_out");
+        database(&server)
+            .execute(
+                "UPDATE users SET muted_until = ?2 WHERE id = ?1",
+                rusqlite::params![owner.id, until],
+            )
+            .unwrap();
+        assert_eq!(owner.code_of(icon).await, "timed_out");
+    }
+
+    // R08-7, R08-8, R08-10: small form and authority checks.
+    #[tokio::test]
+    async fn times_ids_and_policies_are_checked_on_every_request() {
+        let (server, mut owner, ready, mut others) = server_with(&["Mo", "Mia"]).await;
+        let general = channel_id(&ready, "text");
+        let mut mia = others.pop().unwrap();
+        let mut mo = others.pop().unwrap();
+        const LAST: i64 = 8_640_000_000_000_000;
+
+        // An edit and a poke with a time no browser can show (R08-7).
+        mo.say(&general, "mosownmessage001", "mine").await;
+        mo.recv_t("message").await;
+        for ts in [-1, LAST + 1, (1 << 53) + 1] {
+            let edit = mo.signed_edit(&general, "mosownmessage001", ts);
+            assert_eq!(mo.code_of(edit).await, "bad_request", "edit at {ts}");
+            let poke = mo.signed_poke(&mia.id, ts);
+            assert_eq!(mo.code_of(poke).await, "bad_request", "poke at {ts}");
+        }
+        let edit = mo.signed_edit(&general, "mosownmessage001", 1_700_000_000_500);
+        assert_eq!(mo.code_of(edit).await, "none");
+
+        // What the moderators know of someone is theirs (R08-8).
+        let info = json!({"t": "member_info", "user": mia.id});
+        assert_eq!(mo.code_of(info.clone()).await, "forbidden");
+        owner.send(info).await;
+        assert_eq!(owner.recv_t("member_info").await["info"]["user"], mia.id);
+
+        // Who may write to them is everyone or nobody, and nothing else
+        // changes it; nobody blocks themselves (R08-10).
+        let policy = |allow: &str| json!({"t": "dm_policy", "allow": allow});
+        assert_eq!(mia.code_of(policy("nobody")).await, "none");
+        assert_eq!(mia.code_of(policy("friends")).await, "bad_request");
+        assert_eq!(mia.code_of(policy("")).await, "bad_request");
+        let stored: String = database(&server)
+            .query_row(
+                "SELECT dm_policy FROM users WHERE id = ?1",
+                [&mia.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, "nobody");
+        assert_eq!(
+            mo.code_of(json!({"t": "dm_open", "user": mia.id})).await,
+            "blocked"
+        );
+        let me = mia.id.clone();
+        assert_eq!(
+            mia.code_of(json!({"t": "block", "user": me, "on": true}))
+                .await,
+            "bad_request"
+        );
+        let blocks: i64 = database(&server)
+            .query_row("SELECT COUNT(*) FROM blocks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(blocks, 0);
+    }
+
+    /// Sends what `frame` makes until the server refuses one as
+    /// `rate_limited`, then shows that a new connection of the same member
+    /// starts with what is left, not with a full budget. Nothing here
+    /// depends on how large the budget is.
+    async fn runs_out(
+        server: &TestServer,
+        mut client: Client,
+        name: &str,
+        frame: impl Fn(&Client, usize) -> Value,
+    ) {
+        let mut n = 0;
+        let mut refused = 0;
+        while refused == 0 {
+            assert!(n < 400, "{name}: {n} frames and none refused");
+            for _ in 0..5 {
+                client.send(frame(&client, n)).await;
+                n += 1;
+            }
+            refused = client.limited().await;
+        }
+        let key = client.key.clone();
+        drop(client);
+        let (mut again, _) = again(server, &key, "Again").await;
+        for _ in 0..4 {
+            again.send(frame(&again, n)).await;
+            n += 1;
+        }
+        let refused = again.limited().await;
+        assert!(refused >= 1, "{name}: a new connection had a full budget");
+    }
+
+    // R08-4: every budget runs out, and a new connection does not fill it.
+    #[tokio::test]
+    async fn every_budget_runs_out_and_a_new_connection_brings_none_back() {
+        use base64::Engine as _;
+        let names: Vec<String> = (0..17).map(|n| format!("Spender {n}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (server, mut owner, ready, mut others) = server_with(&names).await;
+        let general = channel_id(&ready, "text");
+        owner.say(&general, "somethingtoreact", "react to me").await;
+        owner.recv_t("message").await;
+        // People to start conversations with, more than anyone may start.
+        let strangers: Vec<String> = (0..300).map(|_| some_user()).collect();
+        {
+            let db = database(&server);
+            for (n, id) in strangers.iter().enumerate() {
+                db.execute(
+                    "INSERT INTO users (id, name, role, joined_at) VALUES (?1, ?2, 'member', 1)",
+                    rusqlite::params![id, format!("Stranger {n}")],
+                )
+                .unwrap();
+            }
+        }
+        let pictures: Vec<String> = [png(64, 64), png(65, 65)]
+            .iter()
+            .map(|p| base64::engine::general_purpose::STANDARD.encode(p))
+            .collect();
+        let g = general.clone();
+        let mut next = || others.pop().unwrap();
+
+        runs_out(&server, next(), "reactions", |c, n| {
+            c.signed_react(&g, "somethingtoreact", n % 2 == 0)
+        })
+        .await;
+        runs_out(
+            &server,
+            next(),
+            "new_dms",
+            |_, n| json!({"t": "dm_open", "user": strangers[n]}),
+        )
+        .await;
+        runs_out(
+            &server,
+            next(),
+            "profile: set_name",
+            |_, n| json!({"t": "set_name", "name": format!("Name {}", n % 2)}),
+        )
+        .await;
+        runs_out(
+            &server,
+            next(),
+            "profile: set_avatar",
+            |_, n| json!({"t": "set_avatar", "data": pictures[n % 2]}),
+        )
+        .await;
+        runs_out(&server, next(), "prefs: notify_set", |_, n| {
+            json!({"t": "notify_set", "scope": "server",
+                   "level": if n % 2 == 0 { "all" } else { "none" }})
+        })
+        .await;
+        let someone = some_user();
+        runs_out(
+            &server,
+            next(),
+            "prefs: block",
+            |_, n| json!({"t": "block", "user": someone, "on": n % 2 == 0}),
+        )
+        .await;
+        runs_out(&server, next(), "prefs: dm_policy", |_, n| {
+            json!({"t": "dm_policy", "allow": if n % 2 == 0 { "nobody" } else { "everyone" }})
+        })
+        .await;
+        runs_out(
+            &server,
+            next(),
+            "cases: case_open",
+            |_, _| json!({"t": "case_open"}),
+        )
+        .await;
+        runs_out(
+            &server,
+            next(),
+            "voice: voice_join",
+            |_, _| json!({"t": "voice_join", "channel": "f".repeat(16), "sdp": "v=0"}),
+        )
+        .await;
+        runs_out(
+            &server,
+            next(),
+            "voice: screen_start",
+            |_, _| json!({"t": "screen_start", "audio": false}),
+        )
+        .await;
+        runs_out(
+            &server,
+            next(),
+            "voice_signal: screen_watch",
+            |_, _| json!({"t": "screen_watch", "user": "f".repeat(64), "watch": true}),
+        )
+        .await;
+        runs_out(
+            &server,
+            next(),
+            "reads: reactions_get",
+            |_, _| json!({"t": "reactions_get", "id": "somethingtoreact"}),
+        )
+        .await;
+        runs_out(
+            &server,
+            next(),
+            "reads: history",
+            |_, _| json!({"t": "history", "channel": g, "limit": 1}),
+        )
+        .await;
+        runs_out(&server, next(), "actions: act", |c, _| {
+            c.signed_act(&json!({"k": "channel_create", "name": "mine", "kind": "text"}))
+        })
+        .await;
+        runs_out(&server, next(), "actions: delete", |c, _| {
+            c.signed_delete(&g, "somethingtoreact")
+        })
+        .await;
+
+        // A refusal in voice still names what was refused.
+        let mut last = next();
+        let mut named = None;
+        for _ in 0..400 {
+            last.send(json!({"t": "voice_join", "channel": "f".repeat(16), "sdp": "v=0"}))
+                .await;
+            let errors = last.fenced().await;
+            if let Some(e) = errors.iter().find(|f| f["code"] == "rate_limited") {
+                named = Some(e["ref"].clone());
+                break;
+            }
+        }
+        assert_eq!(named, Some(json!("voice_join")));
+    }
+
+    // R08-5: what is handed to the SDP parser has an end.
+    #[tokio::test]
+    async fn an_offer_or_an_answer_too_large_is_refused_by_name() {
+        let (_server, _owner, ready, mut others) = server_with(&["Mia", "Mo"]).await;
+        let lounge = channel_id(&ready, "voice");
+        let mut mo = others.pop().unwrap();
+        let mut mia = others.pop().unwrap();
+
+        // A real offer, made larger than any browser's with lines nobody
+        // reads: refused before anyone is told of a join.
+        let offer = include_str!("fixtures/chrome_offer.sdp");
+        let mut large = offer.to_owned();
+        while large.len() <= 33 * 1024 {
+            large.push_str("a=x-padding:0123456789abcdef0123456789abcdef\r\n");
+        }
+        mia.send(json!({"t": "voice_join", "channel": lounge, "sdp": large}))
+            .await;
+        let before = mia.fenced().await;
+        let error = before.iter().find(|f| f["t"] == "error");
+        assert_eq!(
+            error.map(|e| (e["code"].clone(), e["ref"].clone())),
+            Some((json!("bad_request"), json!("voice_join"))),
+            "{before:?}"
+        );
+        mo.expect_no("voice_state").await;
+
+        // An answer: refused whether or not one was asked for.
+        let answer = "a=x\r\n".repeat(129 * 1024 / 5 + 1);
+        assert_eq!(
+            mia.code_of(json!({"t": "voice_sdp", "sdp": answer})).await,
+            "bad_request"
+        );
+        mia.send(json!({"t": "voice_join", "channel": lounge, "sdp": offer}))
+            .await;
+        assert_eq!(mo.recv_t("voice_state").await["state"]["user"], mia.id);
+        assert_eq!(
+            mia.code_of(json!({"t": "voice_sdp", "sdp": answer})).await,
+            "bad_request"
+        );
+        // And the call is still there.
+        mia.expect_no("voice_closed").await;
+    }
+
+    // R08-9: one who asks and never reads is not sent more.
+    #[tokio::test]
+    async fn asking_and_never_reading_keeps_little() {
+        let (server, owner, ready, mut others) = server_with(&["Mo"]).await;
+        let general = channel_id(&ready, "text");
+        let mut mo = others.pop().unwrap();
+        // Each page is about 1.5 MB.
+        fill(&server, &general, &owner.id, 50, 30_000);
+
+        // Asked for slower than the budget for reads refills, so that only
+        // what lies unread can make the server refuse.
+        let asked = 30;
+        for _ in 0..asked {
+            mo.send(json!({"t": "history", "channel": general})).await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        let mut pages = 0;
+        let mut refused = 0;
+        for frame in mo.fenced().await {
+            if frame["t"] == "history" {
+                pages += 1;
+            } else if frame["t"] == "error" && frame["code"] == "rate_limited" {
+                refused += 1;
+            }
+        }
+        assert_eq!(pages + refused, asked, "every request is answered");
+        assert!(refused > 0, "all {pages} pages were put together");
+    }
+
+    // R08-15: what one may not see is refused in the very words used for
+    // what is not there.
+    #[tokio::test]
+    async fn what_is_hidden_is_refused_in_the_words_of_what_is_absent() {
+        let (_server, mut owner, ready, mut others) = server_with(&["Max"]).await;
+        let mut max = others.pop().unwrap();
+        let general = channel_id(&ready, "text");
+        owner
+            .acted(json!({"k": "channel_create", "name": "hidden", "kind": "text"}))
+            .await;
+        let state = owner
+            .resynced(|r| channel_named(r, "hidden").is_some())
+            .await;
+        let hidden = channel_named(&state, "hidden").unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        owner
+            .acted(json!({"k": "acl_set", "channel": hidden, "perm": "view",
+                          "subjects": ["r:mod"]}))
+            .await;
+        owner.say(&hidden, "hiddenmessage001", "secret").await;
+        owner.recv_t("message").await;
+        owner.say(&general, "openmessage00001", "public").await;
+        owner.recv_t("message").await;
+        let absent = "f".repeat(hidden.len());
+
+        // The same request about a hidden channel and one that does not
+        // exist: code, words and ref.
+        let same = |channel: &str, message: &str, max: &Client| {
+            vec![
+                json!({"t": "history", "channel": channel}),
+                json!({"t": "messages_get", "channel": channel, "ids": [message]}),
+                json!({"t": "read", "channel": channel, "seq": 1}),
+                json!({"t": "notify_set", "scope": channel, "level": "none"}),
+                json!({"t": "files_list", "channel": channel}),
+                max.signed_react(channel, message, true),
+                max.signed_edit(channel, message, 1_700_000_000_500),
+                max.signed_delete(channel, message),
+            ]
+        };
+        let pairs = same(&hidden, "hiddenmessage001", &max)
+            .into_iter()
+            .zip(same(&absent, "hiddenmessage001", &max));
+        for (seen, unseen) in pairs {
+            let a = max.answer(seen.clone()).await;
+            let b = max.answer(unseen).await;
+            let words = |e: &Option<Value>| {
+                e.as_ref()
+                    .map(|e| (e["code"].clone(), e["message"].clone(), e["ref"].clone()))
+            };
+            assert!(a.is_some(), "{seen} was not refused");
+            assert_eq!(words(&a), words(&b), "{seen}");
+        }
+        // A message in a channel one may not see, and one that is not there.
+        let a = max
+            .answer(json!({"t": "reactions_get", "id": "hiddenmessage001"}))
+            .await;
+        let b = max
+            .answer(json!({"t": "reactions_get", "id": "nosuchmessage001"}))
+            .await;
+        assert!(a.is_some());
+        assert_eq!(a, b);
+        let a = max
+            .answer(json!({"t": "history", "channel": general, "around": "hiddenmessage001"}))
+            .await;
+        let b = max
+            .answer(json!({"t": "history", "channel": general, "around": "nosuchmessage001"}))
+            .await;
+        assert!(a.is_some());
+        assert_eq!(
+            a.map(|e| (e["code"].clone(), e["message"].clone())),
+            b.map(|e| (e["code"].clone(), e["message"].clone()))
+        );
+    }
+}
