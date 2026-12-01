@@ -138,30 +138,35 @@ agrees on and that is new for each game at an id; the clients cannot make
 one without a round of their own (the table's ids are chosen by the
 inviter and a later join of the same invitation reuses it on purpose).
 
-At the time of writing no fix-05 branch had been pushed, so there is no
-server value to put into the seal. Proposed, once the server hands one out:
+fix-05 (`claude/fix-05-server-db-tables`) keys tables by `(channel, id)`
+and hands out no server value; it leaves R11-9 to the clients and proposes
+a nonce the inviter draws and puts in the invitation. That would not close
+it: a new invitation already names a fresh 128-bit random table id, so an
+invitation nonce adds nothing there; and the one case where an id is used
+again — joining the same invitation after its table emptied — would bring
+the same nonce along, since every joiner reads it from the same signed
+message. Nor would a server nonce help against the attacker of R11-9,
+which is the server itself.
 
-1. The server sends, in its `table` frame, a `nonce` it makes when the
-   table is made (fresh per table life, 16 random bytes, hex), listed as a
-   feature so clients know to expect it.
-2. Both hosts put it into the `Context`: when the frame has a nonce, the
-   payload's `table` field becomes `<id>.<nonce>` (`.` cannot occur in an
-   id or in hex, so the old and new strings never collide), in
-   `client/src/lib/game/seal.ts` (`payload`) and
-   `native/crates/game/src/seal.rs` (`Context::payload`), or a new
-   `game_payload_v2` in `proto/` that names it as a field of its own.
-3. Older servers send no nonce and the payload stays as it is: older
-   clients at a newer server do not read the nonce and would seal without
-   it, so a table whose players differ in that would refuse each other's
-   messages; the client must therefore join with the nonce only when every
-   seat's client says it supports it, or the feature is held back until
-   both clients ship it. That decision is the protocol owner's.
+What closes it is something fresh that the seated players make at the
+start of each game: each seat's first message carries 16 random bytes,
+and every later seal names all of them (a `schatter-game-v2` payload with
+that value after `table`, in `proto/`, `seal.ts` and `seal.rs`). It is a
+change to the games' protocol that both clients and every game module
+must make at once (an older client at the table would refuse the new
+seals), so it needs its own version step and the protocol owner's
+decision. Left open, the conservative option. Note that with fix-05's
+`(channel, id)` keys the same id can now name two live tables in two
+channels at once, and the payload does not name the channel: a hostile
+server could replay between them too. The wording below covers both.
 
 Proposed Known-gaps wording (in gap 21, after the sentence on seats):
 "A game's messages are signed for the server, the table's id and the
-module, not for the one game: a hostile server that kept an earlier
-game's messages can replay them, in their senders' names, at a new game
-at the same table id with the same module (R11-9)."
+module, not for the one game or its channel: a hostile server that kept
+an earlier game's messages can replay them, in their senders' names, at
+a game at the same table id with the same module, later or in another
+channel (R11-9). An honest server cannot be made to, as it sets `from`
+itself."
 
 ## Protocol changes
 
