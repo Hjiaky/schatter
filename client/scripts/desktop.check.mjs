@@ -49,13 +49,18 @@ for (const own of [
   'http://[fd12:3456:789a::1]', 'http://[fc00::1]', 'http://nas.local', 'http://NAS.Local.',
   // Other ways to write 127.0.0.1, which `URL` brings into one form.
   'http://2130706433', 'http://0x7f.1', 'http://127.1',
+  // A name without a dot, and the endings nobody outside can own.
+  'http://nas:3000', 'http://homeserver', 'http://box.lan', 'http://chat.internal', 'http://pi.home.arpa', 'http://fritz.box', 'http://nas.fritz.box',
+  // What a link gives itself, what an overlay network hands out, and IPv4 written as IPv6.
+  'http://169.254.1.1', 'http://[fe80::1]', 'http://100.64.0.1', 'http://100.127.255.255', 'http://[::ffff:10.0.0.1]', 'http://[::ffff:7f00:1]',
 ]) {
   assert.ok(privateHost(host(own)), own);
 }
 for (const other of [
   'http://chat.example', 'http://10.example.org', 'http://127.0.0.1.example.org', 'http://192.168.1.5.example.org', 'http://localhost.example.org',
-  'http://local', 'http://notlocal', 'http://example.localx', 'http://172.15.0.1', 'http://172.32.0.1', 'http://192.169.0.1', 'http://11.0.0.1',
-  'http://8.8.8.8', 'http://[2001:db8::1]', 'http://[fe80::1]', 'http://[fb00::1]', 'http://[::ffff:7f00:1]', 'http://169.254.1.1', 'http://0.0.0.0',
+  'http://example.localx', 'http://172.15.0.1', 'http://172.32.0.1', 'http://192.169.0.1', 'http://11.0.0.1',
+  'http://8.8.8.8', 'http://[2001:db8::1]', 'http://[fb00::1]', 'http://[::ffff:8.8.8.8]', 'http://0.0.0.0', 'http://100.63.0.1', 'http://100.128.0.1',
+  'http://lan.example.org', 'http://internal.example.org', 'http://box.example',
 ]) {
   assert.ok(!privateHost(host(other)), other);
 }

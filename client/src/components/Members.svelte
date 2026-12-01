@@ -24,7 +24,9 @@
   );
   // Members ("Mitglied") and above are listed; guests sit folded at the bottom.
   // Only where the server has that role: on one without it everybody would be a guest.
-  const isGuest = (m: Member) => conn.hasRegular && rankOf(m.role) < rankOf('regular');
+  // Asked once for the list, not once for each row: the answer looks at every member.
+  const hasRegular = $derived(conn.hasRegular);
+  const isGuest = (m: Member) => hasRegular && rankOf(m.role) < rankOf('regular');
   const online = $derived(sorted.filter((m) => m.online && !isGuest(m)));
   const offline = $derived(sorted.filter((m) => !m.online && !isGuest(m)));
   // Online guests first, then the rest by name (sorted already is).

@@ -982,8 +982,11 @@ export class ServerConn {
       if (this.held[which] >= KEPT[which]) return false;
       this.held[which] += 1;
     }
+    // Only a name that is new or another counts as a change of names: someone coming online is none.
+    const nameOf = (v: unknown) => (typeof v === 'string' ? v : (v as { name?: unknown } | undefined)?.name);
+    const renamed = (which === 'members' || which === 'formerNames') && nameOf(map[key]) !== nameOf(value);
     map[key] = value;
-    if (which === 'members' || which === 'formerNames') this.namesChanged += 1;
+    if (renamed) this.namesChanged += 1;
     return true;
   }
 
@@ -1945,7 +1948,9 @@ export class ServerConn {
     this.queueVerify(m.channel, m.id);
     // A log that is added to as messages come holds so many; the oldest are let go a page at a
     // time, so that the view moves once and not with every message, and can be asked for again.
-    if (log.items.length > MAX_LOG) {
+    // Not while its reader has paged further back than that: the oldest are then what is being
+    // read, and would be taken away under them with every message that comes.
+    if (log.items.length === MAX_LOG + 1) {
       log.items.splice(0, HISTORY_PAGE);
       log.more = true;
     }
@@ -2447,7 +2452,9 @@ export class ServerConn {
     const res = await fetch(this.fileUrl(hash, name)).catch(() => null);
     if (!res?.ok) throw new Error(t('core.file.notLoaded'));
     // Held whole to be hashed, so only up to a size; the server does not get to say how much that is.
-    const bytes = await bodyUpTo(res, max).catch(() => null);
+    // What broke off on the way did not load; only what is too large was not checked.
+    const bytes = await bodyUpTo(res, max).catch(() => undefined);
+    if (bytes === undefined) throw new Error(t('core.file.notLoaded'));
     if (!bytes) throw new Error(t('core.file.notChecked'));
     if ((await sha256Hex(bytes as BufferSource)) !== hash) throw new Error(t('core.file.notSigned'));
     return new Blob([bytes as BlobPart], { type: type ?? pictureType(bytes) });

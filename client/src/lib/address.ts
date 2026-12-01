@@ -9,18 +9,39 @@ export interface ParsedAddress {
 
 /**
  * Whether `hostname`, as `URL` gives it, is this computer or a network of one's own: localhost,
- * 127.0.0.0/8 and ::1, the private ranges 10/8, 172.16/12, 192.168/16 and fc00::/7, and a name
- * under `.local`. Read from the whole name, which `URL` has brought into one form: `10.example.org`
- * and `127.0.0.1.example.org` are names like any other.
+ * 127.0.0.0/8 and ::1; the private ranges 10/8, 172.16/12, 192.168/16 and fc00::/7; what one link
+ * gives itself (169.254/16, fe80::/10); the range providers and overlay networks hand out
+ * (100.64/10); a name without a dot, which only a network of one's own can answer for; and a name
+ * under `.local`, `.lan`, `.internal`, `.home.arpa` or `.fritz.box`, which nobody outside can own.
+ * Read from the whole name, which `URL` has brought into one form: `10.example.org` and
+ * `127.0.0.1.example.org` are names like any other.
  */
 export function privateHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/\.$/, '');
-  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true;
-  if (host === '[::1]' || /^\[f[cd][0-9a-f]{2}:[0-9a-f:]*\]$/.test(host)) return true;
+  if (host.startsWith('[')) {
+    if (host === '[::1]' || /^\[f[cd][0-9a-f]{2}:[0-9a-f:]*\]$/.test(host) || /^\[fe[89ab][0-9a-f]:[0-9a-f:]*\]$/.test(host)) return true;
+    // An IPv4 address written as IPv6, which `URL` shows as two groups of hex.
+    const mapped = /^\[::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})\]$/.exec(host);
+    if (!mapped) return false;
+    const [high, low] = [parseInt(mapped[1], 16), parseInt(mapped[2], 16)];
+    return privateQuad(high >> 8, high & 255, low >> 8, low & 255);
+  }
   const quad = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (!quad) return false;
-  const [a, b] = [Number(quad[1]), Number(quad[2])];
-  return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  if (quad) return privateQuad(Number(quad[1]), Number(quad[2]), Number(quad[3]), Number(quad[4]));
+  if (host === '' || /^[\d.]+$/.test(host)) return false;
+  if (!host.includes('.')) return true;
+  return ['.localhost', '.local', '.lan', '.internal', '.home.arpa', '.fritz.box'].some((end) => host.endsWith(end) || host === end.slice(1));
+}
+
+function privateQuad(a: number, b: number, _c: number, _d: number): boolean {
+  return (
+    a === 127 ||
+    a === 10 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 169 && b === 254) ||
+    (a === 100 && b >= 64 && b <= 127)
+  );
 }
 
 /**
