@@ -173,6 +173,24 @@ signed as `schatter-msg-v2\n{server_id}\n{channel_id}\n{msg_id}\n{ts}\n{meta}\n{
 and stored and passed on byte for byte, so no rules for canonical JSON are
 needed.
 
+Every signed string is lines, and only the field that comes last, the text,
+may hold a line break. That holds on both sides. Whoever signs refuses a line
+break in any field before the text. Whoever checks a signature holds what a
+server handed over to the same (`one_line` in `proto/`, `signedText` in the
+web client) before the signature counts, and the web client also holds each
+number to a whole number, since nothing says what type a field arrives as.
+Without the second half a server could move the first lines of a text into
+`meta`, or into the id and the time: the bytes that were signed stay the
+same and say something else.
+
+A message is shown in the channel it was signed for and no other: a page of
+history holds only messages of the channel it was asked for. A conversation
+is known by the id its two people give it (`dm_channel_id`); one that a
+server lists under another id is not taken, so a channel cannot be shown as a
+conversation. A notification shows a text under its author's name before
+anyone has opened the channel, so nothing is announced that its author did
+not sign.
+
 The same holds for what happens to a message afterwards. An edit is signed by
 the author (`schatter-edit-v1`, same fields) and replaces text and signature;
 the earlier text is not kept. A deletion is signed by whoever deletes
@@ -249,7 +267,10 @@ sender                     server                          everyone here now
   The sending connection is answered with `eph_sent`: how many other people
   it reached, and whether its files are awaited. Whoever connects later gets
   nothing; the same id sent again is passed on again, since there is nothing
-  it could be a duplicate of.
+  it could be a duplicate of. A recipient shows a message once all the same
+  (by author and id, for as long as it would count as of now), and for no
+  longer than until then: the server holds the signed message meanwhile and
+  could hand it out again.
 - Files follow in pieces of at most 192 kB, at most 8 MB in all, in order.
   The server hashes each file as it passes and passes on each piece to those
   of the recipients who still may see the channel; the next piece waits for
@@ -766,8 +787,12 @@ It holds the server to what the server holds clients to:
 3. **Nothing waits for ever.** Connecting, each step of the handshake and
    every write have a time; a server that says nothing for 70 seconds (it
    pings every 25) is left.
-4. **What would break a signature is not sent.** A line break in a field
-   that is signed as one line is refused here, before it is signed.
+4. **What would break a signature is not sent, and not believed.** A line
+   break in a field that is signed as one line is refused here before it is
+   signed, and a signature over a field that arrives with one does not
+   count. A conversation under an id that is not its own is not passed on.
+   An ephemeral message is passed on once by a session; a program that
+   connects again has to remember for itself what it showed.
 5. **Each of these is tested by breaking it**: against a server that lies,
    stalls, floods and forges (`core/tests/hostile.rs`), with 150 000
    damaged frames and 1500 damaged session descriptions from a fixed seed
@@ -1292,8 +1317,14 @@ What the rules above amount to today:
   generous at once and small over time. A connection is told apart from an
   earlier one of the same session, so nothing meant for the one that left
   reaches the one that came back: no track, no numbering, no report from
-  the engine. A peer starts 32 streams at once and one more every ten
-  seconds, because the library keeps something for each. A stopped share
+  the engine. A peer starts 32 streams at once and one more every two
+  seconds, 2048 in all, because the library keeps something for each; a
+  description of a client that names more than 16 streams or 64 addresses
+  is not read, since each one named is kept before it has sent anything.
+  A packet that carries more than 1400 bytes of media is not passed on:
+  every listener's connection writes it behind a longer header into a
+  buffer of fixed size, and one that did not fit there would end the
+  listeners' connections, not the sender's. A stopped share
   is not watched anymore; the next one is asked for again. A person has
   one voice connection, and the engine is told of joins and leaves in the
   order they happened. Unauthenticated UDP packets are never answered, so
@@ -1401,7 +1432,12 @@ and are smaller, or would need a change of design:
     over about every twenty minutes; a participant who can forge source
     addresses can point their channel's media at a victim (inherent to
     ICE-lite); and every datagram is held against every connection in
-    turn.
+    turn. Restarting a share costs each viewer five of those tracks at
+    once, so a sharer brings that about in a few minutes. The 16 streams
+    and 64 addresses a description may name are counted for each
+    description, not for the connection: over the fifty or so answers a
+    connection gives before it starts over, they add up to some hundreds
+    of streams and some thousands of addresses kept.
 14. `seq` counts the messages of the whole server, and members see it on
     every message: they can tell how much is written overall, private
     channels and conversations included, though not where or by whom. And
@@ -1533,6 +1569,48 @@ and are smaller, or would need a change of design:
     server; that shape was never on `main`. A client from before the feature ignores all of it;
     one talking to a server without it is told nothing and, keeping to
     `features`, asks for nothing.
+
+25. Found when every part was read against these rules (December 2026),
+    by reading and not by attacking, and open since. In the server:
+    someone who leaves or is removed on one connection and logs in on a
+    second that was waiting is a member again without anyone being told,
+    because being announced hangs on having had no connection and the one
+    that is closing still counts. The role `regular` is sent to every
+    client and no feature names it, so a Rust core from before it cannot
+    read `ready`; `cases_group` is still set, logged and sent and decides
+    nothing; and the sections on roles and on cases describe the rule
+    before it. A change that changes nothing is still passed on for
+    `set_avatar`, `set_name`, `set_icon`, `sound_update`, `acl_set`,
+    `group_update` and a timeout to the same time. Leaving is free and
+    coming back costs a login, so a member with a reusable invite writes
+    audit entries at the pace of logins. The owner's `set_icon` and the
+    sound slots are neither signed nor logged. The list of who reacted to
+    a message has no end. A piece of an ephemeral file may be one byte, so
+    far more is passed on than the declared size paid for; senders who
+    act together can fill a recipient's queue past what ends a
+    connection; and one slow recipient holds a transfer back for all. A
+    thumbnail is held to 64 kB and to being a picture, not to a size in
+    pixels, and of a GIF only the screen it declares is measured. Requests
+    over HTTP that need no login have no budget, and downloads none per
+    member. In the Rust core: what is kept is bounded by count and not by
+    bytes, so names and texts of megabytes are kept as they come; and the
+    time of a message's first writing is not checked once it was edited.
+    In the web client: a file that is downloaded, played or opened is not
+    held against its signed hash (pictures are); a name is not bound to a
+    key, and two members may bear the same; nothing bounds what a server
+    sends, and formatting a text takes time with the square of its
+    length. In the desktop app: no fuses are set, the packaged app obeys
+    `SCHATTER_CLIENT`, and a server over `http://` is taken. In the native
+    client: a ticket for an upload sent again starts the upload again; a
+    thread that decodes can outlive its track; a file name may hold
+    characters that turn its ending around; a server can start the
+    capture of the screen over and over; formatting is quadratic there
+    too. Around the code: nothing ran these checks on a push until
+    `.github/workflows/ci.yml`; no lint holds the code to the rules; the
+    native client's lockfile lags behind in rustls and tokio with no way
+    written down for security updates to get in; no tool asks an advisory
+    database; and more than half the kinds of frame have no case in
+    `core/tests/hostile.rs`.
 
 ## Encryption
 
