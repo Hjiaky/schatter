@@ -67,7 +67,9 @@ impl Store {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&from, std::fs::Permissions::from_mode(0o600))?;
         }
-        std::fs::create_dir_all(to.parent().expect("a blob path has a directory"))?;
+        if let Some(dir) = to.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
         std::fs::rename(from, to)
     }
 
@@ -341,7 +343,11 @@ impl Tickets {
                 o.hasher = Some(hasher);
                 return Written::Piece(Piece::Stored);
             }
-            let o = open.remove(&ticket).expect("just found");
+            // Found a moment ago, under the same lock.
+            let Some(o) = open.remove(&ticket) else {
+                let _ = std::fs::remove_file(&tmp);
+                return Written::Piece(Piece::Unknown);
+            };
             drop(open);
             if hex::encode(hasher.finalize()) != o.hash {
                 let _ = std::fs::remove_file(&tmp);

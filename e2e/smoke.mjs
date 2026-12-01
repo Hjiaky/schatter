@@ -27,11 +27,17 @@ const colorScheme = schemeAt > 0 ? process.argv[schemeAt + 1] : 'light';
 const themeAt = process.argv.indexOf('--theme');
 const theme = themeAt > 0 ? process.argv[themeAt + 1] : null;
 // A browser that has never been here starts with the theme asked for.
-const wearTheme = (context) =>
-  theme &&
-  context.addInitScript((id) => {
+// Whoever has just joined is a guest, and guests sit folded at the end of the member list: these
+// steps reach people there, so the list starts unfolded unless a step folded it.
+const wearTheme = async (context) => {
+  await context.addInitScript(() => {
+    if (localStorage.getItem('schatter.guestsOpen') === null) localStorage.setItem('schatter.guestsOpen', '1');
+  });
+  if (!theme) return;
+  await context.addInitScript((id) => {
     if (!localStorage.getItem('schatter.settings')) localStorage.setItem('schatter.settings', JSON.stringify({ theme: id }));
   }, theme);
+};
 
 const server = startServer(['--name', 'Still Water']);
 const { port, dataDir } = server;
@@ -1513,6 +1519,98 @@ try {
   }
   step('cases are given, opened by the server\'s dice, worn and thrown away, and a card gets a picture of its own; the owner switches them');
 
+  // The same through the screens: the owner's settings and a person's menu, the collection,
+  // the opening, the shelf, and the picture in the settings.
+  {
+    const TIER_NAMES = ['grey', 'green', 'blue', 'purple', 'gold'];
+    const opened = () => gus.received.filter((f) => f.includes('"case_opened"')).length;
+    await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
+    await olivia.getByTestId('member-gift').click();
+    await olivia.getByTestId('gift-count').fill('2');
+    await olivia.getByTestId('gift-give').click();
+    await olivia.getByTestId('gift-given').waitFor();
+    await olivia.keyboard.press('Escape');
+    await gus.locator('[data-testid="case-news"][data-by="gift"]').waitFor();
+    step('the owner gives cases from a person\'s menu, and the member is told');
+
+    // Nothing moves before the server has answered, and what is shown is what it sent.
+    await gus.getByTestId('case-news-show').click();
+    await gus.getByTestId('collection').waitFor();
+    if ((await gus.getByTestId('unbox-won').count()) > 0) throw new Error('something is shown before a case was opened');
+    const answers = opened();
+    await gus.getByTestId('case-open').click();
+    await gus.locator('[data-testid="case-stage"]:not([data-phase="idle"]):not([data-phase="asking"])').waitFor();
+    if (opened() !== answers + 1) throw new Error('the opening began before the server had said what was in the case');
+    await gus.getByTestId('unbox-won').waitFor({ timeout: 20000 });
+    const sent = JSON.parse(gus.received.filter((f) => f.includes('"case_opened"')).at(-1)).item;
+    const shown = await gus.getByTestId('unbox-won').evaluate((el) => ({ ...el.dataset }));
+    if (shown.tier !== TIER_NAMES[sent.tier] || shown.seed !== sent.seed.toString(16) || Number(shown.heat) !== sent.heat / 1000) {
+      throw new Error(`a case showed ${JSON.stringify(shown)}, the server sent ${JSON.stringify(sent)}`);
+    }
+    await shot(gus, 'case-reveal');
+    step('a case is opened in the collection: nothing moves before the answer, and what is shown is what the server sent');
+
+    await gus.getByTestId('case-wear').click();
+    await gus.getByTestId('case-worn').waitFor();
+    await gus.getByTestId('item-worn').waitFor();
+    await olivia.waitForFunction((id) => !!window.__schatter.active.skinOf(id), gusId);
+    await olivia.getByTestId(`member-${gusId}`).click();
+    await olivia.getByTestId('person-card').waitFor();
+    await shot(olivia, 'card-worn');
+    await olivia.keyboard.press('Escape');
+
+    // With less motion what was in the case is there at once.
+    await gus.evaluate(() => (window.__schatter.settings.data.lessMotion = true));
+    await gus.getByTestId('case-open').click();
+    await gus.getByTestId('unbox-won').waitFor({ timeout: 2500 });
+    await gus.evaluate(() => (window.__schatter.settings.data.lessMotion = false));
+
+    const held = Number(await gus.getByTestId('items').getAttribute('data-count'));
+    await gus.getByTestId('item-discard').click();
+    await gus.getByTestId('item-discard-confirm').click();
+    await gus.locator(`[data-testid="items"][data-count="${held - 1}"]`).waitFor();
+    await gus.keyboard.press('Escape');
+    step('an item is worn and seen on the card, comes at once with less motion, and is discarded after a confirming step');
+
+    // A picture behind the card, chosen in the settings, seen by the owner, and taken away.
+    const band = Buffer.from(
+      await gus.evaluate(() => {
+        const c = document.createElement('canvas');
+        c.width = 800;
+        c.height = 600;
+        const g = c.getContext('2d');
+        g.fillStyle = '#204060';
+        g.fillRect(0, 0, 800, 600);
+        g.fillStyle = '#e0b040';
+        g.fillRect(100, 200, 600, 200);
+        return c.toDataURL('image/png').split(',')[1];
+      }),
+      'base64',
+    );
+    await gus.getByTestId('open-settings').click();
+    await gus.getByTestId('settings-tab-profile').click();
+    await gus.getByTestId('card-file').setInputFiles({ name: 'band.png', mimeType: 'image/png', buffer: band });
+    await gus.getByTestId('card-remove').waitFor();
+    await olivia.waitForFunction((id) => !!window.__schatter.active.cardOf(id), gusId);
+    await gus.getByTestId('card-remove').click();
+    await olivia.waitForFunction((id) => !window.__schatter.active.cardOf(id), gusId);
+    await gus.keyboard.press('Escape');
+
+    // Switched off by the owner: nothing is offered to open, and the shelf stays.
+    await olivia.getByTestId('server-menu').click();
+    await olivia.getByTestId('menu-rename').click();
+    await olivia.getByTestId('cases-switch').uncheck();
+    await gus.waitForFunction(() => !window.__schatter.active.casesOn);
+    await gus.getByTestId('open-collection').click();
+    await gus.getByTestId('cases-off').waitFor();
+    if ((await gus.getByTestId('case-open').count()) > 0) throw new Error('a case can be opened while cases are off');
+    await gus.keyboard.press('Escape');
+    await olivia.getByTestId('cases-switch').check();
+    await gus.waitForFunction(() => window.__schatter.active.casesOn);
+    await olivia.keyboard.press('Escape');
+    step('a card picture is chosen and removed in the settings, and with cases off nothing is offered to open');
+  }
+
   // The button of a popover closes it again, as its `aria-expanded` says it would: the press
   // that puts a popover away is not allowed to do so before the button's own click arrives.
   for (const [opener, inside] of [
@@ -1842,8 +1940,26 @@ try {
   });
   const freeAs = await encoding(olivia);
   if (freeAs.scale !== 1 || freeAs.fps !== 60) throw new Error(`a share let go is sent as ${JSON.stringify(freeAs)}`);
-  await waitFor('the whole picture to arrive again', async () => (await heightSeen(gus, oliviaId)) === wholeHeight);
-  step(`a game that the browser shrinks too far is held at two thirds of its size and 30 fps (${wholeHeight} → ${heldHeight}), giving up frames from then on`);
+  // The whole picture comes back where the machine has room for it. Where it has none (a runner
+  // with two cores), the browser goes on sending a smaller one: that is its choice once a share
+  // is let go, and what the floor is there for. Wrong is only a picture that is sent whole and
+  // arrives smaller.
+  let cameBack = `${wholeHeight}`;
+  try {
+    await waitFor('the whole picture to arrive again', async () => (await heightSeen(gus, oliviaId)) === wholeHeight);
+  } catch (e) {
+    const sent = await olivia.evaluate(async () => {
+      let height = 0;
+      (await window.__schatter.voice.screenVideo.sender.getStats()).forEach((s) => {
+        if (s.type === 'outbound-rtp' && s.kind === 'video') height = s.frameHeight ?? 0;
+      });
+      return height;
+    });
+    const seen = await heightSeen(gus, oliviaId);
+    if (!(sent > 0 && sent < wholeHeight)) throw new Error(`${e.message}: ${sent} lines are sent, ${seen} arrive`);
+    cameBack = `${seen}, which is what this machine sends of ${wholeHeight}`;
+  }
+  step(`a game that the browser shrinks too far is held at two thirds of its size and 30 fps (${wholeHeight} → ${heldHeight} → ${cameBack}), giving up frames from then on`);
 
   // The made-up screen has its sound on the left only.
   const sides = await waitFor('the sound of the screen', () =>

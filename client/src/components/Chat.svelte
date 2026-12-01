@@ -782,6 +782,9 @@
           {#if head}
             <div class="meta">
               <span class="author truncate" data-testid="author" use:person={{ conn, id: m.author, hover: false }}>{conn.memberName(m.author)}</span>
+              {#if conn.nameTag(m.author)}
+                <span class="mono hint" data-testid="author-key" title={t('people.sameName')}>{conn.nameTag(m.author)}</span>
+              {/if}
               <time datetime={new Date(m.at).toISOString()} title={formatFull(m.at)}>{formatTime(m.at)}</time>
             </div>
           {/if}

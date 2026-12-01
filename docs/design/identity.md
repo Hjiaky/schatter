@@ -312,6 +312,7 @@ components. A component's own `<style>` holds layout: grid, flex, gaps, position
 | Person | `use:person={{ conn, id }}` (`lib/people.svelte.ts`) on whatever shows someone: it opens the one card and the one menu of the app (`PersonCard`, which draws the card with `UserCard` and `SkinBand`). §9.2 |
 | Tabs beside a page | `.seg` as a `tablist`, laid out by the component: in a column beside the page, three to a row above it under 640 px (the settings) |
 | Dialog, avatar, icon, emoji picker | `Modal`, `Avatar`, `Icon`, `EmojiPicker` |
+| A background, the opening of a case, the shelf, giving cases | `SkinBand`, `CaseOpening`, `ItemGrid`, `GiftCases` (§9.3) |
 
 **Explained term.** `<Term tip="…">word</Term>`: a dotted line under the word; its explanation
 is a float that opens on hover, on keyboard focus and on a tap, and closes on leaving, on Escape
@@ -428,10 +429,10 @@ keyboard, and they open the same card. There is one card and one menu in the who
 
 **The card** (`UserCard.svelte`, a `.float.ground`, 300 px or the window's width less a margin):
 
-- **The picture** behind the top is `SkinBand` with the person's key as seed and no tier given, so the commonest: the
-  same for that person on every device and to everyone, with nothing stored or sent. The props
-  `background`, `seed`, `tier` and `heat` are there for a picture someone uploaded or wears;
-  nothing fills them yet. **No writing stands on the picture**, so no picture can make a card
+- **The picture** behind the top is, in this order: the picture the person uploaded
+  (`background`), else the item they wear (`seed`, `tier`, `heat`, through `lib/look.ts`), else
+  `SkinBand` with their key as seed and no tier given, so the commonest: the same for that
+  person on every device and to everyone, with nothing stored or sent. **No writing stands on the picture**, so no picture can make a card
   unreadable. Its colours are data (§7.6).
 - **The avatar rides the picture's lower edge** (L6, `.rides`), then the name in `--fs-l`, the
   short identity key in `--mono`, the role, and a swatch per group.
@@ -471,6 +472,54 @@ stage), the author of a message and of an ephemeral one, a mention, a conversati
 of direct messages, an entry of the inbox, a poke. **Where not:** inside the card, in the
 settings and the other dialogs (the moderation lists, the file browser), and on a shared screen,
 where a name is a label on a film.
+
+### 9.3 Backgrounds, cases and the collection
+
+**A background** is drawn by the browser from three things a server stores for an item: a
+tier, a seed and a heat (`lib/skin.ts`; `lib/look.ts` turns the server's numbers into them and
+takes nothing on trust).
+
+- **Five tiers, known by their colour:** grey, green, blue, purple, gold, of a hundred cases
+  60, 25, 10, 4 and 1. A tier's colour (`TIER_COLOUR`) is data, as a group's colour is (§7.6):
+  a bar, a dot, a glow, never writing on a surface. The odds are shown wherever a case is
+  opened.
+- **Each tier has finishes of its own** (`FINISHES`); none is to be had in two tiers. Which
+  finish an item has follows from its seed and the finish's own name, not from its place in
+  the list: a finish is **never renamed and never taken out**, and one that is added takes
+  only the items its own draw wins. The pattern number (0 to 999) and the colours follow from
+  the seed; the heat (0 to 1) says how strong the colours are, and in some finishes more.
+- **Two finishes are one sheet each**, the same for everyone: tempered and liquid metal. The
+  pattern number says which piece of the sheet an item is. Liquid metal is silver and turns
+  to gold only near the top of the heat.
+- **What a tier lays over its pictures** (`SkinBand.svelte`): from green up a gloss where the
+  pointer is; blue, firelight from below; purple and gold, foil that follows the pointer;
+  gold, stars in letters. A small picture among many (`still`) has none of what moves.
+
+**The collection** (`Collection.svelte`, a `Modal`) is reached from the box beside one's name,
+which carries a count while cases wait (the accent: something new, L2), from one's own card,
+and from the notice of a new case. It holds the cases and how they are earned, said from the
+server's limits; the opening; the shelf (`ItemGrid.svelte`), which draws only what is in view
+and so may hold hundreds; the chosen item with "Put it on your card" and "Discard…", which
+asks once more in place; and one's card as others see it.
+
+**Opening a case** (`CaseOpening.svelte`, `lib/unbox.ts`). The button asks the server, and
+**nothing moves until its answer is there**: what was in the case is the server's roll, and the
+picture only shows it. Then the latch, a strip of backgrounds running past a mark and coming
+to rest on the one that was won, a held breath, and the reveal with a glow in the tier's
+colour and sparks in letters. The other tiles of the strip are thrown by the published odds,
+and where on its tile the strip rests says nothing: there are no staged near misses. A
+refusal is said in the interface's words, by the reason the server gives.
+
+- **Motion.** This is the third thing that moves by itself, with the waiting indicator and the
+  fire (L7): about seven seconds, once, on a press. Foil drifts and stars twinkle on the two
+  rarest tiers. With "Show less motion" or the system's setting the reveal comes at once and
+  nothing drifts.
+- **Sound** is made in the browser from tones and noise (`lib/unbox.ts`), no files: a clack for
+  every tile that passes, and at the reveal a knock, a drum and struck notes, deeper, longer
+  and fuller with the tier, never higher. It follows the sound settings.
+
+**The owner's side** is in the server's settings: cases on or off, and giving cases
+(`GiftCases.svelte`, also "Give cases…" in a person's menu). Who earns follows from the role.
 
 ## 10. Keeping it consistent
 

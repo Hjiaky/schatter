@@ -27,8 +27,9 @@ jobs:
         working-directory: desktop
       - run: npm run dist
         working-directory: desktop
-      # No display needed: check.mjs adds --ozone-platform=headless under CI (GitHub sets CI), so xvfb would go unused.
-      - run: npm run check
+      # Electron needs a display for its window, and xvfb is one. (With
+      # --ozone-platform=headless GTK ends the app before the first check.)
+      - run: xvfb-run -a npm run check
         working-directory: desktop
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

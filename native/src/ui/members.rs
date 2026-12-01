@@ -21,7 +21,7 @@ pub fn role_label(role: Role) -> String {
         Role::Owner => "people.role.owner",
         Role::Admin => "people.role.admin",
         Role::Mod => "people.role.mod",
-        Role::Member => "people.role.member",
+        Role::Member | Role::Unknown => "people.role.member",
         Role::Regular => "people.role.regular",
     })
 }
@@ -278,7 +278,7 @@ impl Client {
                     .gap(S1)
                     .cursor(Cursor::Pointer)
                     .child(small(if details { "▾" } else { "▸" }, th.text_2))
-                    .child(small(t("people.details"), th.text_2))
+                    .child(small(t("native.people.details"), th.text_2))
                     .on_press(|s: &mut Client| s.card_details = !s.card_details),
             );
             if details {

@@ -183,6 +183,63 @@ export function pictureType(b: Uint8Array): string {
   return 'application/octet-stream';
 }
 
+/**
+ * The largest file that is fetched whole and held against its signed hash before it is saved or
+ * played. It is in memory for that, for a moment twice; a server takes 25 MB an upload unless
+ * its operator says otherwise. A larger file can only be had from the server as it sends it,
+ * and is marked as not checked.
+ */
+export const CHECKED_MAX = 64 * 1024 * 1024;
+/** The same for a thumbnail, which this app makes at 64 kB and a server holds to that. */
+export const THUMB_MAX = 1024 * 1024;
+
+/**
+ * The bytes of an answer, or null once there are more than `max`. Read piece by piece and given
+ * up at the bound: what the answer says of its own length is the server's word, and one that
+ * says nothing and never ends would otherwise be read for as long as it sends.
+ */
+export async function bodyUpTo(res: Response, max: number): Promise<Uint8Array | null> {
+  const reader = res.body?.getReader();
+  if (!reader) return new Uint8Array(0);
+  const told = Number(res.headers.get('content-length') ?? 0);
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    if (told > max || total > max) {
+      void reader.cancel().catch(() => {});
+      return null;
+    }
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+    total += value.length;
+  }
+  const bytes = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) {
+    bytes.set(p, at);
+    at += p.length;
+  }
+  return bytes;
+}
+
+/**
+ * The type a checked file is played under: what its sender signed, if that is a kind of sound or
+ * film and nothing else. Whatever it says, such a type is played or not; it is never a page.
+ */
+export function mediaType(m: unknown): string | null {
+  return typeof m === 'string' && /^(?:audio|video)\/[a-z0-9.+-]{1,60}$/i.test(m) ? m.toLowerCase() : null;
+}
+
+/**
+ * The name the server has a message's file under, where that is another than its author signed
+ * and can be shown as a name. A file can be renamed in the file browser, so the two may differ
+ * honestly; which of them the author's is must not be the server's to choose.
+ */
+export function filedAs(signed: string, served: unknown): string | undefined {
+  return typeof served === 'string' && served !== signed && validFileName(served) && safeFileName(served) === served ? served : undefined;
+}
+
 const THUMB_EDGE = 480;
 const THUMB_BYTES = 64 * 1024;
 

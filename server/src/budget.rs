@@ -39,6 +39,12 @@ impl TokenBucket {
         }
     }
 
+    /// Whether a token could be taken now, without taking it.
+    pub fn has_one(&self) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.refilled(&mut state, Instant::now()) >= 1.0
+    }
+
     /// Brings the bucket up to `now` and returns what is in it.
     fn refilled(&self, state: &mut (f64, Instant), now: Instant) -> f64 {
         let refill = now.duration_since(state.1).as_secs_f64() * self.per_second;
@@ -121,6 +127,11 @@ pub struct Budgets {
     /// Connections opened. Each one costs a full `ready`, and the first and
     /// the last tell everyone that the member came or went.
     pub logins: TokenBucket,
+    /// Being let in as a member, by a key that is none: new, or one that
+    /// left or was removed. Each time is told to everyone and, with the
+    /// leaving before it, written into the audit log for good, where
+    /// leaving itself is free so that nobody is ever held on a server.
+    pub joins: TokenBucket,
     /// Held by whichever of the member's connections is waiting for its
     /// turn or having it: a member stands in the line once, however many
     /// connections they send from. Everyone else then waits behind as many
@@ -171,6 +182,9 @@ impl Budgets {
             // A browser restoring its tabs, or a bad link: twenty at once,
             // then one every two seconds. The client backs off by itself.
             logins: TokenBucket::new(20.0, 0.5),
+            // Three at once, then one every twenty minutes: joining,
+            // leaving by mistake and coming back, not going in and out.
+            joins: TokenBucket::new(3.0, 1.0 / 1200.0),
             line: tokio::sync::Mutex::new(()),
         }
     }
@@ -196,6 +210,7 @@ impl Budgets {
             &self.table_bytes,
             &self.cases,
             &self.logins,
+            &self.joins,
         ]
         .iter()
         .all(|b| b.is_full())

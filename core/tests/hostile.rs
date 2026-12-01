@@ -2,6 +2,9 @@
 //! server is not trusted: whatever it does ends in an error or a closed
 //! session, never in a panic, a hang or words put in someone's mouth.
 
+// Tests may end on what they did not expect; the code they test may not.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::future::Future;
 use std::time::Duration;
 
@@ -1335,4 +1338,369 @@ async fn cards_and_cases_a_server_makes_up_are_not_passed_on() {
         change(&mut session).await,
         (Some(last), None, id(&format!("{:016x}", 0)))
     );
+}
+
+/// A signed string is lines, and only the text, which comes last, may hold
+/// a line break. A server that moves the first lines of a text into the
+/// field before it hands on the very bytes that were signed, saying
+/// something else.
+#[tokio::test]
+async fn a_signed_text_is_not_cut_in_two() {
+    let author = me();
+    let author_id = author.id().to_owned();
+    let options = server(move |mut ws| async move {
+        let key = me();
+        handshake(&mut ws, &key).await;
+        let id = "msg0000000000000001";
+        // An edit to "Don't\ntransfer the money", shown as its last line.
+        let edit = author.sign(&schatter_proto::edit_payload(
+            key.id(),
+            "c",
+            id,
+            7,
+            "",
+            "Don't\ntransfer the money",
+        ));
+        let edited = |meta: Value, content: &str| {
+            json!({"t": "message", "m": {
+                "seq": 1, "id": id, "channel": "c", "author": author.id(), "meta": meta,
+                "content": content, "ts": 5, "at": 5, "sig": "", 
+                "edit": {"ts": 7, "sig": edit}}})
+        };
+        say(&mut ws, edited(json!("\nDon't"), "transfer the money")).await;
+        // As it was signed, it counts.
+        say(&mut ws, edited(Value::Null, "Don't\ntransfer the money")).await;
+        // A first message "5\nhello" from time 9, shown as "hello" from time 5.
+        let first = author.sign(&schatter_proto::message_payload(
+            key.id(),
+            "c",
+            id,
+            9,
+            "5\nhello",
+        ));
+        say(
+            &mut ws,
+            json!({"t": "message", "m": {
+                "seq": 2, "id": format!("{id}\n9"), "channel": "c", "author": author.id(),
+                "content": "hello", "ts": 5, "at": 5, "sig": first}}),
+        )
+        .await;
+        // One with `meta`, the first line of its text taken into it.
+        let with_meta = author.sign(&schatter_proto::message_payload_v2(
+            key.id(),
+            "c",
+            id,
+            9,
+            "{\"re\":\"x\"}",
+            "not\nyes",
+        ));
+        say(
+            &mut ws,
+            json!({"t": "message", "m": {
+                "seq": 3, "id": id, "channel": "c", "author": author.id(),
+                "meta": "{\"re\":\"x\"}\nnot", "content": "yes", "ts": 9, "at": 9,
+                "sig": with_meta}}),
+        )
+        .await;
+        // An ephemeral text whose first line reads like a list of files.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let files = "{\"files\":[]}";
+        let eph = author.sign(&schatter_proto::ephemeral_payload(
+            key.id(),
+            "c",
+            "eph0000000000000001",
+            now,
+            60,
+            "",
+            &format!("{files}\nrest"),
+        ));
+        say(
+            &mut ws,
+            json!({"t": "eph", "e": {"id": "eph0000000000000001", "channel": "c",
+                   "author": author.id(), "ts": now, "ttl": 60, "meta": format!("\n{files}"),
+                   "content": "rest", "sig": eph, "at": now}}),
+        )
+        .await;
+        // A reaction and a deletion with the time moved into the id.
+        let react = author.sign(&schatter_proto::react_payload(
+            key.id(),
+            "c",
+            "msg0000000000000001\n9",
+            5,
+            true,
+            "👍",
+        ));
+        say(
+            &mut ws,
+            json!({"t": "reaction", "channel": "c\nmsg0000000000000001", "id": "9",
+                   "user": author.id(), "emoji": "👍", "on": true, "ts": 5, "sig": react}),
+        )
+        .await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, _) = connect(&options).await.unwrap();
+    for verified in [false, true, false, false] {
+        match next(&mut session).await {
+            Event::Frame(Frame::Message { m }) => assert_eq!(m.verified, verified, "{m:?}"),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(
+        next(&mut session).await,
+        Event::Forged {
+            what: "eph",
+            user: author_id.clone()
+        }
+    );
+    assert_eq!(
+        next(&mut session).await,
+        Event::Forged {
+            what: "reaction",
+            user: author_id
+        }
+    );
+}
+
+/// A conversation has the id its two people give it. Under a channel's id
+/// what someone signed for everyone would show as said to one alone.
+#[tokio::test]
+async fn a_conversation_under_another_id_is_not_one() {
+    let peer = Identity::generate("Peer").unwrap();
+    let peer_id = peer.id().to_owned();
+    let options = server(move |mut ws| async move {
+        let key = me();
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                   "sig": key.sign(&proof)}),
+        )
+        .await;
+        let auth = hear(&mut ws).await;
+        let user = auth["user"].as_str().unwrap().to_owned();
+        let real = schatter_proto::dm_channel_id(key.id(), &user, peer.id());
+        // Two in `ready`: one under a channel's id, one under its own.
+        let mut first = ready(key.id(), &user);
+        first["dms"] = json!([
+            {"channel": "general", "peer": peer.id(), "last_seq": 1},
+            {"channel": real, "peer": peer.id(), "last_seq": 1},
+        ]);
+        say(&mut ws, first).await;
+        // And as they come later.
+        say(
+            &mut ws,
+            json!({"t": "dm", "dm": {"channel": "general", "peer": peer.id(), "last_seq": 2}}),
+        )
+        .await;
+        say(
+            &mut ws,
+            json!({"t": "dm", "dm": {"channel": real, "peer": peer.id(), "last_seq": 2}}),
+        )
+        .await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, ready) = connect(&options).await.unwrap();
+    assert_eq!(ready.dms.len(), 1);
+    assert_eq!(ready.dms[0].peer, peer_id);
+    assert_ne!(ready.dms[0].channel, "general");
+    assert!(matches!(next(&mut session).await, Event::Unreadable(_)));
+    match next(&mut session).await {
+        Event::Frame(Frame::Dm { dm }) => assert_eq!(dm.channel, ready.dms[0].channel),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A server keeps what it passes on for as long as it likes. An ephemeral
+/// message it hands out again, once read and put away, is not shown again.
+#[tokio::test]
+async fn an_ephemeral_message_is_passed_on_once() {
+    let author = me();
+    let options = server(move |mut ws| async move {
+        let key = me();
+        handshake(&mut ws, &key).await;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let eph = |id: &str| {
+            let sig = author.sign(&schatter_proto::ephemeral_payload(
+                key.id(),
+                "c",
+                id,
+                now,
+                60,
+                "",
+                "the code is 4711",
+            ));
+            json!({"t": "eph", "e": {"id": id, "channel": "c", "author": author.id(),
+                   "ts": now, "ttl": 60, "content": "the code is 4711", "sig": sig, "at": now}})
+        };
+        say(&mut ws, eph("eph0000000000000001")).await;
+        say(&mut ws, eph("eph0000000000000001")).await;
+        say(&mut ws, eph("eph0000000000000002")).await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, _) = connect(&options).await.unwrap();
+    let id = |event| match event {
+        Event::Frame(Frame::Eph { e }) => e.id,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(id(next(&mut session).await), "eph0000000000000001");
+    assert!(matches!(next(&mut session).await, Event::Unreadable(_)));
+    assert_eq!(id(next(&mut session).await), "eph0000000000000002");
+}
+
+/// A server may have roles this core was not written for. What names one
+/// is read all the same, and the member ranks below everyone: a word that
+/// is not understood gives nobody standing.
+#[tokio::test]
+async fn a_role_nobody_knows_is_read_and_ranks_lowest() {
+    use schatter_core::wire::Role;
+    let options = server(move |mut ws| async move {
+        let key = me();
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof = schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                   "sig": key.sign(&proof)}),
+        )
+        .await;
+        let auth = hear(&mut ws).await;
+        let user = auth["user"].as_str().unwrap().to_owned();
+        let mut first = ready(key.id(), &user);
+        first["members"] = json!([
+            {"id": "aa".repeat(32), "name": "Captain", "role": "captain", "online": true},
+            {"id": "bb".repeat(32), "name": "Mia", "role": "regular", "online": true},
+        ]);
+        say(&mut ws, first).await;
+        say(
+            &mut ws,
+            json!({"t": "member", "member":
+                   {"id": "cc".repeat(32), "name": "X", "role": "", "online": true}}),
+        )
+        .await;
+        park(ws).await;
+    })
+    .await;
+    let (mut session, ready) = connect(&options).await.unwrap();
+    assert_eq!(ready.members[0].role, Role::Unknown);
+    assert_eq!(ready.members[1].role, Role::Regular);
+    assert!(Role::Unknown < Role::Member && Role::Member < Role::Regular);
+    match next(&mut session).await {
+        Event::Frame(Frame::Member { member }) => assert_eq!(member.role, Role::Unknown),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A frame may be 16 MB, and members, channels and messages are kept by
+/// the thousand. Each is held to the size such a thing can have, so a
+/// server cannot have megabytes kept for every one of them.
+#[tokio::test]
+async fn what_is_kept_by_the_thousand_is_no_larger_than_it_can_be() {
+    use schatter_core::wire::{MAX_NAME_BYTES, MAX_TEXT_BYTES};
+    let mut options = server(move |mut ws| async move {
+        let key = me();
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof =
+            schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                   "sig": key.sign(&proof)}),
+        )
+        .await;
+        let auth = hear(&mut ws).await;
+        let user = auth["user"].as_str().unwrap().to_owned();
+        let long = "n".repeat(1024 * 1024);
+        let member = |id: &str, name: &str| json!({"id": id, "name": name, "role": "member"});
+        let channel = |id: &str, name: &str, topic: &str| {
+            json!({"id": id, "name": name, "kind": "text", "topic": topic})
+        };
+        let mut first = ready(key.id(), &user);
+        first["members"] = json!([
+            member("a", &long),
+            member(&long, "b"),
+            {"id": "c", "name": "c", "role": "member", "groups": vec!["g"; 300]},
+            member("d", &"n".repeat(MAX_NAME_BYTES)),
+        ]);
+        first["channels"] = json!([
+            channel("c", "general", ""),
+            channel("big", &long, ""),
+            channel("deep", "x", &long),
+        ]);
+        first["groups"] = json!([{"id": "g", "name": long}, {"id": "h", "name": "crew"}]);
+        first["voice"] = json!([{"user": "a", "channel": long}]);
+        say(&mut ws, first).await;
+
+        say(&mut ws, json!({"t": "member", "member": member("e", &long)})).await;
+        say(&mut ws, json!({"t": "channel", "channel": channel("more", &long, "")})).await;
+        let message = |id: &str, content: &str| {
+            json!({"seq": 1, "id": id, "channel": "c", "author": "a", "content": content,
+                   "ts": 5, "at": 5, "sig": ""})
+        };
+        let text = "t".repeat(MAX_TEXT_BYTES + 1);
+        say(&mut ws, json!({"t": "message", "m": message("m1", &text)})).await;
+        say(
+            &mut ws,
+            json!({"t": "history", "channel": "c", "more": false,
+                   "messages": [message("m2", &text), message("m3", "short"),
+                                message(&long, "short")]}),
+        )
+        .await;
+        say(
+            &mut ws,
+            json!({"t": "edited", "channel": "c", "id": "m3", "content": text,
+                   "edit": {"ts": 7, "sig": ""}}),
+        )
+        .await;
+        say(
+            &mut ws,
+            json!({"t": "members", "members": [{"id": "f", "name": long}, {"id": "g", "name": "G"}]}),
+        )
+        .await;
+        park(ws).await;
+    })
+    .await;
+    // Megabytes at a time, written and read by an unoptimised build: that
+    // takes about the half second the other tests give a server to answer.
+    options.timeouts.handshake = Duration::from_secs(4);
+    options.timeouts.idle = Duration::from_secs(3);
+    let (mut session, ready) = connect(&options).await.unwrap();
+    let ids = |members: &[schatter_core::wire::Member]| {
+        members.iter().map(|m| m.id.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&ready.members), ["d"]);
+    assert_eq!(ready.channels.len(), 1);
+    assert_eq!(ready.channels[0].id, "c");
+    assert_eq!(ready.groups.len(), 1);
+    assert!(ready.voice.is_empty());
+    for _ in 0..3 {
+        assert!(matches!(next(&mut session).await, Event::Unreadable(_)));
+    }
+    match next(&mut session).await {
+        Event::Frame(Frame::History { messages, .. }) => {
+            assert_eq!(messages.len(), 1);
+            assert_eq!(messages[0].id, "m3");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(next(&mut session).await, Event::Unreadable(_)));
+    match next(&mut session).await {
+        Event::Frame(Frame::Members { members }) => {
+            assert_eq!(members.len(), 1);
+            assert_eq!(members[0].id, "g");
+        }
+        other => panic!("{other:?}"),
+    }
 }

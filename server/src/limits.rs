@@ -102,6 +102,31 @@ impl Arrivals {
     }
 }
 
+/// Requests over HTTP one address may make: this many at once, and as
+/// many again over each minute. A page that loads asks for a picture of
+/// every member it shows, and a file goes up in pieces, so it is a great
+/// many; it is still an end, where one connection that is kept open could
+/// otherwise ask without one, each time for a read of the database.
+pub const HTTP_PER_MINUTE: u32 = 1200;
+
+/// What addresses have asked for over HTTP lately, see [`HTTP_PER_MINUTE`].
+pub struct Requests(Mutex<Arrivals>);
+
+impl Requests {
+    pub fn new(per_minute: u32) -> Self {
+        Self(Mutex::new(Arrivals::new(
+            per_minute,
+            std::time::Instant::now(),
+        )))
+    }
+
+    /// Whether `from` may ask once more now; counts it if so.
+    pub fn allow(&self, from: IpAddr) -> bool {
+        let mut requests = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        requests.allow(group(from), std::time::Instant::now())
+    }
+}
+
 impl Limits {
     /// `per_minute`: new connections one address may open in a minute.
     pub fn new(total: usize, per_ip: Option<u32>, per_minute: Option<u32>) -> Arc<Self> {

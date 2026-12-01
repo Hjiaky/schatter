@@ -8,11 +8,16 @@ import { pathToFileURL } from 'node:url';
 import { download, intact, newer, offerOk, placeAppImage } from './update.js';
 
 const ORIGIN = 'app://schatter';
-const auto = process.argv.includes('--auto');
-const probe = process.argv.includes('--probe-lock');
+// What a run in development takes from outside: `--auto` and `--probe-lock` for this
+// directory's own check (check.mjs starts Electron on it, never the packaged app), and
+// SCHATTER_CLIENT for another build of the page. The packaged app takes none of them. It shows
+// the page it was packed with: a variable in someone's environment, or an argument in a
+// shortcut, would otherwise put any page in a window that holds their identities.
+const dev = !app.isPackaged;
+const auto = dev && process.argv.includes('--auto');
+const probe = dev && process.argv.includes('--probe-lock');
 const root = path.resolve(
-  process.env.SCHATTER_CLIENT ??
-    (app.isPackaged ? path.join(import.meta.dirname, 'client') : path.join(import.meta.dirname, '../client/dist')),
+  (dev && process.env.SCHATTER_CLIENT) || path.join(import.meta.dirname, dev ? '../client/dist' : 'client'),
 );
 // Linux: the desktop's portal (global keys on Wayland) only serves an app it can find a
 // .desktop file for, under the name in package.json's `desktopName`. An AppImage installs none,
@@ -199,6 +204,25 @@ const isOurs = (url) => {
   }
 };
 
+// Only the app's own page speaks to the main process: the main frame of its window, at the
+// app's own origin. No other frame has the bridge today (the page frames nothing, and the
+// preload is not run in frames); this holds every message to that, should one ever have it.
+// `senderFrame` is null once the frame that sent the message is gone.
+const fromApp = (e) => {
+  const frame = e.senderFrame;
+  return !!frame && frame.parent === null && isOurs(frame.url);
+};
+// What is not from there is dropped; an answer that is waited for is null, or a refusal.
+const ipc = {
+  on: (channel, fn) => ipcMain.on(channel, (e, ...args) => void (fromApp(e) && fn(e, ...args))),
+  sync: (channel, fn) => ipcMain.on(channel, (e) => (e.returnValue = fromApp(e) ? fn() : null)),
+  handle: (channel, fn) =>
+    ipcMain.handle(channel, (e, ...args) => {
+      if (!fromApp(e)) throw new Error('refused');
+      return fn(e, ...args);
+    }),
+};
+
 const allowed = new Set(['media', 'display-capture', 'notifications', 'fullscreen', 'clipboard-sanitized-write']);
 const permit = (permission, url) => allowed.has(permission) && isOurs(url);
 
@@ -325,6 +349,8 @@ async function installUpdate() {
 }
 
 let quitting = false;
+// How many dictionaries Chromium set out to fetch in this run. See where the session is set up.
+let dictionariesAsked = 0;
 const trayLines = [];
 app.on('before-quit', () => (quitting = true));
 
@@ -376,17 +402,17 @@ function setupTray(win) {
   menu();
   render();
 
-  ipcMain.on('voice-state', (_e, s) => {
+  ipc.on('voice-state', (_e, s) => {
     if (STATES.includes(s)) state = s;
     render();
   });
   // The page's language changed, or it has just loaded: the menu and the tooltip follow.
-  ipcMain.on('words', (_e, given) => {
+  ipc.on('words', (_e, given) => {
     if (!takeWords(given)) return;
     menu();
     tray.setToolTip(`Schatter: ${words[state]}`);
   });
-  ipcMain.on('unread', (_e, n) => {
+  ipc.on('unread', (_e, n) => {
     unread = Number(n) || 0;
     render();
   });
@@ -428,6 +454,13 @@ function start() {
     // The default menu has DevTools, Reload and Help links; keep it only in development.
     if (app.isPackaged) Menu.setApplicationMenu(null);
     const ses = session.defaultSession;
+    // Chromium checks spelling with dictionaries it fetches from a server of Google's on Linux
+    // and Windows: one for each language of the session, as soon as the session is there and
+    // whatever a window's `spellcheck` says. Nothing here asks anyone but the servers its user
+    // joined, so the session has no language; the price is no spell check. Each start: a list
+    // left empty is filled again from the system's language the next time.
+    ses.on('spellcheck-dictionary-download-begin', () => dictionariesAsked++);
+    ses.setSpellCheckerLanguages([]);
 
     protocol.handle('app', async (req) => {
       try {
@@ -464,17 +497,17 @@ function start() {
       }
     });
     // Later tasks fill these in; until then the page's messages are dropped.
-    ipcMain.on('version', (e) => (e.returnValue = app.getVersion()));
+    ipc.sync('version', () => app.getVersion());
     // The app updating itself: only on the user's word, which the page brings. See `loadUpdate`.
     sweepUpdate();
-    ipcMain.on('update-can', (e) => (e.returnValue = canUpdate()));
-    ipcMain.handle('update', (_e, offer) => loadUpdate(offer, canUpdate(), (url, init) => net.fetch(url, init), (part) => win?.webContents.send('update-progress', part)));
-    ipcMain.handle('update-restart', () => installUpdate());
+    ipc.sync('update-can', () => canUpdate());
+    ipc.handle('update', (_e, offer) => loadUpdate(offer, canUpdate(), (url, init) => net.fetch(url, init), (part) => win?.webContents.send('update-progress', part)));
+    ipc.handle('update-restart', () => installUpdate());
     // Whether video is encoded on the graphics card: as asked for (from the next start on) and as
     // this run does it. Null where there is nothing to ask: elsewhere Chromium does it by itself.
     let gpuWanted = gpuEncoding;
-    ipcMain.on('gpu-encoding', (e) => (e.returnValue = process.platform === 'linux' ? { on: gpuWanted, running: gpuEncoding } : null));
-    ipcMain.handle('gpu-encoding-set', (_e, on) => {
+    ipc.sync('gpu-encoding', () => (process.platform === 'linux' ? { on: gpuWanted, running: gpuEncoding } : null));
+    ipc.handle('gpu-encoding-set', (_e, on) => {
       if (process.platform !== 'linux') return false;
       try {
         fs.writeFileSync(ENCODING_FILE, JSON.stringify({ gpu: on === true }));
@@ -492,7 +525,7 @@ function start() {
       (/^F([1-9]|1\d|2[0-4])$/.test(a) ||
         (/^([A-Z0-9]|F([1-9]|1\d|2[0-4]))$/.test(a.split('+').at(-1)) &&
           a.split('+').slice(0, -1).some((m) => ['Control', 'Alt', 'Super'].includes(m))));
-    ipcMain.handle('keys', (_e, keys) => {
+    ipc.handle('keys', (_e, keys) => {
       const refused = [];
       for (const name of Object.keys(held)) {
         const want = typeof keys?.[name] === 'string' && keys[name] ? keys[name] : null;
@@ -514,14 +547,14 @@ function start() {
     });
     app.on('will-quit', () => globalShortcut.unregisterAll());
     // A pick that cannot be read is no reason to share every program: then no sound.
-    ipcMain.handle('share-audio', (_e, on, pick = null) => (on === true && !pickOk(pick) ? null : shareAudio(on === true, pickOk(pick) ? pick : null)));
+    ipc.handle('share-audio', (_e, on, pick = null) => (on === true && !pickOk(pick) ? null : shareAudio(on === true, pickOk(pick) ? pick : null)));
     // Null where sound cannot be picked by program: not Linux, or no PipeWire.
-    ipcMain.handle('share-sources', async () => {
+    ipc.handle('share-sources', async () => {
       if (process.platform !== 'linux') return null;
       // While a share runs the sweep asks the sound system every two seconds anyway.
       return shareSources((shareTimer && shareDump) || (await pwDump()), ourPids());
     });
-    ipcMain.handle('share-pick', async (_e, pick = null) => {
+    ipc.handle('share-pick', async (_e, pick = null) => {
       if (!pickOk(pick)) return false;
       sharePick = pick;
       await shareSweep?.();
@@ -538,7 +571,7 @@ function start() {
     // What the page sends is untrusted: strings only, cut short; a later notification with the same tag replaces the earlier one.
     const shown = new Map();
     const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
-    ipcMain.on('notify', (_e, n) => {
+    ipc.on('notify', (_e, n) => {
       const title = str(n?.title, 200);
       const body = str(n?.body, 500);
       const tag = str(n?.tag, 100);
@@ -560,7 +593,7 @@ function start() {
 
     // The taskbar icon blinks while the window is away; it stops when the window is focused. The
     // page can only start or stop it, and cannot start it on a window that is in front.
-    ipcMain.on('flash', (_e, on) => {
+    ipc.on('flash', (_e, on) => {
       if (win.isDestroyed()) return;
       win.flashFrame(on === true && !win.isFocused());
     });
@@ -576,7 +609,7 @@ function start() {
     } catch {
       // first start, or a file somebody edited: the default
     }
-    ipcMain.on('background', (_e, colour) => {
+    ipc.on('background', (_e, colour) => {
       if (!colourOk(colour) || colour === background) return;
       background = colour;
       win.setBackgroundColor(colour);
@@ -598,6 +631,9 @@ function start() {
         nodeIntegration: false,
         contextIsolation: true,
         sandbox: true,
+        // No spell check: its dictionaries would come from a server of Google's. What keeps
+        // them from being fetched is the session's empty list of languages, not this.
+        spellcheck: false,
       },
     });
     const external = (url) => {
@@ -651,10 +687,30 @@ async function runChecks(win) {
     return o === ORIGIN ? '' : `origin is ${o}`;
   });
   await check('bridge', async () => {
-    const r = await run(`[typeof window.schatterDesktop?.setVoiceState, typeof window.require, typeof window.schatterDesktop?.setBackground]`);
+    const r = await run(`[typeof window.schatterDesktop?.setVoiceState, typeof window.require, typeof window.schatterDesktop?.setBackground, window.schatterDesktop?.version]`);
     if (r[0] !== 'function' || r[1] !== 'undefined' || r[2] !== 'function') return `got ${r}`;
+    // Asked while the page loads: the main process must know the page as its own by then.
+    if (r[3] !== app.getVersion()) return `version is ${r[3]}`;
     const p = wc.getLastWebPreferences();
-    return !p.nodeIntegration && p.contextIsolation && p.sandbox ? '' : `webPreferences ${JSON.stringify(p)}`;
+    if (p.nodeIntegration || !p.contextIsolation || !p.sandbox) return `webPreferences ${JSON.stringify(p)}`;
+    // Not `p.spellcheck`, which Electron does not report: what counts is that no dictionary was asked for.
+    const languages = wc.session.getSpellCheckerLanguages();
+    return languages.length || dictionariesAsked ? `spell check in ${JSON.stringify(languages)}, ${dictionariesAsked} dictionaries asked for` : '';
+  });
+  await check('ipc-sender', () => {
+    // The page's own frame is heard; a frame inside it, a page from elsewhere and a frame that is gone are not.
+    const ours = { parent: null, url: ORIGIN + '/' };
+    const cases = [
+      [{ senderFrame: wc.mainFrame }, true],
+      [{ senderFrame: ours }, true],
+      [{ senderFrame: { ...ours, parent: ours } }, false],
+      [{ senderFrame: { ...ours, url: 'https://example.org/' } }, false],
+      [{ senderFrame: { ...ours, url: 'app://schatter.example.org/' } }, false],
+      [{ senderFrame: null }, false],
+      [{}, false],
+    ];
+    const wrong = cases.findIndex(([e, want]) => fromApp(e) !== want);
+    return wrong < 0 ? '' : `case ${wrong} is ${!cases[wrong][1]}`;
   });
   await check('permission', async () => {
     const s = await run(`navigator.permissions.query({ name: 'microphone' }).then((p) => p.state)`);

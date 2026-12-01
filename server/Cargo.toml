@@ -52,3 +52,6 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc
 tokio-tungstenite = "0.30"
 opus = "0.4"
 openh264 = "0.9"
+
+[lints]
+workspace = true
