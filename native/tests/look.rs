@@ -462,7 +462,9 @@ async fn the_window_with_something_in_it() {
     xdotool(&["click", "3"]);
     tokio::time::sleep(Duration::from_millis(600)).await;
     screenshot("look-16b-share-menu");
-    click(447, 679);
+    // The menu hangs above the button: the note on sharing a window (a
+    // window is offered here) stands under the targets and lifts them.
+    click(447, 615);
     app.expect("what is shared chosen", |l| {
         l == "TRACE share target screen"
     })
