@@ -12,10 +12,12 @@ No code was changed. The fuzz harnesses and the attack harness live on their
 own branches (`claude/review-21-fuzz-server`, `-22-fuzz-core`,
 `-23-fuzz-markup`, `-24-live-attack`); `attack/run.sh` reruns session 24.
 
-> **Status.** All 24 reports are in.
-> Findings marked *read* were found by reading the code only. Those
-> marked *run* were reproduced or measured. A verification pass of the *read*
-> findings in the first table is still to come.
+> **Status.** All 24 reports are in, and 8 verifiers then tried to refute
+> every *read* finding in the first table (see [Verification](#verification)).
+> Each finding there is now marked *run* (reproduced or measured), with the
+> severity the verifiers settled on. The reproductions are committed as tests
+> marked `#[ignore = "open: R…"]`, or as scripts under `verify/`, on the
+> `claude/verify-0N-*` branches.
 
 ## Reports
 
@@ -90,30 +92,54 @@ everywhere they were checked:
 
 ## Fix first
 
-Ranked across all reports. *run* means reproduced or measured; *read* means
-found by reading the code.
+Ranked across all reports, after verification. Every row was reproduced.
+Severity is the verified one.
 
-| # | Finding | Where | Seen by | Proof |
+| # | Finding | Where | Seen by | Severity |
 |---|---|---|---|---|
-| 1 | A crafted soundboard sound (MP4, `lpcm`, `frames_per_packet = u32::MAX`) makes symphonia allocate ~64 GiB and **aborts every native client** that receives it; `catch_unwind` cannot catch an allocation failure. Check whether the server checks uploaded sounds at all | `native/src/sounds.rs:90` | R13-1 | run (decoder), read (container) |
-| 2 | **Clients act on what they have not verified.** Notifications and the inbox show text before the signature check. `deleted` is applied unsigned. History filed under the channel asked for is checked against the channel named, so a message signed for `#A` shows verified in `#B`. Audit entries without `sig` are never checked, so a server can show a ban as any moderator's | `server.svelte.ts:1729-1759, 1124, 1014`; `core/src/verify.rs:243` | R16-1, R16-2, R11-1, R09-1, R10-8, R16-11 | read; R11-1 read |
-| 3 | **Client limits count items, not bytes.** The core keeps 2000 log slots per channel of up to 16 MB each (300 × 1 MB were kept: 315 MB in one log). The event queue holds 256 frames of any size (21 → 578 MB measured). The native picture cache holds 400 pictures, ~1.5 GB, and thrashes. Native downloads hold up to 2 GiB each. Web logs have no end | `core/src/state.rs:20-33`, `session.rs:123`; `native/src/ui.rs:409`, `net.rs:2577`; `server.svelte.ts:1841` | R10-1, R22-1, R09-2, R10-12, R15-1, R12-6, R16-3 | run (core, also by fuzzing), read (native, web) |
-| 4 | Every `voice_offer` adds its ICE candidates to str0m for good, and offers are unlimited. Processing grows from 0.6 s to 37 s per offer by the 36th, and **the call hangs** | `core/src/voice.rs:252-289` | R10-2 | run |
-| 5 | A server name over 256 KiB makes the native `server.json` unreadable. **Every server is refused on every start** until the file, with every pinned key, is deleted. Repeated `file_ticket` frames each start an upload holding a full copy of the file (OOM) | `native/src/net.rs:1194`, `store.rs:287,630`; `net.rs:2256-2300` | R12-1, R12-2 | read |
-| 6 | **Privacy in calls.** The server never enforces a member's own `muted` flag, so a client can show as muted while its mic is forwarded. Switching mics leaves the new stream open after leaving. A share whose saved window or monitor is missing falls back to the **whole screen** | `server/src/app.rs:1253-1279`; `voice.svelte.ts:704-734`; `video/src/capture.rs:222`, `capture_windows.rs:155` | R04-2, R18-1, R13-2 | read |
-| 7 | The native TLS stack (`native/Cargo.lock`: rustls 0.23.33, rustls-webpki 0.103.7) carries 9 RustSec advisories, among them acceptance of distrusted intermediates and a PQ downgrade, plus more in tokio, bytes and url. The root lock is fixed. **Needs a decision**: `CLAUDE.md` forbids `cargo update` in `native/`, while `cargo update -p … --precise` would fix only these | `native/Cargo.lock` | R20-2, R20-6 | run (advisory match by hand) |
-| 8 | **Nothing runs the checks automatically.** No CI runs on PRs or `main`. Of 29 mutants of `ws.rs`, 27 survived. Most budgets, the timeout check on 7 requests, the id caps and the SDP size limits can be deleted with the suite still green. `release.yml` has never published (0 releases) | `.github/workflows/`; `server/tests/protocol.rs` | R20-1, R20-3, R20-4, R08-2..6 | run |
-| 9 | A server's group or sound colour goes into `style:` unchecked. A `;` adds CSS, which drew a full-window overlay that took every click and fetched an outside URL (Chromium; desktop app and second servers) | `Members.svelte:74`, `Soundboard.svelte:175`; source `server.svelte.ts:1586` | R17-1 | run |
-| 10 | An invite keeps admitting after its maker loses the right to invite (timeout, demotion, `invites_by = mod`). Before `auth`, binary frames and pings have no budget: 1 GB in 3 s on one connection | `server/src/db.rs:1826`; `ws.rs:320-328` | R01-1, R01-2 | run |
-| 11 | A timed-out member keeps their seat and keeps receiving `table_data`; the doc says they are taken off. No test | `server/src/ws.rs:1495, 1523` | R19-2 | read |
-| 12 | HTTP/2 (h2c, and h2 inside TLS) is served on the public port though the doc says HTTP/1.1 only. `axum-server`'s `.acceptor()` resets `http_version` | `server/src/lib.rs:342-363` | R24-1 | run |
-| 13 | Reads without a budget. `members_get`, `presence_get`, `member_info`, `acl_get` and `read` skip `reads` and the 1 MB unread check. With 200 members flooding, an honest request took p50 175 ms and p99 374 ms, and no read was ever refused. That is **gap 12 measured much worse than documented** | `server/src/ws.rs:899, 911, 1127, 1302, 1312` | R05-2, R19-22, R24 | run |
-| 14 | No HTTP budget at all. Anonymous keep-alive connections loop `/api/file/<hash>` and `/api/avatar/<hex>` against the locked DB (5000 pipelined requests in 0.37 s). `/f/` has no per-member budget. The storage quota is the server's, not the member's: one member fills 5 GB in 10 days and uploads stop for all | `server/src/web.rs:45-60, 153-160, 248-345`; `ws.rs:1593`, `files.rs:188` | R05-1, R06-1, R06-2, R06-3 | run |
-| 15 | Deleted-message tombstones are walked on every `channel()`, history page and `ready` (43 ms at 200k). A partial index `(channel_id, seq) WHERE del_ts IS NULL` takes it to 0.004 ms | `server/src/db.rs:1233, 1286, 1578, 2543` | R03-1 | run |
-| 16 | The server icon, sound slots and soundboard change the server unsigned and are never audited, against "There is no other way to change the server". Gap 10 names only the soundboard | `server/src/ws.rs:1026-1125` | R07-1, R02-5 | read |
-| 17 | Markup is quadratic in both clients: `closing()`, the trailing-punctuation regex, unclosed fences. 50 hostile messages freeze the web tab for 1.1–1.7 s. Native re-parses every message once a second while an ephemeral message is shown; its unit test allows 5 s | `client/src/lib/markup.ts:24, 47, 113`; `native/src/ui/markup.rs:117-135, 233` | R23-1, R23-2, R23-4, R17-2, R15-3 | run |
-| 18 | A moderator's voice mute lives only in memory, so every restart lifts it | `server/src/app.rs:270-274` | R04-1 | read |
-| 19 | No Electron fuses. The packaged app honours `SCHATTER_CLIENT`, which swaps the page while keeping origin `app://schatter`, keys and bridge | `desktop/package.json`, `desktop/main.js:11-16` | R18-2 | read |
+| 1 | A 558-byte MP4 soundboard sound (`lpcm` v2, `frames_per_packet = 2^32-1`) **aborts the native client** that decodes it. Symphonia asks for 64 GiB and `catch_unwind` cannot catch it. Reproduced end to end: the owner's `sound_add`, then a member fetches identical bytes, then the abort. The server checks only the magic bytes and a 256 KiB cap. Only an admin, the owner or a hostile server can send it. The web and desktop clients refuse it. Fix: refuse `max_frames_per_packet > 2^18` before `make()` | `native/src/sounds.rs:90` | R13-1, V1 | high |
+| 2 | **The web client notifies before it verifies.** A message with a bad signature, "from" anyone, raises an OS notification and a saved inbox entry. Nothing marks it, and nothing ever corrects it. A message from an unknown channel raises the mention count. Reactions to your own message quote unverified text, and a forged edit of your own message is kept | `client/src/lib/server.svelte.ts:1729-1759, 1040`; `app.svelte.ts:391-432` | R16-1, R16-11, V2 | high |
+| 3 | **Client limits count items, not bytes.** The core keeps 2000 log slots of up to 16 MB each (315 MB measured in one log) and an event queue of 256 frames of any size. The native picture cache took RSS from 93 to 1151 MB with 320 thumbnails, *below* its 400 limit. Past it, the cache refetched about 64 thumbnails a second. Three native downloads at once held 6 GB | `core/src/state.rs:20-33`, `session.rs:123`; `native/src/ui.rs:409`, `net.rs:2577` | R10-1, R22-1, R09-2, R15-1, R12-6, V8 | high |
+| 4 | A server name over 256 KiB empties the native server list on the next start with no message, and every server fails with "server.json: too large". The pins survive in the file, so a hand edit recovers them. **Two threads write `server.json` through one shared temp file.** A stress test lost 14–21 of 40 pins and tore the file in 20 of 20 rounds. A torn file is permanent, so the lockout needs no hostile server | `native/src/net.rs:1194`, `store.rs:287, 375-467, 630` | R12-1, R12-4, V4 | high |
+| 5 | Each repeated `file_ticket` frame starts another upload holding a full copy of the file. 16 frames of about 150 bytes for one 100 MiB upload added 1.7 GB of RSS | `native/src/net.rs:2256-2300` | R12-2, V4 | high |
+| 6 | Every `voice_offer` adds its ICE candidates to str0m for good, and offers are unlimited. Processing grows from 0.6 s to 37 s per offer, and the call hangs | `core/src/voice.rs:252-289` | R10-2 | high |
+| 7 | The native TLS stack has 9 RustSec advisories (rustls 0.23.33, rustls-webpki 0.103.7). The root lock is fixed. **Needs a decision**: a targeted `cargo update -p … --precise` in `native/`, which `CLAUDE.md` forbids | `native/Cargo.lock` | R20-2, R20-6 | high |
+| 8 | **Nothing runs the checks automatically.** There is no CI on PRs or `main`, and 27 of 29 `ws.rs` mutants survive. `release.yml` has never published | `.github/workflows/`; `server/tests/protocol.rs` | R20-1, R20-3, R08 | high |
+| 9 | A share whose saved window or monitor is gone captures the **whole screen** (1280×720 under Xvfb). Left-click Share and Ctrl+S reuse the saved target without asking | `native/crates/video/src/capture.rs:222`, `capture_windows.rs:155` | R13-2, V5 | medium |
+| 10 | A message signed for `#mods`, served in `#general`'s history, shows as verified in `#general` (web). Core audit entries without `sig` come out unchecked, and native shows "not signed" in the same grey as "signed". The honest server sends `sig: null` for moderator deletes, so check the embedded delete signature and show the rest as the server's word | `server.svelte.ts:1014`; `core/src/verify.rs:243` | R11-1, R09-1, V2, V3 | medium |
+| 11 | A server's group or sound colour goes into `style:` unchecked. A `;` adds CSS, which drew a full-window overlay that took every click and fetched an outside URL | `Members.svelte:74`, `Soundboard.svelte:175` | R17-1 | medium |
+| 12 | The server forwards a member's mic while it shows them as muted. This affects **hostile clients only**: honest native sends nothing, honest web sends DTX silence. A per-peer `muted` flag that drops voice only (not `gagged`, which also drops the share) is in `r04-2-fix.patch`, and all rtc tests pass with it | `server/src/app.rs:1253-1279` | R04-2, V5 | medium |
+| 13 | An invite keeps admitting after its maker loses the right to invite. Before `auth`, binary frames and pings have no budget (1 GB in 3 s) | `server/src/db.rs:1826`; `ws.rs:320-328` | R01-1, R01-2 | medium |
+| 14 | Reads without a budget: `members_get`, `presence_get`, `member_info`, `acl_get` and `read`. With 200 members flooding, honest requests take p50 175 ms and p99 374 ms, and no read is refused (gap 12, worse than written). HTTP has no budget at all (5000 pipelined requests in 0.37 s). Storage is server-wide: one member fills it for all | `server/src/ws.rs:899-1312`; `web.rs:45-60`; `files.rs:188` | R05-1, R05-2, R06-1..3, R24 | medium |
+| 15 | The server icon, sound slots and soundboard change the server with **0 of 5 audited** and nothing signed. Gap 10 says unsigned, not unlogged | `server/src/ws.rs:1026-1125` | R07-1, R02-5, V6 | medium |
+| 16 | A moderator's voice mute is lifted by any restart. The audit log still shows the mute and no lift. It is not a Known gap | `server/src/app.rs:270-274` | R04-1, V6 | medium |
+| 17 | A timed-out member keeps their table seat and keeps receiving `table_data`. Sending and joining are refused, and a guard test now passes for that part | `server/src/ws.rs:1495, 1523` | R19-2, V6 | medium |
+| 18 | HTTP/2 is served on the public port, although the doc says HTTP/1.1 only (`axum-server`'s `.acceptor()` resets it) | `server/src/lib.rs:342-363` | R24-1 | medium |
+| 19 | Deleted-message tombstones are walked on every history page and `ready` (43 ms at 200k). A partial index takes that to 0.004 ms | `server/src/db.rs:1233, 1286, 1578, 2543` | R03-1 | medium |
+| 20 | Markup is quadratic in both clients. 50 hostile messages freeze the web tab for 1.1–1.7 s, and native re-parses every message once a second while an ephemeral message is shown | `client/src/lib/markup.ts:24, 47, 113`; `native/src/ui/markup.rs:117` | R23-1, R23-2, R17-2, R15-3 | medium |
+| 21 | After 256 muted tracks, a new mute is dropped (heard at full volume). A reused track id inherits someone else's mute | `native/crates/audio/src/mixer.rs:157-166, 274-287` | R13-5, V8 | medium |
+
+### Lowered by verification
+
+- **R18-2 → low**: no Electron fuses, and test switches are honoured in the
+  packaged app. V7 reproduced it end to end: `SCHATTER_CLIENT` ran a foreign
+  page as `app://schatter`, which read the identity secret and used the bridge.
+  But no remote path exists. Whoever can set the environment can already read
+  the profile and replace the binary, which the user can write to by design.
+  Ship the fix with code signing (gap 18): fuses off for run-as-node,
+  `NODE_OPTIONS` and inspect, asar integrity on, test switches only when
+  `!isPackaged`, and refuse `--remote-debugging-*`. R18-9 adds nothing
+  beyond gap 18. R18-10 is true but unreachable (`frame-ancestors 'none'`).
+- **R18-1 → low**: the mic is left live only if Leave lands while
+  `replaceTrack` is in flight (a 0.3–10 ms window), or when it rejects.
+- **R16-2, R10-8 → low/info**: an unsigned `deleted` or `purged` removes a
+  verified message. In effect that is the same as the server withholding it.
+  Decide whether to document it or keep the message with a mark.
+- **R10-9 → info**: older edits replayed live show as verified. That is
+  fixable in `State`. On reload a server can serve any earlier signed
+  version, which belongs in Known gaps.
+- **R11-3 stays low** and is confirmed: `"3\nyes"` re-split as id `…\n1000`,
+  ts 3, text `yes` verifies. Fix it with id, newline and ts-range checks in `verify::*`.
 
 ## Themes: one fix, many findings
 
@@ -251,12 +277,28 @@ From reports 01, 04, 14, 19 and 24, against `docs/ARCHITECTURE.md` → Known gap
 | 24 | Stale: the web client has a cases screen, and time alone in voice counts (R19-8, R19-4) |
 | new | Each first-table finding not marked as already listed should be fixed or added, per `CLAUDE.md` |
 
+## Verification
+
+| # | Branch | Findings | Verdict |
+|---|---|---|---|
+| [V1](verify-01-soundboard.md) | `claude/verify-01-soundboard` | R13-1 | confirmed end to end; admin, owner or hostile server only |
+| [V2](verify-02-web-verify.md) | `claude/verify-02-web-verify` | R16-1, R11-1, R16-11, R16-2 | all confirmed; R16-11 wider; R16-2 lowered |
+| [V3](verify-03-core-verify.md) | `claude/verify-03-core-verify` | R09-1, R10-8, R10-9, R11-3 | confirmed; R10-8 info; R10-9 partly |
+| [V4](verify-04-native-store.md) | `claude/verify-04-native-store` | R12-1, R12-2, R12-4 | all confirmed; R12-4 worse than reported |
+| [V5](verify-05-call-privacy.md) | `claude/verify-05-call-privacy` | R04-2, R18-1, R13-2 | confirmed; R04-2 hostile clients only; R18-1 lowered |
+| [V6](verify-06-server-rules.md) | `claude/verify-06-server-rules` | R19-2, R04-1, R07-1 | confirmed; R19-2 partly (send/join refused) |
+| [V7](verify-07-electron.md) | `claude/verify-07-electron` | R18-2, R18-9, R18-10 | R18-2 confirmed, lowered to low; others nothing beyond gap 18 |
+| [V8](verify-08-native-memory.md) | `claude/verify-08-native-memory` | R15-1, R12-6, R13-5 | all confirmed with measurements |
+
+No finding the verifiers checked was refuted outright. Five came down in
+severity, and one (R12-4) went up. The native client builds in the cloud
+once the libraries in `native/README.md` are installed. The `schatter`
+cloud environment's setup script now installs them.
+
 ## Next
 
-1. **Verify.** Reproduce each *read* finding in the first table with a
-   failing test, or rule it out: 1 (container path), 2, 5, 6, 11, 16, 18, 19.
-2. **Decide on R20-2**, the targeted `cargo update -p … --precise` in `native/`.
-3. **Fix by theme** (A–D above). Each fix comes with a protocol, hostile or damaged
+1. **Decide on R20-2**, the targeted `cargo update -p … --precise` in `native/`.
+2. **Fix by theme** (A–D above). Each fix comes with a protocol, hostile or damaged
    test that fails when the check is removed, since report 08 shows the
    current suite would not notice.
-4. **Correct the docs**: report 19, and the Known gaps table above.
+3. **Correct the docs**: report 19, and the Known gaps table above.
