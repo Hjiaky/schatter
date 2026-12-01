@@ -71,7 +71,11 @@ async fn counted(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    if app.cfg.counts_http() {
+    // A piece of an upload is not counted here: it is read only for a
+    // ticket a member was given, and what a member uploads has budgets of
+    // its own. A large file is a great many pieces.
+    let upload = request.uri().path().starts_with("/api/upload/");
+    if app.cfg.counts_http() && !upload {
         // Behind a trusted proxy: who the proxy says is asking; a request
         // that does not say is counted as whoever sent it.
         let from = app
@@ -81,7 +85,15 @@ async fn counted(
             .flatten()
             .unwrap_or_else(|| peer.ip().to_canonical());
         if !app.http.allow(from) {
-            return (StatusCode::TOO_MANY_REQUESTS, "Too many requests.").into_response();
+            // Readable from another origin, like the answers it stands
+            // in for: a page elsewhere is to see a refusal, not a
+            // connection that failed.
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")],
+                "Too many requests.",
+            )
+                .into_response();
         }
     }
     next.run(request).await

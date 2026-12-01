@@ -102,7 +102,8 @@ fn gif_within(data: &[u8], width: u16, height: u16) -> bool {
                 let Some(d) = data.get(at.saturating_add(1)..at.saturating_add(10)) else {
                     return true;
                 };
-                let word = |i: usize| u32::from(u16::from_le_bytes([d[i], d[i + 1]]));
+                let byte = |i: usize| d.get(i).copied().unwrap_or(0);
+                let word = |i: usize| u32::from(u16::from_le_bytes([byte(i), byte(i + 1)]));
                 frames += 1;
                 if frames > MAX_GIF_FRAMES
                     || word(0) + word(4) > u32::from(width)
@@ -110,7 +111,7 @@ fn gif_within(data: &[u8], width: u16, height: u16) -> bool {
                 {
                     return false;
                 }
-                skip_blocks(at.saturating_add(11).saturating_add(table(d[8])))
+                skip_blocks(at.saturating_add(11).saturating_add(table(byte(8))))
             }
             // An extension: its kind, then data.
             0x21 => skip_blocks(at.saturating_add(2)),

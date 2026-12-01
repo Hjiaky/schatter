@@ -496,10 +496,10 @@ async fn voice_membership_is_tracked_and_cleaned_up() {
     assert_eq!(left["state"]["user"], a.id);
     assert_eq!(left["state"]["channel"], Value::Null);
 
-    // So is a real offer that names a hundred streams of its own: a client
-    // has a handful, and each one named would be kept for the connection.
+    // So is a real offer that names four hundred streams of its own: more
+    // than a connection has sections for, and each one named would be kept.
     let mut greedy = include_str!("fixtures/chrome_offer.sdp").to_owned();
-    for n in 0..100 {
+    for n in 0..400 {
         greedy.push_str(&format!("a=ssrc:{} cname:x\r\n", 5000 + n));
     }
     a.send(json!({"t": "voice_join", "channel": lounge, "sdp": greedy}))
@@ -9892,4 +9892,35 @@ async fn requests_without_a_login_have_an_end() {
     // As many as there may be at once, and the few that a second brings.
     assert!((most..most + 60).contains(&served), "{served} served");
     assert!(refused > 0);
+}
+
+/// A carriage return is white space to a JSON parser and a line break to
+/// whoever checks a signature: `meta` with one would be taken here and then
+/// shown by every honest client as signed by nobody.
+#[tokio::test]
+async fn meta_with_a_carriage_return_is_not_taken() {
+    let (_server, mut owner, ready, _) = server_with(&[]).await;
+    let text = channel_id(&ready, "text");
+    for (n, meta) in ["{\"at\":[]}\r", "\r{\"at\":[]}", "{\"at\":\r[]}"]
+        .into_iter()
+        .enumerate()
+    {
+        let id = format!("carriagereturn{n:04}");
+        let ts = now_ms();
+        let sig = owner.sign(&auth::message_payload_v2(
+            &owner.server_id,
+            &text,
+            &id,
+            ts,
+            meta,
+            "x",
+        ));
+        owner
+            .send(
+                json!({"t": "send", "channel": text, "id": id, "content": "x", "ts": ts,
+                         "meta": meta, "sig": sig}),
+            )
+            .await;
+        assert_eq!(owner.recv_t("error").await["code"], "bad_request");
+    }
 }

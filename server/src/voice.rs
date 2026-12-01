@@ -358,14 +358,18 @@ const MAX_STREAMS: usize = 2048;
 /// there would end the receivers' connections, not the sender's.
 const MAX_RTP_PAYLOAD: usize = 1400;
 
-/// Streams (SSRCs) and candidates one description of a client may name. A
-/// browser names one stream for its microphone and three for a screen with
-/// sound, and a candidate for each address it has. Every stream named is
-/// kept and looked at on each step of the connection, without having sent
-/// a packet and so without counting against [`MAX_STREAMS`]; an answer of
-/// the size the server accepts could name thousands.
-const MAX_SDP_STREAMS: usize = 16;
-const MAX_SDP_CANDIDATES: usize = 64;
+/// Streams (SSRCs) and candidates one description of a client may name.
+/// Chrome names a stream only where it sends: one for a microphone, three
+/// for a screen with sound. Firefox names one in every section, also where
+/// it only receives, and a connection has up to [`MAX_LINES`] sections; so
+/// the bound is two for each of them and a few more, not the handful one
+/// browser would need. A candidate is an address the client has, and a
+/// computer with many networks has many. Every stream named is kept and
+/// looked at on each step of the connection, without having sent a packet
+/// and so without counting against [`MAX_STREAMS`]; an answer of the size
+/// the server accepts could name thousands.
+const MAX_SDP_STREAMS: usize = 2 * MAX_LINES + 16;
+const MAX_SDP_CANDIDATES: usize = 256;
 
 /// Whether a client's description names no more streams and candidates
 /// than a client has ([`MAX_SDP_STREAMS`], [`MAX_SDP_CANDIDATES`]). Counted
@@ -1864,12 +1868,15 @@ mod tests {
         assert!(modest(&named(&|_| stream(0), 5000)));
         assert!(modest(&named(&|_| candidate(0), 5000)));
         assert!(modest(&named(&stream, 8)));
+        // Firefox names a stream in every section, also where it only
+        // receives: a call with all its sections is still taken.
+        assert!(modest(&named(&stream, 2 * MAX_LINES)));
         assert!(!modest(&named(&stream, MAX_SDP_STREAMS + 1)));
         assert!(!modest(&named(&group, MAX_SDP_STREAMS / 2 + 1)));
         assert!(!modest(&named(&candidate, MAX_SDP_CANDIDATES + 1)));
         // Bare line feeds and carriage returns end a line as well.
-        assert!(!modest(&named(&stream, 64).replace("\r\n", "\n")));
-        assert!(!modest(&named(&stream, 64).replace("\r\n", "\r")));
+        assert!(!modest(&named(&stream, 400).replace("\r\n", "\n")));
+        assert!(!modest(&named(&stream, 400).replace("\r\n", "\r")));
 
         let mut engine = engine().await;
         let greedy = named(&stream, 4000);

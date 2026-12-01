@@ -391,7 +391,7 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Member> {
     if ip.is_some_and(|ip| app.is_blocked(ip)) {
         return Err(Reject::new("banned", "You cannot join this server."));
     }
-    if host.contains('\n') || host.len() > 255 {
+    if !auth::one_line(host) || host.len() > 255 {
         return Err(Reject::bad("Invalid host."));
     }
     // Binding the signature to our host stops another server from relaying
@@ -449,12 +449,6 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Member> {
                 .ok_or_else(|| bad_name(name, "Names", MAX_NAME_LEN))?;
             // Someone who left comes back the way a stranger gets in.
             let mut invited_by = None;
-            if !claims_ownership && app.cfg.open && !app.admit_new_identity(ip) {
-                return Err(Reject::new(
-                    "rate_limited",
-                    "This server is admitting new people slowly right now. Try again later.",
-                ));
-            }
             // And only so often. Looked at before an invite is used up for
             // it and counted once they are in, all within this turn: an
             // attempt that fails for another reason costs nothing here.
@@ -468,6 +462,14 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Member> {
             };
             if !claims_ownership && app.cfg.open && !joins.has_one() {
                 return Err(often());
+            }
+            // After that: whoever is turned away for coming too often
+            // must not use up what the server admits in an hour.
+            if !claims_ownership && app.cfg.open && !app.admit_new_identity(ip) {
+                return Err(Reject::new(
+                    "rate_limited",
+                    "This server is admitting new people slowly right now. Try again later.",
+                ));
             }
             if !claims_ownership && !app.cfg.open {
                 let code = invite.as_deref().filter(|code| !code.is_empty());
@@ -1752,7 +1754,7 @@ impl Conn {
         if !valid_id(id) {
             return Err(Reject::bad("Invalid action id."));
         }
-        if act.len() > MAX_META_LEN || act.contains('\n') {
+        if act.len() > MAX_META_LEN || !auth::one_line(act) {
             return Err(Reject::bad("Invalid action."));
         }
         check_ts(ts)?;
@@ -3676,7 +3678,7 @@ fn check_file(v: &serde_json::Value) -> Reply<MetaFile> {
 fn check_eph_meta(meta: &str) -> Reply<Vec<(u64, [u8; 32])>> {
     use serde_json::Value;
     let bad = || Reject::bad("Invalid file in the message metadata.");
-    if meta.len() > MAX_META_LEN || meta.contains('\n') {
+    if meta.len() > MAX_META_LEN || !auth::one_line(meta) {
         return Err(Reject::bad("Invalid message metadata."));
     }
     let map: serde_json::Map<String, Value> = serde_json::from_str(meta)
@@ -3736,7 +3738,7 @@ fn check_eph_meta(meta: &str) -> Reply<Vec<(u64, [u8; 32])>> {
 /// `meta` is stored and passed on byte for byte; it is only checked here.
 fn check_meta(meta: &str) -> Reply<MetaInfo> {
     use serde_json::Value;
-    if meta.len() > MAX_META_LEN || meta.contains('\n') {
+    if meta.len() > MAX_META_LEN || !auth::one_line(meta) {
         return Err(Reject::bad("Invalid message metadata."));
     }
     let map: serde_json::Map<String, Value> = serde_json::from_str(meta)

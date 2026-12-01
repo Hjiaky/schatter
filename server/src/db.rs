@@ -1459,9 +1459,6 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Remembers how far `user` has read `channel`. It only moves forward,
-    /// and not past what exists in that channel: the newest message of the
-    /// whole server is nothing a member is told. Returns where it stands.
     /// Up to where `user` has read `channel`, if that was ever said.
     pub fn read_seq(&self, user: &str, channel: &str) -> Result<Option<i64>> {
         Ok(self
@@ -1474,6 +1471,9 @@ impl Db {
             .optional()?)
     }
 
+    /// Remembers how far `user` has read `channel`. It only moves forward,
+    /// and not past what exists in that channel: the newest message of the
+    /// whole server is nothing a member is told. Returns where it stands.
     pub fn set_read(&self, user: &str, channel: &str, seq: i64) -> Result<i64> {
         let conn = self.conn();
         conn.execute(
