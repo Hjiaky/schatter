@@ -136,11 +136,13 @@ pub enum Cmd {
     Fetch(Wanted),
     Upload(Upload),
     CancelUpload(u64),
-    /// Saves a file of a message to `to`, checked against its hash.
+    /// Saves a file of a message to `to`, checked against its hash. No
+    /// more than `size`, the size the message names, is read.
     Download {
         server: Key,
         hash: String,
         name: String,
+        size: u64,
         to: std::path::PathBuf,
     },
     JoinVoice {
@@ -507,6 +509,9 @@ pub enum Update {
         wanted: Wanted,
         picture: Option<fetch::Picture>,
     },
+    /// A picture not fetched now, its server's share of the fetcher being
+    /// full: to be asked for again, not taken for missing.
+    PictureLater(Wanted),
     Upload {
         local: u64,
         progress: Progress,
@@ -575,6 +580,11 @@ const SHARE_FPS: u32 = 10;
 const MAX_DECODERS: usize = 4;
 /// Updates the window has not taken yet.
 const UPDATES: usize = 1024;
+/// Updates of this side's own kept while the window takes nothing: the
+/// notices among them up to the first number, all of them up to the
+/// second (statuses of 32 servers and 64 uploads, 256 pictures fetched).
+const UNTOLD: usize = 256;
+const UNTOLD_KEPT: usize = 1024;
 /// How often a voice connection that broke is made again before the
 /// person is asked.
 const VOICE_TRIES: u32 = 5;
@@ -585,9 +595,18 @@ const CAPTURE_GAP: Duration = Duration::from_millis(200);
 const UPLOADS_AT_ONCE: usize = 2;
 /// Uploads known at once, running or waiting.
 const MAX_UPLOADS: usize = 64;
-/// The most a download may be, whatever the server says it takes: the
-/// file is held in memory until its hash is checked.
+/// The most a download may be, whatever its message says: the file is
+/// held in memory until its hash is checked.
 const MAX_DOWNLOAD: u64 = 2 << 30;
+/// Downloads running at once, and waiting, at most.
+const DOWNLOADS_AT_ONCE: usize = 2;
+const DOWNLOADS_QUEUED: usize = 16;
+/// Sends to one server waiting for room in its queue, at most: past that
+/// it reads nothing, and what is sent to it fails at once.
+const OUTBOX: usize = 64;
+/// How long a connection has to have lasted for the wait before the next
+/// try to start again from a second.
+const STAYED_UP: Duration = Duration::from_secs(30);
 /// How long the server has to hand out a ticket for an upload.
 const TICKET_WITHIN: Duration = Duration::from_secs(15);
 /// Bytes of other people's ephemeral files held here while they arrive,
@@ -657,6 +676,10 @@ struct Conn {
     connecting: bool,
     retry_at: Option<tokio::time::Instant>,
     retry_wait: Duration,
+    /// When the connection that is up came up.
+    up_at: Option<tokio::time::Instant>,
+    /// Sends to this server under way on tasks of their own.
+    outbox: Arc<std::sync::atomic::AtomicUsize>,
     file_key: String,
     limits: Limits,
     /// Whether this server lists a feature (from `ready`).
@@ -678,6 +701,8 @@ impl Conn {
             connecting: false,
             retry_at: None,
             retry_wait: Duration::from_secs(1),
+            up_at: None,
+            outbox: Default::default(),
             file_key: String::new(),
             limits: Limits::default(),
             features: Vec::new(),
@@ -723,6 +748,8 @@ struct Track {
     /// decoder may still be at work on frames that were on their way.
     live: Arc<AtomicBool>,
     asked_keyframe: Option<Instant>,
+    /// How much sound it may still have decoded on this thread.
+    budget: AudioBudget,
 }
 
 struct Share {
@@ -824,6 +851,9 @@ struct Worker {
     speaking: Arc<AtomicBool>,
     told_speaking: bool,
     fetcher: Fetcher,
+    downloads: Downloads,
+    /// Decoder threads that run, those of ended tracks included.
+    decoders: Arc<std::sync::atomic::AtomicUsize>,
     picture_tx: mpsc::UnboundedSender<(Wanted, Option<fetch::Picture>)>,
     picture_rx: mpsc::UnboundedReceiver<(Wanted, Option<fetch::Picture>)>,
     sending: BTreeMap<u64, Sending>,
@@ -953,6 +983,8 @@ impl Worker {
             speaking: Arc::new(AtomicBool::new(false)),
             told_speaking: false,
             fetcher: Fetcher::default(),
+            downloads: Downloads::default(),
+            decoders: Default::default(),
             picture_tx,
             picture_rx,
             sending: BTreeMap::new(),
@@ -996,8 +1028,19 @@ impl Worker {
         }
         untold.retain(|u| !matches!(u, Update::Levels(_) | Update::Mic(Some(_))));
         // These are statuses and notices, a handful per thing that
-        // happens; should they pile up all the same, the oldest go.
-        let over = untold.len().saturating_sub(256);
+        // happens. Should they pile up all the same, the oldest notices
+        // go first: what changes what the window holds (a status, an
+        // upload done, a picture come) is bounded by what is under way
+        // (servers, uploads, fetches) and is kept, up to an end of its own.
+        let mut over = untold.len().saturating_sub(UNTOLD);
+        if over > 0 {
+            untold.retain(|u| {
+                let drop = over > 0 && matches!(u, Update::Notice(_) | Update::EphGot { .. });
+                over -= usize::from(drop);
+                !drop
+            });
+        }
+        let over = untold.len().saturating_sub(UNTOLD_KEPT);
         untold.drain(..over);
     }
 
@@ -1034,7 +1077,44 @@ impl Worker {
         self.conns.get(server)?.handle.clone()
     }
 
+    /// Sends to one server on a task of its own: a server that stops
+    /// reading fills its own queue and holds up what goes to it, never
+    /// this thread, every other server and the call with it. `false`
+    /// (nothing sent): not connected, or [`OUTBOX`] sends wait for it.
+    fn send_to<F, Fut>(&self, server: &str, send: F) -> bool
+    where
+        F: FnOnce(Handle) -> Fut,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let Some(conn) = self.conns.get(server) else {
+            return false;
+        };
+        let Some(handle) = conn.handle.clone() else {
+            return false;
+        };
+        let outbox = conn.outbox.clone();
+        if outbox
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < OUTBOX).then_some(n + 1)
+            })
+            .is_err()
+        {
+            return false;
+        }
+        let sending = send(handle);
+        tokio::spawn(async move {
+            sending.await;
+            outbox.fetch_sub(1, Ordering::SeqCst);
+        });
+        true
+    }
+
     async fn run(mut self, mut cmds: mpsc::UnboundedReceiver<Cmd>) {
+        // What is kept of servers cannot be read: no server is gone to,
+        // and the person is told why rather than shown an empty rail.
+        if let Err(why) = self.store.servers_readable() {
+            self.tell(Update::Notice(why));
+        }
         // Every server in the rail, at once.
         for (address, _) in self.store.list() {
             self.add(&address, None, None);
@@ -1195,7 +1275,7 @@ impl Worker {
         let saved = Saved {
             address: server.clone(),
             server_id: session.server_id().to_owned(),
-            name: ready.server.name.clone(),
+            name: crate::store::saved_name(&ready.server.name),
         };
         if let Err(e) = self.store.save_server(&saved) {
             self.tell(Update::Notice(e));
@@ -1210,7 +1290,9 @@ impl Worker {
         conn.claim = None;
         conn.reached = true;
         conn.connecting = false;
-        conn.retry_wait = Duration::from_secs(1);
+        // The wait before the next try is not shortened yet: only once
+        // this connection has stayed up a while (see `lost`).
+        conn.up_at = Some(tokio::time::Instant::now());
         conn.file_key = ready.file_key.clone();
         conn.limits = ready.server.limits;
         conn.features = ready.server.features.clone();
@@ -1240,12 +1322,11 @@ impl Worker {
             ready: Box::new(ready),
         });
         self.status(&server, ConnStatus::Online);
-        if send_avatar && let Some(handle) = self.handle(&server) {
-            let _ = handle
-                .request(Request::SetAvatar {
-                    data: self.avatar.clone(),
-                })
-                .await;
+        if send_avatar {
+            let data = self.avatar.clone();
+            self.send_to(&server, |handle| async move {
+                let _ = handle.request(Request::SetAvatar { data }).await;
+            });
         }
         if self.want_voice.as_ref().is_some_and(|(s, _)| *s == server) && self.call.is_none() {
             self.join().await;
@@ -1390,7 +1471,7 @@ impl Worker {
                         self.voice_status();
                     }
                     Frame::FileTicket { id, url } => {
-                        self.ticket(id.clone(), Ok(url.clone()));
+                        self.ticket(&server, id, Ok(url.clone()));
                         return;
                     }
                     Frame::Eph { e } => {
@@ -1406,13 +1487,13 @@ impl Worker {
                     }
                     Frame::EphSent { id, relay, .. } => {
                         if *relay {
-                            self.eph_next(&server, id).await;
+                            self.eph_next(&server, id);
                         } else {
                             self.eph_out.remove(&(server.clone(), id.clone()));
                         }
                     }
                     Frame::EphAck { id } => {
-                        self.eph_next(&server, id).await;
+                        self.eph_next(&server, id);
                         return;
                     }
                     Frame::EphEnd { id, .. } => {
@@ -1432,8 +1513,8 @@ impl Worker {
                         reference: Some(id),
                         message,
                         ..
-                    } if self.is_transfer(id) => {
-                        self.ticket(id.clone(), Err(message.clone()));
+                    } if self.is_transfer(&server, id) => {
+                        self.ticket(&server, id, Err(message.clone()));
                     }
                     _ => {}
                 }
@@ -1463,6 +1544,16 @@ impl Worker {
         self.table_gone(&server, "The connection was lost, and the game with it.");
         if let Some(conn) = self.conns.get_mut(&server) {
             conn.close();
+            // A server that lets one in and then closes is tried again
+            // ever more slowly, as one that does not let one in is: the
+            // wait starts over only after a connection that lasted.
+            if conn
+                .up_at
+                .take()
+                .is_some_and(|at| at.elapsed() >= STAYED_UP)
+            {
+                conn.retry_wait = Duration::from_secs(1);
+            }
         }
         if self.call.as_ref().is_some_and(|c| c.server == server) {
             // What was asked for stays asked for: voice, and the share in it.
@@ -1532,12 +1623,11 @@ impl Worker {
                 if let Err(e) = self.store.save_identity(&self.identity) {
                     self.tell(Update::Notice(e));
                 }
-                for conn in self.conns.values() {
-                    if let Some(handle) = &conn.handle {
-                        let _ = handle
-                            .request(Request::SetName { name: name.clone() })
-                            .await;
-                    }
+                for server in self.conns.keys() {
+                    let name = name.clone();
+                    self.send_to(server, |handle| async move {
+                        let _ = handle.request(Request::SetName { name }).await;
+                    });
                 }
             }
             Cmd::SetIdentity(identity) => {
@@ -1564,22 +1654,19 @@ impl Worker {
                     self.tell(Update::Notice(e));
                 }
                 self.avatar = data.as_deref().map(base64);
-                for conn in self.conns.values() {
-                    if let Some(handle) = &conn.handle
-                        && conn.has("avatar")
-                    {
-                        let _ = handle
-                            .request(Request::SetAvatar {
-                                data: self.avatar.clone(),
-                            })
-                            .await;
+                for (server, conn) in &self.conns {
+                    if conn.has("avatar") {
+                        let data = self.avatar.clone();
+                        self.send_to(server, |handle| async move {
+                            let _ = handle.request(Request::SetAvatar { data }).await;
+                        });
                     }
                 }
             }
             Cmd::Request { server, request } => {
-                if let Some(handle) = self.handle(&server) {
+                self.send_to(&server, |handle| async move {
                     let _ = handle.request(request).await;
-                }
+                });
             }
             Cmd::Say {
                 server,
@@ -1588,15 +1675,20 @@ impl Worker {
                 text,
                 meta,
             } => {
-                let sent = match self.handle(&server) {
-                    Some(handle) => handle
-                        .say_as(&id, &channel, &text, meta.as_deref())
-                        .await
-                        .map_err(|e| e.to_string()),
-                    None => Err("not connected".into()),
-                };
-                if let Err(why) = sent {
-                    self.tell(Update::NotSent { server, id, why });
+                let updates = self.updates.clone();
+                let (to, said) = (server.clone(), id.clone());
+                let sending = self.send_to(&to, |handle| async move {
+                    if let Err(e) = handle.say_as(&id, &channel, &text, meta.as_deref()).await {
+                        let why = e.to_string();
+                        let _ = updates.send(Update::NotSent { server, id, why }).await;
+                    }
+                });
+                if !sending {
+                    self.tell(Update::NotSent {
+                        server: to,
+                        id: said,
+                        why: "not connected".into(),
+                    });
                 }
             }
             Cmd::Edit {
@@ -1606,11 +1698,12 @@ impl Worker {
                 text,
                 meta,
             } => {
-                if let Some(handle) = self.handle(&server)
-                    && let Err(e) = handle.edit(&channel, &id, &text, meta.as_deref()).await
-                {
-                    self.tell(Update::Notice(e.to_string()));
-                }
+                let updates = self.updates.clone();
+                self.send_to(&server, |handle| async move {
+                    if let Err(e) = handle.edit(&channel, &id, &text, meta.as_deref()).await {
+                        let _ = updates.send(Update::Notice(e.to_string())).await;
+                    }
+                });
             }
             Cmd::React {
                 server,
@@ -1619,27 +1712,30 @@ impl Worker {
                 emoji,
                 on,
             } => {
-                if let Some(handle) = self.handle(&server) {
+                self.send_to(&server, |handle| async move {
                     let _ = handle.react(&channel, &id, &emoji, on).await;
-                }
+                });
             }
             Cmd::Delete {
                 server,
                 channel,
                 id,
             } => {
-                if let Some(handle) = self.handle(&server) {
+                self.send_to(&server, |handle| async move {
                     let _ = handle.delete(&channel, &id).await;
+                });
+            }
+            Cmd::Act { server, id, action } => {
+                let updates = self.updates.clone();
+                let sending = self.send_to(&server, |handle| async move {
+                    if let Err(e) = handle.act_as(&id, &action).await {
+                        let _ = updates.send(Update::Notice(e.to_string())).await;
+                    }
+                });
+                if !sending {
+                    self.tell(Update::Notice("Not connected.".into()));
                 }
             }
-            Cmd::Act { server, id, action } => match self.handle(&server) {
-                Some(handle) => {
-                    if let Err(e) = handle.act_as(&id, &action).await {
-                        self.tell(Update::Notice(e.to_string()));
-                    }
-                }
-                None => self.tell(Update::Notice("Not connected.".into())),
-            },
             Cmd::Fetch(wanted) => {
                 let Some(conn) = self.conns.get(wanted.server()) else {
                     self.tell(Update::Picture {
@@ -1658,10 +1754,7 @@ impl Worker {
                     },
                 );
                 if !started {
-                    self.tell(Update::Picture {
-                        wanted,
-                        picture: None,
-                    });
+                    self.tell(Update::PictureLater(wanted));
                 }
             }
             Cmd::Ephemeral {
@@ -1680,10 +1773,10 @@ impl Worker {
                 }
             }
             Cmd::EphCancel { server, id } => {
-                if self.eph_out.remove(&(server.clone(), id.clone())).is_some()
-                    && let Some(handle) = self.handle(&server)
-                {
-                    let _ = handle.eph_cancel(&id).await;
+                if self.eph_out.remove(&(server.clone(), id.clone())).is_some() {
+                    self.send_to(&server, |handle| async move {
+                        let _ = handle.eph_cancel(&id).await;
+                    });
                 }
             }
             Cmd::SaveBytes { name, data, to } => {
@@ -1702,9 +1795,9 @@ impl Worker {
                 if let Some(sending) = self.sending.remove(&local) {
                     sending.cancel.store(true, Ordering::Relaxed);
                     for (id, _) in [sending.thumb, sending.file].into_iter().flatten() {
-                        if let Some(handle) = self.handle(&sending.upload.server) {
+                        self.send_to(&sending.upload.server, |handle| async move {
                             let _ = handle.request(Request::FileCancel { id }).await;
-                        }
+                        });
                     }
                 }
             }
@@ -1712,8 +1805,9 @@ impl Worker {
                 server,
                 hash,
                 name,
+                size,
                 to,
-            } => self.download(server, hash, name, to),
+            } => self.download(server, hash, name, size, to),
             Cmd::JoinVoice { server, channel } => {
                 self.forget_voice();
                 self.end_call().await;
@@ -1812,13 +1906,24 @@ impl Worker {
                     self.join().await;
                 }
             }
-            Cmd::Poke { server, to, text } => match self.handle(&server) {
-                Some(handle) => match handle.poke(&to, &text).await {
-                    Ok(id) => self.tell(Update::Poking { server, id, to }),
-                    Err(e) => self.tell(Update::Notice(e.to_string())),
-                },
-                None => self.tell(Update::Notice("Not connected.".into())),
-            },
+            Cmd::Poke { server, to, text } => {
+                let updates = self.updates.clone();
+                let key = server.clone();
+                let sending = self.send_to(&server, |handle| async move {
+                    let told = match handle.poke(&to, &text).await {
+                        Ok(id) => Update::Poking {
+                            server: key,
+                            id,
+                            to,
+                        },
+                        Err(e) => Update::Notice(e.to_string()),
+                    };
+                    let _ = updates.send(told).await;
+                });
+                if !sending {
+                    self.tell(Update::Notice("Not connected.".into()));
+                }
+            }
             Cmd::Cue { tone, volume } => {
                 self.mixer.play_local(&tone.samples(volume));
                 self.open_playback().await;
@@ -2180,13 +2285,24 @@ impl Worker {
         });
     }
 
-    fn is_transfer(&self, id: &str) -> bool {
-        self.sending.values().any(|s| {
-            [&s.thumb, &s.file]
-                .into_iter()
-                .flatten()
-                .any(|(transfer, _)| transfer == id)
+    /// The upload whose part under way is the transfer `id` on `server`:
+    /// another server's word on it, or one on a part done with, is not
+    /// taken.
+    fn transfer(&self, server: &str, id: &str) -> Option<u64> {
+        self.sending.iter().find_map(|(&local, s)| {
+            let part = match s.part {
+                1 => &s.thumb,
+                2 => &s.file,
+                _ => return None,
+            };
+            let ours = s.upload.server == server
+                && part.as_ref().is_some_and(|(transfer, _)| transfer == id);
+            ours.then_some(local)
         })
+    }
+
+    fn is_transfer(&self, server: &str, id: &str) -> bool {
+        self.transfer(server, id).is_some()
     }
 
     /// Begins the next part of every upload whose turn it is, and gives up
@@ -2253,24 +2369,27 @@ impl Worker {
         });
     }
 
-    fn ticket(&mut self, id: String, url: Result<String, String>) {
-        let Some((&local, s)) = self.sending.iter_mut().find(|(_, s)| {
-            [&s.thumb, &s.file]
-                .into_iter()
-                .flatten()
-                .any(|(transfer, _)| *transfer == id)
-        }) else {
+    /// A ticket (or a refusal) for the part of an upload under way. One
+    /// is taken per part asked for: a ticket nobody waits for, from
+    /// another server or for a part already under way, starts nothing.
+    fn ticket(&mut self, server: &str, id: &str, url: Result<String, String>) {
+        let Some(local) = self.transfer(server, id) else {
             return;
         };
-        s.asked_at = None;
+        let Some(s) = self.sending.get_mut(&local) else {
+            return;
+        };
+        if url.is_ok() && s.asked_at.take().is_none() {
+            return;
+        }
         let path = match url.map(|u| fetch::ticket_path(&u)) {
             Ok(Some(path)) => path,
             Ok(None) => return self.upload_failed(local, "the server's ticket is not one".into()),
             Err(why) => return self.upload_failed(local, why),
         };
         let Some(prepared) = &s.prepared else { return };
-        let data: Vec<u8> = if s.part == 1 {
-            prepared.thumb.clone().unwrap_or_default()
+        let data: Arc<[u8]> = if s.part == 1 {
+            prepared.thumb.as_deref().unwrap_or_default().into()
         } else {
             prepared.data.clone()
         };
@@ -2435,7 +2554,7 @@ impl Worker {
     }
 
     /// The last piece of ours went through (or the message did): the next.
-    async fn eph_next(&mut self, server: &Key, id: &str) {
+    fn eph_next(&mut self, server: &Key, id: &str) {
         let k = (server.clone(), id.to_owned());
         let Some(out) = self.eph_out.get_mut(&k) else {
             return;
@@ -2465,19 +2584,21 @@ impl Worker {
         let (file, at) = (out.file, out.at);
         out.at = end;
         out.last = Some((file, end as u64));
-        let sent = match self.handle(server) {
-            Some(handle) => handle
-                .eph_piece(id, file as u32, at as u64, &piece)
-                .await
-                .map_err(|e| e.to_string()),
-            None => Err("Not connected.".into()),
-        };
-        if let Err(why) = sent {
+        // On a task of its own (see `send_to`): a server that acks
+        // faster than it reads fills only its own queue, and then the
+        // transfer fails. A connection that ends ends it in `lost`.
+        let piece_id = id.to_owned();
+        let sending = self.send_to(server, |handle| async move {
+            let _ = handle
+                .eph_piece(&piece_id, file as u32, at as u64, &piece)
+                .await;
+        });
+        if !sending {
             self.eph_out.remove(&k);
             self.tell(Update::EphFailed {
                 server: server.clone(),
                 id: id.to_owned(),
-                why,
+                why: "The server is not taking anything.".into(),
             });
         }
     }
@@ -2574,7 +2695,17 @@ impl Worker {
         });
     }
 
-    fn download(&mut self, server: Key, hash: String, name: String, to: std::path::PathBuf) {
+    /// Saves a file of a message: no more than the size its message names
+    /// is read, two at a time, and it is written beside its place and
+    /// renamed into it once its hash is the one signed.
+    fn download(
+        &mut self,
+        server: Key,
+        hash: String,
+        name: String,
+        size: u64,
+        to: std::path::PathBuf,
+    ) {
         let Some(conn) = self.conns.get(&server) else {
             return;
         };
@@ -2582,18 +2713,32 @@ impl Worker {
         if !ok_hash || conn.file_key.is_empty() {
             return;
         }
+        if self.downloads.waiting.load(Ordering::Relaxed) >= DOWNLOADS_QUEUED {
+            self.tell(Update::Saved {
+                name,
+                error: Some("too many downloads at once".into()),
+            });
+            return;
+        }
         let path = format!(
             "/f/{hash}/{}?k={}",
             schatter_core::http::encode(&fetch::safe_name(&name)),
             schatter_core::http::encode(&conn.file_key)
         );
-        let max = download_cap(conn.limits.upload);
+        let max = download_cap(size);
         let updates = self.updates.clone();
+        let downloads = self.downloads.clone();
+        downloads.waiting.fetch_add(1, Ordering::Relaxed);
         tokio::spawn(async move {
+            let turn = downloads.gate.clone().acquire_owned().await;
             let limits = schatter_core::http::Limits::new(max, Duration::from_secs(600));
-            let error = match schatter_core::http::get(&server, &path, &limits).await {
+            let got = match turn {
+                Ok(_) => schatter_core::http::get(&server, &path, &limits).await,
+                Err(_) => Err(Error::Closed),
+            };
+            let error = match got {
                 Ok(r) if r.ok() && fetch::sha256_hex(&r.body) == hash.to_ascii_lowercase() => {
-                    tokio::task::spawn_blocking(move || std::fs::write(&to, &r.body))
+                    tokio::task::spawn_blocking(move || save_beside(&to, &r.body))
                         .await
                         .map_err(|e| e.to_string())
                         .and_then(|w| w.map_err(|e| e.to_string()))
@@ -2603,6 +2748,7 @@ impl Worker {
                 Ok(r) => Some(format!("the server answered {}", r.status)),
                 Err(e) => Some(e.to_string()),
             };
+            downloads.waiting.fetch_sub(1, Ordering::Relaxed);
             let _ = updates.send(Update::Saved { name, error }).await;
         });
     }
@@ -2964,15 +3110,17 @@ impl Worker {
                 let mut decoder = None;
                 if kind == TrackKind::Video
                     && let Source::Screen(user) = &source
-                    && call.tracks.values().filter(|t| t.decoder.is_some()).count() < MAX_DECODERS
                 {
+                    let side = self.side_tx.clone();
                     decoder = decode_on_a_thread(
-                        track,
+                        move || {
+                            let _ = side.try_send(Side::NeedKeyframe(track));
+                        },
                         user.clone(),
                         self.stage.clone(),
-                        self.side_tx.clone(),
                         live.clone(),
                         self.trace,
+                        &self.decoders,
                     );
                 }
                 // The gain is the person's, set for every track of theirs
@@ -2998,6 +3146,7 @@ impl Worker {
                         decoder,
                         live,
                         asked_keyframe: None,
+                        budget: AudioBudget::new(Instant::now()),
                     },
                 );
                 if let Some(user) = screen_sound {
@@ -3029,7 +3178,13 @@ impl Worker {
                 contiguous,
                 ..
             }) => {
-                if call.tracks.contains_key(&track) {
+                // Decoded here, on the thread every server shares: no
+                // more than the sound's own time allows, so that a server
+                // that sends faster than anyone speaks costs this thread
+                // no more than one that does not.
+                if let Some(t) = call.tracks.get_mut(&track)
+                    && t.budget.take(Instant::now(), &data)
+                {
                     self.mixer.push(track_key(track), &data, contiguous);
                 }
             }
@@ -3053,12 +3208,17 @@ impl Worker {
                     ask_keyframe(call, track);
                 }
             }
-            Some(VoiceEvent::ScreenReady { .. }) if !self.want_share => {
+            Some(VoiceEvent::ScreenReady { .. })
+                if !screen_ready(self.want_share, call.share.is_some()) =>
+            {
                 // Slots for this screen that nobody here asked for: the
                 // screen is the person's to show, not the server's to
                 // take. Nothing is captured, and the server is told to
-                // take the slots back.
-                let _ = call.call.stop_screen().await;
+                // take the slots back. A share that runs already is the
+                // one: no second is started beside it.
+                if call.share.is_none() {
+                    let _ = call.call.stop_screen().await;
+                }
             }
             Some(VoiceEvent::ScreenReady { .. }) => {
                 let mbit = self
@@ -3079,6 +3239,7 @@ impl Worker {
             }
             Some(VoiceEvent::ScreenEnded) => {
                 call.share = None;
+                screen_ended(&mut self.want_share);
                 self.stage.remove(OWN_SCREEN);
                 self.trace(|| "sharing off".into());
                 self.voice_status();
@@ -3313,23 +3474,118 @@ fn ask_keyframe(call: &mut InCall, track: TrackId) {
 }
 
 /// A thread that turns the frames of one screen into pictures on the stage.
+/// How much sound of one track may be decoded: its time once and a half,
+/// with half a second ahead at most. What goes beyond is dropped before it
+/// is decoded.
+struct AudioBudget {
+    /// Milliseconds of sound that may still be decoded.
+    left: f32,
+    at: Instant,
+}
+
+/// Sound decoded ahead of time at most, and how much faster than its own
+/// time it may come.
+const AUDIO_AHEAD_MS: f32 = 500.0;
+const AUDIO_PACE: f32 = 1.5;
+
+impl AudioBudget {
+    fn new(now: Instant) -> Self {
+        Self {
+            left: AUDIO_AHEAD_MS,
+            at: now,
+        }
+    }
+
+    /// Whether `packet` may be decoded now; it is counted if so.
+    fn take(&mut self, now: Instant, packet: &[u8]) -> bool {
+        let passed = now.saturating_duration_since(self.at).as_secs_f32() * 1000.0;
+        self.at = now;
+        self.left = (self.left + passed * AUDIO_PACE).min(AUDIO_AHEAD_MS);
+        let length = opus_ms(packet);
+        if length > self.left {
+            return false;
+        }
+        self.left -= length;
+        true
+    }
+}
+
+/// How much sound an Opus packet holds, in milliseconds, from its first
+/// bytes (RFC 6716, 3.1): 120 at most, and 120 for what does not say.
+fn opus_ms(packet: &[u8]) -> f32 {
+    let Some(&toc) = packet.first() else {
+        return 120.0;
+    };
+    let config = toc >> 3;
+    let frame = match config {
+        0..=11 => [10.0, 20.0, 40.0, 60.0][usize::from(config % 4)],
+        12..=15 => [10.0, 20.0][usize::from(config % 2)],
+        _ => [2.5, 5.0, 10.0, 20.0][usize::from(config % 4)],
+    };
+    let frames = match toc & 3 {
+        0 => 1.0,
+        1 | 2 => 2.0,
+        _ => match packet.get(1) {
+            Some(count) => f32::from(count & 0x3f),
+            None => return 120.0,
+        },
+    };
+    (frame * frames).min(120.0)
+}
+
+/// Whether slots the server made for this screen start a share: only
+/// when the person asked for one and none runs yet.
+fn screen_ready(want_share: bool, sharing: bool) -> bool {
+    want_share && !sharing
+}
+
+/// The server ended this screen's share: it is started again only by the
+/// person. Otherwise a server that offers the slots again and again would
+/// start capture (and a portal's dialog) each time.
+fn screen_ended(want_share: &mut bool) {
+    *want_share = false;
+}
+
+/// A decoder thread counted while it runs, the ones of tracks that ended
+/// and still finish too.
+struct Running(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// A thread that decodes a screen's pictures onto the stage, if fewer than
+/// [`MAX_DECODERS`] are `running`; `None` when they are as many.
 fn decode_on_a_thread(
-    track: TrackId,
+    need_keyframe: impl Fn() + Send + 'static,
     user: String,
     stage: Stage,
-    side: mpsc::Sender<Side>,
     live: Arc<AtomicBool>,
     trace: bool,
+    running: &Arc<std::sync::atomic::AtomicUsize>,
 ) -> Option<std::sync::mpsc::SyncSender<Arc<[u8]>>> {
+    running
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+            (n < MAX_DECODERS).then_some(n + 1)
+        })
+        .ok()?;
+    let counted = Running(running.clone());
     let (tx, rx) = std::sync::mpsc::sync_channel::<Arc<[u8]>>(8);
     std::thread::Builder::new()
         .name("decode".into())
         .spawn(move || {
+            let _counted = counted;
             let Ok(mut decoder) = Decoder::new() else { return };
             let mut shown = 0u64;
             let mut traced = Instant::now();
-            // Ends when the track does: its sender is dropped.
+            // Ends when the track does: its sender is dropped, and what
+            // was still on its way is not decoded.
             while let Ok(frame) = rx.recv() {
+                if !live.load(Ordering::Relaxed) {
+                    break;
+                }
                 match decoder.decode(&frame) {
                     Ok(Some(picture)) => {
                         let (w, h) = (picture.width, picture.height);
@@ -3347,13 +3603,9 @@ fn decode_on_a_thread(
                     }
                     // Nothing to show yet: the stream was joined in the
                     // middle, or its first whole picture was lost.
-                    Ok(None) if shown == 0 => {
-                        let _ = side.try_send(Side::NeedKeyframe(track));
-                    }
+                    Ok(None) if shown == 0 => need_keyframe(),
                     Ok(None) => {}
-                    Err(_) => {
-                        let _ = side.try_send(Side::NeedKeyframe(track));
-                    }
+                    Err(_) => need_keyframe(),
                 }
             }
         })
@@ -3500,8 +3752,39 @@ fn share_on_a_thread(
 
 /// How much of a file is read: what the server takes in an upload, at
 /// least 64 MiB and at most [`MAX_DOWNLOAD`].
-fn download_cap(upload: u64) -> usize {
-    usize::try_from(upload.clamp(64 << 20, MAX_DOWNLOAD)).unwrap_or(usize::MAX)
+/// The most read of a download: the size its message names, and never
+/// more than [`MAX_DOWNLOAD`], whatever the server takes.
+fn download_cap(size: u64) -> usize {
+    usize::try_from(size.min(MAX_DOWNLOAD)).unwrap_or(usize::MAX)
+}
+
+/// Writes `data` beside `to` and renames it there: a file left half
+/// written is never at the place the person chose.
+fn save_beside(to: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    let mut part = to.as_os_str().to_owned();
+    part.push(".part");
+    let part = std::path::PathBuf::from(part);
+    let written = std::fs::write(&part, data).and_then(|()| std::fs::rename(&part, to));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written
+}
+
+/// Downloads at once: running, and asked for.
+#[derive(Clone)]
+struct Downloads {
+    gate: Arc<tokio::sync::Semaphore>,
+    waiting: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Default for Downloads {
+    fn default() -> Self {
+        Self {
+            gate: Arc::new(tokio::sync::Semaphore::new(DOWNLOADS_AT_ONCE)),
+            waiting: Default::default(),
+        }
+    }
 }
 
 /// A number in 0..1 that differs from call to call, for spreading out
@@ -3530,7 +3813,7 @@ mod tests {
 
     #[test]
     fn a_server_cannot_make_a_download_endless() {
-        assert_eq!(download_cap(0), 64 << 20);
+        assert_eq!(download_cap(0), 0);
         assert_eq!(download_cap(100 << 20), 100 << 20);
         assert_eq!(download_cap(u64::MAX), (2usize << 30));
     }
@@ -3703,6 +3986,7 @@ mod tests {
             server: server_key,
             hash: meta.h.clone(),
             name: meta.n.clone(),
+            size: meta.s,
             to: saved.clone(),
         })
         .unwrap();
@@ -3720,5 +4004,721 @@ mod tests {
         );
         assert!(image::load_from_memory(&back).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+// fix-08: native networking. Each test fails without its fix.
+#[cfg(test)]
+mod fix_08 {
+    use super::*;
+    use clap::Parser;
+    use schatter_server::config::Config;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::AtomicUsize;
+
+    fn scratch(what: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("schatter-fix08-{what}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    async fn server(dir: &std::path::Path) -> (std::net::SocketAddr, Option<String>) {
+        let args = [
+            "schatter".to_owned(),
+            "--listen=127.0.0.1:0".to_owned(),
+            "--voice-port=0".to_owned(),
+            "--voice-ip=127.0.0.1".to_owned(),
+            format!("--data-dir={}", dir.display()),
+        ];
+        let server = schatter_server::Server::bind(Config::parse_from(args))
+            .await
+            .unwrap();
+        let (addr, claim) = (server.addr, server.claim_token.clone());
+        tokio::spawn(async move {
+            let _ = server.serve(std::future::pending::<()>()).await;
+        });
+        (addr, claim)
+    }
+
+    fn worker_alone(dir: &std::path::Path, updates: mpsc::Sender<Update>) -> Worker {
+        let store = Arc::new(Store::at(dir).unwrap());
+        let identity = store.identity("Mo").unwrap();
+        // SAFETY: every test of this binary that sets it sets it to this.
+        unsafe { std::env::set_var("SCHATTER_AUDIO", "null") };
+        Worker::new(
+            identity,
+            store,
+            Stage::default(),
+            Settings::default(),
+            false,
+            updates,
+        )
+    }
+
+    fn thread(dir: &std::path::Path) -> (mpsc::UnboundedSender<Cmd>, mpsc::Receiver<Update>) {
+        let store = Arc::new(Store::at(dir).unwrap());
+        let identity = store.identity("Mo").unwrap();
+        // SAFETY: as above.
+        unsafe { std::env::set_var("SCHATTER_AUDIO", "null") };
+        start(
+            identity,
+            store,
+            Stage::default(),
+            Settings::default(),
+            false,
+        )
+    }
+
+    /// A proxy in front of `upstream`: plain requests pass; a WebSocket is
+    /// passed on and, with `cut`, closed that long after it came up; while
+    /// `deaf` is set, what the client sends is no longer read.
+    fn proxy(
+        upstream: std::net::SocketAddr,
+        cut: Option<Duration>,
+        deaf: Arc<AtomicBool>,
+        sockets: Arc<AtomicUsize>,
+    ) -> std::net::SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for client in listener.incoming().map_while(Result::ok) {
+                let (deaf, sockets) = (deaf.clone(), sockets.clone());
+                std::thread::spawn(move || {
+                    let mut client = client;
+                    let mut first = vec![0u8; 16 * 1024];
+                    let Ok(n) = client.read(&mut first) else {
+                        return;
+                    };
+                    let websocket = String::from_utf8_lossy(&first[..n])
+                        .to_ascii_lowercase()
+                        .contains("upgrade: websocket");
+                    if websocket {
+                        sockets.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let Ok(mut up) = TcpStream::connect(upstream) else {
+                        return;
+                    };
+                    if up.write_all(&first[..n]).is_err() {
+                        return;
+                    }
+                    let (mut c2, mut u2) = (client.try_clone().unwrap(), up.try_clone().unwrap());
+                    std::thread::spawn(move || {
+                        let _ = std::io::copy(&mut u2, &mut c2);
+                        let _ = c2.shutdown(std::net::Shutdown::Both);
+                    });
+                    if let (true, Some(cut)) = (websocket, cut) {
+                        let (c3, u3) = (client.try_clone().unwrap(), up.try_clone().unwrap());
+                        std::thread::spawn(move || {
+                            std::thread::sleep(cut);
+                            let _ = c3.shutdown(std::net::Shutdown::Both);
+                            let _ = u3.shutdown(std::net::Shutdown::Both);
+                        });
+                    }
+                    let mut buf = vec![0u8; 16 * 1024];
+                    loop {
+                        while websocket && deaf.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        match client.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                if up.write_all(&buf[..n]).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    let _ = up.shutdown(std::net::Shutdown::Both);
+                });
+            }
+        });
+        addr
+    }
+
+    async fn online(updates: &mut mpsc::Receiver<Update>, within: Duration) -> Box<Ready> {
+        let deadline = tokio::time::Instant::now() + within;
+        loop {
+            match tokio::time::timeout_at(deadline, updates.recv()).await {
+                Ok(Some(Update::Online { ready, .. })) => return ready,
+                Ok(Some(_)) => {}
+                _ => panic!("never online"),
+            }
+        }
+    }
+
+    // ---------------------------------------------------------- R12-2, R12-11
+
+    /// A ticket is taken once, for the part asked for, from the upload's
+    /// own server: a repeat, or one from elsewhere, starts nothing.
+    #[tokio::test(flavor = "current_thread")]
+    async fn r12_2_a_ticket_is_taken_once_and_only_from_its_server() {
+        let dir = scratch("ticket");
+        let (tx, _rx) = mpsc::channel(UPDATES);
+        let mut worker = worker_alone(&dir, tx);
+        let cancel = Arc::new(AtomicBool::new(true));
+        worker.sending.insert(
+            1,
+            Sending {
+                upload: Upload {
+                    local: 1,
+                    server: "http://127.0.0.1:1".into(),
+                    channel: "c".into(),
+                    path: dir.join("f"),
+                    strip_location: false,
+                },
+                prepared: Some(fetch::Prepared {
+                    data: vec![1u8; 1000].into(),
+                    name: "f".into(),
+                    mime: "application/octet-stream".into(),
+                    size: (None, None),
+                    thumb: None,
+                }),
+                thumb: None,
+                file: Some(("t1".into(), "h".into())),
+                part: 2,
+                // Cancelled already: a task that is started ends at once.
+                cancel,
+                asked_at: Some(Instant::now()),
+            },
+        );
+        let url = Ok("/api/upload/abc".to_owned());
+        // Another server's word on it is not taken.
+        worker.ticket("http://127.0.0.1:2", "t1", url.clone());
+        assert!(worker.sending[&1].asked_at.is_some());
+        // Its own server's is, once.
+        for _ in 0..5 {
+            worker.ticket("http://127.0.0.1:1", "t1", url.clone());
+        }
+        let mut started = 0;
+        while let Ok(Some(side)) =
+            tokio::time::timeout(Duration::from_millis(500), worker.side_rx.recv()).await
+        {
+            if matches!(side, Side::PartDone(1, _)) {
+                started += 1;
+            }
+        }
+        assert_eq!(started, 1, "one upload for one ticket asked for");
+        // A refusal from another server does not end it either.
+        assert!(!worker.is_transfer("http://127.0.0.1:2", "t1"));
+        assert!(worker.is_transfer("http://127.0.0.1:1", "t1"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ------------------------------------------------------------- R12-3
+
+    #[test]
+    fn r12_3_a_server_cannot_start_the_share_again_and_again() {
+        // The person asked to share; the server offers the slots, takes
+        // them back, offers them again, ten times.
+        let mut want = true;
+        let mut sharing = false;
+        let mut started = 0;
+        for round in 0..20 {
+            if round % 2 == 0 {
+                if screen_ready(want, sharing) {
+                    started += 1;
+                    sharing = true;
+                }
+            } else {
+                sharing = false;
+                screen_ended(&mut want);
+            }
+        }
+        assert_eq!(started, 1);
+        // Slots while one runs start no second.
+        assert!(!screen_ready(true, true));
+        assert!(screen_ready(true, false));
+    }
+
+    // ------------------------------------------------------------- R13-3
+
+    #[test]
+    fn r13_3_decoder_threads_are_counted_until_they_end() {
+        let running = Arc::new(AtomicUsize::new(0));
+        let stage = Stage::default();
+        let start = |n: usize, live: &Arc<AtomicBool>| {
+            decode_on_a_thread(
+                || {},
+                format!("u{n}"),
+                stage.clone(),
+                live.clone(),
+                false,
+                &running,
+            )
+        };
+        let mut tracks = Vec::new();
+        for n in 0..10 {
+            let live = Arc::new(AtomicBool::new(true));
+            if let Some(tx) = start(n, &live) {
+                tracks.push((tx, live));
+            }
+        }
+        assert_eq!(tracks.len(), MAX_DECODERS);
+        // The tracks end with frames still queued: their threads are
+        // counted until they have ended.
+        for (tx, live) in tracks.drain(..) {
+            for _ in 0..8 {
+                let _ = tx.try_send(Arc::from(&[0u8, 0, 0, 1, 0x65][..]));
+            }
+            live.store(false, Ordering::Relaxed);
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while running.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(running.load(Ordering::SeqCst), 0);
+        let live = Arc::new(AtomicBool::new(true));
+        assert!(start(99, &live).is_some(), "room again once they ended");
+    }
+
+    // ------------------------------------------------------------- R13-4
+
+    #[test]
+    fn r13_4_opus_is_decoded_no_faster_than_it_plays() {
+        assert_eq!(opus_ms(&[]), 120.0);
+        assert_eq!(opus_ms(&[31 << 3]), 20.0);
+        assert_eq!(opus_ms(&[(1 << 3) | 1]), 40.0);
+        assert_eq!(opus_ms(&[(31 << 3) | 3, 6]), 120.0);
+        assert_eq!(opus_ms(&[(31 << 3) | 3, 63]), 120.0);
+        let t0 = Instant::now();
+        // Ten seconds of 120 ms packets, within 100 ms.
+        let mut budget = AudioBudget::new(t0);
+        let big = [(31u8 << 3) | 3, 6, 0, 0];
+        let taken = (0..84u64)
+            .filter(|i| budget.take(t0 + Duration::from_micros(i * 1190), &big))
+            .count();
+        assert!(taken * 120 <= 500 + 150 + 120, "{taken} packets decoded");
+        // Someone who speaks, 20 ms every 20 ms with some jitter: all of it.
+        let mut budget = AudioBudget::new(t0);
+        let small = [31u8 << 3, 0, 0];
+        let taken = (0..500u64)
+            .filter(|i| {
+                let jitter = if i % 10 == 0 { 40 } else { 0 };
+                budget.take(t0 + Duration::from_millis(i * 20 + jitter), &small)
+            })
+            .count();
+        assert_eq!(taken, 500);
+    }
+
+    // ------------------------------------------------------------- R12-12
+
+    #[test]
+    fn r12_12_statuses_outlast_notices_while_the_window_takes_nothing() {
+        let dir = scratch("untold");
+        let (tx, _rx) = mpsc::channel(1);
+        let worker = worker_alone(&dir, tx);
+        worker.tell(Update::Notice("fills the queue".into()));
+        worker.tell(Update::Status {
+            server: "http://a".into(),
+            status: ConnStatus::Online,
+        });
+        worker.tell(Update::Upload {
+            local: 7,
+            progress: Progress::Failed("x".into()),
+        });
+        for n in 0..2000 {
+            worker.tell(Update::Notice(format!("{n}")));
+        }
+        let untold = worker.untold.borrow();
+        assert!(untold.len() <= UNTOLD_KEPT);
+        assert!(untold.iter().any(|u| matches!(u, Update::Status { .. })));
+        assert!(
+            untold
+                .iter()
+                .any(|u| matches!(u, Update::Upload { local: 7, .. }))
+        );
+        drop(untold);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ------------------------------------------------------------- R12-7
+
+    /// A server that lets one in and closes at once is tried again ever
+    /// more slowly: 1, 2, 4 … seconds, not once a second.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn r12_7_a_server_that_closes_at_once_is_tried_ever_more_slowly() {
+        let dir = scratch("backoff");
+        let (real, claim) = server(&dir.join("server")).await;
+        let sockets = Arc::new(AtomicUsize::new(0));
+        let proxy = proxy(
+            real,
+            Some(Duration::from_millis(300)),
+            Arc::default(),
+            sockets.clone(),
+        );
+        let (cmds, mut updates) = thread(&dir.join("me"));
+        cmds.send(Cmd::Connect {
+            address: format!("http://{proxy}"),
+            invite: None,
+            claim,
+        })
+        .unwrap();
+        online(&mut updates, Duration::from_secs(20)).await;
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(12) {
+            let _ = tokio::time::timeout(Duration::from_millis(100), updates.recv()).await;
+        }
+        let made = sockets.load(Ordering::SeqCst);
+        drop(cmds);
+        let _ = std::fs::remove_dir_all(&dir);
+        // 1 + 2 + 4 seconds (each ±25 %) and the first: about 4 in 12 s.
+        assert!(made <= 6, "{made} connections in 12 s");
+    }
+
+    // ------------------------------------------------------------- R12-5
+
+    /// One server that stops reading holds up only what goes to it: what
+    /// another server says still comes through at once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn r12_5_a_server_that_stops_reading_holds_up_no_other() {
+        let dir = scratch("deaf");
+        let (a, a_claim) = server(&dir.join("a")).await;
+        let (b, b_claim) = server(&dir.join("b")).await;
+        let deaf = Arc::new(AtomicBool::new(false));
+        let b = proxy(b, None, deaf.clone(), Arc::default());
+        let (cmds, mut updates) = thread(&dir.join("me"));
+        let channel_of = |ready: &Ready| {
+            ready
+                .channels
+                .iter()
+                .find(|c| c.kind == schatter_core::wire::ChannelKind::Text)
+                .unwrap()
+                .id
+                .clone()
+        };
+        let (a_key, b_key) = (format!("http://{a}"), format!("http://{b}"));
+        cmds.send(Cmd::Connect {
+            address: a_key.clone(),
+            invite: None,
+            claim: a_claim,
+        })
+        .unwrap();
+        let a_channel = channel_of(&*online(&mut updates, Duration::from_secs(20)).await);
+        cmds.send(Cmd::Connect {
+            address: b_key.clone(),
+            invite: None,
+            claim: b_claim,
+        })
+        .unwrap();
+        let b_channel = channel_of(&*online(&mut updates, Duration::from_secs(20)).await);
+        // B stops reading; far more is sent to it than its queue and the
+        // connection's buffers hold.
+        deaf.store(true, Ordering::SeqCst);
+        let text = "x".repeat(32 * 1024);
+        for _ in 0..800 {
+            cmds.send(Cmd::Say {
+                server: b_key.clone(),
+                channel: b_channel.clone(),
+                id: schatter_core::new_id().unwrap(),
+                text: text.clone(),
+                meta: None,
+            })
+            .unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let id = schatter_core::new_id().unwrap();
+        cmds.send(Cmd::Say {
+            server: a_key.clone(),
+            channel: a_channel,
+            id: id.clone(),
+            text: "still here".into(),
+            meta: None,
+        })
+        .unwrap();
+        let asked = Instant::now();
+        // The person's own 800 messages of 32 kB are a few seconds of work
+        // on this thread; a server that holds it up is 70.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let mut refused = 0;
+        let came = loop {
+            match tokio::time::timeout_at(deadline, updates.recv()).await {
+                Ok(Some(Update::Frame { server, frame })) if server == a_key => {
+                    if matches!(&*frame, Frame::Message { m } if m.id == id) {
+                        break true;
+                    }
+                }
+                Ok(Some(Update::NotSent { server, .. })) if server == b_key => refused += 1,
+                Ok(Some(_)) => {}
+                _ => break false,
+            }
+        };
+        eprintln!(
+            "R12-5: server A's message came: {came}, after {:?}; refused for B: {refused}",
+            asked.elapsed()
+        );
+        deaf.store(false, Ordering::SeqCst);
+        drop(cmds);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            refused > 0,
+            "server B never stopped taking: the test tests nothing"
+        );
+        assert!(came, "server A's message did not come within 10 s");
+    }
+
+    // ------------------------------------------------------------- R12-6
+
+    /// Downloads run two at a time, and no more is read than the size the
+    /// message names.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn r12_6_downloads_run_two_at_a_time_and_stop_at_their_size() {
+        let dir = scratch("downloads");
+        let (real, claim) = server(&dir.join("server")).await;
+        // Files are answered with this many bytes, slowly, and counted.
+        let at_once = Arc::new(AtomicUsize::new(0));
+        let most = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_addr = listener.local_addr().unwrap();
+        {
+            let (at_once, most) = (at_once.clone(), most.clone());
+            std::thread::spawn(move || {
+                for client in listener.incoming().map_while(Result::ok) {
+                    let (at_once, most) = (at_once.clone(), most.clone());
+                    std::thread::spawn(move || {
+                        let mut client = client;
+                        let mut first = vec![0u8; 8192];
+                        let Ok(n) = client.read(&mut first) else {
+                            return;
+                        };
+                        if first[..n].starts_with(b"GET /f/") {
+                            // Counted from the request until the answer's
+                            // head: a while, during which the download
+                            // holds its turn.
+                            let now = at_once.fetch_add(1, Ordering::SeqCst) + 1;
+                            most.fetch_max(now, Ordering::SeqCst);
+                            std::thread::sleep(Duration::from_millis(300));
+                            at_once.fetch_sub(1, Ordering::SeqCst);
+                            let size = 4 << 20;
+                            let head = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
+                            );
+                            let _ = client.write_all(head.as_bytes());
+                            let zeros = vec![0u8; size];
+                            let _ = client.write_all(&zeros);
+                            return;
+                        }
+                        let Ok(mut up) = TcpStream::connect(real) else {
+                            return;
+                        };
+                        let _ = up.write_all(&first[..n]);
+                        let (mut c2, mut u2) =
+                            (client.try_clone().unwrap(), up.try_clone().unwrap());
+                        std::thread::spawn(move || {
+                            let _ = std::io::copy(&mut u2, &mut c2);
+                            let _ = c2.shutdown(std::net::Shutdown::Both);
+                        });
+                        let _ = std::io::copy(&mut client, &mut up);
+                    });
+                }
+            });
+        }
+        let (cmds, mut updates) = thread(&dir.join("me"));
+        cmds.send(Cmd::Connect {
+            address: format!("http://{proxy_addr}"),
+            invite: None,
+            claim,
+        })
+        .unwrap();
+        let key = loop {
+            match tokio::time::timeout(Duration::from_secs(20), updates.recv()).await {
+                Ok(Some(Update::Online { server, .. })) => break server,
+                Ok(Some(_)) => {}
+                _ => panic!("never online"),
+            }
+        };
+        for n in 0..4 {
+            cmds.send(Cmd::Download {
+                server: key.clone(),
+                hash: format!("{n:064x}"),
+                name: format!("f{n}.bin"),
+                // Signed as 1 MiB: the 4 MiB the server sends is too long.
+                size: 1 << 20,
+                to: dir.join(format!("f{n}.bin")),
+            })
+            .unwrap();
+        }
+        let mut errors = Vec::new();
+        while errors.len() < 4 {
+            match tokio::time::timeout(Duration::from_secs(60), updates.recv()).await {
+                Ok(Some(Update::Saved { error, .. })) => errors.push(error),
+                Ok(Some(_)) => {}
+                _ => panic!("downloads never ended: {errors:?}"),
+            }
+        }
+        let most = most.load(Ordering::SeqCst);
+        let left = (0..4).any(|n| dir.join(format!("f{n}.bin")).exists());
+        drop(cmds);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(errors.iter().all(Option::is_some), "{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .flatten()
+                .all(|e| !e.contains("is not the one")),
+            "the whole body was read before it was refused: {errors:?}"
+        );
+        assert!(most <= DOWNLOADS_AT_ONCE, "{most} downloads at once");
+        assert!(!left, "nothing is left where the file would go");
+    }
+}
+
+/// Verification of review finding R12-6 (`docs/review/12-native-net.md`,
+/// `docs/review/verify-08-native-memory.md`): a download was read whole
+/// into memory, up to the server's own upload limit (at most 2 GiB), with
+/// nothing limiting how many run at once. Fixed by fix-08: it now runs.
+#[cfg(test)]
+mod verify_08 {
+    use super::*;
+    use clap::Parser;
+    use schatter_server::config::Config;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    fn rss_mb() -> u64 {
+        std::fs::read_to_string("/proc/self/status")
+            .unwrap_or_default()
+            .lines()
+            .find_map(|l| l.strip_prefix("VmRSS:"))
+            .and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
+            .unwrap_or(0)
+            / 1024
+    }
+
+    /// In front of the server: what is not a file goes through; a file is
+    /// answered with `size` bytes of nothing, which no hash matches.
+    fn junk_files(server: std::net::SocketAddr, size: usize) -> std::net::SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for client in listener.incoming().map_while(Result::ok) {
+                std::thread::spawn(move || {
+                    let mut client = client;
+                    let mut first = vec![0u8; 8192];
+                    let Ok(n) = client.read(&mut first) else {
+                        return;
+                    };
+                    if first[..n].starts_with(b"GET /f/") {
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = client.write_all(head.as_bytes());
+                        let zeros = vec![0u8; 1 << 20];
+                        let mut left = size;
+                        while left > 0 {
+                            let n = left.min(zeros.len());
+                            if client.write_all(&zeros[..n]).is_err() {
+                                return;
+                            }
+                            left -= n;
+                        }
+                        return;
+                    }
+                    let Ok(mut up) = TcpStream::connect(server) else {
+                        return;
+                    };
+                    if up.write_all(&first[..n]).is_err() {
+                        return;
+                    }
+                    let (mut c2, mut u2) = (client.try_clone().unwrap(), up.try_clone().unwrap());
+                    std::thread::spawn(move || {
+                        let _ = std::io::copy(&mut u2, &mut c2);
+                        let _ = c2.shutdown(std::net::Shutdown::Both);
+                    });
+                    let _ = std::io::copy(&mut client, &mut up);
+                    let _ = up.shutdown(std::net::Shutdown::Both);
+                });
+            }
+        });
+        addr
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn r12_6_downloads_are_held_whole_and_run_without_a_limit() {
+        const AT_ONCE: usize = 3;
+        let dir = std::env::temp_dir().join(format!("schatter-verify-dl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A server that takes uploads of up to 2147 MB.
+        let args = [
+            "schatter".to_owned(),
+            "--listen=127.0.0.1:0".to_owned(),
+            "--voice-port=0".to_owned(),
+            "--voice-ip=127.0.0.1".to_owned(),
+            "--max-upload-mb=2147".to_owned(),
+            format!("--data-dir={}", dir.join("server").display()),
+        ];
+        let server = schatter_server::Server::bind(Config::parse_from(args))
+            .await
+            .unwrap();
+        let (real, claim) = (server.addr, server.claim_token.clone());
+        tokio::spawn(async move {
+            let _ = server.serve(std::future::pending::<()>()).await;
+        });
+        // fix-08: 768 MiB rather than 2 GiB, so that the test stays within
+        // a small machine while it fails (three held whole: 2.3 GB).
+        let proxy = junk_files(real, 768 << 20);
+        let store = Arc::new(Store::at(&dir.join("me")).unwrap());
+        let identity = store.identity("Mo").unwrap();
+        // SAFETY: tests of this module set it to the same value.
+        unsafe { std::env::set_var("SCHATTER_AUDIO", "null") };
+        let (cmds, mut updates) = start(
+            identity,
+            store,
+            Stage::default(),
+            Settings::default(),
+            false,
+        );
+        cmds.send(Cmd::Connect {
+            address: format!("http://{proxy}"),
+            invite: None,
+            claim,
+        })
+        .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let key = loop {
+            match tokio::time::timeout_at(deadline, updates.recv()).await {
+                Ok(Some(Update::Online { server, ready })) => {
+                    assert_eq!(ready.server.limits.upload, 2_147_000_000);
+                    break server;
+                }
+                Ok(Some(_)) => {}
+                _ => panic!("never online"),
+            }
+        };
+        let before = rss_mb();
+        for n in 0..AT_ONCE {
+            cmds.send(Cmd::Download {
+                server: key.clone(),
+                hash: format!("{n:064x}"),
+                name: format!("big{n}.bin"),
+                // fix-08: the size the message signed.
+                size: 1 << 20,
+                to: dir.join(format!("big{n}.bin")),
+            })
+            .unwrap();
+        }
+        let started = std::time::Instant::now();
+        let mut peak = before;
+        let mut saved = 0;
+        while saved < AT_ONCE && started.elapsed() < Duration::from_secs(300) {
+            peak = peak.max(rss_mb());
+            if let Ok(Some(Update::Saved { error, .. })) =
+                tokio::time::timeout(Duration::from_millis(50), updates.recv()).await
+            {
+                println!("saved: {error:?}");
+                saved += 1;
+            }
+        }
+        let held = peak - before;
+        println!(
+            "RESULT downloads={AT_ONCE} rss_before={before} MB rss_peak={peak} MB held={held} MB in {:?}",
+            started.elapsed()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        // Two at a time, cut at the signed size: a few MB at most.
+        assert!(held < 256, "{held} MB held for {AT_ONCE} downloads");
     }
 }

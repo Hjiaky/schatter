@@ -2709,7 +2709,12 @@ impl Client {
             let may = e.uploader == me.id || uploader_rank.is_none_or(|r| r < me.role);
             let from = place_of(e);
             let (e_rename, e_move) = (e.clone(), e.clone());
-            let (k, hash, name) = (key.clone(), e.hash.clone(), e.name.clone());
+            let (k, hash, name, fsize) = (
+                key.clone(),
+                e.hash.clone(),
+                e.name.clone(),
+                e.size.max(0) as u64,
+            );
             let (k2, file, name2) = (key.clone(), e.id.clone(), e.name.clone());
             let (channel, msg) = (d.channel.clone().unwrap_or_default(), e.msg.clone());
             let k3 = key.clone();
@@ -2740,7 +2745,7 @@ impl Client {
                     parts::icon_btn(format!("dlg-fdl-{i}"), "download", false, th)
                         .named(t("files.download"))
                         .on_press_tx(move |s: &mut Client, tx| {
-                            s.save_file(k.clone(), hash.clone(), name.clone(), tx);
+                            s.save_file(k.clone(), hash.clone(), name.clone(), fsize, tx);
                         }),
                 )
                 .child(
@@ -2855,6 +2860,9 @@ impl Client {
                 .center()
                 .child(match picture {
                     Some(p) => el().size(w, h).pixels_fit(&p, SurfaceFit::Fill),
+                    None if self.picture_failed(wanted) => {
+                        parts::words(t("core.picture.notRead"), th.on_media)
+                    }
                     None => parts::words(t("chat.loading"), th.on_media),
                 }),
         )
