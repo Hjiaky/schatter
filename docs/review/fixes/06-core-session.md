@@ -214,4 +214,19 @@ server of this repository already sends what it now requires:
 
 ## Check results
 
-See the end of this file (filled in after the runs).
+- `cargo fmt --all`: clean. `cargo clippy --workspace --all-targets`: no
+  warnings.
+- `cargo test --workspace`: all pass (`server/tests/protocol.rs` 109,
+  `core` hostile 28, damaged 6, session 11, lib 27, proto 4).
+- `native`: `cargo fmt --all --check` clean; `cargo clippy --workspace
+  --all-targets` no warnings; `cargo test --workspace` passes except
+  `ui::i18n::tests::every_key_the_window_asks_for_is_there`
+  (`people.details`, known, fix-09).
+- `native/e2e.sh`: `e2e.rs` passes (twice); `look.rs` fails with "a game
+  from the button" (known, fix-09). The base commit fails the same way.
+  A first version of the R09-3 fix that dropped every `ref` but ids broke
+  `e2e.rs` three times in three (native reads `ref: "voice_join"`); fixed,
+  and the run compared with the base commit three times.
+- `native/interop.sh`: fails waiting for `member-<id>` (known, fix-09).
+- `pnpm --dir client …` and `node e2e/*.mjs`: not run; no client or server
+  code changed.
