@@ -290,6 +290,11 @@ CREATE TABLE items (
 );
 CREATE INDEX items_by_user ON items (user);
 "#,
+    // 15 (fix-03): a moderator's mute in voice, kept across restarts. It
+    // belongs to the person, like a timeout, and outlives leaving.
+    r#"
+ALTER TABLE users ADD COLUMN voice_muted INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// What became of a `case_drop` that found its row.
@@ -679,6 +684,17 @@ impl Db {
                 row_to_member,
             )
             .optional()?)
+    }
+
+    /// Whether a moderator has muted `id` in voice.
+    pub fn voice_muted(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .conn()
+            .query_row("SELECT voice_muted FROM users WHERE id = ?1", [id], |r| {
+                r.get::<_, bool>(0)
+            })
+            .optional()?
+            .unwrap_or(false))
     }
 
     /// Names for ids, including people who are gone: their messages stay.
@@ -2244,6 +2260,16 @@ pub fn set_muted_until(conn: &Connection, id: &str, until: Option<i64>) -> Resul
         params![id, until],
     )?;
     Ok(())
+}
+
+/// A moderator mutes `id` in voice (`on`), or lifts it. Returns whether
+/// that changed anything.
+pub fn set_voice_muted(conn: &Connection, id: &str, on: bool) -> Result<bool> {
+    let changed = conn.execute(
+        "UPDATE users SET voice_muted = ?2 WHERE id = ?1 AND voice_muted != ?2",
+        params![id, on],
+    )?;
+    Ok(changed > 0)
 }
 
 pub fn insert_ban(

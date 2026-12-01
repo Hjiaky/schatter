@@ -981,3 +981,109 @@ async fn real_sound_and_pictures_come_out_as_they_went_in() {
         &melody(OLIVIA_NOTES),
     );
 }
+
+// fix-03: voice. Tests for the December 2026 review's voice findings.
+
+/// R04-2 (docs/review/verify-05-call-privacy.md): a member who says it is
+/// muted is shown as muted to everyone; what it still sends must then not
+/// reach them.
+#[tokio::test]
+async fn a_voice_that_says_it_is_muted_is_not_forwarded() {
+    let (_server, mut olivia, mut mo, _lounge) = two_in_voice(marked("olivia"), marked("mo")).await;
+    let o_id = olivia.id.clone();
+
+    // Olivia says she is muted and keeps talking, as any client can.
+    olivia
+        .send(json!({"t": "voice_state", "muted": true, "deafened": false}))
+        .await;
+    run_until(&mut olivia, &mut mo, |_, m| {
+        m.frames.iter().any(|f| {
+            f["t"] == "voice_state" && f["state"]["user"] == o_id && f["state"]["muted"] == true
+        })
+    })
+    .await;
+    // What was on its way when she muted may still come.
+    run_both(&mut olivia, &mut mo, Duration::from_millis(300)).await;
+    let before = mo.track(&o_id, MediaKind::Audio).frames.len();
+    run_both(&mut olivia, &mut mo, Duration::from_secs(1)).await;
+    let during = mo.track(&o_id, MediaKind::Audio).frames.len() - before;
+    assert_eq!(
+        during, 0,
+        "Mo is shown Olivia as muted and got {during} of her voice frames in one second"
+    );
+
+    // Unmuted, she is heard again.
+    olivia
+        .send(json!({"t": "voice_state", "muted": false, "deafened": false}))
+        .await;
+    run_until(&mut olivia, &mut mo, |_, m| {
+        m.track(&o_id, MediaKind::Audio).frames.len() >= before + 20
+    })
+    .await;
+}
+
+/// R04-2: a member's own mute silences their microphone only. Their
+/// screen and its sound still reach whoever watches (a moderator's mute
+/// is what ends a share).
+#[tokio::test]
+async fn a_muted_member_still_shares_their_screen() {
+    let (_server, mut olivia, mut mo, _lounge) = two_in_voice(marked("olivia"), marked("mo")).await;
+    let o_id = olivia.id.clone();
+    olivia
+        .send(json!({"t": "voice_state", "muted": true, "deafened": false}))
+        .await;
+    run_until(&mut olivia, &mut mo, |_, m| {
+        m.frames.iter().any(|f| {
+            f["t"] == "voice_state" && f["state"]["user"] == o_id && f["state"]["muted"] == true
+        })
+    })
+    .await;
+    share_and_watch(&mut olivia, &mut mo, 20).await;
+    let screen = screen_stream(&o_id);
+    assert!(
+        arrived_in_order(
+            &mo.track(&screen, MediaKind::Audio).frames,
+            "screen sound olivia "
+        ) >= 20
+    );
+}
+
+/// R04-3: a share started again while it runs (as a client does to change
+/// codec) comes to its viewers on the tracks they have. New ones at every
+/// restart would grow each viewer's connection until it had to start over.
+#[tokio::test]
+async fn a_share_started_again_keeps_its_viewers_tracks() {
+    let (_server, mut olivia, mut mo, _lounge) = two_in_voice(marked("olivia"), marked("mo")).await;
+    let o_id = olivia.id.clone();
+    share_and_watch(&mut olivia, &mut mo, 10).await;
+    let screen = screen_stream(&o_id);
+    // A join and the first share took two of the ten at once.
+    for round in 0..6 {
+        let old = olivia.screen_video;
+        olivia
+            .send(json!({"t": "screen_start", "audio": true}))
+            .await;
+        run_until(&mut olivia, &mut mo, |o, _| {
+            o.screen_video.is_some() && o.screen_video != old && o.screen_audio.is_some()
+        })
+        .await;
+        let (video, sound) = (
+            mo.track(&screen, MediaKind::Video).frames.len(),
+            mo.track(&screen, MediaKind::Audio).frames.len(),
+        );
+        run_until(&mut olivia, &mut mo, |_, m| {
+            m.track(&screen, MediaKind::Video).frames.len() >= video + 10
+                && m.track(&screen, MediaKind::Audio).frames.len() >= sound + 10
+        })
+        .await;
+        assert_eq!(mo.tracks_of(&screen).len(), 2, "round {round}");
+    }
+    // What came on them came in order, across the restarts.
+    assert!(
+        arrived_in_order(
+            &mo.track(&screen, MediaKind::Audio).frames,
+            "screen sound olivia "
+        ) >= 60
+    );
+    assert_eq!(mo.closed, None);
+}

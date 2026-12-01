@@ -600,18 +600,28 @@ fn resync(app: &App, user: Option<&str>) -> Result<()> {
         Some(user) => vec![user.to_owned()],
         None => app.online_users().into_iter().collect(),
     };
+    // One user whose `ready` cannot be read must not keep the others from
+    // theirs, nor voice and tables from what the database now says (R04-7):
+    // the first error is returned after all that.
+    let mut failed = None;
     for user in users {
-        if let Some(mut member) = app.db.user(&user)? {
-            member.online = app.is_online(&user);
-            app.send_to_user(&user, &ready_for(app, &member)?);
-            if let Some(names) = dm_peer_names(app, &member)? {
-                app.send_to_user(&user, &names);
+        let told = (|| -> Result<()> {
+            if let Some(mut member) = app.db.user(&user)? {
+                member.online = app.is_online(&user);
+                app.send_to_user(&user, &ready_for(app, &member)?);
+                if let Some(names) = dm_peer_names(app, &member)? {
+                    app.send_to_user(&user, &names);
+                }
             }
+            Ok(())
+        })();
+        if let Err(e) = told {
+            failed.get_or_insert(e);
         }
     }
     app.voice_reconcile();
     app.tables_reconcile();
-    Ok(())
+    failed.map_or(Ok(()), Err)
 }
 
 /// Names of the people `me` has a conversation with who are not members
@@ -1501,19 +1511,30 @@ impl Conn {
                 if sdp.len() > 32 * 1024 {
                     return Err(Reject::bad("Offer too large."));
                 }
+                if !crate::voice::is_offer(&sdp) {
+                    return Err(Reject::bad("That is not an offer."));
+                }
+                if !app.voice_room(sdp.len()) {
+                    return Err(Reject::new(
+                        "rate_limited",
+                        "Voice is busy. Try again shortly.",
+                    ));
+                }
                 if app.voice_others(&channel, &self.user) >= MAX_VOICE_MEMBERS {
                     return Err(Reject::new("full", "This voice channel is full."));
                 }
                 let listen_only = !app.can(&me, Perm::Speak, &joined);
-                app.voice_join(self.session, &self.user, &channel, sdp, listen_only);
+                let gagged = app.db.voice_muted(&self.user)?;
+                app.voice_join(self.session, &self.user, &channel, sdp, listen_only, gagged);
                 Ok(())
             })()
             .map_err(|r: Reject| r.with_ref("voice_join")),
 
             ClientMsg::VoiceSdp { sdp } => {
-                // No budget of its own: an answer the server did not ask
-                // for is not read, and one it asked for and did not get
-                // would cost the client its connection.
+                // No budget of its own: only an answer to an offer the
+                // engine made goes on to it (`App::voice_answer`), so there
+                // are no more of them than offers. One it asked for and did
+                // not get would cost the client its connection.
                 // A browser's answer has about 0.7 kB for every audio line
                 // and 2.5 kB for every video line there ever was; the engine
                 // starts a connection over before that reaches this.
@@ -2060,6 +2081,9 @@ impl Conn {
                     .commit(audit, |tx| db::set_user_gone(tx, &me.id, "left"))?
                     .is_some()
                 {
+                    // No longer a member: out of voice at once, as with a
+                    // kick or a ban, not when the connection is torn down.
+                    app.voice_kick(&me.id, "left");
                     app.broadcast(&ServerMsg::Member {
                         member: Member {
                             online: false,
@@ -2234,10 +2258,28 @@ impl Conn {
 
             Action::VoiceMute { user, on } => {
                 self.member_below(me, &user)?;
-                if app.voice_gagged(&user) == on {
+                // A mute is given only to someone in a voice channel this
+                // moderator can see, as with `voice_kick`: in none, or in
+                // one hidden from them, is the same answer. Lifting one
+                // reaches wherever they are, so that no mute is left that
+                // nobody can lift. Whether someone is muted is no secret
+                // to a moderator: the audit log shows it.
+                if on {
+                    let seen = app
+                        .voice_channel_of(&user)
+                        .is_some_and(|channel| app.allowed(me, Perm::View, &channel));
+                    if !seen {
+                        return Err(Reject::not_found("Voice connection"));
+                    }
+                }
+                // Kept in the database: a restart lifts nothing.
+                if app.db.voice_muted(&user)? == on {
                     return Err(Reject::bad("Nothing to change."));
                 }
-                if self.commit(audit, |_| Ok(()))?.is_some() {
+                if self
+                    .commit(audit, |tx| db::set_voice_muted(tx, &user, on))?
+                    .is_some()
+                {
                     app.voice_gag(&user, on);
                 }
             }
