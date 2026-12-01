@@ -3,6 +3,12 @@
 The version number belongs to the desktop app. The web client is served by
 the server and gets the same changes as soon as the server is updated.
 
+## 0.1.12 (2026-12-01)
+
+**Cases**
+- What was in a case shows on the shelf only once the opening has shown
+  it, no longer while the case is still turning.
+
 ## 0.1.11 (2026-12-01)
 
 **Desktop app**

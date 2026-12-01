@@ -67,8 +67,12 @@
   let chosen = $state<string | null>(null);
   let discarding = $state(false);
 
+  /** The ids held when a case was asked for: until its picture has been shown, nothing newer is. */
+  let before = $state<Set<string> | null>(null);
+  const items = $derived(before ? conn.cases.items.filter((i) => before!.has(i.id)) : conn.cases.items);
+
   const shelf = $derived.by((): Shelved[] => {
-    const all = conn.cases.items.map((item): Shelved => {
+    const all = items.map((item): Shelved => {
       // An item is what `cases.ts` let through; were it not, it is shown as the commonest.
       const look = lookOf(item) ?? { tier: 'grey', seed: item.id, heat: 0.5 };
       const facts = factsOf(look);
@@ -85,7 +89,7 @@
     return kept;
   });
   const picked = $derived(chosen ? (shelf.find((i) => i.id === chosen) ?? null) : null);
-  const tiersHeld = $derived(TIERS.filter((tier) => conn.cases.items.some((i) => TIERS[i.tier] === tier)));
+  const tiersHeld = $derived(TIERS.filter((tier) => items.some((i) => TIERS[i.tier] === tier)));
 
   // An item that is gone, or filtered away, is not the chosen one; and a new choice starts at rest.
   $effect(() => {
@@ -128,6 +132,10 @@
   let patience: ReturnType<typeof setTimeout> | undefined;
 
   const busy = $derived(asking || phase === 'opening' || phase === 'rolling');
+  // The shelf shows what was in the case once the picture has: at the reveal, or when nothing came.
+  $effect(() => {
+    if (!busy) before = null;
+  });
   /** Why no case can be opened now, if none can. */
   const blocked = $derived<Key | null>(!conn.casesOn ? 'cases.refused.off' : held === 0 ? 'cases.refused.none' : full ? 'cases.refused.full' : null);
 
@@ -144,6 +152,7 @@
     }
     scene?.reset();
     wonId = null;
+    before = new Set(conn.cases.items.map((i) => i.id));
     asking = true;
     clearTimeout(patience);
     patience = setTimeout(() => {
@@ -263,9 +272,9 @@
       <section class="shelf">
         <header>
           <h3 data-testid="items-count">
-            {room !== null ? t('cases.items.titleOf', { count: conn.cases.items.length, max: room }) : t('cases.items.title', { count: conn.cases.items.length })}
+            {room !== null ? t('cases.items.titleOf', { count: items.length, max: room }) : t('cases.items.title', { count: items.length })}
           </h3>
-          {#if conn.cases.items.length > 1}
+          {#if items.length > 1}
             <div class="sift">
               <select class="select" data-testid="items-tier" aria-label={t('cases.items.show')} bind:value={only}>
                 <option value="">{t('cases.items.all')}</option>
@@ -280,7 +289,7 @@
             </div>
           {/if}
         </header>
-        {#if conn.cases.items.length === 0}
+        {#if items.length === 0}
           <p class="hint" data-testid="items-none">{t('cases.items.none')}</p>
         {:else}
           <p class="hint">{t('cases.items.hint')}</p>
