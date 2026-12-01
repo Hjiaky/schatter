@@ -406,7 +406,8 @@ try {
   // --- both in the voice channel ------------------------------------------------
   const moRow = olivia.getByTestId(`voice-user-${moId}`);
   const inVoice = await check('both join the voice channel', async () => {
-    await olivia.getByTestId('channel-Lounge').click();
+    // One click opens what is written there; two join (since 8cea73b).
+    await olivia.getByTestId('channel-Lounge').dblclick();
     await olivia.locator('[data-testid="voice-panel"][data-status="connected"]').waitFor({ timeout: 20000 });
     const from = trace.mark();
     key('ctrl+j');

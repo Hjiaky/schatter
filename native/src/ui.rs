@@ -1410,7 +1410,7 @@ impl Client {
                         _ => false,
                     };
                     if wanted && let Some(state) = &s.state {
-                        let author = state.name_of(&m.author);
+                        let author = shown_name(state, &m.author);
                         let place = match state.channel(&m.channel) {
                             Some(c) => tp(
                                 "core.notify.inChannel",
@@ -1527,7 +1527,7 @@ impl Client {
                 };
                 let Some(state) = &s.state else { return };
                 if e.author != me && wanted {
-                    let author = state.name_of(&e.author);
+                    let author = shown_name(state, &e.author);
                     let place = match state.channel(&e.channel) {
                         Some(c) => tp(
                             "core.notify.inChannel",
@@ -1687,7 +1687,7 @@ impl Client {
                     let name = s
                         .state
                         .as_ref()
-                        .map_or_else(String::new, |st| st.name_of(&to));
+                        .map_or_else(String::new, |st| shown_name(st, &to));
                     let reason = if message.is_empty() { code } else { message };
                     self.say_notice(tp(
                         "people.poke.failed",
@@ -2346,6 +2346,12 @@ fn share_target_of(window: Option<&str>, saved: &str, there: &[String]) -> Optio
     }
 }
 
+/// A member's name as the window shows it: a server's, so cut to an end
+/// before anything is laid out of it.
+pub fn shown_name(state: &State, id: &str) -> String {
+    cut(&state.name_of(id), 64)
+}
+
 pub fn cut(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((at, _)) => format!("{}…", &text[..at]),
@@ -2799,6 +2805,25 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // fix-09: R15-10, a name from a server is cut before it is shown.
+    #[test]
+    fn a_name_of_any_length_is_shown_cut() {
+        let long = "n".repeat(100_000);
+        let ready: schatter_core::wire::Ready = serde_json::from_value(serde_json::json!({
+            "me": {"id": "a".repeat(64), "name": "Me", "role": "member"},
+            "server": {"id": "s", "name": "S"},
+            "members": [
+                {"id": "b".repeat(64), "name": long, "role": "member"},
+                {"id": "c".repeat(64), "name": "Ida", "role": "member"},
+            ],
+        }))
+        .unwrap();
+        let state = State::new(ready);
+        // 64 and the mark that it was cut.
+        assert_eq!(shown_name(&state, &"b".repeat(64)).chars().count(), 65);
+        assert_eq!(shown_name(&state, &"c".repeat(64)), "Ida");
+    }
 
     // fix-09: R13-2, a share target that is gone is asked for again.
     #[test]

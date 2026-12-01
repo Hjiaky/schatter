@@ -3023,7 +3023,7 @@ fn describe(e: &AuditEntry, name_of: &dyn Fn(&str) -> String) -> String {
         "leave" => t("dialogs.audit.leave"),
         "role" => tp(
             "dialogs.audit.role",
-            &[("name", &user()), ("role", &s("role"))],
+            &[("name", &user()), ("role", &cut(&s("role"), 16))],
         ),
         "timeout" => match action.get("until").and_then(|v| v.as_i64()) {
             Some(until) => with(
