@@ -7443,12 +7443,13 @@ async fn ephemeral_messages_keep_to_blocks_and_conversations() {
     let mut max = others.pop().unwrap();
     let mut mia = others.pop().unwrap();
 
-    // Whoever blocked the author is sent nothing.
+    // Whoever blocked the author is sent nothing; the author is not told
+    // so (fix-05, R07-3): `to` counts them all the same.
     mia.send(json!({"t": "block", "user": owner.id, "on": true}))
         .await;
     mia.recv_t("dm_settings").await;
     owner.eph(&text, "hello all", None).await;
-    assert_eq!(owner.recv_t("eph_sent").await["to"], 1);
+    assert_eq!(owner.recv_t("eph_sent").await["to"], 2);
     assert_eq!(max.recv_t("eph").await["e"]["content"], "hello all");
     mia.expect_no("eph").await;
 
@@ -9904,4 +9905,32 @@ async fn a_file_in_a_channel_one_cannot_see_is_not_there() {
         assert_eq!(not_there, "not_found");
         assert_eq!(mia.refused(act(seen)).await, "forbidden");
     }
+}
+
+/// R07-3: what the author of an ephemeral message is told does not depend
+/// on who blocked them: `to` and `relay` are the same with every online
+/// viewer blocking them as with none, and a transfer to nobody ends at
+/// its first piece as one whose recipients went away.
+#[tokio::test]
+async fn ephemeral_counts_do_not_tell_who_blocked() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mia = others.pop().unwrap();
+    let file = blob(100);
+    let meta = eph_meta(&[&file]);
+    let answer = |sent: Value| (sent["to"].clone(), sent["relay"].clone());
+
+    owner.eph(&text, "before", Some(&meta)).await;
+    let before = answer(owner.recv_t("eph_sent").await);
+    mia.recv_t("eph").await;
+    mia.send(json!({"t": "block", "user": owner.id, "on": true}))
+        .await;
+    mia.recv_t("dm_settings").await;
+    let id = owner.eph(&text, "after", Some(&meta)).await;
+    let after = answer(owner.recv_t("eph_sent").await);
+    assert_eq!(before, after);
+    assert_eq!(after, (json!(1), json!(true)));
+    mia.expect_no("eph").await;
+    owner.piece(&id, 0, 0, &file).await;
+    assert_eq!(owner.recv_t("eph_end").await["reason"], "nobody");
 }

@@ -2966,6 +2966,18 @@ impl Conn {
         // blocked the author; this connection has it already.
         let mut to = app.sessions_of(&app.audience(channel));
         to.remove(&self.session);
+        // What the author is told, and what they pay, is counted before
+        // the blocks are taken out (fix-05, R07-3): a block is the
+        // blocker's business, and `to` would otherwise say how many of the
+        // online viewers blocked them. So is whether files are awaited: a
+        // transfer to nobody ends at its first piece, as one whose
+        // recipients went away.
+        let reach = to.len();
+        let people = to
+            .values()
+            .filter(|u| **u != self.user)
+            .collect::<std::collections::HashSet<_>>()
+            .len();
         let mut blockers = std::collections::HashSet::new();
         for user in to.values().collect::<std::collections::BTreeSet<_>>() {
             if user != &self.user && app.db.blocks(user, &self.user)? {
@@ -2973,13 +2985,8 @@ impl Conn {
             }
         }
         to.retain(|_, user| !blockers.contains(user));
-        let people = to
-            .values()
-            .filter(|u| **u != self.user)
-            .collect::<std::collections::HashSet<_>>()
-            .len();
 
-        let relay = !files.is_empty() && !to.is_empty();
+        let relay = !files.is_empty() && reach > 0;
         if relay {
             app.relays.can_open(&self.user, id).map_err(Reject::bad)?;
         }
@@ -2988,7 +2995,7 @@ impl Conn {
             .saturating_add(content.len() as u64)
             .saturating_add(meta.map_or(0, str::len) as u64)
             .saturating_add(512);
-        if !self.budgets.relay.take_n(each as f64 * to.len() as f64) {
+        if !self.budgets.relay.take_n(each as f64 * reach as f64) {
             return Err(Reject::new(
                 "rate_limited",
                 "That is more than you may send to this many people right now.",
