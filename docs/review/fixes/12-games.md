@@ -220,4 +220,21 @@ alike by both hosts; the invitation check is a client rule.
 
 ## Check results
 
-See the end of this file (filled in after the runs).
+- `native/`: `cargo fmt --all` clean; `cargo clippy --workspace
+  --all-targets` no warnings; `cargo test --workspace --no-fail-fast`: all
+  pass but `ui::i18n::tests::every_key_the_window_asks_for_is_there`
+  (known, fix-09's). `schatter-game` in release too (hostile 18, pool 5,
+  schrottdrift 4).
+- `native/e2e.sh`: `the_program_from_the_outside` (plays pool through the
+  game host) passes; `look.rs` fails on "a game from the button" (known,
+  fix-09's). `native/interop.sh` fails on `member-<id>` (known, fix-09's).
+- `games/pool` `cargo test --release`: 31 passed; `games/schrottdrift`: 22.
+- `pnpm --dir client check`: 0 errors, 0 warnings. `pnpm --dir client
+  test`: every script passes; `retry.check.mjs` prints "retry: ok" and then
+  never exits, the same on the base commit 0c66423 (not touched here).
+- `e2e/smoke.mjs` and `e2e/older.mjs` fail at a `member-<id>` click
+  (smoke after "a channel restricted to a group disappears for everyone
+  else", older after "a message offers no reply..."), identically on the
+  base commit. Smoke's game steps come after that point, so they did not
+  run; the invitation, import and memory rules are covered by
+  `game.check.mjs` instead.
