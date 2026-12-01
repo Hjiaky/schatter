@@ -391,8 +391,11 @@ enum Pic {
     Ready(fetch::Picture),
     Missing,
     /// A thumbnail that had to go because the pictures together were too
-    /// large. It is not fetched again while it is remembered here: a log
-    /// with more thumbnails than fit would fetch them in a circle.
+    /// large. It is not fetched again while the pictures kept are more
+    /// than half of what may be kept: a log with more thumbnails than fit
+    /// would otherwise fetch them in a circle, each making the next go.
+    /// Once that much room is free again (the log changed, others were
+    /// let go by their number) it is fetched like one never seen.
     NoRoom,
 }
 
@@ -418,6 +421,10 @@ impl Pictures {
         self.used.push_back(wanted.clone());
         match self.known.get(wanted) {
             Some(Pic::Ready(p)) => (Some(p.pixels.clone()), false),
+            Some(Pic::NoRoom) if self.bytes() <= MAX_PICTURE_BYTES / 2 => {
+                self.known.insert(wanted.clone(), Pic::Loading);
+                (None, true)
+            }
             Some(Pic::Loading | Pic::Missing | Pic::NoRoom) => (None, false),
             None => {
                 while self.known.len() >= MAX_PICTURES {
@@ -2930,6 +2937,14 @@ mod tests {
         }
         // Opened again, it is fetched again: that is a person's doing.
         assert!(pictures.want(&whole(0)).1);
+
+        // A thumbnail that had to go is asked for again once half of the
+        // room is free, and once only while it loads: it does not stay
+        // blank for as long as it is looked at.
+        let mut pictures = Pictures::default();
+        pictures.known.insert(thumb(0), Pic::NoRoom);
+        assert!(pictures.want(&thumb(0)).1);
+        assert!(!pictures.want(&thumb(0)).1);
 
         // What is no longer wanted when it comes is not kept.
         let mut pictures = Pictures::default();
