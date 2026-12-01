@@ -260,12 +260,14 @@ pub struct MetaFile {
 
 /// A file read and made ready to send: the bytes as they go out, and the
 /// thumbnail of a picture.
+///
+/// The bytes are shared with the task that sends them, never copied for it.
 pub struct Prepared {
-    pub data: Vec<u8>,
+    pub data: Arc<Vec<u8>>,
     pub name: String,
     pub mime: String,
     pub size: (Option<u32>, Option<u32>),
-    pub thumb: Option<Vec<u8>>,
+    pub thumb: Option<Arc<Vec<u8>>>,
 }
 
 /// The longest side of a thumbnail, and its largest size.
@@ -310,11 +312,11 @@ pub fn prepare(path: &std::path::Path, max: u64, strip: bool) -> Result<Prepared
         }
     }
     Ok(Prepared {
-        data,
+        data: Arc::new(data),
         name,
         mime,
         size,
-        thumb,
+        thumb: thumb.map(Arc::new),
     })
 }
 

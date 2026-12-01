@@ -24,7 +24,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use schatter_audio::{Backend, Devices, Mixer, Status, VoiceEncoder};
@@ -785,7 +785,26 @@ struct Sending {
     /// Which part is under way: 0 waiting, 1 the thumbnail, 2 the file.
     part: u8,
     cancel: Arc<AtomicBool>,
+    /// Since when a ticket for the part under way is waited for; `None`
+    /// once it came.
     asked_at: Option<Instant>,
+}
+
+impl Sending {
+    /// Whether this upload goes to `server` and waits for the ticket of
+    /// the transfer `id`, which is the one of the part under way.
+    fn awaits(&self, server: &Key, id: &str) -> bool {
+        let under_way = match self.part {
+            1 => &self.thumb,
+            2 => &self.file,
+            _ => &None,
+        };
+        self.asked_at.is_some()
+            && self.upload.server == *server
+            && under_way
+                .as_ref()
+                .is_some_and(|(transfer, _)| transfer == id)
+    }
 }
 
 struct Worker {
@@ -807,6 +826,9 @@ struct Worker {
     push_to_talk: bool,
     talk_held: bool,
     want_share: bool,
+    /// Whether the server was asked to end the screen and has not said
+    /// yet that it did.
+    share_stopping: bool,
     /// When to join voice again after it broke, and how often that was
     /// tried in a row.
     rejoin_at: Option<tokio::time::Instant>,
@@ -823,6 +845,9 @@ struct Worker {
     gate: Arc<AtomicU32>,
     speaking: Arc<AtomicBool>,
     told_speaking: bool,
+    /// How many threads decode screens, the ones of tracks that have
+    /// ended and are not done yet among them.
+    decoders: Arc<AtomicUsize>,
     fetcher: Fetcher,
     picture_tx: mpsc::UnboundedSender<(Wanted, Option<fetch::Picture>)>,
     picture_rx: mpsc::UnboundedReceiver<(Wanted, Option<fetch::Picture>)>,
@@ -941,6 +966,7 @@ impl Worker {
             push_to_talk: false,
             talk_held: false,
             want_share: false,
+            share_stopping: false,
             rejoin_at: None,
             voice_tries: 0,
             unread: 0,
@@ -952,6 +978,7 @@ impl Worker {
             gate: Arc::new(AtomicU32::new(gate.pack())),
             speaking: Arc::new(AtomicBool::new(false)),
             told_speaking: false,
+            decoders: Arc::default(),
             fetcher: Fetcher::default(),
             picture_tx,
             picture_rx,
@@ -1383,14 +1410,18 @@ impl Worker {
                         self.end_call().await;
                         self.voice_status();
                     }
+                    // Only the server the call is on refuses its screen: what
+                    // another one says of a call it has no part in is not
+                    // an answer to anything asked of it.
                     Frame::Error { reference, .. }
-                        if reference.as_deref() == Some("screen_start") =>
+                        if reference.as_deref() == Some("screen_start")
+                            && self.call.as_ref().is_some_and(|c| c.server == server) =>
                     {
                         self.want_share = false;
                         self.voice_status();
                     }
                     Frame::FileTicket { id, url } => {
-                        self.ticket(id.clone(), Ok(url.clone()));
+                        self.ticket(&server, id, Ok(url.clone()));
                         return;
                     }
                     Frame::Eph { e } => {
@@ -1432,8 +1463,8 @@ impl Worker {
                         reference: Some(id),
                         message,
                         ..
-                    } if self.is_transfer(id) => {
-                        self.ticket(id.clone(), Err(message.clone()));
+                    } if self.awaited(&server, id).is_some() => {
+                        self.ticket(&server, id, Err(message.clone()));
                     }
                     _ => {}
                 }
@@ -1757,6 +1788,10 @@ impl Worker {
                     let asked = if on {
                         call.call.start_screen(self.share_options.sound).await
                     } else {
+                        // Asked for here, so the end that follows is not
+                        // the server's doing. (Share pressed again before
+                        // it comes is still wanted after it.)
+                        self.share_stopping = true;
                         call.share = None;
                         call.call.stop_screen().await
                     };
@@ -2180,13 +2215,15 @@ impl Worker {
         });
     }
 
-    fn is_transfer(&self, id: &str) -> bool {
-        self.sending.values().any(|s| {
-            [&s.thumb, &s.file]
-                .into_iter()
-                .flatten()
-                .any(|(transfer, _)| transfer == id)
-        })
+    /// The upload that waits for the ticket of the transfer `id` from
+    /// `server`. A ticket is asked for once for each part, of the server
+    /// the upload goes to; one that comes again, or after the part went
+    /// up, or from another server, answers nothing and is no upload's.
+    fn awaited(&self, server: &Key, id: &str) -> Option<u64> {
+        self.sending
+            .iter()
+            .find(|(_, s)| s.awaits(server, id))
+            .map(|(local, _)| *local)
     }
 
     /// Begins the next part of every upload whose turn it is, and gives up
@@ -2224,7 +2261,7 @@ impl Worker {
             2
         };
         let data = match part {
-            1 => prepared.thumb.as_deref().unwrap_or_default(),
+            1 => prepared.thumb.as_ref().map_or(&[][..], |t| &t[..]),
             _ => &prepared.data[..],
         };
         let Ok(id) = schatter_core::new_id() else {
@@ -2253,13 +2290,15 @@ impl Worker {
         });
     }
 
-    fn ticket(&mut self, id: String, url: Result<String, String>) {
-        let Some((&local, s)) = self.sending.iter_mut().find(|(_, s)| {
-            [&s.thumb, &s.file]
-                .into_iter()
-                .flatten()
-                .any(|(transfer, _)| *transfer == id)
-        }) else {
+    /// The server's answer to `file_begin`: where the part goes, or why
+    /// not. Each one starts a task that sends the part, so only the one
+    /// that was asked for is taken (see [`Worker::awaited`]): a server
+    /// that says it a thousand times gets the part once.
+    fn ticket(&mut self, server: &Key, id: &str, url: Result<String, String>) {
+        let Some(local) = self.awaited(server, id) else {
+            return;
+        };
+        let Some(s) = self.sending.get_mut(&local) else {
             return;
         };
         s.asked_at = None;
@@ -2269,7 +2308,8 @@ impl Worker {
             Err(why) => return self.upload_failed(local, why),
         };
         let Some(prepared) = &s.prepared else { return };
-        let data: Vec<u8> = if s.part == 1 {
+        // The same bytes, not a copy of them: a file can be 2 GB.
+        let data: Arc<Vec<u8>> = if s.part == 1 {
             prepared.thumb.clone().unwrap_or_default()
         } else {
             prepared.data.clone()
@@ -2922,6 +2962,7 @@ impl Worker {
     /// Ends the call, if there is one, and tells the server. What is
     /// wanted (`want_voice`) is the caller's to decide.
     async fn end_call(&mut self) {
+        self.share_stopping = false;
         if let Some(mut call) = self.call.take() {
             for track in call.tracks.values() {
                 track.live.store(false, Ordering::Relaxed);
@@ -2964,15 +3005,14 @@ impl Worker {
                 let mut decoder = None;
                 if kind == TrackKind::Video
                     && let Source::Screen(user) = &source
-                    && call.tracks.values().filter(|t| t.decoder.is_some()).count() < MAX_DECODERS
                 {
                     decoder = decode_on_a_thread(
-                        track,
                         user.clone(),
                         self.stage.clone(),
-                        self.side_tx.clone(),
+                        keyframe_asker(&self.side_tx, track),
                         live.clone(),
                         self.trace,
+                        &self.decoders,
                     );
                 }
                 if let Source::Voice(user) = &source
@@ -3041,11 +3081,32 @@ impl Worker {
                 // A decoder that cannot keep up loses pictures here. What
                 // follows a lost picture builds on something that is not
                 // there, so a whole one is asked for.
-                let lost = match call.tracks.get(&track) {
+                let lost = match call.tracks.get_mut(&track) {
                     Some(Track {
                         decoder: Some(decoder),
                         ..
                     }) => decoder.try_send(data).is_err() || !contiguous,
+                    // A screen that found no thread free when it came: the
+                    // thread of one that ended may have been at its last
+                    // picture still. It is asked again with a frame, which
+                    // is lost either way.
+                    Some(Track {
+                        decoder: decoder @ None,
+                        kind: TrackKind::Video,
+                        source: Source::Screen(user),
+                        live,
+                        ..
+                    }) => {
+                        *decoder = decode_on_a_thread(
+                            user.clone(),
+                            self.stage.clone(),
+                            keyframe_asker(&self.side_tx, track),
+                            live.clone(),
+                            self.trace,
+                            &self.decoders,
+                        );
+                        decoder.is_some()
+                    }
                     _ => false,
                 };
                 if lost {
@@ -3059,6 +3120,9 @@ impl Worker {
                 // take the slots back.
                 let _ = call.call.stop_screen().await;
             }
+            // The core says it once for each time the slots come; a screen
+            // that is being captured is not captured a second time.
+            Some(VoiceEvent::ScreenReady { .. }) if call.share.is_some() => {}
             Some(VoiceEvent::ScreenReady { .. }) => {
                 let mbit = self
                     .conns
@@ -3079,6 +3143,11 @@ impl Worker {
             Some(VoiceEvent::ScreenEnded) => {
                 call.share = None;
                 self.stage.remove(OWN_SCREEN);
+                if taken_away(&mut self.want_share, &mut self.share_stopping) {
+                    self.tell(Update::Notice(
+                        "The screen cannot be shared: the server ended it".into(),
+                    ));
+                }
                 self.trace(|| "sharing off".into());
                 self.voice_status();
             }
@@ -3297,6 +3366,23 @@ impl Worker {
     }
 }
 
+/// What the end of this side's screen means for what is wanted
+/// (`want_share`), given whether this side asked for the end
+/// (`stopping`). Says whether the server took the screen away unasked.
+///
+/// The person pressed Share once. A server that takes the slots away and
+/// offers them again would otherwise have the screen captured anew each
+/// time (a thread, an encoder, the sound's helper, under Wayland the
+/// desktop's dialog), as often as it likes. So an end nobody here asked
+/// for is the end of the wish too, as when capturing fails: sharing again
+/// is the person's to press.
+fn taken_away(want_share: &mut bool, stopping: &mut bool) -> bool {
+    if std::mem::take(stopping) {
+        return false;
+    }
+    std::mem::take(want_share)
+}
+
 /// Asks the sender of a screen for a whole picture, once a second at
 /// most: the server rations them too.
 fn ask_keyframe(call: &mut InCall, track: TrackId) {
@@ -3311,24 +3397,67 @@ fn ask_keyframe(call: &mut InCall, track: TrackId) {
     }
 }
 
-/// A thread that turns the frames of one screen into pictures on the stage.
+/// How a decoder's thread says that it needs a whole picture of `track`.
+/// Said too often, it is dropped: once a second is all that is asked.
+fn keyframe_asker(side: &mpsc::Sender<Side>, track: TrackId) -> impl Fn() + Send + 'static {
+    let side = side.clone();
+    move || {
+        let _ = side.try_send(Side::NeedKeyframe(track));
+    }
+}
+
+/// One of the threads that decode, counted from before it starts until it
+/// has ended, however it ends.
+struct Decoding(Arc<AtomicUsize>);
+
+impl Decoding {
+    /// A place among the [`MAX_DECODERS`], if one is free.
+    fn begin(running: &Arc<AtomicUsize>) -> Option<Self> {
+        running
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < MAX_DECODERS).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Self(running.clone()))
+    }
+}
+
+impl Drop for Decoding {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// A thread that turns the frames of one screen into pictures on the stage,
+/// or none while [`MAX_DECODERS`] of them run. `running` counts threads,
+/// not tracks: a server that ends a track and names another has not ended
+/// the thread, which may be at a picture of 64 MB still, and so cannot have
+/// more of them than that by naming tracks faster than they end.
 fn decode_on_a_thread(
-    track: TrackId,
     user: String,
     stage: Stage,
-    side: mpsc::Sender<Side>,
+    need_keyframe: impl Fn() + Send + 'static,
     live: Arc<AtomicBool>,
     trace: bool,
+    running: &Arc<AtomicUsize>,
 ) -> Option<std::sync::mpsc::SyncSender<Arc<[u8]>>> {
+    let counted = Decoding::begin(running)?;
     let (tx, rx) = std::sync::mpsc::sync_channel::<Arc<[u8]>>(8);
     std::thread::Builder::new()
         .name("decode".into())
         .spawn(move || {
+            // Let go of when the thread ends, and if it never started.
+            let _counted = counted;
             let Ok(mut decoder) = Decoder::new() else { return };
             let mut shown = 0u64;
             let mut traced = Instant::now();
             // Ends when the track does: its sender is dropped.
             while let Ok(frame) = rx.recv() {
+                // The frames that were waiting when the track ended are
+                // nobody's any more: none of them is decoded.
+                if !live.load(Ordering::Relaxed) {
+                    return;
+                }
                 match decoder.decode(&frame) {
                     Ok(Some(picture)) => {
                         let (w, h) = (picture.width, picture.height);
@@ -3346,13 +3475,9 @@ fn decode_on_a_thread(
                     }
                     // Nothing to show yet: the stream was joined in the
                     // middle, or its first whole picture was lost.
-                    Ok(None) if shown == 0 => {
-                        let _ = side.try_send(Side::NeedKeyframe(track));
-                    }
+                    Ok(None) if shown == 0 => need_keyframe(),
                     Ok(None) => {}
-                    Err(_) => {
-                        let _ = side.try_send(Side::NeedKeyframe(track));
-                    }
+                    Err(_) => need_keyframe(),
                 }
             }
         })
@@ -3528,6 +3653,243 @@ mod tests {
         assert_eq!(download_cap(0), 64 << 20);
         assert_eq!(download_cap(100 << 20), 100 << 20);
         assert_eq!(download_cap(u64::MAX), (2usize << 30));
+    }
+
+    /// The thread's state without its thread, to hand it what a server
+    /// can say, frame by frame.
+    fn worker(name: &str) -> (Worker, mpsc::Receiver<Update>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("schatter-net-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(Store::at(&dir).unwrap());
+        let identity = store.identity("Mo").unwrap();
+        let (updates_tx, updates) = mpsc::channel(UPDATES);
+        let worker = Worker::new(
+            identity,
+            store,
+            Stage::default(),
+            Settings::default(),
+            false,
+            updates_tx,
+        );
+        (worker, updates, dir)
+    }
+
+    /// Something that takes every upload piece whole, and counts the
+    /// connections that brought one.
+    async fn taker() -> (String, Arc<AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let taken = Arc::new(AtomicUsize::new(0));
+        let count = taken.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                count.fetch_add(1, Ordering::Relaxed);
+                tokio::spawn(async move {
+                    let mut request = [0u8; 4096];
+                    let _ = stream.read(&mut request).await;
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 201 Created\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                        )
+                        .await;
+                });
+            }
+        });
+        (address, taken)
+    }
+
+    fn waiting_upload(server: &str, transfer: &str) -> Sending {
+        Sending {
+            upload: Upload {
+                local: 7,
+                server: server.to_owned(),
+                channel: "c".into(),
+                path: "notes.txt".into(),
+                strip_location: false,
+            },
+            prepared: Some(fetch::Prepared {
+                data: Arc::new(b"what the file holds".to_vec()),
+                name: "notes.txt".into(),
+                mime: "text/plain".into(),
+                size: (None, None),
+                thumb: None,
+            }),
+            thumb: None,
+            file: Some((transfer.to_owned(), "hash".into())),
+            part: 2,
+            cancel: Arc::new(AtomicBool::new(false)),
+            asked_at: Some(Instant::now()),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_ticket_said_again_or_by_another_server_sends_nothing_more() {
+        let (mut worker, _updates, dir) = worker("tickets");
+        let (here, taken_here) = taker().await;
+        let (elsewhere, taken_elsewhere) = taker().await;
+        for address in [&here, &elsewhere] {
+            worker
+                .conns
+                .insert(address.clone(), Conn::new(None, None, None));
+        }
+        worker.sending.insert(7, waiting_upload(&here, "t1"));
+        let ticket = |n: usize| {
+            Event::Frame(Frame::FileTicket {
+                id: "t1".into(),
+                url: format!("/api/upload/ticket{n}"),
+            })
+        };
+        let refusal = || {
+            Event::Frame(Frame::Error {
+                code: "bad_request".into(),
+                message: "no".into(),
+                reference: Some("t1".into()),
+            })
+        };
+
+        // Another server knows the transfer's id (it is no secret to a
+        // server that is asked second) and answers for the first: neither
+        // its ticket nor its refusal is this upload's.
+        worker.event(elsewhere.clone(), ticket(0)).await;
+        worker.event(elsewhere.clone(), refusal()).await;
+        assert!(worker.sending[&7].asked_at.is_some(), "still waiting");
+
+        // The server it goes to says the ticket a hundred times, and then
+        // takes it back.
+        for n in 0..100 {
+            worker.event(here.clone(), ticket(n)).await;
+        }
+        worker.event(here.clone(), refusal()).await;
+        assert!(worker.sending.contains_key(&7), "the upload goes on");
+
+        // The part went up once and ended once.
+        let done = tokio::time::timeout(Duration::from_secs(20), worker.side_rx.recv()).await;
+        assert!(matches!(done, Ok(Some(Side::PartDone(7, Ok(()))))));
+        let more = tokio::time::timeout(Duration::from_millis(500), worker.side_rx.recv()).await;
+        assert!(more.is_err(), "one task sent it, not a hundred");
+        assert_eq!(taken_here.load(Ordering::Relaxed), 1);
+        assert_eq!(taken_elsewhere.load(Ordering::Relaxed), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_the_call_is_not_on_cannot_refuse_its_screen() {
+        let (mut worker, mut updates, dir) = worker("screen-start");
+        worker
+            .conns
+            .insert("http://elsewhere".into(), Conn::new(None, None, None));
+        worker.want_share = true;
+        worker
+            .event(
+                "http://elsewhere".into(),
+                Event::Frame(Frame::Error {
+                    code: "forbidden".into(),
+                    message: "no".into(),
+                    reference: Some("screen_start".into()),
+                }),
+            )
+            .await;
+        assert!(worker.want_share, "the screen is still wanted");
+        // The frame itself is the window's to show, as any error is.
+        assert!(matches!(updates.try_recv(), Ok(Update::Frame { .. })));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_server_that_ends_the_screen_and_offers_it_again_starts_it_once() {
+        // Share is pressed once; the server takes the slots away and
+        // offers them again, a hundred times.
+        let (mut want, mut stopping) = (true, false);
+        let mut started = 0;
+        let mut told = 0;
+        for _ in 0..100 {
+            // `ScreenReady`: captured only while it is wanted.
+            if want {
+                started += 1;
+            }
+            // `ScreenEnded`, which nobody here asked for.
+            if taken_away(&mut want, &mut stopping) {
+                told += 1;
+            }
+        }
+        assert_eq!((started, told), (1, 1));
+        assert!(!want);
+
+        // Stopped here: that end is nobody's fault, and nothing is wanted.
+        let (mut want, mut stopping) = (false, true);
+        assert!(!taken_away(&mut want, &mut stopping));
+        assert!(!want && !stopping);
+
+        // Share, stop and share again before the server answers any of it:
+        // the end is the one asked for, and the screen is wanted after it.
+        let (mut want, mut stopping) = (true, true);
+        assert!(!taken_away(&mut want, &mut stopping));
+        assert!(want && !stopping);
+        // The next end is the server's own.
+        assert!(taken_away(&mut want, &mut stopping));
+    }
+
+    #[test]
+    fn screens_that_come_and_go_start_no_more_threads_than_can_be_watched() {
+        let running = Arc::new(AtomicUsize::new(0));
+        let stage = Stage::default();
+        let begin = |n: u8, live: &Arc<AtomicBool>| {
+            decode_on_a_thread(
+                format!("u{n}"),
+                stage.clone(),
+                || {},
+                live.clone(),
+                false,
+                &running,
+            )
+        };
+        // What is not a picture, eight times: all a thread's queue holds.
+        let fill = |decoder: &std::sync::mpsc::SyncSender<Arc<[u8]>>| {
+            for _ in 0..8 {
+                let _ = decoder.try_send(Arc::from(&[0u8, 0, 0, 1, 0x65, 1, 2, 3][..]));
+            }
+        };
+
+        // A server names a track, fills its queue, and names the next,
+        // without ending any: a thread each for the first few, then none.
+        let lives: Vec<_> = (0..100).map(|_| Arc::new(AtomicBool::new(true))).collect();
+        let mut held = Vec::new();
+        for (n, live) in lives.iter().enumerate() {
+            let decoder = begin(n as u8, live);
+            assert!(running.load(Ordering::Relaxed) <= MAX_DECODERS);
+            if let Some(decoder) = decoder {
+                fill(&decoder);
+                held.push(decoder);
+            }
+        }
+        assert_eq!(held.len(), MAX_DECODERS);
+
+        // A track that ended is not decoded further: its thread leaves at
+        // the next frame, whatever still waits, even with the queue held.
+        for live in &lives {
+            live.store(false, Ordering::Relaxed);
+        }
+        for decoder in &held {
+            let _ = decoder.try_send(Arc::from(&[0u8][..]));
+        }
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while running.load(Ordering::Relaxed) > 0 {
+            assert!(Instant::now() < deadline, "the threads never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // And then there is room again.
+        let live = Arc::new(AtomicBool::new(true));
+        let again = begin(200, &live);
+        assert!(again.is_some());
+        drop(again);
+        drop(held);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while running.load(Ordering::Relaxed) > 0 {
+            assert!(Instant::now() < deadline, "the thread never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     async fn server(dir: &std::path::Path) -> (String, Option<String>) {
