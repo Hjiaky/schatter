@@ -32,6 +32,12 @@ const CATCH_UP = 8;
 export const MAX_SEATS = 16;
 /** How often the thread says it is there when there is nothing else to say. */
 export const ALIVE_MS = 250;
+/**
+ * Inputs and messages from the table waiting for the thread at once, as the native host keeps
+ * them (`table.rs`: `QUEUE`); what comes past it is dropped (fix-10: R14-3). A message dropped
+ * leaves a gap in its sender's numbers, which stops the game, as it does there.
+ */
+export const QUEUE = 256;
 
 export type ToThread =
   | {
@@ -85,6 +91,8 @@ export class GameThread {
   private pageAt = -Infinity;
   private lastShown: Shape[] | null = null;
   private work: Promise<void> = Promise.resolve();
+  /** Inputs and messages handed to `handle` and not taken yet. */
+  private waiting = 0;
   private post: (m: FromThread) => void;
   private now: () => number;
 
@@ -97,9 +105,24 @@ export class GameThread {
     return this.stopped;
   }
 
-  /** Takes a command; it is done after everything before it. */
+  /** Inputs and messages waiting to be taken; never more than `QUEUE`. */
+  get queued(): number {
+    return this.waiting;
+  }
+
+  /** Takes a command; it is done after everything before it. Past `QUEUE` waiting, input and what arrives are dropped. */
   handle(m: ToThread): Promise<void> {
-    this.work = this.work.then(() => this.run(m)).catch((e) => this.stop(`The game was stopped: ${(e as Error).message}`));
+    const counted = m.t === 'arrived' || m.t === 'input';
+    if (counted) {
+      if (this.waiting >= QUEUE) return this.work;
+      this.waiting += 1;
+    }
+    this.work = this.work
+      .then(() => {
+        if (counted) this.waiting -= 1;
+        return this.run(m);
+      })
+      .catch((e) => this.stop(`The game was stopped: ${(e as Error).message}`));
     return this.work;
   }
 

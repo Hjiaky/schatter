@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { readShapes } from '../src/lib/game/shapes.ts';
 import { Checker, hex, seal, sha256 } from '../src/lib/game/seal.ts';
-import { GameThread } from '../src/lib/game/thread.ts';
+import { GameThread, QUEUE } from '../src/lib/game/thread.ts';
 import { INPUT, KEY, RATES } from '../src/lib/game/runtime.ts';
 import { GAMES, gameById } from '../src/lib/game/games.ts';
 import { invitationMeta, invitationTo, newTableId, playable, readInvitation } from '../src/lib/game/invitation.ts';
@@ -321,6 +321,22 @@ assert.ok(Math.max(...lengths) >= 10, 'every game ended at once');
   await table.clients[0].thread.handle({ t: 'arrived', from: b.pub, sealed: later });
   await table.pump();
   assert.match(table.clients[0].stopped, /lost \(1 expected, 5 came\)/);
+}
+
+// fix-10 (R14-3): what waits for the thread has an end, as at the native host: a server that sends
+// table data as fast as the socket goes does not grow the worker's queue without one.
+{
+  const [a, b] = [identity(), identity()];
+  const table = new Table([a, b], [[0]]);
+  await table.start();
+  const thread = table.clients[0].thread;
+  const junk = await seal(table.context, signer(b), 1, new Uint8Array([2]));
+  const flood = [];
+  for (let i = 0; i < 5000; i++) flood.push(thread.handle({ t: 'arrived', from: b.pub, sealed: junk }));
+  assert.ok(thread.queued <= QUEUE, `${thread.queued} waiting`);
+  assert.ok(thread.queued > 0);
+  await Promise.all(flood);
+  assert.equal(thread.queued, 0, 'and all of it was taken or dropped');
 }
 
 // ---- Schrottdrift: for as many as sit down, and whoever watches computes the same arena
