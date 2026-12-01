@@ -37,6 +37,9 @@ struct Look {
 struct Runs {
     text: String,
     pieces: Vec<(Range<usize>, Look)>,
+    /// What was put in to lay the text out, not written: left out of what
+    /// is copied.
+    unwritten: Vec<Range<usize>>,
 }
 
 fn flatten(
@@ -66,14 +69,24 @@ fn flatten(
                 },
                 out,
             ),
-            Inline::Link(url) => push(
-                url,
-                Look {
-                    link: Some(url.clone()),
-                    ..look.clone()
-                },
-                out,
-            ),
+            Inline::Link(url) => {
+                // Isolated, left to right: a direction override in the
+                // text before it cannot draw it as another address.
+                let start = out.text.len();
+                out.text.push('\u{2066}');
+                out.unwritten.push(start..out.text.len());
+                push(
+                    url,
+                    Look {
+                        link: Some(url.clone()),
+                        ..look.clone()
+                    },
+                    out,
+                );
+                let start = out.text.len();
+                out.text.push('\u{2069}');
+                out.unwritten.push(start..out.text.len());
+            }
             Inline::Mention(id) => {
                 let name = m
                     .names
@@ -138,6 +151,7 @@ fn paragraph(id: String, nodes: &[Inline], m: &MsgRow, prefix: &str, th: &Theme)
     let mut runs = Runs {
         text: String::new(),
         pieces: Vec::new(),
+        unwritten: Vec::new(),
     };
     let mut key = 0;
     flatten(nodes, &Look::default(), m, &mut key, prefix, &mut runs);
@@ -190,7 +204,10 @@ fn paragraph(id: String, nodes: &[Inline], m: &MsgRow, prefix: &str, th: &Theme)
             }
             if let Some(url) = &look.link {
                 span = span.color(th.accent).underline(th.accent);
-                links.push((range.clone(), format!("o{url}"), Some(url.clone())));
+                // Opened as a browser would take it, so that the window
+                // does not refuse a link it drew (`markup::target`).
+                let opens = super::markup::target(url);
+                links.push((range.clone(), format!("o{opens}"), Some(opens)));
             }
         }
         spans.push(span);
@@ -208,7 +225,7 @@ fn paragraph(id: String, nodes: &[Inline], m: &MsgRow, prefix: &str, th: &Theme)
                 .into_iter()
                 .map(|(range, colour, _)| (range, SpanBox::new().bg(colour).radius(RADIUS_XS))),
         );
-    for range in covered {
+    for range in covered.into_iter().chain(runs.unwritten) {
         // What is covered is not handed out by copying either.
         out = out.uncopied(range);
     }

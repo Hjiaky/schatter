@@ -32,70 +32,133 @@ const MAX_DEPTH: usize = 8;
 
 const MARKS: [(&str, u8); 3] = [("**", b'b'), ("||", b's'), ("*", b'i')];
 
+/// Whitespace as the web client's `\s` reads it (JavaScript): Unicode's
+/// White_Space without U+0085, and U+FEFF. One class for marks, addresses
+/// and fences, so that both clients read a message the same way.
+fn space(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
+}
+
 fn is_space(c: Option<char>) -> bool {
-    c.is_none_or(char::is_whitespace)
+    c.is_none_or(space)
+}
+
+/// What could turn an address's text around or hide part of it: direction
+/// overrides, embeddings, isolates and marks, and what has no width.
+fn deceptive(c: char) -> bool {
+    matches!(c,
+        '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200B}'..='\u{200F}'
+        | '\u{2028}' | '\u{2029}' | '\u{2060}' | '\u{061C}' | '\u{FEFF}')
+}
+
+/// What ends an address: whitespace, what usually stands around one, and
+/// anything that could make its text say something else than where it
+/// leads (so `…/report\u{202E}fdp.exe` is no link past the override).
+fn ends_address(c: char) -> bool {
+    space(c) || matches!(c, '<' | '>' | '"' | '\'' | '`') || c.is_control() || deceptive(c)
+}
+
+/// The length of the scheme at the start of `text`, `http://` or
+/// `https://` in any case.
+fn scheme_at(text: &str) -> Option<usize> {
+    if text
+        .get(..8)
+        .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+    {
+        Some(8)
+    } else if text
+        .get(..7)
+        .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+    {
+        Some(7)
+    } else {
+        None
+    }
+}
+
+/// Whether the address `url` names a host the way a browser's URL parser
+/// takes one (the web client checks with `new URL`): not empty, none of the
+/// characters a host may not hold, a port of digits, brackets only around
+/// an IPv6 address.
+fn host_ok(url: &str, scheme: usize) -> bool {
+    let after = &url[scheme..];
+    let authority = &after[..after.find(['/', '?', '#', '\\']).unwrap_or(after.len())];
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let (host, port) = if let Some(rest) = host_port.strip_prefix('[') {
+        let Some((v6, port)) = rest.split_once(']') else {
+            return false;
+        };
+        if v6.is_empty()
+            || !v6
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.'))
+        {
+            return false;
+        }
+        (
+            v6,
+            port.strip_prefix(':').or((!port.is_empty()).then_some("x")),
+        )
+    } else {
+        match host_port.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (host_port, None),
+        }
+    };
+    !host.is_empty()
+        && !host.chars().any(|c| {
+            matches!(
+                c,
+                '[' | ']' | '^' | '|' | '%' | '<' | '>' | '\\' | '@' | '#' | '?' | '/'
+            ) || ends_address(c)
+        })
+        && port.is_none_or(|p| p.is_empty() || p.parse::<u16>().is_ok())
 }
 
 /// The length of a bare http(s) address at the start of `text`, before
 /// trailing punctuation, which is almost never part of it.
 fn url_at(text: &str) -> Option<usize> {
-    let lower = text.get(..8).map(str::to_ascii_lowercase);
-    let scheme = match lower.as_deref() {
-        Some(s) if s.starts_with("https://") => 8,
-        _ => match text.get(..7).map(str::to_ascii_lowercase).as_deref() {
-            Some("http://") => 7,
-            _ => return None,
-        },
-    };
-    let end = text[scheme..]
-        .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`'))
-        .map_or(text.len(), |at| scheme + at);
-    if end == scheme {
-        return None;
-    }
+    let scheme = scheme_at(text)?;
+    let end = url_span(text)?;
     let trimmed =
         text[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '*', '|']);
     // Nothing but a scheme and punctuation is no address.
-    (trimmed.len() > scheme).then_some(trimmed.len())
+    (trimmed.len() > scheme && host_ok(trimmed, scheme)).then_some(trimmed.len())
 }
 
 /// The full address at the start of `text`, whatever it ends with: taken
-/// whole before marks are looked for, so `*` in an address opens nothing.
+/// whole before marks are looked for, so `*` in an address opens nothing
+/// (also where it is no link, as on the web: `http://*****`).
 fn url_span(text: &str) -> Option<usize> {
-    url_at(text)?;
-    let lower = text.get(..8).map(str::to_ascii_lowercase);
-    let scheme = if lower.as_deref().is_some_and(|s| s.starts_with("https://")) {
-        8
-    } else {
-        7
-    };
-    Some(
-        text[scheme..]
-            .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`'))
-            .map_or(text.len(), |at| scheme + at),
-    )
+    let scheme = scheme_at(text)?;
+    let end = text[scheme..]
+        .find(ends_address)
+        .map_or(text.len(), |at| scheme + at);
+    (end > scheme).then_some(end)
+}
+
+/// Whether `i` starts a word of `text`: an address is one only there.
+fn at_word(text: &str, i: usize) -> bool {
+    text[..i]
+        .chars()
+        .next_back()
+        .is_none_or(|c| !c.is_alphanumeric() && c != '_')
 }
 
 /// Plain text with bare addresses made links.
 fn linked(text: &str, out: &mut Vec<Inline>) {
     let mut plain = 0;
     let mut i = 0;
-    let at_word = |i: usize| {
-        text[..i]
-            .chars()
-            .next_back()
-            .is_none_or(|c| !c.is_alphanumeric() && c != '_')
-    };
     while i < text.len() {
         let rest = &text[i..];
         if rest.starts_with(['h', 'H'])
-            && at_word(i)
+            && at_word(text, i)
             && let Some(len) = url_at(rest)
         {
             if i > plain {
                 out.push(Inline::Text(text[plain..i].to_owned()));
             }
-            out.push(Inline::Link(rest[..len].to_owned()));
+            out.push(Inline::Link(shown(&rest[..len])));
             i += len;
             plain = i;
             continue;
@@ -107,6 +170,144 @@ fn linked(text: &str, out: &mut Vec<Inline>) {
     }
 }
 
+/// Where the host of the address `url` is: after the scheme and any
+/// `user@`, up to a port, a path, a query or a fragment.
+fn host_range(url: &str) -> Option<std::ops::Range<usize>> {
+    let scheme = scheme_at(url)?;
+    let after = &url[scheme..];
+    let authority = &after[..after.find(['/', '?', '#', '\\']).unwrap_or(after.len())];
+    let start = scheme + authority.rfind('@').map_or(0, |at| at + 1);
+    let host_port = &url[start..scheme + authority.len()];
+    let len = if host_port.starts_with('[') {
+        host_port.find(']').map_or(host_port.len(), |at| at + 1)
+    } else {
+        host_port.find(':').unwrap_or(host_port.len())
+    };
+    Some(start..start + len)
+}
+
+/// The address as it is shown: a host of other than ASCII letters is
+/// shown as the browser is told it (`xn--…`), so that `аpple.com` with a
+/// Cyrillic `а` does not pass for `apple.com`.
+pub fn shown(url: &str) -> String {
+    let Some(range) = host_range(url) else {
+        return url.to_owned();
+    };
+    let host = &url[range.clone()];
+    if host.is_ascii() {
+        return url.to_owned();
+    }
+    let labels: Option<Vec<String>> = host
+        .split('.')
+        .map(|label| {
+            if label.is_ascii() {
+                Some(label.to_ascii_lowercase())
+            } else {
+                punycode(&label.to_lowercase()).map(|p| format!("xn--{p}"))
+            }
+        })
+        .collect();
+    match labels {
+        Some(labels) => format!(
+            "{}{}{}",
+            &url[..range.start],
+            labels.join("."),
+            &url[range.end..]
+        ),
+        None => url.to_owned(),
+    }
+}
+
+/// What a link opens: the address shown, with what may not stand in an
+/// address written as `%xx` (a browser does the same), so that the window
+/// does not refuse to open a link it drew.
+pub fn target(url: &str) -> String {
+    let path_from = host_range(url).map_or(url.len(), |r| r.end);
+    let bytes = url.as_bytes();
+    let mut out = String::with_capacity(url.len());
+    for (i, c) in url.char_indices() {
+        let hex = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_hexdigit);
+        match c {
+            '\\' | '^' | '{' | '|' | '}' => out.push_str(&format!("%{:02X}", c as u32)),
+            '[' | ']' if i >= path_from => out.push_str(&format!("%{:02X}", c as u32)),
+            '%' if !(hex(i + 1) && hex(i + 2)) || url.get(i + 1..i + 3) == Some("00") => {
+                out.push_str("%25")
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A label in Punycode (RFC 3492), without the `xn--`; `None` past what
+/// its arithmetic holds.
+fn punycode(label: &str) -> Option<String> {
+    const BASE: u32 = 36;
+    const T_MIN: u32 = 1;
+    const T_MAX: u32 = 26;
+    fn adapt(delta: u32, points: u32, first: bool) -> u32 {
+        let mut delta = if first { delta / 700 } else { delta / 2 };
+        delta += delta / points;
+        let mut k = 0;
+        while delta > ((BASE - T_MIN) * T_MAX) / 2 {
+            delta /= BASE - T_MIN;
+            k += BASE;
+        }
+        k + (BASE - T_MIN + 1) * delta / (delta + 38)
+    }
+    let digit = |d: u32| {
+        char::from(if d < 26 {
+            b'a' + d as u8
+        } else {
+            b'0' + (d - 26) as u8
+        })
+    };
+    let points: Vec<u32> = label.chars().map(u32::from).collect();
+    let mut out: String = label.chars().filter(char::is_ascii).collect();
+    let basic = out.len() as u32;
+    let mut handled = basic;
+    if basic > 0 {
+        out.push('-');
+    }
+    let (mut n, mut delta, mut bias) = (128u32, 0u32, 72u32);
+    while (handled as usize) < points.len() {
+        let m = points.iter().copied().filter(|&c| c >= n).min()?;
+        delta = delta.checked_add((m - n).checked_mul(handled + 1)?)?;
+        n = m;
+        for &c in &points {
+            if c < n {
+                delta = delta.checked_add(1)?;
+            }
+            if c == n {
+                let mut q = delta;
+                let mut k = BASE;
+                loop {
+                    let t = if k <= bias {
+                        T_MIN
+                    } else if k >= bias + T_MAX {
+                        T_MAX
+                    } else {
+                        k - bias
+                    };
+                    if q < t {
+                        break;
+                    }
+                    out.push(digit(t + (q - t) % (BASE - t)));
+                    q = (q - t) / (BASE - t);
+                    k += BASE;
+                }
+                out.push(digit(q));
+                bias = adapt(delta, handled + 1, handled == basic);
+                delta = 0;
+                handled += 1;
+            }
+        }
+        delta = delta.checked_add(1)?;
+        n = n.checked_add(1)?;
+    }
+    Some(out)
+}
+
 /// `<@` and 64 lowercase hex digits and `>`.
 fn mention_at(text: &str) -> Option<&str> {
     let id = text.strip_prefix("<@")?.get(..64)?;
@@ -114,26 +315,35 @@ fn mention_at(text: &str) -> Option<&str> {
     (ok && text.get(66..67) == Some(">")).then_some(id)
 }
 
+/// What looking for the end of a span found.
+enum Closing {
+    /// The mark does not hug the text after it: it opens nothing.
+    Loose,
+    At(usize),
+    /// Nothing to the end of the text closes it.
+    Never,
+}
+
 /// Where the span opened by `mark` at `from` closes.
-fn closing(text: &str, mark: &str, from: usize) -> Option<usize> {
+fn closing(text: &str, mark: &str, from: usize) -> Closing {
     let inner = from + mark.len();
     // An opening mark hugs the text it opens: `2 * 3` opens nothing.
     if is_space(text[inner..].chars().next()) {
-        return None;
+        return Closing::Loose;
     }
     let first = inner + text[inner..].chars().next().map_or(1, char::len_utf8);
     let mut search = first;
     while let Some(found) = text.get(search..).and_then(|s| s.find(mark)) {
         let at = search + found;
         if !is_space(text[..at].chars().next_back()) {
-            return Some(at);
+            return Closing::At(at);
         }
         search = at + 1;
         while !text.is_char_boundary(search) {
             search += 1;
         }
     }
-    None
+    Closing::Never
 }
 
 pub fn parse_inline(text: &str) -> Vec<Inline> {
@@ -144,6 +354,11 @@ fn inline(text: &str, depth: usize) -> Vec<Inline> {
     let mut out = Vec::new();
     let mut plain = 0;
     let mut i = 0;
+    // A mark that found no end once finds none later either: what could
+    // close a later one could have closed it. So the text is searched to
+    // its end once per mark, not once per opening (which made `*a *a *a …`
+    // quadratic).
+    let mut never = [false; MARKS.len()];
     let flush = |to: usize, plain: usize, out: &mut Vec<Inline>| {
         if to > plain {
             linked(&text[plain..to], out);
@@ -152,6 +367,7 @@ fn inline(text: &str, depth: usize) -> Vec<Inline> {
     while i < text.len() {
         let rest = &text[i..];
         if rest.starts_with(['h', 'H'])
+            && at_word(text, i)
             && let Some(len) = url_span(rest)
         {
             i += len;
@@ -175,12 +391,26 @@ fn inline(text: &str, depth: usize) -> Vec<Inline> {
             continue;
         }
         let mark = if depth < MAX_DEPTH {
-            MARKS.iter().find(|(m, _)| rest.starts_with(m))
+            MARKS
+                .iter()
+                .enumerate()
+                .find(|(_, (m, _))| rest.starts_with(m))
         } else {
             None
         };
-        if let Some((m, kind)) = mark
-            && let Some(end) = closing(text, m, i)
+        let end = match mark {
+            Some((n, (m, _))) if !never[n] => match closing(text, m, i) {
+                Closing::At(end) => Some(end),
+                Closing::Loose => None,
+                Closing::Never => {
+                    never[n] = true;
+                    None
+                }
+            },
+            _ => None,
+        };
+        if let Some((_, (m, kind))) = mark
+            && let Some(end) = end
         {
             flush(i, plain, &mut out);
             let inner = inline(&text[i + m.len()..end], depth + 1);
@@ -194,7 +424,7 @@ fn inline(text: &str, depth: usize) -> Vec<Inline> {
             continue;
         }
         i += match mark {
-            Some((m, _)) => m.len(),
+            Some((_, (m, _))) => m.len(),
             None => rest.chars().next().map_or(1, char::len_utf8),
         };
     }
@@ -226,11 +456,17 @@ pub fn parse(content: &str) -> Vec<Block> {
             run.clear();
         }
     };
+    // The lines that close a fence, found once: each opening takes the
+    // first after it, not a search to the end (quadratic for fences that
+    // never close).
+    let closers: Vec<usize> = (0..lines.len())
+        .filter(|&j| lines[j].trim_end_matches(space) == "```")
+        .collect();
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i];
         if line.starts_with("```")
-            && let Some(end) = (i + 1..lines.len()).find(|&j| lines[j].trim_end() == "```")
+            && let Some(&end) = closers.get(closers.partition_point(|&j| j <= i))
         {
             flush(&mut run, quoting, &mut blocks);
             // The rest of the opening line names a language; it is not shown.
@@ -257,6 +493,11 @@ pub fn parse(content: &str) -> Vec<Block> {
 /// The text of a message without its marks, on one line, for previews and
 /// notifications. Spoilers stay hidden.
 pub fn plain(content: &str, name_of: &dyn Fn(&str) -> String) -> String {
+    plain_of(&parse(content), name_of)
+}
+
+/// As [`plain`], of what was parsed already.
+pub fn plain_of(blocks: &[Block], name_of: &dyn Fn(&str) -> String) -> String {
     fn flat(nodes: &[Inline], name_of: &dyn Fn(&str) -> String, out: &mut String) {
         for n in nodes {
             match n {
@@ -271,13 +512,13 @@ pub fn plain(content: &str, name_of: &dyn Fn(&str) -> String) -> String {
         }
     }
     let mut out = String::new();
-    for b in parse(content) {
+    for b in blocks {
         if !out.is_empty() {
             out.push(' ');
         }
         match b {
-            Block::Pre(t) => out.push_str(&t),
-            Block::Paragraph(c) | Block::Quote(c) => flat(&c, name_of, &mut out),
+            Block::Pre(t) => out.push_str(t),
+            Block::Paragraph(c) | Block::Quote(c) => flat(c, name_of, &mut out),
         }
     }
     out.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -399,5 +640,167 @@ mod tests {
         let _ = parse(&"*a ".repeat(20_000));
         let _ = parse(&"**a ||b `".repeat(5_000));
         assert!(started.elapsed().as_secs() < 5);
+    }
+
+    // fix-09: R15-3, R23-1, R23-4, the parse is linear.
+
+    /// The shapes that were quadratic, at the most that is read
+    /// (`MAX_TEXT`): each a few milliseconds, where they were a tenth of a
+    /// second built for release (and seconds as tests are built).
+    #[test]
+    fn marks_and_fences_that_never_close_cost_what_their_length_does() {
+        let nested = "*a **b ||c ".repeat(1) + &"*a ".repeat(3_330);
+        let shapes = [
+            "*a ".repeat(3_333),
+            "**a ".repeat(2_500),
+            "||a ".repeat(2_500),
+            "*a\n".repeat(3_333),
+            "```x\n".repeat(2_000),
+            nested,
+        ];
+        for shape in &shapes {
+            assert!(shape.chars().count() <= MAX_TEXT + 10);
+            // The fastest of three, so that a busy machine does not decide.
+            let took = (0..3)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    let _ = parse(shape);
+                    started.elapsed()
+                })
+                .min()
+                .unwrap();
+            assert!(
+                took < std::time::Duration::from_millis(60),
+                "{:?}…: {took:?}",
+                &shape[..12]
+            );
+        }
+        // What was read before is read the same.
+        assert_eq!(
+            parse_inline("*a *b* c*"),
+            vec![Italic(vec![text("a *b")]), text(" c*")]
+        );
+        assert_eq!(
+            parse_inline("*a *b *c d*"),
+            vec![Italic(vec![text("a *b *c d")])]
+        );
+        assert_eq!(parse("```x\n```y\nz\n```"), vec![Pre("```y\nz".into())]);
+        assert_eq!(
+            parse("```a\n```\n```b\nc"),
+            vec![Pre(String::new()), Paragraph(vec![text("```b\nc")])]
+        );
+    }
+
+    // fix-09: R15-8, R15-11, R23-3, R23-5..8, links.
+
+    /// What Rune's `open_url` refuses (`rune/src/open_url.rs`,
+    /// `check_link`), as far as the characters of an address go.
+    fn rune_refuses(url: &str) -> bool {
+        let tail_from = host_range(url).map_or(url.len(), |r| r.end);
+        let bytes = url.as_bytes();
+        url.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '\\' | '"' | '<' | '>' | '`' | '^' | '{' | '|' | '}')
+        }) || url[tail_from..].contains(['[', ']'])
+            || bytes.iter().enumerate().any(|(i, &b)| {
+                b == b'%'
+                    && !(bytes.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
+                        && bytes.get(i + 2).is_some_and(u8::is_ascii_hexdigit)
+                        && url.get(i + 1..i + 3) != Some("00"))
+            })
+    }
+
+    fn links(text: &str) -> Vec<String> {
+        fn walk(nodes: &[Inline], out: &mut Vec<String>) {
+            for n in nodes {
+                match n {
+                    Link(l) => out.push(l.clone()),
+                    Bold(c) | Italic(c) | Spoiler(c) => walk(c, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&parse_inline(text), &mut out);
+        out
+    }
+
+    #[test]
+    fn every_link_drawn_can_be_opened() {
+        for address in [
+            "https://example.org/{id}",
+            "https://x.org/a|b",
+            "https://x.org/a^b\\c",
+            "https://x.org/[1]",
+            "https://x.org/100%",
+            "https://x.org/a%00b",
+            "https://x.org/%41",
+        ] {
+            let found = links(address);
+            assert_eq!(found.len(), 1, "{address}: {found:?}");
+            let opened = target(&found[0]);
+            assert!(!rune_refuses(&opened), "{address} opens as {opened}");
+        }
+        assert_eq!(target("https://x.org/a|b"), "https://x.org/a%7Cb");
+        assert_eq!(target("https://x.org/%41"), "https://x.org/%41");
+    }
+
+    #[test]
+    fn a_link_cannot_be_turned_around_nor_pass_for_another_host() {
+        // An override inside an address ends it: what follows is text.
+        assert_eq!(
+            parse_inline("https://evil.example/report\u{202E}fdp.exe"),
+            vec![
+                Link("https://evil.example/report".into()),
+                text("\u{202E}fdp.exe")
+            ]
+        );
+        // One before it is text, and the link holds none.
+        let found = links("\u{202E}https://evil.example/moc.knab.www//:sptth");
+        assert_eq!(found, vec!["https://evil.example/moc.knab.www//:sptth"]);
+        for c in ['\u{2067}', '\u{200F}', '\u{2066}', '\u{200B}', '\u{FEFF}'] {
+            for l in links(&format!("a{c}https://x.org/a{c}b{c}")) {
+                assert!(!l.contains(c), "{l:?}");
+            }
+        }
+        // A host with an override, or none at all, is no link (as `new URL`).
+        assert!(links("http://\u{202E}x").is_empty());
+        assert!(links("http://[").is_empty());
+        assert!(links("http://x:port").is_empty());
+        // A host of other letters than ASCII is shown as the browser is told.
+        assert_eq!(
+            links("https://\u{0430}pple.com/x"),
+            vec!["https://xn--pple-43d.com/x"]
+        );
+        assert_eq!(
+            links("http://Bücher.example:8080/"),
+            vec!["http://xn--bcher-kva.example:8080/"]
+        );
+        assert_eq!(
+            links("https://u@münchen.de"),
+            vec!["https://u@xn--mnchen-3ya.de"]
+        );
+        assert_eq!(
+            links("https://example.org/ä"),
+            vec!["https://example.org/ä"]
+        );
+    }
+
+    #[test]
+    fn links_are_found_as_the_web_client_finds_them() {
+        // R23-7: U+FEFF is whitespace, U+0085 is not (JavaScript's `\s`).
+        assert_eq!(links("http://x\u{FEFF}"), vec!["http://x"]);
+        assert_eq!(
+            parse_inline("*a\u{85}*"),
+            vec![Italic(vec![text("a\u{85}")])]
+        );
+        // R23-8: an address is skipped whole at the start of a word, also
+        // where it is no link; elsewhere its marks count.
+        assert_eq!(parse_inline("http://*****"), vec![text("http://*****")]);
+        assert_eq!(
+            parse_inline("nhttp://x*|*"),
+            vec![text("nhttp://x"), Italic(vec![text("|")])]
+        );
     }
 }
