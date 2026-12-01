@@ -1471,6 +1471,38 @@ mod fix07 {
         assert_eq!(state.log("c11").unwrap().messages.last().unwrap().seq, 259);
     }
 
+    /// Read backwards past the budget, a log lets the newest go, and says
+    /// so, as it does past `MAX_LOG`.
+    #[test]
+    fn a_log_read_backwards_lets_the_newest_go_and_says_so() {
+        let mut state = state(1, 0);
+        let page = |from: i64, more: bool| {
+            let messages: Vec<Value> = (from..from + 50)
+                .map(|seq| {
+                    let mut m = message("c0", seq);
+                    m["content"] = json!("x".repeat(MAX_CONTENT));
+                    m["meta"] = json!("y".repeat(MAX_META));
+                    m
+                })
+                .collect();
+            parse(
+                json!({"t": "history", "channel": "c0", "messages": messages,
+                         "more": more}),
+            )
+        };
+        state.apply(&page(1000, true));
+        let mut from = 1000;
+        while from > 500 {
+            from -= 50;
+            state.apply(&page(from, true));
+        }
+        let log = state.log("c0").unwrap();
+        assert!(held(&state, "c0") <= MAX_LOG_BYTES);
+        assert_eq!(log.messages[0].seq, 500, "what was asked for is kept");
+        assert!(log.messages.last().unwrap().seq < 1049);
+        assert!(log.more_after, "the log does not say the newest went");
+    }
+
     #[test]
     fn members_and_voice_have_an_end_in_bytes() {
         let mut state = state(0, 0);

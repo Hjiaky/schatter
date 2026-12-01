@@ -455,7 +455,7 @@ impl State {
                     } else if trim(log) || cut {
                         log.more_before = true;
                     }
-                    self.settle(channel);
+                    self.settle_back(channel, Some(went_back));
                     changed.messages = true;
                 }
             }
@@ -571,14 +571,20 @@ impl State {
     /// the largest of the others past all of them (of this one only when
     /// there is no other). A log that lets messages go says so.
     fn settle(&mut self, channel: &str) {
+        self.settle_back(channel, None);
+    }
+
+    /// The same, with whether the log is being read backwards (a page
+    /// from further back came): then its newest go, as with `trim_newest`,
+    /// so that what was asked for is kept. `None`: as the log says.
+    fn settle_back(&mut self, channel: &str, back: Option<bool>) {
         let Some(log) = self.logs.get_mut(channel) else {
             return;
         };
         log.bytes = log.messages.iter().map(weigh).sum();
         if log.bytes > MAX_LOG_BYTES {
-            let (went_back, over) = (log.more_after, log.bytes - MAX_LOG_BYTES);
-            // A log that has let its newest go is being read backwards:
-            // keep what was asked for, as `trim_newest` does.
+            let went_back = back.unwrap_or(log.more_after);
+            let over = log.bytes - MAX_LOG_BYTES;
             if went_back {
                 let mut freed = 0;
                 while freed < over
@@ -587,6 +593,7 @@ impl State {
                     freed += weigh(&m);
                 }
                 log.bytes -= freed;
+                log.more_after = true;
             } else {
                 drop_oldest(log, over);
             }
