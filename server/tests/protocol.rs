@@ -9821,3 +9821,42 @@ async fn a_timeout_written_elsewhere_ends_the_seat_too() {
     assert_eq!(mia.error().await.0, "timed_out");
     owner.seated(T1, &[&o]).await;
 }
+
+/// R02-4: the answer to `reactions_get` has an end, however many reacted:
+/// the oldest `MAX_REACTIONS_LISTED` and `more`. Fewer go out as before.
+#[tokio::test]
+async fn the_reactions_of_a_message_have_an_end() {
+    let (server, mut owner, ready, _) = server_with(&[]).await;
+    let text = channel_id(&ready, "text");
+    let id = "reacted000000000";
+    owner.say(&text, id, "react to me").await;
+    owner.recv_t("message").await;
+    owner.send(json!({"t": "reactions_get", "id": id})).await;
+    let none = owner.recv_t("reactions").await;
+    assert_eq!(none["items"], json!([]));
+    assert!(none.get("more").is_none(), "{none}");
+
+    let most = schatter_server::proto::MAX_REACTIONS_LISTED;
+    {
+        let mut conn = database(&server);
+        let tx = conn.transaction().unwrap();
+        for n in 0..most + 700 {
+            for emoji in ["a", "b"] {
+                tx.execute(
+                    "INSERT INTO reactions (msg_id, user, emoji, ts, sig) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![id, format!("{n:064x}"), emoji, n as i64, "ab".repeat(64)],
+                )
+                .unwrap();
+            }
+        }
+        tx.commit().unwrap();
+    }
+    owner.send(json!({"t": "reactions_get", "id": id})).await;
+    let some = owner.recv_t("reactions").await;
+    let items = some["items"].as_array().unwrap();
+    assert_eq!(items.len(), most);
+    assert_eq!(some["more"], true);
+    // The oldest first.
+    assert_eq!(items[0]["ts"], 0);
+    assert_eq!(items[most - 1]["ts"], (most / 2 - 1) as i64);
+}

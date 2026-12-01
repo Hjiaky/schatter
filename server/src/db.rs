@@ -1758,10 +1758,20 @@ impl Db {
 
     /// Every reaction to a message with its signature, oldest first.
     pub fn reactions(&self, msg_id: &str) -> Result<Vec<Reaction>> {
+        Ok(self.reactions_upto(msg_id, usize::MAX)?.0)
+    }
+
+    /// The first `most` reactions to a message, oldest first, and whether
+    /// there are more (fix-05, R02-4): an answer has an end, whoever
+    /// reacted.
+    pub fn reactions_upto(&self, msg_id: &str, most: usize) -> Result<(Vec<Reaction>, bool)> {
         let conn = self.conn();
-        let mut stmt = conn
-            .prepare("SELECT user, emoji, ts, sig FROM reactions WHERE msg_id = ?1 ORDER BY ts")?;
-        let rows = stmt.query_map([msg_id], |r| {
+        let mut stmt = conn.prepare_cached(
+            "SELECT user, emoji, ts, sig FROM reactions WHERE msg_id = ?1
+             ORDER BY ts, user, emoji LIMIT ?2",
+        )?;
+        let limit = i64::try_from(most).unwrap_or(i64::MAX).saturating_add(1);
+        let rows = stmt.query_map(params![msg_id, limit], |r| {
             Ok(Reaction {
                 user: r.get(0)?,
                 emoji: r.get(1)?,
@@ -1769,7 +1779,10 @@ impl Db {
                 sig: r.get(3)?,
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut items: Vec<Reaction> = rows.collect::<rusqlite::Result<_>>()?;
+        let more = items.len() > most;
+        items.truncate(most);
+        Ok((items, more))
     }
 
     /// Returns the hashes of the blobs to unlink once this is committed.

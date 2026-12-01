@@ -1344,8 +1344,8 @@ impl Conn {
                 // A message one may not see is refused like one that is not there.
                 self.channel(&me, &message.channel, ChannelKind::Text, Perm::View)
                     .map_err(|_| Reject::not_found("Message"))?;
-                let items = app.db.reactions(&id)?;
-                app.send_to(self.session, &ServerMsg::Reactions { id, items });
+                let (items, more) = app.db.reactions_upto(&id, MAX_REACTIONS_LISTED)?;
+                app.send_to(self.session, &ServerMsg::Reactions { id, items, more });
                 Ok(())
             }
 

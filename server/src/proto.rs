@@ -110,6 +110,11 @@ pub const ROW_COST: usize = 250;
 /// one frame, which has to stay far below what a connection may have queued.
 pub const MAX_LIST: usize = 1000;
 
+/// Reactions in one answer to `reactions_get` (fix-05, R02-4). Each takes
+/// about 260 bytes, so the answer stays far below what a connection may
+/// have queued, however many reacted.
+pub const MAX_REACTIONS_LISTED: usize = 1000;
+
 /// Longest timeout a moderator can give, in milliseconds.
 pub const MAX_TIMEOUT_MS: i64 = 28 * 24 * 3600 * 1000;
 /// How far past that the end of a timeout may lie: it is named by the
@@ -1289,6 +1294,11 @@ pub enum ServerMsg {
     Reactions {
         id: String,
         items: Vec<Reaction>,
+        /// There are more than [`MAX_REACTIONS_LISTED`], the oldest of
+        /// which are `items` (fix-05, R02-4). Left out when false, as
+        /// before it existed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        more: bool,
     },
     /// A conversation exists: the answer to `dm_open`, and what the other
     /// side is told with the first message.
