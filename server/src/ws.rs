@@ -681,7 +681,21 @@ impl Conn {
             .db
             .file(file)?
             .ok_or_else(|| Reject::not_found("File"))?;
-        self.files_channel(me, &entry.channel)?;
+        // A file in a channel one may not see is refused like one that is
+        // not there (fix-05, R07-4); one that one sees and may not manage
+        // is forbidden.
+        if let Err(refused) = self.files_channel(me, &entry.channel) {
+            let sees = self
+                .app
+                .db
+                .channel(&entry.channel)?
+                .is_some_and(|c| self.app.can(me, Perm::View, &c));
+            return Err(if sees {
+                refused
+            } else {
+                Reject::not_found("File")
+            });
+        }
         if entry.uploader != me.id {
             let role = self
                 .app

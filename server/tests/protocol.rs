@@ -9860,3 +9860,48 @@ async fn the_reactions_of_a_message_have_an_end() {
     assert_eq!(items[0]["ts"], 0);
     assert_eq!(items[most - 1]["ts"], (most / 2 - 1) as i64);
 }
+
+/// R07-4: `file_move` and `file_delete` of a file in a channel one may not
+/// see are refused in the same words as for a file that is not there. One
+/// that one sees and may not manage stays `forbidden`.
+#[tokio::test]
+async fn a_file_in_a_channel_one_cannot_see_is_not_there() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    owner
+        .acted(json!({"k": "channel_create", "name": "staff", "kind": "text", "view": ["r:admin"]}))
+        .await;
+    let staff = owner
+        .resynced(|r| channel_named(r, "staff").is_some())
+        .await;
+    let staff = channel_named(&staff, "staff").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut ids = Vec::new();
+    for (channel, msg) in [(&staff, "hiddenfile000001"), (&text, "seenfile00000001")] {
+        let h = owner.upload(&server, channel, &blob(1000)).await;
+        let sent = owner
+            .send_meta(channel, msg, "", &file_meta(&h, 1000))
+            .await;
+        assert_eq!(sent["t"], "message", "{sent}");
+        owner
+            .send(json!({"t": "files_list", "channel": channel}))
+            .await;
+        let list = owner.recv_t("files").await;
+        ids.push(list["entries"][0]["id"].as_str().unwrap().to_owned());
+    }
+    let (hidden, seen) = (&ids[0], &ids[1]);
+    let absent = "f".repeat(32);
+    for act in [
+        |f: &str| json!({"k": "file_delete", "file": f, "name": "/a.bin"}),
+        |f: &str| json!({"k": "file_move", "file": f, "from": "/a.bin", "folder": "/x", "name": "a.bin"}),
+    ] {
+        let not_there = mia.refused(act(&absent)).await;
+        let not_seen = mia.refused(act(hidden)).await;
+        assert_eq!(not_seen, not_there);
+        assert_eq!(not_there, "not_found");
+        assert_eq!(mia.refused(act(seen)).await, "forbidden");
+    }
+}
