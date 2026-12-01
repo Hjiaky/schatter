@@ -290,7 +290,20 @@ is sent is unchanged.
 
 ## Check results
 
-See the summary sent to the coordinator, and the end of this file.
+All checks were run on this branch, on Linux with Xvfb, openbox and
+lavapipe.
+
+| Check | Result |
+|---|---|
+| `native`: `cargo fmt --all` | clean |
+| `native`: `cargo clippy --workspace --all-targets` | no warnings |
+| `native`: `cargo test --workspace` | all pass. `share_target` says "not run" without a display; under `xvfb-run` its 2 tests pass |
+| `native/e2e.sh` | passes (e2e.rs, then look.rs, which includes "a game from the button") |
+| `native/interop.sh` | 24 passed, 0 failed, 0 skipped |
+| `node e2e/smoke.mjs` | passes (107 steps; it failed on `main` at `member-${gusId}`) |
+| `node e2e/older.mjs` | passes (13 steps) |
+| root `cargo`, `pnpm --dir client check/test` | not run: nothing under `server/`, `core/`, `proto/` or `client/` changed. The client and server were built for the e2e runs |
+| `capture_windows.rs` for Windows | not compiled: no Windows target or MinGW here |
 
 ## Doc changes needed
 
