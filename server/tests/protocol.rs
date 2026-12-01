@@ -3068,10 +3068,9 @@ async fn a_message_carries_files() {
     let not_pic = mia.upload(&server, &text, &blob(500)).await;
     let meta = json!({"files": [{"h": mine, "n": "a", "s": 3000, "m": "x/y", "t": not_pic}]});
     let err = mia.send_meta(&text, "notpicnotpicnotp01", "x", &meta).await;
-    assert_eq!(
-        err["message"], "A thumbnail is a picture of at most 64 KB.",
-        "{err}"
-    );
+    let refusal =
+        "A thumbnail is a PNG, JPEG, GIF or WebP of at most 64 KB and 1024 pixels a side.";
+    assert_eq!(err["message"], refusal, "{err}");
     // Neither refusal used up the upload.
     let small = png(8, 8);
     let thumb = mia.upload(&server, &text, &small).await;
@@ -3083,6 +3082,38 @@ async fn a_message_carries_files() {
         .send_meta(&text, "again0again0again1", "x", &file_meta(&mine, 3000))
         .await;
     assert_eq!(err["t"], "error", "{err}");
+}
+
+/// Everyone who sees a message is shown its thumbnail unasked, and 64 kB
+/// can say they unpack into a picture of any size. A thumbnail is held to
+/// the size it states, and one that states none is no thumbnail.
+#[tokio::test]
+async fn a_thumbnail_is_small_in_pixels_too() {
+    let (server, _owner, ready, mut others) = server_with(&["Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mia = others.pop().unwrap();
+    let refusal =
+        "A thumbnail is a PNG, JPEG, GIF or WebP of at most 64 KB and 1024 pixels a side.";
+    let mut unsized_webp = b"RIFF\x40\0\0\0WEBPVP8 \x34\0\0\0".to_vec();
+    unsized_webp.resize(72, 0);
+    let file = blob(3000);
+    let mine = mia.upload(&server, &text, &file).await;
+    for (n, thumb) in [png(20_000, 20_000), png(1025, 8), unsized_webp]
+        .iter()
+        .enumerate()
+    {
+        let t = mia.upload(&server, &text, thumb).await;
+        let meta = json!({"files": [{"h": mine, "n": "a", "s": 3000, "m": "x/y", "t": t}]});
+        let err = mia
+            .send_meta(&text, &format!("toolargethumbnai{n:02}"), "x", &meta)
+            .await;
+        assert_eq!(err["message"], refusal, "{err}");
+    }
+    // One of the largest size there may be is taken.
+    let t = mia.upload(&server, &text, &png(1024, 1024)).await;
+    let meta = json!({"files": [{"h": mine, "n": "a", "s": 3000, "m": "x/y", "t": t}]});
+    let ok = mia.send_meta(&text, "largestthumbnail01", "x", &meta).await;
+    assert_eq!(ok["t"], "message", "{ok}");
 }
 
 #[tokio::test]
@@ -7249,6 +7280,35 @@ async fn ephemeral_files_pass_through_in_pieces() {
     assert_eq!(tmp, 0);
 }
 
+/// What goes out for a file was paid for by the size it was said to have.
+/// In pieces of a byte each, a small file would be a frame to everyone for
+/// every byte: a piece is whole unless it ends its file.
+#[tokio::test]
+async fn a_file_does_not_go_out_a_byte_at_a_time() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mia = others.pop().unwrap();
+    let big = blob(PIECE + 1000);
+    let id = owner.eph(&text, "", Some(&eph_meta(&[&big]))).await;
+    owner.recv_t("eph_sent").await;
+    mia.recv_t("eph").await;
+
+    for short in [1, 2, PIECE - 1] {
+        owner.piece(&id, 0, 0, &big[..short]).await;
+        assert_eq!(owner.error_code().await, "bad_request");
+    }
+    mia.expect_no("eph_piece").await;
+    // Refused, not counted: the file is where it was, and goes on whole.
+    owner.piece(&id, 0, 0, &big[..PIECE]).await;
+    owner.acked(&id).await;
+    owner.piece(&id, 0, PIECE, &big[PIECE..PIECE + 1]).await;
+    assert_eq!(owner.error_code().await, "bad_request");
+    owner.piece(&id, 0, PIECE, &big[PIECE..]).await;
+    owner.acked(&id).await;
+    assert_eq!(mia.recv_t("eph_piece").await["at"], 0);
+    assert_eq!(mia.recv_t("eph_piece").await["at"], PIECE);
+}
+
 #[tokio::test]
 async fn ephemeral_messages_refuse_what_is_wrong() {
     let (_server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
@@ -9632,4 +9692,159 @@ async fn time_in_voice_is_counted_by_the_server_for_members_only() {
     assert_eq!(told["cases"]["n"], held + 1);
     assert_eq!(told["cases"]["today"], 1);
     mo.expect_no("cases").await;
+}
+
+impl Client {
+    /// Reads until nothing has come for a short while.
+    async fn quiet(&mut self) {
+        while tokio::time::timeout(Duration::from_millis(150), self.recv())
+            .await
+            .is_ok()
+        {}
+    }
+}
+
+/// A request that changes nothing is not passed on and not logged: asking
+/// again and again for what is so already must cost the others nothing.
+#[tokio::test]
+async fn what_is_so_already_is_not_said_again() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let general = channel_id(&ready, "text");
+    let entries = |frame: &Value| frame["entries"].as_array().unwrap().len();
+    // What was said while people came in is behind them.
+    for client in [&mut owner, &mut mia, &mut max] {
+        client.quiet().await;
+    }
+
+    // A name and a picture.
+    mia.send(json!({"t": "set_name", "name": "Mia"})).await;
+    mia.send(json!({"t": "set_avatar"})).await;
+    max.expect_no("member").await;
+    let picture = b64(&png(64, 64));
+    mia.send(json!({"t": "set_avatar", "data": picture})).await;
+    assert_eq!(max.recv_t("member").await["member"]["id"], mia.id);
+    owner.recv_t("member").await;
+    for _ in 0..3 {
+        mia.send(json!({"t": "set_avatar", "data": picture})).await;
+    }
+    max.expect_no("member").await;
+
+    // The server's picture.
+    owner.send(json!({"t": "set_icon", "data": picture})).await;
+    max.recv_t("server").await;
+    owner.send(json!({"t": "set_icon", "data": picture})).await;
+    max.expect_no("server").await;
+
+    // A group as it is, a list as it stands, a timeout to the same time:
+    // confirmed to whoever asked, and nothing else.
+    owner
+        .acted(json!({"k": "group_create", "name": "crew"}))
+        .await;
+    let group = owner
+        .resynced(|r| !r["groups"].as_array().unwrap().is_empty())
+        .await["groups"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    max.resynced(|r| !r["groups"].as_array().unwrap().is_empty())
+        .await;
+    let list = json!([format!("g:{group}"), format!("u:{}", mia.id)]);
+    owner
+        .acted(json!({"k": "acl_set", "channel": general, "perm": "send", "subjects": list}))
+        .await;
+    max.recv_t("ready").await;
+    let until = now_ms() + 3_600_000;
+    owner
+        .acted(json!({"k": "timeout", "user": max.id, "until": until}))
+        .await;
+    max.recv_t("member").await;
+    owner.send(json!({"t": "audit_get"})).await;
+    let before = entries(&owner.recv_t("audit").await);
+    for client in [&mut owner, &mut mia, &mut max] {
+        client.quiet().await;
+    }
+
+    for _ in 0..3 {
+        owner
+            .acted(json!({"k": "group_update", "id": group, "name": "crew"}))
+            .await;
+        owner.acted(json!({"k": "group_update", "id": group})).await;
+        // The same list in another order, a subject twice.
+        owner
+            .acted(
+                json!({"k": "acl_set", "channel": general, "perm": "send", "subjects":
+                [format!("u:{}", mia.id), format!("g:{group}"), format!("g:{group}")]}),
+            )
+            .await;
+        owner
+            .acted(json!({"k": "acl_set", "channel": general, "perm": "view", "subjects": null}))
+            .await;
+        owner
+            .acted(json!({"k": "timeout", "user": max.id, "until": until}))
+            .await;
+    }
+    max.expect_no("ready").await;
+    mia.expect_no("member").await;
+    owner.send(json!({"t": "audit_get"})).await;
+    assert_eq!(entries(&owner.recv_t("audit").await), before);
+
+    // What does change is still said.
+    owner
+        .acted(json!({"k": "group_update", "id": group, "name": "team"}))
+        .await;
+    max.resynced(|r| r["groups"][0]["name"] == "team").await;
+}
+
+/// Leaving is free, so that nobody is held on a server, and each leaving
+/// and coming back is told to everyone and written into the audit log for
+/// good. So being let in, by a key that is no member, has a budget of its
+/// own: going in and out is not a way to write into that log all day.
+#[tokio::test]
+async fn going_in_and_out_has_an_end() {
+    let server = start(&[]).await;
+    let (mut owner, _) = Client::connect(
+        &server,
+        new_key(),
+        Join {
+            name: "Olivia",
+            claim: Some(&server.claim),
+            ..Default::default()
+        },
+    )
+    .await;
+    let code = owner.invite().await;
+    let key = new_key();
+    let join = |invite| Join {
+        name: "Gus",
+        invite,
+        ..Default::default()
+    };
+    // In three times, out three times.
+    for _ in 0..3 {
+        let (mut gus, verdict) = Client::connect(&server, key.clone(), join(Some(&code))).await;
+        assert_eq!(verdict["t"], "ready", "{verdict}");
+        gus.acted(json!({"k": "leave"})).await;
+    }
+    // A fourth time is too often; and what is wrong with an attempt for
+    // another reason is still what is said about it.
+    let (_, verdict) = Client::connect(&server, key.clone(), join(Some(&code))).await;
+    assert_eq!(verdict["code"], "rate_limited", "{verdict}");
+    let (_, verdict) = Client::connect(&server, key.clone(), join(None)).await;
+    assert_eq!(verdict["code"], "invite_required", "{verdict}");
+    // The invite was not used up by being turned away, and someone else
+    // comes in on it.
+    let (_, verdict) = Client::connect(&server, new_key(), join(Some(&code))).await;
+    assert_eq!(verdict["t"], "ready", "{verdict}");
+    // The log has their three leavings and no more.
+    owner.send(json!({"t": "audit_get"})).await;
+    let audit = owner.recv_t("audit").await;
+    let left = audit["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["act"].as_str().unwrap().contains("\"leave\""))
+        .count();
+    assert_eq!(left, 3);
 }
