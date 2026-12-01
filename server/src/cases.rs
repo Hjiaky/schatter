@@ -5,8 +5,8 @@
 //!
 //! - **Who earns.** Everyone with the role `regular` ("Mitglied") or
 //!   above. Guests (`member`) do not; groups play no part.
-//! - **What counts.** Time in a voice channel while at least one other
-//!   member is in the same channel ([`NEEDS_COMPANY`]). Muted, deafened,
+//! - **What counts.** Time in a voice channel, alone too; with
+//!   [`NEEDS_COMPANY`] only while another member is in the same channel. Muted, deafened,
 //!   listening only: it counts all the same. The server measures it, in
 //!   steps of [`TICK`]; no frame of a client says anything about time.
 //! - **How much.** [`CASE_MS`] of counted time is one case, at most
@@ -27,8 +27,8 @@ use std::time::Duration;
 
 /// Whether time in a voice channel counts only while someone else is in
 /// the same channel. `false`: being there alone counts too.
-// The owner has not confirmed this rule; it is this one line.
-pub const NEEDS_COMPANY: bool = true;
+// The owner asked for time alone to count too (2026-12-01).
+pub const NEEDS_COMPANY: bool = false;
 
 /// Counted time that gives one case, in milliseconds.
 pub const CASE_MS: i64 = 30 * 60 * 1000;
@@ -228,10 +228,10 @@ mod tests {
     }
 
     #[test]
-    fn time_counts_in_company_only() {
+    fn time_alone_counts_as_the_rule_says() {
         let voice = [("a", "x"), ("b", "x"), ("c", "y")];
         let counting = counting(voice);
-        assert_eq!(counting.contains("a"), NEEDS_COMPANY);
+        assert!(counting.contains("a"));
         assert!(counting.contains("b"));
         assert_eq!(counting.contains("c"), !NEEDS_COMPANY);
         assert!(super::counting([]).is_empty());

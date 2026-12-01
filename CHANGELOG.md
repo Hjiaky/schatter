@@ -3,6 +3,13 @@
 The version number belongs to the desktop app. The web client is served by
 the server and gets the same changes as soon as the server is updated.
 
+## 0.1.10 (2026-12-01)
+
+**Cases**
+- Time alone in a voice channel counts too.
+- The timer to the next case keeps running while the collection is
+  closed, and no longer starts over when it is opened again.
+
 ## 0.1.9 (2026-12-01)
 
 **People**
