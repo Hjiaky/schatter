@@ -166,7 +166,20 @@ affected.
 
 ## Check results
 
-See the summary at the end of this file (filled in after the runs).
+- `pnpm --dir client check`: 0 errors, 0 warnings; style, theme and i18n checks pass.
+- `pnpm --dir client test`: every check passes, including the new `verify.check.mjs` and
+  `hostile.check.mjs` (22 cases).
+- `pnpm --dir client build`, `cargo build`: ok.
+- `node e2e/hostile.mjs`: 4 of 4 steps pass (and fails at step 1 against main's client).
+- `node e2e/smoke.mjs`: fails at the pre-existing `member-…` locator (see "Also"; fix-09). With
+  the guests fold opened in `e2e/common.mjs` (local only, not committed) all 107 steps passed
+  with this branch's client.
+- `node e2e/older.mjs`: fails at the same pre-existing locator, after its first 5 steps pass
+  (those include the controls added to its "gone" lists). The new last step was run on its own
+  (the first two rounds cut out, against the same server and client): it passes for all 23
+  features, and fails when `has()` ignores the `msg2` rule.
+- No Rust, `core/`, `proto/` or `native/` changed: cargo fmt, clippy, cargo test and the native
+  checks were not run.
 
 ## Doc changes needed
 
