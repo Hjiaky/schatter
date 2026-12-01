@@ -194,10 +194,7 @@ pub fn poke_line(text: &str) -> Option<String> {
         .chars()
         .take(schatter_core::wire::MAX_POKE_TEXT)
         .collect();
-    let bad = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
-    };
+    let bad = |c: char| c.is_control() || crate::fetch::turns(c);
     (!line.chars().any(bad)).then_some(line)
 }
 

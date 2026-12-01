@@ -106,8 +106,21 @@ impl std::fmt::Debug for Picture {
     }
 }
 
+/// Whether `c` turns the text after it around, or breaks the line: the
+/// characters the server refuses in a file's name and a poke's line
+/// (U+202A to U+202E, U+2066 to U+2069, U+2028, U+2029), and the core in
+/// an ephemeral file's. With one of them `photo<U+202E>gpj.exe` reads
+/// `photoexe.jpg` and is saved as a program.
+pub fn turns(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+}
+
 fn cut_name(name: &str) -> String {
-    let name: String = name.chars().filter(|c| !c.is_control()).take(200).collect();
+    let name: String = name
+        .chars()
+        .filter(|c| !c.is_control() && !turns(*c))
+        .take(200)
+        .collect();
     if name.is_empty() { "file".into() } else { name }
 }
 
@@ -333,13 +346,15 @@ fn thumbnail(image: &image::DynamicImage) -> Option<Vec<u8>> {
     None
 }
 
-/// A name a server takes for a file: no path, no control characters, at
-/// most 200 characters.
+/// A name a server takes for a file, and the name a file a server names
+/// is shown and saved under: no path, no control characters, nothing that
+/// turns the text around ([`turns`]), at most 200 characters. What is
+/// shown is what is written, so the name read is the name on the disk.
 pub fn safe_name(name: &str) -> String {
     let name: String = name
         .chars()
         .map(|c| {
-            if c.is_control() || matches!(c, '/' | '\\') {
+            if c.is_control() || turns(c) || matches!(c, '/' | '\\') {
                 '_'
             } else {
                 c
@@ -669,6 +684,26 @@ mod tests {
     fn names_and_types() {
         assert_eq!(safe_name("../a/b\n.png"), "_a_b_.png");
         assert_eq!(safe_name(""), "file");
+        // A name that reads `photoexe.jpg` and is a program: every
+        // character that turns text around or breaks the line is taken
+        // out, wherever a server's name for a file is shown, asked for or
+        // offered as the name to save under.
+        assert_eq!(safe_name("photo\u{202E}gpj.exe"), "photo_gpj.exe");
+        assert_eq!(cut_name("photo\u{202E}gpj.exe"), "photogpj.exe");
+        for c in ('\u{202A}'..='\u{202E}')
+            .chain('\u{2066}'..='\u{2069}')
+            .chain(['\u{2028}', '\u{2029}'])
+        {
+            assert!(turns(c));
+            assert_eq!(safe_name(&format!("a{c}b.txt")), "a_b.txt", "{c:?}");
+            assert_eq!(cut_name(&format!("a{c}b.txt")), "ab.txt", "{c:?}");
+            assert_eq!(safe_name(&format!("{c}")), "_");
+            assert_eq!(cut_name(&format!("{c}")), "file");
+        }
+        // What only looks unusual stays: other scripts, and marks that
+        // join and do not turn.
+        assert_eq!(safe_name("שלום-عربى.txt"), "שלום-عربى.txt");
+        assert!(!turns('\u{200D}') && !turns('a'));
         assert_eq!(mime_of(b"\x89PNG\r\n\x1a\nxxxx", "x"), "image/png");
         assert_eq!(mime_of(b"hello", "notes.txt"), "text/plain");
         assert_eq!(mime_of(b"", "x"), "application/octet-stream");
