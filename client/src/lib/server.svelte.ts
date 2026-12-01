@@ -1151,9 +1151,9 @@ export class ServerConn {
           if (!this.askedNames.has(m.id) && !this.channels.some((c) => c.kind === 'dm' && c.peer === m.id)) continue;
           this.formerNames[m.id] = m.name;
         }
-        for (const id of Object.keys(this.formerNames)) {
-          if (Object.keys(this.formerNames).length <= FORMER_MAX) break;
-          delete this.formerNames[id];
+        {
+          const names = Object.keys(this.formerNames);
+          for (const id of names.slice(0, Math.max(0, names.length - FORMER_MAX))) delete this.formerNames[id];
         }
         break;
       case 'acted': {
