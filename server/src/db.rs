@@ -656,6 +656,22 @@ impl Db {
             .collect::<Result<_, _>>()?)
     }
 
+    /// The attachments that name `hash` in a channel that exists, newest
+    /// first: their channel, and their name where `hash` is the file
+    /// itself (`None` where it is the file's thumbnail).
+    pub fn attachments_of_blob(&self, hash: &str) -> Result<Vec<(String, Option<String>)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT f.channel_id, CASE WHEN f.hash = ?1 THEN f.name END
+             FROM files f JOIN channels c ON c.id = f.channel_id
+             WHERE f.hash = ?1 OR f.thumb = ?1
+             ORDER BY f.ts DESC, f.id",
+        )?;
+        Ok(stmt
+            .query_map([hash], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?)
+    }
+
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn()

@@ -3262,7 +3262,7 @@ async fn files_are_served_to_those_who_may_see_them() {
         "content-disposition: inline; filename*=utf-8''p.png",
         "content-security-policy: default-src 'none'; sandbox",
         "x-content-type-options: nosniff",
-        "cache-control: private, max-age=31536000, immutable",
+        "cache-control: private, max-age=600\r\n",
         "cross-origin-resource-policy: cross-origin",
         "access-control-allow-origin: *",
     ] {
@@ -3345,43 +3345,22 @@ async fn files_are_served_to_those_who_may_see_them() {
     .await;
     assert_eq!((s, body.len()), (200, page.len()));
 
-    // The name cannot inject headers, and is written so that it cannot.
-    let evil = "a%22b%0D%0AX-Evil%3A%201.txt";
-    let (s, head, _) = http(&server, "GET", &get_file(&ph, evil, &max_key), b"").await;
-    assert_eq!(s, 200);
-    assert!(!head.contains("x-evil"), "{head}");
-    assert!(
-        head.contains("content-disposition: attachment\r\n"),
-        "{head}"
-    );
-    let (_, head, _) = http(&server, "GET", &get_file(&ph, "a%22b.txt", &max_key), b"").await;
-    assert!(head.contains("filename*=utf-8''a%22b.txt"), "{head}");
-    let (_, head, _) = http(
-        &server,
-        "GET",
-        &get_file(&ph, "gr%C3%B6%C3%9Fe.txt", &max_key),
-        b"",
-    )
-    .await;
-    assert!(
-        head.contains("filename*=utf-8''gr%c3%b6%c3%9fe.txt"),
-        "{head}"
-    );
-    // The longest name, 255 bytes, is given whole; one byte more and none is.
-    let long = |a: &str| format!("{a}{}.txt", "%C3%A4".repeat(125));
-    let (s, head, _) = http(&server, "GET", &get_file(&ph, &long("a"), &max_key), b"").await;
-    assert_eq!(s, 200);
-    let want = format!(
-        "content-disposition: attachment; filename*=utf-8''{}\r\n",
-        long("a").to_lowercase()
-    );
-    assert!(head.contains(&want), "{head}");
-    let (s, head, _) = http(&server, "GET", &get_file(&ph, &long("aa"), &max_key), b"").await;
-    assert_eq!(s, 200);
-    assert!(
-        head.contains("content-disposition: attachment\r\n"),
-        "{head}"
-    );
+    // The name in the address is not the one given: whatever it says
+    // (here, what would inject a header), the file is saved under the name
+    // it was attached as. How a name is written is `web.rs`'s unit test.
+    for name in [
+        "a%22b%0D%0AX-Evil%3A%201.txt",
+        "gr%C3%B6%C3%9Fe.txt",
+        "x.exe",
+    ] {
+        let (s, head, _) = http(&server, "GET", &get_file(&ph, name, &max_key), b"").await;
+        assert_eq!(s, 200);
+        assert!(!head.contains("x-evil"), "{head}");
+        assert!(
+            head.contains("content-disposition: attachment; filename*=utf-8''a.bin\r\n"),
+            "{head}"
+        );
+    }
 
     // The author loses the right to view: their next request fails.
     let (s, _, _) = http(&server, "GET", &get_file(&h, "p.png", &mia_key), b"").await;
@@ -10655,6 +10634,11 @@ async fn fix02_a_taken_action_id_costs_no_text() {
         .await;
     assert_eq!(next["t"], "acted", "{next}");
 }
+
+// fix-03: voice. Tests for the December 2026 review's findings on the
+// voice requests (docs/review/04-server-voice.md and others); see
+// docs/review/fixes/03-server-voice.md.
+
 /// A private voice channel `name` that only `who` may view.
 async fn private_voice(owner: &mut Client, name: &str, who: &str) -> String {
     owner
@@ -10947,4 +10931,289 @@ async fn one_unreadable_member_does_not_keep_others_in_voice() {
                     "subjects": [format!("u:{}", owner.id)]}))
         .await;
     assert_eq!(max.recv_t("voice_closed").await["reason"], "no_access");
+}
+
+// fix-04: server files, HTTP details, small server items.
+
+/// R21-1: an error about a frame that is not one says where and what kind
+/// of wrong, and quotes nothing of it: no unknown kind, no string of the
+/// wrong type, none of the direction marks someone put there.
+#[tokio::test]
+async fn a_malformed_frame_is_answered_without_its_text() {
+    let (_server, mut owner, _, _) = server_with(&[]).await;
+    let planted = format!("\u{202e}{}", "planted".repeat(40));
+    for frame in [
+        json!({"t": planted}),
+        json!({"t": "file_begin", "id": "fileidfileidfile1", "channel": "c",
+               "size": planted, "sha256": "00"}),
+        json!({"t": "read", "channel": [planted]}),
+    ] {
+        owner.send(frame).await;
+        let (code, message) = owner.error().await;
+        assert_eq!(code, "bad_request");
+        assert!(message.starts_with("Malformed message"), "{message}");
+        assert!(!message.contains("planted"), "{message}");
+        assert!(!message.contains('\u{202e}'), "{message}");
+    }
+    // Not JSON at all.
+    owner
+        .ws
+        .send(Message::Text("{\"t\": planted".into()))
+        .await
+        .unwrap();
+    let (code, message) = owner.error().await;
+    assert_eq!(code, "bad_request");
+    assert!(!message.contains("planted"), "{message}");
+}
+
+/// R13-1, the server's half (`verify/01-soundboard/` on its branch): an
+/// MP4 whose `lpcm` entry claims 2^32 - 1 frames a packet makes the native
+/// client ask for 64 GiB when it is played, and is refused; the same file
+/// with one frame a packet is taken.
+#[tokio::test]
+async fn a_sound_that_asks_a_decoder_for_too_much_is_refused() {
+    let bomb = include_bytes!("fixtures/lpcm-v2-fpp-max.mp4");
+    let fine = include_bytes!("fixtures/lpcm-v2-fpp-1.mp4");
+    let (_server, mut owner, _, mut others) = server_with(&["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let add = |name: &str, file: &[u8]| json!({"t": "sound_add", "name": name, "color": "#aa3355", "role": "member", "data": b64(file)});
+    owner.send(add("Bomb", bomb)).await;
+    assert_eq!(owner.error().await.0, "bad_request");
+    // A file whose boxes do not fit together is not a sound either.
+    let mut cut = fine.to_vec();
+    cut.truncate(fine.len() - 3);
+    owner.send(add("Cut", &cut)).await;
+    assert_eq!(owner.error().await.0, "bad_request");
+    owner.send(add("Fine", fine)).await;
+    let ready = mia
+        .resynced(|r| r["soundboard"]["sounds"][0].is_object())
+        .await;
+    let sounds = ready["soundboard"]["sounds"].as_array().unwrap();
+    assert_eq!(sounds.len(), 1, "{sounds:?}");
+    assert_eq!(sounds[0]["name"], "Fine");
+}
+
+/// R06-6, R06-10: a download is saved under the name it was attached as
+/// in a channel the member may see, not the one in the address, and a
+/// browser keeps it for minutes, not a year.
+#[tokio::test]
+async fn a_download_is_named_as_it_was_attached() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    let max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    owner
+        .acted(json!({"k": "channel_create", "name": "secret", "kind": "text"}))
+        .await;
+    let ready = owner
+        .resynced(|r| {
+            r["channels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["name"] == "secret")
+        })
+        .await;
+    let secret = channel_named(&ready, "secret").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    owner
+        .acted(json!({"k": "acl_set", "channel": secret, "perm": "view",
+                      "subjects": [format!("u:{}", mia.id)]}))
+        .await;
+    let (_max2, r) = again(&server, &max.key, "Max").await;
+    let max_key = r["file_key"].as_str().unwrap().to_owned();
+
+    let picture = png(30, 30);
+    let h = mia.upload(&server, &text, &picture).await;
+    let meta =
+        |name: &str| json!({"files": [{"h": h, "n": name, "s": picture.len(), "m": "image/png"}]});
+    let sent = mia
+        .send_meta(&text, "namedpicture0001", "", &meta("p.png"))
+        .await;
+    assert_eq!(sent["t"], "message", "{sent}");
+    // The same bytes again, later, where Max cannot look.
+    let h2 = mia.upload(&server, &secret, &picture).await;
+    assert_eq!(h, h2);
+    let sent = mia
+        .send_meta(&secret, "namedpicture0002", "", &meta("hidden.png"))
+        .await;
+    assert_eq!(sent["t"], "message", "{sent}");
+
+    let (s, head, body) = http(&server, "GET", &get_file(&h, "Invoice.html", &max_key), b"").await;
+    assert_eq!((s, body), (200, picture));
+    assert!(
+        head.contains("content-disposition: inline; filename*=utf-8''p.png\r\n"),
+        "{head}"
+    );
+    assert!(!head.contains("invoice"), "{head}");
+    assert!(!head.contains("hidden"), "{head}");
+    assert!(
+        head.contains("cache-control: private, max-age=600\r\n"),
+        "{head}"
+    );
+    assert!(!head.contains("immutable"), "{head}");
+}
+
+/// R06-11: an address under `/api/` or `/f/` that is no route is not
+/// there; any other gets the app (or, without one, a page that is held to
+/// a policy as strict as the app's).
+#[tokio::test]
+async fn unknown_api_paths_are_not_found_and_pages_carry_a_policy() {
+    let server = start(&["--open"]).await;
+    for path in [
+        "/api/nothing",
+        "/api",
+        "/api/",
+        "/f/abc",
+        "/f/",
+        "/api/file/",
+    ] {
+        let (s, head, body) = http(&server, "GET", path, b"").await;
+        assert_eq!((s, body.len()), (404, 0), "{path}: {head}");
+    }
+    for path in ["/", "/somewhere", "/apis", "/fun"] {
+        let (s, head, _) = http(&server, "GET", path, b"").await;
+        assert_eq!(s, 200, "{path}");
+        assert!(head.contains("content-security-policy: "), "{path}: {head}");
+        assert!(
+            head.contains("x-content-type-options: nosniff"),
+            "{path}: {head}"
+        );
+        assert!(
+            head.contains("referrer-policy: no-referrer"),
+            "{path}: {head}"
+        );
+        assert!(!head.contains("strict-transport-security"), "{head}");
+    }
+}
+
+/// One request over TLS to a server whose certificate is `cert`; the head.
+async fn https_head(server: &TestServer, cert: &std::path::Path, path: &str) -> String {
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::rustls::pki_types::pem::PemObject;
+    use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
+    use tokio_rustls::rustls::{self, ClientConfig, RootCertStore};
+    let mut roots = RootCertStore::empty();
+    for c in CertificateDer::pem_file_iter(cert).unwrap() {
+        roots.add(c.unwrap()).unwrap();
+    }
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let tcp = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    let mut tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await
+        .unwrap();
+    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    tls.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    tls.read_to_end(&mut response).await.ok();
+    let response = String::from_utf8_lossy(&response).to_lowercase();
+    response.split("\r\n\r\n").next().unwrap().to_owned()
+}
+
+/// R06-11: with a certificate of its own the server tells browsers to come
+/// back over HTTPS only, on every answer; with a self-signed one, which
+/// browsers would not take it from, it does not.
+#[tokio::test]
+async fn a_certificate_of_its_own_brings_strict_transport_security() {
+    let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let made = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    let (cert, key) = (dir.join("given-cert.pem"), dir.join("given-key.pem"));
+    std::fs::write(&cert, made.cert.pem()).unwrap();
+    std::fs::write(&key, made.signing_key.serialize_pem()).unwrap();
+    let args = [
+        "--open".to_owned(),
+        format!("--tls-cert={}", cert.display()),
+        format!("--tls-key={}", key.display()),
+    ];
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let server = start_in(dir, &args).await;
+    for path in ["/", "/api/info", "/api/nothing", "/f/x/y"] {
+        let head = https_head(&server, &cert, path).await;
+        assert!(
+            head.contains("strict-transport-security: max-age=31536000\r\n")
+                || head.ends_with("strict-transport-security: max-age=31536000"),
+            "{path}: {head}"
+        );
+    }
+
+    let server = start(&["--open", "--tls-self-signed"]).await;
+    let head = https_head(&server, &server.dir.join("tls/cert.pem"), "/").await;
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+    assert!(!head.contains("strict-transport-security"), "{head}");
+}
+
+/// R06-9: what the scan listed is served, and nothing put in its place
+/// since: not another file of the same size moved over it, not the same
+/// file written over.
+#[tokio::test]
+async fn desktop_download_refuses_a_same_size_replacement() {
+    let server = server_with_package().await;
+    let path = server.dir.join("desktop").join(PACKAGE);
+    let (head, body) = http_get(&server, &format!("/desktop/{PACKAGE}")).await;
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+    assert_eq!(body, b"abc");
+
+    // Another file of the same size renamed over it.
+    let other = server.dir.join("other");
+    std::fs::write(&other, b"xyz").unwrap();
+    std::fs::rename(&other, &path).unwrap();
+    let (head, _) = http_get(&server, &format!("/desktop/{PACKAGE}")).await;
+    assert!(head.starts_with("http/1.1 404"), "{head}");
+
+    // Put back as the scan saw it, then written over in place.
+    let server = server_with_package().await;
+    let path = server.dir.join("desktop").join(PACKAGE);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    std::fs::write(&path, b"xyz").unwrap();
+    let (head, _) = http_get(&server, &format!("/desktop/{PACKAGE}")).await;
+    assert!(head.starts_with("http/1.1 404"), "{head}");
+}
+
+/// R06-4: a file under `files/` that no upload names (a crash came between
+/// keeping it and recording it) is gone when the server starts again; one
+/// that is named stays.
+#[tokio::test]
+async fn files_no_upload_names_are_swept_at_start() {
+    let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
+    let kept = {
+        let server = start_in(dir.clone(), &["--open"]).await;
+        let (mut mia, ready) = Client::connect(
+            &server,
+            new_key(),
+            Join {
+                name: "Mia",
+                ..Default::default()
+            },
+        )
+        .await;
+        let text = channel_id(&ready, "text");
+        let file = blob(2000);
+        let h = mia.upload(&server, &text, &file).await;
+        // Kept alive past the drop below, which would remove the directory.
+        std::mem::forget(server);
+        h
+    };
+    let orphan = sha256(b"left by a crash");
+    let at = |h: &str| dir.join("files").join(&h[..2]).join(h);
+    std::fs::create_dir_all(at(&orphan).parent().unwrap()).unwrap();
+    std::fs::write(at(&orphan), b"left by a crash").unwrap();
+    // Something the store never names is not its to remove.
+    let foreign = dir.join("files").join(&orphan[..2]).join("README");
+    std::fs::write(&foreign, b"mine").unwrap();
+    assert!(at(&kept).exists());
+
+    let _server = start_in(dir.clone(), &["--open"]).await;
+    assert!(!at(&orphan).exists());
+    assert!(at(&kept).exists());
+    assert!(foreign.exists());
 }

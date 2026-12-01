@@ -301,6 +301,25 @@ enum Incoming {
     Other,
 }
 
+/// The error for a frame that is not one: where it went wrong and what
+/// kind of wrong, never serde's description, which quotes what was sent
+/// (an unknown kind, a string of the wrong type) and so would hand text
+/// someone else chose to whatever shows the error.
+fn malformed(e: &serde_json::Error) -> Reject {
+    use serde_json::error::Category;
+    let kind = match e.classify() {
+        Category::Io => "unreadable",
+        Category::Syntax => "not JSON",
+        Category::Data => "not a frame of this protocol",
+        Category::Eof => "cut short",
+    };
+    Reject::bad(format!(
+        "Malformed message: {kind} (line {}, column {}).",
+        e.line(),
+        e.column()
+    ))
+}
+
 /// Next frame from the client, `None` when the connection is over.
 async fn next_frame(stream: &mut Stream) -> Option<Incoming> {
     // Clients answer our pings, so silence this long means the peer is
@@ -665,7 +684,7 @@ impl Conn {
                     let _turn = app.turn().await;
                     self.dispatch(msg)
                 }
-                Incoming::Malformed(e) => Err(Reject::bad(format!("Malformed message: {e}"))),
+                Incoming::Malformed(e) => Err(malformed(&e)),
             };
             if let Err(reject) = result {
                 app.send_to(self.session, &reject.into_msg());
@@ -3551,7 +3570,13 @@ fn check_sound(name: &str, color: Option<&str>, role: Role) -> Reply<(String, Ro
 // belong on the upload path of files (tickets, the store on disk, the
 // quota).
 fn check_sound_file(base64: &str) -> Reply<(String, &'static str, Vec<u8>)> {
-    check_inline_file(base64, crate::media::audio, || {
+    // An MP4 is looked into: what its tracks ask a decoder for is what
+    // every member's client is asked for when the pad is pressed.
+    let sound = |data: &[u8]| {
+        crate::media::audio(data)
+            .filter(|mime| *mime != "audio/mp4" || crate::media::mp4_sound_fits(data))
+    };
+    check_inline_file(base64, sound, || {
         Reject::bad(format!(
             "A sound is an MP3, OGG, WAV, FLAC, M4A or WebM file of at most {} KB.",
             MAX_AVATAR_LEN / 1024
