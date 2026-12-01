@@ -137,10 +137,13 @@ fn sps_head(unit: &[u8]) -> Result<(u32, u32, Bits<'_>, bool), String> {
     let profile = bits.bits(8)?;
     bits.bits(16)?; // constraint flags, level
     bits.ue()?; // seq_parameter_set_id
-    if matches!(
-        profile,
-        100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135
-    ) {
+    // Multiview, 3D and the like: never a screen, and OpenH264 reads their
+    // size from other bits than these (it reads the chroma format only for
+    // the profiles below), so the size checked here would not be its.
+    if matches!(profile, 118 | 128 | 134 | 135 | 138 | 139) {
+        return Err("parameter set of a profile not taken".into());
+    }
+    if matches!(profile, 100 | 110 | 122 | 244 | 44 | 83 | 86) {
         let chroma_format = bits.ue()?;
         if chroma_format > 3 {
             return Err("parameter set has an unknown chroma format".into());
@@ -389,5 +392,19 @@ mod tests {
         for cut in 0..whole.len() - 1 {
             assert!(sps_size(&whole[..cut]).is_err(), "cut at {cut}");
         }
+    }
+
+    // fix-09: R13-10, the profiles OpenH264 reads otherwise are refused.
+    #[test]
+    fn sps_of_profiles_openh264_reads_otherwise_are_refused() {
+        for profile in [118u8, 128, 134, 135, 138, 139] {
+            let mut unit = sps(80, 45);
+            unit[1] = profile;
+            assert!(sps_size(&unit).is_err(), "profile {profile}");
+        }
+        // The profiles a screen is sent in still pass.
+        let mut high = sps(80, 45);
+        high[1] = 66;
+        assert_eq!(sps_size(&high), Ok((1280, 720)));
     }
 }
