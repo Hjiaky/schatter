@@ -43,6 +43,9 @@
   <div class="body">
     <div class="meta">
       <span class="author truncate" use:person={{ conn, id: e.author, hover: false }}>{conn.memberName(e.author)}</span>
+      {#if conn.nameTag(e.author)}
+        <span class="mono hint" title={t('people.sameName')}>{conn.nameTag(e.author)}</span>
+      {/if}
       <span class="tag" title={t('chat.eph.explain')}>
         <Icon name="timer" size={14} />
         <span>{t('chat.eph.label')}</span>

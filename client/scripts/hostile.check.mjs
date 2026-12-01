@@ -228,6 +228,23 @@ try {
   socket.say({ t: 'reaction', channel: 'general\nmsg0000000000000005', id: '9', user: alice.pub, emoji: '👍', on: true, ts: 5, sig: reactSig });
   await settle();
 
+  // --- a name is not a key ---------------------------------------------------------
+
+  // The server gives Alice's name to a key of its own: both are shown with the start of their
+  // key, in the list and above what they write, and nobody else is.
+  const reads = (who) => `${who.pub.slice(0, 4)}·${who.pub.slice(4, 8)}`;
+  assert.equal(conn.nameTag(alice.pub), undefined);
+  const twin = person(' ALICE');
+  socket.say({ t: 'member', member: member(twin) });
+  assert.equal(conn.nameTag(alice.pub), reads(alice), 'two who bear one name are told apart by their keys');
+  assert.equal(conn.nameTag(twin.pub), reads(twin));
+  assert.equal(conn.nameTag(bob.pub), undefined);
+  // The same for an author who is no member, named by the server alone.
+  socket.say({ t: 'member', member: { ...member(twin), gone: true } });
+  assert.equal(conn.nameTag(alice.pub), reads(alice), 'someone gone still bears the name above what they wrote');
+  socket.say({ t: 'members', members: [{ id: twin.pub, name: 'Mallory' }] });
+  assert.equal(conn.nameTag(alice.pub), undefined, 'and no longer once the name is another');
+
   // --- more than a server has to say ----------------------------------------------
 
   // A frame longer than any a server sends is not read; the same frame at its own length is.

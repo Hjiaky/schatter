@@ -628,6 +628,35 @@ export function messageFits(info: ServerInfo | null | undefined, content: unknow
   return meta === undefined || meta === null || (typeof meta === 'string' && meta.length <= 2 * Math.min(metaLimit, MAX_META_LEN * LIMIT_SLACK));
 }
 
+/**
+ * What a name is compared by to tell whether two people bear the same: its compatibility form
+ * (a full-width or ligature letter is the letter), without regard to case, and with its white
+ * space trimmed and run together. Letters of two scripts that only look alike stay different:
+ * telling those apart takes the table of confusables, which is not here.
+ */
+export function nameKey(name: string): string {
+  return name.normalize('NFKC').toUpperCase().toLowerCase().normalize('NFKC').replace(/\s+/gu, ' ').trim();
+}
+
+/**
+ * The ids, of those given, whose name another of them bears as well. A name is not bound to a
+ * key: anyone may take the name of someone else, and a server may give it to a key of its own.
+ * Where that happens the names alone no longer say who is who, and each is shown with the
+ * start of the key it belongs to.
+ */
+export function sharedNames(people: Iterable<readonly [id: string, name: unknown]>): Set<string> {
+  const first = new Map<string, string>();
+  const shared = new Set<string>();
+  for (const [id, name] of people) {
+    if (typeof name !== 'string') continue;
+    const key = nameKey(name);
+    const other = first.get(key);
+    if (other === undefined) first.set(key, id);
+    else if (other !== id) shared.add(other).add(id);
+  }
+  return shared;
+}
+
 export type NameProblem = 'empty' | 'long' | 'invisible';
 
 // The server's `clean_name` (ws.rs) trims a name, counts its characters and refuses control

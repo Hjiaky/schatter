@@ -103,4 +103,7 @@ export default {
   // Cases.
   'people.collection': 'Collection',
   'people.giveCases': 'Give cases…',
+
+  // Two who bear one name.
+  'people.sameName': 'Someone else here has the same name. This is the start of this person’s key.',
 } as const;

@@ -1,3 +1,4 @@
+import { untrack } from 'svelte';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { sign, verify, type Identity } from './identity';
 import {
@@ -10,6 +11,7 @@ import {
   MAX_CONTENT_LEN,
   MAX_POKE_LEN,
   messageFits,
+  sharedNames,
   MAX_TABLE_DATA,
   MAX_TABLE_USERS,
   messagePayload,
@@ -56,7 +58,7 @@ import { CHECKED_MAX, THUMB_MAX, bodyUpTo, filedAs, filesLabel, mediaType, parse
 import { NO_CASES, applyCases, mendMember, readCases, readCasesGroup, readGain, readItem } from './cases';
 import { snippet } from './inbox';
 import { plainText } from './markup';
-import { forgetJson, formatBytes, loadJson, randomHex, saveJson, ulid } from './util';
+import { forgetJson, formatBytes, loadJson, randomHex, saveJson, shortId, ulid } from './util';
 import { CONNECT_TIMEOUT_MS, RETRY_LIMIT, nextRetry } from './retry';
 import { t, tn } from './i18n.svelte';
 
@@ -754,6 +756,34 @@ export class ServerConn {
     return this.members[id]?.name ?? this.formerNames[id] ?? `${id.slice(0, 8)}…`;
   }
 
+  /** Goes up with every change to who is called what. */
+  private namesChanged = $state(0);
+  private sameNameAt = -1;
+  private sameNameIds = new Set<string>();
+
+  /**
+   * Whose name someone else bears too, among the members and those whose names are kept; see
+   * `sharedNames`. Worked out once per change and not per name that is shown, and without
+   * making whoever asks depend on every name there is.
+   */
+  private get sameName(): Set<string> {
+    const at = this.namesChanged;
+    if (at !== this.sameNameAt) {
+      this.sameNameAt = at;
+      this.sameNameIds = untrack(() => {
+        const names = new Map<string, unknown>(Object.entries(this.formerNames));
+        for (const [id, m] of Object.entries(this.members)) names.set(id, m?.name);
+        return sharedNames(names);
+      });
+    }
+    return this.sameNameIds;
+  }
+
+  /** The start of `id`'s key, to stand beside their name where the name alone does not say who they are. */
+  nameTag(id: string): string | undefined {
+    return this.sameName.has(id) ? shortId(id) : undefined;
+  }
+
   /**
    * Whether the server offers a capability beyond protocol v1. Replies, mentions and files
    * travel in a message's signed `meta`, which is what `msg2` stands for: a server that lists
@@ -944,6 +974,7 @@ export class ServerConn {
       this.held[which] += 1;
     }
     map[key] = value;
+    if (which === 'members' || which === 'formerNames') this.namesChanged += 1;
     return true;
   }
 
@@ -952,6 +983,7 @@ export class ServerConn {
     if (typeof key !== 'string' || !Object.hasOwn(map, key)) return;
     delete map[key];
     this.held[which] -= 1;
+    if (which === 'members' || which === 'formerNames') this.namesChanged += 1;
   }
 
   /** Whether one more channel, or one more conversation, is taken. */
@@ -1635,6 +1667,7 @@ export class ServerConn {
     this.members = Object.fromEntries(members);
     this.voice = Object.fromEntries(voice);
     this.held.members = members.size;
+    this.namesChanged += 1;
     this.held.voice = voice.size;
 
     this.groups = msg.groups ?? [];
