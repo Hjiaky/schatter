@@ -78,7 +78,7 @@ const de: Record<keyof typeof en, string> = {
     'Dreht dein Mikrofon auf, wenn du leise bist, und herunter, wenn du laut bist, damit die anderen dich gleichmäßig laut hören.',
 
   'settings.tones.title': 'Töne',
-  'settings.tones.toggle': 'Ton, wenn jemand beitritt, geht oder seinen Bildschirm teilt',
+  'settings.tones.toggle': 'Ton, wenn jemand beitritt, geht oder seinen Bildschirm teilt, und wenn du dein Mikrofon oder den Ton aus- oder einschaltest',
   'settings.tones.volume': 'Lautstärke dieser Töne',
   'settings.tones.hint':
     'Wie laut eine Person ist: der Regler unter ihrem Namen im Sprachkanal. Das Soundboard hat einen eigenen.',

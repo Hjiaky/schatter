@@ -26,7 +26,11 @@ const de: Record<keyof typeof en, string> = {
   // Sections and channels.
   'sidebar.section.directMessages': 'Direktnachrichten',
   'sidebar.section.archived': 'Archiviert',
-  'sidebar.dm.none': 'Noch keine Direktnachrichten. Öffne eine über das Menü eines Mitglieds.',
+  'sidebar.dm.none': 'Noch keine Direktnachrichten. Beginne eine mit dem Plus oben.',
+  'sidebar.dm.new': 'Neue Direktnachricht',
+  'sidebar.dm.search': 'Mitglied suchen',
+  'sidebar.dm.nobody': 'Niemand gefunden.',
+  'sidebar.channel.joinHint': 'Klick öffnet den Chat, Doppelklick tritt bei',
   'sidebar.dm.pick': 'Wähle links eine Unterhaltung.',
   'sidebar.section.archivedDms': 'Archivierte Direktnachrichten',
   'sidebar.dm.archive': 'Unterhaltung mit {name} archivieren',

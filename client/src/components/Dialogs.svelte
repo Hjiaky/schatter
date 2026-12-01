@@ -11,6 +11,7 @@
   import GiftCases from './GiftCases.svelte';
   import FileBrowser from './FileBrowser.svelte';
   import Moderation from './Moderation.svelte';
+  import NewDm from './NewDm.svelte';
   import SettingsDialog from './SettingsDialog.svelte';
 
   const dialog = $derived(app.dialog);
@@ -517,6 +518,8 @@
   </Modal>
 {:else if dialog?.kind === 'files'}
   <FileBrowser conn={dialog.conn} channel={dialog.channel} onclose={close} />
+{:else if dialog?.kind === 'new-dm'}
+  <NewDm onclose={close} />
 {:else if dialog?.kind === 'moderation'}
   <Moderation conn={dialog.conn} onclose={close} />
 {:else if dialog?.kind === 'moderate'}

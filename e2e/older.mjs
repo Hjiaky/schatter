@@ -194,9 +194,9 @@ try {
     if ((await olivia.locator(`[data-testid="member-${gusId}"] img`).count()) > 0) throw new Error('a picture is shown on a server that does not list pictures');
     step('a picture chosen in the settings stays in the browser');
 
-    await olivia.getByTestId('channel-Lounge').click();
+    await olivia.getByTestId('channel-Lounge').dblclick();
     await connected(olivia);
-    await gus.getByTestId('channel-Lounge').click();
+    await gus.getByTestId('channel-Lounge').dblclick();
     await connected(gus);
     await hears(olivia, gusId);
     await hears(gus, oliviaId);

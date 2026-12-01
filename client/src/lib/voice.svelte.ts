@@ -2,6 +2,7 @@ import type { ScreenSlots, VoiceState } from './protocol';
 import type { ServerConn } from './server.svelte';
 import { MAX_VOLUME, type ScreenHint, type ScreenProfile, type Settings } from './settings.svelte';
 import { formatNumber, t, type Key } from './i18n.svelte';
+import { FLOOR_FPS, FLOOR_SCALE, nextFloor, noFloor } from './floor';
 // The voice detector for the gate (RNNoise as WebAssembly), built into the server like every other file of the client.
 import rnnoiseUrl from '@jitsi/rnnoise-wasm/dist/rnnoise.wasm?url';
 
@@ -341,6 +342,9 @@ export class Voice {
   private screenAccepts: Set<string> | null = null;
   /** The share's sender while it is new, and when it stops being that (`SHARE_SETTLE_MS`). */
   private settling: { sender: RTCRtpSender; until: number } | null = null;
+  /** Whether our share for games is held at a size it fell below (`floor.ts`). */
+  private floor = noFloor();
+  private encodingQueue: Promise<void> = Promise.resolve();
   private statsTimer: ReturnType<typeof setInterval> | null = null;
   private statsBefore: { bytes: number; at: number } | null = null;
   private sharePending = false;
@@ -422,9 +426,11 @@ export class Voice {
 
   setMuted(muted: boolean): void {
     if (!muted && this.deafened) {
+      // Its own tone says that we hear and are heard again.
       this.setDeafened(false);
       this.muted = false;
     } else {
+      if (muted !== this.muted) this.cue(muted ? 'mute' : 'unmute');
       this.muted = muted;
     }
     this.applyGate();
@@ -440,6 +446,7 @@ export class Voice {
       this.muted = this.mutedBeforeDeafen;
     }
     this.deafened = deafened;
+    this.cue(deafened ? 'deafen' : 'undeafen');
     for (const [user, r] of this.remotes) this.applyVolume(user, r);
     this.applyGate();
     this.sendState();
@@ -555,6 +562,7 @@ export class Voice {
     this.screenVideo = null;
     this.screenAudio = null;
     this.settling = null;
+    this.floor = noFloor();
     if (notify && this.pc) this.conn?.send({ t: 'screen_stop' });
   }
 
@@ -1524,10 +1532,14 @@ export class Voice {
         powerEfficientEncoder?: boolean;
       };
       let out: Out | null = null;
+      let estimate: number | null = null;
       const codecs = new Map<string, { mimeType?: string; sdpFmtpLine?: string }>();
       report.forEach((s) => {
         if (s.type === 'outbound-rtp' && s.kind === 'video') out = s as Out;
         else if (s.type === 'codec') codecs.set(s.id, s);
+        else if (s.type === 'candidate-pair' && typeof s.availableOutgoingBitrate === 'number') {
+          estimate = Math.max(estimate ?? 0, s.availableOutgoingBitrate);
+        }
       });
       const o = out as Out | null;
       if (!o || typeof o.bytesSent !== 'number') return;
@@ -1547,13 +1559,39 @@ export class Voice {
         hardware: typeof o.powerEfficientEncoder === 'boolean' ? o.powerEfficientEncoder : null,
         limit: o.qualityLimitationReason === 'cpu' || o.qualityLimitationReason === 'bandwidth' ? o.qualityLimitationReason : null,
       };
+      // A share for games that got too small is held at a size (`floor.ts`). While it is new it
+      // holds its size anyway, and what it sends then says nothing yet.
+      const p = this.screenProfile;
+      if (p.hint !== 'motion') {
+        // Text is never held; a share that becomes a game again starts as a new one would.
+        this.floor = noFloor();
+        return;
+      }
+      if (this.settling?.sender !== sender || Date.now() < this.settling.until) return;
+      const floor = nextFloor(
+        this.floor,
+        { asked: sender.track.getSettings().height ?? 0, sent: o.frameHeight, estimate: estimate as number | null, ceiling: p.maxBitrate },
+        Date.now(),
+      );
+      const changed = floor.held !== this.floor.held;
+      this.floor = floor;
+      if (changed) await this.applyScreenEncoding();
     } catch {
       /* nothing to show this time */
     }
   }
 
-  /** Bitrate, frame rate and what to give up first under pressure. */
-  private async applyScreenEncoding(): Promise<void> {
+  /**
+   * Bitrate, frame rate and what to give up first under pressure. One at a time: a browser
+   * refuses parameters that were read before another change of them went through, and what was
+   * decided here (a share held at the floor, say) would then never reach the encoder.
+   */
+  private applyScreenEncoding(): Promise<void> {
+    this.encodingQueue = this.encodingQueue.then(() => this.setScreenEncoding()).catch(() => {});
+    return this.encodingQueue;
+  }
+
+  private async setScreenEncoding(): Promise<void> {
     const p = this.screenProfile;
     const video = this.capture?.getVideoTracks()[0];
     const sender = this.screenVideo?.sender;
@@ -1572,9 +1610,16 @@ export class Voice {
     try {
       const params = sender.getParameters();
       if (!params.encodings?.length) return;
+      // A share for games that fell below the floor is held there: smaller and with fewer
+      // pictures than asked for, and from then on it gives up pictures, not sharpness.
+      const held = p.hint === 'motion' && this.floor.held;
       params.encodings[0].maxBitrate = p.maxBitrate;
-      params.encodings[0].maxFramerate = p.fps;
-      params.degradationPreference = p.hint === 'detail' || !settled ? 'maintain-resolution' : 'maintain-framerate';
+      params.encodings[0].maxFramerate = held ? Math.min(p.fps, FLOOR_FPS) : p.fps;
+      // Left alone where it was never set: a browser that knows nothing of it is told nothing.
+      if (held || params.encodings[0].scaleResolutionDownBy !== undefined) {
+        params.encodings[0].scaleResolutionDownBy = held ? FLOOR_SCALE : 1;
+      }
+      params.degradationPreference = p.hint === 'detail' || !settled || held ? 'maintain-resolution' : 'maintain-framerate';
       await sender.setParameters(params);
     } catch (err) {
       console.warn('[schatter] could not set screen encoding', err);
@@ -1767,8 +1812,12 @@ export class Voice {
     }, 50);
   }
 
-  /** Short tone for someone joining, leaving, starting to share their screen, or poking us. */
-  cue(kind: 'join' | 'leave' | 'stream' | 'poke', at = 0): void {
+  /**
+   * Short tone for someone joining, leaving, starting to share their screen or poking us, and for
+   * our own microphone and headphones going off (falling) and on again (rising), so that a key
+   * pressed without looking is answered. Heard here only: it is not part of what we send.
+   */
+  cue(kind: 'join' | 'leave' | 'stream' | 'poke' | 'mute' | 'unmute' | 'deafen' | 'undeafen', at = 0): void {
     if (!this.settings.data.sounds) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
@@ -1793,6 +1842,10 @@ export class Voice {
         leave: [600, 400, 0.16],
         stream: [440, 880, 0.26],
         poke: [880, 1175, 0.12],
+        mute: [480, 320, 0.11],
+        unmute: [320, 480, 0.11],
+        deafen: [400, 220, 0.16],
+        undeafen: [220, 400, 0.16],
       }[kind];
       // Not part of any voice or screen level: the tones have their own.
       const peak = Math.max(0.0002, CUE_PEAK * Math.min(1, Math.max(0, this.settings.data.cueVolume)));

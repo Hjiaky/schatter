@@ -768,7 +768,14 @@ try {
   await toDms(olivia);
   if ((await olivia.locator('[data-testid="channel-general"]').count()) !== 0) throw new Error('the direct messages show channels');
   await olivia.getByTestId('dm-badge').filter({ hasText: '1' }).waitFor();
-  await olivia.getByTestId(`dm-${gusId}`).click();
+  // Whom to write to is chosen in the direct messages themselves, without going back to a server.
+  await olivia.getByTestId('dm-new').click();
+  await olivia.getByTestId('dm-new-search').fill('zzz');
+  await olivia.getByTestId('dm-new-none').waitFor();
+  await olivia.getByTestId('dm-new-search').fill('gu');
+  if ((await olivia.getByTestId(`dm-new-${meiId}`).count()) !== 0) throw new Error('the search for someone to write to leaves in who does not match');
+  await olivia.getByTestId(`dm-new-${gusId}`).click();
+  await olivia.getByTestId('channel-title').filter({ hasText: 'Gus' }).waitFor();
   await messageRow(olivia, 'Psst, only for you.').waitFor();
   await waitFor('the direct message to verify', async () =>
     (await messageRow(olivia, 'Psst, only for you.').getAttribute('data-verified')) === 'true');
@@ -1277,9 +1284,15 @@ try {
   }
   step('switching tables off ends the game for everyone at the table, with the reason');
 
+  // One click with the mouse opens what is written there and joins nothing. Two join, and so does a key.
   await olivia.getByTestId('channel-Lounge').click();
+  await olivia.getByTestId('channel-title').filter({ hasText: 'Lounge' }).waitFor();
+  await olivia.waitForTimeout(600);
+  if (await olivia.evaluate(() => window.__schatter.voice.status) !== 'idle') throw new Error('a single click joined a voice channel');
+  await olivia.getByTestId('channel-Lounge').dblclick();
   await connected(olivia);
-  await gus.getByTestId('channel-Lounge').click();
+  await olivia.getByTestId('channel-general').click();
+  await gus.getByTestId('channel-Lounge').press('Enter');
   await connected(gus);
   await hears(olivia, gusId);
   await hears(gus, oliviaId);
@@ -1736,6 +1749,51 @@ try {
   if (!/^\d+p · \d+ fps · [\d.,]+ Mbit\/s$/.test(line)) throw new Error(`the share says it sends "${line}"`);
   step(`shared as a game it is sent at 60 fps with room to move, and says what it sends (${line})`);
 
+  // A game that shrinks too far is held at two thirds of its size. Nothing is short here, so
+  // the browser is made to say that it sends a small picture, as it would on a weak uplink.
+  const encoding = (page) =>
+    page.evaluate(() => {
+      const params = window.__schatter.voice.screenVideo?.sender.getParameters();
+      const e = params?.encodings[0];
+      return e ? { scale: e.scaleResolutionDownBy ?? 1, fps: e.maxFramerate, keeps: params.degradationPreference } : null;
+    });
+  const heightSeen = (page, id) =>
+    page.evaluate((id) => document.querySelector(`[data-testid="screen-tile-${id}"] video`)?.videoHeight ?? 0, oliviaId);
+  const wholeHeight = await heightSeen(gus, oliviaId);
+  await olivia.evaluate(() => {
+    const sender = window.__schatter.voice.screenVideo.sender;
+    const real = sender.getStats.bind(sender);
+    window.__realStats = real;
+    sender.getStats = async () => {
+      const report = await real();
+      return {
+        forEach: (fn) =>
+          report.forEach((s) => fn(s.type === 'outbound-rtp' && s.kind === 'video' ? { ...s, frameWidth: 320, frameHeight: 180 } : s)),
+      };
+    };
+  });
+  const heldAs = await waitFor('the share to be held', async () => {
+    const e = await encoding(olivia);
+    return e?.scale === 1.5 ? e : null;
+  }, 20000);
+  if (heldAs.fps !== 30 || heldAs.keeps !== 'maintain-resolution') throw new Error(`a share held at the floor is sent as ${JSON.stringify(heldAs)}`);
+  const heldHeight = await waitFor('the smaller picture to arrive', async () => {
+    const h = await heightSeen(gus, oliviaId);
+    return h > 0 && h < wholeHeight ? h : null;
+  });
+  if (Math.abs(heldHeight - wholeHeight / 1.5) > 2) throw new Error(`held at two thirds of ${wholeHeight}, the picture arrives ${heldHeight} high`);
+  // Back to what it was, for what follows.
+  await olivia.evaluate(async () => {
+    const voice = window.__schatter.voice;
+    voice.screenVideo.sender.getStats = window.__realStats;
+    voice.floor = { held: false, since: 0, holds: 0, goodSince: null, lowSince: null };
+    await voice.applyScreenEncoding();
+  });
+  const freeAs = await encoding(olivia);
+  if (freeAs.scale !== 1 || freeAs.fps !== 60) throw new Error(`a share let go is sent as ${JSON.stringify(freeAs)}`);
+  await waitFor('the whole picture to arrive again', async () => (await heightSeen(gus, oliviaId)) === wholeHeight);
+  step(`a game that the browser shrinks too far is held at two thirds of its size and 30 fps (${wholeHeight} → ${heldHeight}), giving up frames from then on`);
+
   // The made-up screen has its sound on the left only.
   const sides = await waitFor('the sound of the screen', () =>
     gus.evaluate(async (id) => {
@@ -2038,7 +2096,7 @@ try {
   if (gusVoice !== 'idle' || (await olivia.getByTestId(`voice-user-${gusId}`).count()) > 0) {
     throw new Error(`disconnected from voice by a moderator, but voice is ${gusVoice}`);
   }
-  await gus.getByTestId('channel-Lounge').click();
+  await gus.getByTestId('channel-Lounge').press('Enter');
   await connected(gus);
   await olivia.getByTestId(`voice-user-${gusId}`).waitFor();
   step('a moderator disconnects someone from voice; they stay out until they join again');
@@ -2357,7 +2415,7 @@ try {
   }, [...tone('Slow.wav', 1).buffer]);
   if (leftLoading.loading !== 'mine:slow') throw new Error(`the sound did not start to load: ${JSON.stringify(leftLoading)}`);
   if (leftLoading.later !== null) throw new Error(`voice was left while a sound loaded, and it still counts as playing: ${JSON.stringify(leftLoading)}`);
-  await olivia.getByTestId('channel-Lounge').click();
+  await olivia.getByTestId('channel-Lounge').press('Enter');
   await connected(olivia);
   await olivia.getByTestId('open-soundboard').waitFor();
   if (await olivia.locator('[data-testid="open-soundboard"].sharing').count()) throw new Error('back in voice, the soundboard shows a sound as playing');
@@ -2402,7 +2460,7 @@ try {
     // Voice waits for a server connection that broke for as long as that connection keeps
     // trying. One that gives up (here: the server is not the one this browser remembers) ends
     // the wait. The socket is closed from inside the page; there is no other way to drop it.
-    await nell.getByTestId('channel-Lounge').click();
+    await nell.getByTestId('channel-Lounge').press('Enter');
     await connected(nell);
     await nell.evaluate(() => {
       const conn = window.__schatter.voice.conn;
