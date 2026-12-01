@@ -14,9 +14,8 @@ export default {
   'cases.earn_other': 'Every {count} minutes in a voice channel with someone else earn a case, at most {daily} a day.',
   'cases.earnPlain': 'Time in a voice channel with someone else earns cases.',
   'cases.today': 'Earned today: {today} of {daily}.',
-  'cases.group.in': 'Only members of the group {group} earn cases. You are one of them.',
-  'cases.group.out': 'Only members of the group {group} earn cases. You are not in it.',
-  'cases.group.none': 'Nobody earns cases at the moment: the owner has not named a group whose members do.',
+  'cases.group.in': 'Members and everyone above earn cases. You are one of them.',
+  'cases.group.out': 'Only members and everyone above earn cases. A moderator can make you a member.',
   'cases.off': 'Cases are switched off on this server. Nothing is earned or opened. What you have stays yours, to wear or to discard.',
 
   // Opening one.

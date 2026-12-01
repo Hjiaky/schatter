@@ -13,9 +13,8 @@ const de: Record<keyof typeof en, string> = {
   'cases.earn_other': 'Je {count} Minuten in einem Sprachkanal mit jemand anderem bringen eine Kiste, höchstens {daily} am Tag.',
   'cases.earnPlain': 'Zeit in einem Sprachkanal mit jemand anderem bringt Kisten.',
   'cases.today': 'Heute verdient: {today} von {daily}.',
-  'cases.group.in': 'Nur Mitglieder der Gruppe {group} verdienen Kisten. Du gehörst dazu.',
-  'cases.group.out': 'Nur Mitglieder der Gruppe {group} verdienen Kisten. Du gehörst nicht dazu.',
-  'cases.group.none': 'Im Moment verdient niemand Kisten: Der Besitzer hat keine Gruppe benannt, deren Mitglieder es tun.',
+  'cases.group.in': 'Mitglieder und alle darüber verdienen Kisten. Du bist dabei.',
+  'cases.group.out': 'Nur Mitglieder und alle darüber verdienen Kisten. Ein Moderator kann dich zum Mitglied machen.',
   'cases.off': 'Kisten sind auf diesem Server ausgeschaltet. Es wird nichts verdient und nichts geöffnet. Was du hast, bleibt deins: zum Tragen oder zum Wegwerfen.',
 
   'cases.open': 'Kiste öffnen',

@@ -36,7 +36,7 @@ impl Client {
         match s.role() {
             Role::Owner | Role::Admin => slots.admin,
             Role::Mod => slots.moderator,
-            Role::Member => slots.member,
+            Role::Member | Role::Regular => slots.member,
         }
         .min(64) as usize
     }

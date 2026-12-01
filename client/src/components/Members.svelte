@@ -13,6 +13,7 @@
     owner: 'people.role.owner',
     admin: 'people.role.admin',
     mod: 'people.role.mod',
+    regular: 'people.role.regular',
     member: 'people.role.member',
   };
 
@@ -21,8 +22,29 @@
       (a, b) => rankOf(b.role) - rankOf(a.role) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
     ),
   );
-  const online = $derived(sorted.filter((m) => m.online));
-  const offline = $derived(sorted.filter((m) => !m.online));
+  // Members ("Mitglied") and above are listed; guests sit folded at the bottom.
+  const isGuest = (m: Member) => rankOf(m.role) < rankOf('regular');
+  const online = $derived(sorted.filter((m) => m.online && !isGuest(m)));
+  const offline = $derived(sorted.filter((m) => !m.online && !isGuest(m)));
+  // Online guests first, then the rest by name (sorted already is).
+  const guests = $derived(sorted.filter(isGuest).sort((a, b) => Number(b.online) - Number(a.online)));
+  const GUESTS_KEY = 'schatter.guestsOpen';
+  let guestsOpen = $state(readOpen());
+  function readOpen(): boolean {
+    try {
+      return localStorage.getItem(GUESTS_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+  function toggleGuests() {
+    guestsOpen = !guestsOpen;
+    try {
+      localStorage.setItem(GUESTS_KEY, guestsOpen ? '1' : '0');
+    } catch {
+      // Not kept; it is only a convenience.
+    }
+  }
 
   const timedOut = (m: Member) => (m.muted_until ?? 0) > Date.now();
 </script>
@@ -31,6 +53,12 @@
   {#if list.length > 0}
     <section aria-label={title}>
       <p class="label head">{title}</p>
+      {@render rows(list)}
+    </section>
+  {/if}
+{/snippet}
+
+{#snippet rows(list: Member[])}
       <ul>
         {#each list as m (m.id)}
           <li>
@@ -47,20 +75,29 @@
               {/each}
               {#if timedOut(m)}
                 <span class="role">{t('people.timedOut')}</span>
-              {:else if m.role !== 'member'}
+              {:else if rankOf(m.role) > rankOf('regular')}
                 <span class="role">{t(ROLE_LABEL[m.role])}</span>
               {/if}
             </button>
           </li>
         {/each}
       </ul>
-    </section>
-  {/if}
 {/snippet}
 
 <div class="members scroll">
   {@render group(t('people.group.online'), online)}
   {@render group(t('people.group.offline'), offline)}
+  {#if guests.length > 0}
+    <section class="guests" aria-label={t('people.group.guests')}>
+      <button class="label head fold" data-testid="members-guests" aria-expanded={guestsOpen} onclick={toggleGuests}>
+        <span class="chev" class:open={guestsOpen} aria-hidden="true">›</span>
+        {t('people.group.guests')} — {guests.length}
+      </button>
+      {#if guestsOpen}
+        {@render rows(guests)}
+      {/if}
+    </section>
+  {/if}
 </div>
 
 <style>
@@ -77,6 +114,30 @@
     display: flex;
     align-items: center;
     padding-left: var(--s2);
+  }
+
+  .guests {
+    margin-top: auto;
+  }
+
+  .fold {
+    width: 100%;
+    gap: var(--s2);
+    border-radius: var(--radius-s);
+    color: var(--text-3);
+  }
+
+  .fold:hover {
+    color: var(--text);
+  }
+
+  .chev {
+    display: inline-block;
+    transition: transform var(--dur) var(--ease);
+  }
+
+  .chev.open {
+    transform: rotate(90deg);
   }
 
   ul {

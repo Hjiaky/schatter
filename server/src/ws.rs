@@ -1882,7 +1882,15 @@ impl Conn {
             }
 
             Action::Role { user, role } => {
-                require(me, Role::Admin)?;
+                // Moderators give and take "Mitglied"; every other role is an admin's.
+                require(
+                    me,
+                    if role <= Role::Regular {
+                        Role::Mod
+                    } else {
+                        Role::Admin
+                    },
+                )?;
                 let target = app
                     .db
                     .user(&user)?

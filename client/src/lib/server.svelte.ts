@@ -2759,7 +2759,7 @@ export class ServerConn {
   /** How many sounds of our own our role may keep here. */
   get soundSlots(): number {
     const role = this.me?.role ?? 'member';
-    return this.soundboard.slots[role === 'owner' ? 'admin' : role] ?? 0;
+    return this.soundboard.slots[role === 'owner' ? 'admin' : role === 'regular' ? 'member' : role] ?? 0;
   }
 
   /** `file` is a `data:` URL of the sound. */

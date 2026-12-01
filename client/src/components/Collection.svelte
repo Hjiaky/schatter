@@ -10,6 +10,7 @@
   import { app } from '../lib/app.svelte';
   import { formatNumber, t, tn, type Key } from '../lib/i18n.svelte';
   import { cardLook, factsOf, lookOf } from '../lib/look';
+  import { rankOf } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
   import { ODDS, TIERS, TIER_COLOUR, type Item, type Tier } from '../lib/skin';
   import { shortId } from '../lib/util';
@@ -32,8 +33,8 @@
 
   const held = $derived(conn.cases.n);
   const full = $derived(room !== null && conn.cases.items.length >= room);
-  const group = $derived(conn.groups.find((g) => g.id === conn.casesGroup));
-  const earning = $derived(!!group && !!conn.me?.groups?.includes(group.id));
+  // Members ("Mitglied") and above earn cases; guests do not.
+  const earning = $derived(rankOf(conn.me?.role ?? 'member') >= rankOf('regular'));
 
   // --- words for a tier, a finish, an item ----------------------------------
 
@@ -361,13 +362,7 @@
             {#if daily !== null}{t('cases.today', { today: Math.min(conn.cases.today, daily), daily })}{/if}
           </p>
           <p data-testid="cases-who">
-            {#if !group}
-              {t('cases.group.none')}
-            {:else if earning}
-              {t('cases.group.in', { group: group.name })}
-            {:else}
-              {t('cases.group.out', { group: group.name })}
-            {/if}
+            {earning ? t('cases.group.in') : t('cases.group.out')}
           </p>
         {/if}
       </section>

@@ -3,6 +3,18 @@
 The version number belongs to the desktop app. The web client is served by
 the server and gets the same changes as soon as the server is updated.
 
+## 0.1.9 (2026-12-01)
+
+**People**
+- A new role, Mitglied (member), between guest and moderator. Moderators
+  and above give and take it from a person's menu. Everyone who joins is
+  a guest until then.
+- The member list shows members and above; guests sit folded at the
+  bottom and open with a click.
+
+**Cases**
+- Members and everyone above earn cases. Groups no longer decide it.
+
 ## 0.1.8 (2026-12-01)
 
 **Games**

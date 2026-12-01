@@ -1574,9 +1574,6 @@ impl App {
         if !self.cases_on() {
             return HashSet::new();
         }
-        let Ok(Some(group)) = self.cases_group() else {
-            return HashSet::new();
-        };
         // One entry per member: a member is in one voice channel at most,
         // from however many connections they are here.
         let voice: Vec<(String, String)> = self
@@ -1592,7 +1589,7 @@ impl App {
                 .user(user)
                 .ok()
                 .flatten()
-                .is_some_and(|m| m.groups.contains(&group))
+                .is_some_and(|m| m.role >= Role::Regular)
         });
         counting
     }

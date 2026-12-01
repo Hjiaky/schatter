@@ -3,8 +3,8 @@
 //!
 //! The rules, all of them the server's:
 //!
-//! - **Who earns.** The members of one group the owner names (meta
-//!   `cases_group`). No group named: nobody earns.
+//! - **Who earns.** Everyone with the role `regular` ("Mitglied") or
+//!   above. Guests (`member`) do not; groups play no part.
 //! - **What counts.** Time in a voice channel while at least one other
 //!   member is in the same channel ([`NEEDS_COMPANY`]). Muted, deafened,
 //!   listening only: it counts all the same. The server measures it, in
