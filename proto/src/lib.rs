@@ -16,17 +16,37 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// number it then checks a signature over.
 pub const MAX_TIME_MS: i64 = 8_640_000_000_000_000;
 
+/// Whether none of `fields` ends a line. Every field of a signed string but
+/// the last is held to that by whoever builds it (the server checks what
+/// clients send, the core what servers send): a field that held a newline
+/// would let the same bytes be read as other fields.
+fn lines(fields: &[&str]) -> bool {
+    fields.iter().all(|f| !f.contains('\n'))
+}
+
 pub fn server_proof_payload(client_nonce: &str, server_nonce: &str) -> String {
+    debug_assert!(
+        lines(&[client_nonce]),
+        "a field of a signed string ends a line"
+    );
     format!("schatter-server-v1\n{client_nonce}\n{server_nonce}")
 }
 
 pub fn auth_payload(server_id: &str, host: &str, server_nonce: &str) -> String {
+    debug_assert!(
+        lines(&[server_id, host]),
+        "a field of a signed string ends a line"
+    );
     format!("schatter-auth-v1\n{server_id}\n{host}\n{server_nonce}")
 }
 
 /// `content` is last and may contain newlines; every other field is validated
 /// to never contain one, so the encoding is unambiguous.
 pub fn message_payload(server_id: &str, channel: &str, id: &str, ts: i64, content: &str) -> String {
+    debug_assert!(
+        lines(&[server_id, channel, id]),
+        "a field of a signed string ends a line"
+    );
     format!("schatter-msg-v1\n{server_id}\n{channel}\n{id}\n{ts}\n{content}")
 }
 
@@ -40,6 +60,10 @@ pub fn message_payload_v2(
     meta: &str,
     content: &str,
 ) -> String {
+    debug_assert!(
+        lines(&[server_id, channel, id, meta]),
+        "a field of a signed string ends a line"
+    );
     format!("schatter-msg-v2\n{server_id}\n{channel}\n{id}\n{ts}\n{meta}\n{content}")
 }
 
@@ -56,6 +80,10 @@ pub fn ephemeral_payload(
     meta: &str,
     content: &str,
 ) -> String {
+    debug_assert!(
+        lines(&[server_id, channel, id, meta]),
+        "a field of a signed string ends a line"
+    );
     format!("schatter-eph-v1\n{server_id}\n{channel}\n{id}\n{ts}\n{ttl}\n{meta}\n{content}")
 }
 
@@ -68,6 +96,10 @@ pub fn edit_payload(
     meta: &str,
     content: &str,
 ) -> String {
+    debug_assert!(
+        lines(&[server_id, channel, id, meta]),
+        "a field of a signed string ends a line"
+    );
     format!("schatter-edit-v1\n{server_id}\n{channel}\n{id}\n{ts}\n{meta}\n{content}")
 }
 
@@ -81,16 +113,28 @@ pub fn react_payload(
     emoji: &str,
 ) -> String {
     let sign = if on { '+' } else { '-' };
+    debug_assert!(
+        lines(&[server_id, channel, id]),
+        "a field of a signed string ends a line"
+    );
     format!("schatter-react-v1\n{server_id}\n{channel}\n{id}\n{ts}\n{sign}\n{emoji}")
 }
 
 /// Whoever deletes a message (its author or a moderator) states so.
 pub fn delete_payload(server_id: &str, channel: &str, id: &str, ts: i64) -> String {
+    debug_assert!(
+        lines(&[server_id, channel, id]),
+        "a field of a signed string ends a line"
+    );
     format!("schatter-del-v1\n{server_id}\n{channel}\n{id}\n{ts}")
 }
 
 /// An action (`act` frame): the actor states `act`, once, to this server.
 pub fn act_payload(server_id: &str, id: &str, ts: i64, act: &str) -> String {
+    debug_assert!(
+        lines(&[server_id, id]),
+        "a field of a signed string ends a line"
+    );
     format!("schatter-act-v1\n{server_id}\n{id}\n{ts}\n{act}")
 }
 
@@ -106,6 +150,10 @@ pub fn game_payload(
     n: u64,
     data_sha256: &str,
 ) -> String {
+    debug_assert!(
+        lines(&[server_id, table_id, module_sha256]),
+        "a field of a signed string ends a line"
+    );
     format!("schatter-game-v1\n{server_id}\n{table_id}\n{module_sha256}\n{n}\n{data_sha256}")
 }
 
@@ -113,6 +161,10 @@ pub fn game_payload(
 /// with a line of text that may be empty. Naming `to` keeps a server from
 /// handing one person's poke to another.
 pub fn poke_payload(server_id: &str, to: &str, id: &str, ts: i64, text: &str) -> String {
+    debug_assert!(
+        lines(&[server_id, to, id]),
+        "a field of a signed string ends a line"
+    );
     format!("schatter-poke-v1\n{server_id}\n{to}\n{id}\n{ts}\n{text}")
 }
 
@@ -279,5 +331,38 @@ mod tests {
         assert!(is_hex("0af9", 4));
         assert!(!is_hex("0AF9", 4));
         assert!(!is_hex("0af", 4));
+    }
+
+    // fix-06: signed strings
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "ends a line")]
+    fn a_field_that_ends_a_line_is_caught_where_it_is_signed() {
+        message_payload("s", "a\nb", "c", 0, "");
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn only_the_last_field_may_hold_a_newline() {
+        let refused = |f: fn()| std::panic::catch_unwind(f).is_err();
+        assert!(refused(|| drop(message_payload_v2(
+            "s", "c", "i", 0, "{\n}", ""
+        ))));
+        assert!(refused(|| drop(edit_payload("s", "c", "i\n1", 0, "", ""))));
+        assert!(refused(|| drop(ephemeral_payload(
+            "s", "c", "i", 0, 10, "\n", ""
+        ))));
+        assert!(refused(|| drop(react_payload(
+            "s", "c\n", "i", 0, true, ""
+        ))));
+        assert!(refused(|| drop(delete_payload("s", "c", "i\n", 0))));
+        assert!(refused(|| drop(act_payload("s", "i\n", 0, ""))));
+        assert!(refused(|| drop(poke_payload("s", "t\n", "i", 0, ""))));
+        assert!(refused(|| drop(server_proof_payload("n\n", ""))));
+        assert!(refused(|| drop(auth_payload("s", "h\n", "n"))));
+        assert!(refused(|| drop(game_payload("s", "t\n", "m", 1, "d"))));
+        // The last field is the text: it may.
+        message_payload("s", "c", "i", 0, "two\nlines");
+        poke_payload("s", "t", "i", 0, "a\nb");
     }
 }
