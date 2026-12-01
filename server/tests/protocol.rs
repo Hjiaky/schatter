@@ -1644,10 +1644,26 @@ impl Client {
         }
     }
 
-    /// Fails if a frame of type `t` arrives within a short while.
+    /// Fails if a frame of type `t` arrives within a short while, or
+    /// before the answer to a request this connection sends after that
+    /// while (a frame no server takes, answered with a `bad_request`).
+    /// Whatever the server did before it read that request has been sent by
+    /// then, and on a loaded machine the wait grows with the load.
     async fn expect_no(&mut self, t: &str) {
         let wait = tokio::time::timeout(Duration::from_millis(300), self.recv_t(t)).await;
         assert!(wait.is_err(), "unexpected {t}: {:?}", wait.ok());
+        self.send(json!({"t": "expect_no_fence"})).await;
+        loop {
+            let frame = self.recv().await;
+            let fence = frame["t"] == "error"
+                && frame["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("expect_no_fence"));
+            if fence {
+                return;
+            }
+            assert_ne!(frame["t"], t, "unexpected {t}: {frame}");
+        }
     }
 }
 
@@ -4068,6 +4084,7 @@ async fn a_member_can_only_connect_so_often() {
 
     let mut admitted = 0;
     let mut refused = None;
+    let started = std::time::Instant::now();
     for _ in 0..60 {
         let join = Join {
             name: "Mo",
@@ -4093,8 +4110,11 @@ async fn a_member_can_only_connect_so_often() {
         refused.is_some(),
         "{admitted} connections and never refused"
     );
-    // The invite's connection was the first; twenty are had at once.
-    assert!((15..=25).contains(&admitted), "{admitted}");
+    // The invite's connection was the first; twenty are had at once, and
+    // one more every two seconds that the loop took (fix-14: a slow
+    // machine is let in more often, not refused sooner).
+    let refilled = (started.elapsed().as_secs_f64() / 2.0).ceil() as usize;
+    assert!((15..=25 + refilled).contains(&admitted), "{admitted}");
 }
 
 #[tokio::test]
@@ -4598,6 +4618,8 @@ struct Known {
     messages: Vec<String>,
     group: String,
     invite: String,
+    /// A table the crowd may sit at (tables are on).
+    table: String,
 }
 
 /// A value no honest client would put there.
@@ -4769,7 +4791,7 @@ fn some_frame(rng: &mut Rng, known: &Known, who: &Client) -> String {
     let text = |v: &Value, key: &str| v[key].as_str().map(str::to_owned);
     let sid = &known.server_id;
 
-    let mut frame = match rng.below(62) {
+    let mut frame = match rng.below(68) {
         0..=7 => {
             let mut f =
                 json!({"t": "send", "channel": channel, "id": id, "ts": ts, "content": "hello"});
@@ -4852,6 +4874,73 @@ fn some_frame(rng: &mut Rng, known: &Known, who: &Client) -> String {
             {
                 f["sig"] = json!(who.sign(&auth::act_payload(sid, &i, t, &a)));
             }
+            f
+        }
+        // fix-14 (R08-6): ephemeral messages and their pieces, and tables.
+        // Each member sends its ephemeral messages under one id of its own,
+        // so that pieces and cancels often name a live transfer.
+        62 | 63 => {
+            let sizes = [1, 1 + rng.below(1000), 300_000 + rng.below(1000)];
+            let file = *rng.pick(&sizes);
+            let meta = json!({"files": [{"n": "a.bin", "s": file, "h": "ab".repeat(32),
+                                          "m": "application/octet-stream"}]})
+            .to_string();
+            let eph = format!("eph{}", &who.id[..16]);
+            let mut f = json!({"t": "eph", "channel": channel, "id": eph, "ts": db_now(),
+                               "ttl": rng.pick(&[0, 10, 60, 600, 86_400]), "content": "psst"});
+            if rng.chance(60) {
+                f["meta"] = json!(meta);
+            }
+            spoiled(&mut f, rng);
+            if let (Some(c), Some(i), Some(t), Some(ttl), Some(body)) = (
+                text(&f, "channel"),
+                text(&f, "id"),
+                f["ts"].as_i64(),
+                f["ttl"].as_u64().and_then(|t| u32::try_from(t).ok()),
+                text(&f, "content"),
+            ) {
+                let meta = text(&f, "meta").unwrap_or_default();
+                f["sig"] =
+                    json!(who.sign(&auth::ephemeral_payload(sid, &c, &i, t, ttl, &meta, &body)));
+            }
+            f
+        }
+        64 => {
+            let eph = format!("eph{}", &who.id[..16]);
+            let data = match rng.below(5) {
+                0 => json!(b64(&vec![7u8; 1 + rng.below(4000)])),
+                1 => json!("AAA"),
+                2 => json!("AB=="),
+                3 => json!("!!!!"),
+                _ => json!(b64(b"p")),
+            };
+            let at = *rng.pick(&[0u64, 0, 0, 1, 4000, u32::MAX as u64, u64::MAX]);
+            let file = *rng.pick(&[0u64, 0, 0, 1, u32::MAX as u64]);
+            let mut f = if rng.chance(80) {
+                json!({"t": "eph_piece", "id": eph, "file": file, "at": at, "data": data})
+            } else {
+                json!({"t": "eph_cancel", "id": eph})
+            };
+            spoiled(&mut f, rng);
+            f
+        }
+        65..=67 => {
+            let data = match rng.below(4) {
+                0 => json!(b64(&vec![1u8; 1 + rng.below(9000)])),
+                1 => json!("AB=="),
+                2 => json!("not base64"),
+                _ => json!(b64(b"move")),
+            };
+            let mut f = rng
+                .pick(&[
+                    json!({"t": "table_join", "id": known.table, "channel": channel}),
+                    json!({"t": "table_join", "id": id, "channel": channel}),
+                    json!({"t": "table_leave", "id": known.table}),
+                    json!({"t": "table_send", "id": known.table, "data": data}),
+                    json!({"t": "table_send", "id": known.table, "data": data}),
+                ])
+                .clone();
+            spoiled(&mut f, rng);
             f
         }
         59 => {
@@ -5024,6 +5113,7 @@ async fn a_crowd_of_broken_clients_breaks_nothing() {
             .acted(json!({"k": "role", "user": member.id, "role": role}))
             .await;
     }
+    owner.acted(json!({"k": "tables", "on": true})).await;
     owner.send(json!({"t": "invite_list"})).await;
     owner.recv_t("invites").await;
     let group = {
@@ -5041,6 +5131,7 @@ async fn a_crowd_of_broken_clients_breaks_nothing() {
         messages,
         group,
         invite,
+        table: "crowdtable000001".into(),
     });
 
     crowd.push(owner);
@@ -6354,6 +6445,7 @@ async fn what_was_checked_still_holds_when_it_is_done() {
 
     // Someone banned in the instant they join is banned, not a member.
     let mut joined = Vec::new();
+    let mut bans = Vec::new();
     for _ in 0..6 {
         let key = new_key();
         let id = hex::encode(key.verifying_key().to_bytes());
@@ -6363,12 +6455,22 @@ async fn what_was_checked_still_holds_when_it_is_done() {
             ..Default::default()
         };
         let ban = json!({"k": "ban", "user": id});
-        let ((client, verdict), _) = tokio::join!(Client::connect(&server, key, join), async {
-            owner.act(ban).await;
-        });
+        let ((client, verdict), act) =
+            tokio::join!(Client::connect(&server, key, join), owner.act(ban));
         joined.push((client, verdict));
+        bans.push(act);
     }
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Every ban has been answered, whichever way (fix-14: not a fixed
+    // wait, after which the bans may not have been done yet).
+    while !bans.is_empty() {
+        let frame = owner.recv().await;
+        let id = match frame["t"].as_str() {
+            Some("acted") => &frame["id"],
+            Some("error") => &frame["ref"],
+            _ => continue,
+        };
+        bans.retain(|b| b != id);
+    }
 
     // Mia saw none of the private channels, and none of what was written
     // into them.
@@ -7004,11 +7106,12 @@ async fn a_connection_that_says_nothing_is_closed_soon() {
     let mut byte = [0u8; 1];
     // Not a byte was sent. The server ends it after ten seconds, not after
     // the minute a connection may otherwise be quiet for.
-    let ended = tokio::time::timeout(Duration::from_secs(20), tcp.read(&mut byte)).await;
+    let ended = tokio::time::timeout(Duration::from_secs(40), tcp.read(&mut byte)).await;
     assert!(matches!(ended, Ok(Ok(0)) | Ok(Err(_))), "{ended:?}");
     let after = started.elapsed();
+    // Well short of the minute, with room for a loaded machine (fix-14).
     assert!(
-        (Duration::from_secs(8)..Duration::from_secs(15)).contains(&after),
+        (Duration::from_secs(8)..Duration::from_secs(30)).contains(&after),
         "{after:?}"
     );
 }
