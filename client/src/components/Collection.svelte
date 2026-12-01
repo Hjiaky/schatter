@@ -133,8 +133,9 @@
 
   const busy = $derived(asking || phase === 'opening' || phase === 'rolling');
   // The shelf shows what was in the case once the picture has: at the reveal, or when nothing came.
+  // Not on `busy`: between the answer and the first frame of the opening nothing is busy.
   $effect(() => {
-    if (!busy) before = null;
+    if (phase === 'reveal' || (!asking && !wonId)) before = null;
   });
   /** Why no case can be opened now, if none can. */
   const blocked = $derived<Key | null>(!conn.casesOn ? 'cases.refused.off' : held === 0 ? 'cases.refused.none' : full ? 'cases.refused.full' : null);
