@@ -620,6 +620,11 @@ pub struct Client {
     game_sound: bool,
     /// Whether the game's panel has the keys (it says so itself).
     pub game_keys: bool,
+    /// The game picked in the Games menu (`play::GAMES`), how many each
+    /// was last set to be played by, and the keys the game was told are down.
+    game_pick: &'static str,
+    game_seats: HashMap<&'static str, u32>,
+    game_held: Vec<i32>,
 }
 
 impl Client {
@@ -741,6 +746,9 @@ impl Client {
             tables: HashMap::new(),
             game_sound: true,
             game_keys: false,
+            game_pick: crate::play::GAMES[0].id,
+            game_seats: HashMap::new(),
+            game_held: Vec::new(),
             screen_muted: Default::default(),
             notes: std::collections::VecDeque::new(),
             next_note: 0,
@@ -2520,8 +2528,8 @@ impl Client {
                     let dialog = settings::SettingsDialog::new(self);
                     self.open(Dialog::Settings(dialog), tx);
                 }
-                ('p', true) => self.toggle_pool(tx),
-                ('o', true) => self.invite_pool(tx),
+                ('p', true) => self.toggle_game(tx),
+                ('o', true) => self.invite_game(tx),
                 ('g', true) => self.join_newest_game(),
                 ('k', true) => self.toggle_game_sound(),
                 ('q', false) => tx.quit(),

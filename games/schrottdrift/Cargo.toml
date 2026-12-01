@@ -1,0 +1,28 @@
+[package]
+name = "schatter-schrottdrift"
+description = "Schrottdrift, a turn-based artillery duel for two to eight as a Schatter game module: everything in integers, so that every client computes the same arena"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/hjiaky/schatter"
+publish = false
+
+# Outside every workspace: it is built for wasm32-unknown-unknown, and the
+# native client takes the built module (see build.sh).
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false
+overflow-checks = false
+
+[profile.dev]
+panic = "abort"

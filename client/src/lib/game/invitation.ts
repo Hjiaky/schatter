@@ -3,10 +3,7 @@
 // play.rs`), so that a client without games shows its text, and one with
 // games a way to join.
 
-/** The one game there is, as an invitation names it. */
-export const POOL_NAME = 'Pool';
-/** Seats at a game of pool. */
-export const POOL_SEATS = 2;
+import { GAMES, type GameInfo, type Hashes } from './games.ts';
 
 export interface Invitation {
   v: number;
@@ -21,9 +18,10 @@ export interface Invitation {
 /** A table's id, as the server takes it. */
 export const validTableId = (id: string) => /^[A-Za-z0-9]{16,40}$/.test(id);
 
-/** An invitation to pool, as this client plays it, at `table`. */
-export function poolInvitation(table: string, channel: string, wasm: string): Invitation {
-  return { v: 1, name: POOL_NAME, wasm, table, channel, seats: POOL_SEATS };
+/** An invitation to `game` for `seats` players, as this client plays it, at `table`. */
+export function invitationTo(game: GameInfo, seats: number, table: string, channel: string, wasm: string): Invitation {
+  const n = Math.min(game.seats.max, Math.max(game.seats.min, Math.trunc(seats) || game.seats.min));
+  return { v: 1, name: game.name, wasm, table, channel, seats: n };
 }
 
 /** The `meta` of the message that carries it. */
@@ -66,8 +64,15 @@ export function readInvitation(meta: string | undefined): Invitation | null {
   return sound ? { v, name, wasm, table, channel, seats } : null;
 }
 
-/** Whether this client has the game the invitation is for: its module's hash. */
-export const playable = (i: Invitation, poolHash: string | null) => i.name === POOL_NAME && i.wasm === poolHash;
+/**
+ * The game of this client the invitation is for, if it has it: the name, the
+ * module's hash, and a number of players the game is played by.
+ */
+export function playable(i: Invitation, hashes: Hashes): GameInfo | null {
+  const game = GAMES.find((g) => g.name === i.name);
+  if (!game || hashes[game.id] !== i.wasm) return null;
+  return i.seats >= game.seats.min && i.seats <= game.seats.max ? game : null;
+}
 
 /** A new table's id: 32 hex digits nobody else will pick. */
 export function newTableId(): string {

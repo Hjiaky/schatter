@@ -12,8 +12,9 @@ import { Settings } from './settings.svelte';
 import { cleanName, loadJson, parseHashParams, parseServerAddress, saveJson, preparePicture } from './util';
 import { Voice } from './voice.svelte';
 import { createIdentity } from './identity';
-import { GameSession, loadPool } from './game/session.svelte';
-import { POOL_SEATS, newTableId, poolInvitation } from './game/invitation';
+import { GameSession, loadModule } from './game/session.svelte';
+import { invitationTo, newTableId, type Invitation } from './game/invitation';
+import { GAMES, type GameId, type GameInfo, type Hashes } from './game/games';
 
 const SERVERS_KEY = 'schatter.servers';
 const ACTIVE_KEY = 'schatter.active';
@@ -69,12 +70,15 @@ export class App {
   game = $state<GameSession | null>(null);
   /** Whether games are heard (for as long as the page is open). */
   gameSound = $state(true);
-  /** The pool module's SHA-256, once it is loaded: which invitations this client can take up. */
-  poolHash = $state<string | null>(null);
+  /** The SHA-256 of each game's module, once they are loaded: which invitations this client can take up. */
+  gameHashes = $state.raw<Hashes | null>(null);
+  /** The game picked in the games menu, and how many it was last set to be played by. */
+  gamePick = $state<GameId>(GAMES[0].id);
+  gameSeats = $state<Partial<Record<GameId, number>>>({});
   /** The table this client sits at, on one server, and who the server last said sits there. */
   /** Whether each server had tables when it last said what it can do. */
   private tablesOn = new WeakMap<ServerConn, boolean>();
-  private atTable = $state.raw<{ conn: ServerConn; id: string; channel: string; users: string[] } | null>(null);
+  private atTable = $state.raw<{ conn: ServerConn; id: string; channel: string; users: string[]; game: GameInfo; seats: number } | null>(null);
   private gameStarting = false;
   /** What games did, newest last (the browser test reads it). */
   gameTrace: string[] = [];
@@ -718,10 +722,12 @@ export class App {
     if (this.gameTrace.length > 500) this.gameTrace.splice(0, 100);
   }
 
-  /** Learns which game this client has, for invitations; true once it may play. */
-  async loadGame(): Promise<boolean> {
+  /** Learns which games this client has, for invitations; true once it may play. */
+  async loadGames(): Promise<boolean> {
     try {
-      this.poolHash = (await loadPool()).hash;
+      const hashes: Hashes = {};
+      for (const game of GAMES) hashes[game.id] = (await loadModule(game.id)).hash;
+      this.gameHashes = hashes;
       return true;
     } catch (e) {
       if (this.active) this.active.notice = (e as Error).message;
@@ -729,26 +735,32 @@ export class App {
     }
   }
 
-  /** A game of pool for two at this window, in place of any game there was. */
-  async playHere(): Promise<void> {
+  /** How many play `game` when it is started from here: what was set, held to what the game takes. */
+  seatsFor(game: GameInfo): number {
+    const n = this.gameSeats[game.id] ?? game.seats.min;
+    return Math.min(game.seats.max, Math.max(game.seats.min, Math.trunc(n) || game.seats.min));
+  }
+
+  /** A game for `players` at this window, in place of any game there was. */
+  async playHere(info: GameInfo, players = this.seatsFor(info)): Promise<void> {
     this.closeGame();
-    let pool;
+    let module;
     try {
-      pool = await loadPool();
+      module = await loadModule(info.id);
     } catch (e) {
       if (this.active) this.active.notice = (e as Error).message;
       return;
     }
-    this.poolHash = pool.hash;
-    const seats = [createIdentity('Player 1'), createIdentity('Player 2')];
+    const n = Math.min(info.seats.max, Math.max(info.seats.min, players));
+    const seats = Array.from({ length: n }, (_, k) => createIdentity(`Player ${k + 1}`));
     const game: GameSession = new GameSession({
-      where: { k: 'hot-seat' },
-      wasm: pool.bytes,
+      where: { k: 'hot-seat', game: info.id, players: n },
+      wasm: module.bytes,
       server: 'hot-seat',
       table: newTableId(),
-      module: pool.hash,
+      module: module.hash,
       seats: seats.map((s) => s.pub),
-      locals: [0, 1],
+      locals: seats.map((_, k) => k),
       identities: seats,
       // Every client of this table is in this window: what one sends, all get.
       send: (self, seat, sealed) => {
@@ -759,35 +771,40 @@ export class App {
     });
     game.sound = this.gameSound;
     this.game = game;
-    this.traceGame('game started pool hot-seat');
+    this.traceGame(`game started ${info.id} hot-seat`);
   }
 
-  /** Makes a table in `channel`, sits down and invites the channel: the one who invites breaks. */
-  async inviteToPool(conn: ServerConn, channel: string): Promise<void> {
+  /** Makes a table in `channel`, sits down and invites the channel: the one who invites has the first seat. */
+  async invite(conn: ServerConn, channel: string, info: GameInfo, players = this.seatsFor(info)): Promise<void> {
     if (!conn.has('table')) {
       conn.notice = t('games.off');
       return;
     }
-    if (!(await this.loadGame()) || !this.poolHash) return;
+    const hash = (await this.loadGames()) ? this.gameHashes?.[info.id] : undefined;
+    if (!hash) return;
     this.closeGame();
     const id = newTableId();
     if (!conn.tableJoin(id, channel)) {
       conn.notice = t('core.conn.notConnected');
       return;
     }
-    this.atTable = { conn, id, channel, users: [] };
+    const invitation = invitationTo(info, players, id, channel, hash);
+    this.atTable = { conn, id, channel, users: [], game: info, seats: invitation.seats };
     try {
-      conn.sendMessage(channel, t('games.invitationText', { name: this.identity.name, seats: POOL_SEATS }), {
-        game: poolInvitation(id, channel, this.poolHash),
-      });
+      conn.sendMessage(
+        channel,
+        t('games.invitationText', { name: this.identity.name, game: info.name, seats: invitation.seats }),
+        { game: invitation },
+      );
     } catch (e) {
       conn.notice = (e as Error).message;
     }
     this.traceGame(`table invite ${id}`);
   }
 
-  /** Sits down at the table of an invitation. */
-  joinTable(conn: ServerConn, table: string, channel: string): void {
+  /** Sits down at the table of an invitation to `game`, which this client has. */
+  joinTable(conn: ServerConn, invitation: Invitation, game: GameInfo): void {
+    const { table, channel } = invitation;
     const at = this.atTable;
     if (at?.conn === conn && at.id === table) return;
     this.closeGame();
@@ -795,8 +812,14 @@ export class App {
       conn.notice = conn.has('table') ? t('core.conn.notConnected') : t('games.off');
       return;
     }
-    this.atTable = { conn, id: table, channel, users: [] };
+    this.atTable = { conn, id: table, channel, users: [], game, seats: invitation.seats };
     this.traceGame(`game joining ${table}`);
+  }
+
+  /** The game of the table this client waits at, and how many are there of how many it takes. */
+  get waitingFor(): { game: GameInfo; here: number; seats: number } | null {
+    const at = this.atTable;
+    return at && this.game === null ? { game: at.game, here: at.users.length, seats: at.seats } : null;
   }
 
   /** Whether this client sits at a table whose game has not started: it waits for someone to join. */
@@ -821,28 +844,28 @@ export class App {
   }
 
   /**
-   * Starts the game once two sit at the table: the first two the server
-   * named, in the order they sat down, are the seats; anyone after them
-   * watches.
+   * Starts the game once as many sit at the table as its invitation said
+   * play: the first the server named, in the order they sat down, are the
+   * seats; anyone after them watches.
    */
   private async startTableGame(): Promise<void> {
     const at = this.atTable;
-    if (!at || this.gameStarting || at.users.length < POOL_SEATS) return;
+    if (!at || this.gameStarting || at.users.length < at.seats) return;
     if (this.game?.where.k === 'table' && this.game.where.table === at.id) return;
     const serverId = at.conn.info?.id;
     if (!serverId) return;
     this.gameStarting = true;
     try {
-      const pool = await loadPool();
+      const pool = await loadModule(at.game.id);
       if (this.atTable !== at) return;
-      const players = at.users.slice(0, POOL_SEATS);
+      const players = at.users.slice(0, at.seats);
       const mine = players.indexOf(this.identity.pub);
       const seat = mine >= 0 ? mine : null;
       const identities: Identity[] = [];
       if (seat !== null) identities[seat] = this.identity;
       const conn = at.conn;
       const game: GameSession = new GameSession({
-        where: { k: 'table', base: conn.base, table: at.id, seat, seats: players },
+        where: { k: 'table', game: at.game.id, base: conn.base, table: at.id, seat, seats: players },
         wasm: pool.bytes,
         server: serverId,
         table: at.id,
@@ -856,7 +879,7 @@ export class App {
       game.sound = this.gameSound;
       this.game?.close();
       this.game = game;
-      this.traceGame(`game started pool table seat=${seat ?? -1}`);
+      this.traceGame(`game started ${at.game.id} table seat=${seat ?? -1}`);
     } catch (e) {
       at.conn.notice = (e as Error).message;
     } finally {

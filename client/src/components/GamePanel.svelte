@@ -99,13 +99,34 @@
     Escape: KEY.ESCAPE,
   };
 
+  const code = (e: KeyboardEvent) =>
+    KEYS[e.key] ?? (/^[A-Za-z0-9]$/.test(e.key) ? e.key.toLowerCase().charCodeAt(0) : undefined);
+  /** The keys that are down, as the game was told. */
+  const down = new Set<number>();
+
   function key(e: KeyboardEvent): void {
     if (e.ctrlKey || e.altKey || e.metaKey) return;
-    const code = KEYS[e.key] ?? (/^[A-Za-z0-9]$/.test(e.key) ? e.key.toLowerCase().charCodeAt(0) : undefined);
-    if (code === undefined) return;
+    const c = code(e);
+    if (c === undefined) return;
     e.preventDefault();
     e.stopPropagation();
-    game.input(INPUT.KEY, 0, 0, code);
+    down.add(c);
+    game.input(INPUT.KEY, 0, 0, c);
+  }
+
+  // A game that goes by how long a key is held (walking) is told when it is let go of.
+  function keyUp(e: KeyboardEvent): void {
+    const c = code(e);
+    if (c === undefined || !down.delete(c)) return;
+    e.preventDefault();
+    game.input(INPUT.KEY_UP, 0, 0, c);
+  }
+
+  // Keys let go of elsewhere are never heard of here: they are let go of when the focus leaves.
+  function released(e: FocusEvent): void {
+    if (e.relatedTarget instanceof Node && panel.contains(e.relatedTarget)) return;
+    for (const c of down) game.input(INPUT.KEY_UP, 0, 0, c);
+    down.clear();
   }
 
   const names = (base: string, seats: string[], seat: number | null) => {
@@ -116,22 +137,25 @@
       .join(', ');
   };
 
+  const id = $derived(game.where.game);
+
   const title = $derived.by(() => {
     const where = game.where;
-    if (where.k === 'hot-seat') return t('games.hotSeat');
+    const name = t(`games.name.${where.game}`);
+    if (where.k === 'hot-seat') return t('games.hotSeat', { game: name, n: where.players });
     const others = names(where.base, where.seats, where.seat);
-    return where.seat === null ? t('games.watching', { names: others }) : t('games.with', { names: others });
+    return where.seat === null ? t('games.watching', { game: name, names: others }) : t('games.with', { game: name, names: others });
   });
 
   const status = $derived.by(() => {
     if (game.status !== null) return game.status;
     const p = game.picture;
     if (!p) return t('games.starting');
-    const aim = t('games.aim');
+    const keys = t(`games.keys.${id}`);
     if (game.where.k === 'hot-seat') {
-      return p.yourTurn ? t('games.seatTurn', { n: (p.seat ?? 0) + 1, aim }) : t('games.rolling');
+      return p.yourTurn ? t(`games.seatTurn.${id}`, { n: (p.seat ?? 0) + 1, keys }) : t(`games.moving.${id}`);
     }
-    return p.yourTurn ? t('games.yourShot', { aim }) : t('games.waiting');
+    return p.yourTurn ? t(`games.yourTurn.${id}`, { keys }) : t('games.waiting');
   });
 </script>
 
@@ -149,7 +173,10 @@
   data-settled={game.settled ?? ''}
   data-turn={game.picture?.yourTurn ? (game.picture.seat ?? -1) : ''}
   data-over={game.over}
+  data-game={id}
   onkeydown={key}
+  onkeyup={keyUp}
+  onfocusout={released}
 >
   <header>
     <span class="title">{title}</span>
@@ -163,7 +190,7 @@
       bind:this={canvas}
       style:width="{width}px"
       style:height="{height}px"
-      aria-label={t('games.table')}
+      aria-label={t(`games.table.${id}`)}
       onpointermove={(e) => pointer(INPUT.MOVE, e)}
       onpointerdown={(e) => {
         panel.focus();
