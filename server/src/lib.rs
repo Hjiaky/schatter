@@ -160,6 +160,14 @@ impl Server {
             }
         }
         let files = files::Store::open(&cfg.data_dir).context("opening the file store")?;
+        match files.sweep(&db) {
+            Ok((0, _)) => {}
+            Ok((n, bytes)) => tracing::warn!(
+                "removed {n} stored files ({bytes} bytes) that no upload names, \
+                 left by an earlier run that stopped part way"
+            ),
+            Err(e) => tracing::warn!("looking for stored files no upload names: {e}"),
+        }
 
         // First start: create the server identity and some channels.
         let key = match db.meta("server_key")? {
