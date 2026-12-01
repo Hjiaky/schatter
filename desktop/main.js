@@ -349,6 +349,8 @@ async function installUpdate() {
 }
 
 let quitting = false;
+// How many dictionaries Chromium set out to fetch in this run. See where the session is set up.
+let dictionariesAsked = 0;
 const trayLines = [];
 app.on('before-quit', () => (quitting = true));
 
@@ -452,6 +454,13 @@ function start() {
     // The default menu has DevTools, Reload and Help links; keep it only in development.
     if (app.isPackaged) Menu.setApplicationMenu(null);
     const ses = session.defaultSession;
+    // Chromium checks spelling with dictionaries it fetches from a server of Google's on Linux
+    // and Windows: one for each language of the session, as soon as the session is there and
+    // whatever a window's `spellcheck` says. Nothing here asks anyone but the servers its user
+    // joined, so the session has no language; the price is no spell check. Each start: a list
+    // left empty is filled again from the system's language the next time.
+    ses.on('spellcheck-dictionary-download-begin', () => dictionariesAsked++);
+    ses.setSpellCheckerLanguages([]);
 
     protocol.handle('app', async (req) => {
       try {
@@ -622,8 +631,8 @@ function start() {
         nodeIntegration: false,
         contextIsolation: true,
         sandbox: true,
-        // Chromium fetches its dictionaries from a server of Google's on Linux and Windows.
-        // Nothing here asks anyone but the servers its user joined; the price is no spell check.
+        // No spell check: its dictionaries would come from a server of Google's. What keeps
+        // them from being fetched is the session's empty list of languages, not this.
         spellcheck: false,
       },
     });
@@ -683,7 +692,10 @@ async function runChecks(win) {
     // Asked while the page loads: the main process must know the page as its own by then.
     if (r[3] !== app.getVersion()) return `version is ${r[3]}`;
     const p = wc.getLastWebPreferences();
-    return !p.nodeIntegration && p.contextIsolation && p.sandbox && p.spellcheck === false ? '' : `webPreferences ${JSON.stringify(p)}`;
+    if (p.nodeIntegration || !p.contextIsolation || !p.sandbox) return `webPreferences ${JSON.stringify(p)}`;
+    // Not `p.spellcheck`, which Electron does not report: what counts is that no dictionary was asked for.
+    const languages = wc.session.getSpellCheckerLanguages();
+    return languages.length || dictionariesAsked ? `spell check in ${JSON.stringify(languages)}, ${dictionariesAsked} dictionaries asked for` : '';
   });
   await check('ipc-sender', () => {
     // The page's own frame is heard; a frame inside it, a page from elsewhere and a frame that is gone are not.
