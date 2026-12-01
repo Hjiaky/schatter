@@ -3,6 +3,7 @@ name = "schatter-game"
 description = "Runs a game module (WebAssembly) in a box: fuel, memory, shapes and messages all have an end"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false

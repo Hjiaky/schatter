@@ -5,6 +5,9 @@ members = [".", "crates/audio", "crates/video", "crates/gate", "crates/game"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+# The highest any dependency in Cargo.lock asks for (ordered-float); the
+# root workspace (server, core, proto) holds to 1.89.
+rust-version = "1.90"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/hjiaky/schatter"
 
@@ -36,6 +39,7 @@ name = "schatter-native"
 description = "Schatter as a desktop program written in Rust: text, voice and screen sharing"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
