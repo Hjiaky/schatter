@@ -57,7 +57,34 @@ pub fn router(app: Arc<App>) -> Router {
             put(upload).options(upload_options),
         )
         .fallback(static_file)
+        .layer(axum::middleware::from_fn_with_state(app.clone(), counted))
         .with_state(app)
+}
+
+/// Counts each request against its address before anything is done for it
+/// ([`crate::limits::HTTP_PER_MINUTE`]). Needs no login, so it has to hold
+/// for whoever asks: a connection that is kept open can ask as often as
+/// it likes, and several of the answers read the database.
+async fn counted(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if app.cfg.counts_http() {
+        // Behind a trusted proxy: who the proxy says is asking; a request
+        // that does not say is counted as whoever sent it.
+        let from = app
+            .cfg
+            .trust_proxy
+            .then(|| forwarded_ip(request.headers()))
+            .flatten()
+            .unwrap_or_else(|| peer.ip().to_canonical());
+        if !app.http.allow(from) {
+            return (StatusCode::TOO_MANY_REQUESTS, "Too many requests.").into_response();
+        }
+    }
+    next.run(request).await
 }
 
 /// The client address a trusted reverse proxy reports: the last entry of

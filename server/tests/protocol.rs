@@ -9848,3 +9848,45 @@ async fn going_in_and_out_has_an_end() {
         .count();
     assert_eq!(left, 3);
 }
+
+/// What needs no login has no member to count it against, and a connection
+/// that is kept open asks as often as it likes: requests over HTTP are
+/// counted by address, so that asking has an end for a stranger too.
+#[tokio::test]
+async fn requests_without_a_login_have_an_end() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let server = start(&[]).await;
+    let mut stream = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    let request = b"GET /api/info HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    let most = schatter_server::limits::HTTP_PER_MINUTE as usize;
+    let mut answers = Vec::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let count = |answers: &[u8], status: &[u8]| {
+        answers
+            .windows(status.len())
+            .filter(|w| *w == status)
+            .count()
+    };
+    // In batches, each read to its end before the next goes out.
+    let mut asked = 0;
+    while asked < most + 100 {
+        for _ in 0..100 {
+            stream.write_all(request).await.unwrap();
+        }
+        asked += 100;
+        while count(&answers, b"HTTP/1.1 ") < asked {
+            let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut buf))
+                .await
+                .expect("the server stopped answering")
+                .unwrap();
+            assert!(n > 0, "the connection was closed");
+            answers.extend_from_slice(&buf[..n]);
+        }
+    }
+    let served = count(&answers, b"HTTP/1.1 200");
+    let refused = count(&answers, b"HTTP/1.1 429");
+    assert_eq!(served + refused, asked);
+    // As many as there may be at once, and the few that a second brings.
+    assert!((most..most + 60).contains(&served), "{served} served");
+    assert!(refused > 0);
+}

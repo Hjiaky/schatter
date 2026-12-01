@@ -373,6 +373,8 @@ pub struct App {
     pub ws_limits: Option<Arc<Limits>>,
     /// Addresses refused until the given time.
     blocked: Mutex<HashMap<IpAddr, Instant>>,
+    /// Requests over HTTP, counted by address.
+    pub http: crate::limits::Requests,
     /// When and from where new people were admitted to an open server.
     joins: Mutex<VecDeque<(Instant, Option<IpAddr>)>>,
     hub: Mutex<Hub>,
@@ -431,6 +433,7 @@ impl App {
         Self {
             ws_limits,
             blocked: Mutex::new(HashMap::new()),
+            http: crate::limits::Requests::new(crate::limits::HTTP_PER_MINUTE),
             joins: Mutex::new(VecDeque::new()),
             cfg,
             db,
