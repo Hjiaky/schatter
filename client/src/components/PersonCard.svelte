@@ -19,6 +19,7 @@
     owner: 'people.role.owner',
     admin: 'people.role.admin',
     mod: 'people.role.mod',
+    regular: 'people.role.regular',
     member: 'people.role.member',
   };
   const voice = app.voice;
@@ -336,7 +337,7 @@
       seed={look.seed}
       tier={look.tier}
       heat={look.heat}
-      role={member && (member.muted_until ?? 0) > now ? t('people.timedOut') : member && member.role !== 'member' ? t(ROLE_LABEL[member.role]) : undefined}
+      role={member && (member.muted_until ?? 0) > now ? t('people.timedOut') : member && member.role !== 'member' && member.role !== 'regular' ? t(ROLE_LABEL[member.role]) : undefined}
       groups={conn.groups.filter((g) => member?.groups?.includes(g.id))}
       status={status.text}
       live={status.live}
@@ -500,17 +501,28 @@
           {t('people.makeAdmin')}
         </button>
       {:else if isOwner && !aboutSelf && about.role === 'admin'}
-        <button class="menu-item" role="menuitem" data-testid="remove-admin" onclick={() => setRole('member')}>
+        <button class="menu-item" role="menuitem" data-testid="remove-admin" onclick={() => setRole('regular')}>
           {t('people.removeAdmin')}
         </button>
       {/if}
-      {#if conn.has('mod') && conn.canManage && !aboutSelf && rankOf(about.role) < myRank}
+      {#if !aboutSelf && myRank >= rankOf('mod') && rankOf(about.role) < myRank && rankOf(about.role) <= rankOf('regular')}
         {#if about.role === 'member'}
+          <button class="menu-item" role="menuitem" data-testid="make-regular" onclick={() => setRole('regular')}>
+            {t('people.makeRegular')}
+          </button>
+        {:else}
+          <button class="menu-item" role="menuitem" data-testid="remove-regular" onclick={() => setRole('member')}>
+            {t('people.removeRegular')}
+          </button>
+        {/if}
+      {/if}
+      {#if conn.has('mod') && conn.canManage && !aboutSelf && rankOf(about.role) < myRank}
+        {#if about.role === 'member' || about.role === 'regular'}
           <button class="menu-item" role="menuitem" data-testid="make-mod" onclick={() => setRole('mod')}>
             {t('people.makeMod')}
           </button>
         {:else if about.role === 'mod'}
-          <button class="menu-item" role="menuitem" data-testid="remove-mod" onclick={() => setRole('member')}>
+          <button class="menu-item" role="menuitem" data-testid="remove-mod" onclick={() => setRole('regular')}>
             {t('people.removeMod')}
           </button>
         {/if}

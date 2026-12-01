@@ -357,26 +357,6 @@
         </label>
         <p class="hint">{t('dialogs.serverSettings.casesNote')}</p>
       </div>
-      <label class="field">
-        <span class="label">{t('dialogs.serverSettings.casesGroup')}</span>
-        <select
-          class="select"
-          data-testid="cases-group"
-          value={c.casesGroup ?? ''}
-          onchange={(e) => {
-            c.setCasesGroup(e.currentTarget.value || null);
-            settle(e.currentTarget, () => c.casesGroup ?? '');
-          }}
-        >
-          <option value="">{t('dialogs.serverSettings.casesGroupNone')}</option>
-          {#each c.groups as g (g.id)}
-            <option value={g.id}>{g.name}</option>
-          {/each}
-        </select>
-        <span class="hint">
-          {c.groups.length === 0 ? t('dialogs.serverSettings.casesGroupEmpty') : t('dialogs.serverSettings.casesGroupNote')}
-        </span>
-      </label>
       <div class="field">
         <span class="label">{t('dialogs.serverSettings.casesGive')}</span>
         <GiftCases conn={c} />

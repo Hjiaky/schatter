@@ -143,7 +143,8 @@ const de: Record<keyof typeof en, string> = {
   'dialogs.audit.roleOwner': 'hat den Server an {name} übergeben',
   'dialogs.audit.roleAdmin': 'hat {name} zum Admin gemacht',
   'dialogs.audit.roleMod': 'hat {name} zum Moderator gemacht',
-  'dialogs.audit.roleMember': 'hat {name} wieder zum einfachen Mitglied gemacht',
+  'dialogs.audit.roleRegular': 'hat {name} zum Mitglied gemacht',
+  'dialogs.audit.roleMember': 'hat {name} zum Gast gemacht',
   'dialogs.audit.roleOther': 'hat die Rolle von {name} geändert',
   'dialogs.audit.timeout': 'hat {name} bis {date} eine Auszeit gegeben',
   'dialogs.audit.timeoutReason': 'hat {name} bis {date} eine Auszeit gegeben — {reason}',
@@ -209,11 +210,7 @@ const de: Record<keyof typeof en, string> = {
   // Kisten, in den Servereinstellungen.
   'dialogs.serverSettings.cases': 'Kisten',
   'dialogs.serverSettings.casesNote':
-    'Mitglieder einer Gruppe verdienen Kisten durch Zeit im Sprachkanal, öffnen sie und tragen auf ihrer Karte, was sie darin finden. Ausgeschaltet wird nichts verdient, geöffnet oder geschenkt; was jemand hat und trägt, bleibt.',
-  'dialogs.serverSettings.casesGroup': 'Gruppe, deren Mitglieder Kisten verdienen',
-  'dialogs.serverSettings.casesGroupNone': 'Keine Gruppe: Niemand verdient Kisten',
-  'dialogs.serverSettings.casesGroupNote': 'Wer nicht in dieser Gruppe ist, kann trotzdem Kisten geschenkt bekommen.',
-  'dialogs.serverSettings.casesGroupEmpty': 'Es gibt noch keine Gruppe. Lege eine unter „Gruppen“ im Servermenü an.',
+    'Mitglieder (und alle darüber) verdienen Kisten durch Zeit im Sprachkanal, öffnen sie und tragen auf ihrer Karte, was sie darin finden. Ausgeschaltet wird nichts verdient, geöffnet oder geschenkt; was jemand hat und trägt, bleibt.',
   'dialogs.serverSettings.casesGive': 'Einem Mitglied Kisten schenken',
   'dialogs.giftCases.title': '{name} Kisten schenken',
 };

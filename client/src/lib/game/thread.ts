@@ -11,7 +11,7 @@
 // table's order must not change while it does.
 
 import { Checker, type Context, refusedText, sha256 } from './seal.ts';
-import { FRAME_AGAIN, FRAME_BEHIND, FRAME_YOUR_TURN, GameInstance, RATES, compile, type Output, type Rates, type Sound } from './runtime.ts';
+import { FRAME_AGAIN, FRAME_BEHIND, FRAME_YOUR_TURN, GameInstance, INPUT, RATES, compile, type Output, type Rates, type Sound } from './runtime.ts';
 import type { Shape } from './shapes.ts';
 
 /** The thread's own pace, while the page does not ask for frames: one per 16 ms. */
@@ -129,6 +129,15 @@ export class GameThread {
         return this.frame(Number.isFinite(m.now) ? m.now : undefined, true);
       case 'input': {
         if (m.kind === 0) return;
+        if (m.kind === INPUT.LANGUAGE) {
+          // Every seat at this window reads the same language.
+          this.players.forEach((p, at) => {
+            const out = p.game.input(m.kind, 0, 0, m.key);
+            p.dirty = true;
+            this.took(p, out, at === 0);
+          });
+          break;
+        }
         // At one window, input goes to the seat whose turn it is;
         // otherwise to the one shown.
         let to = this.players.findIndex((p) => (p.flags & FRAME_YOUR_TURN) !== 0);

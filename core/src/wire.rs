@@ -23,6 +23,7 @@ pub enum ChannelKind {
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Member,
+    Regular,
     Mod,
     Admin,
     Owner,

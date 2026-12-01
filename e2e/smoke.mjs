@@ -1236,7 +1236,7 @@ try {
   await gus.getByText('Pool with Olivia').waitFor();
   // Mei joins from the Games button, which offers the newest invitation in the channel.
   await (await games(mei)).getByTestId('game-join-newest').click();
-  await mei.getByText('Watching pool: Olivia, Gus').waitFor();
+  await mei.getByText('Watching Pool: Olivia, Gus').waitFor();
   await invitation(gus).getByText('You are at this table.').waitFor();
   await shot(olivia, 'pool');
   step('an invitation to pool seats the one who joins; who comes after the two players watches, joining from the Games button');
@@ -1283,6 +1283,57 @@ try {
     await panel(page).waitFor({ state: 'detached' });
   }
   step('switching tables off ends the game for everyone at the table, with the reason');
+
+  // The Games button lists every game. Schrottdrift is for as many as its invitation says:
+  // three here, each with a team, and it starts once all three sit. Tables come back on first.
+  const shut = async (page) => {
+    if (await page.getByTestId('games').count()) await page.getByTestId('games-menu').click();
+    await page.getByTestId('games').waitFor({ state: 'detached' });
+  };
+  await (await games(olivia)).getByTestId('tables-on').click();
+  await (await games(olivia)).getByTestId('game-pick-schrottdrift').click();
+  if ((await olivia.getByTestId('game-seats').innerText()) !== '2') throw new Error('Schrottdrift does not start at two players');
+  await olivia.getByTestId('game-seats-more').click();
+  await olivia.getByTestId('game-invite').click();
+  await (await games(olivia)).getByTestId('game-waiting').getByText('1 of 3 are here').waitFor();
+  await shut(olivia);
+  await invitation(gus).getByText('Join the game').waitFor();
+  if ((await invitation(gus).getAttribute('data-game')) !== 'schrottdrift') throw new Error('the invitation is not to Schrottdrift');
+  await invitation(gus).getByTestId('game-join').click();
+  await (await games(gus)).getByTestId('game-waiting').getByText('2 of 3 are here').waitFor();
+  await shut(gus);
+  if (await panel(olivia).count()) throw new Error('a game for three started with two');
+  await invitation(mei).getByTestId('game-join').click();
+  for (const page of [olivia, gus, mei]) await page.locator('[data-testid="game-panel"][data-game="schrottdrift"]').waitFor();
+  await gus.getByText('Schrottdrift with Olivia, Mei').waitFor();
+  // Each picks a team in the lobby (the one it starts with, here) and says ready; then one of
+  // the three is to move, ends the turn, and the arena is the same in every browser.
+  for (const page of [olivia, gus, mei]) {
+    await page.locator('[data-testid="game-panel"]:not([data-turn=""])').waitFor();
+    await panel(page).focus();
+    await page.keyboard.press(' ');
+  }
+  const toMove = async () => {
+    const turns = await Promise.all([olivia, gus, mei].map((page) => panel(page).getAttribute('data-turn')));
+    return turns.filter((t) => t !== '').length === 1 ? [olivia, gus, mei][turns.findIndex((t) => t !== '')] : null;
+  };
+  const mover = await waitFor('one of the three to move', toMove);
+  await shot(mover, 'schrottdrift');
+  // It walks while the key is held, and stops when it is let go of.
+  await mover.keyboard.down('d');
+  await mover.waitForTimeout(400);
+  await mover.keyboard.up('d');
+  await mover.waitForTimeout(600);
+  await mover.keyboard.press('p');
+  const arenas = await Promise.all([olivia, gus, mei].map((page) => settled(page, 1)));
+  if (new Set(arenas).size !== 1) throw new Error(`the arena differs after the first turn: ${arenas}`);
+  if (!/^game log seat=\d settled 1 /m.test(await trace(mover))) throw new Error('the turn was not said');
+  for (const page of [olivia, gus, mei]) {
+    await shut(page);
+    await page.getByTestId('game-panel-close').click();
+    await panel(page).waitFor({ state: 'detached' });
+  }
+  step('the Games button lists the games; Schrottdrift starts once as many sit as it was invited for, and a turn ends alike everywhere');
 
   // One click with the mouse opens what is written there and joins nothing. Two join, and so does a key.
   await olivia.getByTestId('channel-Lounge').click();

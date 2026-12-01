@@ -1,10 +1,10 @@
 // Wire protocol v1 — mirrors server/src/proto.rs.
 
 export type ChannelKind = 'text' | 'voice' | 'dm';
-export type Role = 'member' | 'mod' | 'admin' | 'owner';
+export type Role = 'member' | 'regular' | 'mod' | 'admin' | 'owner';
 
 /** Higher outranks lower. A role this client does not know ranks lowest. */
-export const rankOf = (role: Role): number => ({ member: 0, mod: 1, admin: 2, owner: 3 })[role] ?? 0;
+export const rankOf = (role: Role): number => ({ member: 0, regular: 1, mod: 2, admin: 3, owner: 4 })[role] ?? 0;
 
 export interface ServerInfo {
   id: string;

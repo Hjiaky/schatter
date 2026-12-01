@@ -985,6 +985,16 @@ async fn moderators_act_only_on_those_below_them() {
             .await,
         "forbidden"
     );
+    // A mod gives and takes "Mitglied" (regular), and nothing above it.
+    mo.acted(json!({"k": "role", "user": max.id, "role": "regular"}))
+        .await;
+    assert_eq!(
+        mo.refused(json!({"k": "role", "user": max.id, "role": "admin"}))
+            .await,
+        "forbidden"
+    );
+    mo.acted(json!({"k": "role", "user": max.id, "role": "member"}))
+        .await;
     mo.act(json!({"k": "invite_create", "max_uses": 5})).await;
     let code = mo.recv_t("invite").await["code"]
         .as_str()
@@ -9413,7 +9423,7 @@ const DAY: i64 = 86_400_000;
 /// a case and four a day, once per member however they are connected, and
 /// kept across a restart. Nothing a client sends counts as time.
 #[tokio::test]
-async fn time_in_voice_is_counted_by_the_server_for_the_group_s_members_only() {
+async fn time_in_voice_is_counted_by_the_server_for_members_only() {
     let needs_company = schatter_server::cases::NEEDS_COMPANY;
     let dir = std::env::temp_dir().join(format!("schatter-test-{}", auth::random_hex::<8>()));
     let (server, app) = bound_in(&dir).await;
@@ -9463,8 +9473,15 @@ async fn time_in_voice_is_counted_by_the_server_for_the_group_s_members_only() {
     pass(&app, 3600, t0).await;
     mia.expect_no("cases").await;
 
+    // Being in a group is nothing: the role "regular" (Mitglied) is what earns.
     owner.acted(json!({"k": "cases", "group": friends})).await;
-    mia.resynced(|r| !r["cases_group"].is_null()).await;
+    pass(&app, 0, t0).await;
+    pass(&app, 3600, t0).await;
+    mia.expect_no("cases").await;
+    owner
+        .acted(json!({"k": "role", "user": mia.id, "role": "regular"}))
+        .await;
+    mia.resynced(|r| r["me"]["role"] == "regular").await;
 
     // Whatever a client says about time, cases or itself is not read.
     for claim in [
@@ -9560,15 +9577,15 @@ async fn time_in_voice_is_counted_by_the_server_for_the_group_s_members_only() {
     );
     assert_eq!(told["cases"]["n"], held);
 
-    // Taken out of the group, she earns no more; with cases off, nobody.
+    // Made a guest again, she earns no more; with cases off, nobody.
     owner
-        .acted(json!({"k": "group_member", "group": friends, "user": mia.id, "on": false}))
+        .acted(json!({"k": "role", "user": mia.id, "role": "member"}))
         .await;
     pass(&app, 0, t0 + DAY).await;
     pass(&app, 3600, t0 + DAY).await;
     phone.expect_no("cases").await;
     owner
-        .acted(json!({"k": "group_member", "group": friends, "user": mia.id, "on": true}))
+        .acted(json!({"k": "role", "user": mia.id, "role": "regular"}))
         .await;
     owner.acted(json!({"k": "cases", "on": false})).await;
     pass(&app, 0, t0 + DAY).await;

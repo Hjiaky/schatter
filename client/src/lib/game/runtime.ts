@@ -58,7 +58,9 @@ export const FRAME_YOUR_TURN = 2;
 export const FRAME_BEHIND = 4;
 
 /** Input as the host hands it to a game. */
-export const INPUT = { MOVE: 1, DOWN: 2, UP: 3, KEY: 4, WHEEL: 6 } as const;
+export const INPUT = { MOVE: 1, DOWN: 2, UP: 3, KEY: 4, /** A key let go of. */ KEY_UP: 5, WHEEL: 6, /** The window's language, said once: `key` is its place in `LANGUAGES`. */ LANGUAGE: 7 } as const;
+/** The languages a game may be told of, by number. One that is not here is not said. */
+export const LANGUAGES = ['en', 'de'] as const;
 export const KEY = { ENTER: 13, ESCAPE: 27, SPACE: 32, LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40 } as const;
 
 /** The sounds a game may name (`native/crates/game/src/sound.rs`). */

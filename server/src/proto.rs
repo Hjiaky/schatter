@@ -150,7 +150,10 @@ impl ChannelKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
+    /// A guest: anyone who joined. Listed folded away at the bottom.
     Member,
+    /// "Mitglied": given by a moderator; earns cases.
+    Regular,
     Mod,
     Admin,
     Owner,
@@ -160,6 +163,7 @@ impl Role {
     pub fn as_str(self) -> &'static str {
         match self {
             Role::Member => "member",
+            Role::Regular => "regular",
             Role::Mod => "mod",
             Role::Admin => "admin",
             Role::Owner => "owner",
@@ -168,6 +172,7 @@ impl Role {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "member" => Some(Role::Member),
+            "regular" => Some(Role::Regular),
             "mod" => Some(Role::Mod),
             "admin" => Some(Role::Admin),
             "owner" => Some(Role::Owner),

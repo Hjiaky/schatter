@@ -209,12 +209,17 @@ pub enum Cmd {
     Invite {
         server: Key,
         channel: String,
+        /// The game's id (`play::GAMES`), and how many play.
+        game: &'static str,
+        seats: u32,
     },
-    /// Sit down at a table someone invited to.
+    /// Sit down at a table someone invited to, for a game this program has.
     JoinTable {
         server: Key,
         table: String,
         channel: String,
+        game: &'static str,
+        seats: u32,
     },
     /// Get up from the table, if this client sits at one.
     LeaveTable,
@@ -407,6 +412,8 @@ pub struct VoiceStatus {
 
 /// A game at a table, as the window gets it.
 pub struct Started {
+    /// The game's id (`play::GAMES`).
+    pub game: &'static str,
     pub server: Key,
     pub handle: GameHandle,
     pub table: String,
@@ -424,6 +431,9 @@ impl std::fmt::Debug for Started {
 struct AtTable {
     server: Key,
     id: String,
+    /// The game the table is for, and how many play it.
+    game: &'static crate::play::GameInfo,
+    seats: usize,
     /// Who the server last said sits there.
     users: Vec<String>,
     /// Where what arrives goes, once the game runs.
@@ -1814,12 +1824,22 @@ impl Worker {
                 self.open_playback().await;
             }
             Cmd::PlaySound { sound, volume } => self.play_sound(sound, volume),
-            Cmd::Invite { server, channel } => self.invite(server, channel).await,
+            Cmd::Invite {
+                server,
+                channel,
+                game,
+                seats,
+            } => self.invite(server, channel, game, seats).await,
             Cmd::JoinTable {
                 server,
                 table,
                 channel,
+                game,
+                seats,
             } => {
+                let Some(game) = crate::play::game(game) else {
+                    return;
+                };
                 self.leave_table().await;
                 let Some(handle) = self.handle(&server) else {
                     return;
@@ -1832,6 +1852,8 @@ impl Worker {
                 self.table = Some(AtTable {
                     server,
                     id: table,
+                    game,
+                    seats: game.seats(seats) as usize,
                     users: Vec::new(),
                     inlet: None,
                 });
@@ -1909,7 +1931,10 @@ impl Worker {
 
     /// Makes a table in `channel` of `server`, sits down and invites the
     /// channel.
-    async fn invite(&mut self, server: Key, channel: String) {
+    async fn invite(&mut self, server: Key, channel: String, game: &str, seats: u32) {
+        let Some(game) = crate::play::game(game) else {
+            return;
+        };
         self.leave_table().await;
         let Some(handle) = self.handle(&server) else {
             return;
@@ -1918,9 +1943,9 @@ impl Worker {
             self.tell(Update::Notice("This system has no random numbers.".into()));
             return;
         };
-        let invitation = crate::play::Invitation::pool(&id, &channel);
-        // Seated before the invitation goes out: the one who invites
-        // breaks.
+        let invitation = crate::play::Invitation::to(game, seats, &id, &channel);
+        // Seated before the invitation goes out: the one who invites has
+        // the first seat.
         let said = match handle.table_join(&id, &channel).await {
             Ok(()) => handle
                 .say(
@@ -1940,6 +1965,8 @@ impl Worker {
         self.table = Some(AtTable {
             server,
             id,
+            game,
+            seats: invitation.seats as usize,
             users: Vec::new(),
             inlet: None,
         });
@@ -1968,15 +1995,15 @@ impl Worker {
         }
     }
 
-    /// Starts the game once two sit at the table: the first two the server
-    /// named, in the order they sat down, are the seats; anyone after them
-    /// watches.
+    /// Starts the game once as many sit at the table as its invitation
+    /// said play: the first the server named, in the order they sat down,
+    /// are the seats; anyone after them watches.
     fn start_game(&mut self) {
         let Some(table) = &self.table else { return };
         let Some(handle) = self.handle(&table.server) else {
             return;
         };
-        let seats = crate::play::POOL_SEATS as usize;
+        let seats = table.seats;
         if table.inlet.is_some() || table.users.len() < seats {
             return;
         }
@@ -1986,7 +2013,7 @@ impl Worker {
             .position(|p| p == self.identity.id())
             .map(|s| s as u32);
         let setup = Setup {
-            wasm: Arc::from(schatter_game::POOL),
+            wasm: Arc::from(table.game.wasm),
             server: handle.server_id().to_owned(),
             table: table.id.clone(),
             seats: players.clone(),
@@ -2001,6 +2028,7 @@ impl Worker {
         let game = GameHandle::spawn(setup, move |_| Box::new(link));
         let inlet = game.inlet();
         let started = Started {
+            game: table.game.id,
             server: table.server.clone(),
             handle: game,
             table: table.id.clone(),

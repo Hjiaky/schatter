@@ -1,7 +1,7 @@
 // Self-check for the game host (src/lib/game): `node scripts/game.check.mjs`.
 //
-// The pool module the client ships runs here in Node's own engine, as it runs
-// in a browser's, through the same thread the worker runs. Its tables have to
+// The modules the client ships run here in Node's own engine, as they run
+// in a browser's, through the same thread the worker runs. Pool's tables have to
 // come out bit for bit as the native client's interpreter (wasmi) computes
 // them: the hashes below are what the native host said in its end-to-end
 // test after the same two shots.
@@ -12,19 +12,26 @@ import { readShapes } from '../src/lib/game/shapes.ts';
 import { Checker, hex, seal, sha256 } from '../src/lib/game/seal.ts';
 import { GameThread } from '../src/lib/game/thread.ts';
 import { INPUT, KEY, RATES } from '../src/lib/game/runtime.ts';
-import { invitationMeta, newTableId, playable, poolInvitation, readInvitation } from '../src/lib/game/invitation.ts';
+import { GAMES, gameById } from '../src/lib/game/games.ts';
+import { invitationMeta, invitationTo, newTableId, playable, readInvitation } from '../src/lib/game/invitation.ts';
 import { make, VARIANTS } from '../src/lib/game/sound.ts';
 
 const wasm = new Uint8Array(readFileSync(new URL('../src/lib/game/pool.wasm', import.meta.url)));
 const poolHash = await sha256(wasm);
 
-// ---- the module is the native client's, byte for byte
-{
-  const native = readFileSync(new URL('../../native/crates/game/modules/pool.wasm', import.meta.url));
-  const named = readFileSync(new URL('../../native/crates/game/modules/pool.wasm.sha256', import.meta.url), 'utf8').trim();
-  assert.ok(Buffer.from(wasm).equals(native), 'run games/pool/build.sh: the web client has another pool.wasm');
-  assert.equal(poolHash, named);
+// ---- every game's module is the native client's, byte for byte
+const modules = {};
+for (const game of GAMES) {
+  const bytes = new Uint8Array(readFileSync(new URL(`../src/lib/game/${game.id}.wasm`, import.meta.url)));
+  const native = readFileSync(new URL(`../../native/crates/game/modules/${game.id}.wasm`, import.meta.url));
+  const named = readFileSync(new URL(`../../native/crates/game/modules/${game.id}.wasm.sha256`, import.meta.url), 'utf8').trim();
+  const hash = await sha256(bytes);
+  assert.ok(Buffer.from(bytes).equals(native), `run games/${game.id}/build.sh: the web client has another ${game.id}.wasm`);
+  assert.equal(hash, named);
+  modules[game.id] = { wasm: bytes, hash };
 }
+assert.equal(modules.pool.hash, poolHash);
+const hashes = Object.fromEntries(GAMES.map((g) => [g.id, modules[g.id].hash]));
 
 // ---- shapes are read as hostile
 {
@@ -93,10 +100,11 @@ const signer = (id) => (text) => hex(ed25519.sign(new TextEncoder().encode(text)
 // ---- invitations hold to what they can be
 {
   const id = newTableId();
-  const invitation = poolInvitation(id, 'c0ffee', poolHash);
+  const pool = gameById('pool');
+  const invitation = invitationTo(pool, 2, id, 'c0ffee', poolHash);
   const meta = invitationMeta(invitation);
   assert.deepEqual(readInvitation(meta), invitation);
-  assert.ok(playable(invitation, poolHash));
+  assert.equal(playable(invitation, hashes), pool);
   for (const bad of ['', '{}', '{"game":null}', '{"game":{"v":1}}', '{"reply":"x"}', 'not json']) {
     assert.equal(readInvitation(bad), null, bad);
   }
@@ -110,8 +118,23 @@ const signer = (id) => (text) => hex(ed25519.sign(new TextEncoder().encode(text)
   assert.equal(With({ seats: 0 }), null);
   assert.equal(With({ seats: 17 }), null);
   assert.equal(With({ seats: 1.5 }), null);
-  // Another version of pool reads, and is not playable here.
-  assert.equal(playable(With({ wasm: '0'.repeat(64) }), poolHash), false);
+  // Another version of pool reads, and is not playable here; nor is pool for three, a game
+  // this client does not have, or any game before the modules are loaded.
+  assert.equal(playable(With({ wasm: '0'.repeat(64) }), hashes), null);
+  assert.equal(playable(With({ seats: 3 }), hashes), null);
+  assert.equal(playable(With({ name: 'Chess' }), hashes), null);
+  assert.equal(playable(invitation, {}), null);
+  // Every game is one this client can be invited to, by as many as the game takes and no more.
+  for (const game of GAMES) {
+    for (const [asked, seats] of [[0, game.seats.min], [game.seats.max, game.seats.max], [99, game.seats.max], [2.9, 2]]) {
+      const i = invitationTo(game, asked, id, 'c0ffee', hashes[game.id]);
+      assert.equal(i.seats, seats, `${game.id} for ${asked}`);
+      assert.equal(playable(readInvitation(invitationMeta(i)), hashes), game);
+    }
+    // One game's module under another's name is neither.
+    const other = GAMES.find((g) => g !== game);
+    assert.equal(playable({ ...invitationTo(game, 2, id, 'c0ffee', hashes[other.id]) }, hashes), null);
+  }
 }
 
 // ---- the sounds are short, quiet enough and not all alike
@@ -129,10 +152,11 @@ const fast = { ...RATES, messagesBurst: 1000, messagesPerSecond: 1e6, logsBurst:
 
 /** Clients at one table, the relay played here: what any sends, all get, in one order. */
 class Table {
-  constructor(seats, clients) {
+  constructor(seats, clients, module = modules.pool) {
     this.ids = seats;
     this.clock = 0;
-    this.context = { server: 'srv', table: 'table0000000000000001', module: poolHash };
+    this.wasm = module.wasm;
+    this.context = { server: 'srv', table: 'table0000000000000001', module: module.hash };
     this.clients = clients.map((locals) => {
       const client = { locals, events: [], logs: [], finished: null, stopped: null, picture: null, sounds: [] };
       client.thread = new GameThread((m) => client.events.push(m), () => this.clock);
@@ -141,9 +165,21 @@ class Table {
   }
   async start() {
     for (const c of this.clients) {
-      await c.thread.handle({ t: 'start', wasm, server: 'srv', table: this.context.table, seats: this.ids.map((i) => i.pub), locals: c.locals, rates: fast });
+      await c.thread.handle({ t: 'start', wasm: this.wasm, server: 'srv', table: this.context.table, seats: this.ids.map((i) => i.pub), locals: c.locals, rates: fast });
     }
-    await this.settle();
+    if (this.wasm === modules.pool.wasm) await this.settle();
+  }
+  /** So many frames of 16 ms, for a game that is never still. */
+  async run(frames) {
+    for (let i = 0; i < frames; i++) {
+      this.clock += 16;
+      for (const c of this.clients) await c.thread.tick();
+      await this.pump();
+    }
+  }
+  async input(k, kind, key = 0, x = 0, y = 0) {
+    await this.clients[k].thread.handle({ t: 'input', kind, x, y, key });
+    await this.pump();
   }
   /** Takes what the threads said; seals and relays what they sent. */
   async pump() {
@@ -285,6 +321,74 @@ assert.ok(Math.max(...lengths) >= 10, 'every game ended at once');
   await table.clients[0].thread.handle({ t: 'arrived', from: b.pub, sealed: later });
   await table.pump();
   assert.match(table.clients[0].stopped, /lost \(1 expected, 5 came\)/);
+}
+
+// ---- Schrottdrift: for as many as sit down, and whoever watches computes the same arena
+{
+  const ids = [identity(), identity(), identity()];
+  const table = new Table(ids, [[0], [1], [2], []], modules.schrottdrift);
+  await table.start();
+  await table.run(2);
+  assert.deepEqual(table.clients[0].picture.view, [3840, 2160]);
+  // The lobby waits for every seat; nobody who watches is waited for.
+  assert.deepEqual(table.clients.map((c) => c.picture.yourTurn), [true, true, true, false]);
+  // A language the game has is taken; one it has not, and a kind of input it does not know, change nothing.
+  for (const [kind, key] of [[INPUT.LANGUAGE, 1], [INPUT.LANGUAGE, 99], [9, 3], [INPUT.KEY_UP, 97]]) await table.input(0, kind, key);
+  for (const k of [0, 1, 2]) await table.input(k, INPUT.KEY, KEY.SPACE);
+  await table.run(4);
+  // The match: one of the three is to move. They walk, end their turns, and all four agree.
+  for (let turn = 1; turn <= 4; turn++) {
+    const waited = table.clients.map((c) => c.picture.yourTurn);
+    assert.equal(waited.filter(Boolean).length, 1, `turn ${turn}: ${waited}`);
+    const k = waited.indexOf(true);
+    await table.input(k, INPUT.KEY, 100);
+    await table.run(30);
+    await table.input(k, INPUT.KEY_UP, 100);
+    await table.run(40);
+    await table.input(k, INPUT.KEY, 112);
+    await table.run(40);
+    const said = table.clients.map((c) => settled(c.logs).at(-1));
+    assert.match(said[0], new RegExp(`^settled ${turn} [0-9a-f]{16}$`));
+    assert.equal(new Set(said).size, 1, `turn ${turn}: ${said}`);
+  }
+  // A first shot: it flies, bursts, and the arena comes to rest alike everywhere.
+  const k = table.clients.findIndex((c) => c.picture.yourTurn);
+  await table.input(k, INPUT.DOWN, 0, 1900, 400);
+  await table.input(k, INPUT.UP, 0, 1900, 400);
+  await table.input(k, INPUT.KEY, KEY.SPACE);
+  await table.run(700);
+  const said = table.clients.map((c) => settled(c.logs).at(-1));
+  assert.match(said[0], /^settled 5 /);
+  assert.equal(new Set(said).size, 1);
+  assert.ok(table.clients[0].sounds.includes('cue') && table.clients[0].sounds.includes('cushion'), 'a shot that is not heard');
+  assert.ok(table.clients.every((c) => c.stopped === null && c.finished === null));
+}
+
+// Four at one window: each seat's lobby in turn, then the match.
+{
+  const ids = [identity(), identity(), identity(), identity()];
+  const table = new Table(ids, [[0, 1, 2, 3]], modules.schrottdrift);
+  await table.start();
+  const client = table.clients[0];
+  for (let seat = 0; seat < 4; seat++) {
+    await table.run(2);
+    assert.deepEqual([client.picture.seat, client.picture.yourTurn], [seat, true]);
+    await table.input(0, INPUT.KEY, KEY.SPACE);
+  }
+  await table.run(4);
+  assert.equal(client.picture.yourTurn, true);
+  const first = client.picture.seat;
+  await table.input(0, INPUT.KEY, 112);
+  await table.run(40);
+  assert.equal(settled(client.logs).length, 4, 'every seat said the turn');
+  assert.equal(new Set(settled(client.logs)).size, 1);
+  assert.notEqual(client.picture.seat, first);
+  // Sixteen seats is more than the game takes: it says so and ends, and nothing else does.
+  const many = Array.from({ length: 16 }, identity);
+  const crowd = new Table(many, [[0]], modules.schrottdrift);
+  await crowd.start();
+  await crowd.run(3);
+  assert.match(crowd.clients[0].finished, /two to eight/);
 }
 
 console.log('game: ok');

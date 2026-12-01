@@ -9,13 +9,15 @@
 // is ended, and the game with it.
 
 import { sign, type Identity } from '../identity';
-import { t } from '../i18n.svelte';
+import { i18n, t } from '../i18n.svelte';
 import { GameSounds } from './sound';
 import { seal, sha256, type Context } from './seal';
 import type { FromThread, ToThread } from './thread';
 import type { Shape } from './shapes';
-import type { Sound } from './runtime';
+import { INPUT, LANGUAGES, type Sound } from './runtime';
+import type { GameId } from './games';
 import poolUrl from './pool.wasm?url';
+import schrottdriftUrl from './schrottdrift.wasm?url';
 
 /** How long the worker may stay silent before it is ended. */
 const DEADLINE_MS = 3000;
@@ -29,9 +31,10 @@ export interface Picture {
 
 /** Where a game is played. */
 export type Where =
-  | { k: 'hot-seat' }
+  | { k: 'hot-seat'; game: GameId; players: number }
   | {
       k: 'table';
+      game: GameId;
       /** The server's base address, the table's id. */
       base: string;
       table: string;
@@ -41,18 +44,28 @@ export type Where =
       seats: string[];
     };
 
-let pool: Promise<{ bytes: Uint8Array; hash: string }> | null = null;
+export interface Module {
+  bytes: Uint8Array;
+  hash: string;
+}
 
-/** The pool module this client ships, and its SHA-256 (which invitations name). */
-export function loadPool(): Promise<{ bytes: Uint8Array; hash: string }> {
-  pool ??= (async () => {
-    const response = await fetch(poolUrl);
-    if (!response.ok) throw new Error(`the game could not be loaded (${response.status})`);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    return { bytes, hash: await sha256(bytes) };
-  })();
-  pool.catch(() => (pool = null));
-  return pool;
+const URLS: Record<GameId, string> = { pool: poolUrl, schrottdrift: schrottdriftUrl };
+const modules = new Map<GameId, Promise<Module>>();
+
+/** The module of a game this client ships, and its SHA-256 (which invitations name). */
+export function loadModule(id: GameId): Promise<Module> {
+  let module = modules.get(id);
+  if (!module) {
+    module = (async () => {
+      const response = await fetch(URLS[id]);
+      if (!response.ok) throw new Error(`the game could not be loaded (${response.status})`);
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      return { bytes, hash: await sha256(bytes) };
+    })();
+    modules.set(id, module);
+    module.catch(() => modules.delete(id));
+  }
+  return module;
 }
 
 export class GameSession {
@@ -111,6 +124,9 @@ export class GameSession {
       seats: opts.seats,
       locals: opts.locals,
     });
+    // A game that has words of its own says them in the window's language, if it has it.
+    const language = (LANGUAGES as readonly string[]).indexOf(i18n.locale);
+    if (language >= 0) this.input(INPUT.LANGUAGE, 0, 0, language);
     this.watchdog = setInterval(() => {
       if (!this.over && Date.now() - this.heard > DEADLINE_MS) {
         this.worker.terminate();

@@ -2,8 +2,9 @@
 //! starts one, the tile above the messages that draws it (where a watched
 //! screen stands), and the invitation under a message. The
 //! game itself runs on a thread of its own (`play.rs`, `crates/game`):
-//! two players at this window, or a table on a server that someone invited
-//! to with a message. The window only takes its newest picture when it
+//! its players at this window, or a table on a server that someone invited
+//! to with a message. Which games there are is `play::GAMES`: the menu has
+//! a row for each. The window only takes its newest picture when it
 //! draws, and never waits for it.
 
 use std::time::Duration;
@@ -11,12 +12,12 @@ use std::time::Duration;
 use rune::{Cursor, Cx, El, KeyEvent, Phase, Tx, col, el, row};
 use schatter_core::wire::{Action, Message};
 
-use super::i18n::{t, tp};
+use super::i18n::{language, t, tn, tp};
 use super::parts::{self, Kind};
 use super::theme::*;
 use super::{Acting, Client, Menu, MenuKind, cut};
 use crate::net::{Cmd, GAMES_OFF, Key, Started};
-use crate::play::{self, Invitation, Play};
+use crate::play::{self, GameInfo, Invitation, Play};
 
 /// The height of a line of running text and of small text, as the window
 /// had them before (1.618 of the size).
@@ -29,6 +30,9 @@ pub struct RowGame {
     pub server: Key,
     pub table: String,
     pub channel: String,
+    /// The game's id, where this program has it, and how many play.
+    pub game: &'static str,
+    pub seats: u32,
     /// What the row says instead of a button, when there is no joining.
     pub note: Option<String>,
 }
@@ -45,7 +49,7 @@ impl Client {
         let s = self.server(server)?;
         let note = if !s.has("table") {
             Some(t("native.game.noteOff"))
-        } else if !invitation.playable() {
+        } else if invitation.playable().is_none() {
             Some(t("native.game.noteMissing"))
         } else if m.author == self.me {
             Some(t("native.game.noteMine"))
@@ -58,6 +62,8 @@ impl Client {
         };
         Some(RowGame {
             server: server.to_owned(),
+            game: invitation.playable().map_or("", |g| g.id),
+            seats: invitation.seats,
             table: invitation.table,
             channel: invitation.channel,
             note,
@@ -95,16 +101,28 @@ impl Client {
         self.rebuild();
     }
 
-    /// Starts a game of pool for two at this window, or ends the one there
-    /// is.
-    pub(super) fn toggle_pool(&mut self, tx: &mut Tx) {
+    /// The game picked in the Games menu.
+    pub(super) fn picked_game(&self) -> &'static GameInfo {
+        play::game(self.game_pick).unwrap_or(&play::GAMES[0])
+    }
+
+    /// How many play `game` when it is started from here: what was set,
+    /// held to what the game takes.
+    pub(super) fn seats_for(&self, game: &GameInfo) -> u32 {
+        game.seats(self.game_seats.get(game.id).copied().unwrap_or(game.min))
+    }
+
+    /// Starts the game picked for its players at this window, or ends the
+    /// one there is.
+    pub(super) fn toggle_game(&mut self, tx: &mut Tx) {
         if self.play.is_some() {
             self.close_game(tx);
             return;
         }
-        match Play::hot_seat() {
+        let game = self.picked_game();
+        match Play::hot_seat(game, self.seats_for(game)) {
             Ok(play) => {
-                self.trace(|| "game started pool hot-seat".into());
+                self.trace(|| format!("game started {} hot-seat", game.id));
                 self.open_game(play, tx);
             }
             Err(why) => self.say_notice(why),
@@ -135,6 +153,10 @@ impl Client {
             self.send(Cmd::LeaveTable);
         }
         self.play_turn = None;
+        // A game with words of its own says them in the window's language.
+        if let Some(play) = &self.play {
+            play.language(i32::from(language() == "de"));
+        }
         // The panel is drawn with this change, or was there already.
         tx.focus_when_shown("game-panel", false);
         self.composer.focused = false;
@@ -147,11 +169,13 @@ impl Client {
     pub(super) fn game_started(&mut self, started: Started, tx: &mut Tx) {
         self.trace(|| {
             format!(
-                "game started pool table seat={}",
+                "game started {} table seat={}",
+                started.game,
                 started.seat.map_or(-1, i64::from)
             )
         });
         let kind = play::Kind::Table {
+            game: started.game,
             server: started.server,
             table: started.table,
             seat: started.seat,
@@ -175,9 +199,9 @@ impl Client {
         }
     }
 
-    /// Invites the channel on screen to a game of pool at a table, or
+    /// Invites the channel on screen to the game picked, at a table, or
     /// closes the game there is.
-    pub(super) fn invite_pool(&mut self, tx: &mut Tx) {
+    pub(super) fn invite_game(&mut self, tx: &mut Tx) {
         if self.play.is_some() {
             self.close_game(tx);
             return;
@@ -192,11 +216,26 @@ impl Client {
             self.say_notice(t("native.game.off"));
             return;
         }
-        self.send(Cmd::Invite { server, channel });
+        let game = self.picked_game();
+        self.send(Cmd::Invite {
+            server,
+            channel,
+            game: game.id,
+            seats: self.seats_for(game),
+        });
     }
 
-    /// Joins the game of `table` on `server`, from an invitation.
-    pub(super) fn join_game(&mut self, server: Key, table: String, channel: String) {
+    /// Joins the game of `g`'s table, from an invitation to a game this
+    /// program has.
+    pub(super) fn join_game(&mut self, g: RowGame) {
+        let RowGame {
+            server,
+            table,
+            channel,
+            game,
+            seats,
+            ..
+        } = g;
         let here = self
             .play
             .as_ref()
@@ -209,6 +248,8 @@ impl Client {
             server,
             table,
             channel,
+            game,
+            seats,
         });
     }
 
@@ -219,7 +260,7 @@ impl Client {
             _ => None,
         });
         match newest {
-            Some(g) => self.join_game(g.server, g.table, g.channel),
+            Some(g) => self.join_game(g),
             None => self.say_notice(t("native.game.noGame")),
         }
     }
@@ -293,7 +334,7 @@ impl Client {
         );
         let lit = open || self.play.is_some();
         let k = key.to_owned();
-        let width = 280.0;
+        let width = 320.0;
         let menu = self.menu_here(
             |m| matches!(m, MenuKind::Games(_)),
             H_ICON + S1,
@@ -322,23 +363,33 @@ impl Client {
     }
 
     /// What the Games button offers on `key`, as the web client's does:
-    /// the game there is (its sounds, closing it), or starting one (inviting
-    /// the channel, joining the newest invitation, two at this window), and
-    /// where tables are off, why, and for whoever may, switching them on.
+    /// the game there is (its sounds, closing it); or the games there are,
+    /// a row each, and under the one picked what starts it (inviting the
+    /// channel, its players at this window) and for how many; joining the
+    /// newest invitation; and where tables are off, why, and for whoever
+    /// may, switching them on.
     pub(super) fn games_menu(&self, key: &str, _cx: &mut Cx<Client>) -> Vec<El> {
         let th = &self.th;
-        let item =
-            |id: &'static str, label: String| parts::menu_item(id, None, label, false, th).px(S2);
-        let mut items = vec![
+        let item = |id: String, label: String| parts::menu_item(id, None, label, false, th).px(S2);
+        let head = |label: String| {
             el().px(S2)
                 .pt(S2)
                 .pb(S1)
-                .child(parts::small(t("games.pool"), th.text_3).font(TEXT_S.lh(LINE_S))),
-        ];
-        if self.play.is_some() {
-            items.push(
+                .child(parts::small(label, th.text_3).font(TEXT_S.lh(LINE_S)))
+        };
+        let hint = |label: String| {
+            el().px(S2).pt(S1).pb(S2).child(
+                parts::small(label, th.text_3)
+                    .font(TEXT_S.lh(LINE_S))
+                    .wrap()
+                    .w_full(),
+            )
+        };
+        if let Some(play) = &self.play {
+            return vec![
+                head(t(&format!("games.name.{}", play.game()))),
                 item(
-                    "game-sound-menu",
+                    "game-sound-menu".into(),
                     if self.game_sound {
                         t("games.soundTurnOff")
                     } else {
@@ -349,15 +400,13 @@ impl Client {
                     s.menu = None;
                     s.toggle_game_sound();
                 }),
-            );
-            items.push(
-                item("game-close", t("games.close")).on_press_tx(|s: &mut Client, tx| {
+                item("game-close".into(), t("games.close")).on_press_tx(|s: &mut Client, tx| {
                     s.menu = None;
-                    s.toggle_pool(tx);
+                    s.close_game(tx);
                 }),
-            );
-            return items;
+            ];
         }
+        let mut items = vec![head(t("games.menu"))];
         let Some(s) = self.server(key) else {
             return items;
         };
@@ -368,50 +417,122 @@ impl Client {
             super::chat::Row::Msg(m) => m.game.clone().filter(|g| g.note.is_none()),
             _ => None,
         });
-        if tables {
-            if channel_here {
-                items.push(item("game-invite", t("games.invite")).on_press_tx(
-                    |s: &mut Client, tx| {
-                        s.menu = None;
-                        s.invite_pool(tx);
-                    },
-                ));
-            }
-            if let Some(g) = newest {
-                items.push(item("game-join-newest", t("games.joinNewest")).on_press(
-                    move |s: &mut Client| {
-                        s.menu = None;
-                        s.join_game(g.server.clone(), g.table.clone(), g.channel.clone());
-                    },
-                ));
-            }
-        } else {
+        if !tables {
             // Said, not hidden: someone invited elsewhere should learn why
             // there is no way to play here.
-            items.push(
-                el().px(S2).pt(S1).pb(S2).child(
-                    parts::small(t("games.off"), th.text_3)
-                        .font(TEXT_S.lh(LINE_S))
-                        .wrap()
-                        .w_full(),
-                ),
-            );
+            items.push(hint(t("games.off")));
             if may_switch {
                 let k = key.to_owned();
-                items.push(item("tables-on", t("games.switchOn")).on_press(
+                items.push(item("tables-on".into(), t("games.switchOn")).on_press(
                     move |s: &mut Client| {
                         s.menu = None;
                         s.act(&k, Action::Tables { on: true }, Acting::Other);
                     },
                 ));
             }
+        } else if let Some(g) = newest {
+            let name = t(&format!("games.name.{}", g.game));
+            items.push(
+                item(
+                    "game-join-newest".into(),
+                    tp("games.joinNewestOf", &[("game", &name)]),
+                )
+                .on_press(move |s: &mut Client| {
+                    s.menu = None;
+                    s.join_game(g.clone());
+                }),
+            );
         }
-        items.push(
-            item("game-here", t("games.playHere")).on_press_tx(|s: &mut Client, tx| {
-                s.menu = None;
-                s.toggle_pool(tx);
-            }),
-        );
+        let picked = self.picked_game();
+        for game in &play::GAMES {
+            let seats = if game.min == game.max {
+                tn("games.seats", i64::from(game.min), &[])
+            } else {
+                tp(
+                    "games.seatsRange",
+                    &[
+                        ("min", &game.min.to_string()),
+                        ("max", &game.max.to_string()),
+                    ],
+                )
+            };
+            let label = format!("{}  ·  {seats}", t(&format!("games.name.{}", game.id)));
+            if game.id != picked.id {
+                let id = game.id;
+                items.push(
+                    item(format!("game-pick-{id}"), label)
+                        .on_press(move |s: &mut Client| s.game_pick = id),
+                );
+                continue;
+            }
+            // The one picked: in the accent, with what can be done with it.
+            items.push(
+                el().key(format!("game-pick-{}", game.id))
+                    .px(S2)
+                    .pt(S2)
+                    .child(
+                        parts::words(label, th.accent)
+                            .font(TEXT_M.lh(LINE))
+                            .wrap()
+                            .w_full(),
+                    ),
+            );
+            items.push(hint(t(&format!("games.about.{}", game.id))));
+            if game.max > game.min {
+                let n = self.seats_for(game);
+                let id = game.id;
+                let step = |key: &'static str, sign: &'static str, help: String, to: u32| {
+                    parts::small_btn(key, sign, Kind::Plain, th)
+                        .label(help.clone())
+                        .help(help)
+                        .on_press(move |s: &mut Client| {
+                            s.game_seats.insert(id, to);
+                        })
+                };
+                items.push(
+                    row()
+                        .center_y()
+                        .gap(S2)
+                        .px(S2)
+                        .pb(S1)
+                        .child(
+                            parts::small(t("games.players"), th.text_3)
+                                .font(TEXT_S.lh(LINE_S))
+                                .grow(1.0),
+                        )
+                        .child(step(
+                            "game-seats-fewer",
+                            "\u{2212}",
+                            t("games.fewer"),
+                            game.seats(n.saturating_sub(1)),
+                        ))
+                        .child(
+                            el().key("game-seats")
+                                .child(parts::words(n.to_string(), th.text).font(TEXT_M.lh(LINE))),
+                        )
+                        .child(step(
+                            "game-seats-more",
+                            "+",
+                            t("games.more"),
+                            game.seats(n + 1),
+                        )),
+                );
+            }
+            if tables && channel_here {
+                items.push(item("game-invite".into(), t("games.invite")).on_press_tx(
+                    |s: &mut Client, tx| {
+                        s.menu = None;
+                        s.invite_game(tx);
+                    },
+                ));
+            }
+            items.push(item("game-here".into(), t("games.playHere")).on_press_tx(
+                |s: &mut Client, tx| {
+                    s.menu = None;
+                    s.toggle_game(tx);
+                },
+            ));
+        }
         items
     }
 
@@ -431,7 +552,9 @@ impl Client {
         // is the root's, known from its first layout on.
         let window_h = cx.layout_size("schatter").map_or(860.0, |size| size[1]);
         let by_height = ((window_h * 0.72 - 96.0) / aspect).max(0.0);
-        let aim = t("native.game.aim");
+        let id = play.game();
+        let game = t(&format!("games.name.{id}"));
+        let keys = t(&format!("games.keys.{id}"));
         let name = |server: Option<&str>, user: &str| {
             server
                 .and_then(|k| self.server(k))
@@ -439,19 +562,22 @@ impl Client {
                 .map_or_else(String::new, |st| cut(&st.name_of(user), 32))
         };
         let (title, status) = match &play.kind {
-            play::Kind::HotSeat => (
-                t("native.game.hotSeat"),
+            play::Kind::HotSeat { players, .. } => (
+                tp(
+                    "games.hotSeat",
+                    &[("game", &game), ("n", &players.to_string())],
+                ),
                 match (&play.status, &picture) {
                     (Some(status), _) => status.clone(),
                     (None, Some(p)) if p.your_turn => tp(
-                        "native.game.seatTurn",
+                        &format!("games.seatTurn.{id}"),
                         &[
                             ("n", &p.seat.map_or(0, |s| s + 1).to_string()),
-                            ("aim", &aim),
+                            ("keys", &keys),
                         ],
                     ),
-                    (None, Some(_)) => t("native.game.rolling"),
-                    (None, None) => t("native.game.starting"),
+                    (None, Some(_)) => t(&format!("games.moving.{id}")),
+                    (None, None) => t("games.starting"),
                 },
             ),
             play::Kind::Table {
@@ -468,23 +594,25 @@ impl Client {
                     .collect();
                 let names = others.join(", ");
                 let title = match seat {
-                    Some(_) => tp("native.game.with", &[("names", &names)]),
-                    None => tp("native.game.watching", &[("names", &names)]),
+                    Some(_) => tp("games.with", &[("game", &game), ("names", &names)]),
+                    None => tp("games.watching", &[("game", &game), ("names", &names)]),
                 };
                 let status = match (&play.status, &picture) {
                     (Some(status), _) => status.clone(),
-                    (None, Some(p)) if p.your_turn => tp("native.game.yourShot", &[("aim", &aim)]),
-                    (None, Some(_)) => t("native.game.waiting"),
-                    (None, None) => t("native.game.starting"),
+                    (None, Some(p)) if p.your_turn => {
+                        tp(&format!("games.yourTurn.{id}"), &[("keys", &keys)])
+                    }
+                    (None, Some(_)) => t("games.waiting"),
+                    (None, None) => t("games.starting"),
                 };
                 (title, status)
             }
         };
         let over = play.over;
         let sound = if self.game_sound {
-            t("native.game.soundOn")
+            t("games.soundOn")
         } else {
-            t("native.game.soundOff")
+            t("games.soundOff")
         };
         // The picture is laid out for the size the table was given: known
         // from its first layout on.
@@ -537,7 +665,18 @@ impl Client {
                 .focusable(true)
                 // The window gives the keys to the line to write in when
                 // nobody holds them: it is told that the game does.
-                .on_focus_change(|s: &mut Client, focused, _tx| s.game_keys = focused)
+                .on_focus_change(|s: &mut Client, focused, _tx| {
+                    s.game_keys = focused;
+                    // Keys let go of elsewhere are never heard of here:
+                    // they are let go of when the focus leaves.
+                    if !focused {
+                        for code in std::mem::take(&mut s.game_held) {
+                            if let Some(play) = &s.play {
+                                play.key_up(code);
+                            }
+                        }
+                    }
+                })
                 .on_key(|s: &mut Client, event: &KeyEvent, tx| {
                     let m = &event.mods;
                     if m.ctrl || m.alt || m.cmd || m.logo {
@@ -546,11 +685,30 @@ impl Client {
                     match (play::key_code(&event.key), &s.play) {
                         (Some(code), Some(play)) => {
                             play.key(code);
+                            if !s.game_held.contains(&code) && s.game_held.len() < 16 {
+                                s.game_held.push(code);
+                            }
                             tx.live_only();
                             true
                         }
                         _ => false,
                     }
+                })
+                // A game that goes by how long a key is held (walking) is
+                // told when it is let go of.
+                .on_key_up(|s: &mut Client, event: &KeyEvent, tx| {
+                    let Some(code) = play::key_code(&event.key) else {
+                        return false;
+                    };
+                    let Some(at) = s.game_held.iter().position(|c| *c == code) else {
+                        return false;
+                    };
+                    s.game_held.swap_remove(at);
+                    if let Some(play) = &s.play {
+                        play.key_up(code);
+                    }
+                    tx.live_only();
+                    true
                 })
                 // A tile on the stage: its margins, a tile's corner and ground.
                 .mx(S5)
@@ -586,7 +744,7 @@ impl Client {
                         )
                         .child(
                             parts::btn("close-game", t("common.close"), Kind::Plain, th)
-                                .on_press_tx(|s: &mut Client, tx| s.toggle_pool(tx)),
+                                .on_press_tx(|s: &mut Client, tx| s.close_game(tx)),
                         ),
                 )
                 .child(row().w_full().justify_center().child(table))
@@ -616,13 +774,7 @@ pub(super) fn invitation(id: &str, game: &RowGame, th: &Theme) -> El {
                     Kind::Primary,
                     th,
                 )
-                .on_press(move |s: &mut Client| {
-                    s.join_game(
-                        game.server.clone(),
-                        game.table.clone(),
-                        game.channel.clone(),
-                    );
-                }),
+                .on_press(move |s: &mut Client| s.join_game(game.clone())),
             )
         }
     }

@@ -21,7 +21,7 @@
 //! | `game_start(seats, me)` | `me` is −1 for someone who watches |
 //! | `game_inbox() -> i32` | where in its memory 4096 bytes of a message may be written |
 //! | `game_message(seat, len)` | a message from `seat`, checked, in the table's order, its own included |
-//! | `game_input(kind, x, y, key)` | pointer and keys, in its units (`runtime::input`) |
+//! | `game_input(kind, x, y, key)` | pointer and keys, in its units (`runtime::input`): 1 the pointer moved, 2 pressed, 3 let go of, 4 a key pressed, 5 a key let go of, 6 the wheel, 7 the window's language (`key` 0 English, 1 German; said once, at the start) |
 //! | `game_frame(now_ms: i64) -> i32` | bit 0: call again soon; bit 1: waiting for this client |
 //!
 //! | import (module `schatter`) | |
@@ -35,6 +35,8 @@
 //!
 //! A module needs none of the imports; `sound` came after the others, in
 //! the same version: a host without it refuses a module that asks for it.
+//! Input kinds 5 and 7 came later too: a game leaves aside a kind it does
+//! not know, and an older host never sends them.
 
 pub mod runtime;
 pub mod seal;
@@ -51,3 +53,8 @@ pub use table::{Event, GameHandle, Inlet, Input, Link, Loopback, Picture, Setup,
 pub static POOL: &[u8] = include_bytes!("../modules/pool.wasm");
 /// Its SHA-256 as the build wrote it, which invitations will name.
 pub const POOL_SHA256: &str = include_str!("../modules/pool.wasm.sha256");
+
+/// Schrottdrift, artillery turn by turn for two to eight, built from
+/// `games/schrottdrift` by `games/schrottdrift/build.sh`.
+pub static SCHROTTDRIFT: &[u8] = include_bytes!("../modules/schrottdrift.wasm");
+pub const SCHROTTDRIFT_SHA256: &str = include_str!("../modules/schrottdrift.wasm.sha256");

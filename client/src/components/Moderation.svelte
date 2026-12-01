@@ -54,6 +54,7 @@
     owner: 'dialogs.audit.roleOwner',
     admin: 'dialogs.audit.roleAdmin',
     mod: 'dialogs.audit.roleMod',
+    regular: 'dialogs.audit.roleRegular',
     member: 'dialogs.audit.roleMember',
   };
 

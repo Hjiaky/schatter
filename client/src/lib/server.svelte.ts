@@ -429,6 +429,16 @@ export class ServerConn {
   storage = $state<Storage | null>(null);
   /** What we have of cases: how many unopened, our items, the one we wear. Read strictly from what the server says. */
   cases = $state<CaseState>(NO_CASES);
+  /**
+   * Time towards the next case as best known here: what the server last said (it says so only on
+   * `ready` and when a case is earned), plus every second since in which it counts (`casesCounting`).
+   * Kept on the connection, so the timer in the collection does not start over when reopened.
+   */
+  caseMs = $state(0);
+  private caseClock = setInterval(() => {
+    const most = this.caseStepMs;
+    if (most !== null && this.casesCounting) this.caseMs = Math.min(most, this.caseMs + 1000);
+  }, 1000);
   /** The group whose members earn cases, or null while nobody does. */
   casesGroup = $state<string | null>(null);
   /** What was in the case opened last from here, until the next one is asked for. */
@@ -800,6 +810,7 @@ export class ServerConn {
 
   dispose(): void {
     this.disposed = true;
+    clearInterval(this.caseClock);
     this.clearTimer();
     this.closeSocket();
     for (const t of this.sendTimers.values()) clearTimeout(t);
@@ -1292,6 +1303,7 @@ export class ServerConn {
         const cases = applyCases(this.cases, msg);
         if (!cases) break;
         this.cases = cases;
+        this.caseMs = cases.ms;
         const gain = readGain(msg.gained, msg.by, cases.n);
         if (gain) this.caseGain = { ...gain, serial: (this.caseGain?.serial ?? 0) + 1 };
         break;
@@ -1315,6 +1327,22 @@ export class ServerConn {
   private caseOpening = 0;
 
   /** Whether cases are on here: something can be earned and opened. */
+  /** Counted time that makes a case, as the server says; null if it does not. */
+  get caseStepMs(): number | null {
+    const minutes = this.info?.limits?.case_minutes;
+    return typeof minutes === 'number' && Number.isInteger(minutes) && minutes > 0 ? minutes * 60_000 : null;
+  }
+
+  /** Whether the server counts our time towards a case now: as it decides (server/src/cases.rs). */
+  get casesCounting(): boolean {
+    const me = this.me;
+    if (!me || !this.casesOn || rankOf(me.role) < rankOf('regular')) return false;
+    const daily = this.info?.limits?.cases_daily;
+    if (typeof daily === 'number' && this.cases.today >= daily) return false;
+    // Alone counts too (NEEDS_COMPANY = false in server/src/cases.rs).
+    return !!this.voice[me.id]?.channel;
+  }
+
   get casesOn(): boolean {
     return this.has('cases');
   }
@@ -1526,6 +1554,7 @@ export class ServerConn {
     this.cachedName = msg.server.name;
     this.me = mendMember(msg.me);
     this.cases = readCases(msg.cases) ?? NO_CASES;
+    this.caseMs = this.cases.ms;
     this.casesGroup = readCasesGroup(msg.cases_group, msg.groups ?? []);
     const dms = (msg.dms ?? []).map(dmChannel);
     // A conversation just opened has no messages yet and is not listed by
@@ -2773,7 +2802,7 @@ export class ServerConn {
   /** How many sounds of our own our role may keep here. */
   get soundSlots(): number {
     const role = this.me?.role ?? 'member';
-    return this.soundboard.slots[role === 'owner' ? 'admin' : role] ?? 0;
+    return this.soundboard.slots[role === 'owner' ? 'admin' : role === 'regular' ? 'member' : role] ?? 0;
   }
 
   /** `file` is a `data:` URL of the sound. */

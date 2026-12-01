@@ -10,6 +10,7 @@
   import { app } from '../lib/app.svelte';
   import { formatNumber, t, tn, type Key } from '../lib/i18n.svelte';
   import { cardLook, factsOf, lookOf } from '../lib/look';
+  import { rankOf } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
   import { ODDS, TIERS, TIER_COLOUR, type Item, type Tier } from '../lib/skin';
   import { shortId } from '../lib/util';
@@ -32,8 +33,19 @@
 
   const held = $derived(conn.cases.n);
   const full = $derived(room !== null && conn.cases.items.length >= room);
-  const group = $derived(conn.groups.find((g) => g.id === conn.casesGroup));
-  const earning = $derived(!!group && !!conn.me?.groups?.includes(group.id));
+  // Members ("Mitglied") and above earn cases; guests do not.
+  const earning = $derived(rankOf(conn.me?.role ?? 'member') >= rankOf('regular'));
+
+  // The timer to the next case: the connection keeps it running (conn.caseMs), open or not.
+  // ponytail: an estimate on this clock, put right whenever the server says how far it is.
+  const caseMs = $derived(conn.caseStepMs);
+  const doneToday = $derived(daily !== null && conn.cases.today >= daily);
+  const counting = $derived(conn.casesCounting);
+  const counted = $derived(conn.caseMs);
+  const clock = (ms: number) => {
+    const s = Math.max(0, Math.ceil(ms / 1000));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  };
 
   // --- words for a tier, a finish, an item ----------------------------------
 
@@ -360,14 +372,20 @@
             {#if daily !== null}{t('cases.today', { today: Math.min(conn.cases.today, daily), daily })}{/if}
           </p>
           <p data-testid="cases-who">
-            {#if !group}
-              {t('cases.group.none')}
-            {:else if earning}
-              {t('cases.group.in', { group: group.name })}
-            {:else}
-              {t('cases.group.out', { group: group.name })}
-            {/if}
+            {earning ? t('cases.group.in') : t('cases.group.out')}
           </p>
+          {#if earning && caseMs !== null}
+            <div class="timer" data-testid="cases-timer">
+              {#if doneToday}
+                <p>{t('cases.timer.done')}</p>
+              {:else}
+                <progress max={caseMs} value={counted}></progress>
+                <p>
+                  {t(counting ? 'cases.timer.running' : 'cases.timer.paused', { time: clock(caseMs - counted) })}
+                </p>
+              {/if}
+            </div>
+          {/if}
         {/if}
       </section>
     </div>
@@ -375,6 +393,11 @@
 </Modal>
 
 <style>
+  .timer progress {
+    width: 100%;
+    accent-color: var(--accent);
+  }
+
   /* Two columns: what one does on the left, what it comes to on the right. Under 760 px one
      column, in the order of use: the case, how one comes by them, the item picked, the shelf, the card. */
   .collection {

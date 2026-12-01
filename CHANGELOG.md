@@ -3,7 +3,37 @@
 The version number belongs to the desktop app. The web client is served by
 the server and gets the same changes as soon as the server is updated.
 
-## Unreleased
+## 0.1.10 (2026-12-01)
+
+**Cases**
+- Time alone in a voice channel counts too.
+- The timer to the next case keeps running while the collection is
+  closed, and no longer starts over when it is opened again.
+
+## 0.1.9 (2026-12-01)
+
+**People**
+- A new role, Mitglied (member), between guest and moderator. Moderators
+  and above give and take it from a person's menu. Everyone who joins is
+  a guest until then.
+- The member list shows members and above; guests sit folded at the
+  bottom and open with a click.
+
+**Cases**
+- Members and everyone above earn cases. Groups no longer decide it.
+- The collection shows a timer to the next case.
+
+## 0.1.8 (2026-12-01)
+
+**Games**
+- A second game, Schrottdrift: artillery, turn by turn, on floating islands
+  of scrap. Two to eight play, each with a team of up to eight machines
+  that walk, jump, shoot and have an ability of their own; the ground
+  breaks, booms fall, crates bring items. At one window or with a channel,
+  in the web client, the desktop app and the native client.
+- The Games button lists the games, and for the one picked how many play.
+  A game with a channel starts once as many sit down as it was invited
+  for.
 
 **Voice**
 - A voice channel is joined with a double click; a single click opens
