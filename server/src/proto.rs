@@ -86,6 +86,9 @@ pub const MAX_REACTION_EMOJI: usize = 20;
 
 /// People one member can block.
 pub const MAX_BLOCKS: usize = 1000;
+/// Conversations one member is part of that nothing was ever written in.
+/// Opening one more lets the oldest of them go.
+pub const MAX_EMPTY_DMS: usize = 100;
 /// Invites that still work which one person can have made: a member where
 /// members may invite, and a moderator or above.
 pub const MAX_INVITES_PER_MEMBER: usize = 50;

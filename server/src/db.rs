@@ -726,10 +726,12 @@ impl Db {
         Ok(())
     }
 
-    pub fn set_user_name(&self, id: &str, name: &str) -> Result<()> {
-        self.conn()
-            .execute("UPDATE users SET name = ?2 WHERE id = ?1", [id, name])?;
-        Ok(())
+    /// False, and nothing written, if it is the name they have already.
+    pub fn set_user_name(&self, id: &str, name: &str) -> Result<bool> {
+        Ok(self.conn().execute(
+            "UPDATE users SET name = ?2 WHERE id = ?1 AND name IS NOT ?2",
+            [id, name],
+        )? > 0)
     }
 
     pub fn joined_at(&self, id: &str) -> Result<Option<i64>> {
@@ -743,34 +745,35 @@ impl Db {
             .optional()?)
     }
 
-    /// Gives `user` (or, with `None`, the server) the picture `image`
-    /// (hash, media type, file), or takes it away. Pictures nobody uses
-    /// anymore are deleted.
-    pub fn set_avatar(&self, user: Option<&str>, image: Option<(&str, &str, &[u8])>) -> Result<()> {
+    /// Gives `user` the picture `image` (hash, media type, file), or
+    /// takes it away. Pictures nobody uses anymore are deleted. False, and
+    /// nothing written, if it is the one they have already.
+    pub fn set_avatar(&self, user: &str, image: Option<(&str, &str, &[u8])>) -> Result<bool> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let hash = image.map(|(hash, _, _)| hash);
+        let current: Option<String> = tx
+            .query_row("SELECT avatar FROM users WHERE id = ?1", [user], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .flatten();
+        if current.as_deref() == hash {
+            return Ok(false);
+        }
         if let Some((hash, mime, data)) = image {
             tx.execute(
                 "INSERT OR IGNORE INTO avatars (hash, mime, data) VALUES (?1, ?2, ?3)",
                 rusqlite::params![hash, mime, data],
             )?;
         }
-        let hash = image.map(|(hash, _, _)| hash);
-        match (user, hash) {
-            (Some(user), _) => {
-                tx.execute(
-                    "UPDATE users SET avatar = ?2 WHERE id = ?1",
-                    rusqlite::params![user, hash],
-                )?;
-            }
-            (None, Some(hash)) => set_meta(&tx, "icon", hash)?,
-            (None, None) => {
-                tx.execute("DELETE FROM meta WHERE key = 'icon'", [])?;
-            }
-        }
+        tx.execute(
+            "UPDATE users SET avatar = ?2 WHERE id = ?1",
+            rusqlite::params![user, hash],
+        )?;
         drop_unused_files(&tx)?;
         tx.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     /// Gives `user` the picture behind their card (hash, media type, file),
@@ -979,57 +982,6 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Adds `sound` with its file (media type, content), unless the board
-    /// already holds `max`. Returns whether it was added.
-    pub fn add_sound(&self, sound: &Sound, mime: &str, data: &[u8], max: usize) -> Result<bool> {
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        let count: u32 = tx.query_row("SELECT count(*) FROM sounds", [], |r| r.get(0))?;
-        if count as usize >= max {
-            return Ok(false);
-        }
-        tx.execute(
-            "INSERT OR IGNORE INTO avatars (hash, mime, data) VALUES (?1, ?2, ?3)",
-            params![sound.file, mime, data],
-        )?;
-        tx.execute(
-            "INSERT INTO sounds (id, name, color, role, file, pos)
-             VALUES (?1, ?2, ?3, ?4, ?5, (SELECT coalesce(max(pos), 0) + 1 FROM sounds))",
-            params![
-                sound.id,
-                sound.name,
-                sound.color,
-                sound.role.as_str(),
-                sound.file
-            ],
-        )?;
-        tx.commit()?;
-        Ok(true)
-    }
-
-    /// Returns whether there was such a sound.
-    pub fn update_sound(
-        &self,
-        id: &str,
-        name: &str,
-        color: Option<&str>,
-        role: Role,
-    ) -> Result<bool> {
-        Ok(self.conn().execute(
-            "UPDATE sounds SET name = ?2, color = ?3, role = ?4 WHERE id = ?1",
-            params![id, name, color, role.as_str()],
-        )? > 0)
-    }
-
-    pub fn delete_sound(&self, id: &str) -> Result<bool> {
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        let found = tx.execute("DELETE FROM sounds WHERE id = ?1", [id])? > 0;
-        drop_unused_files(&tx)?;
-        tx.commit()?;
-        Ok(found)
-    }
-
     /// Media type and file of the picture with this hash.
     pub fn avatar(&self, hash: &str) -> Result<Option<(String, Vec<u8>)>> {
         Ok(self
@@ -1228,6 +1180,17 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Whether a channel other than `id`, not a conversation, stands at
+    /// `position`: moving `id` there would put it ahead of that one.
+    pub fn position_shared(&self, id: &str, position: i64) -> Result<bool> {
+        Ok(self.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM channels
+                            WHERE position = ?2 AND id != ?1 AND kind != 'dm')",
+            params![id, position],
+            |r| r.get(0),
+        )?)
+    }
+
     /// A channel as such, without anyone's read state or pings. Nearly
     /// every request asks for one, so it counts nothing.
     pub fn channel(&self, id: &str) -> Result<Option<Channel>> {
@@ -1253,9 +1216,30 @@ impl Db {
     }
 
     /// Makes sure the conversation of `a` and `b` exists.
-    pub fn open_dm(&self, channel: &str, a: &str, b: &str) -> Result<()> {
+    /// Opens the conversation `channel` of `a` with `b`. If `a` is then
+    /// part of more than `max_empty` conversations nothing was ever written
+    /// in, the oldest of those go: nobody but the one who opened it was
+    /// told of one, and it is opened again as it was.
+    pub fn open_dm(&self, channel: &str, a: &str, b: &str, max_empty: usize) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let empty: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT c.id FROM dm_members d JOIN channels c ON c.id = d.channel
+                 WHERE d.user = ?1 AND c.kind = 'dm' AND c.id != ?2
+                   AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.channel_id = c.id)
+                 ORDER BY c.created_at, c.id",
+            )?;
+            let rows = stmt.query_map([a, channel], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let over = (empty.len() + 1).saturating_sub(max_empty);
+        for old in empty.iter().take(over) {
+            tx.execute("DELETE FROM dm_members WHERE channel = ?1", [old])?;
+            tx.execute("DELETE FROM read_state WHERE channel = ?1", [old])?;
+            tx.execute("DELETE FROM notify_prefs WHERE scope = ?1", [old])?;
+            tx.execute("DELETE FROM channels WHERE id = ?1", [old])?;
+        }
         tx.execute(
             "INSERT OR IGNORE INTO channels (id, name, kind, position, created_at)
              VALUES (?1, '', 'dm', 0, ?2)",
@@ -1333,20 +1317,21 @@ impl Db {
         Ok(changed > 0)
     }
 
-    pub fn set_block(&self, user: &str, blocked: &str, on: bool) -> Result<()> {
+    /// Returns whether anything changed.
+    pub fn set_block(&self, user: &str, blocked: &str, on: bool) -> Result<bool> {
         let conn = self.conn();
-        if on {
+        let changed = if on {
             conn.execute(
                 "INSERT OR IGNORE INTO blocks (user, blocked) VALUES (?1, ?2)",
                 [user, blocked],
-            )?;
+            )?
         } else {
             conn.execute(
                 "DELETE FROM blocks WHERE user = ?1 AND blocked = ?2",
                 [user, blocked],
-            )?;
-        }
-        Ok(())
+            )?
+        };
+        Ok(changed > 0)
     }
 
     /// Everyone `user` has blocked.
@@ -1376,12 +1361,15 @@ impl Db {
         Ok(policy.as_deref() != Some("nobody"))
     }
 
-    pub fn set_dm_open(&self, user: &str, open: bool) -> Result<()> {
-        self.conn().execute(
+    /// Returns whether anything changed: no policy at all is everyone.
+    pub fn set_dm_open(&self, user: &str, open: bool) -> Result<bool> {
+        if self.dm_open(user)? == open {
+            return Ok(false);
+        }
+        Ok(self.conn().execute(
             "UPDATE users SET dm_policy = ?2 WHERE id = ?1",
             [user, if open { "everyone" } else { "nobody" }],
-        )?;
-        Ok(())
+        )? > 0)
     }
 
     /// The subjects that may do `perm` in `channel`: the channel's own
@@ -1461,30 +1449,36 @@ impl Db {
 
     /// Remembers how far `user` has read `channel`. It only moves forward,
     /// and not past what exists in that channel: the newest message of the
-    /// whole server is nothing a member is told. Returns where it stands.
-    pub fn set_read(&self, user: &str, channel: &str, seq: i64) -> Result<i64> {
+    /// whole server is nothing a member is told. Returns where it stands,
+    /// and whether it moved (or was set for the first time).
+    pub fn set_read(&self, user: &str, channel: &str, seq: i64) -> Result<(i64, bool)> {
         let conn = self.conn();
-        conn.execute(
+        // Nothing is written where the mark would not move.
+        let changed = conn.execute(
             "INSERT INTO read_state (user, channel, seq)
              VALUES (?1, ?2, MIN(?3, (SELECT COALESCE(MAX(seq), 0) FROM messages
                                       WHERE channel_id = ?2)))
-             ON CONFLICT (user, channel) DO UPDATE SET seq = MAX(seq, excluded.seq)",
+             ON CONFLICT (user, channel) DO UPDATE SET seq = excluded.seq
+                 WHERE excluded.seq > seq",
             params![user, channel, seq.max(0)],
         )?;
-        Ok(conn.query_row(
+        let now = conn.query_row(
             "SELECT seq FROM read_state WHERE user = ?1 AND channel = ?2",
             [user, channel],
             |r| r.get(0),
-        )?)
+        )?;
+        Ok((now, changed > 0))
     }
 
-    /// `level: None` goes back to the default for that scope.
-    pub fn set_notify_pref(&self, user: &str, scope: &str, level: Option<&str>) -> Result<()> {
+    /// `level: None` goes back to the default for that scope. Returns
+    /// whether anything changed.
+    pub fn set_notify_pref(&self, user: &str, scope: &str, level: Option<&str>) -> Result<bool> {
         let conn = self.conn();
-        match level {
+        let changed = match level {
             Some(level) => conn.execute(
                 "INSERT INTO notify_prefs (user, scope, level) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (user, scope) DO UPDATE SET level = excluded.level",
+                 ON CONFLICT (user, scope) DO UPDATE SET level = excluded.level
+                     WHERE level IS NOT excluded.level",
                 [user, scope, level],
             )?,
             None => conn.execute(
@@ -1492,7 +1486,7 @@ impl Db {
                 [user, scope],
             )?,
         };
-        Ok(())
+        Ok(changed > 0)
     }
 
     pub fn notify_prefs(&self, user: &str) -> Result<std::collections::BTreeMap<String, String>> {
@@ -2027,6 +2021,81 @@ pub fn set_acl(
     Ok(())
 }
 
+/// Adds `sound` with its file (media type, content), unless the board
+/// already holds `max`. Returns whether it was added.
+pub fn add_sound(
+    conn: &Connection,
+    sound: &Sound,
+    mime: &str,
+    data: &[u8],
+    max: usize,
+) -> Result<bool> {
+    let count: u32 = conn.query_row("SELECT count(*) FROM sounds", [], |r| r.get(0))?;
+    if count as usize >= max {
+        return Ok(false);
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO avatars (hash, mime, data) VALUES (?1, ?2, ?3)",
+        params![sound.file, mime, data],
+    )?;
+    conn.execute(
+        "INSERT INTO sounds (id, name, color, role, file, pos)
+         VALUES (?1, ?2, ?3, ?4, ?5, (SELECT coalesce(max(pos), 0) + 1 FROM sounds))",
+        params![
+            sound.id,
+            sound.name,
+            sound.color,
+            sound.role.as_str(),
+            sound.file
+        ],
+    )?;
+    Ok(true)
+}
+
+/// Fails with [`Gone`] if there is no such sound.
+pub fn update_sound(
+    conn: &Connection,
+    id: &str,
+    name: &str,
+    color: Option<&str>,
+    role: Role,
+) -> Result<()> {
+    let found = conn.execute(
+        "UPDATE sounds SET name = ?2, color = ?3, role = ?4 WHERE id = ?1",
+        params![id, name, color, role.as_str()],
+    )?;
+    if found == 0 {
+        return Err(Gone("Sound").into());
+    }
+    Ok(())
+}
+
+/// Fails with [`Gone`] if there is no such sound.
+pub fn delete_sound(conn: &Connection, id: &str) -> Result<()> {
+    if conn.execute("DELETE FROM sounds WHERE id = ?1", [id])? == 0 {
+        return Err(Gone("Sound").into());
+    }
+    drop_unused_files(conn)
+}
+
+/// Gives the server the picture `image` (hash, media type, file), or takes
+/// it away. Pictures nobody uses anymore are deleted.
+pub fn set_icon(conn: &Connection, image: Option<(&str, &str, &[u8])>) -> Result<()> {
+    match image {
+        Some((hash, mime, data)) => {
+            conn.execute(
+                "INSERT OR IGNORE INTO avatars (hash, mime, data) VALUES (?1, ?2, ?3)",
+                params![hash, mime, data],
+            )?;
+            set_meta(conn, "icon", hash)?;
+        }
+        None => {
+            conn.execute("DELETE FROM meta WHERE key = 'icon'", [])?;
+        }
+    }
+    drop_unused_files(conn)
+}
+
 pub fn insert_group(conn: &Connection, id: &str, name: &str, color: Option<&str>) -> Result<()> {
     conn.execute(
         "INSERT INTO groups (id, name, color) VALUES (?1, ?2, ?3)",
@@ -2180,14 +2249,14 @@ pub fn delete_message(
 
 /// Deletes what `user` wrote in channels in the last `seconds`, on the
 /// authority of the moderator `by`. Conversations are not a moderator's to
-/// reach into. Returns the `seq` after which their messages are gone, and
-/// the hashes of the blobs to unlink.
+/// reach into. Returns the `seq` after which their messages are gone (`None`
+/// if there were none to delete), and the hashes of the blobs to unlink.
 pub fn purge_messages(
     conn: &Connection,
     user: &str,
     by: &str,
     seconds: i64,
-) -> Result<(i64, Vec<String>)> {
+) -> Result<(Option<i64>, Vec<String>)> {
     let now = now_ms();
     let cutoff = now.saturating_sub(seconds.saturating_mul(1000));
     let since_seq: i64 = conn.query_row(
@@ -2210,13 +2279,13 @@ pub fn purge_messages(
              (SELECT id FROM messages WHERE author = ?1 AND seq > ?2 AND channel_id NOT IN (SELECT id FROM channels WHERE kind = 'dm'))",
         params![user, since_seq],
     )?;
-    conn.execute(
+    let purged = conn.execute(
         "UPDATE messages SET content = '', meta = NULL, sig = '', edit_sig = NULL,
              del_by = ?3, del_ts = ?4
          WHERE author = ?1 AND seq > ?2 AND channel_id NOT IN (SELECT id FROM channels WHERE kind = 'dm') AND del_ts IS NULL",
         params![user, since_seq, by, now],
     )?;
-    Ok((since_seq, unused_blobs(conn)?))
+    Ok(((purged > 0).then_some(since_seq), unused_blobs(conn)?))
 }
 
 /// Forgets the invites of `user` that ran out before anyone used them.
@@ -2621,10 +2690,11 @@ mod tests {
         assert!(page.iter().all(|m| !m.ping));
 
         // Reading moves forward only, and not past what exists.
-        assert_eq!(db.set_read("v", "c", 2).unwrap(), 2);
-        assert_eq!(db.set_read("v", "c", 1).unwrap(), 2);
+        assert_eq!(db.set_read("v", "c", 2).unwrap(), (2, true));
+        assert_eq!(db.set_read("v", "c", 1).unwrap(), (2, false));
+        assert_eq!(db.set_read("v", "c", 2).unwrap(), (2, false));
         assert_eq!(of("v"), (Some(2), 1));
-        assert_eq!(db.set_read("v", "c", 999).unwrap(), 3);
+        assert_eq!(db.set_read("v", "c", 999).unwrap(), (3, true));
         assert_eq!(of("v"), (Some(3), 0));
         // A deleted ping no longer counts.
         delete_message(&db.conn(), "m3", "u", 1, "s").unwrap();

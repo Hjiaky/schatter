@@ -4238,11 +4238,11 @@ async fn lists_a_member_fills_have_an_end() {
     mo.send(json!({"t": "block", "user": someone(), "on": true}))
         .await;
     assert_eq!(mo.recv_t("error").await["code"], "bad_request");
-    // Blocking someone who is on it already, and taking someone off, work.
+    // Blocking someone who is on it already is no error, and changes
+    // nothing (so it tells nothing); taking someone off works.
     mo.send(json!({"t": "block", "user": known, "on": true}))
         .await;
-    let settings = mo.recv_t("dm_settings").await;
-    assert_eq!(settings["blocked"].as_array().unwrap().len(), 1000);
+    mo.expect_none(&["dm_settings", "error"]).await;
     mo.send(json!({"t": "block", "user": known, "on": false}))
         .await;
     let settings = mo.recv_t("dm_settings").await;
@@ -9614,4 +9614,487 @@ async fn time_in_voice_is_counted_by_the_server_for_members_only() {
     assert_eq!(told["cases"]["n"], held + 1);
     assert_eq!(told["cases"]["today"], 1);
     mo.expect_no("cases").await;
+}
+
+// fix-02: requests that change nothing tell nobody and log nothing; what
+// changes the server without a signature is logged; who may lift a ban;
+// what `here` stores is paid for; empty conversations have an end; an
+// action id that is taken costs nothing.
+
+impl Client {
+    /// Fails if a frame of any of these types arrives within a short while.
+    async fn expect_none(&mut self, kinds: &[&str]) {
+        let until = tokio::time::Instant::now() + Duration::from_millis(300);
+        loop {
+            let next = tokio::time::timeout_at(until, self.ws.next()).await;
+            let Ok(Some(Ok(msg))) = next else {
+                return;
+            };
+            if let Message::Text(text) = msg {
+                let frame: Value = serde_json::from_str(text.as_str()).unwrap();
+                let t = frame["t"].as_str().unwrap_or_default();
+                assert!(!kinds.contains(&t), "unexpected {t}: {frame}");
+            }
+        }
+    }
+}
+
+/// How many entries the audit log holds for `reader`.
+async fn audit_len(reader: &mut Client) -> usize {
+    reader.send(json!({"t": "audit_get"})).await;
+    reader.recv_t("audit").await["entries"]
+        .as_array()
+        .unwrap()
+        .len()
+}
+
+/// R02-3, R03-5, R08-1, R24-2: the name one has, and no picture where
+/// there is none, tell nobody; a real change still does.
+#[tokio::test]
+async fn fix02_the_same_name_or_no_picture_again_tells_nobody() {
+    let (_server, mut owner, _, mut others) = server_with(&["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    // What Mia's coming in told the two is out of the way first.
+    owner.expect_none(&[]).await;
+    mia.expect_none(&[]).await;
+    // Within the `profile` budget (3 at once): every refusal would show.
+    mia.send(json!({"t": "set_name", "name": "Mia"})).await;
+    mia.send(json!({"t": "set_avatar", "data": null})).await;
+    owner.expect_none(&["member"]).await;
+    mia.expect_none(&["member", "error"]).await;
+    mia.send(json!({"t": "set_name", "name": "Mia B"})).await;
+    assert_eq!(owner.recv_t("member").await["member"]["name"], "Mia B");
+}
+
+/// R02-3, R03-5, R08-1: the picture one has, sent again, tells nobody.
+#[tokio::test]
+async fn fix02_the_same_picture_again_tells_nobody() {
+    let (_server, mut owner, _, mut others) = server_with(&["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    owner.expect_none(&[]).await;
+    mia.expect_none(&[]).await;
+    let picture = json!({"t": "set_avatar", "data": b64(&png(64, 64))});
+    mia.send(picture.clone()).await;
+    assert!(owner.recv_t("member").await["member"]["avatar"].is_string());
+    mia.recv_t("member").await;
+    mia.send(picture).await;
+    owner.expect_none(&["member"]).await;
+    mia.expect_none(&["member", "error"]).await;
+    mia.send(json!({"t": "set_avatar", "data": null})).await;
+    assert!(owner.recv_t("member").await["member"]["avatar"].is_null());
+}
+
+/// R02-3, R08-1, R07-1: the server's picture it has already tells nobody
+/// and is not logged; a new one is told and logged.
+#[tokio::test]
+async fn fix02_the_server_picture_it_has_tells_nobody() {
+    let (_server, mut owner, _, mut others) = server_with(&["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let before = audit_len(&mut owner).await;
+    owner.send(json!({"t": "set_icon", "data": null})).await;
+    mia.expect_none(&["server"]).await;
+    owner.expect_none(&["error"]).await;
+    assert_eq!(audit_len(&mut owner).await, before);
+
+    let icon = json!({"t": "set_icon", "data": b64(&png(128, 128))});
+    owner.send(icon.clone()).await;
+    assert!(mia.recv_t("server").await["server"]["icon"].is_string());
+    assert_eq!(audit_len(&mut owner).await, before + 1);
+    owner.send(icon).await;
+    mia.expect_none(&["server"]).await;
+    owner.expect_none(&["error"]).await;
+    assert_eq!(audit_len(&mut owner).await, before + 1);
+}
+
+/// R02-3: a sound renamed to what it is called, and slots as they are,
+/// tell nobody and are not logged.
+#[tokio::test]
+async fn fix02_a_sound_as_it_is_tells_nobody() {
+    let (_server, mut owner, _, mut others) = server_with(&["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    owner
+        .send(json!({"t": "sound_add", "name": "Horn", "color": "#aa3355", "role": "member", "data": b64(b"OggS a horn")}))
+        .await;
+    let board = mia
+        .resynced(|r| r["soundboard"]["sounds"][0].is_object())
+        .await;
+    let id = board["soundboard"]["sounds"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let slots = board["soundboard"]["slots"].clone();
+    let before = audit_len(&mut owner).await;
+    owner
+        .send(json!({"t": "sound_update", "id": id, "name": "Horn", "color": "#aa3355", "role": "member"}))
+        .await;
+    owner
+        .send(json!({"t": "sound_slots", "member": slots["member"], "mod": slots["mod"], "admin": slots["admin"]}))
+        .await;
+    mia.expect_none(&["ready"]).await;
+    owner.expect_none(&["error"]).await;
+    assert_eq!(audit_len(&mut owner).await, before);
+    // A real change is told.
+    owner
+        .send(json!({"t": "sound_update", "id": id, "name": "Horn", "role": "member"}))
+        .await;
+    mia.resynced(|r| r["soundboard"]["sounds"][0]["color"].is_null())
+        .await;
+}
+
+/// R07-1 / R02-5 (V6's test): the server's picture, the sound slots and
+/// the soundboard are changed by frames without a signature; each change
+/// is in the audit log, unsigned, under who made it.
+#[tokio::test]
+async fn verify_r07_1_server_picture_slots_and_soundboard_are_logged() {
+    let (_server, mut owner, _, mut others) = server_with(&["Mia"]).await;
+    let mut mia = others.pop().unwrap();
+    let before = audit_len(&mut owner).await;
+
+    // Owner: the server's picture, by an unsigned frame. Everyone is told.
+    owner
+        .send(json!({"t": "set_icon", "data": b64(&png(128, 128))}))
+        .await;
+    assert!(mia.recv_t("server").await["server"]["icon"].is_string());
+    // Owner: the sound slots, to nothing. Everyone gets a full `ready`.
+    owner
+        .send(json!({"t": "sound_slots", "member": 0, "mod": 0, "admin": 0}))
+        .await;
+    mia.resynced(|r| r["soundboard"]["slots"]["member"] == 0)
+        .await;
+    // Admin (here the owner): add, rename, delete a sound of the server's.
+    owner
+        .send(json!({"t": "sound_add", "name": "Horn", "color": "#aa3355", "role": "member", "data": b64(b"OggS a horn")}))
+        .await;
+    let board = mia
+        .resynced(|r| r["soundboard"]["sounds"][0].is_object())
+        .await;
+    let id = board["soundboard"]["sounds"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    owner
+        .send(json!({"t": "sound_update", "id": id, "name": "Gavel", "role": "member"}))
+        .await;
+    mia.resynced(|r| r["soundboard"]["sounds"][0]["name"] == "Gavel")
+        .await;
+    owner.send(json!({"t": "sound_delete", "id": id})).await;
+    mia.resynced(|r| r["soundboard"]["sounds"].as_array().unwrap().is_empty())
+        .await;
+
+    // Five changes to the server that everyone saw; the log has all five.
+    owner.send(json!({"t": "audit_get"})).await;
+    let entries = owner.recv_t("audit").await["entries"].clone();
+    let entries = entries.as_array().unwrap();
+    assert_eq!(
+        entries.len() - before,
+        5,
+        "R07-1: {} of 5 server changes were logged",
+        entries.len() - before
+    );
+    for kind in [
+        "icon",
+        "sound_slots",
+        "sound_add",
+        "sound_update",
+        "sound_delete",
+    ] {
+        let entry = entries
+            .iter()
+            .find(|e| {
+                serde_json::from_str::<Value>(e["act"].as_str().unwrap()).unwrap()["k"] == kind
+            })
+            .unwrap_or_else(|| panic!("no {kind} entry"));
+        // The server's word: unsigned, under who did it.
+        assert!(entry["sig"].is_null(), "{entry}");
+        assert_eq!(entry["actor"], owner.id.as_str(), "{entry}");
+    }
+}
+
+/// R02-2, R07-7: actions that state what holds are refused, tell nobody
+/// and are not logged.
+#[tokio::test]
+async fn fix02_actions_that_state_what_holds_are_refused_and_not_logged() {
+    let (_server, mut owner, ready, mut others) = server_with(&["Mo"]).await;
+    let mut mo = others.pop().unwrap();
+    let text = channel_id(&ready, "text");
+    owner
+        .acted(json!({"k": "group_create", "name": "Crew", "color": "#112233"}))
+        .await;
+    let group = mo.resynced(|r| r["groups"][0].is_object()).await["groups"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    owner
+        .acted(json!({"k": "acl_set", "channel": text, "perm": "send", "subjects": ["r:mod", "r:member"]}))
+        .await;
+    mo.recv_t("ready").await;
+    let position = channel_named(&ready, "general")
+        .or_else(|| {
+            ready["channels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["id"] == text.as_str())
+        })
+        .unwrap()["position"]
+        .as_i64()
+        .unwrap();
+    let before = audit_len(&mut owner).await;
+
+    for act in [
+        // A group: nothing named, and what it is called and coloured.
+        json!({"k": "group_update", "id": group}),
+        json!({"k": "group_update", "id": group, "name": "Crew", "color": "#112233"}),
+        json!({"k": "group_update", "id": group, "name": "Crew"}),
+        // A list as it is, in another order and with a name twice.
+        json!({"k": "acl_set", "channel": text, "perm": "send", "subjects": ["r:member", "r:mod"]}),
+        json!({"k": "acl_set", "channel": text, "perm": "send", "subjects": ["r:mod", "r:member", "r:mod"]}),
+        // No list where there is none, empty or null.
+        json!({"k": "acl_set", "channel": text, "perm": "react", "subjects": null}),
+        json!({"k": "acl_set", "channel": text, "perm": "react", "subjects": []}),
+        json!({"k": "acl_set", "channel": "", "perm": "react", "subjects": null}),
+        // A channel where it is.
+        json!({"k": "channel_update", "id": text, "position": position}),
+    ] {
+        assert_eq!(owner.refused(act.clone()).await, "bad_request", "{act}");
+    }
+    mo.expect_none(&["ready"]).await;
+    assert_eq!(audit_len(&mut owner).await, before);
+
+    // What does change is still done.
+    owner
+        .acted(json!({"k": "group_update", "id": group, "color": "#445566"}))
+        .await;
+    mo.resynced(|r| r["groups"][0]["color"] == "#445566").await;
+    owner
+        .acted(json!({"k": "acl_set", "channel": text, "perm": "send", "subjects": null}))
+        .await;
+    mo.recv_t("ready").await;
+}
+
+/// R02-6, R03-12, R05-3, R08-11, R24-4: read marks and settings that change
+/// nothing are written for nobody and told to no other device; a mark that
+/// does not move is answered to the asking connection only.
+#[tokio::test]
+async fn fix02_settings_that_change_nothing_tell_no_other_device() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mut mia = others.pop().unwrap();
+    let (mut phone, _) = again(&server, &mia.key, "Mia").await;
+    owner.say(&text, "readmarkmessage1", "hello").await;
+    let seq = mia.recv_t("message").await["m"]["seq"].as_i64().unwrap();
+    phone.recv_t("message").await;
+
+    // The mark moves: every device is told.
+    mia.send(json!({"t": "read", "channel": text, "seq": seq}))
+        .await;
+    assert_eq!(mia.recv_t("read").await["seq"], seq);
+    assert_eq!(phone.recv_t("read").await["seq"], seq);
+    // It does not move, by the same mark or an older one: only the one
+    // that asked hears where it stands.
+    for again in [seq, 0] {
+        mia.send(json!({"t": "read", "channel": text, "seq": again}))
+            .await;
+        assert_eq!(mia.recv_t("read").await["seq"], seq);
+        phone.expect_none(&["read"]).await;
+    }
+
+    mia.send(json!({"t": "notify_set", "scope": text, "level": "all"}))
+        .await;
+    mia.recv_t("notify").await;
+    phone.recv_t("notify").await;
+    for frame in [
+        // The level it has, and the default where the default holds.
+        json!({"t": "notify_set", "scope": text, "level": "all"}),
+        json!({"t": "notify_set", "scope": "server", "level": null}),
+        // Someone not blocked taken off, and the policy that holds.
+        json!({"t": "block", "user": owner.id, "on": false}),
+        json!({"t": "dm_policy", "allow": "everyone"}),
+    ] {
+        mia.send(frame.clone()).await;
+        mia.expect_none(&["notify", "dm_settings", "error"]).await;
+        phone.expect_none(&["notify", "dm_settings"]).await;
+    }
+    // A change is still told to every device.
+    mia.send(json!({"t": "dm_policy", "allow": "nobody"})).await;
+    mia.recv_t("dm_settings").await;
+    assert_eq!(phone.recv_t("dm_settings").await["dm_open"], false);
+    mia.send(json!({"t": "dm_policy", "allow": "nobody"})).await;
+    phone.expect_none(&["dm_settings"]).await;
+}
+
+/// R07-7: a ban whose purge finds nothing to delete tells nobody that
+/// messages are gone.
+#[tokio::test]
+async fn fix02_a_purge_that_deletes_nothing_tells_nobody() {
+    let (_server, mut owner, _, mut others) = server_with(&["Mia", "Max"]).await;
+    let max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "ban", "user": max.id, "purge": 3600}))
+        .await;
+    mia.expect_none(&["purged"]).await;
+}
+
+/// R03-6: a ban is lifted or replaced only by someone at or above the rank
+/// of who made it.
+#[tokio::test]
+async fn fix02_a_moderator_does_not_lift_an_admin_s_ban() {
+    let (_server, mut owner, _, mut others) = server_with(&["Ada", "Mo", "Mel"]).await;
+    let mut mel = others.pop().unwrap();
+    let mut mo = others.pop().unwrap();
+    let mut ada = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "role", "user": ada.id, "role": "admin"}))
+        .await;
+    owner
+        .acted(json!({"k": "role", "user": mo.id, "role": "mod"}))
+        .await;
+    owner
+        .acted(json!({"k": "role", "user": mel.id, "role": "mod"}))
+        .await;
+    let someone = hex::encode(new_key().verifying_key().to_bytes());
+    let other = hex::encode(new_key().verifying_key().to_bytes());
+    ada.acted(json!({"k": "ban", "user": someone})).await;
+
+    assert_eq!(
+        mo.refused(json!({"k": "unban", "user": someone})).await,
+        "forbidden"
+    );
+    let soon = db_now() + 60_000;
+    assert_eq!(
+        mo.refused(json!({"k": "ban", "user": someone, "until": soon}))
+            .await,
+        "forbidden"
+    );
+    owner.send(json!({"t": "bans_get"})).await;
+    let bans = owner.recv_t("bans").await["bans"].clone();
+    assert_eq!(bans[0]["by"], ada.id.as_str(), "{bans}");
+    assert!(bans[0]["until"].is_null(), "{bans}");
+
+    // Between moderators a ban is shared, and an admin lifts what is below.
+    mo.acted(json!({"k": "ban", "user": other})).await;
+    mel.acted(json!({"k": "unban", "user": other})).await;
+    mo.acted(json!({"k": "ban", "user": other})).await;
+    ada.acted(json!({"k": "unban", "user": other})).await;
+    ada.acted(json!({"k": "unban", "user": someone})).await;
+}
+
+/// R03-3: `here` stores a row for everyone online it pings, and those rows
+/// are paid for like every other row.
+#[tokio::test]
+async fn fix02_here_pays_for_the_rows_it_stores() {
+    let names: Vec<String> = (0..24).map(|n| format!("Here {n}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    // 6000 bytes: 21 rows (what was charged before) fit, 25 do not.
+    let (server, mut owner, ready, _crowd) = server_with_args(
+        &["--max-connects-per-minute=0", "--text-daily-kb=6"],
+        &names,
+    )
+    .await;
+    let text = channel_id(&ready, "text");
+    let answer = owner
+        .send_meta(&text, "herehereherehere", "hi", &json!({"here": true}))
+        .await;
+    assert_eq!(answer["code"], "daily_limit", "{answer}");
+    let rows: i64 = database(&server)
+        .query_row("SELECT COUNT(*) FROM mentions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+/// R02-8: the conversations a member is part of that nothing was written
+/// in have an end; the oldest go, the ones with messages stay.
+#[tokio::test]
+async fn fix02_empty_conversations_have_an_end() {
+    let (server, mut owner, _, mut others) = server_with(&["Mia", "Max"]).await;
+    let max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    mia.send(json!({"t": "dm_open", "user": owner.id})).await;
+    let kept = mia.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    mia.say(&kept, "keptkeptkeptkept", "hello").await;
+    mia.recv_t("message").await;
+    owner.recv_t("message").await;
+
+    let db = database(&server);
+    for n in 0..100 {
+        let channel = format!("{n:024x}");
+        let peer = hex::encode(new_key().verifying_key().to_bytes());
+        db.execute(
+            "INSERT INTO channels (id, name, kind, position, created_at) VALUES (?1, '', 'dm', 0, ?2)",
+            rusqlite::params![channel, 1 + n],
+        )
+        .unwrap();
+        for user in [&mia.id, &peer] {
+            db.execute(
+                "INSERT INTO dm_members (channel, user) VALUES (?1, ?2)",
+                [&channel, user],
+            )
+            .unwrap();
+        }
+    }
+    mia.send(json!({"t": "dm_open", "user": max.id})).await;
+    let opened = mia.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let empty: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM dm_members d WHERE d.user = ?1
+               AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.channel_id = d.channel)",
+            [&mia.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(empty, 100);
+    let there = |id: &str| -> bool {
+        db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM channels WHERE id = ?1)",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert!(!there(&format!("{:024x}", 0)), "the oldest went");
+    assert!(there(&format!("{:024x}", 1)));
+    assert!(there(&opened));
+    assert!(there(&kept), "one with a message stays");
+    let gone_members: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM dm_members WHERE channel = ?1",
+            [format!("{:024x}", 0)],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(gone_members, 0);
+}
+
+/// R02-9: an action id used again for something else is refused, and uses
+/// up none of the day's text.
+#[tokio::test]
+async fn fix02_a_taken_action_id_costs_no_text() {
+    let (_server, mut owner, _, mut others) =
+        server_with_args(&["--text-daily-kb=1"], &["Mo"]).await;
+    let mut mo = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "server_update", "invites_by": "member"}))
+        .await;
+    let id = auth::random_hex::<10>();
+    let first = mo.stated(&id, &json!({"k": "invite_create"})).await;
+    assert_eq!(first["t"], "acted", "{first}");
+    // About 285 bytes each, if they were counted: the third would not fit.
+    for uses in 2..6 {
+        let other = mo
+            .stated(&id, &json!({"k": "invite_create", "max_uses": uses}))
+            .await;
+        assert_eq!(other["code"], "bad_request", "{other}");
+    }
+    let next = mo
+        .stated(&auth::random_hex::<10>(), &json!({"k": "invite_create"}))
+        .await;
+    assert_eq!(next["t"], "acted", "{next}");
 }
