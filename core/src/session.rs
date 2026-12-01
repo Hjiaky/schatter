@@ -7,7 +7,7 @@
 //! this ends at worst in [`Event::Closed`], never in a panic, and never
 //! holds more than its queues allow.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -25,7 +25,10 @@ use crate::address::Address;
 use crate::error::{Error, Result, brief};
 use crate::identity::{Identity, random_hex};
 use crate::verify;
-use crate::wire::{Action, Frame, MAX_POKE_TEXT, MAX_TABLE_DATA, MAX_TABLE_USERS, Ready, Request};
+use crate::wire::{
+    Action, CaseCounts, Frame, Item, MAX_ITEMS, MAX_POKE_TEXT, MAX_TABLE_DATA, MAX_TABLE_USERS,
+    Ready, Request,
+};
 
 /// How to connect.
 #[derive(Debug, Clone)]
@@ -227,6 +230,8 @@ impl Session {
             return Err(Error::Protocol("logged in as someone else".into()));
         }
         ready.mend();
+        let mut shelf = Shelf::default();
+        shelf.ready(&ready);
 
         let shared = Arc::new(Shared {
             identity: identity.clone(),
@@ -235,7 +240,7 @@ impl Session {
         });
         let (requests, request_rx) = mpsc::channel(QUEUE);
         let (event_tx, events) = mpsc::channel(QUEUE);
-        tokio::spawn(run(ws, shared.clone(), request_rx, event_tx, t));
+        tokio::spawn(run(ws, shared.clone(), request_rx, event_tx, t, shelf));
         Ok((
             Session {
                 handle: Handle { shared, requests },
@@ -561,6 +566,54 @@ impl Handle {
     }
 }
 
+/// The ids of the items this member holds, as the server said it: all of
+/// them in `ready`, and from then on one change at a time. A change is
+/// held against it, so that what is passed on always adds up to a shelf
+/// that can be, and so that a server adding items for ever adds none past
+/// [`MAX_ITEMS`].
+#[derive(Debug, Default)]
+struct Shelf {
+    ids: HashSet<String>,
+}
+
+impl Shelf {
+    /// A `ready`, mended: what it lists is what is held now.
+    fn ready(&mut self, ready: &Ready) {
+        self.ids.clear();
+        if let Some(cases) = &ready.cases {
+            self.ids
+                .extend(cases.items.iter().take(MAX_ITEMS).map(|i| i.id.clone()));
+        }
+    }
+
+    /// A `cases` frame: whether it can be. If so it is taken as said; if
+    /// not, nothing of it is.
+    fn change(&mut self, cases: &CaseCounts, add: Option<&Item>, drop: Option<&str>) -> bool {
+        if drop.is_some_and(|id| !self.ids.contains(id)) {
+            return false;
+        }
+        let after =
+            self.ids.len().saturating_sub(usize::from(drop.is_some())) + usize::from(add.is_some());
+        if add.is_some_and(|item| !item.sound() || self.ids.contains(&item.id)) || after > MAX_ITEMS
+        {
+            return false;
+        }
+        let worn = cases.worn.as_deref().is_none_or(|worn| {
+            Some(worn) != drop && (self.ids.contains(worn) || add.is_some_and(|i| i.id == worn))
+        });
+        if !worn {
+            return false;
+        }
+        if let Some(id) = drop {
+            self.ids.remove(id);
+        }
+        if let Some(item) = add {
+            self.ids.insert(item.id.clone());
+        }
+        true
+    }
+}
+
 /// Tables a session may hear of at once. A server seats a member at four.
 const MAX_TABLES: usize = 16;
 /// The longest base64 that decodes to [`MAX_TABLE_DATA`] bytes.
@@ -755,6 +808,7 @@ async fn run(
     mut requests: mpsc::Receiver<Request>,
     events: mpsc::Sender<Event>,
     t: Timeouts,
+    mut shelf: Shelf,
 ) {
     let mut ping = tokio::time::interval(t.ping);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -790,7 +844,8 @@ async fn run(
                     }
                     Ok(frame) => {
                         unreadable = 0;
-                        check(&shared.server_id, shared.identity.id(), frame, now_ms())
+                        let me = shared.identity.id();
+                        check(&shared.server_id, me, frame, now_ms(), &mut shelf)
                     }
                     Err(why) => {
                         unreadable += 1;
@@ -840,7 +895,7 @@ async fn write(
 
 /// Checks the signatures a frame carries and says so in it; what is passed
 /// on as someone's without their signature is not passed on.
-fn check(server_id: &str, me: &str, mut frame: Frame, now: i64) -> Event {
+fn check(server_id: &str, me: &str, mut frame: Frame, now: i64, shelf: &mut Shelf) -> Event {
     match &mut frame {
         // The server and the login were proven at the handshake; a ready
         // that names others would make what was signed for one pass for
@@ -854,11 +909,23 @@ fn check(server_id: &str, me: &str, mut frame: Frame, now: i64) -> Event {
         // What a server says of cards and cases is its word alone; it is
         // held to what such a thing can be, and what cannot be is not
         // passed on.
-        Frame::Ready(ready) => ready.mend(),
+        Frame::Ready(ready) => {
+            ready.mend();
+            shelf.ready(ready);
+        }
         Frame::Member { member } => member.mend(),
-        Frame::Cases { cases, gained, by } => {
+        Frame::Cases {
+            cases,
+            add,
+            drop,
+            gained,
+            by,
+        } => {
             let known = matches!(by.as_deref(), None | Some("time" | "gift"));
-            if !cases.sound() || !known || gained.is_some_and(|n| n > cases.n) {
+            if !known
+                || gained.is_some_and(|n| n > cases.n)
+                || !shelf.change(cases, add.as_ref(), drop.as_deref())
+            {
                 return Event::Unreadable("cases that cannot be".into());
             }
         }

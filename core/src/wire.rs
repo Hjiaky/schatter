@@ -250,7 +250,8 @@ pub enum Request {
         data: Option<String>,
     },
     /// Opens one of one's cases (feature `cases`). Answered with
-    /// `case_opened`; what is in it is the server's to roll.
+    /// `case_opened` and a `cases` that adds the item; what is in it is
+    /// the server's to roll.
     CaseOpen,
     /// Wear the own item `id`, or none.
     CaseWear {
@@ -285,9 +286,10 @@ pub const MAX_TABLE_USERS: usize = 16;
 pub const MAX_TIER: u32 = 4;
 /// The highest heat of an item, in per mille.
 pub const MAX_HEAT: u32 = 1000;
-/// Items of one member that a session passes on, whatever a server lists.
-/// A server holds a member to 64.
-pub const MAX_ITEMS: usize = 256;
+/// Items of one member that a session holds and passes on, whatever a
+/// server lists, announces as its limit or adds one by one. This side's
+/// own bound: a server holds a member to 640.
+pub const MAX_ITEMS: usize = 1024;
 
 /// What an `act` frame can state. Signed by whoever takes the action; see
 /// [`crate::Handle::act`].
@@ -570,14 +572,37 @@ impl Item {
     /// Whether it is what an item can be: an id of a few letters and
     /// digits, a tier and a heat within their ranges.
     pub fn sound(&self) -> bool {
-        (1..=64).contains(&self.id.len())
-            && self.id.bytes().all(|b| b.is_ascii_alphanumeric())
-            && self.tier <= MAX_TIER
-            && self.heat <= MAX_HEAT
+        Item::id_sound(&self.id) && self.tier <= MAX_TIER && self.heat <= MAX_HEAT
     }
 }
 
-/// What this member has of cases; told to them alone.
+impl Item {
+    /// Whether `id` is what an item's id can be: a few letters and digits.
+    pub fn id_sound(id: &str) -> bool {
+        (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
+    }
+}
+
+/// What this member has of cases apart from the items: what a `cases`
+/// frame says each time something changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct CaseCounts {
+    /// Unopened cases.
+    #[serde(default)]
+    pub n: u32,
+    /// Cases earned on this UTC day.
+    #[serde(default)]
+    pub today: u32,
+    /// Milliseconds counted towards the next case.
+    #[serde(default)]
+    pub ms: u32,
+    /// The id of the item worn; always one of those held.
+    #[serde(default)]
+    pub worn: Option<String>,
+}
+
+/// What this member has of cases, whole; told to them alone, in `ready`
+/// and nowhere else.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct CaseState {
     /// Unopened cases.
@@ -1216,18 +1241,28 @@ pub enum Frame {
         #[serde(skip)]
         bytes: Vec<u8>,
     },
-    /// What this member has of cases changed. Only passed on when it is
-    /// [`CaseState::sound`]. `gained`: so many are new, `by` `time` in
-    /// voice or as a `gift`.
+    /// What this member has of cases changed: the counts and what is
+    /// worn as they are now, and at most one item that is new (`add`, out
+    /// of a case) and the id of one that is gone (`drop`). The items held
+    /// are those of the last `ready` with every such change since. Only
+    /// passed on when that can be: `add` is [`Item::sound`] and not held,
+    /// `drop` is held, no more than [`MAX_ITEMS`] are held after it, and
+    /// what is worn is among them. `gained`: so many cases are new, `by`
+    /// `time` in voice or as a `gift`.
     Cases {
-        cases: CaseState,
+        cases: CaseCounts,
+        #[serde(default)]
+        add: Option<Item>,
+        #[serde(default)]
+        drop: Option<String>,
         #[serde(default)]
         gained: Option<u32>,
         #[serde(default)]
         by: Option<String>,
     },
     /// What was in the case this session asked to open. Only passed on
-    /// when it is [`Item::sound`].
+    /// when it is [`Item::sound`]. It changes nothing held: the `cases`
+    /// frame with the same item as `add` does.
     CaseOpened {
         item: Item,
     },
