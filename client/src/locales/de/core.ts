@@ -51,6 +51,11 @@ const de: Record<keyof typeof en, string> = {
   // Identity files
   'core.identity.notFile': 'Das ist keine Schatter-Identitätsdatei.',
   'core.identity.damaged': 'Die Identitätsdatei ist beschädigt.',
+  'core.view.failed': 'Dieser Teil konnte nicht angezeigt werden: Der Server hat etwas geschickt, aus dem er sich nicht zeichnen lässt.',
+  'core.view.again': 'Erneut versuchen',
+  'core.identity.setAsideTitle': 'Deine gespeicherte Identität konnte nicht gelesen werden',
+  'core.identity.setAside':
+    'Dieser Browser hatte eine Identität gespeichert, die sich nicht lesen ließ. Sie wurde unverändert unter „{key}“ im Speicher dieser Seite aufbewahrt, und an ihrer Stelle wurde eine neue erzeugt. Wenn du deine Identität exportiert hast, importiere die Datei in den Einstellungen.',
 
   // Names of people, channels, groups, sounds and the server
   'core.name.empty': 'Ein Name braucht mindestens ein Zeichen.',

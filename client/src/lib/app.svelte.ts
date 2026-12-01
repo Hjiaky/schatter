@@ -1,5 +1,5 @@
 import { BLINK_MS, shouldBlink, type AttentionTrigger } from './attention';
-import { importIdentity, loadIdentity, saveIdentity, type Identity } from './identity';
+import { identitySetAside, importIdentity, loadIdentity, saveIdentity, type Identity } from './identity';
 import { filesLabel } from './files';
 import { Inbox } from './inbox.svelte';
 import type { InboxEntry } from './inbox';
@@ -211,6 +211,16 @@ export class App {
     setInterval(() => void this.checkUpdate(), UPDATE_CHECK_MS);
 
     if (this.identity.name) this.start();
+    // fix-10 (R11-5): a stored identity that could not be read was kept aside, not overwritten; the person is told where.
+    if (identitySetAside) {
+      this.dialog = {
+        kind: 'confirm',
+        title: t('core.identity.setAsideTitle'),
+        body: t('core.identity.setAside', { key: identitySetAside }),
+        action: t('common.close'),
+        run: () => {},
+      };
+    }
   }
 
   /** The browser only: the server this page came from now serves another build of it. */
@@ -704,6 +714,12 @@ export class App {
     if (this.atTable?.conn === conn) this.tableGone(t('games.ended.removed'));
     conn.dispose();
     this.inbox.forgetServer(base);
+    // fix-10 (R16-13): what this browser kept for it goes too; by its id only if no other entry is the same server.
+    conn.forgetStorage(this.servers.some((s) => s !== conn && !!s.info && s.info.id === conn.info?.id));
+    if (Object.hasOwn(this.settings.data.desktopNoticed, base)) {
+      delete this.settings.data.desktopNoticed[base];
+      this.settings.save();
+    }
     this.servers = this.servers.filter((s) => s.base !== base);
     this.persistServers();
     if (this.activeBase === base) {
