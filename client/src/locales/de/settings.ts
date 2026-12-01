@@ -179,6 +179,8 @@ const de: Record<keyof typeof en, string> = {
   'settings.about.changesHint': 'Jede Version der Desktop-App, die neueste zuerst. Der Web-Client bekommt dieselben Änderungen, sobald sein Server aktualisiert wird.',
   'settings.about.unreleased': 'Noch nicht veröffentlicht',
   'settings.about.current': 'Diese Version',
+  'settings.about.update': 'App aktualisieren',
+  'settings.about.updateHint': 'Die neue Version kommt von {server}. Nimm sie nur von einem Server, dem du vertraust: Die App hält deine Identität für jeden Server.',
   'settings.about.getApp': 'Desktop-App holen',
   'settings.about.appHint':
     'Ein eigenes Fenster, ein Symbol im Infobereich, das zeigt, ob du stumm bist, und Tasten zum Stummschalten, die auch bei einem Spiel im Vordergrund wirken.',

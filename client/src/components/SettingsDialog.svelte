@@ -957,6 +957,30 @@
           <p class="hint">{t('settings.about.changesHint')}</p>
           <Changelog desktopVersion={desktop?.version} />
         </section>
+        {#if desktop && (app.appUpdate || app.appOffer)}
+          {@const u = app.appUpdate}
+          {@const offer = app.appOffer}
+          <section data-testid="app-update-settings">
+            <h3>{t('settings.about.update')}</h3>
+            {#if u?.state === 'loading'}
+              <p class="hint">{t('sidebar.app.updateLoading', { version: u.version, server: u.server, part: u.part })}</p>
+            {:else if u?.state === 'ready'}
+              <p class="hint">{t('sidebar.app.updateLoaded', { version: u.version })}</p>
+              <button class="btn primary" onclick={() => app.restartToUpdate()}>{t('sidebar.app.restart')}</button>
+            {:else if offer}
+              <p class="hint">{t('sidebar.app.updateOffer', { version: offer.version, server: offer.server })}</p>
+              <p class="hint">{t('settings.about.updateHint', { server: offer.server })}</p>
+              {#if offer.self}
+                <button class="btn" onclick={() => app.loadAppUpdate(offer)}>{t('sidebar.app.update')}</button>
+              {:else}
+                <p class="hint">
+                  <a href={offer.href} target="_blank" rel="noopener">{t('settings.about.download', { version: offer.version })}</a>
+                  ({formatBytes(offer.size)})
+                </p>
+              {/if}
+            {/if}
+          </section>
+        {/if}
         {#if app.homeOffer}
           {@const offer = app.homeOffer}
           <section>

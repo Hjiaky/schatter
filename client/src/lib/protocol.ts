@@ -787,6 +787,21 @@ export interface DesktopBridge {
    * which speaks English.
    */
   setWords?(words: Record<DesktopWord, string>): void;
+  /**
+   * Whether this copy of the app can replace itself with a newer one: installed on Windows, or an
+   * AppImage in a directory it may write to. Absent in an app older than the updater.
+   */
+  canUpdate?: boolean;
+  /**
+   * Loads the package a server offers and compares it with the size and hash given. Only ever
+   * called because the user asked. 'refused': not an offer the app takes (not HTTPS, not newer,
+   * not this system's package), or another one is loaded already.
+   */
+  update?(offer: { url: string; sha256: string; size: number; version: string }): Promise<'ready' | 'refused' | 'failed'>;
+  /** Installs what `update` loaded and starts the app again. False when that did not work. */
+  restartToUpdate?(): Promise<boolean>;
+  /** How much of the package is loaded, in per cent. */
+  onUpdateProgress?(fn: (part: number) => void): void;
   onKey(fn: (k: DesktopKey | 'leave') => void): void;
   onOpen(fn: (o: { server: string; channel: string }) => void): void;
 }

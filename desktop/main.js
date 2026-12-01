@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { download, intact, newer, offerOk, placeAppImage } from './update.js';
 
 const ORIGIN = 'app://schatter';
 const auto = process.argv.includes('--auto');
@@ -247,6 +248,82 @@ function takeWords(given) {
   }
   return changed;
 }
+// Updating itself, when the user asks for it. Windows: the installer is loaded and run without
+// its windows; it replaces the files and starts the app again. Linux: only an AppImage in a
+// directory we may write to, which is then replaced by the new one. Anything else (development,
+// an unpacked copy) cannot, and the page shows the link to the download instead.
+const UPDATE_DIR = path.join(app.getPath('userData'), 'update');
+const appImage = process.platform === 'linux' && app.isPackaged ? process.env.APPIMAGE || null : null;
+/** Where the package is loaded to: beside the AppImage, because a rename must not leave the file system. */
+const updateFile = (name) => (appImage ? path.join(path.dirname(appImage), '.schatter-update') : path.join(UPDATE_DIR, name));
+function canUpdate() {
+  if (!app.isPackaged) return false;
+  if (process.platform === 'win32') return true;
+  if (!appImage) return false;
+  try {
+    fs.accessSync(path.dirname(appImage), fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+/** Removes what an earlier download left behind. */
+function sweepUpdate() {
+  try {
+    fs.rmSync(UPDATE_DIR, { recursive: true, force: true });
+    if (appImage) fs.rmSync(updateFile(''), { force: true });
+  } catch {
+    // still held by the installer that just started us: gone before the next download, or that one fails
+  }
+}
+/** The download in progress or done: `{ offer, file, ready }`; null for none. */
+let update = null;
+/** 'ready' when the package of the offer is loaded and is what was said; 'refused' or 'failed' otherwise. */
+async function loadUpdate(given, can, fetchFn, progress) {
+  const offer = can ? offerOk(given, process.platform, app.getVersion()) : null;
+  if (!offer) return 'refused';
+  if (update) return update.ready && update.offer.sha256 === offer.sha256 ? 'ready' : 'refused';
+  const file = updateFile(offer.file);
+  update = { offer, file, ready: false };
+  sweepUpdate();
+  let ok = false;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    ok = await download(offer, file, fetchFn, progress);
+  } catch {
+    // no place to put it
+  }
+  if (ok) update.ready = true;
+  else update = null;
+  return ok ? 'ready' : 'failed';
+}
+/** Puts the loaded package in place and starts it; the app quits. False when there is none or it will not start. */
+async function installUpdate() {
+  if (!update?.ready) return false;
+  const { offer, file } = update;
+  // It lay in a directory of the user's since it was checked: once more, right before it is run.
+  if (!(await intact(offer, file))) {
+    update = null;
+    sweepUpdate();
+    return false;
+  }
+  try {
+    if (process.platform === 'win32') {
+      // The installer's own switches (electron-builder, NSIS): an update, no windows, start the app when done.
+      const child = spawn(file, ['--updated', '/S', '--force-run'], { detached: true, stdio: 'ignore' });
+      await new Promise((resolve, reject) => (child.once('spawn', resolve), child.once('error', reject)));
+      child.unref();
+    } else {
+      app.relaunch({ execPath: placeAppImage(file, appImage, app.getVersion(), offer.version), args: process.argv.slice(1) });
+    }
+  } catch {
+    update = null;
+    return false;
+  }
+  app.quit();
+  return true;
+}
+
 let quitting = false;
 const trayLines = [];
 app.on('before-quit', () => (quitting = true));
@@ -388,6 +465,11 @@ function start() {
     });
     // Later tasks fill these in; until then the page's messages are dropped.
     ipcMain.on('version', (e) => (e.returnValue = app.getVersion()));
+    // The app updating itself: only on the user's word, which the page brings. See `loadUpdate`.
+    sweepUpdate();
+    ipcMain.on('update-can', (e) => (e.returnValue = canUpdate()));
+    ipcMain.handle('update', (_e, offer) => loadUpdate(offer, canUpdate(), (url, init) => net.fetch(url, init), (part) => win?.webContents.send('update-progress', part)));
+    ipcMain.handle('update-restart', () => installUpdate());
     // Whether video is encoded on the graphics card: as asked for (from the next start on) and as
     // this run does it. Null where there is nothing to ask: elsewhere Chromium does it by itself.
     let gpuWanted = gpuEncoding;
@@ -813,6 +895,85 @@ async function runChecks(win) {
     }
     // The page itself stops it too when it sees the focus, which may add more of the same.
     return calls.length >= 7 && calls[0] === true && calls.slice(1).every((c) => c === false) ? '' : `flashFrame calls ${calls}`;
+  });
+  await check('update', async () => {
+    const { createHash } = await import('node:crypto');
+    const body = Buffer.from('a package '.repeat(5000));
+    const sha256 = createHash('sha256').update(body).digest('hex');
+    const good = { url: 'https://chat.example/desktop/Schatter-9.0.0.AppImage', sha256, size: body.length, version: '9.0.0' };
+    // What a server may say about a package, and all it may not.
+    if (offerOk(good, 'linux', '0.1.0')?.host !== 'chat.example') return 'a sound offer was refused';
+    const bad = [
+      null, 'text', [], {},
+      { ...good, url: 'http://chat.example/desktop/Schatter-9.0.0.AppImage' },
+      { ...good, url: 'file:///desktop/Schatter-9.0.0.AppImage' },
+      { ...good, url: 'https://chat.example/desktop/Schatter-9.0.0-setup.exe' },
+      { ...good, url: 'https://chat.example/desktop/../desktop/x/Schatter-9.0.0.AppImage?x' },
+      { ...good, url: 'https://chat.example/files/Schatter-9.0.0.AppImage' },
+      { ...good, url: 'https://me:secret@chat.example/desktop/Schatter-9.0.0.AppImage' },
+      { ...good, url: 'https://chat.example/desktop/Schatter-9.0.0.AppImage#x' },
+      { ...good, url: 7 },
+      { ...good, version: '9.0' }, { ...good, version: '0.1.0' }, { ...good, version: '0.0.9' }, { ...good, version: 9 },
+      { ...good, sha256: sha256.slice(1) }, { ...good, sha256: 'z'.repeat(64) }, { ...good, sha256: null },
+      { ...good, size: 0 }, { ...good, size: -1 }, { ...good, size: 1.5 }, { ...good, size: 2 ** 31 }, { ...good, size: '5' },
+    ];
+    const taken = bad.findIndex((o) => offerOk(o, 'linux', '0.1.0') !== null);
+    if (taken >= 0) return `took offer ${JSON.stringify(bad[taken])}`;
+    if (offerOk(good, 'win32', '0.1.0') || !offerOk({ ...good, url: 'https://chat.example/desktop/Schatter-9.0.0-setup.exe' }, 'win32', '0.1.0')) return 'the package of another system';
+    if (!newer('0.10.0', '0.9.0') || newer('1.0.0', '1.0.0') || newer('1.0', '0.1.0')) return 'versions are compared wrongly';
+    // The page: a copy that is not installed cannot update itself, whatever it is handed.
+    const page = await run(`(async () => [schatterDesktop.canUpdate, await schatterDesktop.update(${JSON.stringify(good)}), await schatterDesktop.update(null), await schatterDesktop.restartToUpdate()])()`);
+    if (page.join() !== 'false,refused,refused,false') return `the page got ${page}`;
+    // The download, from senders that keep their word and ones that do not.
+    const dir = fs.mkdtempSync(path.join(app.getPath('temp'), 'schatter-update-check-'));
+    try {
+      const o = offerOk(good, 'linux', '0.1.0');
+      const sends = (chunks, status = 200) => async () => new Response(new ReadableStream({ start: (c) => (chunks.forEach((x) => c.enqueue(x)), c.close()) }), { status });
+      const file = path.join(dir, 'loaded');
+      const parts = [];
+      if (!(await download(o, file, sends([body.subarray(0, 100), body.subarray(100)]), (p) => parts.push(p))) || !(await intact(o, file))) return 'a sound package was not loaded';
+      if (parts.at(-1) !== 100 || parts.length > 101) return `progress ${parts}`;
+      // A file that is there is neither written over nor removed.
+      if ((await download(o, file, sends([body]))) || !fs.existsSync(file)) return 'wrote over a file that was there';
+      fs.rmSync(file);
+      const other = Buffer.from(body);
+      other[7] ^= 1;
+      const cases = {
+        'another content': sends([other]),
+        'too short': sends([body.subarray(1)]),
+        'too long': sends([body, Buffer.from('x')]),
+        'not there': sends([body], 404),
+        'no answer': () => Promise.reject(new Error('down')),
+        'a sender that falls silent': async () => new Response(new ReadableStream({ start: (c) => c.enqueue(body.subarray(0, 10)) })),
+      };
+      for (const [name, fetchFn] of Object.entries(cases)) {
+        if ((await download(o, file, fetchFn, () => {}, 300)) || fs.existsSync(file)) return `${name}: taken, or something was left behind`;
+      }
+      // The whole way but the restart: loaded once, a second offer meanwhile is refused.
+      update = null;
+      const mine = process.platform === 'win32' ? { ...good, url: 'https://chat.example/desktop/Schatter-9.0.0-setup.exe' } : good;
+      const first = await loadUpdate(mine, true, sends([body]), () => {});
+      const again = await loadUpdate(mine, true, sends([other]), () => {});
+      const second = await loadUpdate({ ...mine, sha256: 'b'.repeat(64) }, true, sends([body]), () => {});
+      const kept = update && (await intact(update.offer, update.file));
+      const cannot = await loadUpdate(mine, false, sends([body]), () => {});
+      update = null;
+      sweepUpdate();
+      if (first !== 'ready' || again !== 'ready' || second !== 'refused' || !kept || cannot !== 'refused' || fs.existsSync(UPDATE_DIR)) return `loaded ${first}, again ${again}, another ${second}, kept ${kept}, cannot ${cannot}`;
+      // Linux: the new package takes the place of the old one, under the new version's name if the old one had its own.
+      for (const [name, want] of [['Schatter-0.1.0.AppImage', 'Schatter-9.0.0.AppImage'], ['chat.AppImage', 'chat.AppImage']]) {
+        const current = path.join(dir, name);
+        fs.writeFileSync(current, 'old');
+        fs.writeFileSync(file, body);
+        const dest = placeAppImage(file, current, '0.1.0', '9.0.0');
+        const left = fs.readdirSync(dir);
+        if (dest !== path.join(dir, want) || left.join() !== want || !(await intact(o, dest)) || (process.platform !== 'win32' && !(fs.statSync(dest).mode & 0o100))) return `placed ${name} as ${dest}, directory holds ${left}`;
+        fs.rmSync(dest);
+      }
+      return '';
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
   await check('close', async () => {
     win.show();

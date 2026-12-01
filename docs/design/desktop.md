@@ -23,7 +23,7 @@ Nothing else is a reason for the app. It is the same client, in its own window.
 | Bridge | `window.schatterDesktop`, set by the preload script, absent in a browser | The client checks for it; no build flag, no second client build. |
 | Platforms | Linux (AppImage) and Windows (installer, `.exe`). macOS: not built. | Operator asked for both. |
 | Build | GitHub Actions, on a tag `v*`: one job on `ubuntu-latest`, one on `windows-latest`, each builds its own package (section 13). | No cross-building, and the same build for everyone. |
-| Updates | No silent update. The app shows "Version x is available" with the download link when a server it is connected to offers a newer one (section 12). | ponytail: a silent updater needs signed releases; add it with code signing. |
+| Updates | No silent update. The app shows "Version x is available from <host>" when a server it is connected to offers a newer one (section 12). On the user's "Update" it loads the package, checks it against the size and hash the server gave, asks before restarting, and installs: the installer on Windows, the AppImage replaced on Linux. Where it cannot (not an AppImage, no HTTPS) the notice carries the download link. | ponytail: a silent updater needs signed releases; add it with code signing. |
 
 ## 3. The bridge
 
@@ -143,7 +143,9 @@ app out itself.
 - Browser client: a "Get the desktop app" entry in the settings dialog (About), shown when the server
   offers a package for the visitor's system. Not shown inside the app.
 - App: on connect, compares its own version with `desktop.version` of each server and shows the
-  notice once per version. It never downloads or installs by itself.
+  notice once per version. It never downloads or installs by itself; on the user's "Update" it
+  does (`desktop/update.js`; the rules are in `docs/ARCHITECTURE.md`, "Desktop app download").
+  The first version with the updater has to be installed by hand once.
 - Hosted server: the deploy copies the packages into `data/desktop/` (a new step in
   `schatter-deploy`'s book: the operator's machine downloads the release with `gh release
   download`, checks `SHA256SUMS`, and sends the files over SSH; the container gets no GitHub
@@ -155,7 +157,9 @@ identity key for every server. So: the client offers the download only from the 
 page it was loaded from, the app's notice names the server that offers the version, and the
 Windows installer is unsigned until there is a certificate (Windows shows a warning on first
 start). Signing both packages and checking the signature in the app is the real fix and is not
-in this design.
+in this design; it weighs more since the app installs what a server offers when its user says
+so. Not tried on a real machine yet: the installer run on Windows (`--updated /S --force-run`)
+and the restart into the new AppImage.
 
 ## 13. Release build on GitHub
 

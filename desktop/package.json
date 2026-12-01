@@ -20,6 +20,7 @@
     "files": [
       "main.js",
       "preload.js",
+      "update.js",
       "icons/*.png",
       "client/**"
     ],
