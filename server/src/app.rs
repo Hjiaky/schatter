@@ -174,6 +174,9 @@ struct Session {
     active_at: i64,
 }
 
+/// How finely `presence.active_at` is told (fix-05, R07-8).
+pub const ACTIVE_AT_STEP_MS: i64 = 60_000;
+
 /// How long "also block their network address" lasts. Short and never
 /// written to disk: addresses are shared, and they are personal data.
 const ADDRESS_BLOCK: Duration = Duration::from_secs(24 * 3600);
@@ -549,7 +552,13 @@ impl App {
             user: user.to_owned(),
             joined_at,
             online_since: sessions().map(|s| s.since).min(),
-            active_at: sessions().map(|s| s.active_at).max(),
+            // To the minute (fix-05, R07-8): it moves with writing in
+            // conversations and channels the asker may not see, so the
+            // exact time would let two people's activity be matched.
+            active_at: sessions()
+                .map(|s| s.active_at)
+                .max()
+                .map(|at| at - at.rem_euclid(ACTIVE_AT_STEP_MS)),
             devices: sessions().count(),
             voice,
         }
@@ -1577,7 +1586,7 @@ impl App {
 
     /// After access lists, groups, roles or channels changed: whoever sits
     /// at a table of a channel they may no longer see, or that is gone, is
-    /// taken off it.
+    /// taken off it. So is whoever is timed out (fix-05, R19-2).
     pub fn tables_reconcile(&self) {
         let seats = self.tables().all_seats();
         let mut gone: HashSet<(String, String)> = HashSet::new();
@@ -1587,9 +1596,9 @@ impl App {
                 .entry(user.clone())
                 .or_insert_with(|| self.db.user(&user).ok().flatten());
             let may = self.db.channel_exists(&channel).unwrap_or(false)
-                && member
-                    .as_ref()
-                    .is_some_and(|m| self.allowed(m, Perm::View, &channel));
+                && member.as_ref().is_some_and(|m| {
+                    m.muted_until.is_none() && self.allowed(m, Perm::View, &channel)
+                });
             if !may {
                 gone.insert((id, user));
             }

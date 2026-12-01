@@ -295,6 +295,18 @@ CREATE INDEX items_by_user ON items (user);
     r#"
 ALTER TABLE users ADD COLUMN voice_muted INTEGER NOT NULL DEFAULT 0;
 "#,
+    // 16 (fix-05): what a request must not walk past. The messages that
+    // are not deleted, so that the newest of a channel and a page of its
+    // history do not step over every tombstone behind them; the channels
+    // that are listed, without the conversations; and what one member
+    // wrote, for a purge. This version also marks that `users.role` and
+    // the access lists may hold `regular`, which a binary from before
+    // misreads: such a binary knows fewer migrations, and refuses this.
+    r#"
+CREATE INDEX messages_live ON messages (channel_id, seq) WHERE del_ts IS NULL;
+CREATE INDEX messages_by_author ON messages (author, seq);
+CREATE INDEX channels_listed ON channels (position, created_at) WHERE kind != 'dm';
+"#,
 ];
 
 /// What became of a `case_drop` that found its row.
@@ -1245,13 +1257,7 @@ impl Db {
     pub fn channel(&self, id: &str) -> Result<Option<Channel>> {
         Ok(self
             .conn()
-            .prepare_cached(
-                "SELECT c.id, c.name, c.kind, c.position,
-                    COALESCE((SELECT MAX(seq) FROM messages m
-                              WHERE m.channel_id = c.id AND m.del_ts IS NULL), 0),
-                    NULL, 0, c.topic
-                 FROM channels c WHERE c.id = ?1",
-            )?
+            .prepare_cached(CHANNEL_ONE)?
             .query_row([id], row_to_channel)
             .optional()?)
     }
@@ -1795,10 +1801,20 @@ impl Db {
 
     /// Every reaction to a message with its signature, oldest first.
     pub fn reactions(&self, msg_id: &str) -> Result<Vec<Reaction>> {
+        Ok(self.reactions_upto(msg_id, usize::MAX)?.0)
+    }
+
+    /// The first `most` reactions to a message, oldest first, and whether
+    /// there are more (fix-05, R02-4): an answer has an end, whoever
+    /// reacted.
+    pub fn reactions_upto(&self, msg_id: &str, most: usize) -> Result<(Vec<Reaction>, bool)> {
         let conn = self.conn();
-        let mut stmt = conn
-            .prepare("SELECT user, emoji, ts, sig FROM reactions WHERE msg_id = ?1 ORDER BY ts")?;
-        let rows = stmt.query_map([msg_id], |r| {
+        let mut stmt = conn.prepare_cached(
+            "SELECT user, emoji, ts, sig FROM reactions WHERE msg_id = ?1
+             ORDER BY ts, user, emoji LIMIT ?2",
+        )?;
+        let limit = i64::try_from(most).unwrap_or(i64::MAX).saturating_add(1);
+        let rows = stmt.query_map(params![msg_id, limit], |r| {
             Ok(Reaction {
                 user: r.get(0)?,
                 emoji: r.get(1)?,
@@ -1806,7 +1822,10 @@ impl Db {
                 sig: r.get(3)?,
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut items: Vec<Reaction> = rows.collect::<rusqlite::Result<_>>()?;
+        let more = items.len() > most;
+        items.truncate(most);
+        Ok((items, more))
     }
 
     /// Returns the hashes of the blobs to unlink once this is committed.
@@ -1816,6 +1835,16 @@ impl Db {
         let gone = delete_message(&tx, id, by, ts, sig)?;
         tx.commit()?;
         Ok(gone)
+    }
+
+    /// The next batch of a purge that did not fit into one
+    /// ([`purge_messages`]), in a transaction of its own.
+    pub fn purge_more(&self, user: &str, by: &str, cutoff: i64, upto: i64) -> Result<Purge> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let purge = purge_messages(&tx, user, by, cutoff, upto)?;
+        tx.commit()?;
+        Ok(purge)
     }
 
     /// Whether there is an invite with this code, used up or not.
@@ -2251,7 +2280,7 @@ pub fn update_channel(
     )?;
     if let Some(position) = position {
         conn.execute(
-            "UPDATE channels SET position = position + 1 WHERE position >= ?1",
+            "UPDATE channels SET position = position + 1 WHERE position >= ?1 AND kind != 'dm'",
             [position],
         )?;
         conn.execute(
@@ -2348,45 +2377,97 @@ pub fn delete_message(
     drop_files_of_message(conn, id, &[])
 }
 
-/// Deletes what `user` wrote in channels in the last `seconds`, on the
-/// authority of the moderator `by`. Conversations are not a moderator's to
-/// reach into. Returns the `seq` after which their messages are gone (`None`
-/// if there were none to delete), and the hashes of the blobs to unlink.
+/// The most of one member's messages a purge walks in one transaction
+/// (fix-05, R03-4). A purge of more goes on in further turns
+/// (`Purge::more`), so that no ban holds the server for long.
+pub const PURGE_BATCH: usize = 1000;
+
+/// What one batch of a purge did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Purge {
+    /// Everything `user` wrote in channels after this `seq` (up to the
+    /// batch's `upto`) is gone now. It is the `seq` of one of their
+    /// own messages, or 0: never one of someone else's.
+    pub since_seq: i64,
+    /// Whether older messages of theirs are left inside the window: the
+    /// next batch goes up to `since_seq`, which is not gone yet.
+    pub more: bool,
+    /// How many messages this batch blanked. A purge that blanks none
+    /// tells nobody (fix-02): there is nothing to take away.
+    pub purged: usize,
+    /// The hashes of the blobs to unlink.
+    pub gone: Vec<String>,
+}
+
+/// Deletes what `user` wrote in channels at or after `cutoff` (ms), up to
+/// and with `seq` `upto`, on the authority of the moderator `by`: at most
+/// [`PURGE_BATCH`] of their messages, newest first. Conversations are not
+/// a moderator's to reach into. Walks only `user`'s own rows
+/// (`messages_by_author`), never the whole table.
 pub fn purge_messages(
     conn: &Connection,
     user: &str,
     by: &str,
-    seconds: i64,
-) -> Result<(Option<i64>, Vec<String>)> {
-    let now = now_ms();
-    let cutoff = now.saturating_sub(seconds.saturating_mul(1000));
-    let since_seq: i64 = conn.query_row(
-        "SELECT COALESCE(MAX(seq), 0) FROM messages WHERE at < ?1",
-        [cutoff],
-        |r| r.get(0),
+    cutoff: i64,
+    upto: i64,
+) -> Result<Purge> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT seq, at FROM messages WHERE author = ?1 AND seq <= ?2
+         ORDER BY seq DESC LIMIT ?3",
+    )?;
+    let walk = i64::try_from(PURGE_BATCH)
+        .unwrap_or(i64::MAX)
+        .saturating_add(1);
+    let rows: Vec<(i64, i64)> = stmt
+        .query_map(params![user, upto, walk], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut since_seq = 0;
+    let mut more = false;
+    for (n, (seq, at)) in rows.iter().enumerate() {
+        if *at < cutoff {
+            since_seq = *seq;
+            break;
+        }
+        if n >= PURGE_BATCH {
+            since_seq = *seq;
+            more = true;
+            break;
+        }
+    }
+    const THEIRS: &str = "SELECT {cols} FROM messages m
+         WHERE m.author = ?1 AND m.seq > ?2 AND m.seq <= ?3
+           AND NOT EXISTS (SELECT 1 FROM channels c WHERE c.id = m.channel_id AND c.kind = 'dm')";
+    let theirs = |cols: &str| THEIRS.replace("{cols}", cols);
+    conn.execute(
+        &format!("DELETE FROM reactions WHERE msg_id IN ({})", theirs("m.id")),
+        params![user, since_seq, upto],
     )?;
     conn.execute(
-        "DELETE FROM reactions WHERE msg_id IN
-             (SELECT id FROM messages WHERE author = ?1 AND seq > ?2 AND channel_id NOT IN (SELECT id FROM channels WHERE kind = 'dm'))",
-        params![user, since_seq],
+        &format!(
+            "DELETE FROM mentions WHERE (channel, seq) IN ({})",
+            theirs("m.channel_id, m.seq")
+        ),
+        params![user, since_seq, upto],
     )?;
     conn.execute(
-        "DELETE FROM mentions WHERE (channel, seq) IN
-             (SELECT channel_id, seq FROM messages WHERE author = ?1 AND seq > ?2 AND channel_id NOT IN (SELECT id FROM channels WHERE kind = 'dm'))",
-        params![user, since_seq],
-    )?;
-    conn.execute(
-        "DELETE FROM files WHERE msg_id IN
-             (SELECT id FROM messages WHERE author = ?1 AND seq > ?2 AND channel_id NOT IN (SELECT id FROM channels WHERE kind = 'dm'))",
-        params![user, since_seq],
+        &format!("DELETE FROM files WHERE msg_id IN ({})", theirs("m.id")),
+        params![user, since_seq, upto],
     )?;
     let purged = conn.execute(
-        "UPDATE messages SET content = '', meta = NULL, sig = '', edit_sig = NULL,
-             del_by = ?3, del_ts = ?4
-         WHERE author = ?1 AND seq > ?2 AND channel_id NOT IN (SELECT id FROM channels WHERE kind = 'dm') AND del_ts IS NULL",
-        params![user, since_seq, by, now],
+        &format!(
+            "UPDATE messages SET content = '', meta = NULL, sig = '', edit_sig = NULL,
+                 del_by = ?4, del_ts = ?5
+             WHERE del_ts IS NULL AND seq IN ({})",
+            theirs("m.seq")
+        ),
+        params![user, since_seq, upto, by, now_ms()],
     )?;
-    Ok(((purged > 0).then_some(since_seq), unused_blobs(conn)?))
+    Ok(Purge {
+        since_seq,
+        more,
+        purged,
+        gone: unused_blobs(conn)?,
+    })
 }
 
 /// Forgets the invites of `user` that ran out before anyone used them.
@@ -2707,6 +2788,14 @@ fn row_to_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
             .and_then(skin_from),
     })
 }
+
+/// One channel as such (`Db::channel`). The newest message is found
+/// through `messages_live`, past no tombstone (fix-05, R03-1).
+const CHANNEL_ONE: &str = "SELECT c.id, c.name, c.kind, c.position,
+    COALESCE((SELECT MAX(seq) FROM messages m
+              WHERE m.channel_id = c.id AND m.del_ts IS NULL), 0),
+    NULL, 0, c.topic
+ FROM channels c WHERE c.id = ?1";
 
 /// For a query over `channels c` left-joined with `read_state rs` of the
 /// reader `?1`.
@@ -3295,5 +3384,172 @@ mod tests {
         assert!(!db.count_text("u", 10, 1, 1000).unwrap());
         assert!(db.count_text("u", 11, 1000, 1000).unwrap());
         assert!(db.count_upload("u", 11, 1000, 1000).unwrap());
+    }
+
+    // fix-05: database costs
+
+    /// The details of the plan SQLite makes for `sql`.
+    fn plan(conn: &Connection, sql: &str) -> String {
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        // Unbound parameters are NULL, which is all a plan needs.
+        let mut rows = stmt.raw_query();
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().unwrap() {
+            out.push(row.get::<_, String>(3).unwrap());
+        }
+        out.join("\n")
+    }
+
+    /// `n` messages of `author` in `channel`, `at` from `at` on, deleted
+    /// or not.
+    fn many(conn: &Connection, channel: &str, author: &str, n: usize, at: i64, deleted: bool) {
+        let tx = conn.unchecked_transaction().unwrap();
+        for i in 0..n {
+            tx.execute(
+                "INSERT INTO messages (id, channel_id, author, content, ts, at, sig, del_ts)
+                 VALUES (?1, ?2, ?3, 'x', 1, ?4, 's', ?5)",
+                params![
+                    crate::auth::random_hex::<16>(),
+                    channel,
+                    author,
+                    at + i as i64,
+                    deleted.then_some(1i64)
+                ],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+
+    /// R03-1: the newest message of a channel, and a page of its history,
+    /// are found without walking the tombstones behind them.
+    #[test]
+    fn tombstones_are_not_walked_for_the_newest_message() {
+        let db = Db::in_memory().unwrap();
+        db.insert_channel("c", "c", ChannelKind::Text).unwrap();
+        let conn = db.conn();
+        many(&conn, "c", "a", 1, 1, false);
+        many(&conn, "c", "a", 5000, 2, true);
+        let one = plan(&conn, CHANNEL_ONE);
+        assert!(one.contains("messages_live"), "{one}");
+        let list = plan(
+            &conn,
+            &format!(
+                "SELECT {CHANNEL_COLUMNS} FROM channels c LEFT JOIN read_state rs ON rs.user = ?1 AND rs.channel = c.id WHERE c.kind != 'dm'"
+            ),
+        );
+        assert!(list.contains("messages_live"), "{list}");
+        // What it costs, in steps of SQLite's machine: about the same with
+        // 5000 tombstones as with none.
+        let mut stmt = conn.prepare(CHANNEL_ONE).unwrap();
+        let last: i64 = stmt.query_row(["c"], |r| r.get(4)).unwrap();
+        assert_eq!(last, 1);
+        let steps = stmt.get_status(rusqlite::StatementStatus::VmStep);
+        assert!(steps < 200, "{steps} steps for one channel");
+        drop(stmt);
+        drop(conn);
+        let page = db.history("c", Page::Newest, 50, "a").unwrap();
+        assert_eq!((page.0.len(), page.1, page.2), (1, false, false));
+    }
+
+    /// R03-11: listing and moving channels walk the channels, not every
+    /// conversation, and moving one leaves the conversations where they are.
+    #[test]
+    fn channels_are_listed_and_moved_without_the_conversations() {
+        let db = Db::in_memory().unwrap();
+        let conn = db.conn();
+        let list = plan(
+            &conn,
+            &format!(
+                "SELECT {CHANNEL_COLUMNS} FROM channels c LEFT JOIN read_state rs ON rs.user = ?1 AND rs.channel = c.id WHERE c.kind != 'dm' ORDER BY c.position, c.created_at"
+            ),
+        );
+        assert!(list.contains("channels_listed"), "{list}");
+        let shift = plan(
+            &conn,
+            "UPDATE channels SET position = position + 1 WHERE position >= ?1 AND kind != 'dm'",
+        );
+        assert!(shift.contains("channels_listed"), "{shift}");
+        conn.execute(
+            "INSERT INTO channels (id, name, kind, position, created_at) VALUES ('dm', '', 'dm', 0, 1)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        db.insert_channel("t", "t", ChannelKind::Text).unwrap();
+        update_channel(&db.conn(), "t", None, None, Some(0)).unwrap();
+        let dm: i64 = db
+            .conn()
+            .query_row("SELECT position FROM channels WHERE id = 'dm'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(dm, 0);
+    }
+
+    /// R03-10: the role `regular` came after schema version 14. A binary
+    /// that knows only up to 14 reads such members as plain members, so it
+    /// must refuse a database that may hold them.
+    #[test]
+    fn a_binary_from_before_regular_refuses_the_database() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn, None, MIGRATIONS).unwrap();
+        let refused = migrate(&mut conn, None, &MIGRATIONS[..14])
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("newer Schatter"), "{refused}");
+    }
+
+    /// R03-4: one batch of a purge walks at most `PURGE_BATCH` of the
+    /// member's messages; the next batches take the rest, and the window
+    /// and conversations are kept to.
+    #[test]
+    fn a_purge_goes_in_batches() {
+        let db = Db::in_memory().unwrap();
+        db.insert_channel("c", "c", ChannelKind::Text).unwrap();
+        let conn = db.conn();
+        conn.execute(
+            "INSERT INTO channels (id, name, kind, position, created_at) VALUES ('dm', '', 'dm', 0, 1)",
+            [],
+        )
+        .unwrap();
+        // Old, then in the window: in the channel, in a conversation, and
+        // someone else's.
+        many(&conn, "c", "bad", 3, 100, false);
+        many(&conn, "c", "bad", PURGE_BATCH + 10, 1000, false);
+        many(&conn, "dm", "bad", 2, 5000, false);
+        many(&conn, "c", "good", 5, 5000, false);
+        let live = |author: &str, channel: &str| -> i64 {
+            conn.query_row(
+                "SELECT COUNT(*) FROM messages WHERE author = ?1 AND channel_id = ?2 AND del_ts IS NULL",
+                [author, channel],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let first = purge_messages(&conn, "bad", "mod", 1000, i64::MAX).unwrap();
+        assert!(first.more);
+        // The walk counts the conversation's two as well.
+        assert_eq!(live("bad", "c"), 3 + 10 + 2);
+        let second = purge_messages(&conn, "bad", "mod", 1000, first.since_seq).unwrap();
+        assert!(!second.more);
+        assert_eq!(live("bad", "c"), 3);
+        assert_eq!(live("bad", "dm"), 2);
+        assert_eq!(live("good", "c"), 5);
+        // Everything of theirs after `since_seq` is gone, and it is one of
+        // their own messages, the newest before the window.
+        let newest_old: i64 = conn
+            .query_row(
+                "SELECT MAX(seq) FROM messages WHERE author = 'bad' AND at < 1000",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(second.since_seq, newest_old);
+        let plan = plan(
+            &conn,
+            "SELECT seq, at FROM messages WHERE author = ?1 AND seq <= ?2 ORDER BY seq DESC LIMIT ?3",
+        );
+        assert!(plan.contains("messages_by_author"), "{plan}");
     }
 }

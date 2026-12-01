@@ -32,12 +32,18 @@ pub struct Seat {
     pub session: SessionId,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Table {
-    channel: String,
     /// In the order people sat down.
     seats: Vec<Seat>,
 }
+
+/// A table is named by its channel and its id (fix-05, R14-1): an id is a
+/// name within one channel, so that whether an id is in use in a channel
+/// one cannot see makes no difference to an answer. A member sits at one
+/// table of an id at most, so that `table_leave` and `table_send`, which
+/// name only the id, name one table.
+type Key = (String, String);
 
 /// What changed at one table, and so who is to be told what: those
 /// taken off are told the table is over for them (`users` empty), those
@@ -64,8 +70,9 @@ impl Change {
 /// Why a join was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
-    /// Bound to another channel. Said in the same words as a table or a
-    /// channel that is not there.
+    /// The member sits at a table of this id in another channel already.
+    /// Said in the same words as a table or a channel that is not there;
+    /// it is their own seat, so it tells them nothing about anyone else.
     NotFound,
     /// A seventeenth person, a fifth table, the thousand and twenty-fifth.
     Full,
@@ -73,7 +80,8 @@ pub enum Refused {
 
 #[derive(Debug, Default)]
 pub struct Tables {
-    tables: HashMap<String, Table>,
+    /// By (channel, id).
+    tables: HashMap<Key, Table>,
 }
 
 impl Tables {
@@ -92,9 +100,16 @@ impl Tables {
             .count()
     }
 
-    /// `user` sits down at `id` from `session`, making the table if there
-    /// is none. `None`: they sat there from this connection already, and
-    /// nothing changed.
+    /// The table of `id` `user` sits at, if any: there is one at most.
+    fn seat_of(&self, id: &str, user: &str) -> Option<(&Key, &Table)> {
+        self.tables
+            .iter()
+            .find(|((_, i), t)| i == id && t.seats.iter().any(|s| s.user == user))
+    }
+
+    /// `user` sits down at `id` in `channel` from `session`, making the
+    /// table if there is none. `None`: they sat there from this connection
+    /// already, and nothing changed.
     pub fn join(
         &mut self,
         id: &str,
@@ -102,20 +117,20 @@ impl Tables {
         user: &str,
         session: SessionId,
     ) -> Result<Option<Change>, Refused> {
+        if self
+            .seat_of(id, user)
+            .is_some_and(|((c, _), _)| c != channel)
+        {
+            return Err(Refused::NotFound);
+        }
         let mine = self.tables_of(user);
         let count = self.tables.len();
-        match self.tables.get(id) {
-            Some(table) if table.channel != channel => return Err(Refused::NotFound),
-            Some(_) => {}
-            None if count >= MAX_TABLES || mine >= MAX_TABLES_PER_MEMBER => {
-                return Err(Refused::Full);
-            }
-            None => {}
+        let key = (channel.to_owned(), id.to_owned());
+        if !self.tables.contains_key(&key) && (count >= MAX_TABLES || mine >= MAX_TABLES_PER_MEMBER)
+        {
+            return Err(Refused::Full);
         }
-        let table = self.tables.entry(id.to_owned()).or_insert_with(|| Table {
-            channel: channel.to_owned(),
-            seats: Vec::new(),
-        });
+        let table = self.tables.entry(key).or_default();
         let mut off = Vec::new();
         let mut told = None;
         if let Some(seat) = table.seats.iter_mut().find(|s| s.user == user) {
@@ -137,7 +152,7 @@ impl Tables {
         }
         Ok(Some(Change {
             id: id.to_owned(),
-            channel: table.channel.clone(),
+            channel: channel.to_owned(),
             off,
             told: told.unwrap_or_else(|| table.seats.iter().map(|s| s.session).collect()),
             seats: table.seats.clone(),
@@ -147,13 +162,11 @@ impl Tables {
     /// The connections at `id` if `user` sits there, and the channel it is
     /// bound to.
     pub fn seated(&self, id: &str, user: &str) -> Option<(String, Vec<SessionId>)> {
-        let table = self.tables.get(id)?;
-        table.seats.iter().any(|s| s.user == user).then(|| {
-            (
-                table.channel.clone(),
-                table.seats.iter().map(|s| s.session).collect(),
-            )
-        })
+        let ((channel, _), table) = self.seat_of(id, user)?;
+        Some((
+            channel.clone(),
+            table.seats.iter().map(|s| s.session).collect(),
+        ))
     }
 
     /// Every seat, as (table, channel, user): for checking who may still
@@ -161,10 +174,10 @@ impl Tables {
     pub fn all_seats(&self) -> Vec<(String, String, String)> {
         self.tables
             .iter()
-            .flat_map(|(id, t)| {
+            .flat_map(|((channel, id), t)| {
                 t.seats
                     .iter()
-                    .map(|s| (id.clone(), t.channel.clone(), s.user.clone()))
+                    .map(|s| (id.clone(), channel.clone(), s.user.clone()))
             })
             .collect()
     }
@@ -173,15 +186,15 @@ impl Tables {
     /// table left empty is gone. One change per table that changed.
     pub fn take_off(&mut self, off: impl Fn(&str, &str, &Seat) -> bool) -> Vec<Change> {
         let mut changes = Vec::new();
-        for (id, table) in &mut self.tables {
+        for ((channel, id), table) in &mut self.tables {
             let (gone, kept): (Vec<Seat>, Vec<Seat>) = std::mem::take(&mut table.seats)
                 .into_iter()
-                .partition(|s| off(id, &table.channel, s));
+                .partition(|s| off(id, channel, s));
             table.seats = kept;
             if !gone.is_empty() {
                 changes.push(Change {
                     id: id.clone(),
-                    channel: table.channel.clone(),
+                    channel: channel.clone(),
                     off: gone.into_iter().map(|s| s.session).collect(),
                     told: table.seats.iter().map(|s| s.session).collect(),
                     seats: table.seats.clone(),
@@ -191,20 +204,14 @@ impl Tables {
         self.tables.retain(|_, t| !t.seats.is_empty());
         // In a fixed order, so that what everyone is told does not depend
         // on how a map happens to lie.
-        changes.sort_by(|a, b| a.id.cmp(&b.id));
+        changes.sort_by(|a, b| (&a.id, &a.channel).cmp(&(&b.id, &b.channel)));
         changes
     }
 
     /// `user` gets up from `id`. `None` if they did not sit there.
     pub fn leave(&mut self, id: &str, user: &str) -> Option<Change> {
-        if !self
-            .tables
-            .get(id)
-            .is_some_and(|t| t.seats.iter().any(|s| s.user == user))
-        {
-            return None;
-        }
-        self.take_off(|table, _, seat| table == id && seat.user == user)
+        let (channel, _) = self.seat_of(id, user)?.0.clone();
+        self.take_off(|table, c, seat| table == id && c == channel && seat.user == user)
             .pop()
     }
 
@@ -229,8 +236,10 @@ mod tests {
         assert_eq!((users(&made), made.off.clone()), (vec!["a"], vec![]));
         // Joining again from the same connection changes nothing.
         assert_eq!(t.join("t1", "c", "a", 1), Ok(None));
-        // Another channel is refused like a table that is not there.
-        assert_eq!(t.join("t1", "d", "b", 2), Err(Refused::NotFound));
+        // The same id in another channel is another table (fix-05, R14-1).
+        let other = t.join("t1", "d", "b", 2).unwrap().unwrap();
+        assert_eq!((other.channel.as_str(), users(&other)), ("d", vec!["b"]));
+        assert_eq!(t.leave("t1", "b").unwrap().channel, "d");
         let b = t.join("t1", "c", "b", 2).unwrap().unwrap();
         assert_eq!(users(&b), vec!["a", "b"]);
         // From another connection of the same member: the seat moves.
@@ -294,5 +303,37 @@ mod tests {
         assert_eq!(all[0].off, vec![1, 2]);
         assert!(t.is_empty());
         assert!(t.clear().is_empty());
+    }
+
+    // fix-05: tables
+
+    /// R14-1: an id in use in one channel makes no difference to a join in
+    /// another; one member sits at one table of an id at most.
+    #[test]
+    fn an_id_is_a_name_within_its_channel() {
+        let mut t = Tables::default();
+        t.join("t", "hidden", "a", 1).unwrap();
+        let used = t.join("t", "open", "b", 2);
+        let fresh = t.join("u", "open", "b", 2);
+        assert_eq!(
+            used.map(|c| c.map(|c| c.seats)),
+            fresh.map(|c| c.map(|c| c.seats))
+        );
+        assert_eq!(t.len(), 3);
+        // Data goes to the table one sits at, and nowhere else.
+        assert_eq!(t.seated("t", "b"), Some(("open".into(), vec![2])));
+        assert_eq!(t.seated("t", "a"), Some(("hidden".into(), vec![1])));
+        // Their own seat at `t` keeps a member from a second `t`.
+        assert_eq!(t.join("t", "other", "b", 2), Err(Refused::NotFound));
+        assert_eq!(t.leave("t", "b").unwrap().channel, "open");
+        assert_eq!(t.seated("t", "a"), Some(("hidden".into(), vec![1])));
+        // With the same number of tables, the answer is the same too.
+        let mut full = Tables::default();
+        for n in 0..MAX_TABLES_PER_MEMBER {
+            full.join(&format!("m{n}"), "open", "busy", 1).unwrap();
+        }
+        full.join("t", "hidden", "a", 2).unwrap();
+        assert_eq!(full.join("t", "open", "busy", 1), Err(Refused::Full));
+        assert_eq!(full.join("free", "open", "busy", 1), Err(Refused::Full));
     }
 }

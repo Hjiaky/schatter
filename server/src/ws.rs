@@ -756,7 +756,21 @@ impl Conn {
             .db
             .file(file)?
             .ok_or_else(|| Reject::not_found("File"))?;
-        self.files_channel(me, &entry.channel)?;
+        // A file in a channel one may not see is refused like one that is
+        // not there (fix-05, R07-4); one that one sees and may not manage
+        // is forbidden.
+        if let Err(refused) = self.files_channel(me, &entry.channel) {
+            let sees = self
+                .app
+                .db
+                .channel(&entry.channel)?
+                .is_some_and(|c| self.app.can(me, Perm::View, &c));
+            return Err(if sees {
+                refused
+            } else {
+                Reject::not_found("File")
+            });
+        }
         if entry.uploader != me.id {
             let role = self
                 .app
@@ -1492,8 +1506,8 @@ impl Conn {
                 // A message one may not see is refused like one that is not there.
                 self.channel(&me, &message.channel, ChannelKind::Text, Perm::View)
                     .map_err(|_| Reject::not_found("Message"))?;
-                let items = app.db.reactions(&id)?;
-                app.send_to(self.session, &ServerMsg::Reactions { id, items });
+                let (items, more) = app.db.reactions_upto(&id, MAX_REACTIONS_LISTED)?;
+                app.send_to(self.session, &ServerMsg::Reactions { id, items, more });
                 Ok(())
             }
 
@@ -1644,15 +1658,27 @@ impl Conn {
         }
     }
 
-    /// Sits `me` down at table `id`, bound to `channel`, which they must be
-    /// allowed to see now. A table bound to another channel, a channel
-    /// that is not there and one they may not see are refused alike.
+    /// Whether `me` may take part at tables now. Who is timed out may not,
+    /// and is taken off every table they sit at and told (fix-05, R19-2):
+    /// a timeout committed elsewhere, or one that raced the action, ends
+    /// here at the latest.
+    fn active_at_tables(&self, me: &Member) -> Reply {
+        active(me).inspect_err(|_| {
+            self.app
+                .tables_take_off(|_, _, seat| seat.user == self.user);
+        })
+    }
+
+    /// Sits `me` down at table `id` in `channel`, which they must be
+    /// allowed to see now. A channel that is not there and one they may
+    /// not see are refused alike; an id in use in another channel is
+    /// another table (fix-05, R14-1), unless `me` sits at that one.
     fn table_join(&self, me: &Member, id: &str, channel: &str) -> Reply {
         let app = &self.app;
         self.tables_on()?;
         self.limit(&self.budgets.tables)?;
         // Joining is taking part.
-        active(me)?;
+        self.active_at_tables(me)?;
         if !valid_id(id) {
             return Err(Reject::bad("Invalid table id."));
         }
@@ -1680,7 +1706,7 @@ impl Conn {
         let app = &self.app;
         self.tables_on()?;
         self.limit(&self.budgets.tables)?;
-        active(me)?;
+        self.active_at_tables(me)?;
         let malformed = || Reject::bad("Table data is 1 to 4096 bytes, in base64.");
         // The length first: nothing longer than the most there may be is
         // decoded at all.
@@ -2188,6 +2214,8 @@ impl Conn {
                 {
                     if until.is_some() {
                         app.voice_kick(&user, "timed_out");
+                        // Nor do they sit at a table (fix-05, R19-2).
+                        app.tables_take_off(|_, _, seat| seat.user == user);
                     }
                     self.broadcast_member(&user)?;
                 }
@@ -2237,13 +2265,18 @@ impl Conn {
                         "This server holds {most} bans, which is the most it keeps. Lift some first."
                     )));
                 }
+                // What they wrote at or after this time goes, in batches
+                // (fix-05, R03-4): the first one with the ban, the rest in
+                // turns of their own after it.
+                let cutoff = purge.map(|seconds| now.saturating_sub(seconds.saturating_mul(1000)));
                 let done = self.commit_dropping(audit, |tx| {
                     db::drop_expired_bans(tx)?;
                     db::insert_ban(tx, &user, &me.id, until, reason.as_deref())?;
-                    match purge {
-                        Some(seconds) => {
-                            let (since_seq, gone) = db::purge_messages(tx, &user, &me.id, seconds)?;
-                            Ok((since_seq, gone))
+                    match cutoff {
+                        Some(cutoff) => {
+                            let purge = db::purge_messages(tx, &user, &me.id, cutoff, i64::MAX)?;
+                            let gone = purge.gone.clone();
+                            Ok((Some(purge), gone))
                         }
                         None => Ok((None, Vec::new())),
                     }
@@ -2252,11 +2285,23 @@ impl Conn {
                     if block_addr {
                         app.block_addresses_of(&user);
                     }
-                    if let Some(since_seq) = purged {
-                        app.broadcast(&ServerMsg::Purged {
-                            user: user.clone(),
-                            since_seq,
-                        });
+                    if let (Some(purge), Some(cutoff)) = (purged, cutoff) {
+                        // A batch that blanked nothing tells nobody (fix-02).
+                        if purge.purged > 0 {
+                            app.broadcast(&ServerMsg::Purged {
+                                user: user.clone(),
+                                since_seq: purge.since_seq,
+                            });
+                        }
+                        if purge.more {
+                            purge_on(
+                                app.clone(),
+                                user.clone(),
+                                me.id.clone(),
+                                cutoff,
+                                purge.since_seq,
+                            );
+                        }
                     }
                     if let Some(target) = target {
                         let reason = reason.map(|r| format!(" Reason: {r}")).unwrap_or_default();
@@ -2838,8 +2883,6 @@ impl Conn {
                 "An edit can remove files from a message, not add or change them.",
             ));
         }
-        // Checked like a new message, but an edit pings nobody.
-        self.check_mentions(me, channel, &info)?;
         if info.re != message.reply_to {
             return Err(Reject::bad(
                 "An edit cannot change what a message replies to.",
@@ -2850,6 +2893,10 @@ impl Conn {
         if !auth::verify(&self.user, &payload, sig) {
             return Err(Reject::new("bad_signature", "Signature check failed."));
         }
+        // Checked like a new message, but an edit pings nobody. After the
+        // signature (fix-05, R07-5): an unsigned probe learns nothing of
+        // who may see the channel.
+        self.check_mentions(me, channel, &info)?;
         self.count_text(content, meta, 0)?;
         let keep: Vec<&str> = info.files.iter().map(|f| f.h.as_str()).collect();
         let gone = app.db.edit_message(id, content, meta, ts, sig, &keep)?;
@@ -3062,6 +3109,12 @@ impl Conn {
                 _ => return Err(Reject::not_found("The message you reply to")),
             }
         }
+        // The signature before the mentions (fix-05, R07-5): whether
+        // someone named may see the channel is told only to a message its
+        // author signed.
+        if !auth::verify(&self.user, &payload, sig) {
+            return Err(Reject::new("bad_signature", "Signature check failed."));
+        }
         let mut mentions = self.check_mentions(me, channel, &info)?;
         if info.here {
             // Everyone online now, which is who would see a ping "here".
@@ -3075,9 +3128,6 @@ impl Conn {
         mentions.retain(|user| user != &me.id);
         mentions.sort();
         mentions.dedup();
-        if !auth::verify(&self.user, &payload, sig) {
-            return Err(Reject::new("bad_signature", "Signature check failed."));
-        }
 
         let ids: Vec<String> = info
             .files
@@ -3217,6 +3267,18 @@ impl Conn {
         // blocked the author; this connection has it already.
         let mut to = app.sessions_of(&app.audience(channel));
         to.remove(&self.session);
+        // What the author is told, and what they pay, is counted before
+        // the blocks are taken out (fix-05, R07-3): a block is the
+        // blocker's business, and `to` would otherwise say how many of the
+        // online viewers blocked them. So is whether files are awaited: a
+        // transfer to nobody ends at its first piece, as one whose
+        // recipients went away.
+        let reach = to.len();
+        let people = to
+            .values()
+            .filter(|u| **u != self.user)
+            .collect::<std::collections::HashSet<_>>()
+            .len();
         let mut blockers = std::collections::HashSet::new();
         for user in to.values().collect::<std::collections::BTreeSet<_>>() {
             if user != &self.user && app.db.blocks(user, &self.user)? {
@@ -3224,11 +3286,6 @@ impl Conn {
             }
         }
         to.retain(|_, user| !blockers.contains(user));
-        let people = to
-            .values()
-            .filter(|u| **u != self.user)
-            .collect::<std::collections::HashSet<_>>()
-            .len();
 
         // Files are passed on for someone else: the sender's own other
         // connections need them no more than the sender does, and a slot
@@ -3247,7 +3304,7 @@ impl Conn {
             .saturating_add(content.len() as u64)
             .saturating_add(meta.map_or(0, str::len) as u64)
             .saturating_add(512);
-        if !self.budgets.relay.take_n(each as f64 * to.len() as f64) {
+        if !self.budgets.relay.take_n(each as f64 * reach as f64) {
             return Err(Reject::new(
                 "rate_limited",
                 "That is more than you may send to this many people right now.",
@@ -3623,6 +3680,40 @@ fn check_card(base64: &str) -> Reply<(String, &'static str, Vec<u8>)> {
             MAX_CARD_LEN / 1024
         ))
     })
+}
+
+/// Goes on with a purge that did not fit into one batch (fix-05, R03-4):
+/// one batch per turn, each in a transaction of its own and told to
+/// everyone as it is done, until nothing of the window is left. A batch
+/// that fails ends it; the moderator can ban with a purge again. A
+/// restart ends it too: it is not written down.
+fn purge_on(app: Arc<App>, user: String, by: String, cutoff: i64, upto: i64) {
+    tokio::spawn(async move {
+        let mut upto = upto;
+        loop {
+            // Others get their turn between two batches.
+            tokio::task::yield_now().await;
+            let _turn = app.turn().await;
+            let purge = match app.db.purge_more(&user, &by, cutoff, upto) {
+                Ok(purge) => purge,
+                Err(e) => {
+                    tracing::warn!("a purge stopped: {e:#}");
+                    return;
+                }
+            };
+            app.files.remove(&app.db, &purge.gone);
+            if purge.purged > 0 {
+                app.broadcast(&ServerMsg::Purged {
+                    user: user.clone(),
+                    since_seq: purge.since_seq,
+                });
+            }
+            if !purge.more {
+                return;
+            }
+            upto = purge.since_seq;
+        }
+    });
 }
 
 /// Today, as the days of cases are counted: the UTC day.
