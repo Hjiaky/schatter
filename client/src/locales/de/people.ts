@@ -97,6 +97,10 @@ const de: Record<keyof typeof en, string> = {
 
   'people.viewers.watching': 'Schauen zu: {names}',
   'people.viewers.none': 'Niemand schaut zu',
+
+  // Kisten.
+  'people.collection': 'Sammlung',
+  'people.giveCases': 'Kisten schenken …',
 };
 
 export default de;

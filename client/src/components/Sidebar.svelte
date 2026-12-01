@@ -644,17 +644,35 @@
     </button>
   {/if}
 
-  <button class="me" aria-label={t('sidebar.user.settings')} data-testid="open-settings" onclick={() => (app.dialog = { kind: 'settings' })}>
-    <Avatar
-      id={app.identity.pub}
-      name={app.identity.name}
-      size={32}
-      src={app.picture}
-      speaking={!!voice.conn?.me && !!voice.speaking[voice.conn.me.id]}
-    />
-    <span class="truncate">{app.identity.name}</span>
-    <span class="gear"><Icon name="sliders" size={16} /></span>
-  </button>
+  <div class="foot">
+    <button class="me" aria-label={t('sidebar.user.settings')} data-testid="open-settings" onclick={() => (app.dialog = { kind: 'settings' })}>
+      <Avatar
+        id={app.identity.pub}
+        name={app.identity.name}
+        size={32}
+        src={app.picture}
+        speaking={!!voice.conn?.me && !!voice.speaking[voice.conn.me.id]}
+      />
+      <span class="truncate">{app.identity.name}</span>
+      <span class="gear"><Icon name="sliders" size={16} /></span>
+    </button>
+    {#if conn && ready && conn.has('cases_switch')}
+      {@const waiting = conn.casesOn ? conn.cases.n : 0}
+      <!-- What we have of cases on this server. A count where cases wait to be opened: the accent marks what is new (L2). -->
+      <button
+        class="icon-btn shelf"
+        data-testid="open-collection"
+        title={t('sidebar.user.collection')}
+        aria-label={waiting > 0 ? tn('sidebar.user.collectionWaiting', waiting) : t('sidebar.user.collection')}
+        onclick={() => app.openCollection(conn)}
+      >
+        <Icon name="case" size={20} />
+        {#if waiting > 0}
+          <span class="count rides" data-testid="cases-waiting" aria-hidden="true">{waiting}</span>
+        {/if}
+      </button>
+    {/if}
+  </div>
 </div>
 
 <style>
@@ -1040,13 +1058,36 @@
     border-top: 1px solid var(--ring);
   }
 
-  .me {
+  .foot {
     flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--s1);
+    margin: var(--s2);
+  }
+
+  /* Centred on the corner of its button, cut out of the list behind it. */
+  .shelf {
+    position: relative;
+    width: var(--h-control);
+    height: var(--h-control);
+  }
+
+  .shelf .count {
+    --ground: var(--surface-side);
+    position: absolute;
+    top: 0;
+    right: 0;
+    transform: translate(25%, -25%);
+  }
+
+  .me {
+    flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: var(--s3);
     height: 48px;
-    margin: var(--s2);
     padding: 0 var(--s2);
     border-radius: var(--radius-s);
     transition: background var(--dur) var(--ease);

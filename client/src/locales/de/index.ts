@@ -8,5 +8,6 @@ import people from './people';
 import files from './files';
 import voice from './voice';
 import games from './games';
+import cases from './cases';
 
-export default { ...common, ...core, ...chat, ...settings, ...sidebar, ...dialogs, ...people, ...files, ...voice, ...games };
+export default { ...common, ...core, ...chat, ...settings, ...sidebar, ...dialogs, ...people, ...files, ...voice, ...games, ...cases };

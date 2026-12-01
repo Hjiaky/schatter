@@ -95,4 +95,8 @@ export default {
 
   'people.viewers.watching': 'Watching: {names}',
   'people.viewers.none': 'Nobody is watching',
+
+  // Cases.
+  'people.collection': 'Collection',
+  'people.giveCases': 'Give cases…',
 } as const;

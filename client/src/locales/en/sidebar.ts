@@ -117,4 +117,8 @@ export default {
   'sidebar.app.reload': 'Reload',
   'sidebar.app.later': 'Later',
   'sidebar.app.closePanel': 'Close panel',
+
+  'sidebar.user.collection': 'Your collection',
+  'sidebar.user.collectionWaiting_one': 'Your collection: {count} case to open',
+  'sidebar.user.collectionWaiting_other': 'Your collection: {count} cases to open',
 } as const;

@@ -118,6 +118,10 @@ const de: Record<keyof typeof en, string> = {
   'sidebar.app.reload': 'Neu laden',
   'sidebar.app.later': 'Später',
   'sidebar.app.closePanel': 'Leiste schließen',
+
+  'sidebar.user.collection': 'Deine Sammlung',
+  'sidebar.user.collectionWaiting_one': 'Deine Sammlung: {count} Kiste zu öffnen',
+  'sidebar.user.collectionWaiting_other': 'Deine Sammlung: {count} Kisten zu öffnen',
 };
 
 export default de;
