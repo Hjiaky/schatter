@@ -243,3 +243,23 @@ server (colours, voice frames, remote streams), never asks for more.
    --packaged` (fuses and refused switches on the packaged app).
 6. `CLAUDE.md` → Checks: add `node e2e/render.mjs` and `node e2e/voice-local.mjs` after
    `node e2e/older.mjs`.
+
+## Check results (this container, 2026-12-01)
+
+- `pnpm --dir client check`: pass (0 errors, 0 warnings; style, theme, i18n ok).
+- `pnpm --dir client test`: every script prints ok, `colour.check.mjs` included.
+  `retry.check.mjs` prints "retry: ok" but its process does not exit (Vite stays open) until
+  it is killed. The same happens with main's client sources, so it predates this branch.
+- `node e2e/render.mjs`: 5/5. `node e2e/voice-local.mjs`: 7/7.
+- `node e2e/smoke.mjs`: **fails** after "a channel restricted to a group disappears for
+  everyone else" (waits for `member-<id>`). `node e2e/older.mjs`: **fails** after "a message
+  offers no reply…" (same wait). older.mjs fails the same way with main's client
+  (`0c66423`), so this predates this branch. The smoke steps before the failure, including
+  markup, links and colours, passed.
+- `desktop`: `node check.mjs` under Xvfb with `--no-sandbox` (root): all 23 CHECK lines ok,
+  `camera` and `notify-kept` included. With `CI=1` (`--ozone-platform=headless`) Electron
+  stops at GTK ("Can't create a GtkStyleContext without a display connection") in this
+  container, before any check runs; this is not a change of this branch.
+  `node check.mjs --packaged` after `npx electron-builder --linux dir`: 4/4 ok.
+- No Rust, `core/`, `proto/` or `native/` file was changed, so cargo and the native checks
+  were not run.
