@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { parseMarkup, type Inline } from '../lib/markup';
+  import { linkLabel, parseMarkup, type Inline } from '../lib/markup';
   import { copyText } from '../lib/util';
   import { t } from '../lib/i18n.svelte';
   import { person } from '../lib/people.svelte';
@@ -8,6 +8,9 @@
   // Shows message text with its formatting. Everything is rendered as
   // elements and text nodes, so nothing in a message can become markup.
   // With `conn`, whoever is mentioned opens their card on a click (lib/people.svelte.ts).
+  // A link is drawn left to right and apart from the text around it (`dir="ltr"` isolates it),
+  // so a direction control before it cannot draw one address as another; its host is shown as
+  // the browser goes to it (linkLabel).
   let { content, nameOf, me, conn }: { content: string; nameOf?: (id: string) => string; me?: string; conn?: ServerConn } = $props();
 
   const blocks = $derived(parseMarkup(content));
@@ -21,8 +24,9 @@
 
 {#snippet inline(nodes: Inline[], path: string)}{#each nodes as n, i}{#if n.t === 'text'}{n.text}{:else if n.t === 'link'}<a
         href={n.href}
+        dir="ltr"
         target="_blank"
-        rel="noopener noreferrer nofollow">{n.text}</a
+        rel="noopener noreferrer nofollow">{linkLabel(n.text)}</a
       >{:else if n.t === 'code'}<code>{n.text}</code>{:else if n.t === 'mention'}<span
         class="at"
         class:me={n.id === me}

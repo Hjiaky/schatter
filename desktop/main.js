@@ -8,10 +8,22 @@ import { pathToFileURL } from 'node:url';
 import { download, intact, newer, offerOk, placeAppImage } from './update.js';
 
 const ORIGIN = 'app://schatter';
-const auto = process.argv.includes('--auto');
-const probe = process.argv.includes('--probe-lock');
+// The switches for the checks and for development (--auto, --probe-lock, SCHATTER_CLIENT, and
+// SCHATTER_TONE and SCHATTER_CSP, which only the checks read) count only when the app is not
+// packaged. In the packaged app, whoever could set an argument or a variable would otherwise
+// run a page of their own as app://schatter, with its storage and the bridge (review R18-2).
+// Its fuses (package.json, `electronFuses`) turn off running as Node, NODE_OPTIONS and
+// --inspect; no fuse covers Chromium's remote debugging, so a packaged app asked for it does
+// not start.
+const dev = !app.isPackaged;
+if (!dev && ['remote-debugging-port', 'remote-debugging-pipe'].some((s) => app.commandLine.hasSwitch(s))) {
+  console.error('Schatter does not start with remote debugging.');
+  process.exit(1);
+}
+const auto = dev && process.argv.includes('--auto');
+const probe = dev && process.argv.includes('--probe-lock');
 const root = path.resolve(
-  process.env.SCHATTER_CLIENT ??
+  (dev ? process.env.SCHATTER_CLIENT : undefined) ??
     (app.isPackaged ? path.join(import.meta.dirname, 'client') : path.join(import.meta.dirname, '../client/dist')),
 );
 // Linux: the desktop's portal (global keys on Wayland) only serves an app it can find a
@@ -200,7 +212,20 @@ const isOurs = (url) => {
 };
 
 const allowed = new Set(['media', 'display-capture', 'notifications', 'fullscreen', 'clipboard-sanitized-write']);
-const permit = (permission, url) => allowed.has(permission) && isOurs(url);
+// `media` is the microphone (and, with no device named, a screen the display handler picks):
+// never a camera, which the client never asks for (review R18-5). A request lists what it wants
+// in `mediaTypes`, a check names one `mediaType`.
+const camera = (details) => details?.mediaType === 'video' || (Array.isArray(details?.mediaTypes) && details.mediaTypes.includes('video'));
+const permit = (permission, url, details) => allowed.has(permission) && isOurs(url) && !(permission === 'media' && camera(details));
+
+// Notifications kept for their click and to replace one with the same tag. `close` is not
+// emitted in every case (Windows' Action Center), so the oldest go past this many (review R18-8).
+const SHOWN_MAX = 50;
+function keepShown(shown, tag, note) {
+  shown.delete(tag);
+  shown.set(tag, note);
+  while (shown.size > SHOWN_MAX) shown.delete(shown.keys().next().value);
+}
 
 // A second instance only asks for the lock; it never opens a window.
 if (probe) {
@@ -443,8 +468,8 @@ function start() {
       }
     });
 
-    ses.setPermissionRequestHandler((_wc, permission, cb, details) => cb(permit(permission, details.requestingUrl)));
-    ses.setPermissionCheckHandler((_wc, permission, origin) => permit(permission, origin));
+    ses.setPermissionRequestHandler((_wc, permission, cb, details) => cb(permit(permission, details.requestingUrl, details)));
+    ses.setPermissionCheckHandler((_wc, permission, origin, details) => permit(permission, origin, details));
     const wayland = process.platform === 'linux' && process.env.XDG_SESSION_TYPE === 'wayland';
     ses.setDisplayMediaRequestHandler(async (req, cb) => {
       if (!isOurs(req.frame?.url)) return cb({});
@@ -554,7 +579,7 @@ function start() {
       const note = new Notification({ title, body });
       note.on('click', click);
       note.on('close', () => shown.get(tag) === note && shown.delete(tag));
-      shown.set(tag, note);
+      keepShown(shown, tag, note);
       note.show();
     });
 
@@ -674,6 +699,22 @@ async function runChecks(win) {
     const after = await run(`schatterDesktop.gpuEncoding()`);
     const ok = kept && during.on === true && during.running === before.running && after.on === before.on;
     return ok ? '' : `before ${JSON.stringify(before)}, kept ${kept}, during ${JSON.stringify(during)}, after ${JSON.stringify(after)}`;
+  });
+  await check('camera', async () => {
+    const ours = ORIGIN + '/';
+    const mic = permit('media', ours, { mediaTypes: ['audio'] }) && permit('media', ours, { mediaType: 'audio' });
+    const screen = permit('media', ours, { mediaTypes: [] });
+    const cam = [{ mediaTypes: ['video'] }, { mediaTypes: ['audio', 'video'] }, { mediaType: 'video' }].filter((d) => permit('media', ours, d));
+    const asked = await run(`navigator.mediaDevices.getUserMedia({ video: true }).then(() => 'granted', (e) => e.name)`);
+    const ok = mic && screen && !cam.length && asked !== 'granted';
+    return ok ? '' : `microphone ${mic}, screen ${screen}, camera granted for ${JSON.stringify(cam)}, asked: ${asked}`;
+  });
+  await check('notify-kept', () => {
+    const shown = new Map();
+    for (let i = 0; i < 1000; i++) keepShown(shown, `tag ${i}`, { i });
+    keepShown(shown, 'tag 990', { again: true });
+    const ok = shown.size === SHOWN_MAX && shown.has('tag 999') && !shown.has('tag 949') && [...shown.keys()].at(-1) === 'tag 990';
+    return ok ? '' : `${shown.size} kept, newest ${[...shown.keys()].at(-1)}`;
   });
   await check('fullscreen', () => {
     const ok = permit('fullscreen', ORIGIN + '/') && permit('clipboard-sanitized-write', ORIGIN + '/');
