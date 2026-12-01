@@ -39,11 +39,54 @@ impl Drop for Portal {
     }
 }
 
+/// Sets `stop` when dropped unless disarmed: every way out of
+/// [`Portal::start`] that is not a share ends the portal's session.
+struct StopUnlessStarted(Option<Arc<AtomicBool>>);
+
+impl StopUnlessStarted {
+    fn started(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for StopUnlessStarted {
+    fn drop(&mut self) {
+        if let Some(stop) = &self.0 {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Why a share ended, if the stream's change of state from `old` to `new`
+/// means it did: an error, or a stream that was connected and is not any
+/// more (the desktop's own "stop sharing", a window closed).
+fn ended(old: &pw::stream::StreamState, new: &pw::stream::StreamState) -> Option<String> {
+    use pw::stream::StreamState;
+    match new {
+        StreamState::Error(why) => Some(format!("the shared screen failed: {why}")),
+        StreamState::Unconnected if !matches!(old, StreamState::Unconnected) => {
+            Some("the desktop ended the share".into())
+        }
+        _ => None,
+    }
+}
+
+/// What the stream's thread leaves when it returns: nothing when it was
+/// told to stop; else why it ended, never a last picture sent for ever.
+fn after_stream(result: Result<(), String>, stopped: bool) -> Option<String> {
+    match result {
+        Err(why) => Some(why),
+        Ok(()) if !stopped => Some("the desktop ended the share".into()),
+        Ok(()) => None,
+    }
+}
+
 impl Portal {
     /// Asks the desktop for a screen or window to share. Waits while the
     /// person chooses; `Err` if they do not, or if there is no portal.
     pub fn start(pointer: bool) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
+        let guard = StopUnlessStarted(Some(stop.clone()));
         let (chosen_tx, chosen_rx) = std::sync::mpsc::channel::<Result<(OwnedFd, u32), String>>();
         // The portal's session lives as long as this thread waits.
         {
@@ -113,12 +156,15 @@ impl Portal {
             std::thread::Builder::new()
                 .name("pipewire".into())
                 .spawn(move || {
-                    if let Err(e) = stream(fd, node, &latest, &stop) {
-                        *failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
+                    let result = stream(fd, node, &latest, &failed, &stop);
+                    if let Some(why) = after_stream(result, stop.load(Ordering::Relaxed)) {
+                        let mut failed = failed.lock().unwrap_or_else(|e| e.into_inner());
+                        failed.get_or_insert(why);
                     }
                 })
                 .map_err(|e| e.to_string())?;
         }
+        guard.started();
         Ok(Self {
             latest,
             failed,
@@ -160,6 +206,7 @@ fn stream(
     fd: OwnedFd,
     node: u32,
     latest: &Arc<Mutex<Option<Picture>>>,
+    failed: &Arc<Mutex<Option<String>>>,
     stop: &Arc<AtomicBool>,
 ) -> Result<(), String> {
     pw::init();
@@ -178,8 +225,23 @@ fn stream(
     .map_err(|e| e.to_string())?;
     let format = Arc::new(Mutex::new(spa::param::video::VideoInfoRaw::default()));
     let latest = latest.clone();
+    let failed = failed.clone();
+    let quit = mainloop.downgrade();
     let _listener = stream
         .add_local_listener_with_user_data(format)
+        // A stream that ends ends the share: its last picture is not sent
+        // on as if it were the screen.
+        .state_changed(move |_, _, old, new| {
+            if let Some(why) = ended(&old, &new) {
+                failed
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get_or_insert(why);
+                if let Some(mainloop) = quit.upgrade() {
+                    mainloop.quit();
+                }
+            }
+        })
         .param_changed(|_, format, id, param| {
             let Some(param) = param else { return };
             if id != spa::param::ParamType::Format.as_raw() {
@@ -364,6 +426,31 @@ mod tests {
         info.set_format(format);
         info.set_size(spa::utils::Rectangle { width, height });
         info
+    }
+
+    // fix-09: R13-7, a share whose stream ends, and a start that fails.
+    #[test]
+    fn a_stream_that_ends_ends_the_share() {
+        use pw::stream::StreamState;
+        assert!(ended(&StreamState::Streaming, &StreamState::Unconnected).is_some());
+        assert!(ended(&StreamState::Paused, &StreamState::Error("gone".into())).is_some());
+        assert!(ended(&StreamState::Unconnected, &StreamState::Connecting).is_none());
+        assert!(ended(&StreamState::Paused, &StreamState::Streaming).is_none());
+        assert!(ended(&StreamState::Unconnected, &StreamState::Unconnected).is_none());
+        // The thread returning on its own is an end; told to stop, it is not.
+        assert!(after_stream(Ok(()), false).is_some());
+        assert!(after_stream(Ok(()), true).is_none());
+        assert!(after_stream(Err("x".into()), true).is_some());
+    }
+
+    #[test]
+    fn a_start_that_fails_ends_the_portal_session() {
+        let stop = Arc::new(AtomicBool::new(false));
+        drop(StopUnlessStarted(Some(stop.clone())));
+        assert!(stop.load(Ordering::Relaxed));
+        let stop = Arc::new(AtomicBool::new(false));
+        StopUnlessStarted(Some(stop.clone())).started();
+        assert!(!stop.load(Ordering::Relaxed));
     }
 
     #[test]
