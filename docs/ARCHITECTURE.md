@@ -175,7 +175,9 @@ needed.
 
 Every signed string is lines, and only the field that comes last, the text,
 may hold a line break. That holds on both sides. Whoever signs refuses a line
-break in any field before the text. Whoever checks a signature holds what a
+break in any field before the text, and the server takes none there (a
+carriage return counts: to a JSON parser it is white space in `meta`, to
+whoever checks it is a line break). Whoever checks a signature holds what a
 server handed over to the same (`one_line` in `proto/`, `signedText` in the
 web client) before the signature counts, and the web client also holds each
 number to a whole number, since nothing says what type a field arrives as.
@@ -1260,7 +1262,8 @@ What the rules above amount to today:
   here: whoever comes back meanwhile is announced like anyone who comes.
 - **Nothing twice.** What asks for what is so already (a name, a picture,
   a group, a list, a timeout to the same time, a read mark that does not
-  move) is confirmed to whoever asked and neither passed on nor logged.
+  move) is neither passed on nor logged; a signed action and a read mark
+  are confirmed to whoever asked, the rest needs no answer.
 - **Sizes and ranges.** A frame is at most 354 kB. Every time a client names
   lies between 1970 and the last date a browser can show, so a signature the
   server accepted is one every client can check. A member blocks at most
@@ -1268,7 +1271,8 @@ What the rules above amount to today:
   1000); the lists of invites and of bans show the newest 1000. A server has
   at most 500 channels and 250 groups, a member is in at most 50 groups, a
   voice channel holds 50 people. The list of who reacted to a message
-  shows 2000 and says when there are more. A thumbnail is at most 64 kB
+  shows 2000 and says when there are more (`more`, which no client here
+  reads yet). A thumbnail is at most 64 kB
   and 1024 pixels a side, as its file states it (PNG, JPEG, GIF, WebP;
   one that states no size is none), since everyone who sees the message
   is shown it unasked; of a GIF, as a picture or a card too, every
@@ -1364,8 +1368,10 @@ What the rules above amount to today:
   reaches the one that came back: no track, no numbering, no report from
   the engine. A peer starts 32 streams at once and one more every two
   seconds, 2048 in all, because the library keeps something for each; a
-  description of a client that names more than 16 streams or 64 addresses
-  is not read, since each one named is kept before it has sent anything.
+  description of a client that names more than 272 streams or 256
+  addresses is not read, since each one named is kept before it has sent
+  anything (Firefox names a stream in every section of a description, of
+  which a connection has up to 128, so the bound is two for each).
   A packet that carries more than 1400 bytes of media is not passed on:
   every listener's connection writes it behind a longer header into a
   buffer of fixed size, and one that did not fit there would end the
@@ -1481,11 +1487,11 @@ and are smaller, or would need a change of design:
     addresses can point their channel's media at a victim (inherent to
     ICE-lite); and every datagram is held against every connection in
     turn. Restarting a share costs each viewer five of those tracks at
-    once, so a sharer brings that about in a few minutes. The 16 streams
-    and 64 addresses a description may name are counted for each
+    once, so a sharer brings that about in a few minutes. The 272 streams
+    and 256 addresses a description may name are counted for each
     description, not for the connection: over the fifty or so answers a
-    connection gives before it starts over, they add up to some hundreds
-    of streams and some thousands of addresses kept.
+    connection gives before it starts over, they add up to some thousands
+    of each kept. No description of a real Firefox is among the tests.
 14. `seq` counts the messages of the whole server, and members see it on
     every message: they can tell how much is written overall, private
     channels and conversations included, though not where or by whom. And
@@ -1645,8 +1651,9 @@ and are smaller, or would need a change of design:
     who bear one name are told apart in the member list and above
     messages, not in notifications, mentions, reply previews, voice or
     pokes, and look-alike letters of different scripts are not caught. A
-    log grows with what its reader pages back through, and what is kept
-    is bounded by count, not by bytes.
+    log grows with what its reader pages back through, and with what
+    arrives while they are that far back; what is kept is bounded by
+    count, not by bytes.
 
     In the desktop app: none of what was changed there has run, for want
     of an Electron binary where it was written: the fuses, the check of
@@ -1654,9 +1661,13 @@ and are smaller, or would need a change of design:
     be set yet when the bridge asks for the version, the app's own check
     fails on `bridge`), and that a packaged app ignores `--auto` and
     `SCHATTER_CLIENT`. `npm run check` in `desktop/` says. The check of
-    the packed archive does nothing on Linux. Addresses of one link only
-    (169.254/16, fe80::/10) count as not one's own, so a server there is
-    not reached over `http://`. The build tools carry six advisories of
+    the packed archive does nothing on Linux. Over `http://` the app
+    reaches what is one's own by its address or name (private and
+    link-local ranges, 100.64/10, a name without a dot or under `.local`,
+    `.lan`, `.internal`, `.home.arpa`, `.fritz.box`) and nothing else,
+    with no way to say "this one too": a server at home under a name of
+    another kind has to be given HTTPS or one of those names. The build
+    tools carry six advisories of
     moderate weight (`minimatch` under `electron-builder`), none in what
     is shipped.
 
@@ -1671,8 +1682,9 @@ and are smaller, or would need a change of design:
     program. A screen the server takes away is known by a rule that was
     tested alone, not through a call. The whole log is read for marks on
     every rebuild, in the length of its text now. With more than 400
-    pictures in a log, or 256 MB of them, the oldest are fetched again
-    or stay blank.
+    pictures in a log the oldest are fetched again in a circle, as
+    before; with more than 256 MB of thumbnails the oldest stay blank
+    until half of that is free again.
 
     Around the code: `.github/workflows/ci.yml` has not run yet. No tool
     in it asks an advisory database; the lockfiles were held against
