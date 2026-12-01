@@ -11,7 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use schatter_proto::valid_id;
 use tokio::sync::mpsc;
 
-use crate::app::{App, Out, Outbox, Perm};
+use crate::app::{App, CaseChange, Out, Outbox, Perm};
 use crate::auth;
 use crate::budget::{Budgets, TokenBucket};
 use crate::db::{self, Audit, InsertMessage, NewMessage, Page};
@@ -962,8 +962,11 @@ impl Conn {
                 let id = auth::random_hex::<8>();
                 match app.db.open_case(&self.user, &id, crate::cases::roll())? {
                     db::Opened::Item(item) => {
-                        app.send_to(self.session, &ServerMsg::CaseOpened { item });
-                        app.tell_cases(&self.user, today(), None);
+                        // What was in it, to the one that asked; that
+                        // there is a new item, to every device of theirs.
+                        let opened = ServerMsg::CaseOpened { item: item.clone() };
+                        app.send_to(self.session, &opened);
+                        app.tell_cases(&self.user, today(), CaseChange::Add(item));
                         Ok(())
                     }
                     db::Opened::NoCase => Err(Reject::new("no_case", "You have no case to open.")),
@@ -988,7 +991,7 @@ impl Conn {
                     Some(false) => Ok(()),
                     Some(true) => {
                         self.broadcast_member(&self.user)?;
-                        app.tell_cases(&self.user, today(), None);
+                        app.tell_cases(&self.user, today(), CaseChange::Worn);
                         Ok(())
                     }
                 }
@@ -1002,13 +1005,16 @@ impl Conn {
                 }
                 match app.db.drop_item(&self.user, &id)? {
                     None => Err(Reject::not_found("Item")),
-                    Some(worn) => {
+                    // A row that was no item: nobody was shown it, on a
+                    // shelf or on a card, so nobody is told it is gone.
+                    Some(db::Dropped { shown: false, .. }) => Ok(()),
+                    Some(db::Dropped { worn, .. }) => {
                         // Everyone saw it on the card; nobody else knew of
                         // an item that was only held.
                         if worn {
                             self.broadcast_member(&self.user)?;
                         }
-                        app.tell_cases(&self.user, today(), None);
+                        app.tell_cases(&self.user, today(), CaseChange::Drop(id));
                         Ok(())
                     }
                 }
@@ -2477,7 +2483,7 @@ impl Conn {
                     .commit(audit, |tx| db::give_cases(tx, &user, n))?
                     .is_some()
                 {
-                    app.tell_cases(&user, today(), Some((n, "gift")));
+                    app.tell_cases(&user, today(), CaseChange::Gained(n, "gift"));
                 }
             }
         }

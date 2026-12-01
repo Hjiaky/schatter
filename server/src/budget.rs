@@ -162,8 +162,11 @@ impl Budgets {
             // at a full table is about 130 kB a second going out.
             tables: TokenBucket::new(20.0, 10.0),
             table_bytes: TokenBucket::new(32.0 * 1024.0, 8.0 * 1024.0),
-            // Opening everything one holds in a row (twenty cases), then
-            // one every two seconds.
+            // Twenty in a row, then one every two seconds: a case is
+            // looked at for longer than that, and whoever holds two
+            // hundred opens them over a few minutes. Each is a write and
+            // a small frame to their own devices, whatever they hold;
+            // wearing is told to everyone.
             cases: TokenBucket::new(20.0, 0.5),
             // A browser restoring its tabs, or a bad link: twenty at once,
             // then one every two seconds. The client backs off by itself.

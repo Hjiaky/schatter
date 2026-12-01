@@ -35,9 +35,10 @@ pub const CASE_MS: i64 = 30 * 60 * 1000;
 /// Cases a member earns on one UTC day at most. Gifts are not counted.
 pub const DAILY_CASES: u32 = 4;
 /// Unopened cases one member holds at most, earned and given together.
-pub const MAX_CASES: u32 = 20;
-/// Items one member holds at most. `ready` lists them all.
-pub const MAX_ITEMS: usize = 64;
+pub const MAX_CASES: u32 = 200;
+/// Items one member holds at most. `ready` lists them all, at 65 bytes
+/// each at most (about 42 kB); nothing else does.
+pub const MAX_ITEMS: usize = 640;
 /// Cases the owner gives with one action at most.
 pub const MAX_GIFT: u32 = 10;
 /// The highest heat, in per mille.
