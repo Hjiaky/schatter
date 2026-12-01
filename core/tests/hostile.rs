@@ -1608,7 +1608,7 @@ async fn a_role_nobody_knows_is_read_and_ranks_lowest() {
 #[tokio::test]
 async fn what_is_kept_by_the_thousand_is_no_larger_than_it_can_be() {
     use schatter_core::wire::{MAX_NAME_BYTES, MAX_TEXT_BYTES};
-    let options = server(move |mut ws| async move {
+    let mut options = server(move |mut ws| async move {
         let key = me();
         let hello = hear(&mut ws).await;
         let nonce = "ab".repeat(32);
@@ -1672,6 +1672,10 @@ async fn what_is_kept_by_the_thousand_is_no_larger_than_it_can_be() {
         park(ws).await;
     })
     .await;
+    // Megabytes at a time, written and read by an unoptimised build: that
+    // takes about the half second the other tests give a server to answer.
+    options.timeouts.handshake = Duration::from_secs(4);
+    options.timeouts.idle = Duration::from_secs(3);
     let (mut session, ready) = connect(&options).await.unwrap();
     let ids = |members: &[schatter_core::wire::Member]| {
         members.iter().map(|m| m.id.clone()).collect::<Vec<_>>()
