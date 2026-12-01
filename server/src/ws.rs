@@ -28,6 +28,11 @@ const PING_INTERVAL: Duration = Duration::from_secs(25);
 /// idle time in `limits.rs` is shorter but counts bytes in either direction,
 /// and the pings written here keep it from running out.
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(90);
+/// What a connection may send before it has logged in. `hello` and `auth`
+/// are two frames of well under a kilobyte; a client has no reason to send
+/// more, and one that has not said who it is has no budget to draw on.
+const HANDSHAKE_FRAMES: u32 = 8;
+const HANDSHAKE_BYTES: usize = 16 * 1024;
 
 type Sink = SplitSink<WebSocket, WsMessage>;
 type Stream = SplitStream<WebSocket>;
@@ -179,15 +184,13 @@ fn enter(
     outbox: &Outbox,
     ip: Option<IpAddr>,
 ) -> Reply<(SessionId, String, Arc<Budgets>)> {
-    let mut me = admit(app, &asking, ip)?;
+    let (mut me, counted) = admit(app, &asking, ip)?;
     // Coming and going is told to everyone and each arrival is sent the
-    // whole server, so a member can only connect so often.
+    // whole server, so a member can only connect so often. Counted in
+    // `admit` already where the member was known.
     let budgets = app.budgets(&me.id);
-    if !budgets.logins.take() {
-        return Err(Reject::new(
-            "rate_limited",
-            "This identity is connecting too often. Try again in a moment.",
-        ));
+    if !counted && !budgets.logins.take() {
+        return Err(connecting_too_often());
     }
     let Some((session, came_online)) = app.register(&me.id, outbox.clone(), ip) else {
         return Err(Reject::new(
@@ -315,14 +318,30 @@ async fn next_frame(stream: &mut Stream) -> Option<Incoming> {
     }
 }
 
+/// What is left of [`HANDSHAKE_FRAMES`] and [`HANDSHAKE_BYTES`].
+struct Allowance {
+    frames: u32,
+    bytes: usize,
+}
+
 /// Next JSON frame during the handshake, which the caller puts a time limit
-/// on. `None`: the connection is over or the frame was not one.
-async fn next_msg(stream: &mut Stream) -> Option<ClientMsg> {
+/// on. `None`: the connection is over, the frame was not one, or the
+/// client sent more before logging in than it may.
+async fn next_msg(stream: &mut Stream, left: &mut Allowance) -> Option<ClientMsg> {
     loop {
-        match next_frame(stream).await? {
-            Incoming::Msg(msg) => return Some(msg),
-            Incoming::Malformed(_) => return None,
-            Incoming::Other => continue,
+        let frame = tokio::time::timeout(SILENCE_TIMEOUT, stream.next())
+            .await
+            .ok()??
+            .ok()?;
+        let len = match &frame {
+            WsMessage::Text(text) => text.len(),
+            WsMessage::Binary(data) | WsMessage::Ping(data) | WsMessage::Pong(data) => data.len(),
+            WsMessage::Close(_) => return None,
+        };
+        left.frames = left.frames.checked_sub(1)?;
+        left.bytes = left.bytes.checked_sub(len)?;
+        if let WsMessage::Text(text) = frame {
+            return serde_json::from_str(text.as_str()).ok();
         }
     }
 }
@@ -330,9 +349,13 @@ async fn next_msg(stream: &mut Stream) -> Option<ClientMsg> {
 /// Mutual authentication. Returns the authenticated member, or `None` if the
 /// client was turned away (it has been told why).
 async fn handshake(app: &App, sink: &mut Sink, stream: &mut Stream) -> Result<Option<Asking>> {
+    let mut left = Allowance {
+        frames: HANDSHAKE_FRAMES,
+        bytes: HANDSHAKE_BYTES,
+    };
     let Some(ClientMsg::Hello {
         nonce: client_nonce,
-    }) = next_msg(stream).await
+    }) = next_msg(stream, &mut left).await
     else {
         return Ok(None);
     };
@@ -363,7 +386,7 @@ async fn handshake(app: &App, sink: &mut Sink, stream: &mut Stream) -> Result<Op
         host,
         invite,
         claim,
-    }) = next_msg(stream).await
+    }) = next_msg(stream, &mut left).await
     else {
         return Ok(None);
     };
@@ -378,7 +401,17 @@ async fn handshake(app: &App, sink: &mut Sink, stream: &mut Stream) -> Result<Op
     }))
 }
 
-fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Member> {
+fn connecting_too_often() -> Reject {
+    Reject::new(
+        "rate_limited",
+        "This identity is connecting too often. Try again in a moment.",
+    )
+}
+
+/// Who may come in. Also says whether a login was counted against the
+/// member's `logins` already, which is done before the database is asked
+/// where the server knows their budgets.
+fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<(Member, bool)> {
     let Asking {
         server_nonce,
         user,
@@ -408,6 +441,15 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Member> {
     if !auth::verify(user, &payload, sig) {
         return Err(Reject::new("bad_signature", "Signature check failed."));
     }
+    // Who connects too often is told so before anything is read or
+    // written. A key the server holds no budgets for has all of its
+    // logins left, and is counted once it is let in (`enter`): budgets are
+    // not made here for every key that can sign.
+    let counted = match app.known_budgets(user) {
+        Some(budgets) if !budgets.logins.take() => return Err(connecting_too_often()),
+        Some(_) => true,
+        None => false,
+    };
 
     let existing = app.db.user(user)?;
     // A ban is checked before anything that could let them back in.
@@ -427,10 +469,12 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Member> {
     // The claim token turns whoever presents it first into the owner.
     let claims_ownership = match claim.as_deref() {
         Some(token) if !token.is_empty() => {
-            let valid =
-                app.db.meta("claim_token")?.is_some_and(|expected| {
+            // What has not the form of a code is none, and is not compared.
+            let valid = auth::is_code(token)
+                && app.db.meta("claim_token")?.is_some_and(|expected| {
                     constant_time_eq(expected.as_bytes(), token.as_bytes())
-                }) && crate::claim_is_fresh(&app.db)?;
+                })
+                && crate::claim_is_fresh(&app.db)?;
             if !valid {
                 return Err(Reject::new(
                     "forbidden",
@@ -448,7 +492,6 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Member> {
             let name = clean_name(name, MAX_NAME_LEN)
                 .ok_or_else(|| bad_name(name, "Names", MAX_NAME_LEN))?;
             // Someone who left comes back the way a stranger gets in.
-            let mut invited_by = None;
             if !claims_ownership && app.cfg.open && !app.admit_new_identity(ip) {
                 return Err(Reject::new(
                     "rate_limited",
@@ -456,9 +499,11 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Member> {
                 ));
             }
             if !claims_ownership && !app.cfg.open {
-                let code = invite.as_deref().filter(|code| !code.is_empty());
+                // A code has one form; what has another is not looked up.
+                // The use and the member are written together.
+                let code = invite.as_deref().filter(|code| auth::is_code(code));
                 match code {
-                    Some(code) if app.db.redeem_invite(code)? => invited_by = Some(code),
+                    Some(code) if app.db.admit_invited(user, &name, code)? => {}
                     _ => {
                         return Err(Reject::new(
                             "invite_required",
@@ -466,8 +511,9 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Member> {
                         ));
                     }
                 }
+            } else {
+                app.db.admit_user(user, &name, None)?;
             }
-            app.db.admit_user(user, &name, invited_by)?;
             // As the database has them now: someone who comes back may
             // bring a timeout along.
             app.db
@@ -494,7 +540,7 @@ fn admit(app: &App, asking: &Asking, ip: Option<IpAddr>) -> Reply<Member> {
         member.role = Role::Owner;
         tracing::info!("{} ({}) claimed ownership", member.name, &member.id[..8]);
     }
-    Ok(member)
+    Ok((member, counted))
 }
 
 /// Everything a client needs to show the server, as `me` may see it.
@@ -898,6 +944,10 @@ impl Conn {
 
             ClientMsg::MemberInfo { user } => {
                 require(&me, Role::Mod)?;
+                if !auth::is_hex(&user, 64) {
+                    return Err(Reject::not_found("Member"));
+                }
+                self.read()?;
                 let info = app
                     .db
                     .member_info(&user)?
@@ -909,6 +959,10 @@ impl Conn {
             ClientMsg::Active => Ok(()),
 
             ClientMsg::PresenceGet { user } => {
+                if !auth::is_hex(&user, 64) {
+                    return Err(Reject::not_found("Member"));
+                }
+                self.read()?;
                 let joined_at = app
                     .db
                     .joined_at(&user)?
@@ -1125,7 +1179,13 @@ impl Conn {
                 if ids.len() > MAX_MEMBERS_GET {
                     return Err(Reject::bad("Too many ids."));
                 }
-                let ids: Vec<String> = ids.into_iter().filter(|id| auth::is_hex(id, 64)).collect();
+                self.read()?;
+                // Each id is looked up once, however often it is asked for.
+                let mut seen = std::collections::HashSet::new();
+                let ids: Vec<String> = ids
+                    .into_iter()
+                    .filter(|id| auth::is_hex(id, 64) && seen.insert(id.clone()))
+                    .collect();
                 let members = app.db.user_names(&ids)?;
                 app.send_to(self.session, &ServerMsg::Members { members });
                 Ok(())
@@ -1142,6 +1202,9 @@ impl Conn {
                 self.channel(&me, &channel, ChannelKind::Text, Perm::View)?;
                 let limit = limit.unwrap_or(HISTORY_PAGE).clamp(1, HISTORY_PAGE);
                 let page = match (around, after, before) {
+                    (Some(id), _, _) if !valid_id(&id) => {
+                        return Err(Reject::not_found("Message").with_ref(&id));
+                    }
                     (Some(id), _, _) => match app.db.message_ref(&id)? {
                         Some(target) if target.channel == channel => Page::Around(target.seq),
                         _ => return Err(Reject::not_found("Message").with_ref(&id)),
@@ -1298,6 +1361,7 @@ impl Conn {
 
             ClientMsg::AclGet { channel } => {
                 require(&me, Role::Admin)?;
+                self.read()?;
                 if !channel.is_empty() {
                     self.managed(&channel)?;
                 }
@@ -1307,6 +1371,7 @@ impl Conn {
             }
 
             ClientMsg::Read { channel, seq } => {
+                self.read()?;
                 self.channel(&me, &channel, ChannelKind::Text, Perm::View)?;
                 let seq = app.db.set_read(&self.user, &channel, seq)?;
                 app.send_to_user(&self.user, &ServerMsg::Read { channel, seq });
@@ -1336,6 +1401,9 @@ impl Conn {
             }
 
             ClientMsg::ReactionsGet { id } => {
+                if !valid_id(&id) {
+                    return Err(Reject::not_found("Message"));
+                }
                 self.read()?;
                 let message = app
                     .db
@@ -1589,22 +1657,42 @@ impl Conn {
         app.tickets.expire(&app.files);
         let used = u64::try_from(app.db.storage_used()?).unwrap_or(0);
         let quota = cfg.storage_quota_gb.saturating_mul(1_000 * MB);
-        // The ticket first: a refused fifth one must not use up the day.
-        let ticket = match app.tickets.open(&self.user, id, size, sha256, used, quota) {
-            Ok(ticket) => ticket,
-            Err(Refused::Full) => {
-                return Err(Reject::new(
-                    "quota",
-                    "This server has no room for more files.",
-                ));
-            }
-            Err(Refused::Busy) => {
-                return Err(Reject::new(
-                    "rate_limited",
-                    "Finish the uploads you started first.",
-                ));
-            }
+        // Each member has a share of that room, so that no one fills it
+        // for everyone. What they stored is counted from the database, so
+        // the share is kept however they connect.
+        let mine = match cfg.member_storage() {
+            Some(share) => (
+                u64::try_from(app.db.storage_of(&self.user)?).unwrap_or(0),
+                share,
+            ),
+            None => (0, u64::MAX),
         };
+        // The ticket first: a refused fifth one must not use up the day.
+        let ticket =
+            match app
+                .tickets
+                .open_within(&self.user, id, size, sha256, (used, quota), mine)
+            {
+                Ok(ticket) => ticket,
+                Err(Refused::Full) => {
+                    return Err(Reject::new(
+                        "quota",
+                        "This server has no room for more files.",
+                    ));
+                }
+                Err(Refused::Share) => {
+                    return Err(Reject::new(
+                        "quota",
+                        "You have stored as much as one member may on this server.",
+                    ));
+                }
+                Err(Refused::Busy) => {
+                    return Err(Reject::new(
+                        "rate_limited",
+                        "Finish the uploads you started first.",
+                    ));
+                }
+            };
         let day = db::now_ms() / 86_400_000;
         let daily = i64::try_from(cfg.upload_daily_mb.saturating_mul(MB)).unwrap_or(i64::MAX);
         let counted = i64::try_from(size).unwrap_or(i64::MAX);
@@ -1753,10 +1841,23 @@ impl Conn {
     ) -> Reply<Option<T>> {
         // What is logged is kept for good, and counted like what is written:
         // an action can carry anything next to what the server reads of it.
-        if !audit.free {
-            self.count_text(audit.act, None, 1)?;
-        }
-        let done = match self.app.db.audited(audit, change) {
+        // Counted in the same transaction, so that only what is stored uses
+        // up the day: not a retry, and not an action that finds its target
+        // gone.
+        let charge = match audit.free {
+            true => None,
+            false => self.text_charge(audit.act, None, 1),
+        };
+        let counted = |tx: &rusqlite::Transaction<'_>| {
+            if let Some((day, bytes, most)) = charge
+                && !db::count_text(tx, &self.user, day, bytes, most)?
+            {
+                return Err(DailyLimit.into());
+            }
+            change(tx)
+        };
+        let done = match self.app.db.audited(audit, counted) {
+            Err(e) if e.is::<DailyLimit>() => return Err(daily_limit()),
             Err(e) => match e.downcast_ref::<db::Gone>() {
                 Some(db::Gone(what)) => return Err(Reject::not_found(what)),
                 None => return Err(e.into()),
@@ -2030,7 +2131,7 @@ impl Conn {
 
             Action::Unban { user } => {
                 require(me, Role::Mod)?;
-                if app.db.active_ban(&user)?.is_none() {
+                if !auth::is_hex(&user, 64) || app.db.active_ban(&user)?.is_none() {
                     return Err(Reject::not_found("Ban"));
                 }
                 self.commit(audit, |tx| db::delete_ban(tx, &user))?;
@@ -2106,7 +2207,7 @@ impl Conn {
 
             Action::InviteRevoke { code } => {
                 require(me, Role::Mod)?;
-                if !app.db.invite_exists(&code)? {
+                if !auth::is_code(&code) || !app.db.invite_exists(&code)? {
                     return Err(Reject::not_found("Invite"));
                 }
                 self.commit(audit, |tx| db::delete_invite(tx, &code))?;
@@ -2639,14 +2740,21 @@ impl Conn {
         if !auth::verify(&self.user, &payload, sig) {
             return Err(Reject::new("bad_signature", "Signature check failed."));
         }
-        // A reaction is a signed row like a short message is.
-        if on {
-            self.count_text("", None, 1)?;
-        }
         let changed = app
             .db
             .set_reaction(id, &me.id, emoji, on, ts, sig, MAX_REACTION_EMOJI)?
             .ok_or_else(|| Reject::bad("This message has all the reactions it can hold."))?;
+        // A reaction is a signed row like a short message is: counted once
+        // it is stored, and not when it was there already. One the day has
+        // no room for is taken back, within the same turn.
+        if on
+            && changed
+            && let Err(refused) = self.count_text("", None, 1)
+        {
+            app.db
+                .set_reaction(id, &me.id, emoji, false, ts, sig, MAX_REACTION_EMOJI)?;
+            return Err(refused);
+        }
         if changed {
             app.broadcast_channel(
                 channel,
@@ -2937,12 +3045,20 @@ impl Conn {
             .collect::<std::collections::HashSet<_>>()
             .len();
 
-        let relay = !files.is_empty() && !to.is_empty();
+        // Files are passed on for someone else: the sender's own other
+        // connections need them no more than the sender does, and a slot
+        // is not to be held by talking to oneself.
+        let relay = !files.is_empty() && people > 0;
         if relay {
             app.relays.can_open(&self.user, id).map_err(Reject::bad)?;
         }
-        let size: u64 = files.iter().map(|(s, _)| *s).sum();
-        let each = size
+        // Paid for as it goes out: the text frame now, the files' frames as
+        // full pieces would carry them (see `eph_piece` for smaller ones).
+        let files_cost = match relay {
+            true => ephemeral::sent_cost(files.iter().map(|(size, _)| *size)),
+            false => 0,
+        };
+        let each = files_cost
             .saturating_add(content.len() as u64)
             .saturating_add(meta.map_or(0, str::len) as u64)
             .saturating_add(512);
@@ -2968,10 +3084,20 @@ impl Conn {
         };
         app.send_to_sessions(to.keys(), &msg);
         if relay {
+            let paid = files_cost.saturating_mul(to.len() as u64);
             app.relays.open(
                 id,
-                ephemeral::Transfer::new(&self.user, self.session, channel, to, &files),
+                ephemeral::Transfer::new(&self.user, self.session, channel, to, &files)
+                    .prepaid(paid),
             );
+        } else if !files.is_empty() && !to.is_empty() {
+            // Only the sender's other connections have it: its files are
+            // not coming, and they are told so at once.
+            let end = ServerMsg::EphEnd {
+                id: id.to_owned(),
+                reason: "nobody",
+            };
+            app.send_to_sessions(to.keys(), &end);
         }
         app.send_to(
             self.session,
@@ -3035,7 +3161,15 @@ impl Conn {
                     .collect();
             t.to.retain(|s, _| alive.contains_key(s));
             let file = usize::try_from(file).unwrap_or(usize::MAX);
-            (t.take(file, at, &bytes), gone, t.serial)
+            let mut took = t.take(file, at, &bytes);
+            // What goes out is paid for: a piece smaller than a full one
+            // costs its frame all the same, and what the message paid for
+            // does not cover that.
+            let cost = ephemeral::piece_cost(data.len()).saturating_mul(t.to.len() as u64);
+            if took.is_ok() && !t.pay(cost, |more| self.budgets.relay.take_n(more as f64)) {
+                took = Err(ephemeral::Refused::Unpaid);
+            }
+            (took, gone, t.serial)
         }) else {
             return Err(not_found());
         };
@@ -3056,6 +3190,16 @@ impl Conn {
                     app.eph_end(id, &t, "damaged");
                 }
                 Ok(())
+            }
+            // Taken, and then not paid for: it cannot go on.
+            Err(ephemeral::Refused::Unpaid) => {
+                if let Some(t) = app.relays.remove(id) {
+                    app.eph_end(id, &t, "stalled");
+                }
+                Err(Reject::new(
+                    "rate_limited",
+                    "That is more than you may send to this many people right now.",
+                ))
             }
             Ok(took) => {
                 let to: Vec<SessionId> = app
@@ -3122,9 +3266,26 @@ impl Conn {
     /// it pings ("here" pings everyone online), a reaction, an entry in the
     /// audit log. A row takes room however little is written in it.
     fn count_text(&self, content: &str, meta: Option<&str>, rows: usize) -> Reply {
+        let Some((day, bytes, most)) = self.text_charge(content, meta, rows) else {
+            return Ok(());
+        };
+        if !self.app.db.count_text(&self.user, day, bytes, most)? {
+            return Err(daily_limit());
+        }
+        Ok(())
+    }
+
+    /// What [`Self::count_text`] counts: the day, the bytes and the most a
+    /// day may have. `None` where text is not limited.
+    fn text_charge(
+        &self,
+        content: &str,
+        meta: Option<&str>,
+        rows: usize,
+    ) -> Option<(i64, i64, i64)> {
         let most = self.app.cfg.text_daily_kb;
         if most == 0 {
-            return Ok(());
+            return None;
         }
         let most = i64::try_from(most.saturating_mul(1000)).unwrap_or(i64::MAX);
         let bytes = content
@@ -3132,14 +3293,7 @@ impl Conn {
             .saturating_add(meta.map_or(0, str::len))
             .saturating_add(rows.saturating_mul(ROW_COST));
         let bytes = i64::try_from(bytes).unwrap_or(i64::MAX);
-        let day = db::now_ms() / 86_400_000;
-        if !self.app.db.count_text(&self.user, day, bytes, most)? {
-            return Err(Reject::new(
-                "daily_limit",
-                "You have written as much as you may today. Try again tomorrow.",
-            ));
-        }
-        Ok(())
+        Some((db::now_ms() / 86_400_000, bytes, most))
     }
 
     /// Whether `me` may put these files into a message of `channel`: each
@@ -3340,6 +3494,26 @@ fn require(me: &Member, role: Role) -> Reply {
 }
 
 const MB: u64 = 1_000_000;
+
+/// The day's text is used up; see [`Conn::count_text`].
+fn daily_limit() -> Reject {
+    Reject::new(
+        "daily_limit",
+        "You have written as much as you may today. Try again tomorrow.",
+    )
+}
+
+/// What ends the transaction of an action the day has no room for.
+#[derive(Debug)]
+struct DailyLimit;
+
+impl std::fmt::Display for DailyLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("daily limit")
+    }
+}
+
+impl std::error::Error for DailyLimit {}
 
 /// Someone who is timed out may read, not take part.
 fn active(me: &Member) -> Reply {

@@ -27,12 +27,16 @@ impl TokenBucket {
         self.take_n(1.0)
     }
 
-    /// Takes `n` tokens at once, or none.
+    /// Takes `n` tokens at once, or none. Taking less than nothing, or
+    /// what is no number, is refused: it must never be a free pass.
     pub fn take_n(&self, n: f64) -> bool {
+        if n.is_nan() || n < 0.0 {
+            return false;
+        }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let tokens = self.refilled(&mut state, Instant::now());
         if n <= tokens {
-            state.0 -= n.max(0.0);
+            state.0 -= n;
             true
         } else {
             false
@@ -55,7 +59,12 @@ impl TokenBucket {
             state.0 -= 1.0;
             Ok(())
         } else if self.per_second > 0.0 {
-            Err(Duration::from_secs_f64((1.0 - tokens) / self.per_second))
+            // A rate so small that the wait is beyond what a `Duration`
+            // holds waits for ever, rather than ending the process.
+            Err(
+                Duration::try_from_secs_f64((1.0 - tokens) / self.per_second)
+                    .unwrap_or(Duration::MAX),
+            )
         } else {
             Err(Duration::MAX)
         }
@@ -102,9 +111,9 @@ pub struct Budgets {
     pub new_dms: TokenBucket,
     /// Pokes: each one rings on someone else's devices.
     pub pokes: TokenBucket,
-    /// Bytes of ephemeral messages handed on, counted once for every
-    /// connection they go to: nothing of them is stored, but each costs
-    /// the server what it sends out.
+    /// Bytes of ephemeral messages handed on, as the frames that carry
+    /// them go out, counted once for every connection they go to: nothing
+    /// of them is stored, but each costs the server what it sends out.
     pub relay: TokenBucket,
     /// Asking for what is large to put together and to send: a page of
     /// history, the files of a channel, the audit log, who reacted.
@@ -152,9 +161,10 @@ impl Budgets {
             // a noise of it. Whoever is poked by someone they do not want
             // to hear from blocks them.
             pokes: TokenBucket::new(3.0, 1.0 / 20.0),
-            // 512 MB at once (8 MB of files to 64 connections), then
-            // 256 kB a second, which is about 900 MB an hour.
-            relay: TokenBucket::new(512.0 * 1024.0 * 1024.0, 256.0 * 1024.0),
+            // 640 MB at once (8 MB of files, as base64 in frames, to
+            // about sixty connections), then 256 kB a second, which is
+            // about 900 MB an hour.
+            relay: TokenBucket::new(640.0 * 1024.0 * 1024.0, 256.0 * 1024.0),
             // Opening a few channels in a row and scrolling back in one.
             reads: TokenBucket::new(20.0, 8.0),
             // A turn of a game is a few small frames; ten a second is far
@@ -239,6 +249,26 @@ mod tests {
         assert!(bucket.take_n(10.0));
         assert!(!bucket.take_n(1.0));
         assert!(bucket.take_n(0.0));
+    }
+
+    // fix-01: budgets
+    #[test]
+    fn nothing_less_than_nothing_is_taken() {
+        let bucket = TokenBucket::new(10.0, 0.0);
+        assert!(!bucket.take_n(-1.0));
+        assert!(!bucket.take_n(f64::NAN));
+        assert!(!bucket.take_n(f64::INFINITY));
+        assert!(!bucket.take_n(f64::NEG_INFINITY));
+        // Nothing was added by any of them.
+        assert!(bucket.take_n(10.0));
+        assert!(!bucket.take_n(1.0));
+    }
+
+    #[test]
+    fn a_rate_too_small_to_count_waits_for_ever() {
+        let bucket = TokenBucket::new(1.0, 1e-30);
+        assert!(bucket.take());
+        assert_eq!(bucket.try_take(), Err(Duration::MAX));
     }
 
     #[test]

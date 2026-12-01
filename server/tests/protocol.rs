@@ -4254,9 +4254,14 @@ async fn lists_a_member_fills_have_an_end() {
         .await;
     let now = 1_700_000_000_000i64;
     for n in 0..49 {
+        // The one revoked below has the form of a code the server makes.
+        let code = match n {
+            0 => "abcdefghjkmn".to_owned(),
+            n => format!("live{n}"),
+        };
         db.execute(
             "INSERT INTO invites (code, created_by, created_at) VALUES (?1, ?2, ?3)",
-            rusqlite::params![format!("live{n}"), mo.id, now],
+            rusqlite::params![code, mo.id, now],
         )
         .unwrap();
     }
@@ -4277,7 +4282,7 @@ async fn lists_a_member_fills_have_an_end() {
     );
     // Revoking one makes room for one.
     owner
-        .acted(json!({"k": "invite_revoke", "code": "live0"}))
+        .acted(json!({"k": "invite_revoke", "code": "abcdefghjkmn"}))
         .await;
     mo.act(json!({"k": "invite_create"})).await;
     mo.recv_t("invite").await;
@@ -7525,7 +7530,8 @@ async fn what_ephemeral_messages_send_out_is_paid_for() {
     }
     let meta = json!({"files": [{"n": "a", "s": 8 * 1024 * 1024, "h": sha256(b""), "m": "x"}]})
         .to_string();
-    // 8 MB to eight connections is 64 MB; the budget holds 512 MB at once.
+    // 8 MB to eight connections is about 90 MB as it goes out (base64 in
+    // frames); the budget holds 640 MB at once.
     for _ in 0..7 {
         let id = owner.eph(&text, "", Some(&meta)).await;
         let sent = owner.recv_t("eph_sent").await;
@@ -9614,4 +9620,450 @@ async fn time_in_voice_is_counted_by_the_server_for_members_only() {
     assert_eq!(told["cases"]["n"], held + 1);
     assert_eq!(told["cases"]["today"], 1);
     mo.expect_no("cases").await;
+}
+
+// fix-01: server admission, budgets, HTTP
+
+/// Makes an invite as `who`; returns its code.
+async fn invite_by(who: &mut Client) -> String {
+    let id = who.act(json!({"k": "invite_create"})).await;
+    loop {
+        let frame = who.recv().await;
+        assert!(
+            !(frame["t"] == "error" && frame["ref"] == id.as_str()),
+            "{frame}"
+        );
+        if frame["t"] == "invite" {
+            return frame["code"].as_str().unwrap().to_owned();
+        }
+    }
+}
+
+fn invite_uses(server: &TestServer, code: &str) -> i64 {
+    database(server)
+        .query_row("SELECT uses FROM invites WHERE code = ?1", [code], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+async fn join_with(server: &TestServer, code: &str) -> Value {
+    let join = Join {
+        name: "New",
+        invite: Some(code),
+        ..Default::default()
+    };
+    Client::connect(server, new_key(), join).await.1
+}
+
+#[tokio::test]
+async fn an_invite_admits_only_while_its_maker_may_invite() {
+    let (server, mut owner, _ready, mut others) = server_with(&["Mia", "Mo"]).await;
+    let mut mo = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    owner
+        .acted(json!({"k": "server_update", "invites_by": "member"}))
+        .await;
+    owner
+        .acted(json!({"k": "role", "user": mo.id, "role": "mod"}))
+        .await;
+    let mias = invite_by(&mut mia).await;
+    let mos = invite_by(&mut mo).await;
+
+    // The owner takes the right away three ways: only moderators invite,
+    // Mia is timed out, Mo is a moderator no more.
+    owner
+        .acted(json!({"k": "server_update", "invites_by": "mod"}))
+        .await;
+    let until = schatter_server::db::now_ms() + 60_000;
+    owner
+        .acted(json!({"k": "timeout", "user": mia.id, "until": until}))
+        .await;
+    owner
+        .acted(json!({"k": "role", "user": mo.id, "role": "member"}))
+        .await;
+    for code in [&mias, &mos] {
+        let verdict = join_with(&server, code).await;
+        assert_eq!(verdict["code"], "invite_required", "{verdict}");
+        assert_eq!(invite_uses(&server, code), 0);
+    }
+
+    // The timeout is over, but members still may not invite.
+    owner
+        .acted(json!({"k": "timeout", "user": mia.id, "until": null}))
+        .await;
+    assert_eq!(join_with(&server, &mias).await["code"], "invite_required");
+    // Members may again: the invites they made work again.
+    owner
+        .acted(json!({"k": "server_update", "invites_by": "member"}))
+        .await;
+    for code in [&mias, &mos] {
+        let verdict = join_with(&server, code).await;
+        assert_eq!(verdict["t"], "ready", "{verdict}");
+        assert_eq!(invite_uses(&server, code), 1);
+    }
+}
+
+#[tokio::test]
+async fn an_invite_is_not_spent_on_nobody() {
+    let (server, mut owner, _ready, _) = server_with(&[]).await;
+    let code = invite_by(&mut owner).await;
+    // Whatever keeps the new member from being written (a full disk).
+    database(&server)
+        .execute_batch(
+            "CREATE TRIGGER nobody BEFORE INSERT ON users
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .unwrap();
+    let verdict = join_with(&server, &code).await;
+    assert_eq!(verdict["code"], "internal", "{verdict}");
+    assert_eq!(invite_uses(&server, &code), 0);
+    database(&server)
+        .execute_batch("DROP TRIGGER nobody;")
+        .unwrap();
+    assert_eq!(join_with(&server, &code).await["t"], "ready");
+    assert_eq!(invite_uses(&server, &code), 1);
+}
+
+/// A WebSocket to the server that has said nothing yet.
+async fn raw_ws(server: &TestServer) -> Ws {
+    tokio_tungstenite::connect_async(format!("ws://{}/ws", server.addr))
+        .await
+        .unwrap()
+        .0
+}
+
+/// Whether the server ends `ws` within a few seconds.
+async fn ended(ws: &mut Ws) -> bool {
+    let until = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        match tokio::time::timeout_at(until, ws.next()).await {
+            Err(_) => return false,
+            Ok(Some(Ok(Message::Close(_))) | None | Some(Err(_))) => return true,
+            Ok(Some(Ok(_))) => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_connection_that_has_not_logged_in_may_send_little() {
+    let server = start(&[]).await;
+    // Binary frames before `hello` ...
+    let mut ws = raw_ws(&server).await;
+    for _ in 0..20 {
+        let _ = ws.send(Message::Binary(vec![7; 300_000].into())).await;
+    }
+    assert!(ended(&mut ws).await, "binary frames before hello");
+
+    // ... pings between `hello` and `auth` ...
+    let mut ws = raw_ws(&server).await;
+    let hello = json!({"t": "hello", "nonce": auth::random_hex::<32>()}).to_string();
+    ws.send(Message::Text(hello.into())).await.unwrap();
+    for _ in 0..50 {
+        let _ = ws.send(Message::Ping(vec![1; 100].into())).await;
+    }
+    assert!(ended(&mut ws).await, "pings between hello and auth");
+
+    // ... and a text frame far larger than any `hello`.
+    let mut ws = raw_ws(&server).await;
+    let big = json!({"t": "hello", "nonce": "a".repeat(300_000)}).to_string();
+    let _ = ws.send(Message::Text(big.into())).await;
+    assert!(ended(&mut ws).await, "a large hello");
+
+    // An honest login is two small frames, and goes through.
+    let (_owner, ready) = Client::connect(
+        &server,
+        new_key(),
+        Join {
+            name: "Olivia",
+            claim: Some(&server.claim),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(ready["t"], "ready", "{ready}");
+}
+
+#[tokio::test]
+async fn codes_of_another_form_are_refused_like_unknown_ones() {
+    let (server, mut owner, _ready, _) = server_with(&[]).await;
+    let code = invite_by(&mut owner).await;
+    for bad in [
+        format!("{code}a"),
+        code.to_uppercase(),
+        code[..11].to_owned(),
+        "o0o0o0o0o0o0".to_owned(),
+        "x".repeat(4000),
+    ] {
+        let verdict = join_with(&server, &bad).await;
+        assert_eq!(verdict["code"], "invite_required", "{bad}: {verdict}");
+        let join = Join {
+            name: "New",
+            claim: Some(&bad),
+            ..Default::default()
+        };
+        let verdict = Client::connect(&server, new_key(), join).await.1;
+        assert_eq!(verdict["code"], "forbidden", "{bad}: {verdict}");
+    }
+    assert_eq!(invite_uses(&server, &code), 0);
+    assert_eq!(join_with(&server, &code).await["t"], "ready");
+}
+
+#[tokio::test]
+async fn ids_of_another_form_are_not_looked_up() {
+    let (server, mut owner, _ready, _) = server_with(&[]).await;
+    // Someone holds the database for writing: whatever the server would
+    // write now fails. An unban of what is no key must not get that far.
+    let held = database(&server);
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for user in ["x".repeat(3000), "nothex".to_owned(), "A".repeat(64)] {
+        let code = owner.refused(json!({"k": "unban", "user": user})).await;
+        assert_eq!(code, "not_found", "{user}");
+    }
+    held.execute_batch("ROLLBACK").unwrap();
+    // The reads: refused like what is not there.
+    for frame in [
+        json!({"t": "member_info", "user": "x".repeat(3000)}),
+        json!({"t": "presence_get", "user": "nothex"}),
+        json!({"t": "reactions_get", "id": "x".repeat(3000)}),
+    ] {
+        owner.send(frame.clone()).await;
+        assert_eq!(owner.recv_t("error").await["code"], "not_found", "{frame}");
+    }
+    owner
+        .send(json!({"t": "history", "channel": "x", "around": "!".repeat(20)}))
+        .await;
+    assert_eq!(owner.recv_t("error").await["code"], "not_found");
+    let code = owner
+        .refused(json!({"k": "invite_revoke", "code": "A".repeat(12)}))
+        .await;
+    assert_eq!(code, "not_found");
+}
+
+#[tokio::test]
+async fn a_login_over_the_budget_writes_nothing() {
+    let (server, mut owner, _ready, mut others) = server_with(&["Mo"]).await;
+    let code = invite_by(&mut owner).await;
+    let mut mo = others.pop().unwrap();
+    let key = mo.key.clone();
+    // Mo connects until the server says it is too often.
+    let mut refused = false;
+    for _ in 0..60 {
+        let join = Join {
+            name: "Mo",
+            ..Default::default()
+        };
+        let (mut client, verdict) = Client::connect(&server, key.clone(), join).await;
+        let _ = client.ws.close(None).await;
+        if verdict["code"] == "rate_limited"
+            && verdict["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("too often"))
+        {
+            refused = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(refused);
+    // Then leaves, and comes back at once with an invite, as anyone new.
+    mo.act(json!({"k": "leave"})).await;
+    let _ = mo.closed_with().await;
+    let join = Join {
+        name: "Mo",
+        invite: Some(&code),
+        ..Default::default()
+    };
+    let verdict = Client::connect(&server, key, join).await.1;
+    assert_eq!(verdict["code"], "rate_limited", "{verdict}");
+    assert_eq!(invite_uses(&server, &code), 0);
+    let status: String = database(&server)
+        .query_row("SELECT status FROM users WHERE id = ?1", [&mo.id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_ne!(status, "member");
+}
+
+#[tokio::test]
+async fn an_action_that_stores_nothing_uses_up_none_of_the_day() {
+    let (_server, mut owner, _ready, mut others) =
+        server_with_args(&["--text-daily-kb=1"], &["Mo"]).await;
+    owner
+        .acted(json!({"k": "server_update", "invites_by": "member"}))
+        .await;
+    let mo = &mut others[0];
+    // An action costs its text and a row: about 280 of the 1000 a day.
+    let id = auth::random_hex::<10>();
+    let ts = 1_700_000_000_000i64;
+    let signed = |c: &Client, act: &str| {
+        let sig = c.sign(&auth::act_payload(&c.server_id, &id, ts, act));
+        json!({"t": "act", "id": id, "ts": ts, "act": act, "sig": sig})
+    };
+    let first = json!({"k": "invite_create"}).to_string();
+    mo.send(signed(mo, &first)).await;
+    mo.recv_t("invite").await;
+    // The same id for something else, again and again: refused, unstored.
+    for n in 0..6 {
+        let other = json!({"k": "invite_create", "max_uses": n + 2}).to_string();
+        mo.send(signed(mo, &other)).await;
+        assert_eq!(mo.error_code().await, "bad_request", "attempt {n}");
+    }
+    // What is left of the day is still there.
+    invite_by(mo).await;
+}
+
+#[tokio::test]
+async fn a_reaction_given_twice_counts_once() {
+    let (_server, mut owner, ready, mut others) =
+        server_with_args(&["--text-daily-kb=1"], &["Mo"]).await;
+    let text = channel_id(&ready, "text");
+    assert_eq!(
+        owner.write(&text, "reactedreacted01", "hi").await["t"],
+        "message"
+    );
+    let mo = &mut others[0];
+    let react = |c: &Client, emoji: &str, ts: i64| {
+        let sig = c.sign(&auth::react_payload(
+            &c.server_id,
+            &text,
+            "reactedreacted01",
+            ts,
+            true,
+            emoji,
+        ));
+        json!({"t": "react", "channel": text, "id": "reactedreacted01", "emoji": emoji,
+               "on": true, "ts": ts, "sig": sig})
+    };
+    // A reaction is a row of 250 of the 1000 a day; given six times, it is
+    // stored once.
+    for n in 0..6 {
+        mo.send(react(mo, "👍", 50 + n)).await;
+    }
+    mo.send(react(mo, "🎉", 60)).await;
+    loop {
+        let frame = mo.recv().await;
+        assert_ne!(frame["t"], "error", "{frame}");
+        if frame["t"] == "reaction" && frame["emoji"] == "🎉" {
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn reads_of_every_kind_draw_on_the_budget_for_reads() {
+    let (_server, mut owner, ready, _) = server_with(&[]).await;
+    let text = channel_id(&ready, "text");
+    let me = owner.id.clone();
+    let kinds: [(Value, &str); 5] = [
+        (json!({"t": "members_get", "ids": [me]}), "members"),
+        (json!({"t": "presence_get", "user": me}), "presence"),
+        (json!({"t": "member_info", "user": me}), "member_info"),
+        (json!({"t": "acl_get", "channel": ""}), "acl"),
+        (json!({"t": "read", "channel": text, "seq": 0}), "read"),
+    ];
+    // Twenty are had at once: each kind, asked for twenty-five times in a
+    // row after the others, is refused.
+    for (frame, answer) in kinds {
+        for _ in 0..25 {
+            owner.send(frame.clone()).await;
+        }
+        let (mut answered, mut refused) = (0, 0);
+        while answered + refused < 25 {
+            let got = owner.recv().await;
+            if got["t"] == answer {
+                answered += 1;
+            } else if got["t"] == "error" {
+                assert_eq!(got["code"], "rate_limited", "{got}");
+                refused += 1;
+            }
+        }
+        assert!(refused > 0, "{answer}: never refused");
+    }
+    // Asking for one id fifty times is asking for it once.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    owner
+        .send(json!({"t": "members_get", "ids": vec![me.clone(); 50]}))
+        .await;
+    let members = owner.recv_t("members").await;
+    assert_eq!(members["members"].as_array().unwrap().len(), 1, "{members}");
+}
+
+#[tokio::test]
+async fn ephemeral_files_are_paid_for_as_they_go_out() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mia = others.pop().unwrap();
+    let mut tabs = vec![mia];
+    for _ in 0..7 {
+        tabs.push(again(&server, &tabs[0].key.clone(), "Mia").await.0);
+    }
+    // 7 MB to eight connections goes out as about 78 MB of base64 in
+    // frames: eight fit into the 640 MB the budget holds, not nine. Counted
+    // as the file's own size (59 MB), more would.
+    let meta = json!({"files": [{"n": "a", "s": 7 * 1024 * 1024, "h": sha256(b""), "m": "x"}]})
+        .to_string();
+    for n in 0..8 {
+        if n == 7 {
+            // Eight messages at once is all the budget for messages has.
+            tokio::time::sleep(Duration::from_millis(600)).await;
+        }
+        let id = owner.eph(&text, "", Some(&meta)).await;
+        let sent = owner.recv_t("eph_sent").await;
+        assert_eq!(sent["relay"], true, "{n}: {sent}");
+        owner.send(json!({"t": "eph_cancel", "id": id})).await;
+    }
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    owner.eph(&text, "", Some(&meta)).await;
+    let refused = owner.recv_t("error").await;
+    assert!(
+        refused["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("this many people")),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
+async fn files_sent_only_to_oneself_hold_no_slot() {
+    let (server, mut owner, ready, _) = server_with(&[]).await;
+    let text = channel_id(&ready, "text");
+    let (mut second, _) = again(&server, &owner.key.clone(), "Olivia").await;
+    let file = blob(1000);
+    let id = owner.eph(&text, "", Some(&eph_meta(&[&file]))).await;
+    let sent = owner.recv_t("eph_sent").await;
+    assert_eq!(
+        (sent["to"].as_u64(), sent["relay"].as_bool()),
+        (Some(0), Some(false))
+    );
+    // The other connection has the message, and is told its files are not
+    // coming.
+    assert_eq!(second.recv_t("eph").await["e"]["id"], id.as_str());
+    let end = second.recv_t("eph_end").await;
+    assert_eq!(
+        (end["id"].as_str(), end["reason"].as_str()),
+        (Some(id.as_str()), Some("nobody"))
+    );
+}
+
+#[tokio::test]
+async fn a_member_fills_only_their_share_of_the_room_for_files() {
+    let (server, mut owner, ready, mut others) =
+        server_with_args(&["--storage-member-mb=1"], &["Mia"]).await;
+    let text = channel_id(&ready, "text");
+    let mia = &mut others[0];
+    mia.upload(&server, &text, &blob(600_000)).await;
+    // Her second file would pass her share: the room is not hers alone ...
+    let refused = mia.begin_with(&text, &blob(600_001)).await;
+    assert_eq!(refused["code"], "quota", "{refused}");
+    // ... and while one is on its way, it counts too.
+    let small = mia.begin_with(&text, &blob(300_000)).await;
+    assert_eq!(small["t"], "file_ticket", "{small}");
+    let more = mia
+        .begin_as("fileidfileidfile2", &text, 300_000, &sha256(&blob(300_002)))
+        .await;
+    assert_eq!(more["code"], "quota", "{more}");
+    // Someone else has a share of their own.
+    let theirs = owner.begin_with(&text, &blob(600_002)).await;
+    assert_eq!(theirs["t"], "file_ticket", "{theirs}");
 }

@@ -12,8 +12,19 @@ use sha2::{Digest, Sha256};
 use crate::db::Db;
 use crate::proto::UPLOAD_CHUNK;
 
-/// How long an upload may take from `file_begin` to its last piece.
+/// How long an upload may take from `file_begin` to its last piece, at
+/// least ...
 const TICKET_LIFETIME: Duration = Duration::from_secs(30 * 60);
+/// ... and for a large file as long as it takes at this many bytes a
+/// second (half a megabit), up to [`TICKET_LIFETIME_MOST`]: a server that
+/// takes large files must give a slow link time for them.
+const TICKET_RATE: u64 = 64 * 1024;
+const TICKET_LIFETIME_MOST: Duration = Duration::from_secs(6 * 3600);
+
+/// How long the ticket for a file of `size` bytes is good for.
+fn ticket_lifetime(size: u64) -> Duration {
+    Duration::from_secs(size / TICKET_RATE).clamp(TICKET_LIFETIME, TICKET_LIFETIME_MOST)
+}
 const TICKETS_PER_MEMBER: usize = 4;
 
 #[derive(Clone)]
@@ -118,6 +129,8 @@ struct Open {
     hash: String,
     written: u64,
     started: Instant,
+    /// How long it is good for, from `started`.
+    lifetime: Duration,
     /// Taken while a piece is being appended: that is also how a ticket in
     /// flight is told from one that is idle.
     hasher: Option<Sha256>,
@@ -168,6 +181,8 @@ enum Written {
 pub enum Refused {
     /// What is stored, what open uploads will add and this file pass the quota.
     Full,
+    /// The same for the member's own share of it.
+    Share,
     /// The member has four open already.
     Busy,
 }
@@ -186,10 +201,33 @@ impl Tickets {
         used: u64,
         quota: u64,
     ) -> Result<String, Refused> {
+        self.open_within(user, begin, size, hash, (used, quota), (0, u64::MAX))
+    }
+
+    /// [`Tickets::open`], also within the member's share: `mine.0` of
+    /// `mine.1` bytes are theirs, and what they are uploading counts too.
+    pub fn open_within(
+        &self,
+        user: &str,
+        begin: &str,
+        size: u64,
+        hash: &str,
+        (used, quota): (u64, u64),
+        mine: (u64, u64),
+    ) -> Result<String, Refused> {
         let mut open = locked(&self.open);
-        let pending: u64 = open.values().map(|o| o.size).sum();
+        let pending = open
+            .values()
+            .fold(0u64, |sum, o| sum.saturating_add(o.size));
         if used.saturating_add(pending).saturating_add(size) > quota {
             return Err(Refused::Full);
+        }
+        let pending_mine = open
+            .values()
+            .filter(|o| o.user == user)
+            .fold(0u64, |sum, o| sum.saturating_add(o.size));
+        if mine.0.saturating_add(pending_mine).saturating_add(size) > mine.1 {
+            return Err(Refused::Share);
         }
         if open.values().filter(|o| o.user == user).count() >= TICKETS_PER_MEMBER {
             return Err(Refused::Busy);
@@ -204,6 +242,7 @@ impl Tickets {
                 hash: hash.to_owned(),
                 written: 0,
                 started: Instant::now(),
+                lifetime: ticket_lifetime(size),
                 hasher: Some(Sha256::new()),
                 reading: false,
             },
@@ -263,7 +302,7 @@ impl Tickets {
             // One whose piece is being written is left alone, but not for
             // good: a piece is at most half a megabyte.
             let age = o.started.elapsed();
-            let alive = age < TICKET_LIFETIME || (o.hasher.is_none() && age < 2 * TICKET_LIFETIME);
+            let alive = age < o.lifetime || (o.hasher.is_none() && age < 2 * o.lifetime);
             if !alive {
                 let _ = std::fs::remove_file(store.tmp(ticket));
             }
@@ -287,7 +326,7 @@ impl Tickets {
                 // Another piece of this ticket is being written.
                 return Piece::WrongOffset(written);
             };
-            if o.started.elapsed() >= TICKET_LIFETIME {
+            if o.started.elapsed() >= o.lifetime {
                 open.remove(ticket);
                 let _ = std::fs::remove_file(store.tmp(ticket));
                 return Piece::Unknown;
@@ -413,6 +452,64 @@ mod tests {
             Err(Refused::Busy)
         );
         assert!(tickets.open("c", "b", 1, "h", 0, u64::MAX).is_ok());
+    }
+
+    // fix-01: storage and tickets
+    #[test]
+    fn a_member_has_a_share_and_their_open_tickets_count_in_it() {
+        use super::Refused;
+        let tickets = Tickets::default();
+        let all = (0, u64::MAX);
+        // 4 of their 10 bytes stored: 4 fit, then nothing more of theirs ...
+        assert!(tickets.open_within("a", "b", 4, "h", all, (4, 10)).is_ok());
+        assert_eq!(
+            tickets.open_within("a", "b", 4, "h", all, (4, 10)),
+            Err(Refused::Share)
+        );
+        // ... while someone else has their own.
+        assert!(tickets.open_within("c", "b", 4, "h", all, (4, 10)).is_ok());
+        assert_eq!(
+            tickets.open_within("c", "b", 7, "h", all, (0, 10)),
+            Err(Refused::Share)
+        );
+    }
+
+    #[test]
+    fn a_large_file_has_time_to_arrive() {
+        use super::{Duration, Instant, TICKET_LIFETIME, TICKET_LIFETIME_MOST};
+        let dir =
+            std::env::temp_dir().join(format!("schatter-files-{}", crate::auth::random_hex::<8>()));
+        let store = Store::open(&dir).unwrap();
+        let tickets = Tickets::default();
+        let small = tickets.open("u", "b", 1000, "h", 0, u64::MAX).unwrap();
+        let large = tickets
+            .open("u", "b", 2_000_000_000, "h", 0, u64::MAX)
+            .unwrap();
+        let huge = tickets.open("u", "b", u64::MAX, "h", 0, u64::MAX).unwrap();
+        let Some(old) = Instant::now().checked_sub(TICKET_LIFETIME + Duration::from_secs(60))
+        else {
+            return;
+        };
+        for t in [&small, &large, &huge] {
+            tickets.open.lock().unwrap().get_mut(t).unwrap().started = old;
+        }
+        tickets.expire(&store);
+        {
+            let open = tickets.open.lock().unwrap();
+            assert!(!open.contains_key(&small));
+            assert!(open.contains_key(&large));
+            assert!(open.contains_key(&huge));
+        }
+        // Not for ever, though.
+        let Some(older) =
+            Instant::now().checked_sub(TICKET_LIFETIME_MOST + Duration::from_secs(60))
+        else {
+            return;
+        };
+        tickets.open.lock().unwrap().get_mut(&huge).unwrap().started = older;
+        tickets.expire(&store);
+        assert!(!tickets.open.lock().unwrap().contains_key(&huge));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]

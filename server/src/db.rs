@@ -530,15 +530,34 @@ impl Db {
             .query_row("SELECT COALESCE(SUM(size), 0) FROM blobs", [], |r| r.get(0))?)
     }
 
+    /// Bytes of the complete files that are `user`'s: uploaded and not yet
+    /// attached, or attached by them, each file once. For their share of
+    /// the room for files.
+    pub fn storage_of(&self, user: &str) -> Result<i64> {
+        Ok(self.conn().query_row(
+            "SELECT COALESCE(SUM(b.size), 0) FROM blobs b
+             WHERE b.hash IN (
+                 SELECT hash FROM uploads WHERE user = ?1
+                 UNION SELECT hash FROM files WHERE uploader = ?1
+                 UNION SELECT thumb FROM files WHERE uploader = ?1 AND thumb IS NOT NULL)",
+            [user],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Adds `bytes` to the member's count for `day` (days since the epoch);
     /// false, and nothing changed, if that would pass `max`.
+    ///
+    /// A day is started afresh only when `day` is later than the one
+    /// counted: a clock stepped back keeps the count of the later day it
+    /// was on, and a member gets one fresh day per day, not one per step.
     pub fn count_upload(&self, user: &str, day: i64, bytes: i64, max: i64) -> Result<bool> {
         let n = self.conn().execute(
             "UPDATE users SET
-               upload_bytes = (CASE WHEN upload_day = ?2 THEN upload_bytes ELSE 0 END) + ?3,
-               upload_day = ?2
+               upload_bytes = (CASE WHEN upload_day >= ?2 THEN upload_bytes ELSE 0 END) + ?3,
+               upload_day = MAX(upload_day, ?2)
              WHERE id = ?1
-               AND (CASE WHEN upload_day = ?2 THEN upload_bytes ELSE 0 END) + ?3 <= ?4",
+               AND (CASE WHEN upload_day >= ?2 THEN upload_bytes ELSE 0 END) + ?3 <= ?4",
             params![user, day, bytes, max],
         )?;
         Ok(n > 0)
@@ -547,15 +566,7 @@ impl Db {
     /// The same for the text the member writes: adds `bytes` to their count
     /// for `day`; false, and nothing changed, if that would pass `max`.
     pub fn count_text(&self, user: &str, day: i64, bytes: i64, max: i64) -> Result<bool> {
-        let n = self.conn().execute(
-            "UPDATE users SET
-               text_bytes = (CASE WHEN text_day = ?2 THEN text_bytes ELSE 0 END) + ?3,
-               text_day = ?2
-             WHERE id = ?1
-               AND (CASE WHEN text_day = ?2 THEN text_bytes ELSE 0 END) + ?3 <= ?4",
-            params![user, day, bytes, max],
-        )?;
-        Ok(n > 0)
+        count_text(&self.conn(), user, day, bytes, max)
     }
 
     /// A file is complete on disk: it can be named by its uploader until
@@ -714,16 +725,22 @@ impl Db {
     /// back is a plain member; a timeout that still runs comes back with
     /// them, or leaving would be the way out of one.
     pub fn admit_user(&self, id: &str, name: &str, invite: Option<&str>) -> Result<()> {
-        self.conn().execute(
-            "INSERT INTO users (id, name, role, joined_at, invite)
-             VALUES (?1, ?2, 'member', ?3, ?4)
-             ON CONFLICT (id) DO UPDATE SET
-                 name = excluded.name, role = 'member', status = 'member',
-                 muted_until = CASE WHEN muted_until > ?3 THEN muted_until END,
-                 joined_at = excluded.joined_at, invite = excluded.invite",
-            params![id, name, now_ms(), invite],
-        )?;
-        Ok(())
+        admit_user(&self.conn(), id, name, invite)
+    }
+
+    /// Lets `id` in through the invite `code`: one use of it, and the
+    /// member, in one transaction, so that a use is never spent on nobody.
+    /// False, and nothing changed, if the invite does not let anyone in
+    /// (see [`redeem_invite`]).
+    pub fn admit_invited(&self, id: &str, name: &str, code: &str) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if !redeem_invite(&tx, code)? {
+            return Ok(false);
+        }
+        admit_user(&tx, id, name, Some(code))?;
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn set_user_name(&self, id: &str, name: &str) -> Result<()> {
@@ -1821,18 +1838,60 @@ impl Db {
         )?;
         Ok(usize::try_from(n).unwrap_or(0))
     }
+}
 
-    /// Atomically consumes one use of an invite. Returns whether it was valid.
-    pub fn redeem_invite(&self, code: &str) -> Result<bool> {
-        let n = self.conn().execute(
-            "UPDATE invites SET uses = uses + 1
-             WHERE code = ?1
-               AND (max_uses IS NULL OR uses < max_uses)
-               AND (expires_at IS NULL OR expires_at > ?2)",
-            params![code, now_ms()],
-        )?;
-        Ok(n > 0)
-    }
+/// Adds `bytes` to the text `user` wrote on `day` (see
+/// [`Db::count_upload`] for how days are counted); false, and nothing
+/// changed, if that would pass `max`. Takes the connection, so that it can
+/// be counted inside the transaction of what it is counted for.
+pub fn count_text(conn: &Connection, user: &str, day: i64, bytes: i64, max: i64) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE users SET
+           text_bytes = (CASE WHEN text_day >= ?2 THEN text_bytes ELSE 0 END) + ?3,
+           text_day = MAX(text_day, ?2)
+         WHERE id = ?1
+           AND (CASE WHEN text_day >= ?2 THEN text_bytes ELSE 0 END) + ?3 <= ?4",
+        params![user, day, bytes, max],
+    )?;
+    Ok(n > 0)
+}
+
+/// Makes `id` a member, for the first time or again; see [`Db::admit_user`].
+fn admit_user(conn: &Connection, id: &str, name: &str, invite: Option<&str>) -> Result<()> {
+    conn.execute(
+        "INSERT INTO users (id, name, role, joined_at, invite)
+         VALUES (?1, ?2, 'member', ?3, ?4)
+         ON CONFLICT (id) DO UPDATE SET
+             name = excluded.name, role = 'member', status = 'member',
+             muted_until = CASE WHEN muted_until > ?3 THEN muted_until END,
+             joined_at = excluded.joined_at, invite = excluded.invite",
+        params![id, name, now_ms(), invite],
+    )?;
+    Ok(())
+}
+
+/// Consumes one use of an invite. Returns whether it was valid: not used
+/// up, not expired, and made by someone who may make invites now. An
+/// invite stands for its maker, so it lets in only while they could make
+/// it again: a member and not timed out, and a moderator or above unless
+/// the server lets members invite. Taking that right away shuts the
+/// doors they opened; giving it back opens them again.
+fn redeem_invite(conn: &Connection, code: &str) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE invites SET uses = uses + 1
+         WHERE code = ?1
+           AND (max_uses IS NULL OR uses < max_uses)
+           AND (expires_at IS NULL OR expires_at > ?2)
+           AND EXISTS (
+               SELECT 1 FROM users u
+               WHERE u.id = invites.created_by
+                 AND u.status = 'member'
+                 AND (u.muted_until IS NULL OR u.muted_until <= ?2)
+                 AND (u.role IN ('mod', 'admin', 'owner')
+                      OR (SELECT value FROM meta WHERE key = 'invites_by') = 'member'))",
+        params![code, now_ms()],
+    )?;
+    Ok(n > 0)
 }
 
 // What an audited action may change. These take the connection so they can
@@ -3062,16 +3121,67 @@ mod tests {
     #[test]
     fn invites_respect_use_limits_and_expiry() {
         let db = Db::in_memory().unwrap();
+        db.admit_user("u", "Ada", None).unwrap();
+        set_user_role(&db.conn(), "u", Role::Mod).unwrap();
         insert_invite(&db.conn(), "once", "u", Some(1), None).unwrap();
-        assert!(db.redeem_invite("once").unwrap());
-        assert!(!db.redeem_invite("once").unwrap());
+        assert!(db.admit_invited("a", "A", "once").unwrap());
+        assert!(!db.admit_invited("b", "B", "once").unwrap());
 
         insert_invite(&db.conn(), "expired", "u", None, Some(now_ms() - 1)).unwrap();
-        assert!(!db.redeem_invite("expired").unwrap());
+        assert!(!db.admit_invited("b", "B", "expired").unwrap());
 
         insert_invite(&db.conn(), "forever", "u", None, None).unwrap();
-        assert!(db.redeem_invite("forever").unwrap());
-        assert!(db.redeem_invite("forever").unwrap());
-        assert!(!db.redeem_invite("nope").unwrap());
+        assert!(db.admit_invited("b", "B", "forever").unwrap());
+        assert!(db.admit_invited("c", "C", "forever").unwrap());
+        assert!(!db.admit_invited("d", "D", "nope").unwrap());
+        assert!(db.user("d").unwrap().is_none());
+    }
+
+    // fix-01: admission and days
+    #[test]
+    fn an_invite_lets_in_only_while_its_maker_may_invite() {
+        let db = Db::in_memory().unwrap();
+        let uses = |code: &str| -> i64 {
+            db.conn()
+                .query_row("SELECT uses FROM invites WHERE code = ?1", [code], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+        };
+        db.admit_user("m", "Mia", None).unwrap();
+        insert_invite(&db.conn(), "mias", "m", None, None).unwrap();
+        // Members make invites only where the server lets them.
+        assert!(!db.admit_invited("a", "A", "mias").unwrap());
+        db.set_meta("invites_by", "member").unwrap();
+        assert!(db.admit_invited("a", "A", "mias").unwrap());
+        // Timed out: the invite waits ...
+        set_muted_until(&db.conn(), "m", Some(now_ms() + 60_000)).unwrap();
+        assert!(!db.admit_invited("b", "B", "mias").unwrap());
+        assert!(db.user("b").unwrap().is_none());
+        assert_eq!(uses("mias"), 1);
+        // ... until the timeout is over.
+        set_muted_until(&db.conn(), "m", Some(now_ms() - 1)).unwrap();
+        assert!(db.admit_invited("b", "B", "mias").unwrap());
+        // A maker who is gone opens nothing.
+        set_user_gone(&db.conn(), "m", "left").unwrap();
+        insert_invite(&db.conn(), "after", "m", None, None).unwrap();
+        assert!(!db.admit_invited("c", "C", "after").unwrap());
+        assert_eq!(uses("after"), 0);
+    }
+
+    #[test]
+    fn a_clock_set_back_starts_no_new_day() {
+        let db = Db::in_memory().unwrap();
+        db.admit_user("u", "Ada", None).unwrap();
+        assert!(db.count_text("u", 10, 600, 1000).unwrap());
+        assert!(db.count_upload("u", 10, 600, 1000).unwrap());
+        // The clock goes back across midnight: still day 10's count.
+        assert!(!db.count_text("u", 9, 600, 1000).unwrap());
+        assert!(!db.count_upload("u", 9, 600, 1000).unwrap());
+        assert!(db.count_text("u", 9, 400, 1000).unwrap());
+        // Back on day 10, nothing new either; day 11 starts afresh.
+        assert!(!db.count_text("u", 10, 1, 1000).unwrap());
+        assert!(db.count_text("u", 11, 1000, 1000).unwrap());
+        assert!(db.count_upload("u", 11, 1000, 1000).unwrap());
     }
 }

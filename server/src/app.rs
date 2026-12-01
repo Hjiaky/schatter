@@ -455,6 +455,14 @@ impl App {
         budgets.entry(user.to_owned()).or_default().clone()
     }
 
+    /// The budgets of `user` if the server holds any, without making them:
+    /// for what has to be counted before it is known whether `user` is
+    /// anyone (a login).
+    pub fn known_budgets(&self, user: &str) -> Option<Arc<Budgets>> {
+        let budgets = self.budgets.lock().unwrap_or_else(|e| e.into_inner());
+        budgets.get(user).cloned()
+    }
+
     /// Drops the budgets nobody holds and nothing is used of: making them
     /// anew gives the same. Keeps the map from growing with everyone who
     /// was ever connected.
