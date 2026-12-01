@@ -254,7 +254,13 @@ Commits: `dbf8ea5` (storage: R12-1, R12-4, R12-13) and `714334d`
   V8's `native/tests/verify_memory.rs` and `native/verify_memory.sh` are
   brought over; they need a display, so they stay `#[ignore]` with the
   reason "needs a display" (not "open"), as `e2e.rs` does; run
-  `./verify_memory.sh`. Result: VERIFY_MEMORY_RESULT.
+  `./verify_memory.sh`. Result, all three pass: 320 thumbnails, 78
+fetched while quiet, 0 while messages came, RSS 102 → 451 MB; 480
+thumbnails, with and without the server's limits per address: 78 and 0,
+95 → 450 MB (was 1914 and 6497 refetches, 857 and 1151 MB). With
+thumbnails of 960 px (decoded to 800 px), 192 MB holds about 75 of them;
+the rest show their placeholder until room comes. Honest 480 px
+thumbnails need about a third of that.
 
 ### R15-9 (a failed picture stays failed; the viewer says Loading for ever) — fixed
 
@@ -358,7 +364,20 @@ client's own (`Cmd::Download` has `size`, `Update::PictureLater` is new).
 
 ## Checks
 
-CHECKS
+All in `native/`, on this branch:
+
+- `cargo fmt --all`: clean. `cargo clippy --workspace --all-targets`: no
+  warnings.
+- `cargo test --workspace`: all pass except
+  `ui::i18n::tests::every_key_the_window_asks_for_is_there` (no words for
+  `people.details` in `ui/members.rs`), which fails on main too (fix-09's).
+- `./e2e.sh`: the notification and tray tests and `e2e` pass; `look`
+  fails at "the program never said: a game from the button", as on main
+  (fix-09's).
+- `./interop.sh`: fails waiting for `member-<id>`, as on main (fix-09's).
+- `./verify_memory.sh` (V8): 3 passed (above, under R15-1).
+- Nothing outside `native/` and this file was changed, so the root
+  workspace's and the web client's checks were not rerun.
 
 ## How the tests were checked
 
