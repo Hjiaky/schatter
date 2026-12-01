@@ -2393,13 +2393,14 @@ async fn pictures_and_who_is_connected_how() {
     assert!(p["voice"].is_null());
     assert!(!p.to_string().contains("127.0.0.1"));
 
-    // Doing something moves "last active"; reading along does not.
+    // Doing something moves "last active", to the minute (fix-05,
+    // R07-8); reading along does not.
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     owner.send(json!({"t": "active"})).await;
     mia.send(json!({"t": "presence_get", "user": owner.id}))
         .await;
     let later = mia.recv_t("presence").await["presence"].clone();
-    assert!(later["active_at"].as_i64().unwrap() > p["active_at"].as_i64().unwrap());
+    assert!(later["active_at"].as_i64().unwrap() >= p["active_at"].as_i64().unwrap());
     assert_eq!(later["online_since"], since);
 
     mia.send(json!({"t": "presence_get", "user": "ab".repeat(32)}))
@@ -9979,4 +9980,31 @@ async fn mentions_do_not_tell_who_may_view_a_private_channel() {
     }
     assert_eq!(answers[0], answers[1]);
     assert_eq!(answers[0], (json!("bad_signature"), json!("bad_signature")));
+}
+
+/// R07-8: `presence.active_at` is told to the minute, so writing in a
+/// conversation does not show to a third member as a jump at that moment.
+#[tokio::test]
+async fn activity_in_a_conversation_is_not_told_to_the_millisecond() {
+    let (_server, mut owner, _, mut others) = server_with(&["Mia", "Max"]).await;
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    mia.send(json!({"t": "dm_open", "user": owner.id})).await;
+    let dm = mia.recv_t("dm").await["dm"]["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut seen = Vec::new();
+    for n in 0..3 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        mia.say(&dm, &format!("whisper{n:010}"), "psst").await;
+        owner.recv_t("message").await;
+        max.send(json!({"t": "presence_get", "user": mia.id})).await;
+        let at = max.recv_t("presence").await["presence"]["active_at"]
+            .as_i64()
+            .unwrap();
+        assert_eq!(at % 60_000, 0, "{at}");
+        seen.push(at);
+    }
+    assert!(seen.windows(2).all(|w| w[1] - w[0] <= 60_000), "{seen:?}");
 }

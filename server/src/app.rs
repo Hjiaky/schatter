@@ -174,6 +174,9 @@ struct Session {
     active_at: i64,
 }
 
+/// How finely `presence.active_at` is told (fix-05, R07-8).
+pub const ACTIVE_AT_STEP_MS: i64 = 60_000;
+
 /// How long "also block their network address" lasts. Short and never
 /// written to disk: addresses are shared, and they are personal data.
 const ADDRESS_BLOCK: Duration = Duration::from_secs(24 * 3600);
@@ -534,7 +537,13 @@ impl App {
             user: user.to_owned(),
             joined_at,
             online_since: sessions().map(|s| s.since).min(),
-            active_at: sessions().map(|s| s.active_at).max(),
+            // To the minute (fix-05, R07-8): it moves with writing in
+            // conversations and channels the asker may not see, so the
+            // exact time would let two people's activity be matched.
+            active_at: sessions()
+                .map(|s| s.active_at)
+                .max()
+                .map(|at| at - at.rem_euclid(ACTIVE_AT_STEP_MS)),
             devices: sessions().count(),
             voice,
         }
