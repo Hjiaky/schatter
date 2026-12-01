@@ -22,3 +22,14 @@ overflow-checks = true
 lto = "thin"
 codegen-units = 4
 strip = true
+
+# The rules of CLAUDE.md that a machine can hold the code to: nothing a
+# client or a server sends may end the process, so nothing is unwrapped,
+# expected or indexed on the way (tests may: `clippy.toml`).
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

@@ -2,6 +2,9 @@
 //! server is not trusted: whatever it does ends in an error or a closed
 //! session, never in a panic, a hang or words put in someone's mouth.
 
+// Tests may end on what they did not expect; the code they test may not.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::future::Future;
 use std::time::Duration;
 

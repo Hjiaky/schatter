@@ -125,7 +125,14 @@ pub fn dm_channel_id(server_id: &str, a: &str, b: &str) -> String {
     use sha2::Digest;
     let (low, high) = if a <= b { (a, b) } else { (b, a) };
     let digest = sha2::Sha256::digest(format!("schatter-dm-v1\n{server_id}\n{low}\n{high}"));
-    hex::encode(&digest[..DM_CHANNEL_ID_LEN / 2])
+    // A SHA-256 is 32 bytes, an id the first 12 of them.
+    hex::encode(
+        digest
+            .iter()
+            .take(DM_CHANNEL_ID_LEN / 2)
+            .copied()
+            .collect::<Vec<u8>>(),
+    )
 }
 
 /// Exactly `len` lowercase hex digits.
@@ -211,7 +218,8 @@ pub fn base64url(bytes: &[u8]) -> String {
             .enumerate()
             .fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
         for i in 0..=chunk.len() {
-            out.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            let digit = ALPHABET.get(((n >> (18 - 6 * i)) & 63) as usize);
+            out.push(char::from(*digit.unwrap_or(&b'A')));
         }
     }
     out

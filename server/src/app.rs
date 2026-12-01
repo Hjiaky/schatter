@@ -401,9 +401,10 @@ pub struct App {
 pub const TABLES_SETTING: &str = "tables";
 
 fn frame(msg: &ServerMsg) -> Arc<str> {
-    serde_json::to_string(msg)
-        .expect("server messages always serialize")
-        .into()
+    // Every message is made of strings, numbers and lists of them, which
+    // always serialize. Should one not, it is not sent as something else:
+    // an empty frame is no frame to any client.
+    serde_json::to_string(msg).unwrap_or_default().into()
 }
 
 impl App {

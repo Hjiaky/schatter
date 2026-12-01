@@ -1,6 +1,9 @@
 //! The core against a real server: logging in, writing, and every kind of
 //! frame the server answers with.
 
+// Tests may end on what they did not expect; the code they test may not.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 mod common;
 
 use common::{channel, join, start, start_with, wait, with_owner};

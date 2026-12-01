@@ -11,6 +11,9 @@
 //! order, both channels of a share's sound apart, and pictures that read
 //! back as the frames that were sent.
 
+// Tests may end on what they did not expect; the code they test may not.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;

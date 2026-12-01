@@ -4,6 +4,9 @@
 //!
 //! The damage is drawn from a fixed seed, so a failure can be run again.
 
+// Tests may end on what they did not expect; the code they test may not.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::net::SocketAddr;
 use std::time::Instant;
 

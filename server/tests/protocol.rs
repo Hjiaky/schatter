@@ -1,6 +1,9 @@
 //! End-to-end protocol tests: a real server on a random port, real WebSocket
 //! clients with real keys.
 
+// Tests may end on what they did not expect; the code they test may not.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::net::SocketAddr;
 use std::time::Duration;
 

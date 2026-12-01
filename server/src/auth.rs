@@ -7,6 +7,10 @@ use ed25519_dalek::{Signer, SigningKey};
 
 pub fn random_bytes<const N: usize>() -> [u8; N] {
     let mut buf = [0u8; N];
+    // Without the system's randomness there is no key, no nonce and no id
+    // that could be trusted, and nothing to go on with: the one place
+    // where ending is the answer.
+    #[allow(clippy::expect_used)]
     getrandom::fill(&mut buf).expect("operating system RNG unavailable");
     buf
 }
