@@ -9,6 +9,8 @@
 //! Keeping them in memory only, and for no longer than `ttl`, is the
 //! client's to do: this crate writes nothing anywhere.
 
+use std::collections::HashMap;
+
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -47,6 +49,71 @@ pub fn fresh(e: &Ephemeral, now_ms: i64) -> bool {
     (MIN_TTL..=MAX_TTL).contains(&e.ttl)
         && e.ts <= now_ms.saturating_add(SLACK_MS)
         && e.ts.saturating_add(shown).saturating_add(SLACK_MS) >= now_ms
+}
+
+/// fix-07: until when (unix ms, by `now_ms`'s clock) a message is to be
+/// shown: `ttl` from when its author signed it, so that one passed on
+/// again late is shown for what is left of its time, not for all of it
+/// again; and never for longer than `ttl` from now, whatever the author's
+/// clock said.
+pub fn until(e: &Ephemeral, now_ms: i64) -> i64 {
+    let shown = i64::from(e.ttl.min(MAX_TTL)).saturating_mul(1000);
+    e.ts.saturating_add(shown).min(now_ms.saturating_add(shown))
+}
+
+/// fix-07: the ephemeral messages already taken, each remembered for as
+/// long as [`fresh`] would let a server hand it out again: whether it was
+/// shown, ran out or was put away, it is not taken a second time. At most
+/// [`Seen::MOST`]; past that the one remembered for the least time is
+/// forgotten first.
+#[derive(Debug, Default, Clone)]
+pub struct Seen {
+    /// (author, id) → when it can no longer be fresh (unix ms).
+    ends: HashMap<(String, String), i64>,
+}
+
+impl Seen {
+    pub const MOST: usize = 4096;
+    /// The longest id remembered: an id is a few bytes.
+    pub const MAX_ID: usize = 128;
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether `e` is taken for the first time; it is remembered either
+    /// way. An id longer than [`Seen::MAX_ID`] is never taken.
+    pub fn first(&mut self, e: &Ephemeral, now_ms: i64) -> bool {
+        if e.id.len() > Self::MAX_ID || e.author.len() > Self::MAX_ID {
+            return false;
+        }
+        self.ends.retain(|_, end| *end >= now_ms);
+        let key = (e.author.clone(), e.id.clone());
+        if self.ends.contains_key(&key) {
+            return false;
+        }
+        if self.ends.len() >= Self::MOST
+            && let Some(soonest) = self
+                .ends
+                .iter()
+                .min_by_key(|(_, end)| **end)
+                .map(|(k, _)| k.clone())
+        {
+            self.ends.remove(&soonest);
+        }
+        let shown = i64::from(e.ttl).saturating_mul(1000);
+        let end = e.ts.saturating_add(shown).saturating_add(SLACK_MS);
+        self.ends.insert(key, end.max(now_ms));
+        true
+    }
+
+    pub fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ends.is_empty()
+    }
 }
 
 /// The files `meta` lists: `None` for none, `{"files":[…]}` of 1 to
@@ -391,6 +458,49 @@ mod tests {
         assert_eq!(file_name(".."), "file");
         assert_eq!(file_name(""), "file");
         assert!(file_name(&"é".repeat(300)).len() <= 255);
+    }
+
+    // fix-07: R10-7
+    #[test]
+    fn it_is_shown_until_its_signed_time_is_up_and_taken_once() {
+        let at = |id: &str, ts: i64, ttl: u32| Ephemeral {
+            id: id.into(),
+            channel: "c".into(),
+            author: "a".into(),
+            ts,
+            ttl,
+            content: String::new(),
+            meta: None,
+            sig: String::new(),
+            at: 0,
+        };
+        let now = 1_800_000_000_000;
+        assert_eq!(until(&at("x", now, 60), now), now + 60_000);
+        // Passed on late: what is left of its time, and nothing once up.
+        assert_eq!(until(&at("x", now - 50_000, 60), now), now + 10_000);
+        assert!(until(&at("x", now - 15_000, 10), now) < now);
+        // From an author's clock ahead: no longer than ttl from now.
+        assert_eq!(until(&at("x", now + SLACK_MS, 60), now), now + 60_000);
+        assert_eq!(until(&at("x", i64::MAX, MAX_TTL), now), now + 86_400_000);
+        assert!(until(&at("x", i64::MIN, MAX_TTL), now) < now);
+
+        let mut seen = Seen::new();
+        let e = at("x", now, 10);
+        assert!(seen.first(&e, now));
+        // Again while a server could still hand it out: not taken.
+        assert!(!seen.first(&e, now + 10_000 + SLACK_MS));
+        // Another author's message of the same id is another message.
+        let mut other = e.clone();
+        other.author = "b".into();
+        assert!(seen.first(&other, now));
+        // Once it can no longer be fresh, it is forgotten.
+        assert!(seen.first(&e, now + 10_001 + SLACK_MS));
+        assert!(!seen.first(&at(&"i".repeat(Seen::MAX_ID + 1), now, 10), now));
+        // It has an end.
+        for n in 0..Seen::MOST + 100 {
+            seen.first(&at(&format!("m{n}"), now, 10), now);
+        }
+        assert_eq!(seen.len(), Seen::MOST);
     }
 
     #[test]

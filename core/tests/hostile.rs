@@ -1894,3 +1894,648 @@ async fn a_consumer_that_takes_nothing_for_a_while_still_speaks() {
         }
     }
 }
+
+// ------------------------------------------------------ fix-07: core state
+//
+// What `State` keeps of a server has an end in bytes, not only in count
+// (R10-1, R22-1); a message brings no more reactions than live ones make
+// (R10-3, R22-2); a frame costs what it reads (R22-3); a `ready` lists each
+// channel once (R22-4); removals say whether they were signed (R10-8);
+// an older edit does not replace a newer one (R10-9).
+
+mod fix07 {
+    use super::*;
+    use schatter_core::State;
+    use schatter_core::state::{
+        MAX_EMOJI, MAX_LOG_BYTES, MAX_LOGS_BYTES, MAX_MEMBERS_BYTES, MAX_REACTIONS,
+        MAX_VOICE_BYTES, weigh,
+    };
+    use schatter_core::wire::{MAX_CONTENT, MAX_META};
+
+    pub const SERVER: &str = "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e";
+    pub const USER: &str = "abababababababababababababababababababababababababababababababab";
+
+    pub fn parse(v: Value) -> Frame {
+        Frame::parse(&v.to_string()).expect("a frame")
+    }
+
+    /// A state of a server with these channels and conversations.
+    pub fn state(channels: usize, dms: usize) -> State {
+        let channels: Vec<Value> = (0..channels)
+            .map(|i| json!({"id": format!("c{i}"), "name": "n", "kind": "text", "position": i}))
+            .collect();
+        let dms: Vec<Value> = (0..dms)
+            .map(|i| json!({"channel": format!("d{i}"), "peer": USER}))
+            .collect();
+        let Frame::Ready(ready) = parse(json!({"t": "ready",
+            "me": {"id": USER, "name": "me", "role": "member"},
+            "server": {"id": SERVER, "name": "S"}, "channels": channels, "dms": dms}))
+        else {
+            unreachable!()
+        };
+        State::new(*ready)
+    }
+
+    pub fn message(channel: &str, seq: i64) -> Value {
+        json!({"seq": seq, "id": format!("msg{seq:017}"), "channel": channel, "author": USER,
+               "content": "x", "ts": seq, "at": seq, "sig": "ab"})
+    }
+
+    /// A message as large as a message may be.
+    fn largest(channel: &str, seq: i64) -> Frame {
+        let mut m = message(channel, seq);
+        m["content"] = json!("x".repeat(MAX_CONTENT));
+        m["meta"] = json!("y".repeat(MAX_META));
+        parse(json!({"t": "message", "m": m}))
+    }
+
+    fn held(state: &State, channel: &str) -> usize {
+        state
+            .log(channel)
+            .map_or(0, |log| log.messages.iter().map(weigh).sum())
+    }
+
+    #[test]
+    fn a_message_larger_than_any_server_sends_is_not_kept() {
+        // As it comes from a server: refused whole.
+        let mut m = message("c0", 1);
+        m["content"] = json!("x".repeat(4 * 1024 * 1024));
+        let text = json!({"t": "message", "m": m}).to_string();
+        assert!(Frame::parse(&text).is_err(), "a message of 4 MB was read");
+        let page = json!({"t": "history", "channel": "c0", "messages": [message("c0", 2), m]});
+        assert!(Frame::parse(&page.to_string()).is_err());
+        let mut long = message("c0", 3);
+        long["meta"] = json!("y".repeat(MAX_META + 1));
+        assert!(Frame::parse(&json!({"t": "message", "m": long}).to_string()).is_err());
+        let files: Vec<Value> = (0..100)
+            .map(|i| json!({"id": format!("f{i}"), "h": "h", "n": "n"}))
+            .collect();
+        let changed = json!({"t": "file_changed", "channel": "c0", "msg": "m", "files": files});
+        assert!(Frame::parse(&changed.to_string()).is_err());
+        for frame in [
+            json!({"t": "member", "member": {"id": USER, "name": "n".repeat(1 << 20), "role": "member"}}),
+            json!({"t": "voice_state", "state": {"user": USER, "channel": "v",
+                   "viewers": vec![USER; 5000]}}),
+            json!({"t": "channel", "channel": {"id": "c0", "name": "n", "kind": "text",
+                   "topic": "t".repeat(1 << 20)}}),
+            json!({"t": "members", "members": [{"id": USER, "name": "n".repeat(1 << 20)}]}),
+        ] {
+            assert!(Frame::parse(&frame.to_string()).is_err(), "{}", &frame["t"]);
+        }
+
+        // Handed to a state some other way: not kept either.
+        let mut state = state(1, 0);
+        let Frame::Message { m: mut big } = parse(json!({"t": "message", "m": message("c0", 1)}))
+        else {
+            unreachable!()
+        };
+        big.content = "x".repeat(1 << 20);
+        assert!(!state.apply(&Frame::Message { m: big.clone() }).messages);
+        state.apply(&Frame::History {
+            channel: "c0".into(),
+            messages: vec![big],
+            more: false,
+            more_after: false,
+        });
+        assert_eq!(held(&state, "c0"), 0);
+    }
+
+    /// `repro log-bytes` of review 22: messages that each fit, as many as
+    /// the server likes, in one channel and in many.
+    #[test]
+    fn a_log_and_all_logs_have_an_end_in_bytes() {
+        let mut state = state(12, 0);
+        for seq in 0..400 {
+            state.apply(&largest("c0", seq));
+        }
+        let log = state.log("c0").unwrap();
+        assert!(
+            held(&state, "c0") <= MAX_LOG_BYTES,
+            "{} messages, {} bytes held in one log",
+            log.messages.len(),
+            held(&state, "c0")
+        );
+        assert!(log.more_before, "the log says it let the oldest go");
+        assert_eq!(log.messages.last().unwrap().seq, 399, "the newest stay");
+
+        for channel in 1..12 {
+            for seq in 0..260 {
+                state.apply(&largest(&format!("c{channel}"), seq));
+            }
+        }
+        let total: usize = (0..12).map(|c| held(&state, &format!("c{c}"))).sum();
+        assert!(total <= MAX_LOGS_BYTES, "{total} bytes held in all logs");
+        // The one written to last keeps what was just written.
+        assert_eq!(state.log("c11").unwrap().messages.last().unwrap().seq, 259);
+    }
+
+    /// Read backwards past the budget, a log lets the newest go, and says
+    /// so, as it does past `MAX_LOG`.
+    #[test]
+    fn a_log_read_backwards_lets_the_newest_go_and_says_so() {
+        let mut state = state(1, 0);
+        let page = |from: i64, more: bool| {
+            let messages: Vec<Value> = (from..from + 50)
+                .map(|seq| {
+                    let mut m = message("c0", seq);
+                    m["content"] = json!("x".repeat(MAX_CONTENT));
+                    m["meta"] = json!("y".repeat(MAX_META));
+                    m
+                })
+                .collect();
+            parse(
+                json!({"t": "history", "channel": "c0", "messages": messages,
+                         "more": more}),
+            )
+        };
+        state.apply(&page(1000, true));
+        let mut from = 1000;
+        while from > 500 {
+            from -= 50;
+            state.apply(&page(from, true));
+        }
+        let log = state.log("c0").unwrap();
+        assert!(held(&state, "c0") <= MAX_LOG_BYTES);
+        assert_eq!(log.messages[0].seq, 500, "what was asked for is kept");
+        assert!(log.messages.last().unwrap().seq < 1049);
+        assert!(log.more_after, "the log does not say the newest went");
+    }
+
+    #[test]
+    fn members_and_voice_have_an_end_in_bytes() {
+        let mut state = state(0, 0);
+        let groups: Vec<String> = (0..256).map(|g| format!("{g:0>200}")).collect();
+        for n in 0..3000 {
+            let id = format!("{n:064x}");
+            state.apply(&parse(
+                json!({"t": "member", "member": {"id": id, "name": "n",
+                "role": "member", "groups": groups}}),
+            ));
+            let viewers = vec![USER; 1024];
+            state.apply(&parse(json!({"t": "voice_state", "state": {"user": id,
+                "channel": "v", "viewers": viewers}})));
+        }
+        let members: usize = state
+            .members
+            .values()
+            .map(|m| m.groups.iter().map(String::len).sum::<usize>())
+            .sum();
+        assert!(members <= MAX_MEMBERS_BYTES, "{members} bytes of members");
+        let voice: usize = state
+            .voice
+            .values()
+            .map(|v| v.viewers.iter().map(String::len).sum::<usize>())
+            .sum();
+        assert!(voice <= MAX_VOICE_BYTES, "{voice} bytes of voice");
+        // Who is known is still kept up, and who leaves makes room.
+        let first = format!("{:064x}", 0);
+        state.apply(&parse(
+            json!({"t": "member", "member": {"id": first, "name": "renamed",
+            "role": "member"}}),
+        ));
+        assert_eq!(state.members[&first].name, "renamed");
+        state.apply(&parse(
+            json!({"t": "voice_state", "state": {"user": first}}),
+        ));
+        assert!(!state.voice.contains_key(&first));
+    }
+
+    #[test]
+    fn the_reactions_a_message_brings_have_an_end() {
+        let mut reactions: Vec<Value> = (0..100)
+            .map(|i| json!({"e": format!("e{i}"), "n": 1}))
+            .collect();
+        reactions.insert(0, json!({"e": "", "n": 1}));
+        reactions.insert(1, json!({"e": "x".repeat(MAX_EMOJI + 1), "n": 1}));
+        reactions.insert(2, json!({"e": "e0", "n": 7, "me": true}));
+        reactions.insert(3, json!({"e": "zero", "n": 0, "me": true}));
+        let mut m = message("c0", 1);
+        m["reactions"] = json!(reactions);
+        let check = |state: &State| {
+            let r = &state.log("c0").unwrap().messages[0].reactions;
+            assert_eq!(r.len(), MAX_REACTIONS);
+            assert!(
+                r.iter()
+                    .all(|r| !r.e.is_empty() && r.e.len() <= MAX_EMOJI && r.n > 0)
+            );
+            let mut kinds: Vec<&str> = r.iter().map(|r| r.e.as_str()).collect();
+            kinds.sort_unstable();
+            kinds.dedup();
+            assert_eq!(kinds.len(), r.len(), "an emoji twice");
+            assert_eq!(
+                (r[0].e.as_str(), r[0].n),
+                ("e0", 7),
+                "the first of each is kept"
+            );
+        };
+        // As read from a server, before any state.
+        let Frame::Message { m: read } = parse(json!({"t": "message", "m": m})) else {
+            unreachable!()
+        };
+        assert_eq!(read.reactions.len(), MAX_REACTIONS, "as read");
+        // Live, and in a page.
+        let mut state = state(1, 0);
+        state.apply(&parse(json!({"t": "message", "m": m})));
+        check(&state);
+        let mut state = super::fix07::state(1, 0);
+        state.apply(&parse(
+            json!({"t": "history", "channel": "c0", "messages": [m]}),
+        ));
+        check(&state);
+        // And handed to a state without being read: the same.
+        let Frame::Message { m: mut raw } = parse(json!({"t": "message", "m": message("c0", 1)}))
+        else {
+            unreachable!()
+        };
+        raw.reactions = (0..200)
+            .map(|i| schatter_core::wire::ReactionCount {
+                e: format!("{i}{}", "e".repeat(200)),
+                n: 1,
+                me: false,
+            })
+            .collect();
+        let mut state = super::fix07::state(1, 0);
+        state.apply(&Frame::Message { m: raw });
+        assert!(state.log("c0").unwrap().messages[0].reactions.is_empty());
+    }
+
+    /// `repro purged` of review 22: a frame of 40 bytes against 12 000
+    /// logs and 10 000 conversations, and a `ready` again.
+    #[test]
+    fn a_purge_and_a_ready_cost_no_more_than_the_logs_they_read() {
+        let mut state = state(2000, 10_000);
+        for i in 0..2000 {
+            state.apply(&parse(
+                json!({"t": "message", "m": message(&format!("c{i}"), 1)}),
+            ));
+        }
+        for i in 0..10_000 {
+            state.apply(&parse(
+                json!({"t": "message", "m": message(&format!("d{i}"), 1)}),
+            ));
+        }
+        let purged = parse(json!({"t": "purged", "user": "00", "since_seq": 0}));
+        let start = std::time::Instant::now();
+        for _ in 0..20 {
+            state.apply(&purged);
+        }
+        let purges = start.elapsed();
+        let channels: Vec<Value> = (0..2000)
+            .map(|i| json!({"id": format!("c{i}"), "name": "n", "kind": "text"}))
+            .collect();
+        let dms: Vec<Value> = (0..10_000)
+            .map(|i| json!({"channel": format!("d{i}"), "peer": USER}))
+            .collect();
+        let again = parse(
+            json!({"t": "ready", "me": {"id": USER, "name": "me", "role": "member"},
+            "server": {"id": SERVER, "name": "S"}, "channels": channels, "dms": dms}),
+        );
+        let start = std::time::Instant::now();
+        for _ in 0..5 {
+            state.apply(&again);
+        }
+        let readies = start.elapsed();
+        assert!(state.log("d9999").is_some() && state.log("c1999").is_some());
+        assert!(
+            purges < Duration::from_secs(1) && readies < Duration::from_secs(1),
+            "20 purges took {purges:?}, 5 readies {readies:?}"
+        );
+    }
+
+    #[test]
+    fn a_ready_cannot_list_a_channel_or_a_conversation_twice() {
+        let Frame::Ready(ready) = parse(json!({"t": "ready",
+            "me": {"id": USER, "name": "me", "role": "member"},
+            "server": {"id": SERVER, "name": "S"},
+            "channels": [{"id": "c0", "name": "one", "kind": "text"},
+                         {"id": "c0", "name": "two", "kind": "voice"}],
+            "dms": [{"channel": "d0", "peer": USER}, {"channel": "d0", "peer": SERVER}]}))
+        else {
+            unreachable!()
+        };
+        let mut state = State::new(*ready.clone());
+        let check = |state: &State| {
+            assert_eq!(state.channels.len(), 1);
+            assert_eq!(state.channels[0].name, "one");
+            assert_eq!(state.dms.len(), 1);
+            assert_eq!(state.dms[0].peer, USER);
+        };
+        check(&state);
+        state.apply(&Frame::Ready(ready));
+        check(&state);
+    }
+
+    pub const MSG: &str = "msg0000000000000001";
+
+    /// A message `author` signed in channel `c` on server `server`.
+    pub fn signed(server: &Identity, author: &Identity, ts: i64, content: &str) -> Value {
+        let sig = author.sign(&schatter_proto::message_payload(
+            server.id(),
+            "c",
+            MSG,
+            ts,
+            content,
+        ));
+        json!({"seq": 1, "id": MSG, "channel": "c", "author": author.id(),
+               "content": content, "ts": ts, "at": ts, "sig": sig})
+    }
+
+    /// A server whose key is `key`, with a channel `c`, that logs in and
+    /// then says `frames`.
+    pub async fn saying(key: Identity, frames: Vec<Value>) -> Options {
+        server(move |mut ws| async move {
+            let hello = hear(&mut ws).await;
+            let nonce = "ab".repeat(32);
+            let proof =
+                schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+            say(
+                &mut ws,
+                json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                       "sig": key.sign(&proof)}),
+            )
+            .await;
+            let auth = hear(&mut ws).await;
+            let user = auth["user"].as_str().unwrap().to_owned();
+            let mut ready = ready(key.id(), &user);
+            ready["channels"] = json!([{"id": "c", "name": "c", "kind": "text"}]);
+            say(&mut ws, ready).await;
+            for frame in frames {
+                say(&mut ws, frame).await;
+            }
+            park(ws).await;
+        })
+        .await
+    }
+
+    /// Verify 03 showed an unsigned `deleted` and a `purged` take a signed
+    /// message away. They still do (a server can withhold a message
+    /// anyway), but the log says whether the removal was signed.
+    #[tokio::test]
+    async fn a_removal_says_whether_it_was_signed() {
+        let key = me();
+        let author = me();
+        let message = signed(&key, &author, 5, "still here");
+        let forged = key.sign(&schatter_proto::delete_payload(key.id(), "c", MSG, 6));
+        let honest = author.sign(&schatter_proto::delete_payload(key.id(), "c", MSG, 7));
+        let author_id = author.id().to_owned();
+        let history = json!({"t": "history", "channel": "c", "more": false, "messages": [message]});
+        let options = saying(
+            key,
+            vec![
+                history.clone(),
+                json!({"t": "deleted", "channel": "c", "id": MSG, "by": author_id, "ts": 6,
+                       "sig": forged}),
+                history.clone(),
+                json!({"t": "purged", "user": author_id, "since_seq": 0}),
+                history,
+                json!({"t": "deleted", "channel": "c", "id": MSG, "by": author_id, "ts": 7,
+                       "sig": honest}),
+            ],
+        )
+        .await;
+        let (mut session, ready) = connect(&options).await.unwrap();
+        let mut state = State::new(ready);
+        let mut removed = Vec::new();
+        for _ in 0..6 {
+            let Event::Frame(frame) = next(&mut session).await else {
+                panic!("not a frame")
+            };
+            state.apply(&frame);
+            let log = state.log("c").unwrap();
+            removed.push((log.messages.len(), log.removed.last().map(|r| r.signed)));
+        }
+        assert_eq!(
+            removed,
+            [
+                (1, None),
+                (0, Some(false)),
+                (1, Some(false)),
+                (0, Some(false)),
+                (1, Some(false)),
+                (0, Some(true)),
+            ]
+        );
+        let log = state.log("c").unwrap();
+        assert!(
+            log.removed
+                .iter()
+                .all(|r| r.id == MSG && r.author == author_id)
+        );
+        assert_eq!(log.removed[1].by, None, "a purge names nobody");
+    }
+
+    /// R10-6: the microphone has filled the call's queue when an offer
+    /// comes. The offer is lost, so the call is over, and says so.
+    #[tokio::test]
+    async fn an_offer_lost_to_a_full_queue_ends_the_call() {
+        let options = server(|mut ws| async move {
+            handshake(&mut ws, &me()).await;
+            assert_eq!(hear(&mut ws).await["t"], "voice_join");
+            park(ws).await;
+        })
+        .await;
+        let (session, _) = connect(&options).await.unwrap();
+        let mut call = Call::join(&session.handle(), "v").await.unwrap();
+        // The call's task has not run since it began (one thread, nothing
+        // awaited): what is sent now waits in its queue.
+        for _ in 0..600 {
+            call.send_voice(b"frame", 960);
+        }
+        let offer = Frame::VoiceOffer {
+            sdp: "v=0\r\n".into(),
+            screen: None,
+        };
+        assert!(call.signal(&offer));
+        let closed = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match call.next().await {
+                    Some(VoiceEvent::Closed(why)) => break why,
+                    Some(_) => {}
+                    None => panic!("the call ended without saying so"),
+                }
+            }
+        })
+        .await
+        .expect("the call went on without the offer");
+        assert_eq!(closed, "overrun");
+    }
+
+    /// R10-5: the server stops reading, so the call's task waits to hand
+    /// on its answer to an offer; meanwhile the microphone fills the call's
+    /// queue. Leaving must not wait for a place in it.
+    #[tokio::test]
+    async fn leaving_a_call_that_is_stuck_ends() {
+        use str0m::change::SdpOffer;
+        use str0m::media::{Direction, MediaKind};
+        use str0m::{Candidate, Rtc};
+        str0m::crypto::from_feature_flags().install_process_default();
+        let mut options = server(|mut ws| async move {
+            handshake(&mut ws, &me()).await;
+            let join = hear(&mut ws).await;
+            assert_eq!(join["t"], "voice_join");
+            let mut rtc = Rtc::builder()
+                .set_ice_lite(true)
+                .set_rtp_mode(true)
+                .clear_codecs()
+                .enable_opus(true, false)
+                .build(std::time::Instant::now());
+            rtc.add_local_candidate(
+                Candidate::host("127.0.0.1:50000".parse().unwrap(), "udp").unwrap(),
+            );
+            let offer = SdpOffer::from_sdp_string(join["sdp"].as_str().unwrap()).unwrap();
+            let answer = rtc.sdp_api().accept_offer(offer).unwrap();
+            let mut change = rtc.sdp_api();
+            change.add_media(
+                MediaKind::Audio,
+                Direction::SendOnly,
+                Some("ab".repeat(32)),
+                None,
+                None,
+            );
+            let (offer, _pending) = change.apply().unwrap();
+            say(
+                &mut ws,
+                json!({"t": "voice_answer", "sdp": answer.to_sdp_string()}),
+            )
+            .await;
+            say(
+                &mut ws,
+                json!({"t": "voice_offer", "sdp": offer.to_sdp_string()}),
+            )
+            .await;
+            // Reads nothing more, for longer than the test takes.
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            drop(ws);
+        })
+        .await;
+        options.timeouts.idle = Duration::from_secs(60);
+        options.timeouts.ping = Duration::from_secs(60);
+        let (mut session, _) = connect(&options).await.unwrap();
+        let handle = session.handle();
+        let call = Call::join(&handle, "v").await.unwrap();
+        let mut signalling = Vec::new();
+        for _ in 0..2 {
+            match next(&mut session).await {
+                Event::Frame(frame) => signalling.push(frame),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(call.signal(&signalling[0]));
+        // Fill the connection to a server that reads nothing.
+        let filler = handle.clone();
+        tokio::spawn(async move {
+            for n in 0..2000 {
+                let request = Request::Send {
+                    channel: "c".into(),
+                    id: format!("msg{n:017}"),
+                    ts: 0,
+                    content: "x".repeat(64 * 1024),
+                    meta: None,
+                    sig: String::new(),
+                };
+                if filler.request(request).await.is_err() {
+                    break;
+                }
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        // The offer is taken, and its answer waits for the connection.
+        assert!(call.signal(&signalling[1]));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        for _ in 0..600 {
+            call.send_voice(b"frame", 960);
+        }
+        let start = std::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(10), call.leave())
+            .await
+            .expect("leaving hung");
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    /// R10-7: a signed ephemeral message, passed on again 15 s later
+    /// with 10 s to be shown, is still fresh; but its time is up, and it
+    /// is not taken twice.
+    #[tokio::test]
+    async fn an_ephemeral_message_passed_on_again_is_not_shown_again() {
+        use schatter_core::ephemeral::{self, Seen};
+        let key = me();
+        let author = me();
+        let now_ms = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as i64
+        };
+        let ts = now_ms() - 15_000;
+        let id = "eph0000000000000001";
+        let sig = author.sign(&schatter_proto::ephemeral_payload(
+            key.id(),
+            "c",
+            id,
+            ts,
+            10,
+            "",
+            "hi",
+        ));
+        let eph = json!({"t": "eph", "e": {"id": id, "channel": "c", "author": author.id(),
+            "ts": ts, "ttl": 10, "content": "hi", "sig": sig, "at": ts}});
+        let options = saying(key, vec![eph.clone(), eph]).await;
+        let (mut session, _) = connect(&options).await.unwrap();
+        let mut seen = Seen::new();
+        let mut taken = Vec::new();
+        for _ in 0..2 {
+            let Event::Frame(Frame::Eph { e }) = next(&mut session).await else {
+                panic!("not passed on")
+            };
+            let now = now_ms();
+            taken.push((ephemeral::until(&e, now) > now, seen.first(&e, now)));
+        }
+        assert_eq!(taken, [(false, true), (false, false)]);
+    }
+
+    /// Verify 03, R10-9: the author edits twice; the server sends the
+    /// second edit, then the first again.
+    #[tokio::test]
+    async fn an_older_edit_does_not_replace_a_newer_one() {
+        let key = me();
+        let author = me();
+        let message = signed(&key, &author, 5, "original");
+        let edit = |ts: i64, content: &str| {
+            let sig = author.sign(&schatter_proto::edit_payload(
+                key.id(),
+                "c",
+                MSG,
+                ts,
+                "",
+                content,
+            ));
+            json!({"t": "edited", "channel": "c", "id": MSG, "content": content,
+                   "edit": {"ts": ts, "sig": sig}})
+        };
+        let frames = vec![
+            json!({"t": "history", "channel": "c", "more": false, "messages": [message]}),
+            edit(20, "second"),
+            // The first edit again, after the second.
+            edit(10, "first"),
+        ];
+        let options = saying(key, frames).await;
+        let (mut session, ready) = connect(&options).await.unwrap();
+        let mut state = State::new(ready);
+        for _ in 0..3 {
+            let Event::Frame(frame) = next(&mut session).await else {
+                panic!("not a frame")
+            };
+            state.apply(&frame);
+        }
+        let m = &state.log("c").unwrap().messages[0];
+        assert_eq!(
+            (m.content.as_str(), m.verified),
+            ("second", true),
+            "an older edit, replayed, replaced the newer one and shows as verified"
+        );
+    }
+}
