@@ -5,7 +5,7 @@ import { Inbox } from './inbox.svelte';
 import type { InboxEntry } from './inbox';
 import { t, tn } from './i18n.svelte';
 import { plainText } from './markup';
-import { MAX_NAME_LEN, desktopOffer, limitOf, nameProblem, shouldNotice, type ChannelKind, type DesktopKey, type DesktopWord, type Ephemeral, type Message } from './protocol';
+import { MAX_NAME_LEN, desktopOffer, limitOf, nameProblem, newerVersion, shouldNotice, type ChannelKind, type DesktopKey, type DesktopWord, type Ephemeral, type Message } from './protocol';
 import { ServerConn, type ConnHooks, type Poke, type ReactionToMine } from './server.svelte';
 import { LocalSounds } from './sounds.svelte';
 import { Settings } from './settings.svelte';
@@ -50,6 +50,17 @@ const UPDATE_CHECK_MS = 5 * 60 * 1000;
 function originBase(): string | null {
   if (location.protocol !== 'http:' && location.protocol !== 'https:') return null;
   return location.origin;
+}
+
+/** A newer version of the app on a server: `server` is its host, `self` whether the app can load and install it itself. */
+export interface AppOffer {
+  version: string;
+  href: string;
+  sha256: string;
+  size: number;
+  server: string;
+  base: string;
+  self: boolean;
 }
 
 export class App {
@@ -227,18 +238,50 @@ export class App {
   /** Saved global keys that the desktop could not register (another program holds them). */
   desktopKeysRefused = $state<DesktopKey[]>([]);
 
-  /** The app only: a newer version some connected server hands out, not yet noticed. */
-  get desktopNotice(): { version: string; href: string; server: string; base: string } | null {
-    const mine = typeof window !== 'undefined' ? window.schatterDesktop?.version : undefined;
-    if (!mine) return null;
+  /** The app only: the newer versions the connected servers hand out, in the order of the servers. */
+  private appOffers(): AppOffer[] {
+    const desktop = typeof window !== 'undefined' ? window.schatterDesktop : undefined;
+    if (!desktop?.version) return [];
+    const offers: AppOffer[] = [];
     for (const s of this.servers) {
       const o = s.info && desktopOffer(s.info, s.base);
-      if (o && shouldNotice(o.version, mine, this.settings.data.desktopNoticed[s.base] ?? '')) {
-        // The host, not the name: a server chooses its own name.
-        return { version: o.version, href: o.href, server: new URL(s.base).host, base: s.base };
-      }
+      if (!o || !newerVersion(o.version, desktop.version)) continue;
+      // The host, not the name: a server chooses its own name. The app loads a package only over HTTPS.
+      offers.push({ ...o, server: new URL(s.base).host, base: s.base, self: desktop.canUpdate === true && o.href.startsWith('https:') });
     }
-    return null;
+    return offers;
+  }
+
+  /** The app only: a newer version some connected server hands out, not yet noticed. */
+  get desktopNotice(): AppOffer | null {
+    const mine = window.schatterDesktop?.version ?? '';
+    return this.appOffers().find((o) => shouldNotice(o.version, mine, this.settings.data.desktopNoticed[o.base] ?? '')) ?? null;
+  }
+
+  /** The app only: the newest version on offer, noticed or not. */
+  get appOffer(): AppOffer | null {
+    return this.appOffers().reduce<AppOffer | null>((best, o) => (best && !newerVersion(o.version, best.version) ? best : o), null);
+  }
+
+  /** The app only: the version it is loading, or has loaded, to replace itself with. `putOff`: its notice is closed. */
+  appUpdate = $state<{ version: string; server: string; href: string; state: 'loading' | 'ready' | 'failed'; part: number; putOff: boolean } | null>(null);
+
+  /** Loads the offered version. Only ever called from a click: the app replaces itself on the user's word alone. */
+  async loadAppUpdate(o: AppOffer): Promise<void> {
+    const desktop = window.schatterDesktop;
+    if (!desktop?.update || !o.self || this.appUpdate?.state === 'loading' || this.appUpdate?.state === 'ready') return;
+    const mine = { version: o.version, server: o.server, href: o.href, part: 0, putOff: false };
+    this.appUpdate = { ...mine, state: 'loading' };
+    const r = await desktop.update({ url: o.href, sha256: o.sha256, size: o.size, version: o.version }).catch(() => 'failed');
+    // Also when its notice was closed meanwhile: the question about the restart is asked.
+    this.appUpdate = { ...mine, part: 100, state: r === 'ready' ? 'ready' : 'failed' };
+  }
+
+  /** Installs what was loaded and starts the app again; the user said yes to that. */
+  async restartToUpdate(): Promise<void> {
+    if (this.appUpdate?.state !== 'ready') return;
+    const ok = await window.schatterDesktop?.restartToUpdate?.().catch(() => false);
+    if (!ok && this.appUpdate) this.appUpdate = { ...this.appUpdate, state: 'failed', putOff: false };
   }
 
   noticed(base: string, version: string): void {
@@ -289,6 +332,9 @@ export class App {
       });
     });
     void this.applyDesktopKeys(this.settings.data.desktopKeys);
+    desktop.onUpdateProgress?.((part) => {
+      if (this.appUpdate?.state === 'loading' && Number.isFinite(part)) this.appUpdate.part = Math.min(100, Math.max(0, Math.round(part)));
+    });
     desktop.onOpen((o) => {
       const conn = this.servers.find((s) => s.base === o.server);
       if (!conn) return;

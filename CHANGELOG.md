@@ -3,6 +3,15 @@
 The version number belongs to the desktop app. The web client is served by
 the server and gets the same changes as soon as the server is updated.
 
+## Unreleased
+
+**Desktop app**
+- The app can update itself. When a server offers a newer version, the
+  notice has an Update button: the app loads the package, checks it, and
+  asks before it restarts. On Windows and for an AppImage on Linux; also
+  under Settings, About. Versions before this one still need the download
+  once.
+
 ## 0.1.10 (2026-12-01)
 
 **Cases**

@@ -99,14 +99,38 @@
   </div>
 {/if}
 
-{#if app.desktopNotice}
+{#if app.appUpdate && !app.appUpdate.putOff}
+  {@const u = app.appUpdate}
+  <p class="update" role="status" data-testid="app-update">
+    {#if u.state === 'loading'}
+      <span>{t('sidebar.app.updateLoading', { version: u.version, server: u.server, part: u.part })}</span>
+      <button class="btn" onclick={() => (u.putOff = true)}>{t('sidebar.dismiss')}</button>
+    {:else if u.state === 'ready'}
+      <span>{t('sidebar.app.updateLoaded', { version: u.version })}</span>
+      <button class="btn primary" data-testid="app-update-restart" onclick={() => app.restartToUpdate()}>{t('sidebar.app.restart')}</button>
+      <button class="btn" onclick={() => (u.putOff = true)}>{t('sidebar.app.later')}</button>
+    {:else}
+      <span>
+        <T k="sidebar.app.updateFailed" params={{ version: u.version, server: u.server }}>
+          {#snippet link(words: string)}<a href={u.href} target="_blank" rel="noopener">{words}</a>{/snippet}
+        </T>
+      </span>
+      <button class="btn" onclick={() => (app.appUpdate = null)}>{t('sidebar.dismiss')}</button>
+    {/if}
+  </p>
+{:else if app.desktopNotice && !app.appUpdate}
   {@const n = app.desktopNotice}
   <p class="update" role="status" data-testid="desktop-notice">
-    <span>
-      <T k="sidebar.app.desktopNotice" params={{ version: n.version, server: n.server }}>
-        {#snippet link(words: string)}<a href={n.href} target="_blank" rel="noopener" onclick={() => app.noticed(n.base, n.version)}>{words}</a>{/snippet}
-      </T>
-    </span>
+    {#if n.self}
+      <span>{t('sidebar.app.updateOffer', { version: n.version, server: n.server })}</span>
+      <button class="btn primary" data-testid="app-update-load" onclick={() => app.loadAppUpdate(n)}>{t('sidebar.app.update')}</button>
+    {:else}
+      <span>
+        <T k="sidebar.app.desktopNotice" params={{ version: n.version, server: n.server }}>
+          {#snippet link(words: string)}<a href={n.href} target="_blank" rel="noopener" onclick={() => app.noticed(n.base, n.version)}>{words}</a>{/snippet}
+        </T>
+      </span>
+    {/if}
     <button class="btn" onclick={() => app.noticed(n.base, n.version)}>{t('sidebar.dismiss')}</button>
   </p>
 {/if}

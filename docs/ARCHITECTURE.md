@@ -591,7 +591,21 @@ name. In the browser a server can only touch its own page; the app holds the
 user's identity key for every server. So the browser client offers the
 download only from the server whose page it was loaded from, the app's notice
 ("Version x of the app is available from <host>") names the host of the
-server that offers the version (never the name the server gives itself), and the app never downloads or installs by itself.
+server that offers the version (never the name the server gives itself), and the app never downloads or installs by itself:
+only when the user presses "Update" in that notice (or in the settings) does it load the
+package, and it asks again before it restarts into it. What a server says about its package
+reaches the main process through the page and is checked there once more: HTTPS only, the path
+exactly `/desktop/<the name of this system's package of that version>`, a version above the
+app's own (never back), a hash of 64 hex digits, a size of at most 1 GiB. No redirect is
+followed; the download ends when the sender is silent for 30 seconds, after 30 minutes, or at
+the first byte beyond the size it named, and a file whose size or SHA-256 differs is removed.
+The hash is taken again right before the package is run. On Windows the installer then runs
+without its windows and starts the app; on Linux the new AppImage is renamed over the running
+one (same directory; it takes the new version's name if the old one still had its release
+name) and started. A copy that cannot replace itself (not an AppImage, a directory it may not
+write to, a server without HTTPS) shows the link to the download as before. The hash proves
+the download arrived whole, not that the package is honest: it comes from the same server
+(known gap 18).
 The native client does the same with `native`: the link opens in the
 browser. A `desktop` field
 with a foreign or malformed `url`, or a version that is not `n.n.n`, is
@@ -603,7 +617,8 @@ ignored. The Windows installer is unsigned until there is a certificate.
 files from `app://schatter/` (with the server's CSP) and runs the page with
 `nodeIntegration` off, `contextIsolation` on and the sandbox on. The page's
 only way out is `window.schatterDesktop`: `version`, `setVoiceState`,
-`setUnread`, `setKeys`, `setWords`, `notify`, `flash`, `onKey`, `onOpen`. Main treats every
+`setUnread`, `setKeys`, `setWords`, `notify`, `flash`, `onKey`, `onOpen`, and for the app updating
+itself `canUpdate`, `update`, `restartToUpdate`, `onUpdateProgress`. Main treats every
 argument as untrusted: states and keys are checked against fixed sets, text is
 cut short, and only `app://schatter` gets the microphone, screen capture,
 notification, full screen and clipboard-write permissions. Other links open
@@ -1433,7 +1448,13 @@ and are smaller, or would need a change of design:
     whatever the base images and the package manager are that day (no
     digests, no pinned pnpm), and releases are not signed; `SHA256SUMS`
     lies next to what it sums, so it shows a broken download and not a
-    replaced one. A certificate given with `--tls-cert` is read once. With
+    replaced one. The desktop app installs a package on its user's word
+    from any server it is connected to, checked only against the hash that
+    same server gave: a server someone joined can hand them a program that
+    then holds their identity for every server, if they press "Update" on
+    the notice that names its host. A release key the app knows, and a
+    signature the server passes on, would close it. A certificate given
+    with `--tls-cert` is read once. With
     `--domain`, the handshake by which the certificate authority checks the
     domain is answered by the ACME library, which also takes TLS 1.2 there;
     it carries a certificate made for the check and nothing else.
