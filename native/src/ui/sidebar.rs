@@ -652,13 +652,7 @@ impl Client {
                     });
                 })
                 // As the key for it does (`ui.rs`).
-                .on_press(|s: &mut Client| {
-                    if s.voice.channel.is_some() {
-                        s.want_share = !s.voice.sharing;
-                        s.send(Cmd::ShareOptions(s.share_options()));
-                        s.send(Cmd::Share(s.want_share));
-                    }
-                }),
+                .on_press(|s: &mut Client| s.toggle_share()),
             )
             .child(
                 parts::icon_btn("leave", "hangup", false, th)

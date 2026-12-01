@@ -14,6 +14,8 @@ export default {
   'native.share.what': 'Was gezeigt wird',
   'native.share.pointer': 'Den Mauszeiger im Bild zeigen',
   'native.share.sound': 'Auch den Ton des Bildschirms teilen',
+  'native.share.gone':
+    'Was zum Teilen gewählt war, ist nicht mehr da. Wähle neu: Rechtsklick auf „Bildschirm teilen“.',
   'native.share.choose': 'Rechtsklick: was gezeigt wird',
   'native.tray.keep': 'Schließen des Fensters lässt Schatter im Infobereich weiterlaufen',
   'native.share.screen': 'Der ganze Bildschirm',

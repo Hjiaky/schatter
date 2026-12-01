@@ -548,6 +548,9 @@ pub struct Client {
     gate: schatter_gate::Settings,
     talk_held: bool,
     want_share: bool,
+    /// The window chosen to share, for this run only: a window's id names
+    /// another window once its program has started again.
+    share_window: Option<String>,
     levels: HashMap<String, f32>,
     /// Who is in the voice channel this client is in, and whose screen is
     /// shared there, as last seen: to play a tone for what changes.
@@ -724,6 +727,7 @@ impl Client {
             gate: start.gate,
             talk_held: false,
             want_share: false,
+            share_window: None,
             levels: HashMap::new(),
             heard: HashSet::new(),
             watching: Vec::new(),
@@ -1841,6 +1845,43 @@ impl Client {
         }
     }
 
+    /// What a share shows, if it is there to be shown: the window chosen in
+    /// this run, or what the settings keep.
+    fn share_target(&self) -> Option<String> {
+        let there: Vec<String> = schatter_video::capture::targets()
+            .iter()
+            .map(|t| t.key())
+            .collect();
+        share_target_of(
+            self.share_window.as_deref(),
+            &self.prefs.share_target,
+            &there,
+        )
+    }
+
+    /// Starts or stops sharing, as the Share button and Ctrl+S do. What was
+    /// chosen and is not there any more is not shared, nor anything in its
+    /// place: the person is asked to choose again.
+    fn toggle_share(&mut self) {
+        if self.voice.channel.is_none() {
+            return;
+        }
+        if !self.voice.sharing {
+            let Some(target) = self.share_target() else {
+                self.trace(|| "share target gone".into());
+                self.say_notice(t("native.share.gone"));
+                return;
+            };
+            let mut options = self.share_options();
+            options.target = target;
+            self.want_share = true;
+            self.send(Cmd::ShareOptions(options));
+        } else {
+            self.want_share = false;
+        }
+        self.send(Cmd::Share(self.want_share));
+    }
+
     /// How a share is made, as the settings say.
     fn share_options(&self) -> crate::net::ShareOptions {
         let p = &self.prefs;
@@ -1852,7 +1893,10 @@ impl Client {
             _ => (1920, 1080),
         };
         crate::net::ShareOptions {
-            target: p.share_target.clone(),
+            target: self
+                .share_window
+                .clone()
+                .unwrap_or_else(|| p.share_target.clone()),
             pointer: p.share_pointer,
             fps: if motion {
                 p.screen_game_fps
@@ -2276,6 +2320,24 @@ fn touches(frame: &Frame, selected: Option<&str>) -> bool {
 /// At most `max` characters of what a server sent, for showing: the
 /// server's own limits are far below these, and a server that ignores them
 /// does not get to fill the window.
+/// The key of what a share shows: the window chosen in this run, else what
+/// the settings keep, if it is among `there` (the keys of what can be shared
+/// now). The whole screen and the desktop's own choice are always there; a
+/// window kept from an earlier run is not (its id may name another window
+/// now), nor is a monitor that was unplugged.
+fn share_target_of(window: Option<&str>, saved: &str, there: &[String]) -> Option<String> {
+    let key = match window {
+        Some(window) => window,
+        None if saved.starts_with("window:") => return None,
+        None => saved,
+    };
+    if key.is_empty() || key == "screen" || key == "portal" || there.iter().any(|t| t == key) {
+        Some(key.to_string())
+    } else {
+        None
+    }
+}
+
 pub fn cut(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((at, _)) => format!("{}…", &text[..at]),
@@ -2516,13 +2578,7 @@ impl Client {
                         self.trace(|| format!("ephemeral {}", self.eph));
                     }
                 }
-                ('s', true) => {
-                    if self.voice.channel.is_some() {
-                        self.want_share = !self.voice.sharing;
-                        self.send(Cmd::ShareOptions(self.share_options()));
-                        self.send(Cmd::Share(self.want_share));
-                    }
-                }
+                ('s', true) => self.toggle_share(),
                 ('w', true) => self.toggle_watch(None),
                 (',', _) => {
                     let dialog = settings::SettingsDialog::new(self);
@@ -2735,6 +2791,38 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // fix-09: R13-2, a share target that is gone is asked for again.
+    #[test]
+    fn a_share_target_that_is_gone_is_not_shared_nor_anything_in_its_place() {
+        let there: Vec<String> = ["screen", "monitor:1", "monitor:2", "window:7"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let one: Vec<String> = vec!["screen".into()];
+        assert_eq!(
+            share_target_of(None, "screen", &one).as_deref(),
+            Some("screen")
+        );
+        assert_eq!(
+            share_target_of(None, "portal", &one).as_deref(),
+            Some("portal")
+        );
+        assert_eq!(
+            share_target_of(None, "monitor:2", &there).as_deref(),
+            Some("monitor:2")
+        );
+        // A monitor unplugged since.
+        assert_eq!(share_target_of(None, "monitor:2", &one), None);
+        // A window chosen in this run, there, and gone.
+        assert_eq!(
+            share_target_of(Some("window:7"), "screen", &there).as_deref(),
+            Some("window:7")
+        );
+        assert_eq!(share_target_of(Some("window:7"), "screen", &one), None);
+        // A window kept from an earlier run, even one whose id is taken now.
+        assert_eq!(share_target_of(None, "window:7", &there), None);
+    }
 
     #[test]
     fn a_poke_is_one_line_of_a_length_with_nothing_that_turns_it_around() {

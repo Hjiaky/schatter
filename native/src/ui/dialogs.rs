@@ -1065,12 +1065,19 @@ impl Client {
                 Target::Window { title, .. } => title.clone(),
                 Target::Portal => t("native.share.portal"),
             };
-            let chosen = p.share_target == value;
+            let chosen = self.share_window.as_deref().unwrap_or(&p.share_target) == value;
             targets_list = targets_list.child(
                 parts::check(format!("set-target-{value}"), cut(&label, 60), chosen, th).on_press(
                     move |this: &mut Client| {
-                        this.prefs.share_target = value.clone();
-                        this.save_prefs();
+                        // A window is kept for this run only: its id names
+                        // another window once its program starts again.
+                        if value.starts_with("window:") {
+                            this.share_window = Some(value.clone());
+                        } else {
+                            this.share_window = None;
+                            this.prefs.share_target = value.clone();
+                            this.save_prefs();
+                        }
                         this.trace(|| format!("share target {value}"));
                     },
                 ),
