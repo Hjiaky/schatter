@@ -11,7 +11,7 @@
     "dist": "node build.mjs"
   },
   "devDependencies": {
-    "electron": "^44.0.0",
+    "electron": "^44.11.6",
     "electron-builder": "^26.18.0"
   },
   "build": {
@@ -32,6 +32,14 @@
     "win": {
       "target": "nsis",
       "artifactName": "Schatter-${version}-setup.${ext}"
+    },
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "onlyLoadAppFromAsar": true,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "grantFileProtocolExtraPrivileges": false
     },
     "publish": null,
     "icon": "icons/app.png"
