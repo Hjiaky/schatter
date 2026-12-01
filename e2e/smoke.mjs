@@ -767,7 +767,14 @@ try {
   await toDms(olivia);
   if ((await olivia.locator('[data-testid="channel-general"]').count()) !== 0) throw new Error('the direct messages show channels');
   await olivia.getByTestId('dm-badge').filter({ hasText: '1' }).waitFor();
-  await olivia.getByTestId(`dm-${gusId}`).click();
+  // Whom to write to is chosen in the direct messages themselves, without going back to a server.
+  await olivia.getByTestId('dm-new').click();
+  await olivia.getByTestId('dm-new-search').fill('zzz');
+  await olivia.getByTestId('dm-new-none').waitFor();
+  await olivia.getByTestId('dm-new-search').fill('gu');
+  if ((await olivia.getByTestId(`dm-new-${meiId}`).count()) !== 0) throw new Error('the search for someone to write to leaves in who does not match');
+  await olivia.getByTestId(`dm-new-${gusId}`).click();
+  await olivia.getByTestId('channel-title').filter({ hasText: 'Gus' }).waitFor();
   await messageRow(olivia, 'Psst, only for you.').waitFor();
   await waitFor('the direct message to verify', async () =>
     (await messageRow(olivia, 'Psst, only for you.').getAttribute('data-verified')) === 'true');
@@ -1319,9 +1326,15 @@ try {
   }
   step('the Games button lists the games; Schrottdrift starts once as many sit as it was invited for, and a turn ends alike everywhere');
 
+  // One click with the mouse opens what is written there and joins nothing. Two join, and so does a key.
   await olivia.getByTestId('channel-Lounge').click();
+  await olivia.getByTestId('channel-title').filter({ hasText: 'Lounge' }).waitFor();
+  await olivia.waitForTimeout(600);
+  if (await olivia.evaluate(() => window.__schatter.voice.status) !== 'idle') throw new Error('a single click joined a voice channel');
+  await olivia.getByTestId('channel-Lounge').dblclick();
   await connected(olivia);
-  await gus.getByTestId('channel-Lounge').click();
+  await olivia.getByTestId('channel-general').click();
+  await gus.getByTestId('channel-Lounge').press('Enter');
   await connected(gus);
   await hears(olivia, gusId);
   await hears(gus, oliviaId);
@@ -1906,7 +1919,7 @@ try {
   if (gusVoice !== 'idle' || (await olivia.getByTestId(`voice-user-${gusId}`).count()) > 0) {
     throw new Error(`disconnected from voice by a moderator, but voice is ${gusVoice}`);
   }
-  await gus.getByTestId('channel-Lounge').click();
+  await gus.getByTestId('channel-Lounge').press('Enter');
   await connected(gus);
   await olivia.getByTestId(`voice-user-${gusId}`).waitFor();
   step('a moderator disconnects someone from voice; they stay out until they join again');
@@ -2193,7 +2206,7 @@ try {
   }, [...tone('Slow.wav', 1).buffer]);
   if (leftLoading.loading !== 'mine:slow') throw new Error(`the sound did not start to load: ${JSON.stringify(leftLoading)}`);
   if (leftLoading.later !== null) throw new Error(`voice was left while a sound loaded, and it still counts as playing: ${JSON.stringify(leftLoading)}`);
-  await olivia.getByTestId('channel-Lounge').click();
+  await olivia.getByTestId('channel-Lounge').press('Enter');
   await connected(olivia);
   await olivia.getByTestId('open-soundboard').waitFor();
   if (await olivia.locator('[data-testid="open-soundboard"].sharing').count()) throw new Error('back in voice, the soundboard shows a sound as playing');
@@ -2238,7 +2251,7 @@ try {
     // Voice waits for a server connection that broke for as long as that connection keeps
     // trying. One that gives up (here: the server is not the one this browser remembers) ends
     // the wait. The socket is closed from inside the page; there is no other way to drop it.
-    await nell.getByTestId('channel-Lounge').click();
+    await nell.getByTestId('channel-Lounge').press('Enter');
     await connected(nell);
     await nell.evaluate(() => {
       const conn = window.__schatter.voice.conn;

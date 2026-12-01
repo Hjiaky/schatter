@@ -15,6 +15,15 @@ the server and gets the same changes as soon as the server is updated.
   A game with a channel starts once as many sit down as it was invited
   for.
 
+**Voice**
+- A voice channel is joined with a double click; a single click opens
+  its chat. A tap or the Enter key joins as before.
+- A tone when you switch your microphone or the sound off or on.
+
+**Direct messages**
+- A plus in the direct messages picks whom to write to, without going
+  back to a server.
+
 ## 0.1.7 (2026-11-30)
 
 **Voice**
