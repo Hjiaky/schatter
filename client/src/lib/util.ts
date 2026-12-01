@@ -1,4 +1,5 @@
 import { dateFormat, formatNumber, t } from './i18n.svelte';
+import { CARD_WIDE, cardCut, fitsCard } from './look';
 import { nameProblem } from './protocol';
 
 /** One place after the point, or after the comma where the language writes one. */
@@ -235,6 +236,65 @@ export async function preparePicture(
       reader.onload = () => done(String(reader.result));
       reader.onerror = () => fail(new Error(t('core.picture.notRead')));
       reader.readAsDataURL(blob);
+    });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/**
+ * Turns a chosen file into the picture behind a card, as a `data:` URL: a wide band, at least
+ * twice and at most four times as wide as high, within `maxW` by `maxH` pixels and `maxBytes`.
+ * PNG and JPEG are cut about their middle as far as the shape asks, and made smaller until
+ * they fit. A GIF is sent as it is, as with `preparePicture`, so it has to fit by itself.
+ */
+export async function prepareCard(file: File, maxBytes: number, maxW: number, maxH: number): Promise<string> {
+  if (!['image/png', 'image/jpeg', 'image/gif'].includes(file.type)) {
+    throw new Error(t('core.picture.type'));
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode().catch(() => {
+      throw new Error(t('core.picture.unreadableFile'));
+    });
+    const { naturalWidth: w, naturalHeight: h } = img;
+    let blob: Blob | null = null;
+    if (file.type === 'image/gif') {
+      if (!fitsCard(w, h, maxW, maxH)) throw new Error(t('core.card.gifShape', { width: maxW, height: maxH }));
+      blob = file;
+    } else {
+      // Smaller, and at last as a JPEG, until it is no heavier than the server takes.
+      const tries: [wide: number, type: string, quality: number][] = [
+        [CARD_WIDE, file.type, 0.9],
+        [640, file.type, 0.85],
+        [CARD_WIDE, 'image/jpeg', 0.85],
+        [640, 'image/jpeg', 0.8],
+        [480, 'image/jpeg', 0.7],
+      ];
+      for (const [wide, type, quality] of tries) {
+        const cut = cardCut(w, h, maxW, maxH, wide);
+        if (!cut) throw new Error(t('core.card.shape'));
+        const canvas = document.createElement('canvas');
+        canvas.width = cut.dw;
+        canvas.height = cut.dh;
+        canvas.getContext('2d')?.drawImage(img, cut.sx, cut.sy, cut.sw, cut.sh, 0, 0, cut.dw, cut.dh);
+        const made = await new Promise<Blob | null>((done) => canvas.toBlob(done, type, quality));
+        if (!made) throw new Error(t('core.picture.notPrepared'));
+        blob = made;
+        if (made.size <= maxBytes) break;
+      }
+    }
+    if (!blob || blob.size > maxBytes) {
+      throw new Error(t('core.picture.tooLarge', { size: Math.floor(maxBytes / 1024) }));
+    }
+    const ready = blob;
+    return await new Promise<string>((done, fail) => {
+      const reader = new FileReader();
+      reader.onload = () => done(String(reader.result));
+      reader.onerror = () => fail(new Error(t('core.picture.notRead')));
+      reader.readAsDataURL(ready);
     });
   } finally {
     URL.revokeObjectURL(url);

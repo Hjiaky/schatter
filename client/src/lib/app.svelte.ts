@@ -9,7 +9,7 @@ import { MAX_NAME_LEN, desktopOffer, limitOf, nameProblem, shouldNotice, type Ch
 import { ServerConn, type ConnHooks, type Poke, type ReactionToMine } from './server.svelte';
 import { LocalSounds } from './sounds.svelte';
 import { Settings } from './settings.svelte';
-import { cleanName, loadJson, parseHashParams, parseServerAddress, saveJson, preparePicture } from './util';
+import { cleanName, loadJson, parseHashParams, parseServerAddress, saveJson, prepareCard, preparePicture } from './util';
 import { Voice } from './voice.svelte';
 import { createIdentity } from './identity';
 import { GameSession, loadPool } from './game/session.svelte';
@@ -18,6 +18,7 @@ import { POOL_SEATS, newTableId, poolInvitation } from './game/invitation';
 const SERVERS_KEY = 'schatter.servers';
 const ACTIVE_KEY = 'schatter.active';
 const AVATAR_KEY = 'schatter.avatar';
+const CARD_KEY = 'schatter.card';
 
 interface SavedServer {
   base: string;
@@ -35,6 +36,10 @@ export type Dialog =
   | { kind: 'notifications'; conn: ServerConn }
   | { kind: 'channel-settings'; conn: ServerConn; channel: string }
   | { kind: 'groups'; conn: ServerConn }
+  /** What we have of cases on a server: the cases, opening one, the items, our card. */
+  | { kind: 'collection'; conn: ServerConn }
+  /** The owner gives a member cases. */
+  | { kind: 'gift-cases'; conn: ServerConn; user: string }
   | { kind: 'files'; conn: ServerConn; channel?: string }
   | { kind: 'confirm'; title: string; body: string; action: string; danger?: boolean; run: () => void };
 
@@ -91,6 +96,8 @@ export class App {
       this.voice.onConnReady(conn);
       // The picture kept here is this identity's: a server that has none of us yet gets it.
       if (this.avatar && !conn.me?.avatar) conn.setAvatar(this.avatar);
+      // And so with the picture behind our card, where the server knows such a thing.
+      if (this.card && !conn.me?.card) conn.setCard(this.card);
     },
     onDisconnected: (conn) => {
       this.voice.onConnDisconnected(conn);
@@ -584,6 +591,21 @@ export class App {
     }
   }
 
+  /** News of new cases that was looked at or put away, by server: the `serial` of its `caseGain`. */
+  caseNewsSeen = $state<Record<string, number>>({});
+
+  /** New cases on `conn` have been seen: the notice of them goes. */
+  sawCaseNews(conn: ServerConn): void {
+    const serial = conn.caseGain?.serial ?? 0;
+    if (this.caseNewsSeen[conn.base] !== serial) this.caseNewsSeen[conn.base] = serial;
+  }
+
+  /** Opens what we have of cases on `conn`. */
+  openCollection(conn: ServerConn): void {
+    this.sawCaseNews(conn);
+    this.dialog = { kind: 'collection', conn };
+  }
+
   closeDialog(): void {
     this.dialog = null;
     this.markActiveRead();
@@ -678,6 +700,46 @@ export class App {
     this.avatar = picture;
     saveJson(AVATAR_KEY, picture);
     for (const s of this.servers) if (s.connected) s.setAvatar(picture);
+  }
+
+  /**
+   * The picture behind the top of our card as a `data:` URL, as it was last chosen in this
+   * browser; kept and dropped as `avatar` is.
+   */
+  card = $state<string | null>(loadJson<string | null>(CARD_KEY, null));
+
+  /** The servers that take a picture behind a card and are connected. */
+  private get cardServers(): ServerConn[] {
+    return this.servers.filter((s) => s.connected && s.has('card'));
+  }
+
+  /** Whether a picture behind our card can be chosen: a connected server knows such a thing. */
+  get cardOffered(): boolean {
+    return this.cardServers.length > 0;
+  }
+
+  /** The picture behind our card as we are shown it: what the server looked at holds, else the copy kept here. */
+  get cardPicture(): string | undefined {
+    const conn = this.active;
+    const held = conn?.me?.id === this.identity.pub ? conn.cardOf(conn.me.id) : undefined;
+    return held ?? this.card ?? undefined;
+  }
+
+  /** Set or remove the picture behind our card here and on every connected server that takes one. Throws with the reason. */
+  async setCard(file: File | null): Promise<void> {
+    // Prepared for the strictest of the servers, so that all of them take it.
+    const limits = this.cardServers.map((s) => s.cardLimits);
+    const picture = file
+      ? await prepareCard(
+          file,
+          Math.min(256 * 1024, ...limits.map((l) => l[0])),
+          Math.min(1536, ...limits.map((l) => l[1])),
+          Math.min(512, ...limits.map((l) => l[2])),
+        )
+      : null;
+    this.card = picture;
+    saveJson(CARD_KEY, picture);
+    for (const s of this.cardServers) s.setCard(picture);
   }
 
   private lastActive = 0;
@@ -901,6 +963,8 @@ export class App {
       // The picture kept here was chosen for the identity that goes; it is not the new one's to wear.
       this.avatar = null;
       saveJson(AVATAR_KEY, null);
+      this.card = null;
+      saveJson(CARD_KEY, null);
     }
     this.identity = next;
     saveIdentity(next);

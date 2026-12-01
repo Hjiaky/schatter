@@ -6,7 +6,8 @@
   // docs/design/identity.md, section 9.2.
   import { untrack } from 'svelte';
   import { app } from '../lib/app.svelte';
-  import { formatNumber, t, type Key } from '../lib/i18n.svelte';
+  import { formatNumber, t, tn, type Key } from '../lib/i18n.svelte';
+  import { cardLook } from '../lib/look';
   import { people } from '../lib/people.svelte';
   import { MAX_POKE_LEN, rankOf, type Role } from '../lib/protocol';
   import { MAX_VOLUME } from '../lib/settings.svelte';
@@ -310,6 +311,7 @@
   {@const conn = card.conn}
   {@const id = card.id}
   {@const name = conn.memberName(id)}
+  {@const look = cardLook(id, conn.skinOf(id))}
   <div
     class="card"
     role="dialog"
@@ -330,6 +332,10 @@
       key={shortId(id)}
       fullKey={id}
       src={conn.avatarOf(id)}
+      background={conn.cardOf(id)}
+      seed={look.seed}
+      tier={look.tier}
+      heat={look.heat}
       role={member && (member.muted_until ?? 0) > now ? t('people.timedOut') : member && member.role !== 'member' ? t(ROLE_LABEL[member.role]) : undefined}
       groups={conn.groups.filter((g) => member?.groups?.includes(g.id))}
       status={status.text}
@@ -342,6 +348,14 @@
           <button class="btn" data-testid="card-profile" onclick={() => act(() => (app.dialog = { kind: 'settings', tab: 'profile' }))}>
             {t('people.editProfile')}
           </button>
+          {#if conn.has('cases_switch')}
+            <button class="btn" data-testid="card-collection" onclick={() => act(() => app.openCollection(conn))}>
+              {t('people.collection')}
+              {#if conn.casesOn && conn.cases.n > 0}
+                <span class="count" aria-label={tn('cases.waiting', conn.cases.n)}>{conn.cases.n}</span>
+              {/if}
+            </button>
+          {/if}
         {:else}
           {#if member && conn.has('dm')}
             <button class="btn primary" data-testid="member-message" onclick={message}>{t('people.message')}</button>
@@ -517,6 +531,11 @@
             <span class="truncate">{g.name}</span>
           </label>
         {/each}
+      {/if}
+      {#if conn.canSwitchCases && conn.casesOn}
+        <button class="menu-item" role="menuitem" data-testid="member-gift" onclick={() => act(() => (app.dialog = { kind: 'gift-cases', conn, user: id }))}>
+          {t('people.giveCases')}
+        </button>
       {/if}
       {#if conn.outranks(id)}
         {@const theirs = conn.voice[id]}

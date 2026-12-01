@@ -204,4 +204,15 @@ export default {
   'dialogs.audit.messageDelete': 'deleted a message by {name}',
   'dialogs.audit.messageDeleteSomeone': 'deleted a message by someone',
   'dialogs.audit.unknown': 'did something this version of Schatter does not know',
+
+  // Cases, in the server settings.
+  'dialogs.serverSettings.cases': 'Cases',
+  'dialogs.serverSettings.casesNote':
+    'Members of one group earn cases by time in voice, open them and wear what they find on their card. Switched off, nothing is earned, opened or given; what people have and wear stays.',
+  'dialogs.serverSettings.casesGroup': 'Group whose members earn cases',
+  'dialogs.serverSettings.casesGroupNone': 'No group: nobody earns cases',
+  'dialogs.serverSettings.casesGroupNote': 'Whoever is not in this group can still be given cases.',
+  'dialogs.serverSettings.casesGroupEmpty': 'There is no group yet. Make one under Groups in the server menu.',
+  'dialogs.serverSettings.casesGive': 'Give cases to a member',
+  'dialogs.giftCases.title': 'Give cases to {name}',
 } as const;
