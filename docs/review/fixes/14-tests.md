@@ -133,8 +133,9 @@ rustup toolchain install nightly && cargo install cargo-fuzz --locked
 (cd fuzz-core && cargo +nightly fuzz run --fuzz-dir . -O frame_parse -- -max_total_time=300)
 ```
 
-Each `run.sh` exits non-zero, and leaves a file under `artifacts/`, when it
-finds something.
+A finding leaves a file under `fuzz/artifacts/<target>/`. With `-jobs`,
+libFuzzer's exit code is not reliable, so the job should fail if that
+directory holds anything.
 
 ## Check results
 
