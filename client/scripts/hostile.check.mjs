@@ -10,6 +10,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import {
   editPayload,
   ephemeralPayload,
+  messageFits,
   messagePayload,
   messagePayloadV2,
   oneLine,
@@ -60,6 +61,18 @@ assert.equal(signedText.poke('s', 'me\ni', '5', 9, ''), null);
 assert.equal(signedText.ephemeral('s', { id: 'i', channel: 'c', author: 'a', ts: 5, ttl: 60, content: 'x', meta: '\n{}', sig: '', at: 5 }), null);
 assert.equal(signedText.ephemeral('s', { id: 'i', channel: 'c', author: 'a', ts: 5, ttl: '60\n', content: 'x', sig: '', at: 5 }), null);
 
+// --- how much a message may be ---------------------------------------------------
+
+// A server counts characters, a string counts UTF-16 units: 4000 of two units each still fit.
+assert.ok(messageFits(null, '😀'.repeat(4000), undefined));
+assert.ok(!messageFits(null, 'x'.repeat(8001), undefined));
+assert.ok(!messageFits(null, 7, undefined) && !messageFits(null, undefined, undefined) && !messageFits(null, ['x'], undefined));
+assert.ok(messageFits(null, '', '{}') && !messageFits(null, '', 7) && !messageFits(null, '', 'x'.repeat(8193)));
+// What a server states is followed, but not as far as it likes.
+assert.ok(messageFits({ limits: { content: 6000 } }, 'x'.repeat(12000), undefined));
+assert.ok(!messageFits({ limits: { content: 1e9 } }, 'x'.repeat(128001), undefined));
+assert.ok(!messageFits({ limits: { meta: 1e9 } }, '', 'x'.repeat(131073)));
+
 // --- a connection to a server that lies ----------------------------------------
 
 const server = person('server');
@@ -83,6 +96,10 @@ class FakeSocket {
   close() {}
   say(frame) {
     this.onmessage?.({ data: JSON.stringify(frame) });
+  }
+  /** The same with white space after it, which a frame may have, up to `length`. */
+  sayPadded(frame, length) {
+    this.onmessage?.({ data: JSON.stringify(frame).padEnd(length) });
   }
 }
 const store = new Map();
@@ -210,6 +227,96 @@ try {
   const reactSig = sign(alice, reactPayload(server.pub, 'general', 'msg0000000000000005\n9', 5, true, '👍'));
   socket.say({ t: 'reaction', channel: 'general\nmsg0000000000000005', id: '9', user: alice.pub, emoji: '👍', on: true, ts: 5, sig: reactSig });
   await settle();
+
+  // --- more than a server has to say ----------------------------------------------
+
+  // A frame longer than any a server sends is not read; the same frame at its own length is.
+  const carol = person('Carol');
+  socket.sayPadded({ t: 'member', member: member(carol) }, 16 * 1024 * 1024 + 1);
+  assert.equal(conn.members[carol.pub], undefined, 'a frame of more than 16 MB is not read');
+  socket.sayPadded({ t: 'member', member: member(carol) }, 1024);
+  assert.equal(conn.members[carol.pub]?.name, 'Carol');
+
+  // A text longer than a server takes from anyone, signed by its author or not a text at all:
+  // not announced, not in a log, not in the place of what was there.
+  const long = 'x'.repeat(8001);
+  socket.say({ t: 'message', m: message(alice, withAlice, 'msg0000000000000010', 10, long) });
+  socket.say({ t: 'message', m: { ...message(alice, withAlice, 'msg0000000000000011', 11, 'x'), content: { length: 1 } } });
+  socket.say({ t: 'message', m: { ...message(alice, withAlice, 'msg0000000000000012', 12, 'x'), meta: 'x'.repeat(8193) } });
+  socket.say({ t: 'message', m: { ...message(alice, withAlice, 'msg0000000000000013', 13, 'x'), meta: 7 } });
+  socket.say({ t: 'message', m: message(alice, 'general', 'msg0000000000000014', 14, long) });
+  socket.say({ t: 'edited', channel: 'general', id: 'msg0000000000000005', content: long, edit: { ts: 9, sig: sign(alice, editPayload(server.pub, 'general', 'msg0000000000000005', 9, '', long)) } });
+  await settle();
+  assert.deepEqual(unseen, [{ text: 'hello', ping: true }], 'a text too long is not announced');
+  assert.ok(!conn.logs.general.items.some((x) => x.seq === 14), 'nor put in a log');
+  assert.equal(conn.logs.general.items.find((x) => x.seq === 5).content, "Don't\ntransfer the money", 'nor put where a text was');
+  conn.select(withAlice);
+  await settle();
+  socket.say({ t: 'history', channel: withAlice, messages: [message(alice, withAlice, 'msg0000000000000003', 3, 'hello'), message(alice, withAlice, 'msg0000000000000010', 10, long)], more: false });
+  await settle();
+  assert.deepEqual(conn.logs[withAlice].items.map((x) => x.seq), [3], 'nor taken from a page');
+  conn.select('general');
+  await settle();
+
+  // A channel does not turn into a conversation, nor a conversation into a channel.
+  socket.say({ t: 'channel', channel: { ...general, id: 'aside', name: 'aside', kind: 'dm', peer: bob.pub } });
+  socket.say({ t: 'channel', channel: { ...general, id: withAlice, name: 'everyone' } });
+  assert.equal(conn.channel('aside'), undefined);
+  assert.equal(conn.channel(withAlice).kind, 'dm');
+
+  // What is kept per channel is kept for channels there are.
+  socket.say({ t: 'read', channel: 'nowhere', seq: 5 });
+  socket.say({ t: 'notify', scope: 'nowhere', level: 'all' });
+  socket.say({ t: 'acl', channel: 'nowhere', lists: {} });
+  assert.ok(!('nowhere' in conn.lastRead) && !('nowhere' in conn.prefs) && !('nowhere' in conn.acl));
+  socket.say({ t: 'notify', scope: 'general', level: 'all' });
+  socket.say({ t: 'acl', channel: '', lists: {} });
+  assert.ok(conn.prefs.general === 'all' && '' in conn.acl, 'an honest server is still heard');
+
+  // The lists a server adds to one frame at a time have an end. Names of people who are gone
+  // stand for all that are kept the same way (members, voice, presence): 10 000 of them.
+  const id = (n) => n.toString(16).padStart(64, '0');
+  socket.say({ t: 'members', members: Array.from({ length: 10_050 }, (_, n) => ({ id: id(n), name: `gone ${n}` })) });
+  for (let n = 10_050; n < 10_100; n++) socket.say({ t: 'member', member: { id: id(n), name: `left ${n}`, role: 'member', online: false, gone: true } });
+  assert.equal(Object.keys(conn.formerNames).length, 10_000, 'so many former names and no more');
+  // One of them known already is still told anew; an id that is none is not kept.
+  socket.say({ t: 'members', members: [{ id: id(1), name: 'renamed' }, { id: 'x'.repeat(129), name: 'long' }, { id: 7, name: 'seven' }] });
+  assert.equal(conn.formerNames[id(1)], 'renamed');
+  assert.equal(Object.keys(conn.formerNames).length, 10_000);
+  socket.say({ t: 'member', member: { ...member(carol), id: 'y'.repeat(129) } });
+  assert.equal(conn.members['y'.repeat(129)], undefined);
+  // Someone who leaves makes room for one who comes: the count follows what is there.
+  socket.say({ t: 'member', member: { ...member(carol), gone: true } });
+  assert.equal(conn.members[carol.pub], undefined);
+  socket.say({ t: 'member', member: member(carol) });
+  assert.equal(conn.members[carol.pub]?.name, 'Carol');
+
+  // 2 000 channels, whatever a server announces.
+  for (let n = 0; n < 2_010; n++) socket.say({ t: 'channel', channel: { ...general, id: `room${n}`, name: `room ${n}`, position: n + 1 } });
+  assert.equal(conn.channels.filter((c) => c.kind !== 'dm').length, 2_000);
+
+  // 2 000 messages of a channel as they come; the oldest go and can be asked for again.
+  for (let n = 0; n < 2_100; n++) socket.say({ t: 'message', m: { ...message(alice, 'general', `live${n}`, 100 + n, 'x'), sig: '' } });
+  await settle();
+  const live = conn.logs.general;
+  assert.ok(live.items.length <= 2_000 && live.items.length > 1_900, `${live.items.length} messages kept`);
+  assert.equal(live.items.at(-1).seq, 2_199, 'the newest stay');
+  assert.equal(live.more, true, 'and there is more to ask for');
+  // A page of more than a log holds is cut to that.
+  socket.say({ t: 'history', channel: 'general', messages: Array.from({ length: 2_500 }, (_, n) => ({ ...message(alice, 'general', `page${n}`, 5000 + n, 'x'), sig: '' })), more: false });
+  await settle();
+  assert.equal(conn.logs.general.items.length, 2_000);
+
+  // 64 different reactions on one message, each signed by someone a server made up.
+  socket.say({ t: 'history', channel: 'general', messages: [cut], more: false });
+  await settle();
+  for (let n = 0; n < 70; n++) {
+    const emoji = String.fromCodePoint(0x1f600 + n);
+    socket.say({ t: 'reaction', channel: 'general', id: cut.id, user: alice.pub, emoji, on: true, ts: 5, sig: sign(alice, reactPayload(server.pub, 'general', cut.id, 5, true, emoji)) });
+  }
+  const wordy = 'a'.repeat(65);
+  socket.say({ t: 'reaction', channel: 'general', id: cut.id, user: bob.pub, emoji: wordy, on: true, ts: 5, sig: sign(bob, reactPayload(server.pub, 'general', cut.id, 5, true, wordy)) });
+  assert.equal(conn.logs.general.items[0].reactions.length, 64);
 
   // --- ephemeral messages -----------------------------------------------------------
 

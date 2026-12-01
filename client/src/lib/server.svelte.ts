@@ -9,6 +9,7 @@ import {
   HISTORY_PAGE,
   MAX_CONTENT_LEN,
   MAX_POKE_LEN,
+  messageFits,
   MAX_TABLE_DATA,
   MAX_TABLE_USERS,
   messagePayload,
@@ -317,6 +318,34 @@ export interface ReactionToMine {
  */
 const MINE_MAX = 500;
 
+// What a server can make this side keep. The numbers are the Rust core's (`core/src/session.rs`,
+// `core/src/state.rs`), so that both clients take the same from a server; they are far above
+// what a server has (500 channels, 50 messages a page) and only keep one from growing what is
+// held here one frame at a time, without end.
+/**
+ * The longest frame that is read, in UTF-16 units, which are never more than its bytes. `ready`
+ * lists every member and is the largest by far; a server ends a connection it has more than
+ * 8 MB waiting for (`MAX_BACKLOG_BYTES`), so no frame of an honest one comes near this. The
+ * browser has the frame in memory by the time it is seen here: the bound keeps it from being
+ * parsed into many times that and taken into the state.
+ */
+const MAX_FRAME = 16 * 1024 * 1024;
+const MAX_MEMBERS = 200_000;
+const MAX_CHANNELS = 2_000;
+const MAX_DMS = 10_000;
+/** Names kept of people who are not members, and people asked after on one connection. */
+const MAX_FORMER = 10_000;
+/** Messages kept of a channel as they arrive, and taken from one page. Older ones are let go and can be asked for again. */
+const MAX_LOG = 2_000;
+/** The longest id anything is kept under; a key is 64 characters. */
+const MAX_KEY = 128;
+/** Different reactions kept on one message, and the longest one, as the core keeps. */
+const MAX_REACTIONS = 64;
+const MAX_EMOJI = 64;
+/** The most entries of each list a server adds to one frame at a time. */
+const KEPT = { members: MAX_MEMBERS, formerNames: MAX_FORMER, voice: MAX_MEMBERS, presence: MAX_MEMBERS, memberInfo: MAX_MEMBERS } as const;
+type Kept = keyof typeof KEPT;
+
 /** Pokes shown at once; an older one gives way to a newer. */
 const MAX_POKES_SHOWN = 4;
 /** Tables a connection may hear of at once, as the core keeps; a server seats a member at four. */
@@ -448,6 +477,8 @@ export class ServerConn {
   claim: string | undefined;
 
   private hooks: ConnHooks;
+  /** How many entries each list in `KEPT` has: counting 200 000 keys on every frame would cost more than the frame. */
+  private held: Record<Kept, number> = { members: 0, formerNames: 0, voice: 0, presence: 0, memberInfo: 0 };
   private ws: WebSocket | null = null;
   private phase: 'hello' | 'auth' | 'ready' = 'hello';
   private clientNonce = '';
@@ -765,7 +796,7 @@ export class ServerConn {
       this.sendRaw({ t: 'hello', nonce: this.clientNonce });
     };
     ws.onmessage = (ev) => {
-      if (this.ws !== ws || typeof ev.data !== 'string') return;
+      if (this.ws !== ws || typeof ev.data !== 'string' || ev.data.length > MAX_FRAME) return;
       let msg: ServerMsg;
       try {
         msg = JSON.parse(ev.data) as ServerMsg;
@@ -850,6 +881,7 @@ export class ServerConn {
     this.phase = 'hello';
     for (const m of this.members ? Object.values(this.members) : []) m.online = false;
     this.voice = {};
+    this.held.voice = 0;
     this.failPending(t('core.conn.lostMessage'));
     this.ephBrokeOff();
     if (wasReady) this.hooks.onDisconnected(this);
@@ -897,6 +929,40 @@ export class ServerConn {
     }
   }
 
+  /**
+   * Puts `value` under `key` in one of the lists a server adds to one frame at a time. Not when the
+   * list is full and the key is new, and not under a key that cannot be an id: says whether it did.
+   */
+  private put<K extends Kept>(which: K, key: unknown, value: ServerConn[K][string]): boolean {
+    if (typeof key !== 'string' || key.length > MAX_KEY || key === '__proto__') return false;
+    const map = this[which] as Record<string, unknown>;
+    if (!Object.hasOwn(map, key)) {
+      if (this.held[which] >= KEPT[which]) return false;
+      this.held[which] += 1;
+    }
+    map[key] = value;
+    return true;
+  }
+
+  private drop(which: Kept, key: unknown): void {
+    const map = this[which] as Record<string, unknown>;
+    if (typeof key !== 'string' || !Object.hasOwn(map, key)) return;
+    delete map[key];
+    this.held[which] -= 1;
+  }
+
+  /** Whether one more channel, or one more conversation, is taken. */
+  private roomFor(kind: 'dm' | 'channel'): boolean {
+    let n = 0;
+    for (const c of this.channels) if ((c.kind === 'dm') === (kind === 'dm')) n += 1;
+    return n < (kind === 'dm' ? MAX_DMS : MAX_CHANNELS);
+  }
+
+  /** Whether a message is of a size a server takes from its author; see `messageFits`. */
+  private fits(m: { content?: unknown; meta?: unknown } | null | undefined): boolean {
+    return !!m && messageFits(this.info, m.content, m.meta);
+  }
+
   private handle(msg: ServerMsg): void {
     if (this.phase === 'hello') {
       if (msg.t === 'challenge') this.onChallenge(msg);
@@ -935,7 +1001,8 @@ export class ServerConn {
         this.onReady(msg, true);
         break;
       case 'acl':
-        this.acl[msg.channel] = msg.lists;
+        // The server's own list, or that of a channel there is: as many as there are channels.
+        if (msg.channel === '' || this.channel(msg.channel)) this.acl[msg.channel] = msg.lists;
         break;
       case 'dm': {
         // A conversation has the id its two people give it and no other: under a channel's id, what
@@ -944,7 +1011,8 @@ export class ServerConn {
         const ch = dmChannel(msg.dm);
         const at = this.channels.findIndex((c) => c.id === ch.id);
         if (at >= 0) this.channels[at] = { ...ch, last_seq: Math.max(ch.last_seq, this.channels[at].last_seq) };
-        else this.channels.push(ch);
+        else if (this.roomFor('dm')) this.channels.push(ch);
+        else break;
         if (this.lastRead[ch.id] === undefined) this.lastRead[ch.id] = msg.dm.read_seq ?? 0;
         if (this.pendingDm === msg.dm.peer) {
           this.pendingDm = null;
@@ -994,7 +1062,7 @@ export class ServerConn {
         break;
       }
       case 'files':
-        if (!this.filesOpen) break;
+        if (!this.filesOpen || !this.channel(msg.channel)) break;
         this.fileEntries = { ...this.fileEntries, [msg.channel]: msg.entries };
         for (const e of msg.entries) this.wantName(e.uploader);
         break;
@@ -1002,6 +1070,8 @@ export class ServerConn {
         this.onHistory(msg.channel, msg.messages, msg.more, msg.more_after ?? false);
         break;
       case 'read': {
+        // Of a channel there is: a place kept per name a server makes up would be kept without end.
+        if (!this.channel(msg.channel)) break;
         if (msg.seq > (this.lastRead[msg.channel] ?? -1)) this.lastRead[msg.channel] = msg.seq;
         if (msg.seq >= (this.channel(msg.channel)?.last_seq ?? 0)) {
           this.mentions[msg.channel] = 0;
@@ -1010,6 +1080,7 @@ export class ServerConn {
         break;
       }
       case 'notify':
+        if (msg.scope !== 'server' && !this.channel(msg.scope)) break;
         if (msg.level) this.prefs[msg.scope] = msg.level;
         else delete this.prefs[msg.scope];
         break;
@@ -1018,7 +1089,7 @@ export class ServerConn {
         // then the reply shows that its original is on the way. Only what was asked for is taken,
         // and only for the channel it was asked in.
         for (const m of msg.messages) {
-          if (this.askedPreviews.get(m.id) !== msg.channel || Object.hasOwn(this.previews, m.id)) continue;
+          if (!this.fits(m) || this.askedPreviews.get(m.id) !== msg.channel || Object.hasOwn(this.previews, m.id)) continue;
           if (this.previewChecks.some((x) => x.id === m.id)) continue;
           this.previewChecks.push({ ...m, channel: msg.channel });
         }
@@ -1026,6 +1097,8 @@ export class ServerConn {
         for (const id of msg.gone) if (this.askedPreviews.get(id) === msg.channel) this.previews[id] = null;
         break;
       case 'edited': {
+        // A text no server takes is not put in the place of one that was signed.
+        if (!this.fits(msg)) break;
         const item = this.logs[msg.channel]?.items.find((x) => x.id === msg.id);
         const ours = this.mine.get(msg.id);
         if (ours && ours.channel === msg.channel) {
@@ -1056,6 +1129,7 @@ export class ServerConn {
       }
       case 'reaction': {
         const serverId = this.info?.id ?? '';
+        if (typeof msg.emoji !== 'string' || msg.emoji.length > MAX_EMOJI) break;
         const payload = signedText.react(serverId, msg.channel, msg.id, msg.ts, msg.on, msg.emoji);
         if (!signedBy(msg.user, payload, msg.sig)) break;
         const item = this.logs[msg.channel]?.items.find((x) => x.id === msg.id);
@@ -1076,8 +1150,9 @@ export class ServerConn {
         const list = item.reactions ?? [];
         const at = list.findIndex((r) => r.e === msg.emoji);
         if (msg.on) {
-          if (at < 0) list.push({ e: msg.emoji, n: 1, me: mine });
-          else list[at] = { e: msg.emoji, n: list[at].n + 1, me: list[at].me || mine };
+          if (at < 0) {
+            if (list.length < MAX_REACTIONS) list.push({ e: msg.emoji, n: 1, me: mine });
+          } else list[at] = { e: msg.emoji, n: list[at].n + 1, me: list[at].me || mine };
         } else if (at >= 0) {
           if (list[at].n <= 1) list.splice(at, 1);
           else list[at] = { e: msg.emoji, n: list[at].n - 1, me: list[at].me && !mine };
@@ -1089,17 +1164,17 @@ export class ServerConn {
         break;
       case 'member':
         if (msg.member.gone) {
-          this.formerNames[msg.member.id] = msg.member.name;
-          delete this.members[msg.member.id];
-          delete this.voice[msg.member.id];
+          this.put('formerNames', msg.member.id, msg.member.name);
+          this.drop('members', msg.member.id);
+          this.drop('voice', msg.member.id);
           break;
         }
-        // What it says of their card is held to what that can be.
-        this.members[msg.member.id] = mendMember(msg.member);
+        // What it says of their card is held to what that can be. One more than the list holds is not taken.
+        if (!this.put('members', msg.member.id, mendMember(msg.member))) break;
         if (this.me && msg.member.id === this.me.id) this.me = mendMember(msg.member);
         break;
       case 'members':
-        for (const m of msg.members) this.formerNames[m.id] = m.name;
+        for (const m of msg.members) this.put('formerNames', m?.id, m.name);
         break;
       case 'acted': {
         if (msg.id === this.leaveId) this.hooks.onLeft(this);
@@ -1145,17 +1220,21 @@ export class ServerConn {
         break;
       }
       case 'presence':
-        this.presence[msg.presence.user] = msg.presence;
+        this.put('presence', msg.presence?.user, msg.presence);
         break;
       case 'member_info':
-        this.memberInfo[msg.info.user] = msg.info;
+        if (!this.put('memberInfo', msg.info?.user, msg.info)) break;
         if (msg.info.invited_by) this.wantName(msg.info.invited_by);
         break;
       case 'channel': {
+        // A conversation comes as `dm`, under the id its two people give it, and in no other way.
+        if (!msg.channel || msg.channel.kind === 'dm') break;
         const idx = this.channels.findIndex((c) => c.id === msg.channel.id);
         if (idx >= 0) {
+          if (this.channels[idx].kind === 'dm') break;
           this.channels[idx] = msg.channel;
         } else {
+          if (!this.roomFor('channel')) break;
           this.channels.push(msg.channel);
           if (this.lastRead[msg.channel.id] === undefined) {
             this.lastRead[msg.channel.id] = msg.channel.last_seq;
@@ -1174,7 +1253,7 @@ export class ServerConn {
           this.fileEntries = rest;
         }
         for (const [user, v] of Object.entries(this.voice)) {
-          if (v.channel === msg.id) delete this.voice[user];
+          if (v.channel === msg.id) this.drop('voice', user);
         }
         if (this.activeChannel === msg.id) {
           this.activeChannel = null;
@@ -1198,8 +1277,8 @@ export class ServerConn {
       case 'voice_state': {
         const prev = this.voice[msg.state.user];
         const before = prev ? { ...prev } : undefined;
-        if (msg.state.channel === null) delete this.voice[msg.state.user];
-        else this.voice[msg.state.user] = msg.state;
+        if (msg.state.channel === null) this.drop('voice', msg.state.user);
+        else if (!this.put('voice', msg.state.user, msg.state)) break;
         this.hooks.onVoiceState(this, msg.state, before);
         break;
       }
@@ -1529,21 +1608,31 @@ export class ServerConn {
     // Only conversations under their own id (see `dm`), and no channel that claims to be one.
     const dms = (msg.dms ?? [])
       .filter((d) => typeof d?.peer === 'string' && d.channel === dmChannelId(msg.server.id, msg.me.id, d.peer))
+      .slice(0, MAX_DMS)
       .map(dmChannel);
+    const listed = new Set(dms.map((d) => d.id));
     // A conversation just opened has no messages yet and is not listed by
     // the server; it stays if the connection never dropped.
-    const fresh = resync ? this.channels.filter((c) => c.kind === 'dm' && !dms.some((d) => d.id === c.id)) : [];
-    const rooms = msg.channels.filter((c) => c.kind !== 'dm' && !dms.some((d) => d.id === c.id));
+    const fresh = resync ? this.channels.filter((c) => c.kind === 'dm' && !listed.has(c.id)).slice(0, MAX_DMS - dms.length) : [];
+    const rooms = msg.channels.filter((c) => c.kind !== 'dm' && !listed.has(c.id)).slice(0, MAX_CHANNELS);
     this.channels = sortChannels([...rooms, ...dms, ...fresh]);
     this.blocked = msg.blocked ?? [];
     this.dmOpen = msg.dm_open ?? true;
-    const members: Record<string, Member> = {};
-    for (const m of msg.members) members[m.id] = mendMember(m);
-    if (!members[msg.me.id]) members[msg.me.id] = mendMember(msg.me);
-    this.members = members;
-    const voice: Record<string, VoiceState> = {};
-    for (const v of msg.voice) if (v.channel) voice[v.user] = v;
-    this.voice = voice;
+    // The lists of a `ready` are as long as its frame lets them be, and no longer than they may
+    // grow later. We are on the list whatever it says, and as it says if it names us.
+    // Made beside the state and put there whole: the page hears of one change, not of one per member.
+    const members = new Map<string, Member>([[msg.me.id, mendMember(msg.me)]]);
+    for (const m of msg.members) {
+      if (typeof m?.id === 'string' && m.id.length <= MAX_KEY && (members.size < MAX_MEMBERS || members.has(m.id))) members.set(m.id, mendMember(m));
+    }
+    const voice = new Map<string, VoiceState>();
+    for (const v of msg.voice) {
+      if (v?.channel && typeof v.user === 'string' && v.user.length <= MAX_KEY && voice.size < MAX_MEMBERS) voice.set(v.user, v);
+    }
+    this.members = Object.fromEntries(members);
+    this.voice = Object.fromEntries(voice);
+    this.held.members = members.size;
+    this.held.voice = voice.size;
 
     this.groups = msg.groups ?? [];
     if (msg.soundboard) this.soundboard = msg.soundboard;
@@ -1680,6 +1769,8 @@ export class ServerConn {
   /** Ask once, in one frame per batch of messages, who an unknown author is. */
   private wantName(id: string): void {
     if (this.members[id] || this.askedNames.has(id)) return;
+    // As many as there are former names kept: a server that makes up an author per message is not asked after each.
+    if (typeof id !== 'string' || id.length > MAX_KEY || this.askedNames.size >= MAX_FORMER) return;
     this.askedNames.add(id);
     if (this.nameQueue.push(id) > 1) return;
     setTimeout(() => {
@@ -1689,6 +1780,8 @@ export class ServerConn {
   }
 
   private onMessage(m: Message): void {
+    // Longer than a server takes from anyone: not put in a log and not announced.
+    if (!this.fits(m)) return;
     this.noteMine(m);
     const ch = this.channels.find((c) => c.id === m.channel);
     if (ch && m.seq > ch.last_seq) ch.last_seq = m.seq;
@@ -1708,7 +1801,8 @@ export class ServerConn {
       this.insertLive(log, m);
     } else if (log?.loading) {
       const buf = this.buffered.get(m.channel) ?? [];
-      buf.push(m);
+      // A page that never comes is not waited for with more than a log holds.
+      if (buf.push(m) > MAX_LOG) buf.shift();
       this.buffered.set(m.channel, buf);
     }
     if (this.hooks.isViewing(this, m.channel) && !log?.moreAfter) {
@@ -1804,6 +1898,12 @@ export class ServerConn {
     while (at > 0 && (log.items[at - 1].pending || log.items[at - 1].failed || log.items[at - 1].seq > m.seq)) at--;
     log.items.splice(at, 0, this.toUi(m));
     this.queueVerify(m.channel, m.id);
+    // A log that is added to as messages come holds so many; the oldest are let go a page at a
+    // time, so that the view moves once and not with every message, and can be asked for again.
+    if (log.items.length > MAX_LOG) {
+      log.items.splice(0, HISTORY_PAGE);
+      log.more = true;
+    }
   }
 
   private onHistory(channel: string, all: Message[], more: boolean, moreAfter: boolean): void {
@@ -1811,7 +1911,8 @@ export class ServerConn {
     if (!log) return;
     // A page belongs to the channel it was asked for. A message signed for another channel would
     // pass its check there and be shown here: someone's words to one person, as said to all.
-    const messages = (Array.isArray(all) ? all : []).filter((m) => m?.channel === channel);
+    // And it holds what a log holds at most, of messages no longer than a server takes: we asked for fifty.
+    const messages = (Array.isArray(all) ? all : []).filter((m) => m?.channel === channel && this.fits(m)).slice(0, MAX_LOG);
     const cursor = this.historyCursor.get(channel) ?? 'newest';
     this.historyCursor.delete(channel);
     log.loading = false;
@@ -2202,7 +2303,10 @@ export class ServerConn {
     // From someone we have no conversation with yet: it is ours if its id says so.
     const id = dmChannelId(info.id, this.me.id, e.author);
     if (id !== e.channel || mine) return this.dismissEphemeral(e.id);
-    if (!this.channel(id)) this.channels.push(dmChannel({ channel: id, peer: e.author, last_seq: 0, read_seq: 0 }));
+    if (!this.channel(id)) {
+      if (!this.roomFor('dm')) return this.dismissEphemeral(e.id);
+      this.channels.push(dmChannel({ channel: id, peer: e.author, last_seq: 0, read_seq: 0 }));
+    }
     this.ephArrived(e);
   }
 
@@ -2683,7 +2787,7 @@ export class ServerConn {
       if (at >= 0) list.splice(at, 1);
     } else if (at >= 0) {
       list[at] = this.chip(emoji, by);
-    } else {
+    } else if (list.length < MAX_REACTIONS) {
       list.push(this.chip(emoji, by));
     }
   }

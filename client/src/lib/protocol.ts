@@ -607,6 +607,27 @@ export function limitOf(info: ServerInfo | null | undefined, what: keyof typeof 
   return typeof told === 'number' && Number.isInteger(told) && told > 0 ? told : LENGTHS[what];
 }
 
+/** Bytes of a message's `meta` on servers that do not say (`MAX_META_LEN`). */
+const MAX_META_LEN = 4096;
+/** How far a server's word on its own limits is followed: sixteen times what servers allow. */
+const LIMIT_SLACK = 16;
+
+/**
+ * Whether a message someone else is said to have written is of a size a server takes from its
+ * author: its text a string of at most twice the server's limit, since that counts characters
+ * and a string here counts UTF-16 units, of which a character has up to two, and its `meta`, if
+ * it has one, a string within twice the limit for that. What a server states is followed up to
+ * `LIMIT_SLACK` times what servers allow and no further, or the server that sends too much
+ * would be the one to say how much that is. Whatever is longer is shown nowhere: it was either
+ * not checked by the server or made by it.
+ */
+export function messageFits(info: ServerInfo | null | undefined, content: unknown, meta: unknown): boolean {
+  const told: unknown = info?.limits?.meta;
+  const metaLimit = typeof told === 'number' && Number.isInteger(told) && told > 0 ? told : MAX_META_LEN;
+  if (typeof content !== 'string' || content.length > 2 * Math.min(limitOf(info, 'content'), MAX_CONTENT_LEN * LIMIT_SLACK)) return false;
+  return meta === undefined || meta === null || (typeof meta === 'string' && meta.length <= 2 * Math.min(metaLimit, MAX_META_LEN * LIMIT_SLACK));
+}
+
 export type NameProblem = 'empty' | 'long' | 'invisible';
 
 // The server's `clean_name` (ws.rs) trims a name, counts its characters and refuses control
