@@ -131,8 +131,8 @@ now runs. Each case runs on its own and names its finding.
   member list (smoke: "a channel restricted to a group…", `member-<gus>`; older: "the card of a
   member"): since `7b21209` guests (role `member`) are folded away, and the tests never open the
   fold. Shown with main's client build (the guest's row is not drawn, only `members-guests`).
-  `e2e/common.mjs` now starts each person entered with the fold open (`schatter.guestsOpen`), which
-  is what a person who opened it once has.
+  fix-09 repairs that; this branch leaves the member locators alone. (A run here with the fold
+  opened by hand in `e2e/common.mjs`, not committed, is reported under Check results.)
 
 ## Protocol and compatibility
 

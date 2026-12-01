@@ -82,11 +82,6 @@ export async function enter(context, name, url) {
   // with sound for it.
   await context.addInitScript(fakeScreenCapture);
   await askForHandle(context);
-  // Guests (the role `member`) sit folded at the bottom of the member list, and the tests click
-  // them there: the fold starts open, as a person who opened it once finds it.
-  await context.addInitScript(() => {
-    if (localStorage.getItem('schatter.guestsOpen') === null) localStorage.setItem('schatter.guestsOpen', '1');
-  });
   const page = await context.newPage();
   // What the page sends the server and what it is sent, to tell what it asks for and when,
   // and what it was told.
