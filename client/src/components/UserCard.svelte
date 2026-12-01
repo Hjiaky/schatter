@@ -7,6 +7,7 @@
   import type { Tier } from '../lib/skin';
   import SkinBand from './SkinBand.svelte';
   import Avatar from './Avatar.svelte';
+  import { cssColour } from '../lib/colour';
 
   let {
     id,
@@ -70,7 +71,7 @@
         <span class="mono" title={fullKey}>{key}</span>
         {#if role}<span>{role}</span>{/if}
         {#each groups as g (g.name)}
-          <span class="swatch small" title={g.name} style:background={g.color}></span>
+          <span class="swatch small" title={g.name} style:background={cssColour(g.color)}></span>
         {/each}
       </p>
     </div>

@@ -13,6 +13,7 @@
   import Moderation from './Moderation.svelte';
   import NewDm from './NewDm.svelte';
   import SettingsDialog from './SettingsDialog.svelte';
+  import { cssColour } from '../lib/colour';
 
   const dialog = $derived(app.dialog);
   const close = () => app.closeDialog();
@@ -407,7 +408,7 @@
       </p>
       {#each c.groups as g (g.id)}
         <div class="copy-row">
-          <span class="swatch" style:background={g.color}></span>
+          <span class="swatch" style:background={cssColour(g.color)}></span>
           <span class="truncate grow">{g.name}</span>
           <span class="hint">
             {tn('dialogs.groups.members', Object.values(c.members).filter((m) => m.groups?.includes(g.id)).length)}
