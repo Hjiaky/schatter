@@ -463,8 +463,9 @@ client → case_wear {id?}             an item of one's own, or none
 client → case_drop {id}              throws an item of one's own away
 client → act {"k":"cases","on"?,"group"?}        the owner: on or off, and who earns
 client → act {"k":"case_gift","user","n"}        the owner: n cases to a member
-server → case_opened {item}          to the connection that asked
-server → cases {cases, gained?, by?} to the member's devices, and to nobody else
+server → case_opened {item}          to the connection that asked, and to no other
+server → cases {cases, add?, drop?, gained?, by?}
+                                     to the member's devices, and to nobody else
 ```
 
 - An item is `{id, tier, seed, heat}` and means nothing to the server:
@@ -491,7 +492,7 @@ server → cases {cases, gained?, by?} to the member's devices, and to nobody el
   connections they have, so more connections are not more time. Thirty
   minutes are a case, at most four on one UTC day (unix time divided by
   86 400 s); gifts do not count towards the four. At four for the day,
-  or holding twenty, no time is counted and none is kept for later.
+  or holding 200 cases, no time is counted and none is kept for later.
 - **What is kept.** In the database, per member: unopened cases, the
   milliseconds counted towards the next, the day and how many it gave,
   the items and which is worn; and the two settings. In memory: who
@@ -503,22 +504,47 @@ server → cases {cases, gained?, by?} to the member's devices, and to nobody el
   seed and heat evenly, all from the operating system's generator
   (`getrandom`), with the uneven end of the range thrown again. The
   request has no fields, and whatever else a client puts in it is not
-  read. Without a case: `no_case`. Holding 64 items: `full`, and the case
-  stays closed, until an item is thrown away.
+  read. Without a case: `no_case`. Holding 640 items: `full`, and the
+  case stays closed, until an item is thrown away. The connection that
+  asked is sent `case_opened` with the item, which is its answer and
+  changes nothing held; the `cases` frame after it, with the same item
+  as `add`, is what puts it with the others, on that device as on the
+  member's other ones.
 - **Wearing** names an item of one's own or none; someone else's and
   one that is not there are refused in the same words. Everyone is told
   with a `member` frame when what is worn changed, and only then. An item
-  thrown away while worn is worn no longer.
+  thrown away while worn is worn no longer. Throwing away is told to the
+  member's devices as `cases` with `drop`, the id.
 - **Gifts.** The owner gives 1 to 10 cases a time to a member, as a
-  signed action. What would pass twenty is refused (`full`), not cut
+  signed action. What would pass 200 held is refused (`full`), not cut
   down. The receiver is told (`cases` with `gained` and `by: "gift"`);
   no other member is sent anything, and the action is in the audit log,
   which admins read.
-- `cases {cases: {n, today, ms, worn?, items}, gained?, by?}` is what a
-  member has, whole, each time it changes: after opening, wearing,
-  throwing away, a gift (`by: "gift"`), or a case that time in voice gave
-  (`by: "time"`). `ready` carries the same `cases`; `items` is at most 64
-  long.
+- **What a member holds travels once.** `ready` carries
+  `cases {n, today, ms, worn?, items}`: the unopened cases, the day's
+  count, the time towards the next, the id of the item worn and every
+  item, oldest first, at most 640. At 65 bytes an item at most that is
+  about 42 kB, once per connection, against some 350 kB that a server
+  takes as one frame from a client, 8 MB that it queues for a connection
+  and 16 MB that the core takes as one frame (`MAX_FRAME_LEN`,
+  `MAX_BACKLOG_BYTES`, `MAX_FRAME`).
+- **Changes travel as changes.** After that, each change is one frame
+  `cases {cases: {n, today, ms, worn?}, add?, drop?, gained?, by?}` to
+  all of the member's connections and to nobody else: the counts and
+  what is worn as they are now, never the items; `add`, the item that
+  came out of a case; `drop`, the id of the one thrown away; `gained`
+  with `by: "gift"` or `by: "time"` for cases that are new. It is a few
+  hundred bytes whatever the member holds, and every device of theirs
+  that applies the frames in order holds what a new `ready` would list.
+  A frame is never left out for one connection: one that has more
+  unread than the server queues is closed and reads `ready` again.
+- **A client holds changes against what it has.** The web client
+  (`cases.ts`, `applyCases`) and the core take a `cases` frame whole or
+  not at all: an `add` that is no item or is held already, a `drop` of
+  what is not held, the same id in both, a worn item that is not on the
+  shelf afterwards, or an item more than the client's own bound (1024 in
+  both, above the server's 640 and not moved by `limits`) leave what was
+  held as it was. An honest server sends none of these.
 
 Nothing new is signed apart from the two actions, which are signed as
 every action is (`schatter-act-v1`), so `proto/` is unchanged. A picture,
@@ -752,12 +778,21 @@ It holds the server to what the server holds clients to:
   the requests and the two actions are there to be sent. A member's
   `card` that is no hash and a `skin` outside its ranges (tier 0 to 4,
   heat 0 to 1000) are taken out, in `ready` and in `member`, and the
-  member is passed on without them. `cases` is passed on whole or not at
-  all: more than 256 items, an entry that is no item, an id twice, a worn
-  item that is not among them, more new cases than cases or a source
-  that is neither `time` nor `gift` make the frame unreadable (in
-  `ready`, the member is told of no cases). `case_opened` with an item
-  that cannot be is unreadable. See [Cards and cases](#cards-and-cases).
+  member is passed on without them. The `cases` of a `ready` are passed
+  on whole or not at all: more than 1024 items (`wire::MAX_ITEMS`, the
+  core's own bound whatever `limits` says), an entry that is no item, an
+  id twice or a worn item that is not among them, and the member is told
+  of no cases. The session keeps the ids of what that `ready` listed (at
+  most 1024 short strings) and holds every `cases` frame against them:
+  an `add` that is no item or is held already, a `drop` of what is not
+  held, an item more than 1024, a worn item that is not held afterwards,
+  more new cases than cases or a source that is neither `time` nor
+  `gift` make the frame unreadable and change nothing; a frame that
+  passes is taken into the ids. So what is passed on always adds up to a
+  shelf that can be, and a server that adds items for ever adds none
+  past the bound. A list of items inside such a frame is not read.
+  `case_opened` with an item that cannot be is unreadable; it changes
+  nothing held. See [Cards and cases](#cards-and-cases).
 
 Not in it: reconnecting, checking a file against its signed hash, and
 everything that makes or plays media.
@@ -1172,15 +1207,21 @@ What the rules above amount to today:
 - **Cards and cases.** Every field is checked here: a card's picture by
   its format, bytes, claimed size and shape; an item's id by its form
   before the database is asked; a gift's number and receiver; the group
-  by whether it exists. What a member holds has an end (20 cases, 64
-  items, both listed whole in `ready`), a gift is at most 10, a day earns
-  at most 4. Authority is asked of the database at each request: the
+  by whether it exists. What a member holds has an end (200 cases, 640
+  items; the items are listed whole in `ready`, about 42 kB at most, and
+  nowhere else), a gift is at most 10, a day earns at most 4. What a
+  request about cases costs does not grow with what the member holds
+  beyond one count over their rows (at most 640, by index, when opening):
+  the frames it causes carry the change and never the list, and the
+  server reads the list only to write a `ready`. Authority is asked of the database at each request: the
   owner's for the settings and gifts, group membership at every look at
   who is in voice. Opening, wearing and throwing away draw on a budget of
   their own (`cases`: 20 at once, one every two seconds), the picture on
   `profile`, the two actions on `actions`. Asking for what already holds
   (the same picture, the item already worn, none while wearing none, a
-  setting as it is) writes nothing and tells nobody; the settings are
+  setting as it is) writes nothing and tells nobody; a row of `items`
+  that is no item is not there to wear, and thrown away it goes without
+  a frame, since nobody was shown it; the settings are
   refused in so many words, as with tables. Time is never taken from a
   client: no frame carries any, and the durations are constants in
   `cases.rs` that no flag, setting or request changes. A row of `items`
@@ -1436,7 +1477,7 @@ and are smaller, or would need a change of design:
     to 20 seconds at each end of a stay are not counted, a restart loses
     up to 40, and someone who leaves and comes back between two looks is
     counted as if they had stayed. At the day's four cases, and while
-    holding twenty, counted time is dropped, not kept. The day is UTC
+    holding 200, counted time is dropped, not kept. The day is UTC
     for everyone, whatever their own midnight is. Cases and items stay
     with a key that left or was removed, and are there again if it comes
     back. A gift is in the audit log, so admins can read who was given
@@ -1444,7 +1485,18 @@ and are smaller, or would need a change of design:
     nothing proves it was rolled fairly: whoever runs a changed server
     can hand out any item, as they can any picture. `skin` and `card`
     come with every member in `ready`, about 60 and 75 bytes each, which
-    adds to gap 12. A client from before the feature ignores all of it;
+    adds to gap 12; and a member's own items come with every `ready` of
+    theirs, up to about 42 kB, also with the ones the server sends when
+    what they may see changed (a role, a group, a channel), where a
+    change of a few bytes would do. The budget for opening, wearing and
+    throwing away is twenty at once and then one every two seconds, and
+    there is no request for several at once: opening 200 cases takes six
+    minutes and throwing 640 items away twenty-one. A client that
+    refuses a `cases` frame (which an honest server gives it no reason
+    to) keeps what it had until the next `ready`; it does not ask for
+    one. A client from the first version of the feature, where every
+    `cases` frame listed the items, refuses every such frame of this
+    server; that shape was never on `main`. A client from before the feature ignores all of it;
     one talking to a server without it is told nothing and, keeping to
     `features`, asks for nothing.
 
