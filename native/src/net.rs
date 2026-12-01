@@ -2975,16 +2975,17 @@ impl Worker {
                         self.trace,
                     );
                 }
-                if let Source::Voice(user) = &source
-                    && let Some(volume) = self.volumes.get(user)
-                {
-                    self.mixer.set_gain(track_key(track), *volume);
+                // The gain is the person's, set for every track of theirs
+                // (1 when they have no volume): never one a track id kept
+                // from someone before.
+                if let Source::Voice(user) = &source {
+                    let volume = self.volumes.get(user).copied().unwrap_or(1.0);
+                    self.mixer.set_gain(track_key(track), volume);
                 }
                 let screen_sound = match (&source, kind) {
                     (Source::Screen(user), TrackKind::Audio) => {
-                        if let Some(volume) = self.screen_volumes.get(user) {
-                            self.mixer.set_gain(track_key(track), *volume);
-                        }
+                        let volume = self.screen_volumes.get(user).copied().unwrap_or(1.0);
+                        self.mixer.set_gain(track_key(track), volume);
                         Some(user.clone())
                     }
                     _ => None,
@@ -3438,7 +3439,11 @@ fn share_on_a_thread(
             } else {
                 match Capturer::new() {
                     Ok(mut capturer) => {
-                        capturer.aim(&options.target, options.pointer);
+                        // What was chosen and is gone fails the share; it is
+                        // never the whole screen in its place.
+                        if let Err(why) = capturer.aim(&options.target, options.pointer) {
+                            return fail(why);
+                        }
                         Screen::X11(Box::new(capturer))
                     }
                     Err(why) => return fail(why),
