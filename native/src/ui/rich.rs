@@ -478,7 +478,7 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                 s.open(Dialog::Picture(Wanted::Original { server, hash, name }), tx);
             }));
         } else {
-            let (hash, name) = (f.hash.clone(), f.name.clone());
+            let (hash, name, fsize) = (f.hash.clone(), f.name.clone(), f.size);
             out = out.child(
                 row()
                     .center_y()
@@ -517,7 +517,7 @@ pub fn files(m: &MsgRow, th: &Theme) -> El {
                             .help(tp("chat.file.download", &[("name", &f.name)]))
                             .on_press_tx(move |s: &mut Client, tx| {
                                 if let Some((server, _)) = s.rows_for.clone() {
-                                    s.save_file(server, hash.clone(), name.clone(), tx);
+                                    s.save_file(server, hash.clone(), name.clone(), fsize, tx);
                                 }
                             }),
                     ),
@@ -534,6 +534,7 @@ impl Client {
         server: crate::net::Key,
         hash: String,
         name: String,
+        size: u64,
         tx: &mut Tx,
     ) {
         let dir = std::env::var_os("HOME")
@@ -552,6 +553,7 @@ impl Client {
                     server,
                     hash,
                     name,
+                    size,
                     to,
                 });
             }

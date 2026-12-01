@@ -4,9 +4,12 @@
 //! The server is held here to what the author signed: a file named in a
 //! message by its SHA-256 is checked against it before it is shown or
 //! kept. Pictures are decoded on a thread of their own, no larger than
-//! 8192 pixels a side and no more than 256 MB while decoding, and made no
-//! larger than they are drawn. At most [`AT_ONCE`] requests run at a time
-//! and [`QUEUED`] wait; what finds the queue full is not fetched.
+//! 8192 pixels a side and no more than 256 MB each while decoding (with
+//! [`AT_ONCE`] at once, their bodies included, about 1.3 GB at worst),
+//! and made no larger than they are drawn. At most [`AT_ONCE`] requests
+//! run at a time and [`QUEUED`] wait, and of these one server has at most
+//! [`SERVER_AT_ONCE`] and [`SERVER_QUEUED`]: one that is slow holds up
+//! only its own. What finds its queue full is not fetched now.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,6 +24,12 @@ use sha2::{Digest, Sha256};
 pub const AT_ONCE: usize = 4;
 /// Requests waiting, at most.
 pub const QUEUED: usize = 256;
+/// Of these, one server's at most.
+pub const SERVER_AT_ONCE: usize = 2;
+pub const SERVER_QUEUED: usize = 64;
+/// Servers whose share is kept: as many as the rail holds, and the
+/// shares of those with nothing under way are let go of beyond that.
+const SERVERS: usize = crate::store::MAX_LIST;
 
 /// A picture to fetch, which is also what it is known by.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -51,7 +60,8 @@ impl Wanted {
     fn side(&self) -> u32 {
         match self {
             Wanted::Avatar { .. } => 160,
-            Wanted::Thumb { .. } => 960,
+            // Drawn in a box of at most 400 × 300.
+            Wanted::Thumb { .. } => 800,
             Wanted::Original { .. } => 4096,
         }
     }
@@ -92,6 +102,12 @@ impl Wanted {
     }
 }
 
+/// The most a picture of `wanted` holds once decoded, four bytes a pixel.
+pub fn most_bytes(wanted: &Wanted) -> usize {
+    let side = wanted.side() as usize;
+    side * side * 4
+}
+
 /// A picture ready to draw.
 #[derive(Clone)]
 pub struct Picture {
@@ -124,6 +140,15 @@ fn hex(bytes: &[u8]) -> String {
 pub struct Fetcher {
     gate: Arc<tokio::sync::Semaphore>,
     waiting: Arc<AtomicUsize>,
+    /// Each server's share: its own gate, and how many of its requests
+    /// are under way or waiting.
+    servers: Arc<std::sync::Mutex<std::collections::HashMap<String, Share>>>,
+}
+
+#[derive(Clone)]
+struct Share {
+    gate: Arc<tokio::sync::Semaphore>,
+    waiting: Arc<AtomicUsize>,
 }
 
 impl Default for Fetcher {
@@ -131,6 +156,7 @@ impl Default for Fetcher {
         Self {
             gate: Arc::new(tokio::sync::Semaphore::new(AT_ONCE)),
             waiting: Arc::new(AtomicUsize::new(0)),
+            servers: Default::default(),
         }
     }
 }
@@ -147,14 +173,25 @@ impl Fetcher {
         wanted: Wanted,
         done: impl FnOnce(Wanted, Option<Picture>) + Send + 'static,
     ) -> bool {
+        let Some(share) = self.share(&address) else {
+            return false;
+        };
+        if share.waiting.fetch_add(1, Ordering::Relaxed) >= SERVER_QUEUED {
+            share.waiting.fetch_sub(1, Ordering::Relaxed);
+            return false;
+        }
         if self.waiting.fetch_add(1, Ordering::Relaxed) >= QUEUED {
             self.waiting.fetch_sub(1, Ordering::Relaxed);
+            share.waiting.fetch_sub(1, Ordering::Relaxed);
             return false;
         }
         let gate = self.gate.clone();
         let waiting = self.waiting.clone();
         tokio::spawn(async move {
             let picture = async {
+                // The server's own turn first: while one server's requests
+                // wait for it, they hold none of the turns of the others.
+                let _its_turn = share.gate.acquire().await.ok()?;
                 let _turn = gate.acquire().await.ok()?;
                 let path = wanted.path(&file_key)?;
                 let limits = Limits::new(wanted.max_bytes(), Duration::from_secs(60));
@@ -176,9 +213,31 @@ impl Fetcher {
             }
             .await;
             waiting.fetch_sub(1, Ordering::Relaxed);
+            share.waiting.fetch_sub(1, Ordering::Relaxed);
             done(wanted, picture);
         });
         true
+    }
+
+    /// The share of the server at `address`; `None` when as many servers
+    /// as are kept have requests under way.
+    fn share(&self, address: &str) -> Option<Share> {
+        let mut servers = self.servers.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(share) = servers.get(address) {
+            return Some(share.clone());
+        }
+        if servers.len() >= SERVERS {
+            servers.retain(|_, s| s.waiting.load(Ordering::Relaxed) > 0);
+            if servers.len() >= SERVERS {
+                return None;
+            }
+        }
+        let share = Share {
+            gate: Arc::new(tokio::sync::Semaphore::new(SERVER_AT_ONCE)),
+            waiting: Arc::new(AtomicUsize::new(0)),
+        };
+        servers.insert(address.to_owned(), share.clone());
+        Some(share)
     }
 }
 
@@ -261,7 +320,8 @@ pub struct MetaFile {
 /// A file read and made ready to send: the bytes as they go out, and the
 /// thumbnail of a picture.
 pub struct Prepared {
-    pub data: Vec<u8>,
+    /// Shared with the task that sends it, not copied for it.
+    pub data: Arc<[u8]>,
     pub name: String,
     pub mime: String,
     pub size: (Option<u32>, Option<u32>),
@@ -310,7 +370,7 @@ pub fn prepare(path: &std::path::Path, max: u64, strip: bool) -> Result<Prepared
         }
     }
     Ok(Prepared {
-        data,
+        data: data.into(),
         name,
         mime,
         size,
@@ -558,9 +618,17 @@ pub async fn send_pieces(
     let limits = Limits::new(4096, Duration::from_secs(120));
     let mut at = 0usize;
     let mut tries = 0u32;
+    // Every piece twice and a few more: a server that keeps sending the
+    // upload back (204, then 409 at 0, then 204 …) does not keep it going.
+    let most = (data.len() / chunk).saturating_add(1).saturating_mul(2) + 8;
+    let mut sends = 0usize;
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled".into());
+        }
+        sends += 1;
+        if sends > most {
+            return Err("the server lost its place".into());
         }
         let end = (at + chunk).min(data.len());
         let piece = &data[at..end];
@@ -731,5 +799,142 @@ mod tests {
         for n in (0..png.len()).step_by(7) {
             let _ = decode(&png[..n], 160);
         }
+    }
+
+    // fix-08: fetching.
+
+    /// A server that answers every request after reading its head, as
+    /// `answer` says for the n-th, and counts them.
+    fn fake(
+        answer: impl Fn(usize) -> Option<Vec<u8>> + Send + Sync + 'static,
+    ) -> (String, Arc<AtomicUsize>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", listener.local_addr().unwrap());
+        let count = Arc::new(AtomicUsize::new(0));
+        let counted = count.clone();
+        let answer = Arc::new(answer);
+        std::thread::spawn(move || {
+            for client in listener.incoming().map_while(Result::ok) {
+                let n = counted.fetch_add(1, Ordering::SeqCst);
+                let answer = answer.clone();
+                std::thread::spawn(move || {
+                    let mut client = client;
+                    let mut head = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") {
+                        if client.read(&mut byte).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        head.push(byte[0]);
+                    }
+                    let text = String::from_utf8_lossy(&head).to_ascii_lowercase();
+                    let length = text
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let mut body = vec![0u8; length];
+                    let _ = client.read_exact(&mut body);
+                    match answer(n) {
+                        Some(reply) => {
+                            let _ = client.write_all(&reply);
+                        }
+                        // Never answered.
+                        None => std::thread::sleep(Duration::from_secs(120)),
+                    }
+                });
+            }
+        });
+        (addr, count)
+    }
+
+    /// R12-9: a server that answers 204 and then 409 at 0, again and
+    /// again, does not keep an upload going for ever.
+    #[tokio::test]
+    async fn fix08_an_upload_sent_back_again_and_again_ends() {
+        let (addr, count) = fake(|n| {
+            Some(if n % 2 == 0 {
+                b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_vec()
+            } else {
+                b"HTTP/1.1 409 Conflict\r\nContent-Length: 8\r\nConnection: close\r\n\r\n{\"at\":0}"
+                    .to_vec()
+            })
+        });
+        let data = vec![7u8; 64 * 1024];
+        let cancel = AtomicBool::new(false);
+        let sent = tokio::time::timeout(
+            Duration::from_secs(30),
+            send_pieces(&addr, "/api/upload/t", &data, 16 * 1024, &cancel, |_| {}),
+        )
+        .await;
+        assert!(matches!(sent, Ok(Err(_))), "{sent:?}");
+        assert!(count.load(Ordering::SeqCst) <= 20);
+    }
+
+    fn png(side: u32) -> Vec<u8> {
+        let mut png = Vec::new();
+        let image = image::RgbaImage::from_pixel(side, side, image::Rgba([1, 2, 3, 255]));
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        png
+    }
+
+    /// R12-8: one server's slow pictures hold up only its own share: the
+    /// pictures of another still come.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fix08_a_slow_server_does_not_hold_up_the_pictures_of_another() {
+        let (slow, _) = fake(|_| None);
+        let picture = png(8);
+        let (quick, _) = fake(move |_| {
+            let mut reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                picture.len()
+            )
+            .into_bytes();
+            reply.extend_from_slice(&picture);
+            Some(reply)
+        });
+        let fetcher = Fetcher::default();
+        let hash = |n: usize| format!("{n:064x}");
+        let mut taken = 0;
+        for n in 0..100 {
+            let wanted = Wanted::Avatar {
+                server: slow.clone(),
+                hash: hash(n),
+            };
+            taken += usize::from(fetcher.picture(slow.clone(), String::new(), wanted, |_, _| {}));
+        }
+        assert_eq!(taken, SERVER_QUEUED, "one server's share of the queue");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        for n in 0..3 {
+            let wanted = Wanted::Avatar {
+                server: quick.clone(),
+                hash: hash(n),
+            };
+            let tx = tx.clone();
+            assert!(
+                fetcher.picture(quick.clone(), String::new(), wanted, move |_, p| {
+                    let _ = tx.send(p.is_some());
+                })
+            );
+        }
+        for _ in 0..3 {
+            let came = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+            assert_eq!(came, Ok(Some(true)), "the other server's picture");
+        }
+    }
+
+    /// R15-1: a thumbnail is kept at the size it is drawn at, twice over.
+    #[test]
+    fn fix08_a_thumbnail_is_decoded_no_larger_than_it_is_drawn() {
+        let wanted = Wanted::Thumb {
+            server: "s".into(),
+            hash: "a".repeat(64),
+        };
+        let picture = decode(&png(960), wanted.side()).unwrap();
+        assert!(picture.width <= 800 && picture.height <= 800);
+        assert_eq!(most_bytes(&wanted), 800 * 800 * 4);
     }
 }

@@ -653,8 +653,10 @@ impl Client {
                 });
             }
         }
-        // Pictures: of authors, and of files.
-        for row in &mut built {
+        // Pictures: of authors, and of files. The newest first: where
+        // there is no room for all, the rows at the bottom, which are on
+        // screen when the channel is opened, have theirs.
+        for row in built.iter_mut().rev() {
             if let Row::Msg(m) = row {
                 let mut owned = MsgRow::clone_of(m);
                 if owned.head {
