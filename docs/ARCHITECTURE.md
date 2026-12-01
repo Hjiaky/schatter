@@ -521,7 +521,9 @@ server → cases {cases, add?, drop?, gained?, by?}
   (`getrandom`), with the uneven end of the range thrown again. The
   request has no fields, and whatever else a client puts in it is not
   read. Without a case: `no_case`. Holding 640 items: `full`, and the
-  case stays closed, until an item is thrown away. The connection that
+  case stays closed, until an item is thrown away. Every refusal of it
+  names the request (`ref: "case_open"`), so that the one who asked can
+  tell it from an error about something else. The connection that
   asked is sent `case_opened` with the item, which is its answer and
   changes nothing held; the `cases` frame after it, with the same item
   as `add`, is what puts it with the others, on that device as on the

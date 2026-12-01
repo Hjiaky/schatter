@@ -952,7 +952,9 @@ impl Conn {
                 Ok(())
             }
 
-            ClientMsg::CaseOpen => {
+            // Whatever refuses it names the request, so that the one who
+            // asked knows it was this that was refused and nothing else.
+            ClientMsg::CaseOpen => (|| -> Reply {
                 self.limit(&self.budgets.cases)?;
                 active(&me)?;
                 self.cases_on()?;
@@ -975,7 +977,8 @@ impl Conn {
                         "You hold as many items as one can. Throw one away first.",
                     )),
                 }
-            }
+            })()
+            .map_err(|r: Reject| r.with_ref("case_open")),
 
             ClientMsg::CaseWear { id } => {
                 self.limit(&self.budgets.cases)?;

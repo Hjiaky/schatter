@@ -1,6 +1,6 @@
 import { BLINK_MS, shouldBlink, type AttentionTrigger } from './attention';
 import { importIdentity, loadIdentity, saveIdentity, type Identity } from './identity';
-import { filesLabel } from './files';
+import { filesLabel, sha256Hex } from './files';
 import { Inbox } from './inbox.svelte';
 import type { InboxEntry } from './inbox';
 import { t, tn } from './i18n.svelte';
@@ -9,7 +9,7 @@ import { MAX_NAME_LEN, desktopOffer, limitOf, nameProblem, newerVersion, shouldN
 import { ServerConn, type ConnHooks, type Poke, type ReactionToMine } from './server.svelte';
 import { LocalSounds } from './sounds.svelte';
 import { Settings } from './settings.svelte';
-import { cleanName, loadJson, parseHashParams, parseServerAddress, saveJson, prepareCard, preparePicture } from './util';
+import { cleanName, hasStored, loadJson, parseHashParams, parseServerAddress, saveJson, prepareCard, preparePicture } from './util';
 import { Voice } from './voice.svelte';
 import { createIdentity } from './identity';
 import { GameSession, loadModule } from './game/session.svelte';
@@ -113,7 +113,7 @@ export class App {
       // The picture kept here is this identity's: a server that has none of us yet gets it.
       if (this.avatar && !conn.me?.avatar) conn.setAvatar(this.avatar);
       // And so with the picture behind our card, where the server knows such a thing.
-      if (this.card && !conn.me?.card) conn.setCard(this.card);
+      void this.syncCard(conn);
     },
     onDisconnected: (conn) => {
       this.voice.onConnDisconnected(conn);
@@ -758,6 +758,26 @@ export class App {
    * browser; kept and dropped as `avatar` is.
    */
   card = $state<string | null>(loadJson<string | null>(CARD_KEY, null));
+  /**
+   * Whether a picture was chosen or taken away in this browser. Only then is a server made to
+   * agree: a browser that never decided leaves what a server holds alone.
+   */
+  private cardDecided = hasStored(CARD_KEY);
+
+  /**
+   * A server that has just said who we are is brought to what was decided here: the picture
+   * chosen, or none. That is how a change reaches a server that was away when it was made.
+   */
+  private async syncCard(conn: ServerConn): Promise<void> {
+    if (!this.cardDecided || !conn.has('card')) return;
+    let ours: string | undefined;
+    try {
+      if (this.card) ours = await sha256Hex(Uint8Array.from(atob(this.card.split(',')[1] ?? ''), (c) => c.charCodeAt(0)));
+    } catch {
+      return;
+    }
+    if (conn.connected && conn.me?.card !== ours) conn.setCard(this.card);
+  }
 
   /** The servers that take a picture behind a card and are connected. */
   private get cardServers(): ServerConn[] {
@@ -789,7 +809,7 @@ export class App {
         )
       : null;
     this.card = picture;
-    saveJson(CARD_KEY, picture);
+    this.cardDecided = saveJson(CARD_KEY, picture);
     for (const s of this.cardServers) s.setCard(picture);
   }
 
@@ -1033,8 +1053,14 @@ export class App {
       // The picture kept here was chosen for the identity that goes; it is not the new one's to wear.
       this.avatar = null;
       saveJson(AVATAR_KEY, null);
+      // Nothing is decided for the new one: what its servers hold stays.
       this.card = null;
-      saveJson(CARD_KEY, null);
+      this.cardDecided = false;
+      try {
+        localStorage.removeItem(CARD_KEY);
+      } catch {
+        /* storage blocked: nothing was kept anyway */
+      }
     }
     this.identity = next;
     saveIdentity(next);
