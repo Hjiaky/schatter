@@ -18,6 +18,19 @@ pub(crate) fn random_hex<const N: usize>() -> Result<String> {
     Ok(hex::encode(random_bytes::<N>()?))
 }
 
+/// Overwrites a copy of the secret that is done with. The key itself wipes
+/// itself when dropped; these are the copies made on the way in and out.
+/// Best effort: `black_box` keeps the compiler from leaving the zeros out.
+fn wipe(bytes: &mut [u8]) {
+    bytes.fill(0);
+    std::hint::black_box(&*bytes);
+}
+
+/// The same for a copy in text.
+fn wipe_text(text: String) {
+    wipe(&mut text.into_bytes());
+}
+
 #[derive(Clone)]
 pub struct Identity {
     key: SigningKey,
@@ -46,11 +59,15 @@ const MAX_FILE_LEN: usize = 4096;
 
 impl Identity {
     pub fn generate(name: &str) -> Result<Self> {
-        Ok(Self::from_secret(random_bytes::<32>()?, name))
+        let mut secret = random_bytes::<32>()?;
+        let identity = Self::from_secret(secret, name);
+        wipe(&mut secret);
+        Ok(identity)
     }
 
-    pub fn from_secret(secret: [u8; 32], name: &str) -> Self {
+    pub fn from_secret(mut secret: [u8; 32], name: &str) -> Self {
         let key = SigningKey::from_bytes(&secret);
+        wipe(&mut secret);
         let id = hex::encode(key.verifying_key().to_bytes());
         Self {
             key,
@@ -65,9 +82,10 @@ impl Identity {
             return Err(Error::Identity("the secret is not 64 hex digits"));
         }
         let mut seed = [0u8; 32];
-        hex::decode_to_slice(secret, &mut seed)
-            .map_err(|_| Error::Identity("the secret is not 64 hex digits"))?;
-        Ok(Self::from_secret(seed, name))
+        let read = hex::decode_to_slice(secret, &mut seed);
+        let identity = read.is_ok().then(|| Self::from_secret(seed, name));
+        wipe(&mut seed);
+        identity.ok_or(Error::Identity("the secret is not 64 hex digits"))
     }
 
     /// The user id: the public key in lowercase hex.
@@ -77,7 +95,10 @@ impl Identity {
 
     /// The secret seed in hex. Whoever has it is this user.
     pub fn secret_hex(&self) -> String {
-        hex::encode(self.key.to_bytes())
+        let mut bytes = self.key.to_bytes();
+        let text = hex::encode(bytes);
+        wipe(&mut bytes);
+        text
     }
 
     /// Signs one of the strings of [`schatter_proto`]; the signature in hex.
@@ -95,7 +116,9 @@ impl Identity {
             name: self.name.clone(),
         };
         // A struct of strings and a number always serializes.
-        serde_json::to_string_pretty(&file).unwrap_or_default()
+        let text = serde_json::to_string_pretty(&file).unwrap_or_default();
+        wipe_text(file.secret);
+        text
     }
 
     pub fn import(text: &str) -> Result<Self> {
@@ -120,7 +143,9 @@ impl Identity {
         } else {
             &name
         };
-        Self::from_secret_hex(&file.secret, name)
+        let identity = Self::from_secret_hex(&file.secret, name);
+        wipe_text(file.secret);
+        identity
     }
 }
 
@@ -194,6 +219,18 @@ mod tests {
             assert!(Identity::import(bad).is_err(), "{bad}");
         }
         assert!(Identity::import(&" ".repeat(MAX_FILE_LEN + 1)).is_err());
+    }
+
+    // fix-06: copies of the secret
+    #[test]
+    fn a_copy_of_the_secret_is_wiped() {
+        let mut copy = [7u8; 32];
+        wipe(&mut copy);
+        assert_eq!(copy, [0; 32]);
+        // And the identity made from a secret is still that secret's.
+        let id = Identity::from_secret([1; 32], "");
+        assert_eq!(id.secret_hex(), "01".repeat(32));
+        assert!(Identity::from_secret_hex(&"0g".repeat(32), "").is_err());
     }
 
     #[test]
