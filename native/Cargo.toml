@@ -5,9 +5,11 @@ members = [".", "crates/audio", "crates/video", "crates/gate", "crates/game"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-# The highest any dependency in Cargo.lock asks for (ordered-float); the
-# root workspace (server, core, proto) holds to 1.89.
-rust-version = "1.90"
+# What the dependencies need: Rune (a git dependency, which declares none)
+# uses `if let` guards, stable since 1.95 (1.94 fails); the highest a crate
+# in Cargo.lock declares is 1.90 (ordered-float). The root workspace
+# (server, core, proto) holds to 1.89.
+rust-version = "1.95"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/hjiaky/schatter"
 

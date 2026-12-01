@@ -205,14 +205,20 @@ That is outside this scope (`server/`).
 ### R20-10: MSRV: fixed
 
 - `core` and `proto` now have `rust-version.workspace = true` (1.89).
-- The native workspace has `rust-version = "1.90"` in
-  `[workspace.package]`, inherited by its five packages. It is the highest
-  that any crate in `native/Cargo.lock` declares (ordered-float 5.5.1).
+- The native workspace has `rust-version = "1.95"` in
+  `[workspace.package]`, inherited by its five packages. The highest that
+  any crates.io crate in `native/Cargo.lock` declares is 1.90
+  (ordered-float 5.5.1). But Rune, a git dependency that declares nothing,
+  uses `str::floor_char_boundary` (stable in 1.91) and `if let` guards
+  (stable in 1.95). `cargo +1.90`, `+1.91` and `+1.94` fail in
+  rune-text / rune-edit; `cargo +1.95 check --workspace --all-targets
+  --locked` passes.
 - `ci.yml` → `msrv` runs `cargo +1.89 check --workspace --all-targets --locked`.
   It passed here.
-- `native.yml` gains the same check for 1.90.
-- Without the field, `cargo +1.89` on native fails deep in the build. With
-  it, cargo refuses at once: "ordered-float@5.5.1 requires rustc 1.90".
+- `native.yml` gains the same check for 1.95.
+- Without the field, an older toolchain fails deep in the build, in Rune.
+  With it, cargo refuses at once: "schatter-audio@0.1.0 requires rustc
+  1.95".
 
 No `rust-toolchain.toml`: it would pin every developer's toolchain, and a CI
 job on the MSRV gives the guarantee without that.
@@ -343,7 +349,10 @@ No protocol change. Nothing that other implementations can see.
 | `cargo audit` root / native | clean / 3 vulnerabilities (R20-6) |
 | `npm audit --audit-level=high` desktop | pass (fails on the old lock) |
 | `pnpm audit` client / e2e | clean / clean |
-| native block | NATIVE_RESULTS |
+| native `cargo fmt --check` / clippy `-D warnings` / `cargo test --workspace --locked` | pass / pass / pass |
+| native `./e2e.sh` | **fail**: `tests/look.rs` "the program never said: a game from the button" (known on main, fix-09) |
+| native `./interop.sh` | **fail**: waits for `member-<id>` (known on main, fix-09) |
+| native `cargo +1.95 check --workspace --all-targets --locked` | pass (1.94 fails: Rune's `if let` guards) |
 
 ## Doc changes needed
 
@@ -380,8 +389,9 @@ No protocol change. Nothing that other implementations can see.
    *"Security fixes are taken one crate at a time with
    `cargo update -p <crate> --precise <version>`, preferring the version in
    the root `Cargo.lock`, and checking that nothing else moved. The
-   workspace declares `rust-version` 1.90 (the highest any locked
-   dependency asks for); `native.yml` checks it."*
+   workspace declares `rust-version` 1.95, which Rune's code needs
+   (`if let` guards); `native.yml` checks it. Moving Rune to another commit
+   may raise it."*
 7. **`CLAUDE.md` → Checks** (optional). Note that `ci.yml` runs this list
    on every PR except the native block, and that `cargo +1.89 check` is the
    MSRV check.
