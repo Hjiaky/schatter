@@ -1939,11 +1939,16 @@ try {
     return e?.scale === 1.5 ? e : null;
   }, 20000);
   if (heldAs.fps !== 30 || heldAs.keeps !== 'maintain-resolution') throw new Error(`a share held at the floor is sent as ${JSON.stringify(heldAs)}`);
-  const heldHeight = await waitFor('the smaller picture to arrive', async () => {
-    const h = await heightSeen(gus, oliviaId);
-    return h > 0 && h < wholeHeight ? h : null;
+  // The picture at two thirds, not the first smaller one. On a machine that is short (a runner
+  // with two cores) the browser has shrunk the share by itself before it is held, and that
+  // picture, smaller still, is what arrives while the hold takes effect.
+  let arrives = 0;
+  const heldHeight = await waitFor('the picture at two thirds of its size', async () => {
+    arrives = await heightSeen(gus, oliviaId);
+    return Math.abs(arrives - wholeHeight / 1.5) <= 2 ? arrives : null;
+  }).catch(() => {
+    throw new Error(`held at two thirds of ${wholeHeight}, the picture arrives ${arrives} high`);
   });
-  if (Math.abs(heldHeight - wholeHeight / 1.5) > 2) throw new Error(`held at two thirds of ${wholeHeight}, the picture arrives ${heldHeight} high`);
   // Back to what it was, for what follows.
   await olivia.evaluate(async () => {
     const voice = window.__schatter.voice;
@@ -2154,16 +2159,56 @@ try {
   await mei.getByTestId(`screen-watch-${gusId}`).click();
   await playing(mei, gusId);
   const second = await waitFor('the share to change its codec', async () => ((await codecOf(gus)) === 'VP8' ? 'VP8' : null));
-  // Whoever was watching already keeps watching through the change.
-  await olivia.waitForTimeout(1500);
+  // Whoever was watching already keeps watching through the change. The picture stands still
+  // until the first whole one in the new codec is here, and a slow machine (a runner with two
+  // cores) takes longer over that than a second and a half: what counts is that it moves again.
   await playing(olivia, gusId);
-  const moving = await olivia.evaluate(async (testId) => {
-    const video = document.querySelector(`[data-testid="${testId}"] video`);
-    const before = video.currentTime;
-    await new Promise((r) => setTimeout(r, 1000));
-    return video.currentTime - before;
-  }, `screen-tile-${gusId}`);
-  if (moving < 0.5) throw new Error('the earlier viewer lost the picture when the codec changed');
+  const moving = () =>
+    olivia.evaluate(async (testId) => {
+      const video = document.querySelector(`[data-testid="${testId}"] video`);
+      if (!video) return 0;
+      const before = video.currentTime;
+      await new Promise((r) => setTimeout(r, 1000));
+      return video.currentTime - before;
+    }, `screen-tile-${gusId}`);
+  // What a call receives or sends as video, read twice two seconds apart: when a picture stands
+  // still this says whether nothing arrives, nothing is decoded, or no whole picture was sent,
+  // and under which payload type and codec; with what the track was agreed to take.
+  const videoStats = (page, way) =>
+    page.evaluate(async (way) => {
+      const pc = window.__schatter.voice.pc;
+      const read = async () => {
+        const out = [];
+        const report = await pc.getStats();
+        report.forEach((s) => {
+          if (s.type !== `${way}-rtp` || s.kind !== 'video') return;
+          const codec = report.get(s.codecId);
+          const common = { mid: s.mid, ssrc: s.ssrc, pt: codec?.payloadType, codec: codec?.mimeType ?? '?', pli: s.pliCount ?? 0, nack: s.nackCount ?? 0, fir: s.firCount ?? 0 };
+          out.push(
+            way === 'inbound'
+              ? { ...common, packets: s.packetsReceived, lost: s.packetsLost, discarded: s.packetsDiscarded, frames: s.framesReceived, decoded: s.framesDecoded ?? 0, key: s.keyFramesDecoded ?? 0, dropped: s.framesDropped ?? 0, emitted: s.jitterBufferEmittedCount, decoder: s.decoderImplementation, height: s.frameHeight }
+              : { ...common, packets: s.packetsSent, resent: s.retransmittedPacketsSent, encoded: s.framesEncoded ?? 0, key: s.keyFramesEncoded ?? 0, encoder: s.encoderImplementation, height: s.frameHeight },
+          );
+        });
+        return out;
+      };
+      const first = await read();
+      await new Promise((r) => setTimeout(r, 2000));
+      const second = await read();
+      // What each video track of this kind was agreed to carry, from the descriptions.
+      const agreed = pc.getTransceivers()
+        .filter((t) => (way === 'inbound' ? t.receiver : t.sender).track?.kind === 'video' && t.mid !== null)
+        .map((t) => ({
+          mid: t.mid,
+          direction: t.currentDirection,
+          codecs: (way === 'inbound' ? t.receiver : t.sender).getParameters().codecs.map((c) => `${c.payloadType}=${c.mimeType.replace('video/', '')}`).join(' '),
+        }));
+      return JSON.stringify({ first, second, agreed });
+    }, way);
+  await waitFor('the earlier viewer to see the picture move again', async () => (await moving()) >= 0.5).catch(async () => {
+    const [olivias, meis, sends] = await Promise.all([videoStats(olivia, 'inbound'), videoStats(mei, 'inbound'), videoStats(gus, 'outbound')]);
+    throw new Error(`the earlier viewer lost the picture when the codec changed; she receives ${olivias}; the later viewer receives ${meis}; the share sends ${sends}`);
+  });
   await gus.getByTestId('screen-share').click();
   await tile(mei, gusId).waitFor({ state: 'detached' });
   await tile(olivia, gusId).waitFor({ state: 'detached' });
