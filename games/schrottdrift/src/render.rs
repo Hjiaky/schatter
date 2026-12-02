@@ -265,9 +265,6 @@ impl Game {
                     280,
                 );
             }
-            for k in 0..STARTERS as i32 {
-                add(B_ITEM, k as i8, 50 + k * 940, 1420, 920, 170);
-            }
             add(B_READY, 0, 2870, 1420, 920, 170);
             return n;
         }
@@ -292,20 +289,16 @@ impl Game {
             add(
                 B_ACT,
                 a as i8,
-                20 + (at % 9) * 423,
-                1810 + (at / 9) * 128,
-                413,
+                20 + (at % 12) * 318,
+                1810 + (at / 12) * 128,
+                310,
                 118,
             );
             at += 1;
         };
         act(ACT_SHOT);
-        act(ACT_ABILITY);
-        let inv = w.inv.get(usize::from(w.team));
         for item in 0..ITEMS as u8 {
-            if inv.is_some_and(|t| t[usize::from(item)] > 0) {
-                act(ACT_ITEM + item);
-            }
+            act(ACT_ITEM + item);
         }
         n
     }
@@ -410,28 +403,6 @@ impl Game {
                     machine(s, m, b.x + 120, b.y + 215, 170, team_colour(self.me), 1);
                     let ink = if on { INK } else { DIM };
                     s.text(b.x + 260, b.y + 50, 76, ink, MODEL_NAME[usize::from(m)]);
-                    s.text(
-                        b.x + 260,
-                        b.y + 160,
-                        50,
-                        if on { ACCENT } else { DIM },
-                        ABILITY_NAME[usize::from(m)],
-                    );
-                }
-                B_ITEM => {
-                    let item = b.arg as u8;
-                    let on = self.my_items.iter().position(|o| *o == item).unwrap_or(2) < 2;
-                    s.rect(b.x, b.y, b.w, b.h, if on { CHIP_ON } else { CHIP }, 18, 0);
-                    if on {
-                        s.rect(b.x, b.y, b.w, b.h, ACCENT, 18, 6);
-                    }
-                    s.text(
-                        b.x + 40,
-                        b.y + 46,
-                        68,
-                        if on { INK } else { DIM },
-                        ITEM_NAME[usize::from(item)],
-                    );
                 }
                 B_READY => button(s, b, rgb(0x2f, 0x8f, 0x4a), ready, INK, 90),
                 _ => {}
@@ -468,44 +439,21 @@ impl Game {
         let mut t = Text::new();
         t.push(player).num(i64::from(self.me) + 1).push(tr(
             lg,
-            ", your machines: press one to put it first. The marked ones play.",
-            ", deine Maschinen: Drücke eine, um sie nach vorn zu holen. Die markierten spielen.",
+            ", choose your skins. Press one to put it first.",
+            ", wähle deine Skins. Ein Klick holt den Skin nach vorn.",
         ));
         s.text(50, 500, 50, team_colour(self.me), t.as_str());
-        // What the machine and the item last pressed do.
-        let m = usize::from(self.focus_model) % MODELS;
-        let mut t = Text::new();
-        t.push(MODEL_NAME[m])
-            .push(": ")
-            .push(tr(lg, ROLE[m].0, ROLE[m].1))
-            .push(tr(lg, ". Rests ", ". Pause: "))
-            .num(i64::from(COOLDOWN[m]))
-            .push(tr(lg, " rounds after it.", " Runden."));
-        s.text(50, 1195, 50, INK, t.as_str());
-        let charges = match size {
-            0..=2 => 1,
-            3..=5 => 2,
-            _ => 3,
-        };
-        let mut t = Text::new();
-        t.push(tr(
-            lg,
-            "Start items: the two marked ones, with ",
-            "Startgegenstände: die zwei markierten, mit je ",
-        ))
-        .num(charges)
-        .push(tr(
-            lg,
-            " charge(s) each. Crates bring more.",
-            " Ladung(en). Kisten bringen weitere.",
-        ));
-        s.text(50, 1340, 50, DIM, t.as_str());
-        let item = usize::from(self.focus_item) % STARTERS;
-        let mut t = Text::new();
-        t.push(ITEM_NAME[item])
-            .push(": ")
-            .push(tr(lg, ITEM_HELP[item].0, ITEM_HELP[item].1));
-        s.text(50, 1625, 50, INK, t.as_str());
+        s.text(
+            50,
+            1195,
+            50,
+            INK,
+            tr(
+                lg,
+                "Every machine uses the same team arsenal.",
+                "Jede Maschine nutzt dasselbe Teamarsenal.",
+            ),
+        );
         s.text(
             50,
             1790,
@@ -1086,7 +1034,7 @@ impl Game {
         };
         let kind = match self.act {
             ACT_SHOT => P_GRENADE,
-            ACT_ABILITY if f.model == LOTSE => P_WIND,
+            a if skill_of(a) == Some(LOTSE) => P_WIND,
             a if a >= ACT_ITEM => match a - ACT_ITEM {
                 BOHR => P_DRILL,
                 IMPULS => P_IMPULSE,
@@ -1101,7 +1049,7 @@ impl Game {
             },
             _ => 0,
         };
-        match aim_of(self.act, f.model) {
+        match aim_of(self.act) {
             AIM_BALLISTIC => {
                 let mut path = [(0i32, 0i32); 78];
                 let steps = w.preview_steps(fi).min(path.len());
@@ -1122,7 +1070,7 @@ impl Game {
                 s.line(from.0, from.1, to.0, to.1, 5, alpha(ACCENT, 150));
             }
             AIM_LINE => {
-                if self.act == ACT_ABILITY {
+                if skill_of(self.act) == Some(MULL) {
                     match w.tunnel(fi, self.angle) {
                         Some((x, y)) => {
                             let to = cam.tv(x, y - BH / 2);
@@ -1146,8 +1094,8 @@ impl Game {
                 }
             }
             AIM_PLACE => {
-                let ok = if self.act == ACT_ABILITY {
-                    match f.model {
+                let ok = if let Some(skill) = skill_of(self.act) {
+                    match skill {
                         KLINK => w.hook(fi, self.tx, self.ty).map(|(hx, hy, x, y)| {
                             let to = cam.tv(hx, hy);
                             s.line(from.0, from.1, to.0, to.1, 5, GOOD);
@@ -1181,21 +1129,21 @@ impl Game {
                     cross(s, target);
                 }
             }
-            _ => match f.model {
-                PULS => s.circle(
+            _ => match skill_of(self.act) {
+                Some(PULS) => s.circle(
                     from.0,
                     from.1,
                     cam.len(3 * U),
                     alpha(rgb(0xc8, 0x8a, 0xff), 200),
                     5,
                 ),
-                SAMMLER => {
+                Some(SAMMLER) => {
                     if let Some(d) = w.depot_near(fi).and_then(|k| w.depots.get(k)) {
                         let at = cam.tv(d.x, d.y);
                         s.circle(at.0, at.1, u / 2, GOOD, 6);
                     }
                 }
-                ECHO => {
+                Some(ECHO) => {
                     for k in w.listen(fi) {
                         if let Some(st) = w.structs.get(usize::from(k)) {
                             let a = cam.tv(i32::from(st.x) * CELL, i32::from(st.y) * CELL);
@@ -1218,7 +1166,7 @@ impl Game {
         let fi = self.chosen();
         let left = self.time_left();
         let grenade = tr(lg, "Grenade", "Granate");
-        let hint = self.act_hint(fi);
+        let hint = self.act_hint();
         let w = &self.world;
         let s = &mut self.shapes;
         let outcome = |t: &mut Text| {
@@ -1346,20 +1294,17 @@ impl Game {
                         ACT_SHOT => {
                             t.push(grenade);
                         }
-                        ACT_ABILITY => {
-                            let model = w.fighter(fi).map_or(0, |f| usize::from(f.model) % MODELS);
-                            t.push(ABILITY_NAME[model]);
-                        }
                         _ => {
                             let item = usize::from(a - ACT_ITEM) % ITEMS;
                             let count = w.inv.get(usize::from(w.team)).map_or(0, |t| t[item]);
                             t.push(ITEM_NAME[item]).push(" ").num(i64::from(count));
                         }
                     }
+                    let font = (500 / t.as_str().chars().count().max(1) as i32).clamp(23, 40);
                     s.text(
-                        b.x + 14,
-                        b.y + 32,
-                        44,
+                        b.x + 10,
+                        b.y + 26,
+                        font,
                         if can { INK } else { DIM },
                         t.as_str(),
                     );
@@ -1412,19 +1357,12 @@ impl Game {
             ink = ACCENT;
             outcome(&mut t);
         } else if mine {
-            if let Some(f) = w.fighter(fi) {
+            if w.fighter(fi).is_some() {
                 ink = INK;
                 if w.slowed {
                     t.push(tr(lg, "Slowed  |  ", "Gebremst  |  "));
                 }
-                if self.act == ACT_ABILITY && !w.ability_ready(f) {
-                    t.push(ABILITY_NAME[usize::from(f.model) % MODELS])
-                        .push(tr(lg, ": ready from round ", ": bereit ab Runde "))
-                        .num(i64::from(f.ready));
-                    ink = BAD;
-                } else {
-                    t.push(hint);
-                }
+                t.push(hint);
             }
         } else if w.phase == PLAY {
             t.push(tr(lg, "Waiting for player ", "Warte auf Spieler "))
@@ -1449,20 +1387,15 @@ impl Game {
         }
     }
 
-    /// A line about the action picked, for the machine `fi`.
-    fn act_hint(&self, fi: u8) -> &'static str {
+    /// A line about the action picked.
+    fn act_hint(&self) -> &'static str {
         let lg = self.lang;
-        let model = self.world.fighter(fi).map_or(0, |f| f.model);
         match self.act {
             ACT_SHOT => tr(
                 lg,
                 "Grenade: 30 damage within 2 U, 35 on a direct hit. Drag to aim, Space fires.",
                 "Granate: 30 Schaden im Umkreis von 2 U, 35 bei direktem Treffer. Ziehen zielt, Leertaste feuert.",
             ),
-            ACT_ABILITY => {
-                let role = ROLE[usize::from(model) % MODELS];
-                tr(lg, role.0, role.1)
-            }
             a => {
                 let help = ITEM_HELP[usize::from(a - ACT_ITEM) % ITEMS];
                 tr(lg, help.0, help.1)

@@ -87,7 +87,6 @@ pub const B_END: u8 = 8;
 pub const B_FIRE: u8 = 9;
 pub const B_SIZE: u8 = 10;
 pub const B_MODEL: u8 = 11;
-pub const B_ITEM: u8 = 12;
 pub const B_READY: u8 = 13;
 
 #[derive(Clone, Copy, Default)]
@@ -149,11 +148,9 @@ pub struct Game {
     pub size: u8,
     pub ready: [bool; MAX_TEAMS],
     orders: [[u8; MODELS]; MAX_TEAMS],
-    starts: [[u8; 2]; MAX_TEAMS],
     rands: [[u8; 8]; MAX_TEAMS],
     // The lobby, as this player has it.
     pub my_order: [u8; MODELS],
-    pub my_items: [u8; STARTERS],
     pub my_size: u8,
     size_sent: u8,
     pub sent_ready: bool,
@@ -194,8 +191,6 @@ pub struct Game {
     dragging: bool,
     pub lang: u8,
     /// The machine and the item last pressed in the lobby: what is said about.
-    pub focus_model: u8,
-    pub focus_item: u8,
     pub shapes: Shapes,
 }
 
@@ -248,7 +243,6 @@ impl Game {
         }
         // A team that suits a first match: the hook and the precise shot.
         self.my_order.swap(1, 2);
-        self.my_items = [BOHR, IMPULS, SCHAUM];
         self.power = 500;
         self.angle = 8192;
         self.cam = Cam {
@@ -387,18 +381,10 @@ impl Game {
                 _ => return,
             }
         }
-        let items = [b[10], b[11]];
-        if usize::from(items[0]) >= STARTERS
-            || usize::from(items[1]) >= STARTERS
-            || items[0] == items[1]
-        {
-            return;
-        }
         if seat == 0 {
             self.size = b[1].clamp(1, most_size(self.seats));
         }
         self.orders[s] = order;
-        self.starts[s] = items;
         self.rands[s].copy_from_slice(&b[12..20]);
         self.ready[s] = true;
         if self.ready.iter().take(usize::from(self.seats)).all(|r| *r) {
@@ -409,8 +395,7 @@ impl Game {
                     seed = (seed ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
                 }
             }
-            self.world
-                .begin(self.seats, self.size, &self.orders, &self.starts, seed);
+            self.world.begin(self.seats, self.size, &self.orders, seed);
             self.stage = STAGE_PLAY;
             self.mine[0] = self.world.hash();
             self.cam_set = false;
@@ -480,8 +465,6 @@ impl Game {
         b[0] = MSG_READY;
         b[1] = self.my_size;
         b[2..10].copy_from_slice(&self.my_order);
-        b[10] = self.my_items[0];
-        b[11] = self.my_items[1];
         host.random(&mut b[12..20]);
         if host.send(&b) {
             self.sent_ready = true;
@@ -576,16 +559,9 @@ impl Game {
                     (self.my_size as i8 + b.arg).clamp(1, most_size(self.seats) as i8) as u8;
             }
             B_MODEL if !self.sent_ready => {
-                self.focus_model = b.arg as u8;
                 // To the front: the first of the list are the team.
                 if let Some(at) = self.my_order.iter().position(|m| *m as i8 == b.arg) {
                     self.my_order[..=at].rotate_right(1);
-                }
-            }
-            B_ITEM if !self.sent_ready => {
-                self.focus_item = b.arg as u8;
-                if let Some(at) = self.my_items.iter().position(|m| *m as i8 == b.arg) {
-                    self.my_items[..=at].rotate_right(1);
                 }
             }
             B_READY => self.send_ready(host),
@@ -669,22 +645,14 @@ impl Game {
                 105 => self.power = (self.power + 10).min(1000),
                 107 => self.power = (self.power - 10).max(50),
                 102 if self.my_turn() => self.act = ACT_SHOT,
-                103 if self.my_turn() => self.act = ACT_ABILITY,
-                // c goes through what the team carries.
+                103 if self.my_turn() => self.act = ACT_ITEM + BASE_ITEMS as u8 + KLINK,
+                // c cycles through the shared arsenal.
                 99 if self.my_turn() => {
-                    let team = usize::from(self.world.team).min(MAX_TEAMS - 1);
-                    let from = if self.act >= ACT_ITEM {
-                        usize::from(self.act - ACT_ITEM) + 1
-                    } else {
-                        0
-                    };
-                    for k in 0..ITEMS {
-                        let item = (from + k) % ITEMS;
-                        if self.world.inv[team][item] > 0 {
-                            self.act = ACT_ITEM + item as u8;
-                            break;
-                        }
-                    }
+                    let item = self
+                        .act
+                        .checked_sub(ACT_ITEM)
+                        .map_or(0, |item| (item + 1) % ITEMS as u8);
+                    self.act = ACT_ITEM + item;
                 }
                 112 if self.my_turn() => self.end(host),
                 122 => {

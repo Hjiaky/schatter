@@ -38,8 +38,13 @@ pub enum Kind {
 
 impl Kind {
     pub const ALL: [Kind; 7] = [
-        Kind::Ball, Kind::Cushion, Kind::Pocket, Kind::Cue,
-        Kind::Cascade, Kind::FuseChime, Kind::HeavyBlast,
+        Kind::Ball,
+        Kind::Cushion,
+        Kind::Pocket,
+        Kind::Cue,
+        Kind::Cascade,
+        Kind::FuseChime,
+        Kind::HeavyBlast,
     ];
 
     /// The kind a game named, if it is one.
@@ -233,25 +238,65 @@ fn make(kind: Kind, v: usize) -> Vec<f32> {
             out
         }
         Kind::Cascade => {
-            let mut out = rings(0.26, pitch, &[
-                Ring { hz: 190.0, amp: 0.30, decay: 0.034 },
-                Ring { hz: 810.0, amp: 0.18, decay: 0.017 },
-            ]);
+            let mut out = rings(
+                0.26,
+                pitch,
+                &[
+                    Ring {
+                        hz: 190.0,
+                        amp: 0.30,
+                        decay: 0.034,
+                    },
+                    Ring {
+                        hz: 810.0,
+                        amp: 0.18,
+                        decay: 0.017,
+                    },
+                ],
+            );
             for (at, gain) in [(0, 1.0), (2500, 0.75), (5100, 0.6)] {
                 burst(&mut out[at..], &mut noise, 0.34 * gain, 0.013, 0.85);
             }
             out
         }
-        Kind::FuseChime => rings(0.29, pitch, &[
-            Ring { hz: 523.25, amp: 0.25, decay: 0.051 },
-            Ring { hz: 659.25, amp: 0.18, decay: 0.047 },
-            Ring { hz: 783.99, amp: 0.13, decay: 0.042 },
-        ]),
+        Kind::FuseChime => rings(
+            0.29,
+            pitch,
+            &[
+                Ring {
+                    hz: 523.25,
+                    amp: 0.25,
+                    decay: 0.051,
+                },
+                Ring {
+                    hz: 659.25,
+                    amp: 0.18,
+                    decay: 0.047,
+                },
+                Ring {
+                    hz: 783.99,
+                    amp: 0.13,
+                    decay: 0.042,
+                },
+            ],
+        ),
         Kind::HeavyBlast => {
-            let mut out = rings(0.30, pitch, &[
-                Ring { hz: 54.0, amp: 0.47, decay: 0.069 },
-                Ring { hz: 118.0, amp: 0.18, decay: 0.049 },
-            ]);
+            let mut out = rings(
+                0.30,
+                pitch,
+                &[
+                    Ring {
+                        hz: 54.0,
+                        amp: 0.47,
+                        decay: 0.069,
+                    },
+                    Ring {
+                        hz: 118.0,
+                        amp: 0.18,
+                        decay: 0.049,
+                    },
+                ],
+            );
             burst(&mut out, &mut noise, 0.40, 0.038, 0.27);
             out
         }
