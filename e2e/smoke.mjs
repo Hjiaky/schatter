@@ -2159,16 +2159,21 @@ try {
   await mei.getByTestId(`screen-watch-${gusId}`).click();
   await playing(mei, gusId);
   const second = await waitFor('the share to change its codec', async () => ((await codecOf(gus)) === 'VP8' ? 'VP8' : null));
-  // Whoever was watching already keeps watching through the change.
-  await olivia.waitForTimeout(1500);
+  // Whoever was watching already keeps watching through the change. The picture stands still
+  // until the first whole one in the new codec is here, and a slow machine (a runner with two
+  // cores) takes longer over that than a second and a half: what counts is that it moves again.
   await playing(olivia, gusId);
-  const moving = await olivia.evaluate(async (testId) => {
-    const video = document.querySelector(`[data-testid="${testId}"] video`);
-    const before = video.currentTime;
-    await new Promise((r) => setTimeout(r, 1000));
-    return video.currentTime - before;
-  }, `screen-tile-${gusId}`);
-  if (moving < 0.5) throw new Error('the earlier viewer lost the picture when the codec changed');
+  const moving = () =>
+    olivia.evaluate(async (testId) => {
+      const video = document.querySelector(`[data-testid="${testId}"] video`);
+      if (!video) return 0;
+      const before = video.currentTime;
+      await new Promise((r) => setTimeout(r, 1000));
+      return video.currentTime - before;
+    }, `screen-tile-${gusId}`);
+  await waitFor('the earlier viewer to see the picture move again', async () => (await moving()) >= 0.5).catch(() => {
+    throw new Error('the earlier viewer lost the picture when the codec changed');
+  });
   await gus.getByTestId('screen-share').click();
   await tile(mei, gusId).waitFor({ state: 'detached' });
   await tile(olivia, gusId).waitFor({ state: 'detached' });
