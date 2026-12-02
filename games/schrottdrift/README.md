@@ -103,8 +103,8 @@ says so):
 | Echo | Terrainhörer: marks the nearest support within 8 U and one more of the same segment; the team's blasts take half as much again from them until the next round ends, and the team sees where the segment would land | 2 |
 | Baukerl | Schrottsteg: a walkway of up to 5 U from solid ground within 4 U; strength 40, gone when the next round ends | 3 |
 
-**Items** are the team's, a charge an action. A team starts with two of
-the first three (1, 2 or 3 charges each for teams of up to 2, 5, 8):
+**Items** are the team's. Each team starts with one Schrottbanane and one
+Heilige Nietengranate, and two of the first three items below (1, 2 or 3 charges each for teams of up to 2, 5, 8):
 
 | | |
 |---|---|
@@ -120,6 +120,8 @@ the first three (1, 2 or 3 charges each for teams of up to 2, 5, 8):
 | Störnebel | a cloud of 3 U in which no flight is drawn |
 | Ortungsboje | the team's next shot from within 5 U of it shows 1.25 s of its flight |
 | Lichtbogenspule | a straight arc of 5 U: 25 to the first enemy, 10 to another within 2 U of that one |
+| Schrottbanane | bursts on impact and scatters three charges that each release two smaller fragments |
+| Heilige Nietengranate | bounces and chimes over a three-second fuse, then blasts a 4 U radius |
 
 **Crates** come to the steel pedestals from round 2: one every second
 round for teams of up to two, two every second round up to five, two a

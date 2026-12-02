@@ -17,6 +17,7 @@ struct Rec {
     most: usize,
     frame: usize,
     seed: u64,
+    sounds: Vec<i32>,
 }
 
 impl Host for Rec {
@@ -36,7 +37,8 @@ impl Host for Rec {
         self.finished.push(text.to_owned());
     }
     fn sound(&mut self, kind: i32, volume: i32) {
-        assert!((1..=4).contains(&kind) && (1..=1000).contains(&volume));
+        assert!((1..=7).contains(&kind) && (1..=1000).contains(&volume));
+        self.sounds.push(kind);
     }
     fn random(&mut self, out: &mut [u8]) {
         for b in out {
@@ -275,8 +277,10 @@ fn a_duel_starts_in_the_small_arena_with_everyone_standing() {
         assert!(left.x < w.w * CELL / 2);
         assert!(right.x >= w.w * CELL / 2);
     }
-    // Two of the three items, a charge each.
-    assert_eq!(w.inv[0].iter().map(|n| u32::from(*n)).sum::<u32>(), 2);
+    // Two selected items and one of each special bomb.
+    assert_eq!(w.inv[0].iter().map(|n| u32::from(*n)).sum::<u32>(), 4);
+    assert_eq!(w.inv[0][usize::from(BANANA)], 1);
+    assert_eq!(w.inv[0][usize::from(RELIC)], 1);
     assert_eq!(t.games[0].hash_of(0), t.games[1].hash_of(0));
 }
 
@@ -944,4 +948,35 @@ fn the_lobby_is_pressed_where_it_is_drawn() {
     assert!(t.games[0].sent_ready);
     t.pump();
     assert!(t.games[1].ready[0] && !t.games[1].ready[1]);
+}
+
+#[test]
+fn the_special_bombs_play_their_sounds_on_every_client() {
+    for (item, angle, sounds) in [(BANANA, 49152, &[5][..]), (RELIC, 16384, &[6, 6, 6, 7][..])] {
+        let (mut t, team) = duel(2, 171);
+        for g in &mut t.games {
+            g.world.wind = 0;
+        }
+        let turn = t.games[0].world.turn;
+        t.say(team, act(turn, team * 2, ACT_ITEM + item, angle, 300, 0, 0));
+        if item == RELIC {
+            for _ in 0..60 {
+                t.frame();
+            }
+            assert!(t.games[0].world.busy());
+            assert!(!t.hosts[0].sounds.contains(&7));
+        }
+        t.rest();
+        t.agree();
+        for host in &t.hosts {
+            let heard: Vec<_> = host.sounds.iter().copied().filter(|kind| *kind >= 5).collect();
+            if item == BANANA {
+                assert!(heard.starts_with(sounds));
+                assert!(heard.len() >= 2, "the first blast must scatter more charges");
+            } else {
+                assert_eq!(heard, sounds);
+            }
+        }
+        assert_eq!(t.games[0].world.inv[usize::from(team)][usize::from(item)], 0);
+    }
 }

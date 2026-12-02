@@ -31,10 +31,16 @@ pub enum Kind {
     Pocket = 3,
     /// A cue's tip on a ball: a soft tock.
     Cue = 4,
+    Cascade = 5,
+    FuseChime = 6,
+    HeavyBlast = 7,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Ball, Kind::Cushion, Kind::Pocket, Kind::Cue];
+    pub const ALL: [Kind; 7] = [
+        Kind::Ball, Kind::Cushion, Kind::Pocket, Kind::Cue,
+        Kind::Cascade, Kind::FuseChime, Kind::HeavyBlast,
+    ];
 
     /// The kind a game named, if it is one.
     pub fn from_i32(kind: i32) -> Option<Kind> {
@@ -47,6 +53,9 @@ impl Kind {
             Kind::Cushion => "cushion",
             Kind::Pocket => "pocket",
             Kind::Cue => "cue",
+            Kind::Cascade => "cascade",
+            Kind::FuseChime => "fuse-chime",
+            Kind::HeavyBlast => "heavy-blast",
         }
     }
 }
@@ -223,6 +232,29 @@ fn make(kind: Kind, v: usize) -> Vec<f32> {
             }
             out
         }
+        Kind::Cascade => {
+            let mut out = rings(0.26, pitch, &[
+                Ring { hz: 190.0, amp: 0.30, decay: 0.034 },
+                Ring { hz: 810.0, amp: 0.18, decay: 0.017 },
+            ]);
+            for (at, gain) in [(0, 1.0), (2500, 0.75), (5100, 0.6)] {
+                burst(&mut out[at..], &mut noise, 0.34 * gain, 0.013, 0.85);
+            }
+            out
+        }
+        Kind::FuseChime => rings(0.29, pitch, &[
+            Ring { hz: 523.25, amp: 0.25, decay: 0.051 },
+            Ring { hz: 659.25, amp: 0.18, decay: 0.047 },
+            Ring { hz: 783.99, amp: 0.13, decay: 0.042 },
+        ]),
+        Kind::HeavyBlast => {
+            let mut out = rings(0.30, pitch, &[
+                Ring { hz: 54.0, amp: 0.47, decay: 0.069 },
+                Ring { hz: 118.0, amp: 0.18, decay: 0.049 },
+            ]);
+            burst(&mut out, &mut noise, 0.40, 0.038, 0.27);
+            out
+        }
         Kind::Cue => {
             // Leather on phenolic: duller than two balls, and shorter.
             let mut out = rings(
@@ -314,7 +346,7 @@ mod tests {
         assert_eq!(Sound::asked(4, i32::MAX).map(|s| s.volume), Some(1000));
         for (kind, volume) in [
             (0, 500),
-            (5, 500),
+            (8, 500),
             (-1, 500),
             (i32::MIN, 1),
             (1, 0),

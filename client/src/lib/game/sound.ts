@@ -17,7 +17,15 @@ interface Ring {
   decay: number;
 }
 
-const KIND_NUMBER: Record<SoundKind, number> = { ball: 1, cushion: 2, pocket: 3, cue: 4 };
+const KIND_NUMBER: Record<SoundKind, number> = {
+  ball: 1,
+  cushion: 2,
+  pocket: 3,
+  cue: 4,
+  cascade: 5,
+  'fuse-chime': 6,
+  'heavy-blast': 7,
+};
 
 /** A small fixed generator: the same sounds on every run. From -1 to 1. */
 function noise(seed: number): () => number {
@@ -101,6 +109,30 @@ export function make(kind: SoundKind, v: number): Float32Array {
         const start = Math.floor(at * RATE);
         for (let i = 0; i < knock.length && start + i < out.length; i++) out[start + i] += knock[i];
       }
+      return out;
+    }
+    case 'cascade': {
+      const out = rings(0.26, pitch, [
+        { hz: 190, amp: 0.30, decay: 0.034 },
+        { hz: 810, amp: 0.18, decay: 0.017 },
+      ]);
+      for (const [at, gain] of [[0, 1], [2500, 0.75], [5100, 0.6]]) {
+        burst(out.subarray(at), next, 0.34 * gain, 0.013, 0.85);
+      }
+      return out;
+    }
+    case 'fuse-chime':
+      return rings(0.29, pitch, [
+        { hz: 523.25, amp: 0.25, decay: 0.051 },
+        { hz: 659.25, amp: 0.18, decay: 0.047 },
+        { hz: 783.99, amp: 0.13, decay: 0.042 },
+      ]);
+    case 'heavy-blast': {
+      const out = rings(0.30, pitch, [
+        { hz: 54, amp: 0.47, decay: 0.069 },
+        { hz: 118, amp: 0.18, decay: 0.049 },
+      ]);
+      burst(out, next, 0.40, 0.038, 0.27);
       return out;
     }
     case 'cue': {

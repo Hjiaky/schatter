@@ -749,7 +749,15 @@ impl Game {
                     self.world.age_fx();
                 }
             }
-            for (kind, volume) in [(3, SND_DROP), (1, SND_HIT), (2, SND_THUD), (4, SND_SHOT)] {
+            for (kind, volume) in [
+                (3, SND_DROP),
+                (1, SND_HIT),
+                (2, SND_THUD),
+                (4, SND_SHOT),
+                (5, SND_CASCADE),
+                (6, SND_CHIME),
+                (7, SND_HEAVY),
+            ] {
                 let v = core::mem::take(&mut self.world.snd[volume]);
                 if v > 0 {
                     host.sound(kind, v);

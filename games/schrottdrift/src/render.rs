@@ -930,10 +930,23 @@ impl Game {
                 P_RESIN => rgb(0xe8, 0xa0, 0x20),
                 P_FOG => rgb(0xb8, 0xc0, 0xd0),
                 P_BUOY => GOOD,
+                P_BANANA | P_BANANA_CHARGE | P_BANANA_SHARD => rgb(0xff, 0xd4, 0x45),
+                P_RELIC => rgb(0xd0, 0x9b, 0xf2),
                 _ => rgb(0x30, 0x34, 0x3c),
             };
             s.circle(at.0, at.1, r + 3, INK, 0);
             s.circle(at.0, at.1, r, col, 0);
+            if p.kind == P_BANANA {
+                s.circle(at.0 - r, at.1 - r / 2, r * 2 / 3, col, 0);
+                s.circle(at.0 + r, at.1 - r / 2, r * 2 / 3, col, 0);
+            }
+            if p.kind == P_RELIC {
+                let mut count = Text::new();
+                let ms = i64::from(RELIC_FUSE.saturating_sub(p.age)) * 16;
+                count.num((ms + 999).div_euclid(1000).min(3));
+                s.circle(at.0, at.1, r * 2, col, 5);
+                s.text(at.0 + r * 2, at.1 - r * 2, 42, INK, count.as_str());
+            }
         }
         for f in &w.fx {
             let at = cam.tv(f.x, f.y);
@@ -1079,6 +1092,8 @@ impl Game {
                 IMPULS => P_IMPULSE,
                 MAGNET => P_MAGNET,
                 SPLITTER => P_SPLITTER,
+                BANANA => P_BANANA,
+                RELIC => P_RELIC,
                 HARZ => P_RESIN,
                 NEBEL => P_FOG,
                 BOJE => P_BUOY,
