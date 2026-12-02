@@ -1,10 +1,13 @@
 # Design: mini games (proposal)
 
-Status: **proposal, 2026-11-24.** Written against commit `7bc3edd`.
-Every statement about this repository names the file and line it was checked against; every
-statement about a library names where it was checked; what could not be checked says so.
+Status: **built.** The relay, the game host in both clients, pool and Schrottdrift are on
+`main`; how they work now is in `docs/ARCHITECTURE.md` → "Tables" and "The native client". This
+is the proposal of 2026-11-24, written against commit `7bc3edd`, kept for its reasons: every
+statement about this repository names the file and line it was checked against at that commit
+(the lines have moved since); every statement about a library names where it was checked; what
+could not be checked says so.
 
-> **On the branch `pool-poc`: the first step, with the relay.** The owner decided (§9): the
+> **The first step, with the relay** (first on the branch `pool-poc`). The owner decided (§9): the
 > relay may be built, switchable at run time by the owner or an admin and kept off by the
 > operator's flag; games ship with the client only; werewolf is still open. What exists:
 >
@@ -39,12 +42,14 @@ statement about a library names where it was checked; what could not be checked 
 >   same hash after every shot.
 >
 > Measured: wasmi takes about 130 000 units of fuel for the dearest millisecond of a break
-> (about 28 µs in a release build here); a call may take 20 million (about 4 ms). The native
+> (about 50 µs in a release build, at some 0.4 ns a unit of pool's code); a call may take 20
+> million (some 8 ms of pool's code, 25 ms of a tight loop, in a release build). The native
 > release binary grew by 1.9 MB (31.9 → 33.9 MB), more than §5.2 expected.
 >
 > Not there: watchers who come late and catching up from a log (§7.4: a gap in a sender's
 > numbers stops the game, and so does a lost connection), a clock per turn, the
-> commit-and-reveal helper, posting the result (§7.5); in the native client, a switch for tables.
+> commit-and-reveal helper, posting the result (§7.5). (The native client's switch for tables,
+> missing at first, is in its server settings now.)
 
 ## 0. In short
 
@@ -247,7 +252,8 @@ server's memory only. Three requests, two answers:
 `id` is chosen by whoever makes the table (`valid_id`, as message ids). Nothing else is in a
 frame; whatever a game needs beyond this (seats, turns, who is the narrator) is in `data`.
 
-How each rule of "Clients are not trusted" (`docs/ARCHITECTURE.md:440-476`) applies:
+How each rule of "Clients are not trusted" (`docs/ARCHITECTURE.md` → "Clients are not trusted")
+applies:
 
 1. **Every field checked.** `id` by `valid_id`; `channel` must exist and be viewable; `data` must
    be base64 and decode to at most 4096 bytes.
@@ -462,8 +468,8 @@ run while the person has closed it.
 | | End | Enforced by |
 |---|---|---|
 | Module size | 2 MB | host, before compiling |
-| Memory | 16 MB (256 pages), one memory, one instance | wasmi `StoreLimits`; browser: the module's declared maximum is checked before instantiating |
-| CPU per call | fuel worth a few milliseconds on a slow machine (to be calibrated in the first step); out of fuel twice in a row ends the game | wasmi fuel; browser: deadline, then the worker is ended |
+| Memory | 16 MB (256 pages), one memory, one instance | wasmi `StoreLimits`; browser: checked before instantiating, the maximum set to 256 pages |
+| CPU per call | 20 million units of fuel (some 8 ms of pool's code in a release build); out of fuel once ends the game; imports are paid for in fuel | wasmi fuel; browser: the imports counted in the same units, then a deadline, then the worker is ended |
 | Shapes per frame | 10 000 | host |
 | Messages out | 10 a second, 4096 bytes each | host, below the relay's own budget |
 | Messages in | whatever arrives, at most 4096 bytes each, at most 16 senders; a queue of 256 between the connection and the game, oldest dropped (the game then catches up, §7.4) | core and host |
