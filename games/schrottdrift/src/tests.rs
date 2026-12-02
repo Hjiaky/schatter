@@ -277,8 +277,8 @@ fn a_duel_starts_in_the_small_arena_with_everyone_standing() {
         assert!(left.x < w.w * CELL / 2);
         assert!(right.x >= w.w * CELL / 2);
     }
-    // Two selected items and one of each special bomb.
-    assert_eq!(w.inv[0].iter().map(|n| u32::from(*n)).sum::<u32>(), 4);
+    // Every item starts with a team charge.
+    assert!(w.inv[0].iter().all(|n| *n == 1));
     assert_eq!(w.inv[0][usize::from(BANANA)], 1);
     assert_eq!(w.inv[0][usize::from(RELIC)], 1);
     assert_eq!(t.games[0].hash_of(0), t.games[1].hash_of(0));
@@ -454,7 +454,7 @@ fn what_is_not_a_players_to_do_changes_nothing() {
     let theirs = other * 2;
     let turn = t.games[0].world.turn;
     // Out of turn; with someone else's machine; for a turn that is not on;
-    // an action there is not; an item the team does not have; a lobby
+    // an action there is not; a reserved action; a lobby
     // message in the match; a seat there is not; lengths that are none.
     t.say(other, cmd(MSG_WALK, turn, &[theirs, 1, 40, 0]));
     t.say(other, act(turn, theirs, 0, 8000, 500, 0, 0));
@@ -463,7 +463,7 @@ fn what_is_not_a_players_to_do_changes_nothing() {
     t.say(team, cmd(MSG_WALK, turn + 1, &[mine, 1, 40, 0]));
     t.say(team, act(turn + 7, mine, 0, 8000, 500, 0, 0));
     t.say(team, act(turn, mine, 99, 8000, 500, 0, 0));
-    t.say(team, act(turn, mine, ACT_ITEM + SPULE, 8000, 500, 0, 0));
+    t.say(team, act(turn, mine, 1, 8000, 500, 0, 0));
     t.say(team, act(turn, 200, 0, 8000, 500, 0, 0));
     t.say(team, cmd(MSG_JUMP, turn, &[77, 1]));
     t.say(team, vec![MSG_READY; READY_LEN]);
@@ -541,8 +541,8 @@ fn a_lobby_takes_only_teams_that_can_be() {
     ready.extend_from_slice(&[0, 1, 2, 3, 4, 5, 6, 7]);
     ready.extend_from_slice(&[0, 1]);
     ready.extend_from_slice(&[9; 8]);
-    // A machine twice, one there is not, an item twice, one that is not a start item.
-    for (at, v) in [(3, 0u8), (4, 8), (11, 0), (10, 5)] {
+    // A skin twice or an unknown skin.
+    for (at, v) in [(3, 0u8), (4, 8)] {
         let mut bad = ready.clone();
         bad[at] = v;
         t.say(1, bad);
@@ -667,19 +667,15 @@ fn a_fall_hurts_from_three_units_and_the_line_ends_it() {
 }
 
 #[test]
-fn an_ability_rests_its_rounds() {
+fn a_machine_can_use_a_skill_from_another_skin() {
     let (mut t, team) = duel(1, 101);
-    let me = team;
-    // Lotse's shot, two rounds of rest: used in round 1, ready from round 4.
-    for g in &mut t.games {
-        g.world.fighters[usize::from(me)].model = LOTSE;
-    }
+    assert_eq!(t.games[0].world.fighters[usize::from(team)].model, KLINK);
+    let wind_shot = ACT_ITEM + BASE_ITEMS as u8 + LOTSE;
     let turn = t.games[0].world.turn;
-    t.say(team, act(turn, me, ACT_ABILITY, 16384, 300, 0, 0));
+    t.say(team, act(turn, team, wind_shot, 16384, 300, 0, 0));
     t.rest();
     let w = &t.games[0].world;
-    assert_eq!(w.fighters[usize::from(me)].ready, 4);
-    assert!(!w.can(me, ACT_ABILITY));
+    assert!(!w.can(team, wind_shot));
     assert_eq!(w.turn, turn + 1);
     assert_eq!(w.team, 1 - team);
 }
@@ -770,7 +766,10 @@ fn a_boom_comes_down_when_its_supports_are_gone() {
         w.wind = 0;
     }
     let turn = t.games[0].world.turn;
-    t.say(team, act(turn, me, ACT_ABILITY, 0, 0, 0, 0));
+    t.say(
+        team,
+        act(turn, me, ACT_ITEM + BASE_ITEMS as u8 + ECHO, 0, 0, 0, 0),
+    );
     t.rest();
     {
         let w = &t.games[0].world;
@@ -778,7 +777,7 @@ fn a_boom_comes_down_when_its_supports_are_gone() {
         assert!(t.games[usize::from(team)].my_turn());
         assert_eq!(w.structs[supports[0]].mark, team + 1);
         assert_eq!(w.structs[supports[1]].mark, 0);
-        assert_eq!(w.fighters[usize::from(me)].ready, 4);
+        assert_eq!(w.inv[usize::from(team)][BASE_ITEMS + usize::from(ECHO)], 1);
     }
     t.say(team, cmd(MSG_END, turn, &[]));
     t.rest();
@@ -939,11 +938,9 @@ fn games_that_differ_stop() {
 fn the_lobby_is_pressed_where_it_is_drawn() {
     let mut t = Table::new(2, 0, 171);
     t.frame();
-    // Mull to the front, the foam in place of the oldest item, then ready.
+    // Choose the Mull skin, then ready.
     t.games[0].input(IN_DOWN, 1500, 700, 0, &mut t.hosts[0]);
     assert_eq!(t.games[0].my_order[0], MULL);
-    t.games[0].input(IN_DOWN, 1500, 1500, 0, &mut t.hosts[0]);
-    assert_eq!(t.games[0].my_items[0], SCHAUM);
     t.games[0].input(IN_DOWN, 3300, 1500, 0, &mut t.hosts[0]);
     assert!(t.games[0].sent_ready);
     t.pump();
@@ -969,14 +966,25 @@ fn the_special_bombs_play_their_sounds_on_every_client() {
         t.rest();
         t.agree();
         for host in &t.hosts {
-            let heard: Vec<_> = host.sounds.iter().copied().filter(|kind| *kind >= 5).collect();
+            let heard: Vec<_> = host
+                .sounds
+                .iter()
+                .copied()
+                .filter(|kind| *kind >= 5)
+                .collect();
             if item == BANANA {
                 assert!(heard.starts_with(sounds));
-                assert!(heard.len() >= 2, "the first blast must scatter more charges");
+                assert!(
+                    heard.len() >= 2,
+                    "the first blast must scatter more charges"
+                );
             } else {
                 assert_eq!(heard, sounds);
             }
         }
-        assert_eq!(t.games[0].world.inv[usize::from(team)][usize::from(item)], 0);
+        assert_eq!(
+            t.games[0].world.inv[usize::from(team)][usize::from(item)],
+            0
+        );
     }
 }

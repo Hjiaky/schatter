@@ -3,9 +3,8 @@
 A turn-based artillery duel on floating islands of scrap, for two to eight
 players, as a Schatter game module (`docs/design/games-proposal.md`). Every
 player has a team of machines; whoever has machines left when the others
-have none wins. It is built from a design handout (German, as the names of
-its machines and items still are) for two teams; here as many teams play as
-people sit down.
+have none wins. Machine appearance is cosmetic. Every machine uses its
+team's shared arsenal.
 
 Built for `wasm32-unknown-unknown` into a module of about 94 kB that the
 native client includes (`native/crates/game/modules/schrottdrift.wasm`) and
@@ -51,7 +50,7 @@ client computes what they do.
 **The lobby.** The first seat sets how many machines a team has: 1 to 8,
 and no more than 16 in the arena (8 with two players, 5 with three, 4 with
 four, 2 with eight). Every player puts the eight machines in an order (the
-first of it play) and picks two of the three start items, then says ready.
+first of it play) then says ready.
 At one window each seat does so in turn. The match begins when all have.
 
 **Rounds and turns.** In a round every machine moves once. The teams take
@@ -88,23 +87,20 @@ under it (which brings down at most one more segment, and that one nothing)
 and puts whoever is in it beside it. Marked ground (brass) leaves a scrap
 depot the first time it is broken into.
 
-**The machines**, each with an ability that rests so many rounds after it
-(used in round 1 with a rest of 2, it is ready from round 4, and the bar
-says so):
+**Shared skills** are available to every machine. Each use spends one team charge.
 
-| | ability | rest |
-|---|---|---|
-| Klink | Hakenlauf: pulls itself to the ground it sees within 8 U, and stands by it | 2 |
-| Mull | Untergrundpassage: bores up to 5 U through soft ground, along the aim; the tunnel stays | 3 |
-| Lotse | Windschuss: 30 direct, 25 within 1 U; the wind moves it by 15 % | 2 |
-| Puls | Rückstoßring: 10 to enemies within 3 U and a push away; ground between blocks it | 3 |
-| Bastion | Stützmodus: half the damage and the push, until it next moves or the next round ends | 2 |
-| Sammler | Schrottrecycling: a depot within 3 U becomes a charge of one of the team's two start items; twice a team a match | 3 |
-| Echo | Terrainhörer: marks the nearest support within 8 U and one more of the same segment; the team's blasts take half as much again from them until the next round ends, and the team sees where the segment would land | 2 |
-| Baukerl | Schrottsteg: a walkway of up to 5 U from solid ground within 4 U; strength 40, gone when the next round ends | 3 |
+| | skill |
+|---|---|
+| Klink | Hakenlauf: pulls itself to the ground it sees within 8 U, and stands by it |
+| Mull | Untergrundpassage: bores up to 5 U through soft ground, along the aim; the tunnel stays |
+| Lotse | Windschuss: 30 direct, 25 within 1 U; the wind moves it by 15 % |
+| Puls | Rückstoßring: 10 to enemies within 3 U and a push away; ground between blocks it |
+| Bastion | Stützmodus: half the damage and the push, until it next moves or the next round ends |
+| Sammler | Schrottrecycling: a depot within 3 U becomes a charge of one from the item pool; twice a team a match |
+| Echo | Terrainhörer: marks the nearest support within 8 U and one more of the same segment; the team's blasts take half as much again from them until the next round ends, and the team sees where the segment would land |
+| Baukerl | Schrottsteg: a walkway of up to 5 U from solid ground within 4 U; strength 40, gone when the next round ends |
 
-**Items** are the team's. Each team starts with one Schrottbanane and one
-Heilige Nietengranate, and two of the first three items below (1, 2 or 3 charges each for teams of up to 2, 5, 8):
+**Items** are the team's. Each team starts with 1, 2 or 3 charges per item and skill for team sizes of up to 2, 5 or 8. The two special bombs each start with one charge:
 
 | | |
 |---|---|
@@ -149,8 +145,7 @@ draw.
 
 - As many teams as players (2 to 8), not two; seeded spawn order interleaves teams across the arena.
 - **No unlocks and no points between matches**: a module keeps nothing.
-  Every team picks from the three start items, and crates bring all
-  twelve.
+  Every team starts with the same arsenal.
 - **No rematch** inside a match: a new invitation is a new match, and who
   opens is drawn again.
 - A turn's 30 seconds are counted by the client whose turn it is, which
@@ -177,8 +172,8 @@ held, or straight up), Q and E jump to a side. Pressing or dragging in the
 arena aims: the way from the machine is the angle, how far the power (all
 of it at 10 U), and the point itself is where a hook, a walkway, foam or a
 helping item goes. J and L turn the aim by half a degree, I and K or the
-wheel change the power. F picks the grenade, G the ability, C goes through
-the items; 1 to 8 pick a machine, as pressing on it does. Space or Enter
+wheel change the power. F picks the grenade, G picks Hakenlauf, C goes through
+the arsenal; 1 to 8 pick a machine, as pressing on it does. Space or Enter
 fires, P ends the turn, Z shows the whole arena, 0 changes the language.
 Everything is also a button in the bars. The words come in English and
 German: the host says which once (input kind 7), and the button changes it.
@@ -191,10 +186,10 @@ seat whose turn it is not, or that cannot be done, changes nothing.
 
 | kind | bytes |
 |---|---|
-| 1 ready | machines a team (u8; the first seat's counts), the eight machines in order, two start items, eight bytes of chance: 20 |
+| 1 ready | machines a team (u8; the first seat's counts), the eight skins in order, two reserved bytes, eight bytes of chance: 20 |
 | 2 walk | turn (u16), machine, way (0 left, else right), how far (u16, 1/16 of a cell, 1 U at most): 7 |
 | 3 jump | turn, machine, way (0 left, 1 up, 2 right): 5 |
-| 4 act | turn, machine, action (0 grenade, 1 ability, 2 + item), angle (u16, a full turn is 65 536), power (u16, to 1000), a place (two i32): 17 |
+| 4 act | turn, machine, action (0 grenade, 2 + item or skill), angle (u16, a full turn is 65 536), power (u16, to 1000), a place (two i32): 17 |
 | 5 end | turn: 3 |
 | 6 settled | turns played (u16), the hash after them (u64): 11 |
 | 7 size | machines a team (u8), from the first seat before it is ready: 2 |

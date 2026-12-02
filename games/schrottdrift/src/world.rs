@@ -133,8 +133,6 @@ pub struct Fighter {
     /// The highest it was since it left the ground.
     pub fall_from: i32,
     pub acted: bool,
-    /// The round from which its ability is ready again.
-    pub ready: u16,
     pub brace: bool,
     pub brace_until: u16,
     pub shield: u8,
@@ -345,7 +343,6 @@ pub struct World {
     pub spawns: [(i16, i16); MAX_SPAWN],
     pub nspawn: u8,
     pub inv: [[u8; ITEMS]; MAX_TEAMS],
-    pub starts: [[u8; 2]; MAX_TEAMS],
     pub recycled: [u8; MAX_TEAMS],
     pub round: u16,
     pub turn: u16,
@@ -554,10 +551,6 @@ impl World {
 
     pub fn middle(f: &Fighter) -> (i32, i32) {
         (f.x, f.y - BH / 2)
-    }
-
-    pub fn ability_ready(&self, f: &Fighter) -> bool {
-        self.round >= f.ready
     }
 
     pub fn alive_in(&self, team: u8) -> u32 {
@@ -1729,11 +1722,9 @@ impl World {
         };
         match act {
             ACT_SHOT => true,
-            ACT_ABILITY => self.ability_ready(f),
-            _ => self
-                .inv
-                .get(usize::from(f.team))
-                .and_then(|t| t.get(usize::from(act - ACT_ITEM)))
+            _ => act
+                .checked_sub(ACT_ITEM)
+                .and_then(|item| self.inv[usize::from(f.team)].get(usize::from(item)))
                 .is_some_and(|n| *n > 0),
         }
     }
@@ -1754,7 +1745,7 @@ impl World {
                 self.launch(fi, P_GRENADE, angle, power);
                 true
             }
-            ACT_ABILITY => match f.model {
+            a if skill_of(a).is_some() => match a - ACT_ITEM - BASE_ITEMS as u8 {
                 KLINK => match self.hook(fi, tx, ty) {
                     Some((hx, hy, x, y)) => {
                         let me = &mut self.fighters[i];
@@ -1835,12 +1826,7 @@ impl World {
                 SAMMLER => match self.depot_near(fi) {
                     Some(k) => {
                         self.depots[k].on = false;
-                        let pick = (self.random() & 1) as usize;
-                        let item = self
-                            .starts
-                            .get(usize::from(team))
-                            .map_or(0, |s| s[pick])
-                            .min(ITEMS as u8 - 1);
+                        let item = (self.random() % BASE_ITEMS as u32) as u8;
                         if let Some(t) = self.inv.get_mut(usize::from(team)) {
                             t[usize::from(item)] = (t[usize::from(item)] + 1).min(9);
                         }
@@ -1894,7 +1880,7 @@ impl World {
             },
             _ => {
                 let item = act - ACT_ITEM;
-                let used = match item {
+                match item {
                     BOHR => {
                         self.launch(fi, P_DRILL, angle, power);
                         true
@@ -2021,17 +2007,11 @@ impl World {
                         true
                     }
                     _ => false,
-                };
-                if used && let Some(t) = self.inv.get_mut(usize::from(team)) {
-                    let n = &mut t[usize::from(item)];
-                    *n = n.saturating_sub(1);
                 }
-                used
             }
         };
-        if done && act == ACT_ABILITY {
-            let rest = COOLDOWN.get(usize::from(f.model)).copied().unwrap_or(2);
-            self.fighters[i].ready = self.round + rest + 1;
+        if done && let Some(item) = act.checked_sub(ACT_ITEM) {
+            self.inv[usize::from(team)][usize::from(item)] -= 1;
         }
         done
     }
@@ -2145,7 +2125,12 @@ impl World {
                 } else {
                     let f = &mut self.fighters[usize::from(fi)];
                     f.vy = -JUMP_UP;
-                    f.vx = dir * if self.slowed { JUMP_ALONG * 3 / 5 } else { JUMP_ALONG };
+                    f.vx = dir
+                        * if self.slowed {
+                            JUMP_ALONG * 3 / 5
+                        } else {
+                            JUMP_ALONG
+                        };
                     if dir != 0 {
                         f.facing = dir as i8;
                     }
@@ -2170,8 +2155,7 @@ impl World {
                 }
                 let done = self.act(fi, act, c.b, c.power, c.tx, c.ty);
                 if done {
-                    let model = self.fighters[usize::from(fi)].model;
-                    self.act_done = ends_turn(act, model);
+                    self.act_done = ends_turn(act);
                 } else if fresh {
                     (self.cur, self.picked, self.slowed) = before;
                     if let Some(f) = self.fighters.get_mut(usize::from(fi)) {
@@ -2408,16 +2392,8 @@ impl World {
 
     // ------------------------------------------------------------ the start
 
-    /// Lays out the arena and the teams: `orders` each team's machines in
-    /// the order it wants them, `starts` its two items.
-    pub fn begin(
-        &mut self,
-        teams: u8,
-        size: u8,
-        orders: &[[u8; MODELS]; MAX_TEAMS],
-        starts: &[[u8; 2]; MAX_TEAMS],
-        seed: u64,
-    ) {
+    /// Lays out the arena and the teams using each player's skin order.
+    pub fn begin(&mut self, teams: u8, size: u8, orders: &[[u8; MODELS]; MAX_TEAMS], seed: u64) {
         let teams = teams.clamp(2, MAX_TEAMS as u8);
         let size = size.clamp(1, (MAXF as u8 / teams).min(8));
         self.teams = teams;
@@ -2472,7 +2448,6 @@ impl World {
                 ground: true,
                 fall_from: y,
                 acted: false,
-                ready: 0,
                 brace: false,
                 brace_until: 0,
                 shield: 0,
@@ -2481,15 +2456,10 @@ impl World {
             };
         }
         let charges = self.class() + 1;
-        for (t, start) in starts.iter().enumerate().take(usize::from(teams)) {
-            self.starts[t] = *start;
-            self.inv[t][usize::from(BANANA)] = 1;
-            self.inv[t][usize::from(RELIC)] = 1;
-            for item in *start {
-                if let Some(n) = self.inv[t].get_mut(usize::from(item)) {
-                    *n = charges;
-                }
-            }
+        for team in self.inv.iter_mut().take(usize::from(teams)) {
+            team.fill(charges);
+            team[usize::from(BANANA)] = 1;
+            team[usize::from(RELIC)] = 1;
         }
         for at in &mut self.fam_at {
             *at = 0;
@@ -2531,7 +2501,7 @@ impl World {
             h.int(f.x);
             h.int(f.y);
             h.int(i32::from(f.hp));
-            h.int(i32::from(f.ready) | i32::from(f.shield) << 16);
+            h.int(i32::from(f.shield));
         }
         for s in &self.structs {
             h.int(if s.on {
