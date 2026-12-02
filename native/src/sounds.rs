@@ -23,6 +23,20 @@ pub const MAX_SECONDS: usize = 30;
 
 const RATE: u32 = 48_000;
 const MAX_SAMPLES: usize = RATE as usize * MAX_SECONDS;
+/// The most frames one packet of a sound may hold. FLAC's largest block is
+/// 65 535 frames, and nothing else that is decoded here comes near it.
+const MAX_PACKET_FRAMES: u64 = 1 << 16;
+
+/// Whether a decoder for this may be made. A decoder makes room for the
+/// largest packet the file says it has before it has read one, and a file
+/// can say four thousand million frames (an MP4 of plain samples does, in
+/// a number of its own): an allocation that fails ends the whole program,
+/// which no guard catches.
+fn packets_fit(params: &symphonia::core::codecs::CodecParameters) -> bool {
+    params
+        .max_frames_per_packet
+        .is_none_or(|frames| frames <= MAX_PACKET_FRAMES)
+}
 
 /// The sound in `data` as mono samples at 48 kHz, or why not.
 pub fn decode(data: &[u8]) -> Result<Vec<f32>, String> {
@@ -48,6 +62,9 @@ fn decode_inner(data: &[u8]) -> Result<Vec<f32>, String> {
         .default_track()
         .ok_or_else(|| "no sound in it".to_string())?
         .clone();
+    if !packets_fit(&track.codec_params) {
+        return Err("a kind of sound that cannot be played".into());
+    }
     let channels = track
         .codec_params
         .channels
@@ -103,6 +120,9 @@ fn decode_inner(data: &[u8]) -> Result<Vec<f32>, String> {
         };
         let spec = *decoded.spec();
         let n = spec.channels.count().max(1);
+        if decoded.capacity() as u64 > MAX_PACKET_FRAMES {
+            break;
+        }
         let mut samples = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
         samples.copy_interleaved_ref(decoded);
         for frame in samples.samples().chunks_exact(n) {
@@ -183,6 +203,22 @@ mod tests {
         assert!((47_000..=48_100).contains(&sound.len()), "{}", sound.len());
         let peak = sound.iter().fold(0f32, |m, s| m.max(s.abs()));
         assert!(peak > 0.3 && peak <= 1.0, "{peak}");
+    }
+
+    /// A file that says its packets hold more than any sound's do gets no
+    /// decoder: making one would ask for that much memory at once.
+    #[test]
+    fn a_sound_that_claims_huge_packets_gets_no_decoder() {
+        use symphonia::core::codecs::{CODEC_TYPE_PCM_F64LE, CodecParameters};
+        let mut params = CodecParameters::new();
+        params
+            .for_codec(CODEC_TYPE_PCM_F64LE)
+            .with_sample_rate(48_000);
+        assert!(packets_fit(&params));
+        params.with_max_frames_per_packet(65_535);
+        assert!(packets_fit(&params));
+        params.with_max_frames_per_packet(u64::from(u32::MAX));
+        assert!(!packets_fit(&params));
     }
 
     #[test]

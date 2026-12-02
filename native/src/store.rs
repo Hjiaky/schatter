@@ -391,6 +391,11 @@ impl Store {
 
     fn save_servers(&self, servers: &Servers) -> Result<(), String> {
         let text = serde_json::to_string_pretty(servers).map_err(|e| e.to_string())?;
+        // What could not be read back is not written: the file as it is
+        // stays, and with it every server it knows.
+        if text.len() as u64 > MAX_FILE {
+            return Err("too much to remember about the servers".into());
+        }
         write(&self.dir.join("server.json"), &text)
     }
 
@@ -782,6 +787,33 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.join("identity.json")).unwrap(),
             "not an identity"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A name of megabytes (the core cuts a server's, this is for what
+    /// comes another way) is not written: the file would not be read
+    /// again, and every server in it would be gone with it.
+    #[test]
+    fn what_could_not_be_read_back_is_not_written() {
+        let dir = scratch("server-large");
+        let store = Store::at(&dir).unwrap();
+        let known = Saved {
+            address: canonical("https://chat.example.org").unwrap(),
+            server_id: "ab".repeat(32),
+            name: "Harbour".into(),
+        };
+        store.save_server(&known).unwrap();
+        let huge = Saved {
+            address: canonical("https://other.example.org").unwrap(),
+            server_id: "cd".repeat(32),
+            name: "n".repeat(MAX_FILE as usize),
+        };
+        assert!(store.save_server(&huge).is_err());
+        assert_eq!(store.list().len(), 1);
+        assert_eq!(
+            store.pin(&known.address).unwrap(),
+            Some(known.server_id.clone())
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
