@@ -4,27 +4,115 @@ What a person still has to try in a browser, because no automated test covers it
 cannot be automated (sound, pictures, system notifications). Tick a line when it worked on the
 hosted server; write the date and what went wrong under it when it did not.
 
-Automated, and not repeated here: `cargo test --workspace` (in `core/tests`: the Rust core against
-the real server, against a server that lies and stalls, and against damaged input; in `server/tests`: rules of the protocol,
-permissions, direct messages, moderation; in `server/tests/rtc.rs` two Rust WebRTC clients talk
-and share a screen with sound through the server, once with marked bytes and once with real Opus
-and H.264 that are decoded and compared with what was sent), `pnpm --dir client test` (the checks in
-`client/scripts/` that are not part of `check`, among them: `markup.check.mjs`, how a message is formatted;
-`names.check.mjs`, which names are refused and why, as the server does; `files.check.mjs`, file names and what is taken out of a photo; `desktop.check.mjs`, the desktop
-offer and version rules; `gate.check.mjs`, the voice gate with made-up sounds; `hostile.check.mjs`, the
-connection against a server that hands on what people signed in another shape or another place), `pnpm --dir client check`
-(types; no style outside the design tokens; every theme readable with any accent; every text
-translated, none written into markup),
-`node e2e/smoke.mjs` (86 steps in two to three browsers, with fake microphone and screen) and
-`node e2e/older.mjs` (13 steps: the same client against a server that lists only `act` of its
-features, and one that lists none, as older servers would; nothing is offered or asked for that
-such a server does not list, and claiming, inviting, joining, writing, what was read, voice and a
-shared screen still work).
+Automated, and not repeated here (the counts are those of 2026-12-02):
 
-The browser test needs Playwright and its Chromium, once: `pnpm --dir e2e install
+- `cargo test --workspace`. `server/tests/protocol.rs` (173 tests): the rules of the protocol,
+  permissions, direct messages, moderation, ephemeral messages, tables and cases, each with a
+  client that misbehaves; its `mod fix14` holds the tests for limits, timeouts, budgets and the
+  sizes of session descriptions. `expect_no` there waits 300 ms for a frame that must not come,
+  and then for the answer to a later request of its own, so that nothing sent before that request
+  is missed. `server/tests/rtc.rs` (6): two Rust WebRTC clients talk and share a screen with
+  sound through the server, once with marked bytes and once with real Opus and H.264 that are
+  decoded and compared with what was sent. The server's own unit tests: 126. In `core/tests` the
+  Rust core against the real server (`session.rs`, 11; `voice.rs`, 2), against a server that
+  lies and stalls (`hostile.rs`, 45), and against damaged input (`damaged.rs`, 10): there every
+  frame read, honest and damaged, is applied to a `State` and every bound the state promises is
+  checked, and a frame larger than any server sends is refused or not kept. The core's unit
+  tests: 28; `proto`'s: 5.
+- `pnpm --dir client test`: the 19 checks in `client/scripts/` that are not part of `check`, in
+  the order `client/package.json` runs them: `markup` (how a message is formatted), `names`
+  (which names are refused and why, as the server does), `files` (file names and what is taken
+  out of a photo), `desktop` (the offer of the desktop app, its version rules, and which servers
+  it reaches without HTTPS), `gate` (the voice gate with made-up sound), `game` (the game host:
+  the modules the client ships, run in Node; import costs, memory and invitations), `changelog`
+  (the patch notes), `retry` (trying a server again), `floor` (how small a share for games may
+  get), `attention` (what makes the tab and the taskbar blink), `copy` (what copying a message
+  gives), `zoom` (enlarging a picture), `inbox` (the bell's list), `cases` and `look` (what a
+  server says of cards, cases and items, read as from a server that lies), `hostile` (the
+  connection against a server that hands on what people signed in another shape or another
+  place), `hostile-server` (the connection against a server that lies, 24 cases), `verify`
+  (signatures by the rule `proto::verify` uses, with the small-order, torsion and non-canonical
+  vectors) and `colour` (colours a server gives go into styles only as `#rrggbb`). Each is
+  `client/scripts/<name>.check.mjs` and runs alone with `node`.
+- `pnpm --dir client check` (after `pnpm --dir client install`): the types; no style outside the
+  design tokens; each of the nine themes readable with any accent; every text translated, none
+  written into markup.
+- In `e2e/`, each a real server and Chromium driven by Playwright: `node e2e/smoke.mjs` (111
+  steps in two to three browsers, with fake microphone and screen); `node e2e/older.mjs` (14
+  steps: the same client against a server that lists only `act` of its features, and one that
+  lists none, as older servers would; nothing is offered or asked for that such a server does
+  not list, and claiming, inviting, joining, writing, what was read, voice and a shared screen
+  still work; then each feature left out of a full list in turn); `node e2e/hostile.mjs` (4
+  steps: what a server injects or rewrites and nobody signed is not used, not in a
+  notification, the inbox, one's own words, a deletion or another channel's history);
+  `node e2e/render.mjs` (5 steps: what a hostile server's colours, links and marks can make the
+  page draw); `node e2e/voice-local.mjs` (7 steps: microphones and the share's sound stopped
+  when a call no longer uses them, voice offers of the wrong type, streams named after no
+  member). `node e2e/specimen.mjs DIR` is not a test; see "Appearance".
+- In `desktop/`, `npm run check` (see "Desktop app") and, after
+  `npx electron-builder --linux dir`, `node check.mjs --packaged`.
+- In `native/`, see "The native client" at the end.
+
+The browser tests need Playwright and its Chromium, once: `pnpm --dir e2e install
 --frozen-lockfile`, then `pnpm --dir e2e exec playwright install chromium`. `e2e/package.json`
-names the version. It also needs the client and the server built (`pnpm --dir client build`,
+names the version. They also need the client and the server built (`pnpm --dir client build`,
 `cargo build`).
+
+## What CI runs
+
+- `.github/workflows/ci.yml`, on every pull request and every push to `main`: `rust` (`cargo
+  fmt --check`, clippy with `-D warnings`, `cargo test --workspace --locked`), `msrv` (`cargo
+  check --workspace --all-targets --locked` with the Rust `rust-version` names, 1.89),
+  `native-lock` (the same tests with `native/Cargo.lock` put in place of the root lock, and a
+  check that no crate moved from native's version), `client` (`check` and `test`), `e2e`
+  (`smoke.mjs` and `older.mjs` only) and `docker` (the image builds, runs as 10001:10001, and
+  turns healthy over HTTP and over self-signed HTTPS).
+- `.github/workflows/audit.yml`, every Monday, by hand, and when a lockfile changes: `cargo
+  audit` on `Cargo.lock` and `native/Cargo.lock` (a vulnerability fails it; unsound,
+  unmaintained and yanked crates are warnings), `pnpm audit` for `client/` and `e2e/`, `npm
+  audit --audit-level=high` for `desktop/`.
+- `.github/workflows/release.yml`, on a tag `v*`: all of `ci.yml` first; then on Linux
+  `desktop.check.mjs`, the AppImage, `xvfb-run -a npm run check` in `desktop/`, and the AppImage
+  started once; on Windows `desktop.check.mjs`, the installer, and the installed app started
+  once. A started package must still run after 20 seconds
+  (`.github/scripts/packaged-start.mjs`); the packaged app ignores `--auto`, so its own checks
+  run only unpacked.
+- `.github/workflows/native.yml`, by hand or on a tag `native-v*`: the native block of
+  `CLAUDE.md` but `interop.sh` (fmt, clippy, the MSRV 1.95, `cargo test`, `e2e.sh`), and
+  `share-sound.sh`, `wayland.sh` and `screens.sh`, then the AppImage; on Windows (on a tag, or
+  when asked) its tests, a window captured with GDI, the program drawing its window, and the
+  installer installed, started and removed.
+
+Not in CI: `e2e/hostile.mjs`, `render.mjs` and `voice-local.mjs`; `desktop/check.mjs
+--packaged`; `native/interop.sh`; the fuzz and attack crates below.
+
+## Fuzzing and attack
+
+The fuzz targets of the December 2026 review live in `fuzz/` (the server), `fuzz-core/` (the
+core) and `fuzz-markup/` (markup in both clients: `rust/` for the native client's,
+`ts/` for the web client's); `attack/` runs hostile clients against a real release server and
+measures what an honest member sees meanwhile. Each is a crate of its own with its own lock,
+outside the workspace, so `cargo test --workspace` does not build them. After a change to
+`server/`, `core/` or `proto/` they should still build, on stable:
+
+```sh
+(cd fuzz && cargo check --locked --all-targets)
+(cd fuzz-core && cargo check --locked --all-targets)
+(cd fuzz-markup/rust && cargo check --locked --all-targets --features fuzz)
+(cd attack && cargo check --locked)
+```
+
+Running the fuzz targets needs nightly and cargo-fuzz (`rustup toolchain install nightly`,
+`cargo install cargo-fuzz --locked`); `attack/run.sh` builds on stable and takes about 75
+minutes for every scenario. Each directory's README says how. libFuzzer leaves a finding under
+`artifacts/<target>/`; `fuzz-core/found/` and `fuzz-markup/inputs/` hold the review's, minimised.
+`cargo test --release --test repro` in `fuzz-markup/rust` reproduces what the review found in
+the native markup, so it fails once that is fixed; it is not a check.
+
+The crowd of broken clients in `protocol.rs` draws from one seed unless `SCHATTER_FUZZ_SEED`
+names another, and CI names none; `core/tests/damaged.rs` draws its damage from a fixed seed.
+
+## By hand
 
 **Setup:** two people, or two browser profiles (a private window counts as a second person). "A" is
 the owner, "B" a plain member, "C" a third member where one is needed. Reload the page once after
@@ -371,7 +459,7 @@ Design: [design/identity.md](design/identity.md). The checks prove contrast; whe
 right is for a person. `node e2e/specimen.mjs DIR` saves a picture of every shared part in every
 theme, `node e2e/smoke.mjs --shots DIR --theme ID` pictures of the app in one.
 
-- [ ] **Themes.** Settings → Appearance: each of the eight themes changes the whole app at once,
+- [ ] **Themes.** Settings → Appearance: each of the nine themes changes the whole app at once,
   dialogs and menus included. Nothing is left in the old colours; nothing is unreadable. "Same as
   the system" follows the system's light or dark setting while the app is open.
 - [ ] **No flash.** Choose a light theme on a dark system (or the other way round) and reload:
@@ -402,7 +490,18 @@ theme, `node e2e/smoke.mjs --shots DIR --theme ID` pictures of the app in one.
 ## Desktop app
 
 Build the client first (`pnpm --dir client build`), then in `desktop/`: `npm install`, `npm start`.
-`npm run check` is the automated part (origin, bridge, client rendered, permissions, the graphics-card switch being kept, screen-source order, which programs' sound a share links, navigation, CSP, single instance, tray image, global keys, close hides). The menu of screen sources is a hand check below.
+`npm run check` is the automated part. It starts the unpacked app with `--auto` and fails unless
+each of its 24 checks prints `ok`: origin, bridge, the sender of every message to the main
+process, permissions, the client rendered, the graphics-card switch being kept, full screen for
+the app's own page only, screen-source order, which programs' sound a share links, navigation,
+the camera refused, a bounded list of shown notifications, CSP, single instance, tray image, the words of the menus, global keys (taken,
+refused, sent, and the rule for them), notifications, the taskbar blinking, the update, and close
+hides. It needs a display (CI gives it one with `xvfb-run -a`). Where Electron's sandbox cannot
+start, as on CI's runners and as root, it needs `--no-sandbox`, which `check.mjs` adds when `CI`
+is set: there run `CI=1 npm run check`. `node check.mjs --packaged`, after `npx electron-builder
+--linux dir`, checks the packaged app instead: its fuses, that it does not run as Node, refuses
+remote debugging, and takes no switch that would run someone else's code as the app; it passes
+`--no-sandbox` itself under `CI` or as root. A packaged app ignores `--auto`. The menu of screen sources is a hand check below.
 
 - [ ] **Graphics card on Linux.** Built 2026-11-18 and never started: the program that wrote it
   could not download Electron, so not even `npm run check` has run with it. Settings → Screen
@@ -480,8 +579,14 @@ participant: text, voice, mute, the microphone test, watching and sharing a scre
 sound's volume, a server restart, a second start; then `tests/look.rs`: formatting, replies,
 mentions, reactions, editing, settings, a second server, the file browser and the soundboard;
 and a click on a notification against a stand-in daemon) and `native/interop.sh` (the same with
-the web client in a browser). Neither has a sound card, a graphics card or a person. By hand, on
-a real desktop:
+the web client in a browser). Neither has a sound card, a graphics card or a person. Among
+`cargo test --workspace` there, the game host's tests in `crates/game/tests/hostile.rs` stop or
+refuse modules and messages that break the rules, with no panic and no hang (an import called in a loop is stopped as soon as a plain
+loop, what an import costs goes by what it handles, a closed game ends its thread within a call),
+and `src/play.rs` that an invitation counts only in its own channel. The share-target tests do
+something only with a display: `xvfb-run -a -s "-screen 0 1280x720x24" cargo test -p
+schatter-video --test share_target`; without one they say "not run". By hand, on a real
+desktop:
 
 - [ ] **It starts.** `cargo run --release` in `native/`: the form appears; name, address and invite
   can be typed, pasted and corrected; Connect goes to the server, a wrong address says why.

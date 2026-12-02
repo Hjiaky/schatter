@@ -4,6 +4,7 @@
   import { rankOf, type Member, type Role } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
   import Avatar from './Avatar.svelte';
+  import { cssColour } from '../lib/colour';
 
   // Who is on the server. Each of them opens their card (PersonCard.svelte): on resting the
   // pointer, on a click, and their menu on a right click.
@@ -77,7 +78,7 @@
                 <span class="mono hint" data-testid="name-key" title={t('people.sameName')}>{conn.nameTag(m.id)}</span>
               {/if}
               {#each conn.groups.filter((g) => m.groups?.includes(g.id)) as g (g.id)}
-                <span class="swatch small" title={g.name} style:background={g.color}></span>
+                <span class="swatch small" title={g.name} style:background={cssColour(g.color)}></span>
               {/each}
               {#if timedOut(m)}
                 <span class="role">{t('people.timedOut')}</span>

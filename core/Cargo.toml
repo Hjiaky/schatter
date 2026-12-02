@@ -3,6 +3,7 @@ name = "schatter-core"
 description = "The core of a Schatter client: identity, a connection that checks what the server says, and voice"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

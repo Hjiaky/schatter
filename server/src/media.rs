@@ -33,6 +33,89 @@ pub fn audio(data: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// The most frames one packet of an MP4 sound may claim. A decoder makes
+/// room for a whole packet before it reads one: symphonia, in the native
+/// client, takes an `lpcm` entry's frames per packet as given, and 2^32 - 1
+/// of them is 64 GiB, which ends the program. No honest file comes near
+/// this (FLAC blocks are at most 65 535 frames, AAC packets 1024 or 2048);
+/// 2^18 frames of 26 channels of 64-bit samples is 52 MiB.
+pub const MAX_FRAMES_PER_PACKET: u32 = 1 << 18;
+
+/// Whether an MP4 (or M4A) sound may be handed to the clients: its boxes
+/// fit inside each other and the file, and no sample entry of a track asks
+/// a decoder for more than [`MAX_FRAMES_PER_PACKET`] frames at once. A
+/// file whose boxes do not fit is not one any client could play either.
+pub fn mp4_sound_fits(data: &[u8]) -> bool {
+    mp4_sound_check(data).is_some()
+}
+
+fn mp4_sound_check(data: &[u8]) -> Option<()> {
+    for (kind, moov) in mp4_boxes(data)? {
+        if &kind != b"moov" {
+            continue;
+        }
+        // Every track, every way down to its sample descriptions.
+        let mut level = vec![moov];
+        for step in [b"trak", b"mdia", b"minf", b"stbl", b"stsd"] {
+            let mut next = Vec::new();
+            for body in level {
+                for (kind, child) in mp4_boxes(body)? {
+                    if &kind == step {
+                        next.push(child);
+                    }
+                }
+            }
+            level = next;
+        }
+        for stsd in level {
+            // Version and flags, the number of entries, then the entries.
+            for (_, entry) in mp4_boxes(stsd.get(8..)?)? {
+                // An audio sample entry: six reserved bytes, the data
+                // reference, then its version. Version 2 (QuickTime) says
+                // how many frames a packet holds, 60 bytes in.
+                let version = entry
+                    .get(8..10)
+                    .and_then(|v| v.try_into().ok())
+                    .map(u16::from_be_bytes);
+                if version == Some(2) {
+                    let frames = be32(entry, 60)?;
+                    if frames > MAX_FRAMES_PER_PACKET {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+    Some(())
+}
+
+/// The boxes `data` is made of, as (kind, contents); `None` if one does
+/// not fit in what is left.
+fn mp4_boxes(data: &[u8]) -> Option<Vec<([u8; 4], &[u8])>> {
+    let mut out = Vec::new();
+    let mut rest = data;
+    while !rest.is_empty() {
+        let size = be32(rest, 0)?;
+        let kind: [u8; 4] = rest.get(4..8)?.try_into().ok()?;
+        let (head, size) = match size {
+            // Up to the end of what holds it.
+            0 => (8, rest.len()),
+            // A 64-bit size follows the kind.
+            1 => {
+                let large = u64::from_be_bytes(rest.get(8..16)?.try_into().ok()?);
+                (16, usize::try_from(large).ok()?)
+            }
+            n => (8, usize::try_from(n).ok()?),
+        };
+        if size < head {
+            return None;
+        }
+        out.push((kind, rest.get(head..size)?));
+        rest = rest.get(size..)?;
+    }
+    Some(out)
+}
+
 /// Media type, width and height of a PNG, JPEG or GIF; `None` for anything else.
 pub fn probe(data: &[u8]) -> Option<(&'static str, u32, u32)> {
     if data.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -408,5 +491,74 @@ mod tests {
         assert!(sof > 64);
         assert_eq!(probe(&jpeg), Some(("image/jpeg", 40, 30)));
         assert_eq!(kind(&jpeg[..64]), ("image/jpeg", true));
+    }
+
+    // fix-04: what an MP4 sound asks of a decoder.
+    #[test]
+    fn an_mp4_sound_may_ask_for_so_many_frames_a_packet_and_no_more() {
+        use super::{MAX_FRAMES_PER_PACKET, mp4_sound_fits};
+        // One `lpcm` (version 2) entry; its frames per packet are at 438.
+        let file = include_bytes!("../tests/fixtures/lpcm-v2-fpp-1.mp4");
+        let with = |frames: u32| {
+            let mut f = file.to_vec();
+            f[438..442].copy_from_slice(&frames.to_be_bytes());
+            f
+        };
+        assert!(mp4_sound_fits(file));
+        assert!(mp4_sound_fits(&with(MAX_FRAMES_PER_PACKET)));
+        assert!(!mp4_sound_fits(&with(MAX_FRAMES_PER_PACKET + 1)));
+        assert!(!mp4_sound_fits(&with(u32::MAX)));
+        assert!(!mp4_sound_fits(include_bytes!(
+            "../tests/fixtures/lpcm-v2-fpp-max.mp4"
+        )));
+        // Boxes that do not fit: cut short, a size below its own header,
+        // one past the end.
+        assert!(!mp4_sound_fits(&file[..file.len() - 1]));
+        let mut small = file.to_vec();
+        small[0..4].copy_from_slice(&4u32.to_be_bytes());
+        assert!(!mp4_sound_fits(&small));
+        let mut long = file.to_vec();
+        long[0..4].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(!mp4_sound_fits(&long));
+        // The last box may run to the end (size 0) or say its size in 64 bits.
+        let mdat = file.len() - 24;
+        assert_eq!(&file[mdat + 4..mdat + 8], b"mdat");
+        let mut open_end = file.to_vec();
+        open_end[mdat..mdat + 4].copy_from_slice(&0u32.to_be_bytes());
+        assert!(mp4_sound_fits(&open_end));
+        let mut large = file[..mdat].to_vec();
+        large.extend(1u32.to_be_bytes());
+        large.extend(b"mdat");
+        large.extend(32u64.to_be_bytes());
+        large.extend([0; 16]);
+        assert!(mp4_sound_fits(&large));
+        // An entry of version 2 too short to say how many frames is
+        // refused; one of version 0 (no such field) is not.
+        fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut b = (8 + body.len() as u32).to_be_bytes().to_vec();
+            b.extend(kind);
+            b.extend(body);
+            b
+        }
+        let sound = |entry: &[u8]| {
+            let mut stsd = vec![0, 0, 0, 0, 0, 0, 0, 1];
+            stsd.extend(boxed(b"mp4a", entry));
+            let mut tree = boxed(b"stsd", &stsd);
+            for kind in [b"stbl", b"minf", b"mdia", b"trak", b"moov"] {
+                tree = boxed(kind, &tree);
+            }
+            let mut file = boxed(b"ftyp", b"M4A \0\0\0\0");
+            file.extend(tree);
+            file
+        };
+        let mut v2 = vec![0; 64];
+        v2[9] = 2;
+        assert!(mp4_sound_fits(&sound(&v2)));
+        assert!(!mp4_sound_fits(&sound(&v2[..63])));
+        v2[60..64].copy_from_slice(&(MAX_FRAMES_PER_PACKET + 1).to_be_bytes());
+        assert!(!mp4_sound_fits(&sound(&v2)));
+        v2[9] = 0;
+        assert!(mp4_sound_fits(&sound(&v2)));
+        assert!(mp4_sound_fits(&sound(&v2[..28])));
     }
 }

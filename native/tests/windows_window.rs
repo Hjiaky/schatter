@@ -50,7 +50,7 @@ fn the_window_is_drawn() {
     });
     let id = window.expect("the program's window is there");
     let mut capturer = Capturer::new().unwrap();
-    capturer.aim(&format!("window:{id}"), false);
+    capturer.aim(&format!("window:{id}"), false).unwrap();
     let picture = capturer.grab().unwrap();
     let mut colours = std::collections::HashSet::new();
     for p in picture.bgra.chunks_exact(4) {

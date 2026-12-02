@@ -3,7 +3,10 @@
 // (`native/crates/game/src/runtime.rs`). Whatever the module returns or asks
 // for is checked before it is used; a module that breaks a rule or traps is
 // dead from then on, and says why. A browser has no fuel: the deadline on a
-// call is kept by whoever runs this in a worker (`session.svelte.ts`).
+// call is kept by whoever runs this in a worker (`session.svelte.ts`). What
+// the imports do is counted in the native host's units all the same, and a
+// call whose imports alone come to more than its fuel is stopped, as the
+// native host stops it.
 
 import { readShapes, type Shape } from './shapes.ts';
 
@@ -15,6 +18,14 @@ export const ENDS = {
   MODULE: 2 * 1024 * 1024,
   /** Memory, all of it: 256 pages. */
   MEMORY: 16 * 1024 * 1024,
+  /** Fuel for one call, in the native host's units (`runtime.rs`). Here only the imports count. */
+  FUEL: 20_000_000,
+  /** What a call of an import costs, before what it reads or writes. */
+  IMPORT: 1_000,
+  /** And for each byte an import reads, writes or draws. */
+  IMPORT_BYTE: 4,
+  /** `random` asks the system, which costs more than a copy. */
+  RANDOM_CALL: 5_000,
   SHAPES: 10_000,
   /** Bytes of shapes read in one frame. */
   SHAPE_BYTES: 1024 * 1024,
@@ -114,6 +125,77 @@ class Bucket {
 /** The module broke a rule inside an import. */
 class Fault extends Error {}
 
+/** The imports of one call came to more than its fuel. */
+class OutOfFuel extends Error {}
+
+const PAGE = 64 * 1024;
+
+/** An unsigned LEB128 number of at most 32 bits at `at`, and where it ends; null if there is none. */
+function leb(bytes: Uint8Array, at: number): [number, number] | null {
+  let n = 0;
+  for (let i = 0; i < 5; i++) {
+    const b = bytes[at + i];
+    if (b === undefined) return null;
+    n += (b & 0x7f) * 2 ** (7 * i);
+    if ((b & 0x80) === 0) return n <= 0xffff_ffff ? [n, at + i + 1] : null;
+  }
+  return null;
+}
+
+function toLeb(n: number): number[] {
+  const out: number[] = [];
+  do {
+    let b = n % 128;
+    n = Math.floor(n / 128);
+    if (n > 0) b |= 0x80;
+    out.push(b);
+  } while (n > 0);
+  return out;
+}
+
+/**
+ * The module with its memory held to what a game gets, before the browser
+ * sees it: one memory, of at most 256 pages to start with, and declared to
+ * grow to 256 at the most, so that `memory.grow` past that answers -1 here
+ * as the native host's limits answer it. Throws a line to show; null when
+ * the module does not read as one (the browser then says why).
+ */
+export function limitMemory(bytes: Uint8Array): Uint8Array | null {
+  const pages = ENDS.MEMORY / PAGE;
+  if (bytes.length < 8) return null;
+  let at = 8;
+  while (at < bytes.length) {
+    const id = bytes[at];
+    const size = leb(bytes, at + 1);
+    if (!size) return null;
+    const [len, body] = size;
+    const end = body + len;
+    if (end > bytes.length) return null;
+    if (id === 5) {
+      const count = leb(bytes, body);
+      if (!count) return null;
+      if (count[0] !== 1) throw new Error('The game cannot be run: it has more memories than a game gets.');
+      const flags = bytes[count[1]];
+      if (flags !== 0 && flags !== 1) throw new Error('The game cannot be run: it asks for memory of a kind no game gets.');
+      const min = leb(bytes, count[1] + 1);
+      if (!min) return null;
+      const max = flags === 1 ? leb(bytes, min[1]) : null;
+      if (flags === 1 && !max) return null;
+      if ((max ? max[1] : min[1]) !== end) return null;
+      if (min[0] > pages) throw new Error('The game cannot be run: it asks for more memory than a game gets.');
+      const most = Math.min(max ? max[0] : pages, pages);
+      const section = [1, 1, ...toLeb(min[0]), ...toLeb(most)];
+      const out = new Uint8Array(at + 1 + toLeb(section.length).length + section.length + (bytes.length - end));
+      out.set(bytes.subarray(0, at));
+      out.set([5, ...toLeb(section.length), ...section], at);
+      out.set(bytes.subarray(end), at + 1 + toLeb(section.length).length + section.length);
+      return out;
+    }
+    at = end;
+  }
+  return bytes;
+}
+
 const lossy = new TextDecoder();
 
 /** A line of text from a game, for showing: no control characters. */
@@ -126,11 +208,13 @@ function printable(bytes: Uint8Array): string {
 export async function compile(bytes: Uint8Array): Promise<WebAssembly.Module> {
   if (bytes.length > ENDS.MODULE) throw new Error('The game is too large.');
   let module: WebAssembly.Module;
+  const limited = limitMemory(bytes);
   try {
-    module = await WebAssembly.compile(bytes as BufferSource);
+    module = await WebAssembly.compile((limited ?? bytes) as BufferSource);
   } catch (e) {
     throw new Error(`The game cannot be run: ${(e as Error).message}.`);
   }
+  if (!limited) throw new Error('The game cannot be run.');
   for (const i of WebAssembly.Module.imports(module)) {
     if (i.module !== 'schatter' || i.kind !== 'function' || !IMPORTS.includes(i.name)) {
       const shown = `${i.module}.${i.name}`.slice(0, 64);
@@ -171,6 +255,8 @@ export class GameInstance {
   private sounds: Sound[] = [];
   private finished: string | undefined;
   private fault: string | null = null;
+  /** What the imports of this call cost, in fuel. */
+  private work = 0;
   private sends: Bucket;
   private logRate: Bucket;
   private soundRate: Bucket;
@@ -203,6 +289,7 @@ export class GameInstance {
 
   /** A call made before the game runs: its failure is the start's. */
   private raw(f: () => number): number {
+    this.work = 0;
     try {
       return f();
     } catch (e) {
@@ -228,11 +315,24 @@ export class GameInstance {
     throw new Fault(why);
   }
 
+  /** Takes `units` for the work of an import, before it is done. */
+  private charge(units: number): void {
+    this.work += units;
+    if (this.work > ENDS.FUEL) throw new OutOfFuel();
+  }
+
+  /** What an import that handles `len` bytes (as the module says, at most `max`) costs. */
+  private static cost(len: number, max: number): number {
+    return ENDS.IMPORT + Math.min(Math.max(0, len | 0), max) * ENDS.IMPORT_BYTE;
+  }
+
   private imports(): Record<string, (...args: number[]) => number | void> {
     const wrong = (what: string, e: unknown): never =>
       this.faulted(`${what}: ${e instanceof Fault ? e.message : 'it pointed outside its memory'}`);
+    const cost = GameInstance.cost;
     return {
       draw: (ptr, len) => {
+        this.charge(cost(len, ENDS.SHAPE_BYTES));
         if (!this.drawing) return;
         let bytes: Uint8Array;
         try {
@@ -249,6 +349,7 @@ export class GameInstance {
         }
       },
       send: (ptr, len) => {
+        this.charge(cost(len, ENDS.MESSAGE));
         let bytes: Uint8Array;
         try {
           bytes = this.read(ptr, len, ENDS.MESSAGE);
@@ -260,6 +361,7 @@ export class GameInstance {
         return 1;
       },
       log: (ptr, len) => {
+        this.charge(cost(len, ENDS.LOG));
         let bytes: Uint8Array;
         try {
           bytes = this.read(ptr, len, ENDS.LOG);
@@ -269,6 +371,7 @@ export class GameInstance {
         if (this.logRate.take()) this.logs.push(printable(bytes));
       },
       finish: (ptr, len) => {
+        this.charge(cost(len, ENDS.FINISH));
         let bytes: Uint8Array;
         try {
           bytes = this.read(ptr, len, ENDS.FINISH);
@@ -279,6 +382,7 @@ export class GameInstance {
         this.finished ??= printable(bytes);
       },
       random: (ptr, len) => {
+        this.charge(ENDS.RANDOM_CALL + cost(len, ENDS.RANDOM));
         if (ptr < 0 || len < 0) this.faulted('asked for randomness wrongly');
         if (len > ENDS.RANDOM) this.faulted('asked for too much randomness');
         const mem = this.memory();
@@ -286,6 +390,7 @@ export class GameInstance {
         crypto.getRandomValues(mem.subarray(ptr, ptr + len));
       },
       sound: (kind, volume) => {
+        this.charge(ENDS.IMPORT);
         // A kind there is not, or no volume, is nothing to hear; a later
         // host may have more kinds, so it is not a fault.
         const name = SOUND_KINDS[(kind | 0) - 1];
@@ -297,6 +402,7 @@ export class GameInstance {
 
   private describe(e: unknown): string {
     if (this.fault) return `The game was stopped: it ${this.fault}.`;
+    if (e instanceof OutOfFuel || this.work > ENDS.FUEL) return 'The game was stopped: it worked too long without answering.';
     if (e instanceof RangeError && /stack/i.test(e.message)) return 'The game was stopped: it went too deep.';
     if (e instanceof WebAssembly.RuntimeError) return `The game was stopped: it failed (${e.message}).`;
     return 'The game was stopped: it failed.';
@@ -306,8 +412,11 @@ export class GameInstance {
   private call(f: () => number | void): Output {
     const out: Output = { messages: [], logs: [], sounds: [], flags: 0 };
     if (this.dead) return out;
+    this.work = 0;
     try {
       out.flags = (f() ?? 0) | 0;
+      // A module that caught what an import threw is stopped all the same.
+      if (this.fault || this.work > ENDS.FUEL) this.dead = this.describe(null);
     } catch (e) {
       this.dead = this.describe(e);
     }
@@ -347,6 +456,7 @@ export class GameInstance {
     const out: Output = { messages: [], logs: [], sounds: [], flags: 0 };
     if (this.dead || bytes.length > ENDS.MESSAGE) return out;
     let at: number;
+    this.work = 0;
     try {
       at = this.exports.game_inbox() >>> 0;
     } catch (e) {

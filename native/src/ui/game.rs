@@ -13,7 +13,7 @@ use rune::{Cursor, Cx, El, KeyEvent, Phase, Tx, col, el, row};
 use schatter_core::wire::{Action, Message};
 
 use super::i18n::{language, t, tn, tp};
-use super::parts::{self, Kind};
+use super::parts::{self, Kind, Named};
 use super::theme::*;
 use super::{Acting, Client, Menu, MenuKind, cut};
 use crate::net::{Cmd, GAMES_OFF, Key, Started};
@@ -45,7 +45,8 @@ impl Client {
         if !verified {
             return None;
         }
-        let invitation = m.meta.as_deref().and_then(Invitation::read)?;
+        // One for a table in another channel is none.
+        let invitation = Invitation::read_in(m.meta.as_deref()?, &m.channel)?;
         let s = self.server(server)?;
         let note = if !s.has("table") {
             Some(t("native.game.noteOff"))
@@ -351,7 +352,7 @@ impl Client {
                 th,
             )
             .label(t("games.menu"))
-            .help(t("games.menu"))
+            .named(t("games.menu"))
             .on_press(move |s: &mut Client| {
                 s.menu = (!open).then(|| Menu {
                     at: None,

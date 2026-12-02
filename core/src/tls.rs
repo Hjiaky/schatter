@@ -27,7 +27,8 @@ pub(crate) async fn connect(
     }
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
+        // Every Schatter server speaks only 1.3; a 1.2 answer is not one.
+        .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| tls(&e))?
         .with_root_certificates(roots)
         .with_no_client_auth();

@@ -59,6 +59,13 @@
   });
 </script>
 
+{#snippet broken(reset: () => void)}
+  <p class="dm-pick hint" data-testid="part-failed">
+    {t('core.view.failed')}
+    <button class="btn quiet" onclick={reset}>{t('core.view.again')}</button>
+  </p>
+{/snippet}
+
 <svelte:window onkeydown={() => app.noteActive()} onpointerdown={() => app.noteActive()} />
 
 {#if !app.identity.name}
@@ -72,13 +79,20 @@
   >
     <div class="nav">
       <ServerRail />
-      <Sidebar {conn} />
+      <!-- What one server sent cannot take the whole page down (fix-10: R16-4): a part that fails to draw says so, and can be drawn again. -->
+      <svelte:boundary onerror={(e) => console.error('[schatter] a part failed to draw', e)}>
+        <Sidebar {conn} />
+        {#snippet failed(_e, reset)}{@render broken(reset)}{/snippet}
+      </svelte:boundary>
     </div>
 
     <main>
       {#if conn && shown}
         {#key conn.base}
-          <Chat {conn} channel={shown} />
+          <svelte:boundary onerror={(e) => console.error('[schatter] a part failed to draw', e)}>
+            <Chat {conn} channel={shown} />
+            {#snippet failed(_e, reset)}{@render broken(reset)}{/snippet}
+          </svelte:boundary>
         {/key}
       {:else if app.dmView}
         <p class="dm-pick hint">{t(app.servers.some((s) => s.dmChannels.length) ? 'sidebar.dm.pick' : 'sidebar.dm.none')}</p>
@@ -89,7 +103,10 @@
 
     {#if conn && conn.status === 'ready' && !app.dmView}
       <aside class="members">
-        <Members {conn} />
+        <svelte:boundary onerror={(e) => console.error('[schatter] a part failed to draw', e)}>
+          <Members {conn} />
+          {#snippet failed(_e, reset)}{@render broken(reset)}{/snippet}
+        </svelte:boundary>
       </aside>
     {/if}
 

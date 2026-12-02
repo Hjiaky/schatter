@@ -10,11 +10,16 @@
 
 **Spec:** `docs/design/desktop.md`
 
+**Status:** built. Every task below is done and the boxes are left as they were written; the
+plan is kept as the record of how it was built, not of how it is now. What it is now:
+`docs/design/desktop.md` and `docs/ARCHITECTURE.md`, "Desktop shell". The step counts are
+those of the time (the smoke test had 50 steps then).
+
 ## Global Constraints
 
 - `nodeIntegration: false`, `contextIsolation: true`, `sandbox: true`. The page gets exactly the bridge of spec §3 and nothing else.
 - The page's origin is `app://schatter/`. Navigation to any other origin is refused; http and https links open with `shell.openExternal`; nothing else is opened.
-- Microphone, camera and screen are granted to `app://schatter` only.
+- Microphone and screen are granted to `app://schatter` only (as built, a camera to nobody).
 - No change to the wire protocol except `desktop` in `/api/info` and the feature `desktop`.
 - No new runtime dependency in `client/`. In `desktop/`: `electron` and `electron-builder` as devDependencies, nothing else.
 - No global key is registered until the user picks one. Push to talk stays window-only (spec §5 stage 1).
@@ -64,7 +69,7 @@ declare global { interface Window { schatterDesktop?: DesktopBridge } }
 
 - [ ] **Step 1: Write `desktop/check.mjs`.** It spawns `node_modules/.bin/electron . --auto` (with `--ozone-platform=headless` when `process.env.CI`), collects stdout, and exits non-zero unless every one of these lines is present: `CHECK origin ok` (page's `location.origin === 'app://schatter'`), `CHECK bridge ok` (`typeof window.schatterDesktop.setVoiceState === 'function'` and `window.require === undefined`), `CHECK navigation ok` (`location.href = 'https://example.org'` left the origin unchanged), `CHECK csp ok` (the response for `app://schatter/` carries the same `Content-Security-Policy` string as `server/src/web.rs`), `CHECK single ok` (a second `requestSingleInstanceLock` in a child process returns false).
 - [ ] **Step 2: Run `pnpm --dir client build && cd desktop && npm install && npm run check`.** Expected: fails, `main.js` missing.
-- [ ] **Step 3: Implement `main.js` and `preload.js`.** `protocol.registerSchemesAsPrivileged` for `app` with `standard, secure, supportFetchAPI, stream`; `protocol.handle('app', …)` serving files under the client directory only (resolve, then refuse any path outside it), `index.html` for `/`, CSP header copied as a constant with a comment naming `web.rs`. `will-navigate` and `setWindowOpenHandler` per Global Constraints. `setPermissionRequestHandler` and `setPermissionCheckHandler`: `media`, `display-capture`, `notifications` for `app://schatter` only. `setDisplayMediaRequestHandler(…, { useSystemPicker: true })`. `requestSingleInstanceLock`; `second-instance` shows and focuses the window. Preload exposes the bridge with `contextBridge.exposeInMainWorld('schatterDesktop', …)`; methods of later tasks send their IPC message already, main ignores unknown ones until then.
+- [ ] **Step 3: Implement `main.js` and `preload.js`.** `protocol.registerSchemesAsPrivileged` for `app` with `standard, secure, supportFetchAPI, stream`; `protocol.handle('app', …)` serving files under the client directory only (resolve, then refuse any path outside it), `index.html` for `/`, CSP header copied as a constant with a comment naming `web.rs`. `will-navigate` and `setWindowOpenHandler` per Global Constraints. `setPermissionRequestHandler` and `setPermissionCheckHandler`: `media`, `display-capture`, `notifications` for `app://schatter` only. `setDisplayMediaRequestHandler` (as built: on Wayland the portal's dialog picks, elsewhere the app's own menu of screens and windows; there is no `useSystemPicker`). `requestSingleInstanceLock`; `second-instance` shows and focuses the window. Preload exposes the bridge with `contextBridge.exposeInMainWorld('schatterDesktop', …)`; methods of later tasks send their IPC message already, main ignores unknown ones until then.
 - [ ] **Step 4: Run `npm run check`.** Expected: five `ok` lines, exit 0. Run `pnpm --dir client check`: 0 errors.
 - [ ] **Step 5: Add "Desktop app" to `docs/testing.md`:** start with `npm start`, add a server, join voice, share a screen (the system's picker appears).
 - [ ] **Step 6: Commit** `desktop: the client in an Electron window`.

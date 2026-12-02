@@ -111,6 +111,13 @@ pub struct Config {
     #[arg(long, env = "SCHATTER_STORAGE_QUOTA_GB", default_value_t = 5)]
     pub storage_quota_gb: u64,
 
+    /// Room for the files of one member (what they uploaded and attached,
+    /// and what they are uploading), in MB. Defaults to a tenth of
+    /// --storage-quota-gb, and at least --max-upload-mb; 0 for no share,
+    /// so that one member can fill the server's room for everyone.
+    #[arg(long, env = "SCHATTER_STORAGE_MEMBER_MB")]
+    pub storage_member_mb: Option<u64>,
+
     /// Most one member may start uploading per day (UTC), in MB.
     #[arg(long, env = "SCHATTER_UPLOAD_DAILY_MB", default_value_t = 500)]
     pub upload_daily_mb: u64,
@@ -271,7 +278,8 @@ impl Config {
             out.push(
                 "plain HTTP with a public URL is taken to mean a reverse proxy in front: every \
                  connection then comes from the proxy, so the limits per address, bans of an \
-                 address and the join limit per address are off. If the proxy sets \
+                 address, the join limit per address and the HTTP request budget per \
+                 address are off. If the proxy sets \
                  X-Forwarded-For, start with --trust-proxy; if there is no proxy, leave \
                  --public-url out or use --domain."
                     .to_owned(),
@@ -287,6 +295,37 @@ impl Config {
         }
         if self.open && self.max_joins_per_hour == 0 {
             out.push("--open with --max-joins-per-hour 0: nobody new can join.".to_owned());
+        }
+        // A protection that 0 switches off is said to be off.
+        if self.max_connections_per_ip == Some(0) {
+            out.push(
+                "--max-connections-per-ip 0: one address may hold every connection the server \
+                 takes."
+                    .to_owned(),
+            );
+        }
+        if self.max_connects_per_minute == 0 {
+            out.push(
+                "--max-connects-per-minute 0: one address may open connections, and logins, \
+                 as fast as it likes."
+                    .to_owned(),
+            );
+        }
+        if self.text_daily_kb == 0 {
+            out.push(
+                "--text-daily-kb 0: what members write has no limit per day, and the database \
+                 grows as fast as anyone writes."
+                    .to_owned(),
+            );
+        }
+        if self.max_bans == 0 {
+            out.push("--max-bans 0: the list of bans has no end.".to_owned());
+        }
+        if self.storage_member_mb == Some(0) {
+            out.push(
+                "--storage-member-mb 0: one member may fill the room for files for everyone."
+                    .to_owned(),
+            );
         }
         if self.only_features.is_some() {
             out.push(
@@ -304,6 +343,20 @@ impl Config {
         self.only_features
             .as_ref()
             .is_none_or(|only| only.iter().any(|f| f == feature))
+    }
+
+    /// Bytes of files one member may have stored, `None` for no share.
+    pub fn member_storage(&self) -> Option<u64> {
+        const MB: u64 = 1_000_000;
+        let mb = match self.storage_member_mb {
+            Some(0) => return None,
+            Some(mb) => mb,
+            None => self
+                .storage_quota_gb
+                .saturating_mul(100)
+                .max(self.max_upload_mb),
+        };
+        Some(mb.saturating_mul(MB))
     }
 
     /// Most connections at once, within what the machinery can count.
@@ -532,6 +585,57 @@ mod tests {
         assert_eq!(trusting.per_forwarded_ip_rate(), Some(120));
         let unlimited = Config::parse_from(["schatter", "--max-connects-per-minute=0"]);
         assert_eq!(unlimited.per_ip_rate(), None);
+    }
+
+    // fix-01: protections that are off
+    #[test]
+    fn a_protection_switched_off_by_0_is_said_to_be_off() {
+        let parse = |args: &[&str]| {
+            let mut all = vec!["schatter"];
+            all.extend(args);
+            Config::parse_from(all).checked().unwrap()
+        };
+        assert!(parse(&[]).warnings().is_empty());
+        for (flag, name) in [
+            ("--max-connections-per-ip=0", "--max-connections-per-ip"),
+            ("--max-connects-per-minute=0", "--max-connects-per-minute"),
+            ("--text-daily-kb=0", "--text-daily-kb"),
+            ("--max-bans=0", "--max-bans"),
+            ("--storage-member-mb=0", "--storage-member-mb"),
+        ] {
+            let warnings = parse(&[flag]).warnings();
+            assert_eq!(warnings.len(), 1, "{flag}: {warnings:?}");
+            assert!(warnings[0].contains(name), "{flag}: {warnings:?}");
+        }
+        // Set to something, nothing is off.
+        assert!(
+            parse(&["--max-connections-per-ip=3", "--max-bans=5"])
+                .warnings()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_member_has_a_share_of_the_room_for_files() {
+        let parse = |args: &[&str]| {
+            let mut all = vec!["schatter"];
+            all.extend(args);
+            Config::parse_from(all).checked().unwrap()
+        };
+        assert_eq!(parse(&[]).member_storage(), Some(500_000_000));
+        assert_eq!(
+            parse(&["--storage-quota-gb=0"]).member_storage(),
+            Some(25_000_000)
+        );
+        assert_eq!(
+            parse(&["--storage-member-mb=7"]).member_storage(),
+            Some(7_000_000)
+        );
+        assert_eq!(parse(&["--storage-member-mb=0"]).member_storage(), None);
+        assert_eq!(
+            parse(&["--storage-member-mb=18446744073709551615"]).member_storage(),
+            Some(u64::MAX)
+        );
     }
 
     #[test]

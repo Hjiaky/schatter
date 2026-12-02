@@ -12,6 +12,53 @@ pub struct Package {
     pub file: String,
     pub sha256: String,
     pub size: u64,
+    /// The file the scan read, as [`open`] finds it again.
+    pub stamp: Stamp,
+}
+
+/// Which file, of which size and age, a package is: what [`open`] holds an
+/// open file to before serving it. A file replaced since the scan (another
+/// of the same size renamed over it, a link swapped in, bytes written over
+/// it) is another file or of another age.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+    /// Device and inode, where there are such things.
+    node: Option<(u64, u64)>,
+}
+
+impl Stamp {
+    fn of(meta: &std::fs::Metadata) -> Stamp {
+        #[cfg(unix)]
+        let node = {
+            use std::os::unix::fs::MetadataExt;
+            Some((meta.dev(), meta.ino()))
+        };
+        #[cfg(not(unix))]
+        let node = None;
+        Stamp {
+            size: meta.len(),
+            modified: meta.modified().ok(),
+            node,
+        }
+    }
+}
+
+/// Opens `path` without following a link at its end, then looks at what
+/// was opened: a regular file of `stamp`, or nothing. One open, and every
+/// check on the handle, so nothing can be swapped in between.
+pub fn open(path: &Path, stamp: Stamp) -> Option<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    (meta.is_file() && Stamp::of(&meta) == stamp).then_some(file)
 }
 
 pub struct Desktop {
@@ -89,7 +136,18 @@ fn package_name(name: &str, kind: Kind) -> Option<(&str, bool)> {
 }
 
 fn package(dir: &Path, file: &str) -> Option<Package> {
-    let mut f = std::fs::File::open(dir.join(file)).ok()?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut f = options.open(dir.join(file)).ok()?;
+    let meta = f.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
     let mut hash = Sha256::new();
     let mut buf = vec![0; 1 << 20];
     let mut size = 0;
@@ -102,10 +160,14 @@ fn package(dir: &Path, file: &str) -> Option<Package> {
         size += n as u64;
     }
     let sha256 = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    Some(Package {
+    // What was read must be what was looked at: a file that grew or
+    // changed while it was hashed is not listed.
+    let stamp = Stamp::of(&f.metadata().ok()?);
+    (stamp == Stamp::of(&meta) && stamp.size == size).then_some(Package {
         file: file.to_owned(),
         sha256,
         size,
+        stamp,
     })
 }
 

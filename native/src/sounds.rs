@@ -23,20 +23,19 @@ pub const MAX_SECONDS: usize = 30;
 
 const RATE: u32 = 48_000;
 const MAX_SAMPLES: usize = RATE as usize * MAX_SECONDS;
-/// The most frames one packet of a sound may hold. FLAC's largest block is
-/// 65 535 frames, and nothing else that is decoded here comes near it.
-const MAX_PACKET_FRAMES: u64 = 1 << 16;
-
-/// Whether a decoder for this may be made. A decoder makes room for the
-/// largest packet the file says it has before it has read one, and a file
-/// can say four thousand million frames (an MP4 of plain samples does, in
-/// a number of its own): an allocation that fails ends the whole program,
-/// which no guard catches.
-fn packets_fit(params: &symphonia::core::codecs::CodecParameters) -> bool {
-    params
-        .max_frames_per_packet
-        .is_none_or(|frames| frames <= MAX_PACKET_FRAMES)
-}
+/// The most frames a file may say one packet holds. A decoder allocates
+/// that many frames for every channel when it is made, before anything is
+/// decoded, and an allocation that fails aborts the process, which no
+/// `catch_unwind` sees. Every honest file is far below it (FLAC's largest
+/// block is 65 535 frames); 2^18 frames of 26 channels of `f64` is 52 MB.
+const MAX_FRAMES_PER_PACKET: u64 = 1 << 18;
+/// The most samples (frames times channels) decoded from one file, all
+/// packets together, including what is decoded and not kept: 30 s of 8
+/// channels at 192 kHz, with room to spare.
+const MAX_DECODED: u64 = 1 << 26;
+/// The most packets read from one file: a container may name the same
+/// bytes as a packet again and again.
+const MAX_PACKETS: usize = 1 << 18;
 
 /// The sound in `data` as mono samples at 48 kHz, or why not.
 pub fn decode(data: &[u8]) -> Result<Vec<f32>, String> {
@@ -62,9 +61,6 @@ fn decode_inner(data: &[u8]) -> Result<Vec<f32>, String> {
         .default_track()
         .ok_or_else(|| "no sound in it".to_string())?
         .clone();
-    if !packets_fit(&track.codec_params) {
-        return Err("a kind of sound that cannot be played".into());
-    }
     let channels = track
         .codec_params
         .channels
@@ -87,7 +83,10 @@ fn decode_inner(data: &[u8]) -> Result<Vec<f32>, String> {
         let n = if channels >= 2 { 2 } else { 1 };
         let mut decoder = opus::Decoder::new(RATE, opus_channels).map_err(|e| e.to_string())?;
         let mut pcm = vec![0f32; 5760 * n];
-        while mono.len() < MAX_SAMPLES {
+        for _ in 0..MAX_PACKETS {
+            if mono.len() >= MAX_SAMPLES {
+                break;
+            }
             let Ok(packet) = format.next_packet() else {
                 break;
             };
@@ -104,11 +103,29 @@ fn decode_inner(data: &[u8]) -> Result<Vec<f32>, String> {
         mono.truncate(MAX_SAMPLES);
         return Ok(mono);
     }
+    // What the file says is checked before a decoder is made of it: the
+    // decoder allocates by it at once.
+    if track
+        .codec_params
+        .max_frames_per_packet
+        .is_some_and(|n| n > MAX_FRAMES_PER_PACKET)
+        || track
+            .codec_params
+            .frames_per_block
+            .is_some_and(|n| n > MAX_FRAMES_PER_PACKET)
+    {
+        return Err("a kind of sound that cannot be played".into());
+    }
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .map_err(|_| "a kind of sound that cannot be played".to_string())?;
     let limit = room(rate);
-    while mono.len() < limit {
+    let mut decoded_total = 0u64;
+    let mut buffer: Option<SampleBuffer<f32>> = None;
+    for _ in 0..MAX_PACKETS {
+        if mono.len() >= limit {
+            break;
+        }
         let Ok(packet) = format.next_packet() else {
             break;
         };
@@ -120,10 +137,24 @@ fn decode_inner(data: &[u8]) -> Result<Vec<f32>, String> {
         };
         let spec = *decoded.spec();
         let n = spec.channels.count().max(1);
-        if decoded.capacity() as u64 > MAX_PACKET_FRAMES {
+        // What is decoded is held to an end for the whole file, and the
+        // buffer it is copied into (as large as the decoder's) is made once,
+        // not for every packet.
+        let room = decoded.capacity() as u64;
+        decoded_total =
+            decoded_total.saturating_add((decoded.frames() as u64).saturating_mul(n as u64));
+        if room > MAX_FRAMES_PER_PACKET || decoded_total > MAX_DECODED {
             break;
         }
-        let mut samples = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+        let fits = buffer
+            .as_ref()
+            .is_some_and(|b: &SampleBuffer<f32>| b.capacity() >= decoded.capacity() * n);
+        if !fits {
+            buffer = Some(SampleBuffer::<f32>::new(room, spec));
+        }
+        let Some(samples) = buffer.as_mut() else {
+            break;
+        };
         samples.copy_interleaved_ref(decoded);
         for frame in samples.samples().chunks_exact(n) {
             mono.push(frame.iter().sum::<f32>() / n as f32);
@@ -205,22 +236,6 @@ mod tests {
         assert!(peak > 0.3 && peak <= 1.0, "{peak}");
     }
 
-    /// A file that says its packets hold more than any sound's do gets no
-    /// decoder: making one would ask for that much memory at once.
-    #[test]
-    fn a_sound_that_claims_huge_packets_gets_no_decoder() {
-        use symphonia::core::codecs::{CODEC_TYPE_PCM_F64LE, CodecParameters};
-        let mut params = CodecParameters::new();
-        params
-            .for_codec(CODEC_TYPE_PCM_F64LE)
-            .with_sample_rate(48_000);
-        assert!(packets_fit(&params));
-        params.with_max_frames_per_packet(65_535);
-        assert!(packets_fit(&params));
-        params.with_max_frames_per_packet(u64::from(u32::MAX));
-        assert!(!packets_fit(&params));
-    }
-
     #[test]
     fn what_is_no_sound_is_refused_and_nothing_panics() {
         assert!(decode(b"not a sound at all").is_err());
@@ -234,5 +249,71 @@ mod tests {
             damaged[i] = damaged[i].wrapping_mul(31).wrapping_add(7);
         }
         let _ = decode(&damaged);
+    }
+
+    // fix-09: R13-1, files that drive a decoder's allocations.
+
+    /// An MP4 whose one track is an `lpcm` sample entry of version 2
+    /// claiming 2^32 - 1 frames per packet (made by
+    /// `tests/sounds/make_mp4.py`). Made into a decoder, symphonia 0.5.5
+    /// asks for 2^32 x 2 x 8 B = 64 GiB up front; where that fails the
+    /// process aborts, which `catch_unwind` does not see. It must be "not a
+    /// sound", and this process must live: the decode is run in a child copy
+    /// of the test binary, so an abort fails the test instead of the suite.
+    #[test]
+    fn a_sound_that_asks_for_64_gib_is_refused_and_nothing_aborts() {
+        const CHILD: &str = "SCHATTER_R13_1_CHILD";
+        let sane = include_bytes!("../tests/sounds/lpcm-v2-fpp-1.mp4");
+        let bomb = include_bytes!("../tests/sounds/lpcm-v2-fpp-max.mp4");
+        // u8 is not zero: on a machine that grants it, 104 GiB are written.
+        let written = include_bytes!("../tests/sounds/lpcm-v2-u8-26ch.mp4");
+        if std::env::var_os(CHILD).is_some() {
+            // The same file with one frame a packet does reach the decoder.
+            assert!(decode(sane).is_ok());
+            assert!(decode(bomb).is_err());
+            assert!(decode(written).is_err());
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let out = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "sounds::tests::a_sound_that_asks_for_64_gib_is_refused_and_nothing_aborts",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{:?}: {said}", out.status);
+        assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+    }
+
+    /// A container may say a file holds millions of packets, each too
+    /// short for a frame. Reading them all is work without end in sight;
+    /// only so many are read.
+    #[test]
+    fn a_file_of_millions_of_empty_packets_ends_soon() {
+        let mut file = include_bytes!("../tests/sounds/lpcm-v2-fpp-1.mp4").to_vec();
+        let n = (MAX_BYTES - 1000) as u32;
+        // One chunk of `n` packets of one byte each (a frame is 16).
+        let mut set = |kind: &[u8], at: usize, value: &[u8]| {
+            let i = file.windows(4).position(|w| w == kind).unwrap() + at;
+            file[i..i + value.len()].copy_from_slice(value);
+        };
+        set(b"stts", 12, &n.to_be_bytes());
+        set(b"stsz", 8, &[1u32.to_be_bytes(), n.to_be_bytes()].concat());
+        set(b"stsc", 16, &n.to_be_bytes());
+        let mdat = file.windows(4).position(|w| w == b"mdat").unwrap();
+        file.truncate(mdat - 4);
+        file.extend_from_slice(&(8 + n).to_be_bytes());
+        file.extend_from_slice(b"mdat");
+        file.resize(file.len() + n as usize, 0);
+        assert!(file.len() <= MAX_BYTES);
+        let started = std::time::Instant::now();
+        assert!(decode(&file).is_ok_and(|s| s.is_empty()));
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
     }
 }

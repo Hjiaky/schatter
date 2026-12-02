@@ -29,6 +29,11 @@ mod sounds;
 mod stage;
 mod store;
 mod ui;
+// fix-08: the reproductions of verification 04 (R12-1, R12-2, R12-4),
+// now guards (docs/review/verify-04-native-store.md).
+#[cfg(test)]
+#[path = "../tests/verify_store/mod.rs"]
+mod verify_store;
 
 use std::sync::Arc;
 

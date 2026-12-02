@@ -3,6 +3,9 @@ import { fromHex, loadJson, randomBytes, saveJson, toHex, utf8Bytes, cleanName }
 import { t } from './i18n.svelte';
 import { MAX_NAME_LEN, nameProblem } from './protocol';
 
+// The one check of a signature, for every place in the web client that checks one.
+export { verify, verifyBytes } from './verify';
+
 const KEY = 'schatter.identity';
 
 export interface Identity {
@@ -26,7 +29,22 @@ export function createIdentity(name = ''): Identity {
   return { secret: toHex(secret), pub: toHex(pub), name };
 }
 
+/** Where an identity this browser could not read is kept, under the time it was found so: it is never overwritten. */
+export const UNREADABLE_KEY = 'schatter.identity.unreadable';
+
+/**
+ * Set by `loadIdentity` when the identity stored here could not be read: it was put aside under
+ * `UNREADABLE_KEY.<time>` and a new one made, and the person is to be told. Null otherwise.
+ */
+export let identitySetAside: string | null = null;
+
 export function loadIdentity(): Identity {
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(KEY);
+  } catch {
+    raw = null;
+  }
   const stored = loadJson<Partial<Identity> | null>(KEY, null);
   if (stored && typeof stored.secret === 'string' && /^[0-9a-f]{64}$/.test(stored.secret)) {
     try {
@@ -34,6 +52,19 @@ export function loadIdentity(): Identity {
       return { secret: stored.secret, pub, name: typeof stored.name === 'string' ? stored.name : '' };
     } catch {
       /* fall through and create a new one */
+    }
+  }
+  // Something is stored and does not read: it is the person's key, perhaps damaged, perhaps from a
+  // later version. It is kept aside, as it was, before anything is written over it.
+  if (raw !== null) {
+    const aside = `${UNREADABLE_KEY}.${Date.now()}`;
+    try {
+      localStorage.setItem(aside, raw);
+      identitySetAside = aside;
+    } catch {
+      // Nowhere to keep it: it stays where it is, and this session runs on a key it does not store.
+      identitySetAside = KEY;
+      return createIdentity();
     }
   }
   const fresh = createIdentity();
@@ -47,15 +78,6 @@ export function saveIdentity(id: Identity): void {
 
 export function sign(id: Identity, text: string): string {
   return toHex(ed25519.sign(utf8Bytes(text), fromHex(id.secret)));
-}
-
-export function verify(pubHex: string, text: string, sigHex: string): boolean {
-  try {
-    if (pubHex.length !== 64 || sigHex.length !== 128) return false;
-    return ed25519.verify(fromHex(sigHex), utf8Bytes(text), fromHex(pubHex));
-  } catch {
-    return false;
-  }
 }
 
 export function exportIdentity(id: Identity): string {

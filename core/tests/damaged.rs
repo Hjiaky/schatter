@@ -10,6 +10,7 @@
 use std::net::SocketAddr;
 use std::time::Instant;
 
+use schatter_core::state::{self, State};
 use schatter_core::voice::{Output, Voice, VoiceEvent};
 use schatter_core::wire::{Frame, ScreenSlots};
 use schatter_core::{Address, Identity};
@@ -136,7 +137,130 @@ fn frames() -> Vec<String> {
         r##"{"t":"cases","cases":{"n":3,"today":1,"ms":60000,"worn":"00000000000000aa"},"gained":1,"by":"time"}"##.into(),
         r##"{"t":"cases","cases":{"n":2,"today":1,"ms":60000,"worn":"00000000000000ab"},"add":{"id":"00000000000000ab","tier":2,"seed":4294967295,"heat":1000},"drop":"00000000000000aa"}"##.into(),
         r##"{"t":"case_opened","item":{"id":"00000000000000aa","tier":4,"seed":123456,"heat":999}}"##.into(),
+        // fix-06: what is signed, with fields that would end a line or are
+        // not there.
+        format!(
+            r##"{{"t":"audit","entries":[{{"seq":2,"id":"act0000000000000002","actor":"{user}","ts":5,"at":6,"act":"{{\"k\":\"message_delete\",\"channel\":\"c1\",\"id\":\"msg0000000000000001\",\"author\":\"{user}\",\"ts\":5,\"sig\":\"{sig}\"}}","sig":null}},{{"seq":3,"id":"a","actor":"{user}","ts":5,"at":6,"act":"{{\"k\":\"message_delete\",\"channel\":1,\"ts\":\"5\"}}","sig":null}}],"more":false}}"##
+        ),
+        format!(
+            r##"{{"t":"message","m":{{"seq":3,"id":"msg0000000000000001\n5","channel":"c1\n","author":"{user}","content":"x","meta":"{{}}\n","ts":-5,"at":6,"sig":"{sig}"}}}}"##
+        ),
+        r##"{"t":"error","code":"x","message":"y","ref":"not\nan id"}"##.into(),
+        // fix-07: reactions a message brings that live ones could not be
+        // (R22-2), and a ready that lists a channel and a DM twice (R22-4).
+        format!(
+            r##"{{"t":"message","m":{{"seq":3,"id":"msg0000000000000003","channel":"c1","author":"{user}","content":"x","ts":5,"at":6,"sig":"{sig}","reactions":[{{"e":"","n":1}},{{"e":"{}","n":1}},{{"e":"a","n":1}},{{"e":"a","n":2}}]}}}}"##,
+            "e".repeat(200)
+        ),
+        format!(
+            r##"{{"t":"ready","me":{member},"server":{server},"channels":[{channel},{channel}],"dms":[{{"channel":"d","peer":"{user}"}},{{"channel":"d","peer":"{user}"}}]}}"##
+        ),
     ]
+}
+
+/// fix-07: frames of the right shape that carry more than any server sends
+/// (R22-1, R10-1). They are refused whole.
+fn too_large() -> Vec<String> {
+    let user = "ab".repeat(32);
+    let sig = "cd".repeat(64);
+    let message = |content: &str| {
+        format!(
+            r##"{{"seq":3,"id":"msg0000000000000002","channel":"c1","author":"{user}","content":"{content}","ts":5,"at":6,"sig":"{sig}"}}"##
+        )
+    };
+    let big = "x".repeat(70_000);
+    vec![
+        format!(r##"{{"t":"message","m":{}}}"##, message(&big)),
+        format!(
+            r##"{{"t":"history","channel":"c1","messages":[{},{}]}}"##,
+            message("x"),
+            message(&big)
+        ),
+        format!(
+            r##"{{"t":"edited","channel":"c1","id":"m","content":"{big}","edit":{{"ts":7,"sig":"{sig}"}}}}"##
+        ),
+        format!(r##"{{"t":"member","member":{{"id":"{user}","name":"{big}","role":"member"}}}}"##),
+        format!(r##"{{"t":"members","members":[{{"id":"{user}","name":"{big}"}}]}}"##),
+        format!(
+            r##"{{"t":"voice_state","state":{{"user":"{user}","channel":"v","viewers":[{}]}}}}"##,
+            vec![format!("\"{user}\""); 2000].join(",")
+        ),
+        format!(r##"{{"t":"channel","channel":{{"id":"c1","name":"{big}","kind":"text"}}}}"##),
+        format!(r##"{{"t":"dm","dm":{{"channel":"{big}","peer":"{user}"}}}}"##),
+        format!(
+            r##"{{"t":"file_changed","channel":"c1","msg":"m","files":[{}]}}"##,
+            vec![r##"{"id":"f","h":"h","n":"n"}"##; 100].join(",")
+        ),
+        format!(
+            r##"{{"t":"ready","me":{{"id":"{user}","name":"x","role":"member"}},"server":{{"id":"{user}","name":"S"}},"groups":[{}]}}"##,
+            vec![r##"{"id":"g","name":"n"}"##; 2000].join(",")
+        ),
+    ]
+}
+
+/// fix-07: the state a client keeps is within every bound it promises.
+fn within_bounds(state: &State) {
+    use schatter_core::wire::{MAX_ID, MAX_LIST, MAX_NAME};
+    assert!(state.channels.len() <= state::MAX_CHANNELS);
+    assert!(state.dms.len() <= state::MAX_DMS);
+    assert!(state.members.len() <= state::MAX_MEMBERS);
+    let mut total = 0;
+    for channel in state
+        .channels
+        .iter()
+        .map(|c| c.id.as_str())
+        .chain(state.dms.iter().map(|d| d.channel.as_str()))
+    {
+        let Some(log) = state.log(channel) else {
+            continue;
+        };
+        assert!(log.messages.len() <= state::MAX_LOG);
+        assert!(log.removed.len() <= state::MAX_REMOVED);
+        let bytes: usize = log.messages.iter().map(state::weigh).sum();
+        assert!(bytes <= state::MAX_LOG_BYTES);
+        total += bytes;
+        for m in &log.messages {
+            assert!(m.fits(), "a message out of bounds kept");
+            assert!(m.reactions.len() <= state::MAX_REACTIONS);
+            for (i, r) in m.reactions.iter().enumerate() {
+                assert!(!r.e.is_empty() && r.e.len() <= state::MAX_EMOJI && r.n > 0);
+                assert!(
+                    m.reactions[..i].iter().all(|o| o.e != r.e),
+                    "an emoji twice"
+                );
+            }
+        }
+    }
+    assert!(total <= state::MAX_LOGS_BYTES);
+    for (i, c) in state.channels.iter().enumerate() {
+        assert!(c.fits());
+        assert!(
+            state.channels[..i].iter().all(|o| o.id != c.id),
+            "a channel twice"
+        );
+    }
+    for (i, d) in state.dms.iter().enumerate() {
+        assert!(d.fits());
+        assert!(
+            state.dms[..i].iter().all(|o| o.channel != d.channel),
+            "a DM twice"
+        );
+    }
+    assert!(state.members.values().all(|m| m.fits()));
+    assert!(state.voice.values().all(|v| v.fits()));
+    assert!(
+        state.me.name.len() <= MAX_NAME
+            && state.me.groups.len() <= MAX_LIST
+            && state.server.id.len() <= MAX_ID
+    );
+}
+
+/// A state of the honest `ready` of [`frames`].
+fn honest_state() -> State {
+    let Ok(Frame::Ready(ready)) = Frame::parse(&frames()[1]) else {
+        panic!("the honest ready")
+    };
+    State::new(*ready)
 }
 
 /// `text` with something wrong in it.
@@ -195,9 +319,23 @@ fn damage(rng: &mut Rng, text: &str) -> Vec<u8> {
 
 #[test]
 fn every_kind_of_frame_is_read() {
+    let mut state = honest_state();
     for text in frames() {
         let frame = Frame::parse(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
         assert_ne!(frame, Frame::Unknown, "{text}");
+        // fix-07: and taken in by a state, which keeps to its bounds.
+        state.apply(&frame);
+        within_bounds(&state);
+    }
+    // Refused when read (a server describing itself so), or left out one by
+    // one by the session's checks and the state (members, channels,
+    // messages): either way nothing larger than it can be is kept.
+    for text in too_large() {
+        if let Ok(frame) = Frame::parse(&text) {
+            let mut state = honest_state();
+            state.apply(&frame);
+            within_bounds(&state);
+        }
     }
     // What a later version adds is skipped, not refused.
     assert_eq!(
@@ -220,6 +358,7 @@ fn damaged_frames_are_refused_or_read_never_more() {
     let mut rng = Rng(0x5eed_5eed_5eed_5eed);
     let frames = frames();
     let (mut read, mut refused) = (0u32, 0u32);
+    let mut state = honest_state();
     for n in 0..150_000 {
         let text = &frames[n % frames.len()];
         let damaged = damage(&mut rng, text);
@@ -228,13 +367,22 @@ fn damaged_frames_are_refused_or_read_never_more() {
             continue;
         };
         match Frame::parse(&damaged) {
-            Ok(_) => read += 1,
+            Ok(frame) => {
+                read += 1;
+                // fix-07: what is read is also taken in, and the state
+                // stays within its bounds.
+                state.apply(&frame);
+                if n % 1000 == 0 {
+                    within_bounds(&state);
+                }
+            }
             Err(why) => {
                 assert!(why.len() <= 210, "an error of {} bytes", why.len());
                 refused += 1;
             }
         }
     }
+    within_bounds(&state);
     // Both happen: damage that leaves a frame whole, and damage that does not.
     assert!(
         read > 1000 && refused > 1000,
@@ -433,4 +581,292 @@ fn an_honest_exchange_still_works() {
     // does that against a real server.
     voice.close();
     assert!(drain(&mut voice));
+}
+
+// fix-06: whatever a damaged frame says, checking its signatures ends in
+// a yes or a no, and never panics.
+#[test]
+fn checking_damaged_frames_ends_in_yes_or_no() {
+    use schatter_core::verify;
+    let server = "ab".repeat(32);
+    let server = server.as_str();
+    let check = |frame: &Frame| match frame {
+        Frame::Message { m } => {
+            verify::message(server, m);
+        }
+        Frame::History { messages, .. } | Frame::Messages { messages, .. } => {
+            for m in messages {
+                verify::message(server, m);
+            }
+        }
+        Frame::Edited {
+            channel,
+            id,
+            content,
+            meta,
+            edit,
+        } => {
+            verify::edited(server, server, channel, id, content, meta.as_deref(), edit);
+        }
+        Frame::Reaction {
+            channel,
+            id,
+            user,
+            emoji,
+            on,
+            ts,
+            sig,
+        } => {
+            verify::reaction(server, channel, id, user, emoji, *on, *ts, sig);
+        }
+        Frame::Reactions { id, items } => {
+            for r in items {
+                verify::reaction_item(server, id, id, r);
+            }
+        }
+        Frame::Poke {
+            from,
+            id,
+            ts,
+            text,
+            sig,
+        } => {
+            verify::poke(server, from, from, id, *ts, text, sig);
+        }
+        Frame::Deleted {
+            channel,
+            id,
+            by,
+            ts,
+            sig,
+            ..
+        } => {
+            verify::deleted(server, channel, id, by, *ts, sig);
+        }
+        Frame::Audit { entries, .. } => {
+            for e in entries {
+                verify::audit(server, e);
+            }
+        }
+        Frame::Eph { e } => {
+            verify::ephemeral(server, e);
+        }
+        _ => {}
+    };
+    let mut rng = Rng(0x0006_0006_0006_0006);
+    let frames = frames();
+    for text in &frames {
+        check(&Frame::parse(text).unwrap());
+    }
+    for n in 0..100_000 {
+        let text = &frames[n % frames.len()];
+        if let Ok(damaged) = String::from_utf8(damage(&mut rng, text))
+            && let Ok(frame) = Frame::parse(&damaged)
+        {
+            check(&frame);
+        }
+    }
+    // Fields that end a line, put there on purpose.
+    for field in ["channel", "id", "meta"] {
+        let text = frames
+            .iter()
+            .find(|f| f.starts_with(r#"{"t":"message""#))
+            .unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(text).unwrap();
+        value["m"]["edit"] = serde_json::Value::Null;
+        value["m"][field] = format!("x\n{}", value["m"][field].as_str().unwrap()).into();
+        check(&Frame::parse(&value.to_string()).unwrap());
+    }
+}
+
+// ------------------------------------------------------ fix-07: voice
+//
+// What a server's descriptions make the engine keep has an end: candidates
+// per description and in all (R10-2), m-lines whether or not they are of
+// someone (R10-4), offers at once and over time (R10-2), and peer-reflexive
+// candidates from STUN requests the server never makes (R10-2).
+
+/// A connection that has joined and been answered, and the server's next
+/// offer.
+fn answered() -> (Voice, String, String, String) {
+    let mut voice = Voice::new(local(), Instant::now()).unwrap();
+    let offer = voice.join_offer().unwrap();
+    let (answer, next) = honest(&offer);
+    voice.answer(&answer).unwrap();
+    (voice, offer, answer, next)
+}
+
+/// `sdp` with `n` more candidates, at addresses counted from `from`.
+fn with_candidates(sdp: &str, from: u32, n: u32) -> String {
+    let at = sdp.find("a=candidate:").expect("a candidate");
+    let mut lines = String::new();
+    for i in from..from + n {
+        let ip = std::net::Ipv4Addr::from(0x0a00_0000 + i);
+        lines.push_str(&format!(
+            "a=candidate:{i} 1 udp 2130706431 {ip} {} typ host\r\n",
+            1000 + i % 60_000
+        ));
+    }
+    format!("{}{lines}{}", &sdp[..at], &sdp[at..])
+}
+
+fn ended(voice: &mut Voice) -> Option<String> {
+    let mut why = None;
+    for _ in 0..10_000 {
+        match voice.poll() {
+            Output::Wait(_) => return why,
+            Output::Event(VoiceEvent::Closed(reason)) => why = Some(reason),
+            _ => {}
+        }
+    }
+    panic!("a connection that never comes to rest");
+}
+
+#[test]
+fn fix07_candidates_have_an_end() {
+    // Too many in one offer.
+    let (mut voice, _, _, next) = answered();
+    assert!(voice.offer(&with_candidates(&next, 0, 8), None).is_ok());
+    assert!(voice.offer(&with_candidates(&next, 100, 17), None).is_err());
+    assert_eq!(ended(&mut voice).as_deref(), Some("too many candidates"));
+
+    // A few fresh ones in every offer, as long as the server likes: the
+    // call ends soon, and no offer before it takes long.
+    let (mut voice, _, _, next) = answered();
+    let mut taken = 0;
+    let start = Instant::now();
+    let mut slowest = std::time::Duration::ZERO;
+    for n in 0..200 {
+        let sdp = with_candidates(&next, n * 15, 15);
+        let t = Instant::now();
+        let result = voice.offer(&sdp, None);
+        slowest = slowest.max(t.elapsed());
+        if result.is_err() {
+            break;
+        }
+        taken += 1;
+    }
+    assert!(taken <= 4, "{taken} offers of fresh candidates were taken");
+    assert_eq!(ended(&mut voice).as_deref(), Some("too many candidates"));
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(5),
+        "{:?} for {taken} offers, the slowest {slowest:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn fix07_m_lines_of_nobody_have_an_end() {
+    let mut voice = Voice::new(local(), Instant::now()).unwrap();
+    let offer = voice.join_offer().unwrap();
+    // An engine of opus alone, so that many lines fit in a description.
+    let mut server = Rtc::builder()
+        .set_ice_lite(true)
+        .set_rtp_mode(true)
+        .clear_codecs()
+        .enable_opus(true, false)
+        .build(Instant::now());
+    server.add_local_candidate(Candidate::host("127.0.0.1:50000".parse().unwrap(), "udp").unwrap());
+    let answer = server
+        .sdp_api()
+        .accept_offer(SdpOffer::from_sdp_string(&offer).unwrap())
+        .unwrap();
+    voice.answer(&answer.to_sdp_string()).unwrap();
+    use str0m::media::{Direction, MediaKind};
+    let mut change = server.sdp_api();
+    for _ in 0..515 {
+        // No stream id: a track of nobody.
+        change.add_media(MediaKind::Audio, Direction::SendOnly, None, None, None);
+    }
+    let (next, _pending) = change.apply().unwrap();
+    let sdp = next.to_sdp_string();
+    assert!(sdp.len() <= 512 * 1024, "{} bytes", sdp.len());
+    assert!(voice.offer(&sdp, None).is_err(), "516 lines were taken");
+    assert_eq!(ended(&mut voice).as_deref(), Some("too many tracks"));
+}
+
+#[test]
+fn fix07_offers_have_a_rate() {
+    // At once: no more than a burst.
+    let (mut voice, _, _, next) = answered();
+    let now = Instant::now();
+    let mut taken = 0;
+    for _ in 0..100 {
+        if voice.offer_at(now, &next, None).is_err() {
+            break;
+        }
+        taken += 1;
+    }
+    assert_eq!(taken, 64);
+    assert_eq!(ended(&mut voice).as_deref(), Some("too many offers"));
+
+    // Spread out as a server spreads them: all taken.
+    let (mut voice, _, _, next) = answered();
+    let start = Instant::now();
+    for n in 0..300u32 {
+        let at = start + std::time::Duration::from_millis(250) * n;
+        voice.offer_at(at, &next, None).unwrap();
+    }
+    assert_eq!(ended(&mut voice), None);
+}
+
+/// A STUN binding request to this client, signed with its password, as
+/// only someone who saw its offer can make.
+fn binding_request(offer: &str, answer: &str) -> Vec<u8> {
+    let attr = |sdp: &str, name: &str| {
+        sdp.lines()
+            .find_map(|l| l.trim_end().strip_prefix(name))
+            .unwrap()
+            .to_owned()
+    };
+    let (ufrag, pwd) = (attr(offer, "a=ice-ufrag:"), attr(offer, "a=ice-pwd:"));
+    let theirs = attr(answer, "a=ice-ufrag:");
+    let username = format!("{ufrag}:{theirs}");
+    let message = str0m::ice::StunMessage::binding_request(
+        &username,
+        str0m::ice::TransId::new(),
+        false,
+        7,
+        1_000_000,
+        false,
+    );
+    let provider = str0m::crypto::from_feature_flags();
+    let mut buf = vec![0u8; 1500];
+    let n = message
+        .to_bytes(Some(pwd.as_bytes()), &mut buf, |key, payloads| {
+            provider.sha1_hmac_provider.sha1_hmac(key, payloads)
+        })
+        .unwrap();
+    buf.truncate(n);
+    buf
+}
+
+/// Whether the connection sends anything to `to`.
+fn sends_to(voice: &mut Voice, to: SocketAddr) -> bool {
+    let mut sent = false;
+    for _ in 0..10_000 {
+        match voice.poll() {
+            Output::Wait(_) => return sent,
+            Output::Transmit { to: dest, .. } => sent |= dest == to,
+            _ => {}
+        }
+    }
+    panic!("a connection that never comes to rest");
+}
+
+#[test]
+fn fix07_a_stun_request_from_where_the_server_is_not_is_dropped() {
+    let (mut voice, offer, answer, _) = answered();
+    let request = binding_request(&offer, &answer);
+    let stranger: SocketAddr = "203.0.113.9:9".parse().unwrap();
+    voice.receive(Instant::now(), stranger, &request);
+    assert!(
+        !sends_to(&mut voice, stranger),
+        "a peer-reflexive candidate was taken from a stranger"
+    );
+    // The same from the server's own address is answered: the request is
+    // a good one.
+    let server: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+    voice.receive(Instant::now(), server, &request);
+    assert!(sends_to(&mut voice, server));
 }

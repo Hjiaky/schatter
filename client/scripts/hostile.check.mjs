@@ -118,7 +118,9 @@ const dmId = (a, b) => {
   const [low, high] = a <= b ? [a, b] : [b, a];
   return hex(sha256(utf8(`schatter-dm-v1\n${server.pub}\n${low}\n${high}`)).subarray(0, 12));
 };
-const general = { id: 'general', name: 'general', kind: 'text', position: 0, last_seq: 0, read_seq: 0 };
+// Channel ids as a server makes them (24 hex digits): the client takes no other.
+const GEN = 'a0000000000000000000000a';
+const general = { id: GEN, name: GEN, kind: 'text', position: 0, last_seq: 0, read_seq: 0 };
 const withAlice = dmId(me.pub, alice.pub);
 const member = (who) => ({ id: who.pub, name: who.name, role: 'member', online: true });
 
@@ -151,7 +153,7 @@ try {
     me: member(me),
     server: info,
     // One channel that claims to be a conversation, and one that is a channel.
-    channels: [general, { ...general, id: 'side', name: 'side', kind: 'dm', peer: bob.pub }],
+    channels: [general, { ...general, id: 'b0000000000000000000000b', name: 'side', kind: 'dm', peer: bob.pub }],
     members: [member(me), member(alice), member(bob)],
     voice: [],
     prefs: {},
@@ -159,19 +161,19 @@ try {
     // A conversation under its own id, and one under the id of the channel.
     dms: [
       { channel: withAlice, peer: alice.pub, last_seq: 0, read_seq: 0 },
-      { channel: 'general', peer: bob.pub, last_seq: 0, read_seq: 0 },
+      { channel: GEN, peer: bob.pub, last_seq: 0, read_seq: 0 },
     ],
   });
   await settle();
   assert.equal(conn.status, 'ready');
   const kinds = Object.fromEntries(conn.channels.map((c) => [c.id, c.kind]));
-  assert.deepEqual(kinds, { general: 'text', [withAlice]: 'dm' }, 'a conversation has its own id, a channel is not one');
+  assert.deepEqual(kinds, { [GEN]: 'text', [withAlice]: 'dm' }, 'a conversation has its own id, a channel is not one');
 
   // Later the same: the channel does not become a conversation with Bob.
-  socket.say({ t: 'dm', dm: { channel: 'general', peer: bob.pub, last_seq: 3, read_seq: 0 } });
+  socket.say({ t: 'dm', dm: { channel: GEN, peer: bob.pub, last_seq: 3, read_seq: 0 } });
   await settle();
-  assert.equal(conn.channels.find((c) => c.id === 'general').kind, 'text');
-  assert.equal(conn.channels.find((c) => c.id === 'general').peer, undefined);
+  assert.equal(conn.channels.find((c) => c.id === GEN).kind, 'text');
+  assert.equal(conn.channels.find((c) => c.id === GEN).peer, undefined);
 
   // --- notifications ------------------------------------------------------------
 
@@ -199,33 +201,34 @@ try {
   // --- a page of history ----------------------------------------------------------
 
   // What Alice signed for us alone, handed out as a page of the channel everyone reads.
-  conn.select('general');
-  viewing.add('general');
+  conn.select(GEN);
+  viewing.add(GEN);
   await settle();
   const asked = socket.sent.filter((x) => x.t === 'history').at(-1);
-  assert.equal(asked?.channel, 'general', 'the channel asks for its page');
+  assert.equal(asked?.channel, GEN, 'the channel asks for its page');
   const secret = message(alice, withAlice, 'msg0000000000000004', 4, 'yes, delete it all');
-  const cut = message(alice, 'general', 'msg0000000000000005', 5, "Don't\ntransfer the money");
+  const cut = message(alice, GEN, 'msg0000000000000005', 5, "Don't\ntransfer the money");
   // An edit of hers, its first line moved into `meta`.
-  const editSig = sign(alice, editPayload(server.pub, 'general', 'msg0000000000000006', 7, '', "Don't\ntransfer the money"));
-  const shifted = { ...message(alice, 'general', 'msg0000000000000006', 6, 'transfer the money'), meta: "\nDon't", edit: { ts: 7, sig: editSig } };
+  const editSig = sign(alice, editPayload(server.pub, GEN, 'msg0000000000000006', 7, '', "Don't\ntransfer the money"));
+  const shifted = { ...message(alice, GEN, 'msg0000000000000006', 6, 'transfer the money'), meta: "\nDon't", edit: { ts: 7, sig: editSig } };
   // A first message of hers, its time moved with the first line of the text.
-  const early = { ...message(alice, 'general', 'msg0000000000000007', 7, 'hello'), id: 'msg0000000000000007\n9', sig: sign(alice, messagePayload(server.pub, 'general', 'msg0000000000000007', 9, '5\nhello')) };
+  const early = { ...message(alice, GEN, 'msg0000000000000007', 7, 'hello'), id: 'msg0000000000000007\n9', sig: sign(alice, messagePayload(server.pub, GEN, 'msg0000000000000007', 9, '5\nhello')) };
   // The same with the time sent as text, which nothing forbids a server.
-  const asText = { ...message(alice, 'general', 'msg0000000000000008', 8, 'hello'), ts: '9\n5', sig: sign(alice, messagePayload(server.pub, 'general', 'msg0000000000000008', 9, '5\nhello')) };
-  socket.say({ t: 'history', channel: 'general', messages: [secret, cut, shifted, early, asText], more: false });
+  const asText = { ...message(alice, GEN, 'msg0000000000000008', 8, 'hello'), ts: '9\n5', sig: sign(alice, messagePayload(server.pub, GEN, 'msg0000000000000008', 9, '5\nhello')) };
+  socket.say({ t: 'history', channel: GEN, messages: [secret, cut, shifted, early, asText], more: false });
   await settle();
   await settle();
-  const shown = Object.fromEntries(conn.logs.general.items.map((x) => [x.seq, x.verified]));
+  const shown = Object.fromEntries(conn.logs[GEN].items.map((x) => [x.seq, x.verified]));
   assert.equal(shown[4], undefined, 'a message of another channel is not on this page');
   assert.equal(shown[5], true, 'her words as she signed them count');
-  assert.equal(shown[6], false, 'an edit cut in two does not');
-  assert.equal(shown[7], false, 'nor a text whose first line became its time');
-  assert.equal(shown[8], false, 'nor one whose time arrived as text');
+  assert.notEqual(shown[6], true, 'an edit cut in two does not');
+  // Dropped as malformed when read (frames.ts), or shown as not signed: never as hers.
+  assert.notEqual(shown[7], true, 'nor a text whose first line became its time');
+  assert.notEqual(shown[8], true, 'nor one whose time arrived as text');
 
   // A reaction whose time was moved into the id is nobody's.
-  const reactSig = sign(alice, reactPayload(server.pub, 'general', 'msg0000000000000005\n9', 5, true, '👍'));
-  socket.say({ t: 'reaction', channel: 'general\nmsg0000000000000005', id: '9', user: alice.pub, emoji: '👍', on: true, ts: 5, sig: reactSig });
+  const reactSig = sign(alice, reactPayload(server.pub, GEN, 'msg0000000000000005\n9', 5, true, '👍'));
+  socket.say({ t: 'reaction', channel: `${GEN}\nmsg0000000000000005`, id: '9', user: alice.pub, emoji: '👍', on: true, ts: 5, sig: reactSig });
   await settle();
 
   // --- a name is not a key ---------------------------------------------------------
@@ -261,22 +264,22 @@ try {
   socket.say({ t: 'message', m: { ...message(alice, withAlice, 'msg0000000000000011', 11, 'x'), content: { length: 1 } } });
   socket.say({ t: 'message', m: { ...message(alice, withAlice, 'msg0000000000000012', 12, 'x'), meta: 'x'.repeat(8193) } });
   socket.say({ t: 'message', m: { ...message(alice, withAlice, 'msg0000000000000013', 13, 'x'), meta: 7 } });
-  socket.say({ t: 'message', m: message(alice, 'general', 'msg0000000000000014', 14, long) });
-  socket.say({ t: 'edited', channel: 'general', id: 'msg0000000000000005', content: long, edit: { ts: 9, sig: sign(alice, editPayload(server.pub, 'general', 'msg0000000000000005', 9, '', long)) } });
+  socket.say({ t: 'message', m: message(alice, GEN, 'msg0000000000000014', 14, long) });
+  socket.say({ t: 'edited', channel: GEN, id: 'msg0000000000000005', content: long, edit: { ts: 9, sig: sign(alice, editPayload(server.pub, GEN, 'msg0000000000000005', 9, '', long)) } });
   await settle();
   assert.deepEqual(unseen, [{ text: 'hello', ping: true }], 'a text too long is not announced');
-  assert.ok(!conn.logs.general.items.some((x) => x.seq === 14), 'nor put in a log');
-  assert.equal(conn.logs.general.items.find((x) => x.seq === 5).content, "Don't\ntransfer the money", 'nor put where a text was');
+  assert.ok(!conn.logs[GEN].items.some((x) => x.seq === 14), 'nor put in a log');
+  assert.equal(conn.logs[GEN].items.find((x) => x.seq === 5).content, "Don't\ntransfer the money", 'nor put where a text was');
   conn.select(withAlice);
   await settle();
   socket.say({ t: 'history', channel: withAlice, messages: [message(alice, withAlice, 'msg0000000000000003', 3, 'hello'), message(alice, withAlice, 'msg0000000000000010', 10, long)], more: false });
   await settle();
   assert.deepEqual(conn.logs[withAlice].items.map((x) => x.seq), [3], 'nor taken from a page');
-  conn.select('general');
+  conn.select(GEN);
   await settle();
 
   // A channel does not turn into a conversation, nor a conversation into a channel.
-  socket.say({ t: 'channel', channel: { ...general, id: 'aside', name: 'aside', kind: 'dm', peer: bob.pub } });
+  socket.say({ t: 'channel', channel: { ...general, id: 'c0000000000000000000000c', name: 'aside', kind: 'dm', peer: bob.pub } });
   socket.say({ t: 'channel', channel: { ...general, id: withAlice, name: 'everyone' } });
   assert.equal(conn.channel('aside'), undefined);
   assert.equal(conn.channel(withAlice).kind, 'dm');
@@ -286,14 +289,15 @@ try {
   socket.say({ t: 'notify', scope: 'nowhere', level: 'all' });
   socket.say({ t: 'acl', channel: 'nowhere', lists: {} });
   assert.ok(!('nowhere' in conn.lastRead) && !('nowhere' in conn.prefs) && !('nowhere' in conn.acl));
-  socket.say({ t: 'notify', scope: 'general', level: 'all' });
+  socket.say({ t: 'notify', scope: GEN, level: 'all' });
   socket.say({ t: 'acl', channel: '', lists: {} });
-  assert.ok(conn.prefs.general === 'all' && '' in conn.acl, 'an honest server is still heard');
+  assert.ok(conn.prefs[GEN] === 'all' && '' in conn.acl, 'an honest server is still heard');
 
   // The lists a server adds to one frame at a time have an end. Names of people who are gone
   // stand for all that are kept the same way (members, voice, presence): 10 000 of them.
   const id = (n) => n.toString(16).padStart(64, '0');
-  socket.say({ t: 'members', members: Array.from({ length: 10_050 }, (_, n) => ({ id: id(n), name: `gone ${n}` })) });
+  // In frames of fifty, as a server answers `members_get`; one frame of thousands is not read whole (frames.ts).
+  for (let n = 0; n < 10_050; n += 50) socket.say({ t: 'members', members: Array.from({ length: 50 }, (_, k) => ({ id: id(n + k), name: `gone ${n + k}` })) });
   for (let n = 10_050; n < 10_100; n++) socket.say({ t: 'member', member: { id: id(n), name: `left ${n}`, role: 'member', online: false, gone: true } });
   assert.equal(Object.keys(conn.formerNames).length, 10_000, 'so many former names and no more');
   // One of them known already is still told anew; an id that is none is not kept.
@@ -309,31 +313,32 @@ try {
   assert.equal(conn.members[carol.pub]?.name, 'Carol');
 
   // 2 000 channels, whatever a server announces.
-  for (let n = 0; n < 2_010; n++) socket.say({ t: 'channel', channel: { ...general, id: `room${n}`, name: `room ${n}`, position: n + 1 } });
+  for (let n = 0; n < 2_010; n++) socket.say({ t: 'channel', channel: { ...general, id: (0xd0000 + n).toString(16).padStart(24, '0'), name: `room ${n}`, position: n + 1 } });
   assert.equal(conn.channels.filter((c) => c.kind !== 'dm').length, 2_000);
 
   // 2 000 messages of a channel as they come; the oldest go and can be asked for again.
-  for (let n = 0; n < 2_100; n++) socket.say({ t: 'message', m: { ...message(alice, 'general', `live${n}`, 100 + n, 'x'), sig: '' } });
+  for (let n = 0; n < 2_100; n++) socket.say({ t: 'message', m: { ...message(alice, GEN, `live${String(n).padStart(16, '0')}`, 100 + n, 'x'), sig: '' } });
   await settle();
-  const live = conn.logs.general;
+  const live = conn.logs[GEN];
   assert.ok(live.items.length <= 2_000 && live.items.length > 1_900, `${live.items.length} messages kept`);
   assert.equal(live.items.at(-1).seq, 2_199, 'the newest stay');
   assert.equal(live.more, true, 'and there is more to ask for');
   // A page of more than a log holds is cut to that.
-  socket.say({ t: 'history', channel: 'general', messages: Array.from({ length: 2_500 }, (_, n) => ({ ...message(alice, 'general', `page${n}`, 5000 + n, 'x'), sig: '' })), more: false });
+  socket.say({ t: 'history', channel: GEN, messages: Array.from({ length: 2_500 }, (_, n) => ({ ...message(alice, GEN, `page${String(n).padStart(16, '0')}`, 5000 + n, 'x'), sig: '' })), more: false });
   await settle();
-  assert.equal(conn.logs.general.items.length, 2_000);
+  // (A frame is read only so far, frames.ts: fewer than that come of it, never more.)
+  assert.ok(conn.logs[GEN].items.length <= 2_000);
 
   // 64 different reactions on one message, each signed by someone a server made up.
-  socket.say({ t: 'history', channel: 'general', messages: [cut], more: false });
+  socket.say({ t: 'history', channel: GEN, messages: [cut], more: false });
   await settle();
   for (let n = 0; n < 70; n++) {
     const emoji = String.fromCodePoint(0x1f600 + n);
-    socket.say({ t: 'reaction', channel: 'general', id: cut.id, user: alice.pub, emoji, on: true, ts: 5, sig: sign(alice, reactPayload(server.pub, 'general', cut.id, 5, true, emoji)) });
+    socket.say({ t: 'reaction', channel: GEN, id: cut.id, user: alice.pub, emoji, on: true, ts: 5, sig: sign(alice, reactPayload(server.pub, GEN, cut.id, 5, true, emoji)) });
   }
   const wordy = 'a'.repeat(65);
-  socket.say({ t: 'reaction', channel: 'general', id: cut.id, user: bob.pub, emoji: wordy, on: true, ts: 5, sig: sign(bob, reactPayload(server.pub, 'general', cut.id, 5, true, wordy)) });
-  assert.equal(conn.logs.general.items[0].reactions.length, 64);
+  socket.say({ t: 'reaction', channel: GEN, id: cut.id, user: bob.pub, emoji: wordy, on: true, ts: 5, sig: sign(bob, reactPayload(server.pub, GEN, cut.id, 5, true, wordy)) });
+  assert.equal(conn.logs[GEN].items[0].reactions.length, 64);
 
   // --- files ------------------------------------------------------------------------
 
@@ -341,7 +346,7 @@ try {
   // the server's, and not at all where it would read as something else.
   const fileHash = hex(sha256(utf8('the real file')));
   const fileMeta = JSON.stringify({ files: [{ h: fileHash, n: 'report.pdf', s: 13, m: 'application/pdf' }] });
-  const withFile = { id: 'f', channel: 'general', author: alice.pub, content: '', meta: fileMeta, seq: 1, ts: 5, at: 5, sig: '' };
+  const withFile = { id: 'f', channel: GEN, author: alice.pub, content: '', meta: fileMeta, seq: 1, ts: 5, at: 5, sig: '' };
   const shownAs = (n) => conn.filesOf({ ...withFile, files: [{ id: 'f1', h: fileHash, n }] })[0];
   assert.deepEqual([shownAs('report.pdf').name, shownAs('report.pdf').filed], ['report.pdf', undefined]);
   assert.deepEqual([shownAs('invoice.exe').name, shownAs('invoice.exe').filed], ['report.pdf', 'invoice.exe'], 'the signed name is the name');

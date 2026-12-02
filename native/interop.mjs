@@ -371,6 +371,11 @@ try {
   await waitFor('the window of the program', () => xdotool('search', '--name', '^Schatter$'), 20000, 300);
   await waitFor('the window of the program to have the focus', () => /Schatter/.test(xdotool('getactivewindow', 'getwindowname')), 10000, 300);
   await sleep(500);
+  // Someone who joined with an invite is a guest: guests sit folded at the
+  // bottom of the member list (Members.svelte), opened with a click.
+  const guests = olivia.getByTestId('members-guests');
+  await guests.waitFor();
+  if ((await guests.getAttribute('aria-expanded')) !== 'true') await guests.click();
   const member = olivia.getByTestId(`member-${moId}`);
   await member.waitFor();
   record('passed', 'a browser claims the server; the program joins with an invite made in the browser', `Olivia ${olivia8}…, Mo ${mo8}…`);
@@ -401,7 +406,8 @@ try {
   // --- both in the voice channel ------------------------------------------------
   const moRow = olivia.getByTestId(`voice-user-${moId}`);
   const inVoice = await check('both join the voice channel', async () => {
-    await olivia.getByTestId('channel-Lounge').click();
+    // One click opens what is written there; two join (since 8cea73b).
+    await olivia.getByTestId('channel-Lounge').dblclick();
     await olivia.locator('[data-testid="voice-panel"][data-status="connected"]').waitFor({ timeout: 20000 });
     const from = trace.mark();
     key('ctrl+j');

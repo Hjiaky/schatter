@@ -7,16 +7,17 @@
 //! this ends at worst in [`Event::Closed`], never in a panic, and never
 //! holds more than its queues allow.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt, StreamExt};
 use schatter_proto as proto;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
@@ -59,7 +60,8 @@ pub struct Timeouts {
     /// How long the server may say nothing at all. It pings every 25
     /// seconds, so silence means the connection is dead.
     pub idle: Duration,
-    /// How often this side pings.
+    /// How often this side pings. Not zero: [`Session::connect`] refuses
+    /// that.
     pub ping: Duration,
 }
 
@@ -125,6 +127,17 @@ const QUEUE: usize = 256;
 const HANDSHAKE_NOISE: usize = 8;
 /// Unreadable frames in a row before the server is given up on.
 const MAX_UNREADABLE: u32 = 64;
+/// Bytes of frames read and not yet taken, past which nothing more is read
+/// until some are: the queue is bounded in bytes as well as in frames.
+const MAX_QUEUED: usize = MAX_FRAME;
+/// Signatures checked for one frame. A page of history or of the audit log
+/// holds at most 100; what a frame lists beyond this is not checked, and so
+/// passed on as nobody's word but the server's, so that one frame cannot
+/// ask for a hundred thousand checks.
+const MAX_CHECKED: usize = 1000;
+/// Messages whose channel is remembered, so that the list of who reacted
+/// to one can be checked.
+const MAX_CHANNELS_SEEN: usize = 4096;
 
 trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
@@ -143,7 +156,16 @@ struct Shared {
 #[derive(Debug)]
 pub struct Session {
     handle: Handle,
-    events: mpsc::Receiver<Event>,
+    events: mpsc::Receiver<(Event, usize)>,
+    queued: Arc<Queued>,
+}
+
+/// What waits in the queue of events, in bytes as the server sent them.
+#[derive(Debug, Default)]
+struct Queued {
+    bytes: AtomicUsize,
+    /// Told when an event is taken.
+    taken: Notify,
 }
 
 /// The sending half of a session: cheap to clone, usable from any task.
@@ -159,6 +181,9 @@ impl Session {
     pub async fn connect(identity: &Identity, options: &Options) -> Result<(Session, Ready)> {
         let address = Address::parse(&options.address)?;
         let t = options.timeouts;
+        if t.ping.is_zero() {
+            return Err(Error::Invalid("a ping period of zero"));
+        }
         let (mut ws, peer) = tokio::time::timeout(t.connect, open(&address, options))
             .await
             .map_err(|_| Error::Timeout("connecting"))??;
@@ -170,6 +195,7 @@ impl Session {
             &Request::Hello {
                 nonce: nonce.clone(),
             },
+            t.handshake,
         )
         .await?;
         let (info, server_nonce) = match next_frame(&mut ws, t.handshake).await? {
@@ -182,8 +208,18 @@ impl Session {
                 sig,
                 ..
             } => {
+                if !proto::is_hex(&server.id, 64) {
+                    return Err(Error::ServerProof);
+                }
+                // The nonce goes into what is signed, here and in the login,
+                // and must not be able to end a line there; and it is what
+                // makes a login good once, so it is as long as the server
+                // makes it.
+                if !proto::is_hex(&n, 64) {
+                    return Err(Error::Protocol("the challenge is not a nonce".into()));
+                }
                 let proof = proto::server_proof_payload(&nonce, &n);
-                if !proto::is_hex(&server.id, 64) || !proto::verify(&server.id, &proof, &sig) {
+                if !proto::verify(&server.id, &proof, &sig) {
                     return Err(Error::ServerProof);
                 }
                 (server, n)
@@ -199,11 +235,6 @@ impl Session {
                 found: info.id,
             });
         }
-        // The nonce goes into what is signed and must not be able to end a
-        // line there.
-        if !proto::is_hex(&server_nonce, server_nonce.len()) || server_nonce.len() > 128 {
-            return Err(Error::Protocol("the challenge is not a nonce".into()));
-        }
 
         // The login is signed for this server at this address, so it is
         // worth nothing to any other.
@@ -217,7 +248,7 @@ impl Session {
             invite: options.invite.clone(),
             claim: options.claim.clone(),
         };
-        send(&mut ws, &auth).await?;
+        send(&mut ws, &auth, t.handshake).await?;
         let mut ready = match next_frame(&mut ws, t.handshake).await? {
             Frame::Ready(ready) => *ready,
             Frame::Error { code, message, .. } => return Err(refused(code, message)),
@@ -241,19 +272,29 @@ impl Session {
         });
         let (requests, request_rx) = mpsc::channel(QUEUE);
         let (event_tx, events) = mpsc::channel(QUEUE);
-        tokio::spawn(run(
+        let queued = Arc::new(Queued::default());
+        // Whatever ends the session, whoever takes its events hears so.
+        let last = event_tx.clone();
+        let task = tokio::spawn(run(
             ws,
             shared.clone(),
             request_rx,
             event_tx,
+            queued.clone(),
             t,
-            shelf,
-            seen,
+            (shelf, seen),
         ));
+        tokio::spawn(async move {
+            if task.await.is_err_and(|e| e.is_panic()) {
+                let failed = Closed::Remote("the session failed".into());
+                let _ = last.send((Event::Closed(failed), 0)).await;
+            }
+        });
         Ok((
             Session {
                 handle: Handle { shared, requests },
                 events,
+                queued,
             },
             ready,
         ))
@@ -261,11 +302,22 @@ impl Session {
 
     /// The next event. After [`Event::Closed`], and only then, `None`.
     ///
-    /// Events have to be taken: while they are not, nothing more is read
-    /// from the server, which in the end closes a connection that takes
-    /// nothing.
+    /// Events have to be taken: while more than a few are waiting, nothing
+    /// more is read from the server. Requests and pings still go out
+    /// meanwhile, and the time the server may be silent starts again once
+    /// reading does.
     pub async fn next(&mut self) -> Option<Event> {
-        self.events.recv().await
+        let (event, bytes) = self.events.recv().await?;
+        self.queued.bytes.fetch_sub(bytes, Ordering::Relaxed);
+        self.queued.taken.notify_one();
+        Some(event)
+    }
+
+    /// Bytes of frames, as the server sent them, read and not yet taken
+    /// with [`Session::next`]. Reading stops while there are more than
+    /// about 16 MB.
+    pub fn waiting(&self) -> usize {
+        self.queued.bytes.load(Ordering::Relaxed)
     }
 
     pub fn handle(&self) -> Handle {
@@ -818,10 +870,12 @@ async fn open(address: &Address, options: &Options) -> Result<(Ws, SocketAddr)> 
     Ok((ws, peer))
 }
 
-async fn send(ws: &mut Ws, request: &Request) -> Result<()> {
+/// A frame of the handshake: it may not wait longer than an answer may.
+async fn send(ws: &mut Ws, request: &Request, within: Duration) -> Result<()> {
     let text = serde_json::to_string(request).map_err(|_| Error::Invalid("the frame"))?;
-    ws.send(WsMessage::Text(text.into()))
+    tokio::time::timeout(within, ws.send(WsMessage::Text(text.into())))
         .await
+        .map_err(|_| Error::Timeout("the handshake"))?
         .map_err(|e| Error::Network(brief(&e.to_string(), 200)))
 }
 
@@ -853,21 +907,35 @@ async fn run(
     mut ws: Ws,
     shared: Arc<Shared>,
     mut requests: mpsc::Receiver<Request>,
-    events: mpsc::Sender<Event>,
+    events: mpsc::Sender<(Event, usize)>,
+    queued: Arc<Queued>,
     t: Timeouts,
-    mut shelf: Shelf,
-    mut seen: Seen,
+    (mut shelf, mut seen): (Shelf, Seen),
 ) {
     let mut ping = tokio::time::interval(t.ping);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut unreadable = 0u32;
     let mut tables = Tables::default();
+    let mut channels = Channels::default();
     // When the server was last heard from: anything counts, a pong too.
     let mut heard = tokio::time::Instant::now();
+    let mut paused = false;
     let closed = loop {
+        // While what was read is not taken, nothing more is: the queue is
+        // bounded in bytes, not only in frames. What the server says
+        // meanwhile waits on the network, so its silence is not counted.
+        let reading = queued.bytes.load(Ordering::Relaxed) < MAX_QUEUED && events.capacity() > 0;
+        if !reading {
+            paused = true;
+        } else if paused {
+            paused = false;
+            heard = tokio::time::Instant::now();
+        }
         tokio::select! {
-            _ = tokio::time::sleep_until(heard + t.idle) => break Closed::Silent,
-            received = ws.next() => {
+            _ = tokio::time::sleep_until(heard + t.idle), if reading => break Closed::Silent,
+            _ = queued.taken.notified(), if !reading => continue,
+            _ = events.closed(), if !reading => break Closed::Local,
+            received = ws.next(), if reading => {
                 let message = match received {
                     None => break Closed::Remote("the connection ended".into()),
                     Some(Err(e)) => break Closed::Remote(brief(&e.to_string(), 200)),
@@ -893,7 +961,7 @@ async fn run(
                     Ok(frame) => {
                         unreadable = 0;
                         let me = shared.identity.id();
-                        check(&shared.server_id, me, frame, now_ms(), &mut shelf, &mut seen)
+                        check(&shared.server_id, me, frame, now_ms(), &mut shelf, &mut seen, &mut channels)
                     }
                     Err(why) => {
                         unreadable += 1;
@@ -903,8 +971,20 @@ async fn run(
                         Event::Unreadable(why)
                     }
                 };
-                if events.send(event).await.is_err() {
-                    break Closed::Local;
+                // Counted before it can be taken, so it is never taken
+                // before it is counted.
+                let bytes = text.len();
+                queued.bytes.fetch_add(bytes, Ordering::Relaxed);
+                // There was room, and nothing else sends but this task
+                // (and, once it is over, the one that waits for it).
+                match events.try_send((event, bytes)) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(event)) => {
+                        if events.send(event).await.is_err() {
+                            break Closed::Local;
+                        }
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => break Closed::Local,
                 }
             }
             request = requests.recv() => {
@@ -924,7 +1004,7 @@ async fn run(
         }
     };
     let _ = tokio::time::timeout(Duration::from_secs(1), ws.close(None)).await;
-    let _ = events.send(Event::Closed(closed)).await;
+    let _ = events.send((Event::Closed(closed), 0)).await;
 }
 
 /// Writes one message. A server that takes nothing makes a write wait; it
@@ -941,6 +1021,30 @@ async fn write(
     }
 }
 
+/// The channels of messages that passed through this session, verified,
+/// the oldest forgotten first: a `reactions` frame does not name the
+/// channel its signatures were made for.
+#[derive(Debug, Default)]
+struct Channels {
+    channels: HashMap<String, String>,
+    order: VecDeque<String>,
+}
+
+impl Channels {
+    fn note(&mut self, m: &crate::wire::Message) {
+        if !m.verified || self.channels.contains_key(&m.id) {
+            return;
+        }
+        if self.order.len() >= MAX_CHANNELS_SEEN
+            && let Some(old) = self.order.pop_front()
+        {
+            self.channels.remove(&old);
+        }
+        self.order.push_back(m.id.clone());
+        self.channels.insert(m.id.clone(), m.channel.clone());
+    }
+}
+
 /// Checks the signatures a frame carries and says so in it; what is passed
 /// on as someone's without their signature is not passed on.
 fn check(
@@ -950,6 +1054,7 @@ fn check(
     now: i64,
     shelf: &mut Shelf,
     seen: &mut Seen,
+    channels: &mut Channels,
 ) -> Event {
     match &mut frame {
         // The server and the login were proven at the handshake; a ready
@@ -968,6 +1073,33 @@ fn check(
             ready.mend();
             shelf.ready(ready);
         }
+        // The same for what the server says of itself later.
+        Frame::Server { server } if server.id != server_id => {
+            return Event::Forged {
+                what: "server",
+                user: brief(&server.id, 64),
+            };
+        }
+        // What a server says in an error is quoted, in a few words.
+        Frame::Error {
+            code,
+            message,
+            reference,
+        } => {
+            *code = brief(code, 64);
+            *message = brief(message, 300);
+            // What it refers to is an id, or a word such as `voice_join`;
+            // the server sends no more than 64 bytes of it.
+            let word = |r: &str| {
+                !r.is_empty()
+                    && r.len() <= 64
+                    && r.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            };
+            if reference.as_deref().is_some_and(|r| !word(r)) {
+                *reference = None;
+            }
+        }
         // What is kept by the thousand is held to the size it can have
         // (`wire::MAX_NAME_BYTES` and the like) before it is passed on.
         Frame::Member { member } if !member.sound() => {
@@ -982,24 +1114,14 @@ fn check(
         Frame::Message { m } if !m.sound() => {
             return Event::Unreadable("a message larger than one can be".into());
         }
-        Frame::Edited {
-            content,
-            meta,
-            edit,
-            ..
-        } if content.len() > crate::wire::MAX_TEXT_BYTES
-            || edit.sig.len() > 128
-            || meta
-                .as_ref()
-                .is_some_and(|m| m.len() > crate::wire::MAX_META_BYTES) =>
+        Frame::Edited { content, meta, .. }
+            if content.len() > crate::wire::MAX_TEXT_BYTES
+                || meta
+                    .as_ref()
+                    .is_some_and(|m| m.len() > crate::wire::MAX_META_BYTES) =>
         {
             return Event::Unreadable("an edit larger than a message can be".into());
         }
-        Frame::FileChanged { files, .. } if !crate::wire::files_sound(files) => {
-            return Event::Unreadable("more files than a message can have".into());
-        }
-        // What a server says of itself is cut to what it can be.
-        Frame::Server { server } => server.mend(),
         Frame::Members { members } => members.retain(|m| m.sound()),
         Frame::Member { member } => member.mend(),
         Frame::Cases {
@@ -1061,17 +1183,31 @@ fn check(
         // A conversation is known by the id its two people give it; under
         // any other a server could file one person's public words as said
         // in private, or the other way round.
-        Frame::Dm { dm }
-            if !dm.sound() || dm.channel != proto::dm_channel_id(server_id, me, &dm.peer) =>
-        {
+        Frame::Dm { dm } if dm.channel != proto::dm_channel_id(server_id, me, &dm.peer) => {
             return Event::Unreadable("a conversation under an id that is not its own".into());
         }
-        Frame::Message { m } => m.verified = verify::message(server_id, m),
+        Frame::Message { m } => {
+            m.verified = verify::message(server_id, m);
+            channels.note(m);
+        }
         Frame::History { messages, .. } | Frame::Messages { messages, .. } => {
             messages.retain(|m| m.sound());
-            for m in messages {
+            for m in messages.iter_mut().take(MAX_CHECKED) {
                 m.verified = verify::message(server_id, m);
+                channels.note(m);
             }
+        }
+        // Who reacted, to a message this session has seen, and so knows the
+        // channel of: each is checked, and whoever did not sign is left out.
+        Frame::Reactions { id, items } => {
+            let Some(channel) = channels.channels.get(id.as_str()) else {
+                return Event::Unreadable("who reacted to a message not seen here".into());
+            };
+            let mut checked = 0;
+            items.retain(|r| {
+                checked += 1;
+                checked <= MAX_CHECKED && verify::reaction_item(server_id, channel, id, r)
+            });
         }
         Frame::Reaction {
             channel,
@@ -1098,7 +1234,7 @@ fn check(
             verified,
         } => *verified = verify::deleted(server_id, channel, id, by, *ts, sig),
         Frame::Audit { entries, .. } => {
-            for e in entries {
+            for e in entries.iter_mut().take(MAX_CHECKED) {
                 e.verified = verify::audit(server_id, e);
             }
         }

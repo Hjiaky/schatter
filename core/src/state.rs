@@ -3,17 +3,20 @@
 //! kept up by applying every frame that follows.
 //!
 //! It holds no more than the server could make it hold in one frame, plus
-//! a bounded log per channel; and it believes the server only as far as
+//! a bounded log per channel: every count has an end, every text and list
+//! the bounds of [`crate::wire`], and what is held of logs, members and
+//! voice a budget in bytes. It believes the server only as far as
 //! signatures go: an edit is checked against the author of the message it
 //! edits, here, where that author is known.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::verify;
 use crate::wire::{
-    Channel, ChannelKind, Dm, Frame, Group, Member, Message, ReactionCount, Ready, ServerInfo,
-    VoiceState,
+    Channel, ChannelKind, Dm, FileRef, Frame, Group, MAX_GROUPS, Member, Message, ReactionCount,
+    Ready, ServerInfo, VoiceState,
 };
+pub use crate::wire::{MAX_EMOJI, MAX_REACTIONS};
 
 /// Messages kept per channel. Older ones are dropped and can be asked for
 /// again with `history`.
@@ -26,11 +29,20 @@ pub const MAX_LOG: usize = 2000;
 pub const MAX_MEMBERS: usize = 200_000;
 pub const MAX_CHANNELS: usize = 2_000;
 pub const MAX_DMS: usize = 10_000;
-/// Different reactions kept on one message. A server takes 20; one that
-/// sends more has the rest left off.
-pub const MAX_REACTIONS: usize = 64;
-/// The longest reaction kept, in bytes: an emoji is a few.
-pub const MAX_EMOJI: usize = 64;
+
+/// fix-07: bytes held, as [`Message`], [`Member`] and [`VoiceState`] are
+/// weighed here. A log holds at most [`MAX_LOG_BYTES`], and all logs
+/// together [`MAX_LOGS_BYTES`]; past either, the oldest messages go, as
+/// past [`MAX_LOG`]. An honest log of 2000 messages of the longest a server
+/// takes is about 40 MB; most are a hundredth of that.
+pub const MAX_LOG_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_LOGS_BYTES: usize = 256 * 1024 * 1024;
+/// Bytes of members, and of who is in voice. One past it is not taken in,
+/// as one past [`MAX_MEMBERS`] is not.
+pub const MAX_MEMBERS_BYTES: usize = 128 * 1024 * 1024;
+pub const MAX_VOICE_BYTES: usize = 64 * 1024 * 1024;
+/// Removals a log remembers ([`Log::removed`]).
+pub const MAX_REMOVED: usize = 64;
 
 /// What a frame changed, so that only that is drawn again.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -63,6 +75,26 @@ pub struct Log {
     pub more_after: bool,
     /// Whether a page of history was ever taken in.
     pub loaded: bool,
+    /// The last messages taken out of this log by `deleted` or `purged`,
+    /// oldest first, at most [`MAX_REMOVED`]: whether a removal was signed
+    /// is for a client to show. Every removal is applied, signed or not: a
+    /// server can withhold a message anyway.
+    pub removed: Vec<Removed>,
+    /// Bytes of the messages, as [`weigh`] counts them.
+    bytes: usize,
+}
+
+/// A message taken out of a log, and whether the one named as taking it
+/// out signed that. Only a `deleted` its author or a moderator signed is
+/// `signed`; a `purged` never is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removed {
+    pub id: String,
+    pub seq: i64,
+    pub author: String,
+    /// Who the server says took it out: for a `purged`, nobody it names.
+    pub by: Option<String>,
+    pub signed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -79,6 +111,9 @@ pub struct State {
     logs: HashMap<String, Log>,
     /// Names of people who wrote here and are no longer members.
     former: HashMap<String, String>,
+    /// Bytes of `members` and of `voice`, as weighed here.
+    members_bytes: usize,
+    voice_bytes: usize,
 }
 
 impl State {
@@ -94,6 +129,8 @@ impl State {
             file_key: String::new(),
             logs: HashMap::new(),
             former: HashMap::new(),
+            members_bytes: 0,
+            voice_bytes: 0,
         };
         state.ready(ready);
         state
@@ -101,34 +138,96 @@ impl State {
 
     /// Takes in a `ready`: everything is as it says. Logs of channels that
     /// are still there are kept.
+    /// Each channel and conversation is taken once, the first time it is
+    /// listed; what does not fit the bounds of [`crate::wire`] not at all.
     fn ready(&mut self, ready: Ready) {
         self.me = ready.me;
         self.server = ready.server;
-        self.channels = ready.channels;
-        self.channels.truncate(MAX_CHANNELS);
+        let mut seen = HashSet::new();
+        self.channels = ready
+            .channels
+            .into_iter()
+            .filter(|c| c.fits() && seen.insert(c.id.clone()))
+            .take(MAX_CHANNELS)
+            .collect();
         self.channels
             .sort_by(|a, b| (a.position, &a.id).cmp(&(b.position, &b.id)));
-        self.members = ready
-            .members
-            .into_iter()
-            .take(MAX_MEMBERS)
-            .map(|m| (m.id.clone(), m))
-            .collect();
+        self.members.clear();
+        self.members_bytes = 0;
+        for m in ready.members {
+            if self.members.len() >= MAX_MEMBERS {
+                break;
+            }
+            self.put_member(m);
+        }
         self.groups = ready.groups;
-        self.dms = ready.dms;
-        self.dms.truncate(MAX_DMS);
-        self.voice = ready
-            .voice
+        self.groups.retain(Group::fits);
+        self.groups.truncate(MAX_GROUPS);
+        let mut seen = HashSet::new();
+        self.dms = ready
+            .dms
             .into_iter()
-            .filter(|v| v.channel.is_some())
-            .take(MAX_MEMBERS)
-            .map(|v| (v.user.clone(), v))
+            .filter(|d| d.fits() && seen.insert(d.channel.clone()))
+            .take(MAX_DMS)
             .collect();
+        self.voice.clear();
+        self.voice_bytes = 0;
+        for v in ready.voice {
+            if self.voice.len() >= MAX_MEMBERS {
+                break;
+            }
+            self.put_voice(v);
+        }
         self.file_key = ready.file_key;
-        let (channels, dms) = (&self.channels, &self.dms);
-        self.logs.retain(|id, _| {
-            channels.iter().any(|c| c.id == *id) || dms.iter().any(|d| d.channel == *id)
-        });
+        let known: HashSet<&str> = self
+            .channels
+            .iter()
+            .map(|c| c.id.as_str())
+            .chain(self.dms.iter().map(|d| d.channel.as_str()))
+            .collect();
+        self.logs.retain(|id, _| known.contains(id.as_str()));
+    }
+
+    /// Takes in a member, or one again, within [`MAX_MEMBERS_BYTES`].
+    fn put_member(&mut self, member: Member) {
+        if !member.fits() {
+            return;
+        }
+        let old = self.members.get(&member.id).map_or(0, weigh_member);
+        let bytes = self.members_bytes - old + weigh_member(&member);
+        if bytes <= MAX_MEMBERS_BYTES {
+            self.members_bytes = bytes;
+            self.members.insert(member.id.clone(), member);
+        }
+    }
+
+    fn take_member(&mut self, id: &str) -> Option<Member> {
+        let old = self.members.remove(id)?;
+        self.members_bytes -= weigh_member(&old);
+        Some(old)
+    }
+
+    /// Takes in who is in voice, or again, within [`MAX_VOICE_BYTES`].
+    fn put_voice(&mut self, state: VoiceState) {
+        if state.channel.is_none() || !state.fits() {
+            return;
+        }
+        let old = self.voice.get(&state.user).map_or(0, weigh_voice);
+        let bytes = self.voice_bytes - old + weigh_voice(&state);
+        if bytes <= MAX_VOICE_BYTES {
+            self.voice_bytes = bytes;
+            self.voice.insert(state.user.clone(), state);
+        }
+    }
+
+    fn take_voice(&mut self, user: &str) -> bool {
+        match self.voice.remove(user) {
+            Some(old) => {
+                self.voice_bytes -= weigh_voice(&old);
+                true
+            }
+            None => false,
+        }
     }
 
     pub fn channel(&self, id: &str) -> Option<&Channel> {
@@ -192,27 +291,31 @@ impl State {
                     changed.server = true;
                 }
             }
+            Frame::Member { member } if !member.fits() => {}
             Frame::Member { member } => {
                 if member.gone {
-                    if let Some(old) = self.members.remove(&member.id) {
+                    if let Some(old) = self.take_member(&member.id) {
                         self.remember(&old.id, &old.name);
                     }
-                    changed.voice = self.voice.remove(&member.id).is_some();
+                    changed.voice = self.take_voice(&member.id);
                 } else if self.members.len() < MAX_MEMBERS || self.members.contains_key(&member.id)
                 {
                     if member.id == self.me.id {
                         self.me = member.clone();
                     }
-                    self.members.insert(member.id.clone(), member.clone());
+                    self.put_member(member.clone());
                 }
                 changed.members = true;
             }
             Frame::Members { members } => {
                 for m in members {
-                    self.remember(&m.id, &m.name);
+                    if m.id.len() <= crate::wire::MAX_ID && m.name.len() <= crate::wire::MAX_NAME {
+                        self.remember(&m.id, &m.name);
+                    }
                 }
                 changed.members = true;
             }
+            Frame::Channel { channel } if !channel.fits() => {}
             Frame::Channel { channel } => {
                 let room = self.channels.len() < MAX_CHANNELS;
                 match self.channels.iter_mut().find(|c| c.id == channel.id) {
@@ -235,10 +338,19 @@ impl State {
             Frame::ChannelDeleted { id } => {
                 self.channels.retain(|c| c.id != *id);
                 self.logs.remove(id);
-                self.voice.retain(|_, v| v.channel.as_deref() != Some(id));
+                let gone: Vec<String> = self
+                    .voice
+                    .values()
+                    .filter(|v| v.channel.as_deref() == Some(id))
+                    .map(|v| v.user.clone())
+                    .collect();
+                for user in gone {
+                    self.take_voice(&user);
+                }
                 changed.channels = true;
                 changed.voice = true;
             }
+            Frame::Dm { dm } if !dm.fits() => {}
             Frame::Dm { dm } => {
                 let room = self.dms.len() < MAX_DMS;
                 match self.dms.iter_mut().find(|d| d.channel == dm.channel) {
@@ -248,13 +360,14 @@ impl State {
                 }
                 changed.channels = true;
             }
+            Frame::VoiceState { state } if !state.fits() => {}
             Frame::VoiceState { state } => {
                 if state.channel.is_some() {
                     if self.voice.len() < MAX_MEMBERS || self.voice.contains_key(&state.user) {
-                        self.voice.insert(state.user.clone(), state.clone());
+                        self.put_voice(state.clone());
                     }
                 } else {
-                    self.voice.remove(&state.user);
+                    self.take_voice(&state.user);
                 }
                 changed.voice = true;
             }
@@ -266,7 +379,7 @@ impl State {
                 }
             }
             Frame::Message { m } => {
-                if self.knows_channel(&m.channel) {
+                if m.fits() && self.knows_channel(&m.channel) {
                     if let Some(c) = self.channels.iter_mut().find(|c| c.id == m.channel) {
                         c.last_seq = c.last_seq.max(m.seq);
                         changed.channels = true;
@@ -275,6 +388,7 @@ impl State {
                     if !log.more_after {
                         insert(log, m.clone());
                         trim(log);
+                        self.settle(&m.channel);
                         changed.messages = true;
                     }
                 }
@@ -290,9 +404,12 @@ impl State {
                     let oldest_before = log.messages.first().map(|m| m.seq);
                     let newest_before = log.messages.last().map(|m| m.seq);
                     let was_loaded = log.loaded;
-                    // A page belongs to the channel it was asked for.
-                    let mut page: Vec<&Message> =
-                        messages.iter().filter(|m| m.channel == *channel).collect();
+                    // A page belongs to the channel it was asked for, and
+                    // holds only what fits.
+                    let mut page: Vec<&Message> = messages
+                        .iter()
+                        .filter(|m| m.channel == *channel && m.fits())
+                        .collect();
                     // Of a page longer than a log, what the bound below
                     // would drop anyway is left out before: each message is
                     // put in by itself, and a frame can hold hundreds of
@@ -338,6 +455,7 @@ impl State {
                     } else if trim(log) || cut {
                         log.more_before = true;
                     }
+                    self.settle_back(channel, Some(went_back));
                     changed.messages = true;
                 }
             }
@@ -349,35 +467,62 @@ impl State {
                 edit,
             } => {
                 let server_id = self.server.id.clone();
-                if let Some(m) = self.message_mut(channel, id) {
+                let fits = frame.fits();
+                if let Some(m) = self.message_mut(channel, id)
+                    && fits
+                    && !older_edit(m, edit.ts)
+                {
                     m.content = content.clone();
                     m.meta = meta.clone();
                     m.edit = Some(edit.clone());
                     // Here the author is known, so here it is checked.
                     m.verified = verify::message(&server_id, m);
+                    self.settle(channel);
                     changed.messages = true;
                 }
             }
-            Frame::Deleted { channel, id, .. } => {
-                if let Some(log) = self.logs.get_mut(channel) {
-                    let before = log.messages.len();
-                    log.messages.retain(|m| m.id != *id);
-                    changed.messages = log.messages.len() != before;
+            Frame::Deleted {
+                channel,
+                id,
+                by,
+                verified,
+                ..
+            } => {
+                if let Some(log) = self.logs.get_mut(channel)
+                    && let Some(at) = log.messages.iter().position(|m| m.id == *id)
+                {
+                    let m = log.messages.remove(at);
+                    removed(log, &m, Some(by), *verified);
+                    self.settle(channel);
+                    changed.messages = true;
                 }
             }
             Frame::Purged { user, since_seq } => {
                 // What they wrote in channels; a conversation between two
                 // is not a moderator's to reach into.
-                let dms = &self.dms;
+                let dms: HashSet<&str> = self.dms.iter().map(|d| d.channel.as_str()).collect();
+                let mut touched = Vec::new();
                 for (channel, log) in &mut self.logs {
-                    if dms.iter().any(|d| d.channel == *channel) {
+                    if dms.contains(channel.as_str()) {
                         continue;
                     }
-                    log.messages
-                        .retain(|m| m.author != *user || m.seq <= *since_seq);
+                    let gone: Vec<Message> = log
+                        .messages
+                        .extract_if(.., |m| m.author == *user && m.seq > *since_seq)
+                        .collect();
+                    for m in &gone {
+                        removed(log, m, None, false);
+                    }
+                    if !gone.is_empty() {
+                        touched.push(channel.clone());
+                    }
+                }
+                for channel in touched {
+                    self.settle(&channel);
                 }
                 changed.messages = true;
             }
+            Frame::FileChanged { .. } if !frame.fits() => {}
             Frame::FileChanged {
                 channel,
                 msg,
@@ -385,6 +530,7 @@ impl State {
             } => {
                 if let Some(m) = self.message_mut(channel, msg) {
                     m.files = files.clone();
+                    self.settle(channel);
                     changed.messages = true;
                 }
             }
@@ -399,6 +545,7 @@ impl State {
                 let mine = *user == self.me.id;
                 if let Some(m) = self.message_mut(channel, id) {
                     react(&mut m.reactions, emoji, *on, mine);
+                    self.settle(channel);
                     changed.messages = true;
                 }
             }
@@ -419,6 +566,59 @@ impl State {
             .find(|m| m.id == id)
     }
 
+    /// Weighs a log again after it changed, and holds it and all logs to
+    /// their budgets: the oldest messages go, of this log past its own, of
+    /// the largest of the others past all of them (of this one only when
+    /// there is no other). A log that lets messages go says so.
+    fn settle(&mut self, channel: &str) {
+        self.settle_back(channel, None);
+    }
+
+    /// The same, with whether the log is being read backwards (a page
+    /// from further back came): then its newest go, as with `trim_newest`,
+    /// so that what was asked for is kept. `None`: as the log says.
+    fn settle_back(&mut self, channel: &str, back: Option<bool>) {
+        let Some(log) = self.logs.get_mut(channel) else {
+            return;
+        };
+        log.bytes = log.messages.iter().map(weigh).sum();
+        if log.bytes > MAX_LOG_BYTES {
+            let went_back = back.unwrap_or(log.more_after);
+            let over = log.bytes - MAX_LOG_BYTES;
+            if went_back {
+                let mut freed = 0;
+                while freed < over
+                    && let Some(m) = log.messages.pop()
+                {
+                    freed += weigh(&m);
+                }
+                log.bytes -= freed;
+                log.more_after = true;
+            } else {
+                drop_oldest(log, over);
+            }
+        }
+        let mut total: usize = self.logs.values().map(|l| l.bytes).sum();
+        while total > MAX_LOGS_BYTES {
+            let other = self
+                .logs
+                .iter()
+                .filter(|(id, l)| *id != channel && !l.messages.is_empty())
+                .max_by_key(|(_, l)| l.bytes)
+                .map(|(id, _)| id.clone());
+            let Some(largest) = self.logs.get_mut(other.as_deref().unwrap_or(channel)) else {
+                break;
+            };
+            let before = largest.bytes;
+            let over = (total - MAX_LOGS_BYTES).max(before / 2);
+            drop_oldest(largest, over);
+            if largest.bytes == before {
+                break;
+            }
+            total -= before - largest.bytes;
+        }
+    }
+
     fn remember(&mut self, id: &str, name: &str) {
         // As many former names as there are authors in the logs at most;
         // the bound keeps a server from growing it by naming strangers.
@@ -431,15 +631,95 @@ impl State {
 /// Puts a message where its `seq` says; one that is there already (by id)
 /// is replaced, so a message heard live and again in a page is one.
 fn insert(log: &mut Log, mut m: Message) {
-    // As for reactions heard one at a time (`react`): the rest is left off.
-    m.reactions
-        .retain(|r| !r.e.is_empty() && r.e.len() <= MAX_EMOJI);
-    m.reactions.truncate(MAX_REACTIONS);
+    m.mend();
     if let Some(at) = log.messages.iter().position(|known| known.id == m.id) {
         log.messages.remove(at);
     }
     let at = log.messages.partition_point(|known| known.seq < m.seq);
     log.messages.insert(at, m);
+}
+
+/// Drops the oldest messages of a log until `bytes` are freed, and says
+/// that there are older ones.
+fn drop_oldest(log: &mut Log, bytes: usize) {
+    let mut freed = 0;
+    let mut n = 0;
+    for m in &log.messages {
+        if freed >= bytes {
+            break;
+        }
+        freed += weigh(m);
+        n += 1;
+    }
+    if n > 0 {
+        log.messages.drain(..n);
+        log.bytes -= freed;
+        log.more_before = true;
+    }
+}
+
+/// What a message takes in memory, near enough: its texts and lists and
+/// what each of them costs to hold.
+pub fn weigh(m: &Message) -> usize {
+    std::mem::size_of::<Message>()
+        + m.id.len()
+        + m.channel.len()
+        + m.author.len()
+        + m.content.len()
+        + m.meta.as_ref().map_or(0, String::len)
+        + m.sig.len()
+        + m.edit.as_ref().map_or(0, |e| e.sig.len())
+        + m.files
+            .iter()
+            .map(|f| std::mem::size_of::<FileRef>() + f.id.len() + f.h.len() + f.n.len())
+            .sum::<usize>()
+        + m.reactions
+            .iter()
+            .map(|r| std::mem::size_of::<ReactionCount>() + r.e.len())
+            .sum::<usize>()
+}
+
+fn weigh_member(m: &Member) -> usize {
+    std::mem::size_of::<Member>()
+        + 2 * m.id.len()
+        + m.name.len()
+        + m.groups
+            .iter()
+            .map(|g| std::mem::size_of::<String>() + g.len())
+            .sum::<usize>()
+        + m.avatar.as_ref().map_or(0, String::len)
+        + m.card.as_ref().map_or(0, String::len)
+}
+
+fn weigh_voice(v: &VoiceState) -> usize {
+    std::mem::size_of::<VoiceState>()
+        + 2 * v.user.len()
+        + v.channel.as_ref().map_or(0, String::len)
+        + v.viewers
+            .iter()
+            .map(|u| std::mem::size_of::<String>() + u.len())
+            .sum::<usize>()
+}
+
+/// Whether an edit is older than the one a message holds, by the time its
+/// author signed. Only a verified message's edit is held to: one the server
+/// made up with a time far ahead must not keep the author's own out.
+fn older_edit(m: &Message, ts: i64) -> bool {
+    m.verified && m.edit.as_ref().is_some_and(|held| ts <= held.ts)
+}
+
+/// Remembers that a message was taken out of a log.
+fn removed(log: &mut Log, m: &Message, by: Option<&String>, signed: bool) {
+    if log.removed.len() >= MAX_REMOVED {
+        log.removed.remove(0);
+    }
+    log.removed.push(Removed {
+        id: m.id.clone(),
+        seq: m.seq,
+        author: m.author.clone(),
+        by: by.cloned(),
+        signed,
+    });
 }
 
 /// Drops the newest messages beyond [`MAX_LOG`]. Says whether it did.
@@ -709,26 +989,28 @@ mod tests {
         let id = m.id.clone();
         state.apply(&Frame::Message { m });
 
-        let edit = |by: &Identity, content: &str| Frame::Edited {
+        let edit = |by: &Identity, ts: i64, content: &str| Frame::Edited {
             channel: "general".into(),
             id: id.clone(),
             content: content.into(),
             meta: None,
             edit: Edit {
-                ts: 2,
-                sig: by.sign(&proto::edit_payload(SERVER, "general", &id, 2, "", content)),
+                ts,
+                sig: by.sign(&proto::edit_payload(
+                    SERVER, "general", &id, ts, "", content,
+                )),
             },
         };
         // Her own edit holds.
-        state.apply(&edit(&me, "what I meant"));
+        state.apply(&edit(&me, 2, "what I meant"));
         let m = &state.log("general").unwrap().messages[0];
         assert_eq!(m.content, "what I meant");
         assert!(m.verified);
         // One signed by someone else is shown for what it is.
-        state.apply(&edit(&other, "what I never said"));
+        state.apply(&edit(&other, 3, "what I never said"));
         assert!(!state.log("general").unwrap().messages[0].verified);
         // An edit of nothing changes nothing.
-        let mut nothing = edit(&me, "x");
+        let mut nothing = edit(&me, 4, "x");
         if let Frame::Edited { id, .. } = &mut nothing {
             *id = "msg99999999999999999".into();
         }

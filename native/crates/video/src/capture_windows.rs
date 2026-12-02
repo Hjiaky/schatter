@@ -34,8 +34,10 @@ pub enum Target {
         width: u16,
         height: u16,
     },
+    /// A window, by its handle (kept whole: a handle is sign-extended,
+    /// and cutting it to 32 bits could name another window) and title.
     Window {
-        id: u32,
+        id: isize,
         title: String,
     },
     /// Not on Windows; here so that the program names the same choices.
@@ -51,6 +53,17 @@ impl Target {
             Target::Portal => "portal".into(),
         }
     }
+}
+
+/// The target of `key` among `there`, as on X11 (`capture.rs`).
+pub fn choose(there: Vec<Target>, key: &str) -> Result<Target, String> {
+    if key.is_empty() || key == "screen" {
+        return Ok(Target::Screen);
+    }
+    there
+        .into_iter()
+        .find(|t| t.key() == key)
+        .ok_or_else(|| "what was chosen to share is not there".into())
 }
 
 /// What there is to share right now.
@@ -101,10 +114,10 @@ fn monitors() -> Vec<RECT> {
     found
 }
 
-fn windows() -> Vec<(u32, String)> {
+fn windows() -> Vec<(isize, String)> {
     unsafe extern "system" fn each(hwnd: HWND, data: LPARAM) -> BOOL {
         // SAFETY: `data` is the vector passed below, alive for the call.
-        let found = unsafe { &mut *(data as *mut Vec<(u32, String)>) };
+        let found = unsafe { &mut *(data as *mut Vec<(isize, String)>) };
         if unsafe { IsWindowVisible(hwnd) } == 0 || found.len() >= 64 {
             return TRUE;
         }
@@ -117,12 +130,12 @@ fn windows() -> Vec<(u32, String)> {
                 .take(80)
                 .collect();
             if !title.trim().is_empty() {
-                found.push((hwnd as usize as u32, title));
+                found.push((hwnd as isize, title));
             }
         }
         TRUE
     }
-    let mut found: Vec<(u32, String)> = Vec::new();
+    let mut found: Vec<(isize, String)> = Vec::new();
     // SAFETY: the callback only writes into `found`, which outlives the call.
     unsafe {
         EnumWindows(Some(each), &mut found as *mut _ as LPARAM);
@@ -147,12 +160,12 @@ impl Capturer {
         Ok(capturer)
     }
 
-    pub fn aim(&mut self, target: &str, pointer: bool) {
+    /// As on X11 (`capture.rs`): what is not there fails, and is never the
+    /// whole screen in its place.
+    pub fn aim(&mut self, target: &str, pointer: bool) -> Result<(), String> {
+        self.target = choose(targets(), target)?;
         self.pointer = pointer;
-        self.target = targets()
-            .into_iter()
-            .find(|t| t.key() == target)
-            .unwrap_or(Target::Screen);
+        Ok(())
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -186,7 +199,7 @@ impl Capturer {
             Target::Window { id, .. } => {
                 let mut rect: RECT = unsafe { zeroed() };
                 // SAFETY: a window that is gone makes this fail, nothing more.
-                if unsafe { GetWindowRect(*id as usize as HWND, &mut rect) } == 0 {
+                if unsafe { GetWindowRect(*id as HWND, &mut rect) } == 0 {
                     return Err("the window that was shared is gone".into());
                 }
                 (

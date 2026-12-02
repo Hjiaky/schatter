@@ -10,10 +10,10 @@ import { readFileSync } from 'node:fs';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { readShapes } from '../src/lib/game/shapes.ts';
 import { Checker, hex, seal, sha256 } from '../src/lib/game/seal.ts';
-import { GameThread } from '../src/lib/game/thread.ts';
+import { GameThread, QUEUE } from '../src/lib/game/thread.ts';
 import { INPUT, KEY, RATES } from '../src/lib/game/runtime.ts';
 import { GAMES, gameById } from '../src/lib/game/games.ts';
-import { invitationMeta, invitationTo, newTableId, playable, readInvitation } from '../src/lib/game/invitation.ts';
+import { invitationIn, invitationMeta, invitationTo, newTableId, playable, readInvitation } from '../src/lib/game/invitation.ts';
 import { make, VARIANTS } from '../src/lib/game/sound.ts';
 
 const wasm = new Uint8Array(readFileSync(new URL('../src/lib/game/pool.wasm', import.meta.url)));
@@ -323,6 +323,22 @@ assert.ok(Math.max(...lengths) >= 10, 'every game ended at once');
   assert.match(table.clients[0].stopped, /lost \(1 expected, 5 came\)/);
 }
 
+// fix-10 (R14-3): what waits for the thread has an end, as at the native host: a server that sends
+// table data as fast as the socket goes does not grow the worker's queue without one.
+{
+  const [a, b] = [identity(), identity()];
+  const table = new Table([a, b], [[0]]);
+  await table.start();
+  const thread = table.clients[0].thread;
+  const junk = await seal(table.context, signer(b), 1, new Uint8Array([2]));
+  const flood = [];
+  for (let i = 0; i < 5000; i++) flood.push(thread.handle({ t: 'arrived', from: b.pub, sealed: junk }));
+  assert.ok(thread.queued <= QUEUE, `${thread.queued} waiting`);
+  assert.ok(thread.queued > 0);
+  await Promise.all(flood);
+  assert.equal(thread.queued, 0, 'and all of it was taken or dropped');
+}
+
 // ---- Schrottdrift: for as many as sit down, and whoever watches computes the same arena
 {
   const ids = [identity(), identity(), identity()];
@@ -389,6 +405,146 @@ assert.ok(Math.max(...lengths) >= 10, 'every game ended at once');
   await crowd.start();
   await crowd.run(3);
   assert.match(crowd.clients[0].finished, /two to eight/);
+}
+
+// fix-12: games. An invitation is offered only in the channel it is for (R14-6).
+{
+  const invitation = invitationTo(gameById('pool'), 2, newTableId(), 'c0ffee', poolHash);
+  const meta = invitationMeta(invitation);
+  assert.deepEqual(invitationIn(meta, 'c0ffee'), invitation);
+  assert.equal(invitationIn(meta, 'beef'), null);
+  assert.equal(invitationIn(meta, ''), null);
+  assert.equal(invitationIn(undefined, 'c0ffee'), null);
+}
+
+// fix-12: games. What the imports do is counted in the native host's fuel
+// (R14-2), and memory is held to 256 pages before a module runs, so that
+// `memory.grow` answers here what it answers there (R14-4).
+{
+  const { ENDS, GameInstance, compile } = await import('../src/lib/game/runtime.ts');
+  const uleb = (n) => {
+    const out = [];
+    do {
+      let b = n % 128;
+      n = Math.floor(n / 128);
+      if (n > 0) b |= 0x80;
+      out.push(b);
+    } while (n > 0);
+    return out;
+  };
+  const sleb = (n) => {
+    const out = [];
+    for (;;) {
+      const b = n & 0x7f;
+      n >>= 7;
+      if ((n === 0 && (b & 0x40) === 0) || (n === -1 && (b & 0x40) !== 0)) return [...out, b];
+      out.push(b | 0x80);
+    }
+  };
+  const vec = (items) => [...uleb(items.length), ...items.flat()];
+  const name = (s) => vec([...new TextEncoder().encode(s)].map((b) => [b]));
+  const section = (id, body) => [id, ...uleb(body.length), ...body];
+  const I32 = 0x7f;
+  const body = (code, locals = []) => {
+    const b = [...vec(locals), ...code, 0x0b];
+    return [...uleb(b.length), ...b];
+  };
+  /** A game in bytes: imports log, random, send; `memory` is its limits; `frame` the body of game_frame. */
+  const game = ({ memory = [0x00, 2], frame = [0x41, 0x00], locals = [] }) =>
+    new Uint8Array([
+      ...[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+      ...section(1, vec([
+        [0x60, 0, 1, I32],
+        [0x60, 2, I32, I32, 0],
+        [0x60, 4, I32, I32, I32, I32, 0],
+        [0x60, 1, 0x7e, 1, I32],
+        [0x60, 2, I32, I32, 1, I32],
+      ])),
+      ...section(2, vec([
+        [...name('schatter'), ...name('log'), 0, 1],
+        [...name('schatter'), ...name('random'), 0, 1],
+        [...name('schatter'), ...name('send'), 0, 4],
+      ])),
+      ...section(3, vec([[0], [0], [1], [0], [1], [2], [3]])),
+      ...section(5, vec([memory])),
+      ...section(7, vec([
+        [...name('memory'), 2, 0],
+        ...['game_abi', 'game_view', 'game_start', 'game_inbox', 'game_message', 'game_input', 'game_frame'].map((n, i) => [...name(n), 0, 3 + i]),
+      ])),
+      ...section(10, vec([
+        body([0x41, 0x01]),
+        body([0x41, ...sleb((256 << 16) | 256)]),
+        body([]),
+        body([0x41, 0x00]),
+        body([]),
+        body([]),
+        body(frame, locals),
+      ])),
+    ]);
+  const start = async (wasm) => GameInstance.start(await compile(wasm), 2, 0);
+  assert.ok(!(await start(game({}))).dead, 'the test module runs');
+
+  // An import called again and again: stopped once its work is more than a call's fuel.
+  const calls = 100_000;
+  const looping = (call) =>
+    game({
+      locals: [[1, I32]],
+      frame: [0x03, 0x40, ...call, 0x20, 0x01, 0x41, 0x01, 0x6a, 0x22, 0x01, 0x41, ...sleb(calls), 0x49, 0x0d, 0x00, 0x0b, 0x41, 0x00],
+    });
+  for (const [what, call] of [
+    ['random', [0x41, 0x00, 0x41, ...sleb(256), 0x10, 0x01]],
+    ['log', [0x41, 0x00, 0x41, ...sleb(256), 0x10, 0x00]],
+    ['send', [0x41, 0x00, 0x41, ...sleb(4096), 0x10, 0x02, 0x1a]],
+  ]) {
+    const g = await start(looping(call));
+    g.frame(0);
+    assert.match(g.dead ?? `${what}: not stopped after ${calls} calls`, /worked too long/, what);
+  }
+  // And stopped inside the call, at the import that goes past: the system is asked no more.
+  const asked = crypto.getRandomValues;
+  let times = 0;
+  crypto.getRandomValues = (a) => {
+    times++;
+    return asked.call(crypto, a);
+  };
+  try {
+    const g = await start(looping([0x41, 0x00, 0x41, ...sleb(256), 0x10, 0x01]));
+    g.frame(0);
+  } finally {
+    crypto.getRandomValues = asked;
+  }
+  assert.equal(times, Math.floor(ENDS.FUEL / (ENDS.RANDOM_CALL + ENDS.IMPORT + 256 * ENDS.IMPORT_BYTE)));
+  // A few are nothing: what pool and Schrottdrift do is far below it (they play above).
+  assert.ok(ENDS.RANDOM_CALL + ENDS.IMPORT + 256 * ENDS.IMPORT_BYTE < ENDS.FUEL / 1000);
+
+  // Memory: what the native host's limits answer.
+  const grow = (pages) => [0x41, ...sleb(pages), 0x40, 0x00];
+  for (const memory of [
+    [0x00, 2],
+    [0x01, 2, ...uleb(2048)],
+    [0x01, 2, ...uleb(256)],
+  ]) {
+    // Up to 256 pages it grows; one more is refused, and the game goes on.
+    const g = await start(game({ memory, frame: [...grow(254), 0x1a, ...grow(1)] }));
+    const out = g.frame(0);
+    assert.equal(g.dead, null, String(memory));
+    assert.equal(out.flags, -1, String(memory));
+    const all = await start(game({ memory, frame: grow(4000) }));
+    assert.equal(all.frame(0).flags, -1);
+    assert.equal(all.dead, null);
+    assert.ok(all.view);
+  }
+  // A smaller maximum is the module's own, and kept.
+  const small = await start(game({ memory: [0x01, 2, 3], frame: grow(2) }));
+  assert.equal(small.frame(0).flags, -1);
+  // Too much to start with, or memory of another kind, is not run at all.
+  for (const [memory, why] of [
+    [[0x00, ...uleb(257)], /more memory/],
+    [[0x01, ...uleb(257), ...uleb(300)], /more memory/],
+    [[0x03, 1, 2], /cannot be run/],
+  ]) {
+    await assert.rejects(compile(game({ memory })), why);
+  }
 }
 
 console.log('game: ok');
