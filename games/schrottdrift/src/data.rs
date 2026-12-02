@@ -17,7 +17,7 @@ pub const MODEL_NAME: [&str; MODELS] = [
     "Klink", "Mull", "Lotse", "Puls", "Bastion", "Sammler", "Echo", "Baukerl",
 ];
 /// Former class abilities now use team ammunition like the other tools.
-pub const BASE_ITEMS: usize = 14;
+pub const BASE_ITEMS: usize = 19;
 pub const ITEMS: usize = BASE_ITEMS + MODELS;
 
 pub const BOHR: u8 = 0;
@@ -34,6 +34,11 @@ pub const BOJE: u8 = 10;
 pub const SPULE: u8 = 11;
 pub const BANANA: u8 = 12;
 pub const RELIC: u8 = 13;
+pub const RAKETE: u8 = 14;
+pub const NIETENSCHROT: u8 = 15;
+pub const ZEITZUENDER: u8 = 16;
+pub const ROSTMINE: u8 = 17;
+pub const FALLSEGEL: u8 = 18;
 
 pub const ITEM_NAME: [&str; ITEMS] = [
     "Bohrladung",
@@ -50,6 +55,11 @@ pub const ITEM_NAME: [&str; ITEMS] = [
     "Lichtbogenspule",
     "Schrottbanane",
     "Heilige Nietengranate",
+    "Schrottwerfer",
+    "Nietenschrot",
+    "Zeitzünderladung",
+    "Rostmine",
+    "Fallsegel",
     "Hakenlauf",
     "Untergrundpassage",
     "Windschuss",
@@ -118,6 +128,26 @@ pub const ITEM_HELP: [(&str, &str); ITEMS] = [
         "Prallt ab, läutet und explodiert nach drei Sekunden mit großem Radius",
     ),
     (
+        "A fast rocket on a flat trajectory",
+        "Schnelle Rakete mit flacher Flugbahn",
+    ),
+    (
+        "Five rivets fan out at short range",
+        "Fünf Nieten streuen auf kurze Distanz",
+    ),
+    (
+        "Bounces off surfaces and goes off after two seconds",
+        "Prallt ab und explodiert nach zwei Sekunden",
+    ),
+    (
+        "Arms on impact and explodes when an enemy comes close",
+        "Wird beim Aufprall scharf und explodiert in Gegnernähe",
+    ),
+    (
+        "Slows the next fall and prevents landing damage",
+        "Bremst den nächsten Sturz und verhindert Fallschaden",
+    ),
+    (
         "Pulls you to solid ground within 8 U",
         "Zieht dich bis zu 8 U an festes Gelände",
     ),
@@ -175,6 +205,11 @@ pub const ITEM_AIM: [u8; ITEMS] = [
     AIM_LINE,
     AIM_BALLISTIC,
     AIM_BALLISTIC,
+    AIM_BALLISTIC,
+    AIM_BALLISTIC,
+    AIM_BALLISTIC,
+    AIM_BALLISTIC,
+    AIM_NONE,
     AIM_PLACE,
     AIM_LINE,
     AIM_BALLISTIC,
@@ -188,9 +223,20 @@ pub const ITEM_AIM: [u8; ITEMS] = [
 /// The families a block of three crates has one of each of: attack,
 /// position, support.
 pub const FAMILY: [&[u8]; 3] = [
-    &[BOHR, IMPULS, SPLITTER, SPULE, BANANA, RELIC],
+    &[
+        BOHR,
+        IMPULS,
+        SPLITTER,
+        SPULE,
+        BANANA,
+        RELIC,
+        RAKETE,
+        NIETENSCHROT,
+        ZEITZUENDER,
+        ROSTMINE,
+    ],
     &[SCHAUM, MAGNET, WINDE, HARZ],
-    &[REPARATUR, SCHIRM, NEBEL, BOJE],
+    &[REPARATUR, SCHIRM, NEBEL, BOJE, FALLSEGEL],
 ];
 
 /// An action as a command names it: 0 the standard shot, 2 and up an item.
@@ -222,7 +268,17 @@ pub fn ends_turn(act: u8) -> bool {
         || act.checked_sub(ACT_ITEM).is_some_and(|item| {
             matches!(
                 item,
-                BOHR | IMPULS | MAGNET | SPLITTER | HARZ | SPULE | BANANA | RELIC
+                BOHR | IMPULS
+                    | MAGNET
+                    | SPLITTER
+                    | HARZ
+                    | SPULE
+                    | BANANA
+                    | RELIC
+                    | RAKETE
+                    | NIETENSCHROT
+                    | ZEITZUENDER
+                    | ROSTMINE
             )
         })
 }
