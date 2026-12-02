@@ -53,9 +53,11 @@ const sentOf = (page, t) => sentBy(page).filter((frame) => frame.t === t);
 // bottom of the member list (Members.svelte) until it is opened; it stays
 // open for the page from then on.
 async function openGuests(page) {
+  // A server that lists no `regular` role has no guests to fold away (the client draws the fold
+  // only where the server has that role): then there is nothing to open.
   const fold = page.getByTestId('members-guests');
-  await fold.waitFor();
-  if ((await fold.getAttribute('aria-expanded')) !== 'true') await fold.click();
+  const there = await fold.waitFor({ timeout: 3000 }).then(() => true, () => false);
+  if (there && (await fold.getAttribute('aria-expanded')) !== 'true') await fold.click();
 }
 
 async function serverListing(features, ...args) {
@@ -417,4 +419,7 @@ try {
   await browser?.close();
   server?.stop();
   rmSync(soundDir, { recursive: true, force: true });
+  // Everything is closed; the rounds of servers started one after another (fix-10's loop) leave
+  // a handle behind that would keep this process from ending, so it ends here.
+  process.exit(process.exitCode ?? 0);
 }

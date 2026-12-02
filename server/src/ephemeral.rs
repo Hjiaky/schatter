@@ -420,15 +420,17 @@ mod tests {
             return;
         };
         t.started = started;
-        // A byte every few seconds keeps it from being idle, not alive.
-        assert_eq!(t.take(0, 0, b"\x07"), Ok(Took::More));
-        assert!(t.stale(now), "a minute past the grace with one byte moved");
+        // One piece now and then keeps it from being idle, not alive:
+        // pieces are whole (`Refused::Short`), and one in two minutes is
+        // still less than a transfer owes by then.
+        assert_eq!(t.take(0, 0, &[7u8; PIECE]), Ok(Took::More));
+        assert!(t.stale(now), "a minute past the grace with one piece moved");
         // What an honest transfer moves in that time is plenty.
-        assert_eq!(t.take(0, 1, &[7u8; 512 * 1024]), Ok(Took::More));
+        assert_eq!(t.take(0, PIECE as u64, &[7u8; PIECE]), Ok(Took::More));
         assert!(!t.stale(now));
         // Still young: nothing is owed yet.
-        let mut young = transfer(&[b"abc"]);
-        assert_eq!(young.take(0, 0, b"a"), Ok(Took::More));
+        let mut young = transfer(&[&[7u8; 2 * PIECE]]);
+        assert_eq!(young.take(0, 0, &[7u8; PIECE]), Ok(Took::More));
         assert!(!young.stale(Instant::now()));
     }
 

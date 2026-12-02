@@ -33,14 +33,6 @@
       "target": "nsis",
       "artifactName": "Schatter-${version}-setup.${ext}"
     },
-    "electronFuses": {
-      "runAsNode": false,
-      "enableNodeOptionsEnvironmentVariable": false,
-      "enableNodeCliInspectArguments": false,
-      "onlyLoadAppFromAsar": true,
-      "enableEmbeddedAsarIntegrityValidation": true,
-      "grantFileProtocolExtraPrivileges": false
-    },
     "publish": null,
     "icon": "icons/app.png",
     "electronFuses": {
@@ -48,7 +40,8 @@
       "enableNodeOptionsEnvironmentVariable": false,
       "enableNodeCliInspectArguments": false,
       "onlyLoadAppFromAsar": true,
-      "enableEmbeddedAsarIntegrityValidation": true
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "grantFileProtocolExtraPrivileges": false
     }
   }
 }

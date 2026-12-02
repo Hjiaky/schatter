@@ -1400,14 +1400,23 @@ pub enum Frame {
 }
 
 impl Frame {
-    /// Reads one text frame. `Err` says why not, in a few words. A frame
-    /// that carries more than any server sends ([`Frame::fits`]) is refused
-    /// whole; the reactions a message brings are held to what live ones are
+    /// Reads one text frame. `Err` says why not, in a few words. A server
+    /// that describes itself with more than any server sends is refused;
+    /// the reactions a message brings are held to what live ones are
     /// ([`Message::mend`]).
     pub fn parse(text: &str) -> std::result::Result<Frame, String> {
         let mut frame: Frame =
             serde_json::from_str(text).map_err(|e| crate::error::brief(&e.to_string(), 200))?;
-        if !frame.fits() {
+        // The server's own description is kept for good (a client saves
+        // its name with its key), so one larger than any server sends is
+        // refused whole. Members, channels and messages larger than they
+        // can be are left out one by one (`sound`, and `State`).
+        let server_fits = match &frame {
+            Frame::Challenge { server, .. } | Frame::Server { server } => server.fits(),
+            Frame::Ready(ready) => ready.server.fits(),
+            _ => true,
+        };
+        if !server_fits {
             return Err("larger than any server sends".into());
         }
         match &mut frame {
@@ -1475,7 +1484,7 @@ impl Frame {
 /// Bytes of an id, a key, a hash or a signature.
 pub const MAX_ID: usize = 256;
 /// Bytes of a name: of a member, a channel, a group, a server.
-pub const MAX_NAME: usize = 256;
+pub const MAX_NAME: usize = MAX_NAME_BYTES;
 /// Bytes of a channel's topic.
 pub const MAX_TOPIC: usize = 1024;
 /// Bytes of a message's text, and of its meta.

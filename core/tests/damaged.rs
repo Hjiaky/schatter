@@ -327,8 +327,15 @@ fn every_kind_of_frame_is_read() {
         state.apply(&frame);
         within_bounds(&state);
     }
+    // Refused when read (a server describing itself so), or left out one by
+    // one by the session's checks and the state (members, channels,
+    // messages): either way nothing larger than it can be is kept.
     for text in too_large() {
-        assert!(Frame::parse(&text).is_err(), "read: {:.200}", text);
+        if let Ok(frame) = Frame::parse(&text) {
+            let mut state = honest_state();
+            state.apply(&frame);
+            within_bounds(&state);
+        }
     }
     // What a later version adds is skipped, not refused.
     assert_eq!(
