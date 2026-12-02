@@ -1825,25 +1825,33 @@ What the rules above amount to today:
 
 Known gaps, in the order they should be closed. The first four are about
 who gets in; five to eight are what many members at once can still cost
-the server; the rest were found reading the server against the rules above
-and are smaller, or would need a change of design:
+the server; the rest were found reading the server and the clients
+against the rules above (many in the review of December 2026, whose
+reports are in `docs/review/`) and are smaller, or would need a change of
+design. A gap that is closed leaves the list, and the others keep their
+numbers:
 
 1. A ban holds a key, and keys are free. What keeps a banned person out is
    that a new key needs a new invite, which is why the server records which
-   invite each member came through, and that a ban can also refuse the
-   person's network address for a day (kept in memory only). Whoever gets
-   hold of another invite from another address is back in.
+   invite each member came through, and that a ban can also refuse, for a
+   day and in memory only, the network addresses the person is connected
+   from when the ban is made: banning someone who is not connected refuses
+   no address. Whoever gets hold of another invite from another address is
+   back in.
 2. On `--open` servers that gate does not exist. New identities are
    throttled there (three per address per hour, `--max-joins-per-hour` in
    total), which slows a flood and does not stop a patient one. An unlimited
    invite link in the wild has the same weakness until it is revoked.
 3. A UDP flood at the voice port degrades voice for everyone; the engine is
-   a single task. This is inherent to any UDP service without upstream
+   one thread. This is inherent to any UDP service without upstream
    filtering, but per-source limits would raise the bar.
 4. The server key and all messages are in the database in plain text; a
    backup is as sensitive as the server.
 5. The database is one connection behind a lock. Reading is cheap but not
    free: enough identities asking for history at once make everyone wait.
+   Requests over HTTP are counted per address (1200 at once and as many a
+   minute), which bounds one address and not many; a picture and a
+   download each ask the database.
 6. `ready` lists every member, and what changes what someone may see sends
    it again to everyone online. Fine for hundreds, not for tens of thousands.
 7. The audit log only grows: by at most one entry a second for each
@@ -1854,36 +1862,55 @@ and are smaller, or would need a change of design:
    less.
 8. The limit on new connections counts addresses. Behind a reverse proxy
    without `--trust-proxy` there is one address, the proxy's, and the limit
-   is off; the proxy has to do it. With `--trust-proxy` the server believes
+   is off, the budget for HTTP requests per address with it; the proxy has
+   to do it. With `--trust-proxy` the server believes
    the header from whoever reaches its port, so the port must be reachable
    through the proxy only.
 9. Whoever has many addresses (a /56 or /48 of IPv6 is 256 or 65 536
    networks) can hold every connection there is, each one kept alive by a
-   byte a minute. Only a limit on larger networks, or a firewall, helps.
+   byte a minute. Measured: 64 addresses at 64 connections each fill the
+   4096 there are by default. Refusing costs too: 200 addresses that
+   connect and drop as fast as they can are mostly refused, yet keep the
+   server busy at more than a core and put an honest member's requests at
+   475 ms at the 99th percentile. Only a limit on larger networks, or a
+   firewall, helps.
 10. Without `--domain` or `--public-url` the server does not know its own
     address and accepts a login signed for any. Another server can then
     pass a visitor's login on to this one and hold their session here. It
     reads what they may read, joins voice as them, and sends the frames
-    that need no signature: a name, a picture, blocks, read marks, and for
-    an admin the soundboard. It cannot write, react, delete or change the
-    server in their name, which all take the key. The server warns at
-    start.
+    that need no signature: a name, a picture, blocks, read marks, for an
+    admin the soundboard, and for the owner the server's picture and the
+    sound slots. It cannot write, react, delete or change the server
+    otherwise in their name, which all take the key. The server warns at
+    start. The changes to the server among these are written to the audit
+    log under whoever sent them, but unsigned: the entry is the server's
+    word, not the actor's, and a relayed session as above, or the server
+    itself, can make one. Making them signed actions (`act`, with a file
+    named by its hash) would end that.
 11. A member's download key is one for all files, sits in every file
     address, and lasts as long as they are connected and ten minutes more. Whoever is given one
     address, or reads it in a proxy's log, can fetch what that member can.
-    A key per file that expires would end that.
+    The web client opens a file's address, key and all, in a tab (Open
+    original, a file's link): it then sits in the browser's history and,
+    in the desktop app, the system browser's. A key per file that expires
+    would end that.
 12. Requests take turns, so everyone waits for those ahead. Measured on
-    four cores with 32 accounts asking for the largest pages of history
-    and writing as fast as their budgets allow: an honest member's request
-    took 2 ms at the median and 27 ms at the 99th percentile (1 ms idle),
-    a login 5 ms. A few hundred such accounts would be felt.
+    four cores with accounts asking for the largest pages of history as
+    fast as their budgets allow: with 50 of them an honest member's
+    request took 22 ms at the median and 44 ms at the 99th percentile,
+    with 200 of them 175 and 374 ms (a login 179 ms), and not one request
+    was refused, since the members' budgets together are more than one
+    turn can serve. A budget for the whole server, or reading outside the
+    turn, would bound that.
     What changes what people may see sends everyone everything at once,
     about 7 ms for each person online: an admin's burst of thirty such
     changes holds up chat, logins and voice signalling for a minute at 300
-    online (not voice itself). Unsent data is capped per connection, so a
-    member who reads nothing can have eight times 8 MB kept for them once
-    others have written that much; by asking alone it is about 1 MB a
-    connection. `ready` passes 8 MB,
+    online (not voice itself). Unsent data is capped per connection, but a
+    frame that goes to many is held once and counted for each, so a
+    connection that reads nothing holds about 60 kB of it, and is closed
+    after 60 seconds of taking nothing. Kept for one alone are what it
+    asked for, up to about 1 MB and one answer for every read, and
+    `ready`. `ready` passes 8 MB,
     and nobody can log in, at some 6000 members who are each in 50 groups.
 13. In the voice engine: every coming and going costs each other
     connection a track that the library never gives back, so one member
@@ -1891,8 +1918,14 @@ and are smaller, or would need a change of design:
     over about every twenty minutes; a participant who can forge source
     addresses can point their channel's media at a victim (inherent to
     ICE-lite); and every datagram is held against every connection in
-    turn. Restarting a share costs each viewer five of those tracks at
-    once, so a sharer brings that about in a few minutes. The 272 streams
+    turn. A share started again while it runs costs its viewers nothing;
+    the sharer's own connection gains a screen's lines (five) each time
+    and starts over sooner. Someone who can forge a participant's source
+    address can push that participant's stream ids that have not yet
+    authenticated off their list of 16, an RTX stream that has only
+    carried padding among them, whose retransmissions then need the MID
+    header extension to be mapped again; it cannot use up what the
+    participant may start, nor grow what the server keeps. The 272 streams
     and 256 addresses a description may name are counted for each
     description, not for the connection: over the fifty or so answers a
     connection gives before it starts over, they add up to some thousands
@@ -1902,14 +1935,29 @@ and are smaller, or would need a change of design:
     channels and conversations included, though not where or by whom. And
     whoever knows the id of a message they cannot see (having seen it
     before losing access, say) can tell that it still exists: sending one
-    with the same id is refused as a duplicate.
+    with the same id is refused as a duplicate. The audit log's `seq`
+    shows gaps where entries the reader may not see lie. Channel
+    positions are server-wide, so gaps in them hint at hidden channels.
+    `purged.since_seq` is the seq of one of the banned member's own
+    messages. For a hash it already knows, the time `/f/` takes tells
+    whether the file is still attached in a channel the asker cannot see.
+    `/api/file/{hash}` serves soundboard sounds to anyone with the hash,
+    without a key. `presence.active_at` is told to the minute and moves
+    with activity anywhere, conversations included: over many minutes,
+    two people who write to each other can be matched.
 15. A moderator's ban can delete everything the banned person ever wrote,
-    in channels the moderator cannot see as well. The quota for files can
+    in channels the moderator cannot see as well. A purge of more than
+    1000 messages goes on after the ban in batches of 1000, each in a turn
+    of its own, held in memory: a restart in the middle ends it, and the
+    moderator bans again with a purge to finish. The quota for files can
     be passed by one upload when two finish at once, and does not count
-    pictures of members (256 kB each). In the native client a moderator
-    who is shown little of a long audit log cannot page past 5000 entries
-    hidden from them in a row: it goes on from the last entry it was
-    shown, not from the `next` the server sends. Whoever presents a claim link in the very instant `--reset-owner`
+    pictures of members (256 kB each). A member's share of it is counted
+    for each member, so two members holding the same file each pay for
+    it. In the native client a moderator who is shown little of a long
+    audit log cannot page past 5000 entries hidden from them in a row: the
+    core does not read the `next` the server sends (`wire::Frame::Audit`
+    has only `entries` and `more`), and the client goes on from the last
+    entry it was shown. Whoever presents a claim link in the very instant `--reset-owner`
     replaces it is refused as the owner, but was written down as a member
     first and stays one without an invite; they held a link that would
     have made them the owner.
@@ -1924,17 +1972,22 @@ and are smaller, or would need a change of design:
     login to the connection (a TLS exporter in a new signed string, for
     clients that can read one) closes it; the Rust core checks
     certificates until then.
-18. Outside the server itself: the container and the release build take
-    whatever the base images and the package manager are that day (no
-    digests, no pinned pnpm), and releases are not signed; `SHA256SUMS`
-    lies next to what it sums, so it shows a broken download and not a
-    replaced one. The desktop app installs a package on its user's word
+18. Outside the server itself: the base images are pinned by digest and
+    pnpm by version, but the Debian packages the image installs are those
+    of the day it is built. Releases are not signed; `SHA256SUMS` lies
+    next to what it sums, so it shows a broken download and not a
+    replaced one. Build provenance is attested only while the repository
+    is public: GitHub offers no attestations to a private one without
+    Enterprise Cloud. The desktop app installs a package on its user's word
     from any server it is connected to, checked only against the hash that
     same server gave: a server someone joined can hand them a program that
     then holds their identity for every server, if they press "Update" on
     the notice that names its host. A release key the app knows, and a
     signature the server passes on, would close it. A certificate given
-    with `--tls-cert` is read once. With
+    with `--tls-cert` is read once. With `--domain`, a renewal that keeps
+    failing is only in the server's log (an error once it has failed for a
+    day, or when renewal stops); nothing tells the owner in the client,
+    and the server does not track how long the certificate has left. With
     `--domain`, the handshake by which the certificate authority checks the
     domain is answered by the ACME library, which also takes TLS 1.2 there;
     it carries a certificate made for the check and nothing else.
@@ -1942,16 +1995,20 @@ and are smaller, or would need a change of design:
     secret. They pass through the server in plain text (TLS on the way, no
     end-to-end encryption), so a server operator who changes the code can
     read and keep them; a recipient can save the file or copy the text.
-    `eph_sent` counts people whose connections were handed the message,
-    not people who saw it: web clients older than `eph`, and native clients
+    `eph_sent` counts the people who may see the channel and are
+    connected, any who blocked the author included, not people who saw it: web clients older than `eph`, and native clients
     and cores from before it, drop the frames unread.
     A recipient too slow for the sender is dropped rather than waited for
     beyond 15 seconds, and the server holds up to 1 MB per recipient before
     it waits; with 8 MB files that is a lot of bandwidth that can go to
-    waste on one who then falls behind.
+    waste on one who then falls behind. A message with files to a channel
+    where everyone online has blocked the author is ended at its first
+    piece with `nobody`; an author who sends files there often can tell
+    that from recipients who happen to leave.
 20. A poke is signed but not bound to a time: a server can pass one on
     again later. The web client rings once for an id while the page is
-    open; after a reload it would ring again.
+    open, the native client while it runs (of the last 200 ids); after a
+    reload or a new start either would ring again.
 21. Tables (see [Tables](#tables)), checked against the rules above, leave
     these open. Every relayed frame waits for the server's one turn like
     any request, so a full table adds to gap 12 (10 frames a second per
@@ -1975,7 +2032,19 @@ and are smaller, or would need a change of design:
     the native host refuses (floats, SIMD, threads, a start function): it
     runs only the module it was built with, which the native host takes.
     A call that loops holds the browser's worker for up to 3 s before the
-    page ends it, where the native host stops one after about 4 ms.
+    page ends it, where the native host stops one after its 20 million
+    units of fuel (some 8 to 25 ms); the browser counts what the imports
+    do in the same units and stops a call whose imports come to more, but
+    it cannot count instructions. Any seated player can stop a game for
+    everyone at any moment by saying a wrong state hash; every client then
+    says the games differ, as for a real difference. A game's messages are
+    signed for the server, the table's id and the module, not for the one
+    game or its channel, and every player's count starts at 1: a hostile
+    server that kept an earlier game's messages can replay them, in their
+    senders' names, at a game at the same table id with the same module,
+    later or in another channel. An honest server cannot be made to, as it
+    sets `from` itself. Closing it needs a `schatter-game-v2` seal that
+    names something the seated players make fresh for each game.
 22. The list of notifications behind the web client's bell is made of
     what reaches an open page. A reaction given while no page was open, or
     to a message of one's own that page never saw (older than its last 500
@@ -2001,10 +2070,10 @@ and are smaller, or would need a change of design:
     open. The native client shows none of it: no uploaded picture, no
     item, no cases; the core reads the frames and the program ignores
     them. There is no trading and no giving an item to someone
-    else. Earning asks only that two members are in one voice channel:
-    two idle connections of two people, or one person with two
-    identities who are both members, earn as well as a conversation
-    does, and nothing checks that anyone speaks. Time is counted in
+    else. Earning asks only that a member with the role `regular` or
+    above is in a voice channel, alone too (`NEEDS_COMPANY` is off): one
+    idle connection in an empty channel earns four cases a day, and
+    nothing checks that anyone speaks. Time is counted in
     steps of 20 seconds from who is there at both ends of a step, so up
     to 20 seconds at each end of a stay are not counted, a restart loses
     up to 40, and someone who leaves and comes back between two looks is
@@ -2032,75 +2101,130 @@ and are smaller, or would need a change of design:
     one talking to a server without it is told nothing and, keeping to
     `features`, asks for nothing.
 
-25. Found when every part was read against these rules (December 2026),
-    by reading and not by attacking. Most of it was closed then; this is
-    what stayed open.
+25. Files of ephemeral messages pass through 256 slots for the whole
+    server, two per member. Files go only to others, and a transfer that
+    moves less than 4 kB a second past its first minute is ended, but 128
+    members who send to each other at that pace hold every slot, for 15
+    minutes at a time, at a cost to each of well under a megabyte a minute.
+26. A member who may write in a channel with an access list can learn
+    whether a given member may see it: a signed message that mentions them
+    is refused if they may not, and stored, pinging them, if they may.
+27. The server looks into an MP4 sound of the soundboard (its boxes, and
+    how many frames a packet its tracks claim), but takes every other
+    sound format on its first bytes, and does not check sounds stored
+    before it learned to: what a client decodes it must still hold to its
+    own limits. A download is saved under the name it was attached as,
+    which its uploader chose: an extension that does not fit the file's
+    type is not corrected.
+28. A removal is the server's word. The Rust core applies every `deleted`
+    and `purged` a server sends, signed or not, since a server can
+    withhold a message anyway; it remembers in `Log::removed` whether each
+    was signed, but no client shows the difference, so a message the
+    server took away looks like one its author deleted. `purged` names no
+    signed action at all: the ban behind it is a signed `act` in the audit
+    log, but no client can tie the two together. The web client takes any
+    valid deletion signature as a deletion: who may delete a message is
+    decided by roles and access lists a client knows only from the server.
+29. A signature proves that the author wrote a version of a message, not
+    that it is the latest. The web client takes any edit its author signed,
+    older than the one it shows or not. The Rust core takes no older one
+    within a session, but a page of history replaces what it holds, so
+    after a reload a server can show any earlier version, the original
+    text included, as verified. Once a message was edited, the
+    time of its first writing is not checked either. Closing this needs
+    signed edit chains, or the author's client remembering its own latest
+    edit.
+30. The web client refuses a signature by a key that has a part of small
+    order, which no key made from a seed has; `proto::verify`
+    (`verify_strict`) can take such a signature, and the server lets such
+    a key log in. A member with such a key would show as forged on the web
+    and as signed in the native client, and could split a table of web and
+    native players. The server could refuse these keys at login.
+31. Smaller, by part, as the review of December 2026 left them.
 
-    In the server: the owner's `set_icon` and the sound slots are neither
-    signed nor logged, like the rest of what gap 10 names. One slow
-    recipient who stays just behind holds an ephemeral transfer to about
-    13 kB a second for everyone: a limit on that would cut off honest slow
-    links first. That a connection with 4 MB unread is sent no further
-    piece is tested by nothing. Downloads have no budget per member. Of a
-    WebP thumbnail the size its header states is read, not what its
-    picture data says. `cases_group` is still set, logged and sent and
-    decides nothing. A thread of the voice engine indexes its lists by
-    numbers it counted itself; no lint holds it to checked access.
+    In the server: one slow recipient who stays just behind holds an
+    ephemeral transfer to about 13 kB a second for everyone, and a limit on
+    that would cut off honest slow links first. That a connection with
+    4 MB unread is sent no further piece is tested by nothing. Of a WebP
+    thumbnail the size its header states is read, not what its picture
+    data says. `cases_group` is still set, logged and sent and decides
+    nothing. A thread of the voice engine indexes its lists by numbers it
+    counted itself; no lint holds it to checked access.
 
-    In the Rust core: what is kept is held to a size per member, channel
-    and message, not to a sum, so a server that fills every count with the
-    largest of each still has gigabytes kept. The time of a message's
-    first writing is not checked once it was edited. An ephemeral message
-    is passed on once by a session, and a program that connects again
-    without remembering shows it again. A channel a server lists under the
-    id of a conversation it does not list is taken as a channel.
+    In the Rust core: the signed strings of `proto` do not refuse a field
+    that holds a line break; every caller has to check its fields first,
+    as the core and the server do. A server can make a client check up to
+    1000 signatures for each frame it sends; how many in a second is
+    bounded only by how fast it sends. A channel a server lists under the
+    id of a conversation it does not list is taken as a channel. An
+    ephemeral message is remembered as taken for as long as the program
+    runs; one started again while a server could still hand it out shows
+    it again, for what is left of its signed time.
 
-    In the web client: the address of a file is still the link behind its
-    tile, so opening it in another tab or saving the link fetches what
-    was not held against the signed hash, as does a file over 64 MB and
-    everything in the file browser, whose list is the server's word. Two
-    who bear one name are told apart in the member list and above
-    messages, not in notifications, mentions, reply previews, voice or
-    pokes, and look-alike letters of different scripts are not caught. A
-    log grows with what its reader pages back through, and with what
-    arrives while they are that far back; what is kept is bounded by
-    count, not by bytes.
+    In the web client: a live message under one's own id is remembered as
+    one's own before its signature is checked (`noteMine` in
+    `server.svelte.ts`), so a forged one can be quoted back in a reaction
+    entry behind the bell. `members`, `presence`, `member_info`, `invites`
+    and `bans` frames nobody asked for are taken: they replace or add to
+    what it shows, held only to counts. The address of a file is still the
+    link behind its tile, so opening it in another tab or saving the link
+    fetches what was not held against the signed hash, as does a file over
+    64 MB and everything in the file browser, whose list is the server's
+    word. Two who bear one name are told apart in the member list, above
+    messages and in ephemeral messages, not in notifications, mentions,
+    reply previews, voice or pokes, and look-alike letters of different
+    scripts are not caught. A link is shown with its typed text, apart
+    from a host that is not ASCII, which is shown as `xn--…`: an address
+    with a user name in it (`https://bank.example@evil.example/`) is shown
+    as typed, and goes to the host after the `@`. The pages' content
+    security policy keeps `style-src 'unsafe-inline'`, pictures and media
+    from any `http:` or `https:` host and `connect-src *`, since pictures
+    and servers are anyone's, so what a server gives is checked where it
+    is used instead; a picture or sound from another host tells that host
+    the user's address when it is shown.
 
-    In the desktop app: none of what was changed there has run, for want
-    of an Electron binary where it was written: the fuses, the check of
-    who sent a message to the main process (should the page's address not
-    be set yet when the bridge asks for the version, the app's own check
-    fails on `bridge`), and that a packaged app ignores `--auto` and
-    `SCHATTER_CLIENT`. `npm run check` in `desktop/` says. The check of
-    the packed archive does nothing on Linux. Over `http://` the app
+    In the desktop app: the fuses, the refusal of remote debugging and of
+    the check switches in a packaged app are checked by
+    `node desktop/check.mjs --packaged`, which no workflow runs. The check
+    of the packed archive does nothing on Linux. Over `http://` the app
     reaches what is one's own by its address or name (private and
     link-local ranges, 100.64/10, a name without a dot or under `.local`,
     `.lan`, `.internal`, `.home.arpa`, `.fritz.box`) and nothing else,
     with no way to say "this one too": a server at home under a name of
     another kind has to be given HTTPS or one of those names. The build
-    tools carry six advisories of
-    moderate weight (`minimatch` under `electron-builder`), none in what
-    is shipped.
+    tools carry advisories, none in what is shipped: six of moderate
+    weight (`minimatch` under `electron-builder`) and one of high weight
+    (`tar` 7.5.23), on which `audit.yml` fails.
 
-    In the native client: its lockfile holds `rustls` 0.23.33,
-    `rustls-webpki` 0.103.7, `bytes` 1.10.1 and `curve25519-dalek` 5.0.0,
-    each with advisories that later versions close (four, five, one and
-    one), because nothing is to be updated there at once; the way in is
-    one crate at a time (`cargo update -p rustls --precise 0.23.46`, and
-    so on), then the checks. The parts of `e2e.sh` and `interop.sh` that
-    need a display did not run after the changes of that month, so
-    sharing, watching and uploading were not tried in the running
-    program. A screen the server takes away is known by a rule that was
-    tested alone, not through a call. The whole log is read for marks on
-    every rebuild, in the length of its text now. With more than 400
-    pictures in a log the oldest are fetched again in a circle, as
-    before; with more than 256 MB of thumbnails the oldest stay blank
-    until half of that is free again.
+    In the native client: what is sent to a server for the call (joining
+    it, its state, the screen, watching), for tables (joining, leaving, a
+    game's moves) and an ephemeral message itself are still awaited on the
+    network thread, so a server that stops reading while one of these is
+    sent holds the other servers for as long as its connection may stay
+    silent (about 70 s). A download is held in memory until its hash is
+    checked, at most two at once, each no larger than the size its message
+    signed (and 2 GB); it is not streamed to the file. Under Wayland a
+    screen share's portal dialog cannot be cancelled while it is open. On
+    X11 and Windows a shared window is read from the screen where it
+    stands, so whatever lies over it is shared too; the share menu says
+    so. A screen the server takes away is known by a rule that was tested
+    alone, not through a call. With more than 400 pictures in a log the
+    oldest are fetched again in a circle; with more than 256 MB of
+    thumbnails the oldest stay blank until half of that is free again.
+    `verify_memory.sh`, which measures this, has not run since the cache
+    was last changed. The lockfile holds no crate with an advisory that
+    the root lock has closed, but keeps `wasmi` 2.0.2 and `spin` 0.9.8,
+    which were yanked.
 
-    Around the code: `.github/workflows/ci.yml` has not run yet. No tool
-    in it asks an advisory database; the lockfiles were held against
-    RustSec's by hand once. Fuzzing is from a fixed seed. More than half
-    the kinds of frame have no case in `core/tests/hostile.rs`.
+    Around the code: the jobs `msrv`, `native-lock` and `docker` of
+    `.github/workflows/ci.yml`, and `audit.yml`, had not run when this was
+    written. The crowd fuzzer in `server/tests/protocol.rs` draws from one
+    seed unless `SCHATTER_FUZZ_SEED` names another, and CI names none;
+    `core/tests/damaged.rs` draws from a fixed seed; the libFuzzer targets
+    in `fuzz/`, `fuzz-core/` and `fuzz-markup/` are neither built nor run
+    by CI. Nineteen of the 47 kinds of frame have no case in
+    `core/tests/hostile.rs` (among them `eph_piece`, `eph_end`, `files`,
+    `file_ticket`, `presence` and `acl`).
 
 ## Encryption
 
