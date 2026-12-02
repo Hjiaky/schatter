@@ -838,6 +838,7 @@ impl Game {
             self.hold_btn
         };
         if dir == 0
+            || self.time_left() <= 0
             || self.world.phase != PLAY
             || self.world.team != self.me
             || self.act_turn == self.world.turn + 1
