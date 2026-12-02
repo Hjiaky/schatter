@@ -100,7 +100,7 @@ depot the first time it is broken into.
 | Echo | Terrainhörer: marks the nearest support within 8 U and one more of the same segment; the team's blasts take half as much again from them until the next round ends, and the team sees where the segment would land |
 | Baukerl | Schrottsteg: a walkway of up to 5 U from solid ground within 4 U; strength 40, gone when the next round ends |
 
-**Items** are the team's. Each team starts with 1, 2 or 3 charges per item and skill for team sizes of up to 2, 5 or 8. The two special bombs each start with one charge:
+**Items** are the team's. Each team starts with 1, 2 or 3 charges per item and skill for team sizes of up to 2, 5 or 8. The two special bombs, the drone and the airstrike each start with one charge:
 
 | | |
 |---|---|
@@ -123,6 +123,8 @@ depot the first time it is broken into.
 | Zeitzünderladung | bounces and bursts after two seconds |
 | Rostmine | arms on impact and bursts when an enemy comes within 1 U |
 | Fallsegel | slows the next fall and prevents landing damage |
+| Lenkdrohne | flies to two fixed waypoints, where the player can change heading or detonate it. It also explodes on impact or when its flight limit runs out |
+| Schrottregen | drops three staggered charges into the marked columns, with terrain blocking the hits |
 
 **Crates** come to the steel pedestals from round 2: one every second
 round for teams of up to two, two every second round up to five, two a
@@ -198,6 +200,7 @@ seat whose turn it is not, or that cannot be done, changes nothing.
 | 5 end | turn: 3 |
 | 6 settled | turns played (u16), the hash after them (u64): 11 |
 | 7 size | machines a team (u8), from the first seat before it is ready: 2 |
+| 8 guide | turn (u16), the waiting drone waypoint's simulation tick (u8), angle (u16): 6 |
 
 ## Cost
 

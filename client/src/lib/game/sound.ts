@@ -25,6 +25,8 @@ const KIND_NUMBER: Record<SoundKind, number> = {
   cascade: 5,
   'fuse-chime': 6,
   'heavy-blast': 7,
+  'drone-motor': 8,
+  flyover: 9,
 };
 
 /** A small fixed generator: the same sounds on every run. From -1 to 1. */
@@ -127,6 +129,25 @@ export function make(kind: SoundKind, v: number): Float32Array {
         { hz: 659.25, amp: 0.18, decay: 0.047 },
         { hz: 783.99, amp: 0.13, decay: 0.042 },
       ]);
+    case 'drone-motor': {
+      const out = rings(0.24, pitch, [
+        { hz: 168, amp: 0.30, decay: 0.058 },
+        { hz: 501, amp: 0.17, decay: 0.038 },
+        { hz: 841, amp: 0.12, decay: 0.032 },
+      ]);
+      for (let i = 0; i < out.length; i++) out[i] *= 0.75 + 0.25 * Math.cos(i * 2 * Math.PI * 46 / RATE);
+      return out;
+    }
+    case 'flyover': {
+      const out = new Float32Array(Math.floor(RATE * 0.30));
+      for (let i = 0; i < out.length; i++) {
+        const t = i / RATE;
+        const envelope = Math.min(t / 0.035, 1) * Math.exp(-t / 0.060);
+        out[i] = 0.48 * envelope * Math.sin(2 * Math.PI * pitch * t * (690 - 760 * t));
+      }
+      burst(out, next, 0.19, 0.042, 0.31);
+      return out;
+    }
     case 'heavy-blast': {
       const out = rings(0.30, pitch, [
         { hz: 54, amp: 0.47, decay: 0.069 },
