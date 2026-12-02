@@ -1607,7 +1607,7 @@ impl App {
     }
 
     /// Whose time in voice counts towards a case right now: cases are on,
-    /// the member is in the group that earns them, and in a voice channel
+    /// the member has the role that earns them, and is in a voice channel
     /// in the company [`crate::cases::counting`] asks for. All of it as
     /// the database and the server's own list of who is in voice say it
     /// now; a client says nothing about it.

@@ -143,8 +143,9 @@ client                                   server
   (`dm_open`), the sounds their role may play (`soundboard`), the key that
   goes into the address of every file they fetch (`file_key`), for
   admins, how much room the files take and how much there is (`storage`),
-  and what they have of cases (`cases`) with the group that earns them
-  (`cases_group`; see [Cards and cases](#cards-and-cases)).
+  and what they have of cases (`cases`) with the group that once earned
+  them and decides nothing now (`cases_group`; see
+  [Cards and cases](#cards-and-cases)).
 - `challenge.sig` is the server's signature over
   `schatter-server-v1\n{Nc}\n{Ns}`. The client verifies it and pins the server
   id for that address (trust on first use); a changed id is refused.
@@ -806,9 +807,13 @@ It holds the server to what the server holds clients to:
    engine fail on what it is fed, that ends the call, which can be joined
    again, and nothing else.
 2. **Everything has an end.** A frame is at most 16 MB, a session
-   description 512 kB, a connection 512 tracks; the queues between the
+   description 512 kB, a connection 512 tracks and 64 addresses that the
+   server names for its end of it, over all its descriptions (the engine
+   keeps each for as long as the connection lasts; a server names its
+   own, the same every time); the queues between the
    core and its user are bounded, and media that finds one full is dropped.
-   What a server says in an error is quoted in a few hundred bytes.
+   What a server says in an error is quoted in a few hundred bytes, and
+   what it says of itself is cut: its name and version to 512 bytes.
 3. **Nothing waits for ever.** Connecting, each step of the handshake and
    every write have a time; a server that says nothing for 70 seconds (it
    pings every 25) is left.
@@ -1018,6 +1023,9 @@ versions the server does not (`native/README.md`). It runs on Linux
 - **Sounds of the soundboard** (`sounds.rs`) are anyone's files: at most
   5 MB read and 30 s kept, decoded (symphonia; Opus by libopus) to mono at
   48 kHz inside a guard that turns a decoder's panic into "not a sound".
+  A file that says one of its packets holds more than 65 536 frames gets
+  no decoder: one is made with room for the largest packet, and an
+  allocation that fails ends the program, guard or not.
   The 16 played last are kept decoded.
 - **The desktop** (`desktop.rs`). Notifications go over D-Bus from a
   thread of their own, at most 4 waiting; another thread listens for a
@@ -1092,7 +1100,8 @@ versions the server does not (`native/README.md`). It runs on Linux
 - **What is kept.** `identity.json` (the web client's format, readable by
   its owner only); `server.json`: the servers in the rail and the key of
   every server that was reached (64 at most), under one spelling of its
-  address — if that file cannot be read, no server is taken on trust;
+  address — if that file cannot be read, no server is taken on trust,
+  and what would be too large to read back (256 kB) is not written;
   `settings.json`, held to its ranges when read; `voice.json`; one's own
   sounds and picture.
 
@@ -1312,7 +1321,9 @@ What the rules above amount to today:
   the server, 4096 bytes in a frame; base64 is checked for length before
   it is decoded and taken in its one spelling only. Every `table_join` and
   `table_send` asks the database whether the member may still see the
-  channel and is not timed out; whoever cannot is taken off and told. When
+  channel and is not timed out. Whoever may no longer see it is taken off
+  and told; whoever is timed out is refused (`timed_out`) and keeps the
+  seat: they may watch, as they may read, and not take part. When
   what someone may see changes (the resync), when they are removed, when
   the channel is deleted or the connection that sits closes, they are taken
   off at once. A member's table frames have a budget of their own (`tables`:
@@ -1662,7 +1673,11 @@ and are smaller, or would need a change of design:
     In the Rust core: what is kept is held to a size per member, channel
     and message, not to a sum, so a server that fills every count with the
     largest of each still has gigabytes kept. The time of a message's
-    first writing is not checked once it was edited. An ephemeral message
+    first writing is not checked once it was edited. A server knows the
+    password of a voice connection (it is in the description) and can
+    have the engine note an address for every port it sends a
+    connectivity check from; the 64 addresses count what it names, not
+    those. An ephemeral message
     is passed on once by a session, and a program that connects again
     without remembering shows it again. A channel a server lists under the
     id of a conversation it does not list is taken as a channel.
@@ -1709,8 +1724,8 @@ and are smaller, or would need a change of design:
     before; with more than 256 MB of thumbnails the oldest stay blank
     until half of that is free again.
 
-    Around the code: `.github/workflows/ci.yml` has not run yet. No tool
-    in it asks an advisory database; the lockfiles were held against
+    Around the code: no tool in `.github/workflows/ci.yml` asks an
+    advisory database; the lockfiles were held against
     RustSec's by hand once. Fuzzing is from a fixed seed. More than half
     the kinds of frame have no case in `core/tests/hostile.rs`.
 
