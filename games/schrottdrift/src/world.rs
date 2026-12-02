@@ -89,6 +89,11 @@ pub const P_SHARD: u8 = 7;
 pub const P_RESIN: u8 = 8;
 pub const P_FOG: u8 = 9;
 pub const P_BUOY: u8 = 10;
+pub const P_BANANA: u8 = 11;
+pub const P_BANANA_CHARGE: u8 = 12;
+pub const P_BANANA_SHARD: u8 = 13;
+pub const P_RELIC: u8 = 14;
+pub const RELIC_FUSE: u16 = 188; // 3 seconds, rounded to the nearest 16 ms tick.
 
 // Commands.
 pub const C_WALK: u8 = 2;
@@ -109,6 +114,9 @@ pub const SND_HIT: usize = 0;
 pub const SND_THUD: usize = 1;
 pub const SND_DROP: usize = 2;
 pub const SND_SHOT: usize = 3;
+pub const SND_CASCADE: usize = 4;
+pub const SND_CHIME: usize = 5;
+pub const SND_HEAVY: usize = 6;
 
 #[derive(Clone, Copy)]
 pub struct Fighter {
@@ -287,6 +295,28 @@ const B_SHARD: Blast = Blast {
     knock: ups(30),
 };
 
+const B_BANANA: Blast = Blast {
+    area: 24,
+    radius: 2 * U,
+    crater: 10,
+    direct: 28,
+    knock: ups(55),
+};
+const B_BANANA_CHARGE: Blast = Blast {
+    area: 15,
+    radius: U * 3 / 2,
+    crater: 7,
+    direct: 16,
+    knock: ups(35),
+};
+const B_RELIC: Blast = Blast {
+    area: 75,
+    radius: 4 * U,
+    crater: 22,
+    direct: 75,
+    knock: ups(135),
+};
+
 /// Every field is valid as zeros: the arena lies in memory that starts so,
 /// and is never built anywhere else.
 pub struct World {
@@ -341,7 +371,7 @@ pub struct World {
     pub outcome: u8,
     // Below: what the window shows and hears. None of it is hashed.
     pub fx: [Fx; MAX_FX],
-    pub snd: [i32; 4],
+    pub snd: [i32; 7],
     /// The turn just ended and its hash, until the game took it.
     pub settled: bool,
     pub settled_hash: u64,
@@ -1201,6 +1231,34 @@ impl World {
             P_DRILL => self.explode(p.x, p.y, &B_DRILL, hit, p.team),
             P_IMPULSE => self.explode(p.x, p.y, &B_IMPULSE, hit, p.team),
             P_SPLITTER | P_SHARD => self.explode(p.x, p.y, &B_SHARD, hit, p.team),
+            P_BANANA | P_BANANA_CHARGE => {
+                let (blast, kind, spreads): (&Blast, u8, &[i32]) = if p.kind == P_BANANA {
+                    (&B_BANANA, P_BANANA_CHARGE, &[-58, 0, 58])
+                } else {
+                    (&B_BANANA_CHARGE, P_BANANA_SHARD, &[-30, 30])
+                };
+                self.explode(p.x, p.y, blast, hit, p.team);
+                for &spread in spreads {
+                    if let Some(slot) = self.projs.iter_mut().find(|q| !q.on) {
+                        *slot = Proj {
+                            kind,
+                            vx: p.vx / 3 + ups(spread.abs()) * spread.signum(),
+                            vy: -ups(if spread == 0 { 105 } else { 77 }),
+                            age: 0,
+                            ..p
+                        };
+                    }
+                }
+                self.sound(SND_CASCADE, if p.kind == P_BANANA { 900 } else { 650 });
+            }
+            P_BANANA_SHARD => {
+                self.explode(p.x, p.y, &B_SHARD, hit, p.team);
+                self.sound(SND_CASCADE, 340);
+            }
+            P_RELIC => {
+                self.explode(p.x, p.y, &B_RELIC, hit, p.team);
+                self.sound(SND_HEAVY, 1000);
+            }
             P_MAGNET => {
                 for i in 0..usize::from(self.nf).min(MAXF) {
                     let f = self.fighters[i];
@@ -1248,7 +1306,24 @@ impl World {
                 self.step_drill(k);
                 continue;
             }
-            match self.fly(&mut p) {
+            let flight = self.fly(&mut p);
+            if p.kind == P_RELIC && !matches!(flight, Flight::Gone) {
+                if p.age >= RELIC_FUSE {
+                    self.projs[k].on = false;
+                    self.burst(p, NONE);
+                    continue;
+                }
+                if p.age == 1 || p.age == 63 || p.age == 125 {
+                    self.sound(SND_CHIME, 550 + i32::from(p.age) * 2);
+                }
+                if matches!(flight, Flight::Ground | Flight::Fighter(_)) {
+                    p.vx = -p.vx / 3;
+                    p.vy = -(p.vy.abs() / 2);
+                    self.projs[k] = p;
+                    continue;
+                }
+            }
+            match flight {
                 Flight::On => self.projs[k] = p,
                 Flight::Gone => self.projs[k].on = false,
                 Flight::Fighter(i) => {
@@ -1836,6 +1911,14 @@ impl World {
                         self.launch(fi, P_SPLITTER, angle, power);
                         true
                     }
+                    BANANA => {
+                        self.launch(fi, P_BANANA, angle, power);
+                        true
+                    }
+                    RELIC => {
+                        self.launch(fi, P_RELIC, angle, power);
+                        true
+                    }
                     HARZ => {
                         self.launch(fi, P_RESIN, angle, power);
                         true
@@ -2265,7 +2348,8 @@ impl World {
             }
             for (slot, fam) in self.loot.iter_mut().zip(order) {
                 let at = &mut self.fam_at[usize::from(fam)];
-                *slot = FAMILY[usize::from(fam)][usize::from(*at % 4)];
+                let family = FAMILY[usize::from(fam)];
+                *slot = family[usize::from(*at) % family.len()];
                 *at = at.wrapping_add(1);
             }
             self.loot_at = 0;
@@ -2399,6 +2483,8 @@ impl World {
         let charges = self.class() + 1;
         for (t, start) in starts.iter().enumerate().take(usize::from(teams)) {
             self.starts[t] = *start;
+            self.inv[t][usize::from(BANANA)] = 1;
+            self.inv[t][usize::from(RELIC)] = 1;
             for item in *start {
                 if let Some(n) = self.inv[t].get_mut(usize::from(item)) {
                     *n = charges;

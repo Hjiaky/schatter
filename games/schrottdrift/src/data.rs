@@ -65,7 +65,7 @@ pub const ROLE: [(&str, &str); MODELS] = [
 ];
 
 /// Items. The first three are what a team starts with two of.
-pub const ITEMS: usize = 12;
+pub const ITEMS: usize = 14;
 pub const STARTERS: usize = 3;
 pub const BOHR: u8 = 0;
 pub const SCHAUM: u8 = 1;
@@ -79,6 +79,8 @@ pub const HARZ: u8 = 8;
 pub const NEBEL: u8 = 9;
 pub const BOJE: u8 = 10;
 pub const SPULE: u8 = 11;
+pub const BANANA: u8 = 12;
+pub const RELIC: u8 = 13;
 
 pub const ITEM_NAME: [&str; ITEMS] = [
     "Bohrladung",
@@ -93,6 +95,8 @@ pub const ITEM_NAME: [&str; ITEMS] = [
     "Störnebel",
     "Ortungsboje",
     "Lichtbogenspule",
+    "Schrottbanane",
+    "Heilige Nietengranate",
 ];
 
 pub const ITEM_HELP: [(&str, &str); ITEMS] = [
@@ -144,6 +148,14 @@ pub const ITEM_HELP: [(&str, &str); ITEMS] = [
         "A straight arc up to 5 U: 25 damage, 10 to the next enemy",
         "Gerader Lichtbogen bis 5 U: 25 Schaden, 10 auf den nächsten Gegner",
     ),
+    (
+        "Bursts on impact; three charges scatter and split again",
+        "Explodiert beim Einschlag. Drei Ladungen fliegen auseinander und splittern erneut",
+    ),
+    (
+        "Bounces, chimes, then blasts a wide area after three seconds",
+        "Prallt ab, läutet und explodiert nach drei Sekunden mit großem Radius",
+    ),
 ];
 
 /// How an action is aimed.
@@ -168,6 +180,8 @@ pub const ITEM_AIM: [u8; ITEMS] = [
     AIM_BALLISTIC,
     AIM_BALLISTIC,
     AIM_LINE,
+    AIM_BALLISTIC,
+    AIM_BALLISTIC,
 ];
 
 pub const ABILITY_AIM: [u8; MODELS] = [
@@ -183,10 +197,10 @@ pub const ABILITY_AIM: [u8; MODELS] = [
 
 /// The families a block of three crates has one of each of: attack,
 /// position, support.
-pub const FAMILY: [[u8; 4]; 3] = [
-    [BOHR, IMPULS, SPLITTER, SPULE],
-    [SCHAUM, MAGNET, WINDE, HARZ],
-    [REPARATUR, SCHIRM, NEBEL, BOJE],
+pub const FAMILY: [&[u8]; 3] = [
+    &[BOHR, IMPULS, SPLITTER, SPULE, BANANA, RELIC],
+    &[SCHAUM, MAGNET, WINDE, HARZ],
+    &[REPARATUR, SCHIRM, NEBEL, BOJE],
 ];
 
 /// An action as a command names it: 0 the standard shot, 1 the machine's
@@ -215,7 +229,7 @@ pub fn ends_turn(act: u8, model: u8) -> bool {
     match act {
         ACT_SHOT => true,
         ACT_ABILITY => matches!(model, LOTSE | PULS),
-        _ => matches!(act - ACT_ITEM, BOHR | IMPULS | MAGNET | SPLITTER | HARZ | SPULE),
+        _ => matches!(act - ACT_ITEM, BOHR | IMPULS | MAGNET | SPLITTER | HARZ | SPULE | BANANA | RELIC),
     }
 }
 

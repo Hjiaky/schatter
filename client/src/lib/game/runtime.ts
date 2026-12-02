@@ -75,7 +75,7 @@ export const LANGUAGES = ['en', 'de'] as const;
 export const KEY = { ENTER: 13, ESCAPE: 27, SPACE: 32, LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40 } as const;
 
 /** The sounds a game may name (`native/crates/game/src/sound.rs`). */
-export const SOUND_KINDS = ['ball', 'cushion', 'pocket', 'cue'] as const;
+export const SOUND_KINDS = ['ball', 'cushion', 'pocket', 'cue', 'cascade', 'fuse-chime', 'heavy-blast'] as const;
 export type SoundKind = (typeof SOUND_KINDS)[number];
 
 export interface Sound {
