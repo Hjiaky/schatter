@@ -347,14 +347,20 @@ async fn read_chunked<S: AsyncRead + Unpin>(
         if body.len().saturating_add(size) > max_body {
             return Err(protocol("a body larger than was asked for"));
         }
-        if !fill(io, &mut pending, size + 2).await.map_err(net)? {
+        // The chunk and the line break after it. No number a server
+        // names is added to without looking: a limit near the largest
+        // number there is would let this one run over.
+        let Some(with_end) = size.checked_add(2) else {
+            return Err(protocol("a body larger than was asked for"));
+        };
+        if !fill(io, &mut pending, with_end).await.map_err(net)? {
             return Err(protocol("a body shorter than it said"));
         }
         body.extend_from_slice(&pending[..size]);
-        if &pending[size..size + 2] != b"\r\n" {
+        if &pending[size..with_end] != b"\r\n" {
             return Err(protocol("a chunk that does not end"));
         }
-        pending.drain(..size + 2);
+        pending.drain(..with_end);
     }
 }
 

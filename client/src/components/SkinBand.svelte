@@ -21,7 +21,7 @@
   const rank = $derived(TIERS.indexOf(tier));
   // Metal is one colour, and nothing is laid over it but the gloss.
   const metal = $derived(skinOf(seed, tier).finish === 'liquid metal');
-  const picture = $derived(`url(${JSON.stringify(skinPicture(seed, tier, heat))})`);
+  const picture = $derived(`url(${JSON.stringify(skinPicture(seed, tier, heat, still))})`);
   const moving = $derived(!still && !app.settings.data.lessMotion);
 
   let el = $state<HTMLElement>();

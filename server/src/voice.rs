@@ -400,6 +400,50 @@ const MAX_STREAMS: usize = 2048;
 /// keeps for those is let go of, oldest first, past this many.
 const ON_TRIAL: usize = 16;
 
+/// Bytes of media one RTP packet may carry and still be passed on. A sender
+/// keeps a packet within what a path carries, about 1200 bytes; nothing
+/// honest comes near this. A larger one is not passed on: every receiver's
+/// connection writes it into a buffer of fixed size behind a header that is
+/// longer on the way out than it was on the way in, and one that did not fit
+/// there would end the receivers' connections, not the sender's.
+const MAX_RTP_PAYLOAD: usize = 1400;
+
+/// Streams (SSRCs) and candidates one description of a client may name.
+/// Chrome names a stream only where it sends: one for a microphone, three
+/// for a screen with sound. Firefox names one in every section, also where
+/// it only receives, and a connection has up to [`MAX_LINES`] sections; so
+/// the bound is two for each of them and a few more, not the handful one
+/// browser would need. A candidate is an address the client has, and a
+/// computer with many networks has many. Every stream named is kept and
+/// looked at on each step of the connection, without having sent a packet
+/// and so without counting against [`MAX_STREAMS`]; an answer of the size
+/// the server accepts could name thousands.
+const MAX_SDP_STREAMS: usize = 2 * MAX_LINES + 16;
+const MAX_SDP_CANDIDATES: usize = 256;
+
+/// Whether a client's description names no more streams and candidates
+/// than a client has ([`MAX_SDP_STREAMS`], [`MAX_SDP_CANDIDATES`]). Counted
+/// on the text, before it is parsed: each spelling counts as its own, so
+/// what the parser would take as one can only count as more here.
+fn modest(sdp: &str) -> bool {
+    let mut streams = std::collections::HashSet::new();
+    let mut candidates = std::collections::HashSet::new();
+    for line in sdp.split(['\r', '\n']) {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("a=ssrc:") {
+            streams.insert(rest.split_whitespace().next().unwrap_or(""));
+        } else if let Some(rest) = line.strip_prefix("a=ssrc-group:") {
+            streams.extend(rest.split_whitespace().skip(1));
+        } else if line.starts_with("a=candidate:") {
+            candidates.insert(line);
+        }
+        if streams.len() > MAX_SDP_STREAMS || candidates.len() > MAX_SDP_CANDIDATES {
+            return false;
+        }
+    }
+    true
+}
+
 /// Runs a step on one connection. Whatever a participant sends is parsed
 /// by a great deal of code, here and in the libraries, and with overflow
 /// checks on, a number that runs over is a panic. Should one be reached,
@@ -942,6 +986,7 @@ impl Engine {
         offer: &str,
     ) -> Result<String> {
         // Parse first: a request that is not even SDP should cost nothing.
+        anyhow::ensure!(modest(offer), "an offer that names too much");
         let offer = SdpOffer::from_sdp_string(offer).context("parsing offer")?;
         let mut rtc = Rtc::builder()
             .set_dtls_cert(self.dtls_cert.clone())
@@ -1469,7 +1514,8 @@ impl Peer {
                     RtcEvent::RtpPacket(packet) => {
                         // Only what passed authentication gets here.
                         self.heard = true;
-                        if let Some((kind, params)) = self.classify(&packet)
+                        if packet.payload.len() <= MAX_RTP_PAYLOAD
+                            && let Some((kind, params)) = self.classify(&packet)
                             && self.budgets[kind.index()].allow(
                                 packet.payload.len().saturating_add(PACKET_OVERHEAD),
                                 packet.timestamp,
@@ -1726,8 +1772,10 @@ impl Peer {
         let Some((pending, _)) = self.pending.take() else {
             return (Vec::new(), false);
         };
-        let result = SdpAnswer::from_sdp_string(sdp)
-            .map_err(|e| e.to_string())
+        let result = modest(sdp)
+            .then_some(sdp)
+            .ok_or_else(|| "an answer that names too much".to_owned())
+            .and_then(|sdp| SdpAnswer::from_sdp_string(sdp).map_err(|e| e.to_string()))
             .and_then(|answer| {
                 self.rtc
                     .sdp_api()
@@ -1966,6 +2014,48 @@ mod tests {
         assert!(answer.contains("a=ice-lite"));
         assert!(answer.contains("opus"));
         assert_eq!(engine.peers.len(), 1);
+    }
+
+    /// A description names the streams and addresses a client has, a
+    /// handful. One that names more is not parsed: each stream named would
+    /// be kept and looked at on every step of the connection, without ever
+    /// having sent a packet.
+    #[tokio::test]
+    async fn a_description_that_names_too_much_is_refused() {
+        assert!(modest(OFFER));
+        let named = |line: &dyn Fn(usize) -> String, n: usize| {
+            let mut sdp = OFFER.to_owned();
+            for i in 0..n {
+                sdp.push_str(&line(i));
+            }
+            sdp
+        };
+        let stream = |i: usize| format!("a=ssrc:{} cname:x\r\n", 5000 + i);
+        let group = |i: usize| format!("a=ssrc-group:FID {} {}\r\n", 7000 + 2 * i, 7001 + 2 * i);
+        let candidate = |i: usize| {
+            format!(
+                "a=candidate:{i} 1 udp 1 192.0.2.1 {} typ host\r\n",
+                1024 + i
+            )
+        };
+        // The same line again and again names nothing more.
+        assert!(modest(&named(&|_| stream(0), 5000)));
+        assert!(modest(&named(&|_| candidate(0), 5000)));
+        assert!(modest(&named(&stream, 8)));
+        // Firefox names a stream in every section, also where it only
+        // receives: a call with all its sections is still taken.
+        assert!(modest(&named(&stream, 2 * MAX_LINES)));
+        assert!(!modest(&named(&stream, MAX_SDP_STREAMS + 1)));
+        assert!(!modest(&named(&group, MAX_SDP_STREAMS / 2 + 1)));
+        assert!(!modest(&named(&candidate, MAX_SDP_CANDIDATES + 1)));
+        // Bare line feeds and carriage returns end a line as well.
+        assert!(!modest(&named(&stream, 400).replace("\r\n", "\n")));
+        assert!(!modest(&named(&stream, 400).replace("\r\n", "\r")));
+
+        let mut engine = engine().await;
+        let greedy = named(&stream, 4000);
+        assert!(engine.join(1, "u".into(), "c".into(), &greedy).is_err());
+        assert!(engine.peers.is_empty());
     }
 
     /// Whatever a client sends as SDP, the engine must reject or accept it,

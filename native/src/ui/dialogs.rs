@@ -2730,7 +2730,10 @@ impl Client {
                     col()
                         .grow(1.0)
                         .min_w(0.0)
-                        .child(parts::words(cut(&e.name, 120), th.text).truncate())
+                        .child(
+                            parts::words(cut(&crate::fetch::safe_name(&e.name), 120), th.text)
+                                .truncate(),
+                        )
                         .child(parts::hint(
                             format!(
                                 "{} · {} · {}",

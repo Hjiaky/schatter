@@ -173,6 +173,26 @@ signed as `schatter-msg-v2\n{server_id}\n{channel_id}\n{msg_id}\n{ts}\n{meta}\n{
 and stored and passed on byte for byte, so no rules for canonical JSON are
 needed.
 
+Every signed string is lines, and only the field that comes last, the text,
+may hold a line break. That holds on both sides. Whoever signs refuses a line
+break in any field before the text, and the server takes none there (a
+carriage return counts: to a JSON parser it is white space in `meta`, to
+whoever checks it is a line break). Whoever checks a signature holds what a
+server handed over to the same (`one_line` in `proto/`, `signedText` in the
+web client) before the signature counts, and the web client also holds each
+number to a whole number, since nothing says what type a field arrives as.
+Without the second half a server could move the first lines of a text into
+`meta`, or into the id and the time: the bytes that were signed stay the
+same and say something else.
+
+A message is shown in the channel it was signed for and no other: a page of
+history holds only messages of the channel it was asked for. A conversation
+is known by the id its two people give it (`dm_channel_id`); one that a
+server lists under another id is not taken, so a channel cannot be shown as a
+conversation. A notification shows a text under its author's name before
+anyone has opened the channel, so nothing is announced that its author did
+not sign.
+
 The same holds for what happens to a message afterwards. An edit is signed by
 the author (`schatter-edit-v1`, same fields) and replaces text and signature;
 the earlier text is not kept. A deletion is signed by whoever deletes
@@ -249,12 +269,19 @@ sender                     server                          everyone here now
   The sending connection is answered with `eph_sent`: how many other people
   it reached, and whether its files are awaited. Whoever connects later gets
   nothing; the same id sent again is passed on again, since there is nothing
-  it could be a duplicate of.
-- Files follow in pieces of at most 192 kB, at most 8 MB in all, in order.
+  it could be a duplicate of. A recipient shows a message once all the same
+  (by author and id, for as long as it would count as of now), and for no
+  longer than until then: the server holds the signed message meanwhile and
+  could hand it out again.
+- Files follow in pieces of 192 kB (the last of a file as short as it
+  is: in pieces of a byte, a small file would be a frame to everyone for
+  every byte), at most 8 MB in all, in order.
   The server hashes each file as it passes and passes on each piece to those
   of the recipients who still may see the channel; the next piece waits for
   `eph_ack`, which comes once every recipient has less than 1 MB unread, or
-  after 15 seconds, when those still behind are left out (`eph_end`
+  after 15 seconds, when those still behind are left out; a connection
+  with 4 MB unread, half of what ends one, is sent no further piece of
+  any transfer, however many senders there are (`eph_end`
   `behind`). A transfer ends with its sender's connection, with a cancel
   (`eph_cancel`), after 30 seconds without a piece, after 15 minutes, when
   the bytes are not those signed, and when nobody is left to receive it. In
@@ -490,14 +517,16 @@ server → cases {cases, add?, drop?, gained?, by?}
   is the client's alone (`client/src/lib/skin.ts`); no name of a tier is
   in the database, in a frame or in the server. What everyone is told of
   a worn item is `skin {tier, seed, heat}`, without the id.
-- **Who earns.** The members of one group, which the owner names
-  (`cases_group` in `ready`, meta `cases_group`); no group, nobody. A
-  group that is deleted takes the setting along. Separately the owner
+- **Who earns.** Whoever has the role `regular` or a higher one; a
+  moderator gives and takes that role (see [Roles](#roles)). Before the
+  role there was a group the owner named (`cases_group` in `ready`, meta
+  `cases_group`): it is still set, sent and logged, and decides nothing.
+  A group that is deleted takes the setting along. Separately the owner
   switches cases off and on: `features` lists `cases` while they are on
   and `cases_switch` always, so a client learns of the switch from the
   `server` frame, as with tables. Off, nothing is earned, opened or
   given; what people hold and wear stays, and they still choose what to
-  wear and what to throw away. A new server has cases on and no group.
+  wear and what to throw away. A new server has cases on.
 - **Earning** is counted by the server and by nothing else (`cases.rs`,
   `App::cases_tick`): every 20 seconds it looks who is in which voice
   channel, and whoever counted at the last look and still does is
@@ -521,7 +550,9 @@ server → cases {cases, add?, drop?, gained?, by?}
   (`getrandom`), with the uneven end of the range thrown again. The
   request has no fields, and whatever else a client puts in it is not
   read. Without a case: `no_case`. Holding 640 items: `full`, and the
-  case stays closed, until an item is thrown away. The connection that
+  case stays closed, until an item is thrown away. Every refusal of it
+  names the request (`ref: "case_open"`), so that the one who asked can
+  tell it from an error about something else. The connection that
   asked is sent `case_opened` with the item, which is its answer and
   changes nothing held; the `cases` frame after it, with the same item
   as `add`, is what puts it with the others, on that device as on the
@@ -781,8 +812,12 @@ It holds the server to what the server holds clients to:
 3. **Nothing waits for ever.** Connecting, each step of the handshake and
    every write have a time; a server that says nothing for 70 seconds (it
    pings every 25) is left.
-4. **What would break a signature is not sent.** A line break in a field
-   that is signed as one line is refused here, before it is signed.
+4. **What would break a signature is not sent, and not believed.** A line
+   break in a field that is signed as one line is refused here before it is
+   signed, and a signature over a field that arrives with one does not
+   count. A conversation under an id that is not its own is not passed on.
+   An ephemeral message is passed on once by a session; a program that
+   connects again has to remember for itself what it showed.
 5. **Each of these is tested by breaking it**: against a server that lies,
    stalls, floods and forges (`core/tests/hostile.rs`), with 150 000
    damaged frames and 1500 damaged session descriptions from a fixed seed
@@ -946,7 +981,9 @@ versions the server does not (`native/README.md`). It runs on Linux
 - **Screens.** Video is H.264 only, both ways, with OpenH264: the client
   says so when it joins, and the server tells whoever shares in another
   codec to change (`screen_codecs`). Up to four screens are watched at
-  once; each has a decoder thread of its own; frames it cannot keep up
+  once; each has a decoder thread of its own, counted for as long as it
+  runs and gone with its track, so that screens which come and go start
+  no more of them; frames it cannot keep up
   with are dropped before it, and a frame that does not decode asks the
   sharer for a whole picture, once a second at most. Before OpenH264 sees
   a frame, its NAL units are checked and a stream that announces a picture
@@ -967,8 +1004,15 @@ versions the server does not (`native/README.md`). It runs on Linux
   file named in a message is checked against the SHA-256 its author signed
   before it is shown or saved. A picture is decoded off the window's
   thread, no larger than 8192 pixels a side and 256 MB while decoding, and
-  made no larger than it is drawn; the window keeps 400 at most. Uploads
-  go in pieces against a ticket, two at a time and 64 at most, and resume
+  made no larger than it is drawn; only PNG, JPEG, GIF and WebP reach a
+  decoder, whatever else the library could read. The window keeps 400 at
+  most and 256 MB of them: past that, whole pictures go first and are
+  fetched again when opened, then the oldest thumbnails, which stay
+  blank; avatars are not let go for room. A file's name is shown as it
+  would be saved, with nothing in it that turns its ending around.
+  Uploads go in pieces against a ticket, which is taken once for each
+  part and only from the server the upload goes to, two at a time and 64
+  at most, and resume
   where the server says they stopped; a photo loses where it was taken
   (JPEG APP1/APP13 but its orientation, PNG text) if the setting says so.
 - **Sounds of the soundboard** (`sounds.rs`) are anyone's files: at most
@@ -1093,10 +1137,21 @@ It holds to the rules of the core, with these ends of its own:
 
 ## Roles
 
-`owner` > `admin` > `mod` > `member`, and one rule for all of them: whoever
-acts on a person by their role acts only on someone below them.
+`owner` > `admin` > `mod` > `regular` > `member`, and one rule for all of
+them: whoever acts on a person by their role acts only on someone below
+them.
 
-- A **moderator** times people out, kicks and bans them, lifts bans, mutes
+- A **member** is whoever joined: a guest, as the web client lists them,
+  folded away at the end of its member list.
+- A **regular** ("Mitglied") is a member someone vouched for. The role
+  gives no authority; it is what earns cases (see
+  [Cards and cases](#cards-and-cases)). The feature `regular` says that a
+  server has it. A client that reads roles strictly has to read one it
+  does not know as the lowest: the Rust core from before this role could
+  not read a `ready` that named it.
+
+- A **moderator** makes members regulars and regulars members again,
+  times people out, kicks and bans them, lifts bans, mutes
   and disconnects them in voice, lists and revokes invites, and reads the
   audit log as far as it is about people or about channels the moderator can
   see. By default moderators also delete other people's messages, sort and
@@ -1108,7 +1163,8 @@ acts on a person by their role acts only on someone below them.
 - The **owner** also renames the server, sets its picture, decides whether
   members may create invites and how many sounds of their own each role may
   keep, appoints admins, switches cases on and off, names the group that
-  earns them, gives cases away, and can hand the server over.
+  earns them (which decides nothing since the role `regular` does), gives
+  cases away, and can hand the server over.
 
 Who creates invites is a setting of the server: moderators and above, or
 every member. What a member may do in one channel is not a role but a list
@@ -1190,6 +1246,10 @@ What the rules above amount to today:
   seconds, TLS handshakes within 10, a piece of an upload within two
   minutes, and a connection is closed after 60 seconds in which the client
   neither sent anything nor took anything it was sent. HTTP/1.1 only.
+  A connection that is kept open can ask over HTTP as often as it likes,
+  and what it asks for needs no login, so requests are counted by address
+  as well: 1200 at once and as many again each minute, a page that loads
+  a picture for every member it shows included.
 - **One at a time.** A request is checked against the database and then
   changes it, and so is a login. The server deals with one of them at a
   time, from the first check to the last write, so that what was checked
@@ -1211,14 +1271,30 @@ What the rules above amount to today:
   lists, the audit log. The budgets are the member's (`budget.rs`): their
   connections, at most 8, share them, and a new connection starts with what
   the last one left. Connecting has a budget too, because every arrival is
-  sent the whole server and told to everyone.
+  sent the whole server and told to everyone; and so has being let in by
+  a key that is no member (three times, then once in twenty minutes),
+  because each time is told to everyone and logged with the leaving
+  before it. Someone the server removed keeps their connections until
+  what was queued for them is written, and those count as nobody's being
+  here: whoever comes back meanwhile is announced like anyone who comes.
+- **Nothing twice.** What asks for what is so already (a name, a picture,
+  a group, a list, a timeout to the same time, a read mark that does not
+  move) is neither passed on nor logged; a signed action and a read mark
+  are confirmed to whoever asked, the rest needs no answer.
 - **Sizes and ranges.** A frame is at most 354 kB. Every time a client names
   lies between 1970 and the last date a browser can show, so a signature the
   server accepted is one every client can check. A member blocks at most
   1000 people and holds at most 50 invites that still work (a moderator
   1000); the lists of invites and of bans show the newest 1000. A server has
   at most 500 channels and 250 groups, a member is in at most 50 groups, a
-  voice channel holds 50 people. Names of people, channels and groups hold
+  voice channel holds 50 people. The list of who reacted to a message
+  shows 2000 and says when there are more (`more`, which no client here
+  reads yet). A thumbnail is at most 64 kB
+  and 1024 pixels a side, as its file states it (PNG, JPEG, GIF, WebP;
+  one that states no size is none), since everyone who sees the message
+  is shown it unasked; of a GIF, as a picture or a card too, every
+  picture in the file is held to the screen its header names, a thousand
+  of them at most. Names of people, channels and groups hold
   nothing invisible; topics, reasons and file names nothing that turns the
   text around (they keep what belongs to writing: joiners, soft hyphens).
 - **Text.** The budget for messages is per second, which says nothing about
@@ -1307,8 +1383,16 @@ What the rules above amount to today:
   generous at once and small over time. A connection is told apart from an
   earlier one of the same session, so nothing meant for the one that left
   reaches the one that came back: no track, no numbering, no report from
-  the engine. A peer starts 32 streams at once and one more every ten
-  seconds, because the library keeps something for each. A stopped share
+  the engine. A peer starts 32 streams at once and one more every two
+  seconds, 2048 in all, because the library keeps something for each; a
+  description of a client that names more than 272 streams or 256
+  addresses is not read, since each one named is kept before it has sent
+  anything (Firefox names a stream in every section of a description, of
+  which a connection has up to 128, so the bound is two for each).
+  A packet that carries more than 1400 bytes of media is not passed on:
+  every listener's connection writes it behind a longer header into a
+  buffer of fixed size, and one that did not fit there would end the
+  listeners' connections, not the sender's. A stopped share
   is not watched anymore; the next one is asked for again. A person has
   one voice connection, and the engine is told of joins and leaves in the
   order they happened. Unauthenticated UDP packets are never answered, so
@@ -1375,8 +1459,11 @@ and are smaller, or would need a change of design:
 6. `ready` lists every member, and what changes what someone may see sends
    it again to everyone online. Fine for hundreds, not for tens of thousands.
 7. The audit log only grows: by at most one entry a second for each
-   moderator, which is slow and signed, but without an end. It is kept
-   whole on purpose, because a log with holes proves less.
+   moderator, which is slow and signed, but without an end; and by a
+   member's leaving, which is free so that nobody is held on a server,
+   as often as they are let in again: three times, then once in twenty
+   minutes. It is kept whole on purpose, because a log with holes proves
+   less.
 8. The limit on new connections counts addresses. Behind a reverse proxy
    without `--trust-proxy` there is one address, the proxy's, and the limit
    is off; the proxy has to do it. With `--trust-proxy` the server believes
@@ -1394,7 +1481,7 @@ and are smaller, or would need a change of design:
     server in their name, which all take the key. The server warns at
     start.
 11. A member's download key is one for all files, sits in every file
-    address, and lasts as long as they are connected. Whoever is given one
+    address, and lasts as long as they are connected and ten minutes more. Whoever is given one
     address, or reads it in a proxy's log, can fetch what that member can.
     A key per file that expires would end that.
 12. Requests take turns, so everyone waits for those ahead. Measured on
@@ -1416,7 +1503,12 @@ and are smaller, or would need a change of design:
     over about every twenty minutes; a participant who can forge source
     addresses can point their channel's media at a victim (inherent to
     ICE-lite); and every datagram is held against every connection in
-    turn.
+    turn. Restarting a share costs each viewer five of those tracks at
+    once, so a sharer brings that about in a few minutes. The 272 streams
+    and 256 addresses a description may name are counted for each
+    description, not for the connection: over the fifty or so answers a
+    connection gives before it starts over, they add up to some thousands
+    of each kept. No description of a real Firefox is among the tests.
 14. `seq` counts the messages of the whole server, and members see it on
     every message: they can tell how much is written overall, private
     channels and conversations included, though not where or by whom. And
@@ -1471,8 +1563,7 @@ and are smaller, or would need a change of design:
     waste on one who then falls behind.
 20. A poke is signed but not bound to a time: a server can pass one on
     again later. The web client rings once for an id while the page is
-    open; after a reload it would ring again. The native client receives
-    pokes (the core checks them) but does not show them or send any yet.
+    open; after a reload it would ring again.
 21. Tables (see [Tables](#tables)), checked against the rules above, leave
     these open. Every relayed frame waits for the server's one turn like
     any request, so a full table adds to gap 12 (10 frames a second per
@@ -1521,9 +1612,7 @@ and are smaller, or would need a change of design:
 24. Cards and cases (see [Cards and cases](#cards-and-cases)) leave these
     open. The native client shows none of it: no uploaded picture, no
     item, no cases; the core reads the frames and the program ignores
-    them. The web client has the connection's state and methods and no
-    screen yet (the card and the pictures are a prototype on the
-    specimen page). There is no trading and no giving an item to someone
+    them. There is no trading and no giving an item to someone
     else. Earning asks only that two members are in one voice channel:
     two idle connections of two people, or one person with two
     identities who are both members, earn as well as a conversation
@@ -1554,6 +1643,76 @@ and are smaller, or would need a change of design:
     server; that shape was never on `main`. A client from before the feature ignores all of it;
     one talking to a server without it is told nothing and, keeping to
     `features`, asks for nothing.
+
+25. Found when every part was read against these rules (December 2026),
+    by reading and not by attacking. Most of it was closed then; this is
+    what stayed open.
+
+    In the server: the owner's `set_icon` and the sound slots are neither
+    signed nor logged, like the rest of what gap 10 names. One slow
+    recipient who stays just behind holds an ephemeral transfer to about
+    13 kB a second for everyone: a limit on that would cut off honest slow
+    links first. That a connection with 4 MB unread is sent no further
+    piece is tested by nothing. Downloads have no budget per member. Of a
+    WebP thumbnail the size its header states is read, not what its
+    picture data says. `cases_group` is still set, logged and sent and
+    decides nothing. A thread of the voice engine indexes its lists by
+    numbers it counted itself; no lint holds it to checked access.
+
+    In the Rust core: what is kept is held to a size per member, channel
+    and message, not to a sum, so a server that fills every count with the
+    largest of each still has gigabytes kept. The time of a message's
+    first writing is not checked once it was edited. An ephemeral message
+    is passed on once by a session, and a program that connects again
+    without remembering shows it again. A channel a server lists under the
+    id of a conversation it does not list is taken as a channel.
+
+    In the web client: the address of a file is still the link behind its
+    tile, so opening it in another tab or saving the link fetches what
+    was not held against the signed hash, as does a file over 64 MB and
+    everything in the file browser, whose list is the server's word. Two
+    who bear one name are told apart in the member list and above
+    messages, not in notifications, mentions, reply previews, voice or
+    pokes, and look-alike letters of different scripts are not caught. A
+    log grows with what its reader pages back through, and with what
+    arrives while they are that far back; what is kept is bounded by
+    count, not by bytes.
+
+    In the desktop app: none of what was changed there has run, for want
+    of an Electron binary where it was written: the fuses, the check of
+    who sent a message to the main process (should the page's address not
+    be set yet when the bridge asks for the version, the app's own check
+    fails on `bridge`), and that a packaged app ignores `--auto` and
+    `SCHATTER_CLIENT`. `npm run check` in `desktop/` says. The check of
+    the packed archive does nothing on Linux. Over `http://` the app
+    reaches what is one's own by its address or name (private and
+    link-local ranges, 100.64/10, a name without a dot or under `.local`,
+    `.lan`, `.internal`, `.home.arpa`, `.fritz.box`) and nothing else,
+    with no way to say "this one too": a server at home under a name of
+    another kind has to be given HTTPS or one of those names. The build
+    tools carry six advisories of
+    moderate weight (`minimatch` under `electron-builder`), none in what
+    is shipped.
+
+    In the native client: its lockfile holds `rustls` 0.23.33,
+    `rustls-webpki` 0.103.7, `bytes` 1.10.1 and `curve25519-dalek` 5.0.0,
+    each with advisories that later versions close (four, five, one and
+    one), because nothing is to be updated there at once; the way in is
+    one crate at a time (`cargo update -p rustls --precise 0.23.46`, and
+    so on), then the checks. The parts of `e2e.sh` and `interop.sh` that
+    need a display did not run after the changes of that month, so
+    sharing, watching and uploading were not tried in the running
+    program. A screen the server takes away is known by a rule that was
+    tested alone, not through a call. The whole log is read for marks on
+    every rebuild, in the length of its text now. With more than 400
+    pictures in a log the oldest are fetched again in a circle, as
+    before; with more than 256 MB of thumbnails the oldest stay blank
+    until half of that is free again.
+
+    Around the code: `.github/workflows/ci.yml` has not run yet. No tool
+    in it asks an advisory database; the lockfiles were held against
+    RustSec's by hand once. Fuzzing is from a fixed seed. More than half
+    the kinds of frame have no case in `core/tests/hostile.rs`.
 
 ## Encryption
 

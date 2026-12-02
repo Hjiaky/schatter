@@ -105,6 +105,9 @@ const de: Record<keyof typeof en, string> = {
   // Kisten.
   'people.collection': 'Sammlung',
   'people.giveCases': 'Kisten schenken …',
+
+  // Zwei mit demselben Namen.
+  'people.sameName': 'Jemand anderes hier trägt denselben Namen. Das ist der Anfang des Schlüssels dieser Person.',
 };
 
 export default de;

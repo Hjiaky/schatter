@@ -172,6 +172,19 @@ struct Session {
     /// Connected since, and when the person last did something (unix ms).
     since: i64,
     active_at: i64,
+    /// The server is ending this connection because its person is no
+    /// longer a member ([`App::close_user`]); it stays until what was
+    /// queued for it is written. From then on it is nobody's being here:
+    /// whoever comes back through an invite meanwhile comes online anew,
+    /// and everyone is told.
+    leaving: bool,
+}
+
+impl Session {
+    /// Whether this is a connection of `user` that makes them be here.
+    fn of(&self, user: &str) -> bool {
+        !self.leaving && self.user == user
+    }
 }
 
 /// How finely `presence.active_at` is told (fix-05, R07-8).
@@ -243,6 +256,26 @@ impl Hub {
             .is_some_and(|p| std::mem::take(&mut p.asked))
     }
 
+    /// Whether `user` has a connection that makes them be here.
+    fn here(&self, user: &str) -> bool {
+        self.sessions.values().any(|s| s.of(user))
+    }
+
+    /// Ends every connection of `user`, after what is queued for them and
+    /// `reason`. They stay until that is written and count as nobody's
+    /// being here from now on.
+    fn end(&mut self, user: &str, reason: Option<&Arc<str>>) {
+        for s in self.sessions.values_mut().filter(|s| s.of(user)) {
+            if let Some(reason) = reason {
+                s.out.push(reason.clone());
+            }
+            s.out.close();
+            s.leaving = true;
+        }
+    }
+}
+
+impl Hub {
     /// `user` watches no screen any more. Returns the shares that lost a viewer.
     /// `session` starts or stops watching `user`'s screen. `None` unless both
     /// are in the same voice channel; otherwise the session of `user`, and
@@ -351,6 +384,8 @@ pub struct App {
     pub ws_limits: Option<Arc<Limits>>,
     /// Addresses refused until the given time.
     blocked: Mutex<HashMap<IpAddr, Instant>>,
+    /// Requests over HTTP, counted by address.
+    pub http: crate::limits::Requests,
     /// When and from where new people were admitted to an open server.
     joins: Mutex<VecDeque<(Instant, Option<IpAddr>)>>,
     hub: Mutex<Hub>,
@@ -377,9 +412,10 @@ pub struct App {
 pub const TABLES_SETTING: &str = "tables";
 
 fn frame(msg: &ServerMsg) -> Arc<str> {
-    serde_json::to_string(msg)
-        .expect("server messages always serialize")
-        .into()
+    // Every message is made of strings, numbers and lists of them, which
+    // always serialize. Should one not, it is not sent as something else:
+    // an empty frame is no frame to any client.
+    serde_json::to_string(msg).unwrap_or_default().into()
 }
 
 impl App {
@@ -409,6 +445,7 @@ impl App {
         Self {
             ws_limits,
             blocked: Mutex::new(HashMap::new()),
+            http: crate::limits::Requests::new(crate::limits::HTTP_PER_MINUTE),
             joins: Mutex::new(VecDeque::new()),
             cfg,
             db,
@@ -534,7 +571,7 @@ impl App {
     /// How `user`, a member since `joined_at`, is connected right now.
     pub fn presence(&self, user: &str, joined_at: i64) -> Presence {
         let hub = self.hub();
-        let sessions = || hub.sessions.values().filter(|s| s.user == user);
+        let sessions = || hub.sessions.values().filter(|s| s.of(user));
         let voice = hub.voice.get(user).map(|p| {
             let link = self.voice.link(p.session).unwrap_or_default();
             VoiceLink {
@@ -633,10 +670,13 @@ impl App {
         ip: Option<IpAddr>,
     ) -> Option<(SessionId, bool)> {
         let mut hub = self.hub();
+        // Connections that are being ended still take a place, and are
+        // nobody's being here.
         let existing = hub.sessions.values().filter(|s| s.user == user).count();
         if existing >= MAX_SESSIONS_PER_USER {
             return None;
         }
+        let came_online = !hub.here(user);
         let id = self.next_session.fetch_add(1, Ordering::Relaxed);
         keys_online(&mut hub.keys, user, Instant::now());
         hub.sessions.insert(
@@ -647,9 +687,10 @@ impl App {
                 ip,
                 since: db::now_ms(),
                 active_at: db::now_ms(),
+                leaving: false,
             },
         );
-        Some((id, existing == 0))
+        Some((id, came_online))
     }
 
     /// Removes a connection. Returns whether the user went offline.
@@ -677,7 +718,8 @@ impl App {
         let Some(removed) = hub.sessions.remove(&session) else {
             return false;
         };
-        let offline = !hub.sessions.values().any(|s| s.user == removed.user);
+        // A connection the server ended went offline when it was ended.
+        let offline = !removed.leaving && !hub.here(&removed.user);
         if offline {
             keys_offline(&mut hub.keys, &removed.user, Instant::now());
             drop(hub);
@@ -698,7 +740,7 @@ impl App {
             return key.clone();
         }
         let key = crate::auth::random_hex::<16>();
-        let closed = (!hub.sessions.values().any(|s| s.user == user)).then(Instant::now);
+        let closed = (!hub.here(user)).then(Instant::now);
         hub.keys.insert(
             key.clone(),
             FileKey {
@@ -730,11 +772,15 @@ impl App {
     /// Everyone with a connection right now.
     pub fn online_users(&self) -> HashSet<String> {
         let hub = self.hub();
-        hub.sessions.values().map(|s| s.user.clone()).collect()
+        hub.sessions
+            .values()
+            .filter(|s| !s.leaving)
+            .map(|s| s.user.clone())
+            .collect()
     }
 
     pub fn is_online(&self, user: &str) -> bool {
-        self.hub().sessions.values().any(|s| s.user == user)
+        self.hub().here(user)
     }
 
     /// All members with their live online flag.
@@ -742,7 +788,7 @@ impl App {
         let mut members = self.db.users()?;
         let hub = self.hub();
         for m in &mut members {
-            m.online = hub.sessions.values().any(|s| s.user == m.id);
+            m.online = hub.here(&m.id);
         }
         Ok(members)
     }
@@ -750,7 +796,7 @@ impl App {
     /// For facts about the server as a whole: members, its name, channels.
     pub fn broadcast(&self, msg: &ServerMsg) {
         let frame = frame(msg);
-        for s in self.hub().sessions.values() {
+        for s in self.hub().sessions.values().filter(|s| !s.leaving) {
             s.out.push(frame.clone());
         }
     }
@@ -770,7 +816,7 @@ impl App {
     /// To the sessions of these people; `None`: to everyone.
     pub fn broadcast_to(&self, viewers: &Option<HashSet<String>>, msg: &ServerMsg) {
         let frame = frame(msg);
-        for s in self.hub().sessions.values() {
+        for s in self.hub().sessions.values().filter(|s| !s.leaving) {
             if viewers.as_ref().is_none_or(|v| v.contains(&s.user)) {
                 s.out.push(frame.clone());
             }
@@ -885,18 +931,13 @@ impl App {
         self.tickets.close_user(&self.files, user);
         let mut hub = self.hub();
         hub.keys.retain(|_, k| k.user != user);
-        for s in hub.sessions.values().filter(|s| s.user == user) {
-            if let Some(reason) = &reason {
-                s.out.push(reason.clone());
-            }
-            s.out.close();
-        }
+        hub.end(user, reason.as_ref());
     }
 
     /// For what concerns one person, on all their devices.
     pub fn send_to_user(&self, user: &str, msg: &ServerMsg) {
         let frame = frame(msg);
-        for s in self.hub().sessions.values().filter(|s| s.user == user) {
+        for s in self.hub().sessions.values().filter(|s| s.of(user)) {
             s.out.push(frame.clone());
         }
     }
@@ -907,7 +948,7 @@ impl App {
         self.hub()
             .sessions
             .iter()
-            .filter(|(_, s)| viewers.as_ref().is_none_or(|v| v.contains(&s.user)))
+            .filter(|(_, s)| !s.leaving && viewers.as_ref().is_none_or(|v| v.contains(&s.user)))
             .map(|(id, s)| (*id, s.user.clone()))
             .collect()
     }
@@ -1825,6 +1866,43 @@ mod tests {
         assert_eq!(lost.len(), 1);
         assert!(lost[0].viewers.is_empty());
         assert!(hub.unwatch_all("b").is_empty());
+    }
+
+    /// Someone who left or was removed keeps their connections for as long
+    /// as it takes to write what was queued for them. If those counted as
+    /// their being here, whoever came back through an invite in that time
+    /// would be a member again without anyone being told.
+    #[test]
+    fn a_connection_that_is_being_ended_is_nobodys_being_here() {
+        let session = |user: &str| Session {
+            user: user.into(),
+            out: Outbox::new().0,
+            ip: None,
+            since: 0,
+            active_at: 0,
+            leaving: false,
+        };
+        let mut hub = Hub {
+            name: String::new(),
+            sessions: HashMap::from([(1, session("u")), (2, session("u")), (3, session("v"))]),
+            voice: HashMap::new(),
+            member_invites: false,
+            icon: None,
+            keys: HashMap::new(),
+        };
+        assert!(hub.here("u") && hub.here("v"));
+        hub.end("u", None);
+        assert!(!hub.here("u"), "still here after being removed");
+        assert!(hub.here("v"));
+        // Still in their places until written out, so they count against
+        // how many connections one person may have.
+        assert_eq!(hub.sessions.values().filter(|s| s.user == "u").count(), 2);
+        // Coming back is being here anew, and ending them again leaves the
+        // new connection's fate to itself.
+        hub.sessions.insert(4, session("u"));
+        assert!(hub.here("u"));
+        hub.end("u", None);
+        assert!(!hub.here("u"));
     }
 
     #[test]

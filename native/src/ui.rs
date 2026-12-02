@@ -200,10 +200,7 @@ pub fn poke_line(text: &str) -> Option<String> {
         .chars()
         .take(schatter_core::wire::MAX_POKE_TEXT)
         .collect();
-    let bad = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
-    };
+    let bad = |c: char| c.is_control() || crate::fetch::turns(c);
     (!line.chars().any(bad)).then_some(line)
 }
 
@@ -400,130 +397,125 @@ fn total(counts: impl Iterator<Item = u32>) -> u32 {
 enum Pic {
     Loading,
     Ready(fetch::Picture),
-    /// None came, since then: asked for again after [`MISSING_FOR`].
+    /// None came, since then: asked for again after [`MISSING_FOR`]
+    /// (R15-9), not given up on for good.
     Missing(Instant),
-}
-
-/// What asking for a picture comes to.
-enum Want {
-    Have(Pixels),
-    Fetch,
-    Wait,
-}
-
-/// A picture asked for, and when it was last drawn.
-struct Held {
-    pic: Pic,
-    used: Instant,
+    /// A thumbnail that had to go because the pictures together were too
+    /// large. It is not fetched again while the pictures kept are more
+    /// than half of what may be kept: a log with more thumbnails than fit
+    /// would otherwise fetch them in a circle, each making the next go.
+    /// Once that much room is free again (the log changed, others were
+    /// let go by their number) it is fetched like one never seen.
+    NoRoom,
 }
 
 /// The pictures the window has, and the order they were last drawn in.
-/// Bounded by count and by bytes: what is loading counts as the most it
-/// can come to, so the bytes are never more than [`MAX_PICTURE_BYTES`].
 #[derive(Default)]
 struct Pictures {
-    known: HashMap<Wanted, Held>,
+    known: HashMap<Wanted, Pic>,
     used: VecDeque<Wanted>,
-    bytes: usize,
-    /// A thumbnail came since the rows were made: they are made again,
-    /// once a second at most, and ask for those there was no room for.
-    thumbs_came: bool,
+}
+
+/// What a picture takes while it is kept: four bytes a pixel.
+fn picture_bytes(p: &fetch::Picture) -> u64 {
+    u64::from(p.width) * u64::from(p.height) * 4
 }
 
 impl Pictures {
-    /// What a picture holds, or may come to while it loads.
-    fn cost(wanted: &Wanted, pic: &Pic) -> usize {
-        match pic {
-            Pic::Ready(p) => (p.width as usize)
-                .saturating_mul(p.height as usize)
-                .saturating_mul(4),
-            Pic::Loading => fetch::most_bytes(wanted),
-            Pic::Missing(_) => 0,
-        }
-    }
-
-    fn remove(&mut self, wanted: &Wanted) {
-        if let Some(held) = self.known.remove(wanted) {
-            self.bytes = self.bytes.saturating_sub(Self::cost(wanted, &held.pic));
-        }
+    /// The picture `wanted`, if it is here, and whether it has to be
+    /// fetched. It is the one drawn last from now on.
+    fn want(&mut self, wanted: &Wanted) -> (Option<Pixels>, bool) {
         if let Some(at) = self.used.iter().position(|w| w == wanted) {
             self.used.remove(at);
         }
+        self.used.push_back(wanted.clone());
+        match self.known.get(wanted) {
+            Some(Pic::Ready(p)) => (Some(p.pixels.clone()), false),
+            Some(Pic::NoRoom) if self.bytes() <= MAX_PICTURE_BYTES / 2 => {
+                self.known.insert(wanted.clone(), Pic::Loading);
+                (None, true)
+            }
+            Some(Pic::Missing(at)) if at.elapsed() >= MISSING_FOR => {
+                self.known.insert(wanted.clone(), Pic::Loading);
+                (None, true)
+            }
+            Some(Pic::Loading | Pic::Missing(_) | Pic::NoRoom) => (None, false),
+            None => {
+                while self.known.len() >= MAX_PICTURES {
+                    let Some(oldest) = self.used.pop_front() else {
+                        break;
+                    };
+                    self.known.remove(&oldest);
+                }
+                self.known.insert(wanted.clone(), Pic::Loading);
+                (None, true)
+            }
+        }
     }
 
-    fn set(&mut self, wanted: &Wanted, pic: Pic) {
-        let Some(held) = self.known.get_mut(wanted) else {
+    /// How large the pictures kept are together.
+    fn bytes(&self) -> u64 {
+        self.known
+            .values()
+            .map(|pic| match pic {
+                Pic::Ready(p) => picture_bytes(p),
+                _ => 0,
+            })
+            .sum()
+    }
+
+    /// A picture that was asked for came, or did not. A count alone is no
+    /// end to what they take: a server's thumbnails may be 960 pixels a
+    /// side, and 400 of them 1.5 GB. So when the pictures together are
+    /// more than [`MAX_PICTURE_BYTES`], others go, the one drawn longest
+    /// ago first: first the whole pictures someone looked at, which are
+    /// fetched anew when they are opened again (a person's doing, one at a
+    /// time); then thumbnails, which are remembered as gone
+    /// ([`Pic::NoRoom`]). Faces stay: they are small (160 pixels a side)
+    /// and the count ends them.
+    fn arrived(&mut self, wanted: &Wanted, picture: Option<fetch::Picture>) {
+        // Only one still wanted: what made room meanwhile is in no order
+        // to go by, and would stay for good.
+        let Some(slot) = self.known.get_mut(wanted) else {
             return;
         };
-        let before = Self::cost(wanted, &held.pic);
-        let after = Self::cost(wanted, &pic);
-        held.pic = pic;
-        self.bytes = self.bytes.saturating_sub(before).saturating_add(after);
-    }
-
-    /// The picture `wanted`, drawn `now`: had, to be fetched (it has a
-    /// place now), or to wait (it is under way, did not come, or there
-    /// is no room for it).
-    fn want(&mut self, wanted: &Wanted, now: Instant) -> Want {
-        let retry = match self.known.get_mut(wanted) {
-            Some(held) => {
-                held.used = now;
-                matches!(held.pic, Pic::Missing(at) if now.saturating_duration_since(at) >= MISSING_FOR)
-            }
-            None => false,
+        *slot = match picture {
+            Some(p) => Pic::Ready(p),
+            None => Pic::Missing(Instant::now()),
         };
-        if retry {
-            self.remove(wanted);
+        let mut over = self.bytes().saturating_sub(MAX_PICTURE_BYTES);
+        if over == 0 {
+            return;
         }
-        if let Some(held) = self.known.get(wanted) {
-            let had = match &held.pic {
-                Pic::Ready(p) => Want::Have(p.pixels.clone()),
-                _ => Want::Wait,
-            };
-            if let Some(at) = self.used.iter().position(|w| w == wanted) {
-                self.used.remove(at);
+        let oldest_first: Vec<Wanted> = self.used.iter().cloned().collect();
+        for whole in [true, false] {
+            for other in &oldest_first {
+                if over == 0 {
+                    return;
+                }
+                let kind = match other {
+                    Wanted::Original { .. } => whole,
+                    Wanted::Thumb { .. } => !whole,
+                    Wanted::Avatar { .. } => false,
+                };
+                let Some(Pic::Ready(p)) = self.known.get(other) else {
+                    continue;
+                };
+                if !kind || other == wanted {
+                    continue;
+                }
+                over = over.saturating_sub(picture_bytes(p));
+                if whole {
+                    self.known.remove(other);
+                    self.used.retain(|w| w != other);
+                } else {
+                    self.known.insert(other.clone(), Pic::NoRoom);
+                }
             }
-            self.used.push_back(wanted.clone());
-            return had;
         }
-        let cost = Self::cost(wanted, &Pic::Loading);
-        if !self.room(cost, now) {
-            return Want::Wait;
-        }
-        self.known.insert(
-            wanted.clone(),
-            Held {
-                pic: Pic::Loading,
-                used: now,
-            },
-        );
-        self.bytes = self.bytes.saturating_add(cost);
-        self.used.push_back(wanted.clone());
-        Want::Fetch
-    }
-
-    /// Makes room for a picture of `cost`, letting go of those not drawn
-    /// longest. One drawn within [`PICTURE_KEPT`] stays: it is on screen,
-    /// and would only be asked for again at the next drawing. `false`:
-    /// no room.
-    fn room(&mut self, cost: usize, now: Instant) -> bool {
-        loop {
-            let fits = self.known.len() < MAX_PICTURES
-                && self.bytes.saturating_add(cost) <= MAX_PICTURE_BYTES;
-            if fits {
-                return true;
-            }
-            let Some(oldest) = self.used.front().cloned() else {
-                return false;
-            };
-            let recent = self
-                .known
-                .get(&oldest)
-                .is_some_and(|h| now.saturating_duration_since(h.used) < PICTURE_KEPT);
-            if recent {
-                return false;
-            }
-            self.remove(&oldest);
+        // Nothing else could go, so this one does.
+        if over > 0 {
+            self.known.insert(wanted.clone(), Pic::NoRoom);
         }
     }
 }
@@ -533,16 +525,17 @@ pub const MAX_WATCHED: usize = 4;
 
 /// Pictures kept at once. Beyond that the one not drawn longest goes.
 const MAX_PICTURES: usize = 400;
-/// Bytes of pictures kept at once, as they are drawn (four a pixel).
-const MAX_PICTURE_BYTES: usize = 192 << 20;
-/// A picture drawn this recently is not let go of to make room for
-/// another: the pictures of one drawing never push each other out.
-const PICTURE_KEPT: Duration = Duration::from_secs(5);
-/// How long a picture that did not come is not asked for again.
-const MISSING_FOR: Duration = Duration::from_secs(60);
+
+/// How large the pictures kept may be together, decoded (see
+/// [`Pictures::arrived`]).
+const MAX_PICTURE_BYTES: u64 = 256 << 20;
 
 /// Updates of the network thread handed to the window in one go.
 const HANDED_OVER: usize = 64;
+/// A picture that did not come is asked for again after this long: a
+/// server that was busy, or a file still going up, does not leave a hole
+/// for as long as the program runs.
+const MISSING_FOR: Duration = Duration::from_secs(60);
 
 /// Quoted messages kept for a server that are in no log. Beyond that a
 /// quote is shown without its message.
@@ -1280,28 +1273,16 @@ impl Client {
                 self.rebuild();
             }
             Update::Picture { wanted, picture } => {
-                let pictures = self.pictures.get_mut();
-                let pic = match picture {
-                    Some(p) => {
-                        pictures.thumbs_came |= matches!(wanted, Wanted::Thumb { .. })
-                            && pictures.known.contains_key(&wanted);
-                        Pic::Ready(p)
-                    }
-                    None => Pic::Missing(Instant::now()),
-                };
-                // Only one still wanted: what made room meanwhile is in
-                // no order to go by, and would stay for good.
-                pictures.set(&wanted, pic);
+                self.pictures.get_mut().arrived(&wanted, picture);
             }
             Update::PictureLater(wanted) => {
-                // Not fetched now: asked for again when it is drawn next.
+                // Not fetched now (that server's share of the queue was
+                // full): forgotten, and asked for again when it is drawn
+                // next, not left loading for good.
                 let pictures = self.pictures.get_mut();
-                if pictures
-                    .known
-                    .get(&wanted)
-                    .is_some_and(|h| matches!(h.pic, Pic::Loading))
-                {
-                    pictures.remove(&wanted);
+                if matches!(pictures.known.get(&wanted), Some(Pic::Loading)) {
+                    pictures.known.remove(&wanted);
+                    pictures.used.retain(|w| w != &wanted);
                 }
             }
             Update::Upload { local, progress } => {
@@ -2116,9 +2097,6 @@ impl Client {
                 changed = true;
             }
         }
-        if std::mem::take(&mut self.pictures.get_mut().thumbs_came) {
-            changed = true;
-        }
         if changed {
             self.rebuild();
         }
@@ -2152,19 +2130,15 @@ impl Client {
     /// When there is no room for it (pictures drawn just now fill it),
     /// it is not asked for, and is asked for at a later drawing.
     pub fn picture(&self, wanted: Wanted) -> Option<Pixels> {
-        let asked = self.pictures.borrow_mut().want(&wanted, Instant::now());
-        match asked {
-            Want::Have(pixels) => Some(pixels),
-            Want::Fetch => {
-                self.send(Cmd::Fetch(wanted));
-                None
-            }
-            Want::Wait => None,
+        let (pixels, fetch) = self.pictures.borrow_mut().want(&wanted);
+        if fetch {
+            self.send(Cmd::Fetch(wanted));
         }
+        pixels
     }
 
     pub fn picture_size(&self, wanted: &Wanted) -> Option<(u32, u32)> {
-        match self.pictures.borrow().known.get(wanted).map(|h| &h.pic) {
+        match self.pictures.borrow().known.get(wanted) {
             Some(Pic::Ready(p)) => Some((p.width, p.height)),
             _ => None,
         }
@@ -2173,7 +2147,7 @@ impl Client {
     /// Whether `wanted` was asked for and did not come.
     pub fn picture_failed(&self, wanted: &Wanted) -> bool {
         matches!(
-            self.pictures.borrow().known.get(wanted).map(|h| &h.pic),
+            self.pictures.borrow().known.get(wanted),
             Some(Pic::Missing(_))
         )
     }
@@ -3060,6 +3034,95 @@ mod tests {
         assert!(s.pokes_seen.iter().all(|id| id.chars().count() <= 65));
     }
 
+    fn large(side: u32) -> Option<fetch::Picture> {
+        // As large as it says for the count; the pixels are not needed.
+        Some(fetch::Picture {
+            pixels: Pixels::new(),
+            width: side,
+            height: side,
+        })
+    }
+
+    #[test]
+    fn pictures_are_kept_up_to_so_many_bytes_whatever_a_server_sends() {
+        let thumb = |n: usize| Wanted::Thumb {
+            server: "s".into(),
+            hash: format!("{n:064x}"),
+        };
+        let whole = |n: usize| Wanted::Original {
+            server: "s".into(),
+            hash: format!("{n:064x}"),
+            name: "a.png".into(),
+        };
+        let face = Wanted::Avatar {
+            server: "s".into(),
+            hash: "f".repeat(64),
+        };
+        let mut pictures = Pictures::default();
+        assert!(pictures.want(&face).1);
+        pictures.arrived(&face, large(160));
+
+        // A server whose every thumbnail is as large as one is drawn: 300
+        // of them are 1.1 GB. Each is fetched once and kept while there is
+        // room; the ones drawn longest ago go.
+        let mut fetched = 0;
+        for round in 0..3 {
+            for n in 0..300 {
+                let (_, fetch) = pictures.want(&thumb(n));
+                assert_eq!(fetch, round == 0, "fetched once, not in a circle");
+                if fetch {
+                    fetched += 1;
+                    pictures.arrived(&thumb(n), large(960));
+                }
+                assert!(pictures.bytes() <= MAX_PICTURE_BYTES);
+                assert!(pictures.known.len() <= MAX_PICTURES);
+            }
+        }
+        assert_eq!(fetched, 300);
+        // The newest are there, the oldest are not, and the face stayed.
+        assert!(pictures.want(&thumb(299)).0.is_some());
+        let (oldest, again) = pictures.want(&thumb(0));
+        assert!(oldest.is_none() && !again);
+        assert!(pictures.want(&face).0.is_some());
+        let kept = pictures.bytes();
+        assert!(kept > MAX_PICTURE_BYTES - 2 * 960 * 960 * 4);
+
+        // Whole pictures looked at, one after another: each is shown, the
+        // one before it makes room, and no thumbnail goes for them that
+        // did not have to.
+        for n in 0..10 {
+            assert!(pictures.want(&whole(n)).1);
+            pictures.arrived(&whole(n), large(4096));
+            assert!(
+                pictures.want(&whole(n)).0.is_some(),
+                "the one opened is shown"
+            );
+            assert!(pictures.bytes() <= MAX_PICTURE_BYTES);
+        }
+        // Opened again, it is fetched again: that is a person's doing.
+        assert!(pictures.want(&whole(0)).1);
+
+        // A thumbnail that had to go is asked for again once half of the
+        // room is free, and once only while it loads: it does not stay
+        // blank for as long as it is looked at.
+        let mut pictures = Pictures::default();
+        pictures.known.insert(thumb(0), Pic::NoRoom);
+        assert!(pictures.want(&thumb(0)).1);
+        assert!(!pictures.want(&thumb(0)).1);
+
+        // What is no longer wanted when it comes is not kept.
+        let mut pictures = Pictures::default();
+        pictures.arrived(&thumb(1), large(960));
+        assert_eq!(pictures.bytes(), 0);
+        // More of them than are kept: the count still ends them.
+        for n in 0..2 * MAX_PICTURES {
+            pictures.want(&thumb(n));
+            pictures.arrived(&thumb(n), large(16));
+        }
+        assert_eq!(pictures.known.len(), MAX_PICTURES);
+        assert_eq!(pictures.used.len(), MAX_PICTURES);
+    }
+
     #[test]
     fn counts_a_server_made_up_do_not_overflow() {
         assert_eq!(total([2, 3].into_iter()), 5);
@@ -3138,7 +3201,7 @@ mod tests {
         assert!(s.eph_file("x", "alice", 1).is_none());
     }
 
-    // fix-08: the picture cache.
+    // fix-08: R15-9, on the picture cache from main.
 
     fn thumb(n: usize) -> Wanted {
         Wanted::Thumb {
@@ -3147,79 +3210,19 @@ mod tests {
         }
     }
 
-    fn picture(side: u32) -> fetch::Picture {
-        let pixels = Pixels::new();
-        pixels.set(side, side, vec![0u8; (side * side * 4) as usize]);
-        fetch::Picture {
-            pixels,
-            width: side,
-            height: side,
-        }
-    }
-
-    fn fetches(p: &mut Pictures, wanted: impl Iterator<Item = Wanted>, now: Instant) -> usize {
-        wanted
-            .filter(|w| matches!(p.want(w, now), Want::Fetch))
-            .count()
-    }
-
-    /// R15-1: more pictures wanted in one drawing than fit are not asked
-    /// for, and drawing again asks for none of them again.
-    #[test]
-    fn fix08_one_drawing_does_not_push_its_own_pictures_out() {
-        let mut p = Pictures::default();
-        let t0 = Instant::now();
-        let first = fetches(&mut p, (0..500).map(thumb), t0);
-        assert!(first < 500 && first > 0);
-        // They come, at the largest size a thumbnail is kept at.
-        for n in 0..500 {
-            p.set(&thumb(n), Pic::Ready(picture(800)));
-        }
-        assert!(p.bytes <= MAX_PICTURE_BYTES, "{} bytes", p.bytes);
-        assert!(p.known.len() <= MAX_PICTURES);
-        // The next drawings, a second apart: nothing is fetched again.
-        for second in 1..4 {
-            let now = t0 + Duration::from_secs(second);
-            assert_eq!(fetches(&mut p, (0..500).map(thumb), now), 0);
-        }
-        // What is no longer drawn makes room for what is.
-        let later = t0 + Duration::from_secs(60);
-        assert!(fetches(&mut p, (1000..1010).map(thumb), later) > 0);
-    }
-
-    /// R15-1: the bytes are counted, not only the pictures.
-    #[test]
-    fn fix08_pictures_are_bounded_by_bytes() {
-        let mut p = Pictures::default();
-        let t0 = Instant::now();
-        let mut held = 0;
-        for n in 0..400 {
-            if matches!(p.want(&thumb(n), t0), Want::Fetch) {
-                p.set(&thumb(n), Pic::Ready(picture(800)));
-                held += 1;
-            }
-        }
-        assert!(held * 800 * 800 * 4 <= MAX_PICTURE_BYTES, "{held} held");
-        assert!(p.bytes <= MAX_PICTURE_BYTES);
-    }
-
-    /// R15-9: a picture not fetched for want of room is asked for again;
-    /// one that did not come is, after a while; and it is known to have
-    /// failed meanwhile.
+    /// A picture that did not come is known to have failed, is not asked
+    /// for again at once, and is after a while.
     #[test]
     fn fix08_a_failed_picture_is_asked_for_again() {
         let mut p = Pictures::default();
-        let t0 = Instant::now();
-        assert!(matches!(p.want(&thumb(1), t0), Want::Fetch));
-        // The fetcher's queue was full: removed, asked for at once again.
-        p.remove(&thumb(1));
-        assert!(matches!(p.want(&thumb(1), t0), Want::Fetch));
-        // It did not come.
-        p.set(&thumb(1), Pic::Missing(t0));
-        assert!(matches!(p.known[&thumb(1)].pic, Pic::Missing(_)));
-        assert!(matches!(p.want(&thumb(1), t0), Want::Wait));
-        let later = t0 + MISSING_FOR;
-        assert!(matches!(p.want(&thumb(1), later), Want::Fetch));
-        assert_eq!(p.bytes, Pictures::cost(&thumb(1), &Pic::Loading));
+        assert!(p.want(&thumb(1)).1);
+        p.arrived(&thumb(1), None);
+        assert!(matches!(p.known[&thumb(1)], Pic::Missing(_)));
+        assert!(!p.want(&thumb(1)).1, "asked for again at once");
+        let Some(long_ago) = Instant::now().checked_sub(MISSING_FOR) else {
+            return;
+        };
+        p.known.insert(thumb(1), Pic::Missing(long_ago));
+        assert!(p.want(&thumb(1)).1, "given up on for good");
     }
 }

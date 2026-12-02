@@ -59,6 +59,15 @@ export function loadJson<T>(key: string, fallback: T): T {
 }
 
 /** Whether it was stored. */
+/** Whether anything was ever kept under `key`, a kept "nothing" included. */
+export function hasStored(key: string): boolean {
+  try {
+    return localStorage.getItem(key) !== null;
+  } catch {
+    return false;
+  }
+}
+
 export function saveJson(key: string, value: unknown): boolean {
   try {
     localStorage.setItem(key, JSON.stringify(value));
@@ -315,54 +324,7 @@ export function formatDay(ms: number): string {
   return dayFmt().format(ms);
 }
 
-export interface ParsedAddress {
-  base: string;
-  invite?: string;
-  claim?: string;
-}
-
-/** Parse a server URL, bare host, or invite link (`https://host/#invite=CODE`). */
-export function parseServerAddress(input: string): ParsedAddress | null {
-  let raw = input.trim();
-  if (!raw) return null;
-  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
-    const host = raw.split(/[/#?]/)[0];
-    const local = /^(localhost|127\.|10\.|192\.168\.|\[::1\])/i.test(host);
-    raw = `${local ? 'http' : 'https'}://${raw}`;
-  }
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
-  const out: ParsedAddress = { base: url.origin };
-  const params = parseHashParams(url.hash);
-  if (params.invite) out.invite = params.invite;
-  if (params.claim) out.claim = params.claim;
-  return out;
-}
-
-export function parseHashParams(hash: string): { invite?: string; claim?: string } {
-  const out: { invite?: string; claim?: string } = {};
-  const h = hash.replace(/^#\/?/, '');
-  for (const part of h.split('&')) {
-    const eq = part.indexOf('=');
-    if (eq < 0) continue;
-    const k = part.slice(0, eq);
-    let v = part.slice(eq + 1);
-    try {
-      v = decodeURIComponent(v);
-    } catch {
-      /* keep raw */
-    }
-    if (!v) continue;
-    if (k === 'invite') out.invite = v;
-    if (k === 'claim') out.claim = v;
-  }
-  return out;
-}
+export { parseHashParams, parseServerAddress, plainHttpRefused, privateHost, refusedHere, type ParsedAddress } from './address';
 
 /** Accepts a bare invite code or a full invite link and returns the code. */
 export function extractInviteCode(input: string): string {

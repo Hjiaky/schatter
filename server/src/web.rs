@@ -68,15 +68,9 @@ pub fn router(app: Arc<App>) -> Router {
 }
 
 fn routes(app: Arc<App>) -> Router {
-    // What asks the database, the disk or a lock is counted per address,
-    // however many connections it comes over and however many requests
-    // each carries. What is served from memory (the app, `/api/info`) and
-    // the WebSocket (which has limits of its own) are not.
-    let requests = Arc::new(crate::limits::Requests::new(
-        crate::limits::REQUESTS_AT_ONCE,
-        crate::limits::REQUESTS_PER_SECOND,
-    ));
-    let costly = Router::new()
+    Router::new()
+        .route("/ws", get(ws_upgrade))
+        .route("/api/info", get(info))
         .route("/api/avatar/{hash}", get(avatar))
         .route("/api/file/{hash}", get(avatar))
         .route("/f/{hash}/{name}", get(download))
@@ -87,15 +81,8 @@ fn routes(app: Arc<App>) -> Router {
             // The size of a piece is held to where it is read (`upload`).
             put(upload).options(upload_options),
         )
-        .route_layer(axum::middleware::from_fn_with_state(
-            (app.clone(), requests),
-            counted,
-        ));
-    Router::new()
-        .route("/ws", get(ws_upgrade))
-        .route("/api/info", get(info))
-        .merge(costly)
         .fallback(static_file)
+        .layer(axum::middleware::from_fn_with_state(app.clone(), counted))
         .with_state(app)
 }
 
@@ -112,24 +99,40 @@ fn too_many() -> Response {
         .into_response()
 }
 
-/// Counts a request against its address (see [`router`]). Behind a proxy
-/// that the server is not told to trust, every request comes from the
-/// proxy: there is no address to count, as for connections (the server
-/// warns of it at start).
+/// Counts each request against its address before anything is done for it
+/// ([`crate::limits::HTTP_PER_MINUTE`]). Needs no login, so it has to hold
+/// for whoever asks: a connection that is kept open can ask as often as
+/// it likes, and several of the answers read the database.
 async fn counted(
-    State((app, requests)): State<(Arc<App>, Arc<crate::limits::Requests>)>,
+    State(app): State<Arc<App>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    let from = match (app.cfg.trust_proxy, app.cfg.behind_proxy()) {
-        // Without the header, counted as whoever sent it, as at `/ws`.
-        (true, _) => Some(forwarded_ip(request.headers()).unwrap_or(peer.ip().to_canonical())),
-        (false, true) => None,
-        (false, false) => Some(peer.ip().to_canonical()),
-    };
-    if from.is_some_and(|ip| !requests.allow(ip)) {
-        return too_many();
+    // A piece of an upload is not counted here: it is read only for a
+    // ticket a member was given, and what a member uploads has budgets of
+    // its own. A large file is a great many pieces.
+    let upload = request.uri().path().starts_with("/api/upload/");
+    if app.cfg.counts_http() && !upload {
+        // Behind a trusted proxy: who the proxy says is asking; a request
+        // that does not say is counted as whoever sent it.
+        let from = app
+            .cfg
+            .trust_proxy
+            .then(|| forwarded_ip(request.headers()))
+            .flatten()
+            .unwrap_or_else(|| peer.ip().to_canonical());
+        if !app.http.allow(from) {
+            // Readable from another origin, like the answers it stands
+            // in for: a page elsewhere is to see a refusal, not a
+            // connection that failed.
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")],
+                "Too many requests.",
+            )
+                .into_response();
+        }
     }
     next.run(request).await
 }

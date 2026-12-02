@@ -137,7 +137,7 @@ const MAX_QUEUED: usize = MAX_FRAME;
 const MAX_CHECKED: usize = 1000;
 /// Messages whose channel is remembered, so that the list of who reacted
 /// to one can be checked.
-const MAX_SEEN: usize = 4096;
+const MAX_CHANNELS_SEEN: usize = 4096;
 
 trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
@@ -263,6 +263,7 @@ impl Session {
         ready.mend();
         let mut shelf = Shelf::default();
         shelf.ready(&ready);
+        let seen = Seen::default();
 
         let shared = Arc::new(Shared {
             identity: identity.clone(),
@@ -281,7 +282,7 @@ impl Session {
             event_tx,
             queued.clone(),
             t,
-            shelf,
+            (shelf, seen),
         ));
         tokio::spawn(async move {
             if task.await.is_err_and(|e| e.is_panic()) {
@@ -626,6 +627,44 @@ impl Handle {
     }
 }
 
+/// Ephemeral messages a session may remember having passed on.
+const MAX_SEEN: usize = 4096;
+
+/// The ephemeral messages this session passed on that would still count
+/// as of now. A server holds the signed message and could hand it out
+/// again for as long as it does: once more after it was read and put
+/// away. So each is passed on once. This is the memory of one session:
+/// a program that connects again has to keep its own.
+#[derive(Debug, Default)]
+struct Seen {
+    /// Author and id, and until when (unix ms) the message stays of now.
+    until: HashMap<(String, String), i64>,
+}
+
+impl Seen {
+    /// Whether this message, which is of now, has not been passed on yet;
+    /// it counts as passed on from here. With no room left even after
+    /// what ran out was forgotten, nothing more is taken.
+    fn first(&mut self, e: &crate::wire::Ephemeral, now: i64) -> bool {
+        let key = (e.author.clone(), e.id.clone());
+        if self.until.contains_key(&key) {
+            return false;
+        }
+        if self.until.len() >= MAX_SEEN {
+            self.until.retain(|_, until| *until >= now);
+            if self.until.len() >= MAX_SEEN {
+                return false;
+            }
+        }
+        let shown = i64::from(e.ttl).saturating_mul(1000);
+        let until =
+            e.ts.saturating_add(shown)
+                .saturating_add(crate::ephemeral::SLACK_MS);
+        self.until.insert(key, until);
+        true
+    }
+}
+
 /// The ids of the items this member holds, as the server said it: all of
 /// them in `ready`, and from then on one change at a time. A change is
 /// held against it, so that what is passed on always adds up to a shelf
@@ -871,13 +910,13 @@ async fn run(
     events: mpsc::Sender<(Event, usize)>,
     queued: Arc<Queued>,
     t: Timeouts,
-    mut shelf: Shelf,
+    (mut shelf, mut seen): (Shelf, Seen),
 ) {
     let mut ping = tokio::time::interval(t.ping);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut unreadable = 0u32;
     let mut tables = Tables::default();
-    let mut seen = Seen::default();
+    let mut channels = Channels::default();
     // When the server was last heard from: anything counts, a pong too.
     let mut heard = tokio::time::Instant::now();
     let mut paused = false;
@@ -922,11 +961,7 @@ async fn run(
                     Ok(frame) => {
                         unreadable = 0;
                         let me = shared.identity.id();
-                        let mut kept = Kept {
-                            shelf: &mut shelf,
-                            seen: &mut seen,
-                        };
-                        check(&shared.server_id, me, frame, now_ms(), &mut kept)
+                        check(&shared.server_id, me, frame, now_ms(), &mut shelf, &mut seen, &mut channels)
                     }
                     Err(why) => {
                         unreadable += 1;
@@ -990,17 +1025,17 @@ async fn write(
 /// the oldest forgotten first: a `reactions` frame does not name the
 /// channel its signatures were made for.
 #[derive(Debug, Default)]
-struct Seen {
+struct Channels {
     channels: HashMap<String, String>,
     order: VecDeque<String>,
 }
 
-impl Seen {
+impl Channels {
     fn note(&mut self, m: &crate::wire::Message) {
         if !m.verified || self.channels.contains_key(&m.id) {
             return;
         }
-        if self.order.len() >= MAX_SEEN
+        if self.order.len() >= MAX_CHANNELS_SEEN
             && let Some(old) = self.order.pop_front()
         {
             self.channels.remove(&old);
@@ -1010,16 +1045,17 @@ impl Seen {
     }
 }
 
-/// What a session keeps between frames to check the next.
-struct Kept<'a> {
-    shelf: &'a mut Shelf,
-    seen: &'a mut Seen,
-}
-
 /// Checks the signatures a frame carries and says so in it; what is passed
 /// on as someone's without their signature is not passed on.
-fn check(server_id: &str, me: &str, mut frame: Frame, now: i64, kept: &mut Kept) -> Event {
-    let shelf = &mut *kept.shelf;
+fn check(
+    server_id: &str,
+    me: &str,
+    mut frame: Frame,
+    now: i64,
+    shelf: &mut Shelf,
+    seen: &mut Seen,
+    channels: &mut Channels,
+) -> Event {
     match &mut frame {
         // The server and the login were proven at the handshake; a ready
         // that names others would make what was signed for one pass for
@@ -1064,6 +1100,29 @@ fn check(server_id: &str, me: &str, mut frame: Frame, now: i64, kept: &mut Kept)
                 *reference = None;
             }
         }
+        // What is kept by the thousand is held to the size it can have
+        // (`wire::MAX_NAME_BYTES` and the like) before it is passed on.
+        Frame::Member { member } if !member.sound() => {
+            return Event::Unreadable("a member larger than one can be".into());
+        }
+        Frame::Channel { channel } if !channel.sound() => {
+            return Event::Unreadable("a channel larger than one can be".into());
+        }
+        Frame::VoiceState { state } if !state.sound() => {
+            return Event::Unreadable("a voice state larger than one can be".into());
+        }
+        Frame::Message { m } if !m.sound() => {
+            return Event::Unreadable("a message larger than one can be".into());
+        }
+        Frame::Edited { content, meta, .. }
+            if content.len() > crate::wire::MAX_TEXT_BYTES
+                || meta
+                    .as_ref()
+                    .is_some_and(|m| m.len() > crate::wire::MAX_META_BYTES) =>
+        {
+            return Event::Unreadable("an edit larger than a message can be".into());
+        }
+        Frame::Members { members } => members.retain(|m| m.sound()),
         Frame::Member { member } => member.mend(),
         Frame::Cases {
             cases,
@@ -1117,21 +1176,31 @@ fn check(server_id: &str, me: &str, mut frame: Frame, now: i64, kept: &mut Kept)
             if !crate::ephemeral::fresh(e, now) {
                 return Event::Unreadable("an ephemeral message from another time".into());
             }
+            if !seen.first(e, now) {
+                return Event::Unreadable("an ephemeral message a second time".into());
+            }
+        }
+        // A conversation is known by the id its two people give it; under
+        // any other a server could file one person's public words as said
+        // in private, or the other way round.
+        Frame::Dm { dm } if dm.channel != proto::dm_channel_id(server_id, me, &dm.peer) => {
+            return Event::Unreadable("a conversation under an id that is not its own".into());
         }
         Frame::Message { m } => {
             m.verified = verify::message(server_id, m);
-            kept.seen.note(m);
+            channels.note(m);
         }
         Frame::History { messages, .. } | Frame::Messages { messages, .. } => {
+            messages.retain(|m| m.sound());
             for m in messages.iter_mut().take(MAX_CHECKED) {
                 m.verified = verify::message(server_id, m);
-                kept.seen.note(m);
+                channels.note(m);
             }
         }
         // Who reacted, to a message this session has seen, and so knows the
         // channel of: each is checked, and whoever did not sign is left out.
         Frame::Reactions { id, items } => {
-            let Some(channel) = kept.seen.channels.get(id.as_str()) else {
+            let Some(channel) = channels.channels.get(id.as_str()) else {
                 return Event::Unreadable("who reacted to a message not seen here".into());
             };
             let mut checked = 0;

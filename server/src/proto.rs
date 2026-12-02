@@ -71,6 +71,7 @@ pub const FEATURES: &[&str] = &[
     "card",
     "cases",
     "cases_switch",
+    "regular",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -116,7 +117,7 @@ pub const MAX_LIST: usize = 1000;
 /// Reactions in one answer to `reactions_get` (fix-05, R02-4). Each takes
 /// about 260 bytes, so the answer stays far below what a connection may
 /// have queued, however many reacted.
-pub const MAX_REACTIONS_LISTED: usize = 1000;
+pub const MAX_REACTIONS_LISTED: usize = 2000;
 
 /// Longest timeout a moderator can give, in milliseconds.
 pub const MAX_TIMEOUT_MS: i64 = 28 * 24 * 3600 * 1000;
@@ -1297,10 +1298,9 @@ pub enum ServerMsg {
     Reactions {
         id: String,
         items: Vec<Reaction>,
-        /// There are more than [`MAX_REACTIONS_LISTED`], the oldest of
-        /// which are `items` (fix-05, R02-4). Left out when false, as
-        /// before it existed.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        /// There are more than these: the list has an end, the reactions
+        /// of a message with everyone's on it need not.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
         more: bool,
     },
     /// A conversation exists: the answer to `dm_open`, and what the other

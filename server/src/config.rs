@@ -406,6 +406,13 @@ impl Config {
             .then_some(self.max_connects_per_minute)
     }
 
+    /// Whether requests over HTTP are counted by address: wherever the
+    /// address is known, the client's own or the one a trusted proxy
+    /// reports, unless the operator switched counting by address off.
+    pub fn counts_http(&self) -> bool {
+        (self.trust_proxy || !self.behind_proxy()) && self.max_connects_per_minute > 0
+    }
+
     /// Whether a reverse proxy sits in front (plain HTTP with a public URL),
     /// so that the address a connection comes from is the proxy's.
     pub fn behind_proxy(&self) -> bool {

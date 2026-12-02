@@ -1,6 +1,6 @@
 {
   "name": "schatter-desktop",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "private": true,
   "main": "main.js",
   "desktopName": "schatter-desktop.desktop",
@@ -42,6 +42,13 @@
       "grantFileProtocolExtraPrivileges": false
     },
     "publish": null,
-    "icon": "icons/app.png"
+    "icon": "icons/app.png",
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "onlyLoadAppFromAsar": true,
+      "enableEmbeddedAsarIntegrityValidation": true
+    }
   }
 }

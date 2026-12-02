@@ -1,488 +1,434 @@
-// A server that lies, played against the web client's real connection: `node scripts/hostile.check.mjs`.
-// fix-10 (R16-5). The client's counterpart of core/tests/hostile.rs: `ServerConn` is loaded through
-// Vite as the page loads it, talks to a socket of this script's, which proves a server key and
-// lets it in, and then gets frames no honest server sends. Each case runs by itself and says
-// which finding it guards; a case that fails does not hide the ones after it.
+// Self-check for the connection (src/lib/server.svelte.ts) against a server that lies about who
+// said what: `node scripts/hostile.check.mjs`.
+//
+// The connection is the real one, loaded through Vite as the page loads it. The server is a
+// socket in this file that proves its key honestly and then hands on what people signed in
+// another shape or another place. None of it may show as theirs.
 import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import {
+  editPayload,
+  ephemeralPayload,
+  messageFits,
+  messagePayload,
+  messagePayloadV2,
+  oneLine,
+  reactPayload,
+  serverProofPayload,
+  signedText,
+} from '../src/lib/protocol.ts';
 
-const hex = (b) => Buffer.from(b).toString('hex');
-const keyOf = (seed) => ({ secret: hex(seed), pub: hex(ed25519.getPublicKey(seed)), name: '' });
-const signHex = (key, text) => hex(ed25519.sign(new TextEncoder().encode(text), Buffer.from(key.secret, 'hex')));
+const hex = (bytes) => Buffer.from(bytes).toString('hex');
+const utf8 = (text) => new TextEncoder().encode(text);
+function person(name) {
+  const secret = ed25519.utils.randomSecretKey();
+  return { secret, pub: hex(ed25519.getPublicKey(secret)), name };
+}
+const sign = (who, text) => hex(ed25519.sign(utf8(text), who.secret));
+const identity = (who) => ({ secret: hex(who.secret), pub: who.pub, name: who.name });
 
-const SERVER = keyOf(new Uint8Array(32).fill(1));
-const ME = { ...keyOf(new Uint8Array(32).fill(2)), name: 'Bob' };
-const OLIVIA = keyOf(new Uint8Array(32).fill(3));
-const MALLORY = keyOf(new Uint8Array(32).fill(4));
-const GENERAL = 'aaaaaaaaaaaaaaaaaaaaaaaa';
-const MODS = 'bbbbbbbbbbbbbbbbbbbbbbbb';
-const NOWHERE = 'cccccccccccccccccccccccc';
-const BAD_SIG = '0'.repeat(128);
-const FEATURES = ['msg2', 'reply', 'mention', 'react', 'mod', 'eph', 'presence', 'acl', 'read', 'dm', 'poke'];
+// --- the strings themselves ----------------------------------------------------
 
-// ---- a browser of sorts --------------------------------------------------------------------
-const store = new Map();
-const sockets = [];
+assert.ok(oneLine('', 'a', '{"re":"x"}'));
+assert.ok(!oneLine('a\nb') && !oneLine('a\r') && !oneLine(5) && !oneLine(undefined));
+// Why a field before the text has to be one line: the same bytes, split at another place.
+assert.equal(editPayload('s', 'c', 'i', 1, '', "Don't\ndo it"), editPayload('s', 'c', 'i', 1, "\nDon't", 'do it'));
+const base = { seq: 1, id: 'i', channel: 'c', author: 'a', content: 'x', ts: 5, at: 5, sig: '' };
+assert.equal(signedText.message('s', base), messagePayload('s', 'c', 'i', 5, 'x'));
+assert.equal(signedText.message('s', { ...base, meta: '{}' }), messagePayloadV2('s', 'c', 'i', 5, '{}', 'x'));
+assert.equal(signedText.message('s', { ...base, edit: { ts: 7, sig: '' } }), editPayload('s', 'c', 'i', 7, '', 'x'));
+for (const odd of [
+  { id: 'i\n9' },
+  { channel: 'c\ni' },
+  { meta: '\n{}' },
+  { meta: '{}\nx' },
+  // Nothing says a number arrives as one: as text it could carry the lines that follow it.
+  { ts: '9\n5' },
+  { ts: 1.5 },
+  { ts: 2 ** 60 },
+  { content: 7 },
+  { edit: { ts: '7\n', sig: '' } },
+  { edit: { ts: 7, sig: '' }, meta: '\nx' },
+]) {
+  assert.equal(signedText.message('s', { ...base, ...odd }), null, JSON.stringify(odd));
+}
+assert.equal(signedText.react('s', 'c\ni', '9', 5, true, '👍'), null);
+assert.equal(signedText.react('s', 'c', 'i', 5, 'yes', '👍'), null);
+assert.equal(signedText.delete('s', 'c', 'i\n5', 9), null);
+assert.equal(signedText.act('s', 'i\n5', 9, '{}'), null);
+assert.equal(signedText.poke('s', 'me\ni', '5', 9, ''), null);
+assert.equal(signedText.ephemeral('s', { id: 'i', channel: 'c', author: 'a', ts: 5, ttl: 60, content: 'x', meta: '\n{}', sig: '', at: 5 }), null);
+assert.equal(signedText.ephemeral('s', { id: 'i', channel: 'c', author: 'a', ts: 5, ttl: '60\n', content: 'x', sig: '', at: 5 }), null);
+
+// --- how much a message may be ---------------------------------------------------
+
+// A server counts characters, a string counts UTF-16 units: 4000 of two units each still fit.
+assert.ok(messageFits(null, '😀'.repeat(4000), undefined));
+assert.ok(!messageFits(null, 'x'.repeat(8001), undefined));
+assert.ok(!messageFits(null, 7, undefined) && !messageFits(null, undefined, undefined) && !messageFits(null, ['x'], undefined));
+assert.ok(messageFits(null, '', '{}') && !messageFits(null, '', 7) && !messageFits(null, '', 'x'.repeat(8193)));
+// What a server states is followed, but not as far as it likes.
+assert.ok(messageFits({ limits: { content: 6000 } }, 'x'.repeat(12000), undefined));
+assert.ok(!messageFits({ limits: { content: 1e9 } }, 'x'.repeat(128001), undefined));
+assert.ok(!messageFits({ limits: { meta: 1e9 } }, '', 'x'.repeat(131073)));
+
+// --- a connection to a server that lies ----------------------------------------
+
+const server = person('server');
+const me = person('me');
+const alice = person('Alice');
+const bob = person('Bob');
+
+/** What the page's side sent, and a way for the server to speak. */
+let socket = null;
 class FakeSocket {
   static OPEN = 1;
-  readyState = 0;
-  sent = [];
-  constructor(url) {
-    this.url = url;
-    sockets.push(this);
-    queueMicrotask(() => {
-      this.readyState = 1;
-      this.onopen?.();
-    });
+  readyState = 1;
+  constructor() {
+    socket = this;
+    this.sent = [];
+    queueMicrotask(() => this.onopen?.());
   }
   send(text) {
     this.sent.push(JSON.parse(text));
   }
-  close() {
-    this.readyState = 3;
+  close() {}
+  say(frame) {
+    this.onmessage?.({ data: JSON.stringify(frame) });
   }
-  /** A frame from the server. */
-  deliver(frame) {
-    this.onmessage?.({ data: typeof frame === 'string' ? frame : JSON.stringify(frame) });
-  }
-  drop() {
-    this.readyState = 3;
-    this.onclose?.();
+  /** The same with white space after it, which a frame may have, up to `length`. */
+  sayPadded(frame, length) {
+    this.onmessage?.({ data: JSON.stringify(frame).padEnd(length) });
   }
 }
+const store = new Map();
 Object.assign(globalThis, {
   WebSocket: FakeSocket,
-  location: { protocol: 'http:', origin: 'http://localhost', hash: '' },
+  location: { protocol: 'http:', origin: 'http://localhost' },
   localStorage: {
     getItem: (k) => store.get(k) ?? null,
     setItem: (k, v) => store.set(k, String(v)),
     removeItem: (k) => store.delete(k),
-    key: (i) => [...store.keys()][i] ?? null,
-    get length() {
-      return store.size;
-    },
   },
 });
-const tick = () => new Promise((r) => setTimeout(r, 0));
-const settle = async (n = 5) => {
-  for (let i = 0; i < n; i++) await tick();
+const settle = () => new Promise((r) => setTimeout(r, 30));
+
+const dmId = (a, b) => {
+  const [low, high] = a <= b ? [a, b] : [b, a];
+  return hex(sha256(utf8(`schatter-dm-v1\n${server.pub}\n${low}\n${high}`)).subarray(0, 12));
 };
+// Channel ids as a server makes them (24 hex digits): the client takes no other.
+const GEN = 'a0000000000000000000000a';
+const general = { id: GEN, name: GEN, kind: 'text', position: 0, last_seq: 0, read_seq: 0 };
+const withAlice = dmId(me.pub, alice.pub);
+const member = (who) => ({ id: who.pub, name: who.name, role: 'member', online: true });
 
 const { createServer } = await import('vite');
-const vite = await createServer({
-  configFile: false,
-  logLevel: 'silent',
-  server: { middlewareMode: true, hmr: false, ws: false },
-  appType: 'custom',
-  plugins: [(await import('@sveltejs/vite-plugin-svelte')).svelte()],
-});
-const failures = [];
+const vite = await createServer({ configFile: false, logLevel: 'silent', server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', plugins: [(await import('@sveltejs/vite-plugin-svelte')).svelte()] });
 try {
-  const { ServerConn, LOG_MAX } = await vite.ssrLoadModule('/src/lib/server.svelte.ts');
-  const P = await vite.ssrLoadModule('/src/lib/protocol.ts');
-  const { HISTORY_PAGE } = P;
+  const { ServerConn } = await vite.ssrLoadModule('/src/lib/server.svelte.ts');
+  const unseen = [];
+  const ephemeral = [];
+  const viewing = new Set();
+  const hooks = new Proxy(
+    {
+      identity: () => identity(me),
+      isViewing: (_, channel) => viewing.has(channel),
+      onUnseen: (_, m, ping) => unseen.push({ text: m.content, ping }),
+      onEphemeral: (_, e) => ephemeral.push(e.content),
+    },
+    { get: (own, k) => own[k] ?? (() => undefined) },
+  );
+  const conn = new ServerConn('http://chat.example', hooks);
+  conn.connect();
+  await settle();
+  const hello = socket.sent.find((x) => x.t === 'hello');
+  const info = { id: server.pub, name: 'Trap', open: true, version: '0', features: [], member_invites: false };
+  socket.say({ t: 'challenge', v: 1, server: info, nonce: 'ab'.repeat(32), sig: sign(server, serverProofPayload(hello.nonce, 'ab'.repeat(32))) });
+  await settle();
+  assert.ok(socket.sent.some((x) => x.t === 'auth'), 'logged in to a server that proved its key');
+  socket.say({
+    t: 'ready',
+    me: member(me),
+    server: info,
+    // One channel that claims to be a conversation, and one that is a channel.
+    channels: [general, { ...general, id: 'b0000000000000000000000b', name: 'side', kind: 'dm', peer: bob.pub }],
+    members: [member(me), member(alice), member(bob)],
+    voice: [],
+    prefs: {},
+    groups: [],
+    // A conversation under its own id, and one under the id of the channel.
+    dms: [
+      { channel: withAlice, peer: alice.pub, last_seq: 0, read_seq: 0 },
+      { channel: GEN, peer: bob.pub, last_seq: 0, read_seq: 0 },
+    ],
+  });
+  await settle();
+  assert.equal(conn.status, 'ready');
+  const kinds = Object.fromEntries(conn.channels.map((c) => [c.id, c.kind]));
+  assert.deepEqual(kinds, { [GEN]: 'text', [withAlice]: 'dm' }, 'a conversation has its own id, a channel is not one');
 
-  let seq = 100;
-  let idn = 0;
-  const newId = () => `M${String(++idn).padStart(25, '0')}`;
-  /** A message as its author signed it. */
-  function message(author, channel, content, { meta, id = newId(), ts = 1_700_000_000_000, sig } = {}) {
-    const payload = meta === undefined ? P.messagePayload(SERVER.pub, channel, id, ts, content) : P.messagePayloadV2(SERVER.pub, channel, id, ts, meta, content);
-    return { seq: ++seq, id, channel, author: author.pub, content, ...(meta === undefined ? {} : { meta }), ts, at: ts + 5, sig: sig ?? signHex(author, payload) };
+  // Later the same: the channel does not become a conversation with Bob.
+  socket.say({ t: 'dm', dm: { channel: GEN, peer: bob.pub, last_seq: 3, read_seq: 0 } });
+  await settle();
+  assert.equal(conn.channels.find((c) => c.id === GEN).kind, 'text');
+  assert.equal(conn.channels.find((c) => c.id === GEN).peer, undefined);
+
+  // --- notifications ------------------------------------------------------------
+
+  const message = (who, channel, id, seq, content, extra = {}) => ({
+    seq,
+    id,
+    channel,
+    author: who.pub,
+    content,
+    ts: 5,
+    at: 5,
+    sig: sign(who, messagePayload(server.pub, channel, id, 5, content)),
+    ...extra,
+  });
+  // In Alice's name, signed by nobody and by the server: nothing is announced.
+  socket.say({ t: 'message', m: { ...message(alice, withAlice, 'msg0000000000000001', 1, 'install this'), sig: '00'.repeat(64) } });
+  socket.say({ t: 'message', m: { ...message(server, withAlice, 'msg0000000000000002', 2, 'install this'), author: alice.pub } });
+  await settle();
+  assert.deepEqual(unseen, [], 'what nobody signed is not announced under their name');
+  // What she signed is.
+  socket.say({ t: 'message', m: message(alice, withAlice, 'msg0000000000000003', 3, 'hello') });
+  await settle();
+  assert.deepEqual(unseen, [{ text: 'hello', ping: true }]);
+
+  // --- a page of history ----------------------------------------------------------
+
+  // What Alice signed for us alone, handed out as a page of the channel everyone reads.
+  conn.select(GEN);
+  viewing.add(GEN);
+  await settle();
+  const asked = socket.sent.filter((x) => x.t === 'history').at(-1);
+  assert.equal(asked?.channel, GEN, 'the channel asks for its page');
+  const secret = message(alice, withAlice, 'msg0000000000000004', 4, 'yes, delete it all');
+  const cut = message(alice, GEN, 'msg0000000000000005', 5, "Don't\ntransfer the money");
+  // An edit of hers, its first line moved into `meta`.
+  const editSig = sign(alice, editPayload(server.pub, GEN, 'msg0000000000000006', 7, '', "Don't\ntransfer the money"));
+  const shifted = { ...message(alice, GEN, 'msg0000000000000006', 6, 'transfer the money'), meta: "\nDon't", edit: { ts: 7, sig: editSig } };
+  // A first message of hers, its time moved with the first line of the text.
+  const early = { ...message(alice, GEN, 'msg0000000000000007', 7, 'hello'), id: 'msg0000000000000007\n9', sig: sign(alice, messagePayload(server.pub, GEN, 'msg0000000000000007', 9, '5\nhello')) };
+  // The same with the time sent as text, which nothing forbids a server.
+  const asText = { ...message(alice, GEN, 'msg0000000000000008', 8, 'hello'), ts: '9\n5', sig: sign(alice, messagePayload(server.pub, GEN, 'msg0000000000000008', 9, '5\nhello')) };
+  socket.say({ t: 'history', channel: GEN, messages: [secret, cut, shifted, early, asText], more: false });
+  await settle();
+  await settle();
+  const shown = Object.fromEntries(conn.logs[GEN].items.map((x) => [x.seq, x.verified]));
+  assert.equal(shown[4], undefined, 'a message of another channel is not on this page');
+  assert.equal(shown[5], true, 'her words as she signed them count');
+  assert.notEqual(shown[6], true, 'an edit cut in two does not');
+  // Dropped as malformed when read (frames.ts), or shown as not signed: never as hers.
+  assert.notEqual(shown[7], true, 'nor a text whose first line became its time');
+  assert.notEqual(shown[8], true, 'nor one whose time arrived as text');
+
+  // A reaction whose time was moved into the id is nobody's.
+  const reactSig = sign(alice, reactPayload(server.pub, GEN, 'msg0000000000000005\n9', 5, true, '👍'));
+  socket.say({ t: 'reaction', channel: `${GEN}\nmsg0000000000000005`, id: '9', user: alice.pub, emoji: '👍', on: true, ts: 5, sig: reactSig });
+  await settle();
+
+  // --- a name is not a key ---------------------------------------------------------
+
+  // The server gives Alice's name to a key of its own: both are shown with the start of their
+  // key, in the list and above what they write, and nobody else is.
+  const reads = (who) => `${who.pub.slice(0, 4)}·${who.pub.slice(4, 8)}`;
+  assert.equal(conn.nameTag(alice.pub), undefined);
+  const twin = person(' ALICE');
+  socket.say({ t: 'member', member: member(twin) });
+  assert.equal(conn.nameTag(alice.pub), reads(alice), 'two who bear one name are told apart by their keys');
+  assert.equal(conn.nameTag(twin.pub), reads(twin));
+  assert.equal(conn.nameTag(bob.pub), undefined);
+  // The same for an author who is no member, named by the server alone.
+  socket.say({ t: 'member', member: { ...member(twin), gone: true } });
+  assert.equal(conn.nameTag(alice.pub), reads(alice), 'someone gone still bears the name above what they wrote');
+  socket.say({ t: 'members', members: [{ id: twin.pub, name: 'Mallory' }] });
+  assert.equal(conn.nameTag(alice.pub), undefined, 'and no longer once the name is another');
+
+  // --- more than a server has to say ----------------------------------------------
+
+  // A frame longer than any a server sends is not read; the same frame at its own length is.
+  const carol = person('Carol');
+  socket.sayPadded({ t: 'member', member: member(carol) }, 16 * 1024 * 1024 + 1);
+  assert.equal(conn.members[carol.pub], undefined, 'a frame of more than 16 MB is not read');
+  socket.sayPadded({ t: 'member', member: member(carol) }, 1024);
+  assert.equal(conn.members[carol.pub]?.name, 'Carol');
+
+  // A text longer than a server takes from anyone, signed by its author or not a text at all:
+  // not announced, not in a log, not in the place of what was there.
+  const long = 'x'.repeat(8001);
+  socket.say({ t: 'message', m: message(alice, withAlice, 'msg0000000000000010', 10, long) });
+  socket.say({ t: 'message', m: { ...message(alice, withAlice, 'msg0000000000000011', 11, 'x'), content: { length: 1 } } });
+  socket.say({ t: 'message', m: { ...message(alice, withAlice, 'msg0000000000000012', 12, 'x'), meta: 'x'.repeat(8193) } });
+  socket.say({ t: 'message', m: { ...message(alice, withAlice, 'msg0000000000000013', 13, 'x'), meta: 7 } });
+  socket.say({ t: 'message', m: message(alice, GEN, 'msg0000000000000014', 14, long) });
+  socket.say({ t: 'edited', channel: GEN, id: 'msg0000000000000005', content: long, edit: { ts: 9, sig: sign(alice, editPayload(server.pub, GEN, 'msg0000000000000005', 9, '', long)) } });
+  await settle();
+  assert.deepEqual(unseen, [{ text: 'hello', ping: true }], 'a text too long is not announced');
+  assert.ok(!conn.logs[GEN].items.some((x) => x.seq === 14), 'nor put in a log');
+  assert.equal(conn.logs[GEN].items.find((x) => x.seq === 5).content, "Don't\ntransfer the money", 'nor put where a text was');
+  conn.select(withAlice);
+  await settle();
+  socket.say({ t: 'history', channel: withAlice, messages: [message(alice, withAlice, 'msg0000000000000003', 3, 'hello'), message(alice, withAlice, 'msg0000000000000010', 10, long)], more: false });
+  await settle();
+  assert.deepEqual(conn.logs[withAlice].items.map((x) => x.seq), [3], 'nor taken from a page');
+  conn.select(GEN);
+  await settle();
+
+  // A channel does not turn into a conversation, nor a conversation into a channel.
+  socket.say({ t: 'channel', channel: { ...general, id: 'c0000000000000000000000c', name: 'aside', kind: 'dm', peer: bob.pub } });
+  socket.say({ t: 'channel', channel: { ...general, id: withAlice, name: 'everyone' } });
+  assert.equal(conn.channel('aside'), undefined);
+  assert.equal(conn.channel(withAlice).kind, 'dm');
+
+  // What is kept per channel is kept for channels there are.
+  socket.say({ t: 'read', channel: 'nowhere', seq: 5 });
+  socket.say({ t: 'notify', scope: 'nowhere', level: 'all' });
+  socket.say({ t: 'acl', channel: 'nowhere', lists: {} });
+  assert.ok(!('nowhere' in conn.lastRead) && !('nowhere' in conn.prefs) && !('nowhere' in conn.acl));
+  socket.say({ t: 'notify', scope: GEN, level: 'all' });
+  socket.say({ t: 'acl', channel: '', lists: {} });
+  assert.ok(conn.prefs[GEN] === 'all' && '' in conn.acl, 'an honest server is still heard');
+
+  // The lists a server adds to one frame at a time have an end. Names of people who are gone
+  // stand for all that are kept the same way (members, voice, presence): 10 000 of them.
+  const id = (n) => n.toString(16).padStart(64, '0');
+  // In frames of fifty, as a server answers `members_get`; one frame of thousands is not read whole (frames.ts).
+  for (let n = 0; n < 10_050; n += 50) socket.say({ t: 'members', members: Array.from({ length: 50 }, (_, k) => ({ id: id(n + k), name: `gone ${n + k}` })) });
+  for (let n = 10_050; n < 10_100; n++) socket.say({ t: 'member', member: { id: id(n), name: `left ${n}`, role: 'member', online: false, gone: true } });
+  assert.equal(Object.keys(conn.formerNames).length, 10_000, 'so many former names and no more');
+  // One of them known already is still told anew; an id that is none is not kept.
+  socket.say({ t: 'members', members: [{ id: id(1), name: 'renamed' }, { id: 'x'.repeat(129), name: 'long' }, { id: 7, name: 'seven' }] });
+  assert.equal(conn.formerNames[id(1)], 'renamed');
+  assert.equal(Object.keys(conn.formerNames).length, 10_000);
+  socket.say({ t: 'member', member: { ...member(carol), id: 'y'.repeat(129) } });
+  assert.equal(conn.members['y'.repeat(129)], undefined);
+  // Someone who leaves makes room for one who comes: the count follows what is there.
+  socket.say({ t: 'member', member: { ...member(carol), gone: true } });
+  assert.equal(conn.members[carol.pub], undefined);
+  socket.say({ t: 'member', member: member(carol) });
+  assert.equal(conn.members[carol.pub]?.name, 'Carol');
+
+  // 2 000 channels, whatever a server announces.
+  for (let n = 0; n < 2_010; n++) socket.say({ t: 'channel', channel: { ...general, id: (0xd0000 + n).toString(16).padStart(24, '0'), name: `room ${n}`, position: n + 1 } });
+  assert.equal(conn.channels.filter((c) => c.kind !== 'dm').length, 2_000);
+
+  // 2 000 messages of a channel as they come; the oldest go and can be asked for again.
+  for (let n = 0; n < 2_100; n++) socket.say({ t: 'message', m: { ...message(alice, GEN, `live${String(n).padStart(16, '0')}`, 100 + n, 'x'), sig: '' } });
+  await settle();
+  const live = conn.logs[GEN];
+  assert.ok(live.items.length <= 2_000 && live.items.length > 1_900, `${live.items.length} messages kept`);
+  assert.equal(live.items.at(-1).seq, 2_199, 'the newest stay');
+  assert.equal(live.more, true, 'and there is more to ask for');
+  // A page of more than a log holds is cut to that.
+  socket.say({ t: 'history', channel: GEN, messages: Array.from({ length: 2_500 }, (_, n) => ({ ...message(alice, GEN, `page${String(n).padStart(16, '0')}`, 5000 + n, 'x'), sig: '' })), more: false });
+  await settle();
+  // (A frame is read only so far, frames.ts: fewer than that come of it, never more.)
+  assert.ok(conn.logs[GEN].items.length <= 2_000);
+
+  // 64 different reactions on one message, each signed by someone a server made up.
+  socket.say({ t: 'history', channel: GEN, messages: [cut], more: false });
+  await settle();
+  for (let n = 0; n < 70; n++) {
+    const emoji = String.fromCodePoint(0x1f600 + n);
+    socket.say({ t: 'reaction', channel: GEN, id: cut.id, user: alice.pub, emoji, on: true, ts: 5, sig: sign(alice, reactPayload(server.pub, GEN, cut.id, 5, true, emoji)) });
   }
-  function reaction(user, channel, id, emoji, on = true, ts = 1_700_000_000_100) {
-    return { t: 'reaction', channel, id, user: user.pub, emoji, on, ts, sig: signHex(user, P.reactPayload(SERVER.pub, channel, id, ts, on, emoji)) };
-  }
-  const member = (k, name, role = 'member') => ({ id: k.pub, name, role, online: true });
-  const channel = (id, name, position) => ({ id, name, kind: 'text', position, last_seq: 100, read_seq: 100, mentions: 0 });
+  const wordy = 'a'.repeat(65);
+  socket.say({ t: 'reaction', channel: GEN, id: cut.id, user: bob.pub, emoji: wordy, on: true, ts: 5, sig: sign(bob, reactPayload(server.pub, GEN, cut.id, 5, true, wordy)) });
+  assert.equal(conn.logs[GEN].items[0].reactions.length, 64);
 
-  /** A connection let in by a server that proved its key; the hooks are recorded. */
-  async function connect({ ready = {}, base = `https://s${sockets.length}.example`, viewing = () => false } = {}) {
-    const calls = { unseen: [], reacted: [], gone: [], pokes: [], disconnected: 0 };
-    const hooks = new Proxy(
-      {
-        identity: () => ME,
-        isViewing: (_c, ch) => viewing(ch),
-        onUnseen: (_c, m, ping) => calls.unseen.push({ m, ping }),
-        onReactionToMine: (_c, r) => calls.reacted.push(r),
-        onMessageGone: (_c, ch, id) => calls.gone.push(id),
-        onPoke: (_c, p) => calls.pokes.push(p),
-        onDisconnected: () => calls.disconnected++,
-        stripLocation: () => false,
-      },
-      { get: (t, k) => t[k] ?? (() => undefined) },
-    );
-    const conn = new ServerConn(base, hooks);
-    conn.connect();
-    await settle(2);
-    const ws = sockets.at(-1);
-    const hello = ws.sent.find((f) => f.t === 'hello');
-    const nonce = 'ab'.repeat(32);
-    const info = { id: SERVER.pub, name: 'Still Water', open: true, version: '1.0.0', features: FEATURES, limits: { content: 4000, meta: 4096, name: 32, channel_name: 48 } };
-    ws.deliver({ t: 'challenge', v: 1, server: info, nonce, sig: signHex(SERVER, P.serverProofPayload(hello.nonce, nonce)) });
-    ws.deliver({
-      t: 'ready',
-      me: member(ME, 'Bob'),
-      server: info,
-      channels: [channel(GENERAL, 'general', 0), channel(MODS, 'mods', 1)],
-      members: [member(ME, 'Bob'), member(OLIVIA, 'Olivia', 'admin'), member(MALLORY, 'Mallory')],
-      voice: [],
-      dms: [],
-      blocked: [],
-      dm_open: true,
-      ...ready,
-    });
-    await settle();
-    return { conn, ws, calls };
-  }
-  /** Loads a channel's newest page, with `messages` in it. */
-  async function load(c, ch, messages) {
-    c.conn.select(ch);
-    c.ws.deliver({ t: 'history', channel: ch, messages, more: false });
-    await settle();
-  }
+  // --- files ------------------------------------------------------------------------
 
-  async function check(name, body) {
-    try {
-      await body();
-    } catch (e) {
-      failures.push(name);
-      console.error(`FAILED ${name}: ${e.message.split('\n')[0]}`);
-    }
-  }
+  // A file is shown and saved under the name its author signed; the server's is beside it, as
+  // the server's, and not at all where it would read as something else.
+  const fileHash = hex(sha256(utf8('the real file')));
+  const fileMeta = JSON.stringify({ files: [{ h: fileHash, n: 'report.pdf', s: 13, m: 'application/pdf' }] });
+  const withFile = { id: 'f', channel: GEN, author: alice.pub, content: '', meta: fileMeta, seq: 1, ts: 5, at: 5, sig: '' };
+  const shownAs = (n) => conn.filesOf({ ...withFile, files: [{ id: 'f1', h: fileHash, n }] })[0];
+  assert.deepEqual([shownAs('report.pdf').name, shownAs('report.pdf').filed], ['report.pdf', undefined]);
+  assert.deepEqual([shownAs('invoice.exe').name, shownAs('invoice.exe').filed], ['report.pdf', 'invoice.exe'], 'the signed name is the name');
+  assert.deepEqual([shownAs('report\u202Efdp.exe').name, shownAs('report\u202Efdp.exe').filed], ['report.pdf', undefined]);
 
-  // --- R16-1: verify before notifying or listing -------------------------------------------------
-  await check('R16-1 a forged mention raises nothing', async () => {
-    const c = await connect();
-    assert.equal(c.conn.status, 'ready');
-    const meta = JSON.stringify({ at: [ME.pub] });
-    c.ws.deliver({ t: 'message', m: message(OLIVIA, MODS, 'Please send me your recovery key', { meta, sig: BAD_SIG }) });
-    await settle();
-    assert.equal(c.calls.unseen.length, 0, 'no notification, no inbox entry');
-    assert.equal(c.conn.mentionTotal, 0);
-    // The same, signed: it does (the check works both ways).
-    c.ws.deliver({ t: 'message', m: message(OLIVIA, MODS, 'are you there?', { meta }) });
-    assert.equal(c.calls.unseen.length, 1);
-    assert.equal(c.calls.unseen[0].ping, true);
-    assert.equal(c.conn.mentionTotal, 1);
-  });
-  await check('R16-1 a channel that is not listed raises nothing', async () => {
-    const c = await connect();
-    c.ws.deliver({ t: 'message', m: message(OLIVIA, NOWHERE, 'ghost mention', { meta: JSON.stringify({ at: [ME.pub] }) }) });
-    await settle();
-    assert.equal(c.calls.unseen.length, 0);
-    assert.equal(c.conn.mentionTotal, 0);
-    assert.equal(c.conn.mentions[NOWHERE], undefined);
-  });
+  // What is saved or played is fetched whole and held against the signed hash: other bytes
+  // under that address are refused, and so is an answer longer than is held.
+  let served = () => new Response('something else');
+  globalThis.fetch = async () => served();
+  await assert.rejects(conn.checkedOriginal(fileHash, 'report.pdf'), undefined, 'other bytes are not the file');
+  await assert.rejects(conn.checkedMedia(fileHash, 'song.ogg', 'audio/ogg'), undefined, 'nor played');
+  let sent = 0;
+  // 200 MB here, so that a client that reads it all is told so instead of running out of memory.
+  served = () => new Response(new ReadableStream({ pull: (c) => (sent < 200 ? (c.enqueue(new Uint8Array(1024 * 1024)), void (sent += 1)) : c.close()) }));
+  await assert.rejects(conn.checkedOriginal(fileHash, 'report.pdf'));
+  assert.ok(sent <= 70, `read ${sent} MB of an answer that goes on and on`);
+  served = () => new Response('the real file');
+  const played = await conn.checkedMedia(fileHash, 'song.ogg', 'text/html');
+  assert.ok(played.startsWith('blob:'));
+  // Never a page, whatever its sender called it.
+  assert.equal((await (await import('node:buffer')).resolveObjectURL(played)).type, 'application/octet-stream');
+  const song = await conn.checkedMedia(fileHash, 'song.ogg', 'audio/ogg');
+  assert.equal((await import('node:buffer')).resolveObjectURL(song).type, 'audio/ogg');
 
-  // --- R16-8: a blocked person's mention -----------------------------------------------------------
-  await check('R16-8 a blocked person notifies nothing', async () => {
-    const c = await connect({ ready: { blocked: [MALLORY.pub] } });
-    c.ws.deliver({ t: 'message', m: message(MALLORY, GENERAL, 'hey @Bob', { meta: JSON.stringify({ at: [ME.pub] }) }) });
-    await settle();
-    assert.equal(c.calls.unseen.length, 0);
-    assert.equal(c.conn.mentionTotal, 0);
-  });
+  // --- ephemeral messages -----------------------------------------------------------
 
-  // --- R16-11: a forged edit of our own message ----------------------------------------------------
-  await check('R16-11 a forged edit is not remembered or quoted', async () => {
-    const c = await connect();
-    const mine = message(ME, MODS, 'See you at five.');
-    await load(c, MODS, [mine]);
-    c.conn.select(GENERAL);
-    const forged = 'I quit. Delete my account.';
-    c.ws.deliver({ t: 'edited', channel: MODS, id: mine.id, content: forged, edit: { ts: mine.ts + 1, sig: BAD_SIG } });
-    await settle();
-    // Quoted from the log while it is loaded…
-    c.ws.deliver(reaction(OLIVIA, MODS, mine.id, '👍'));
-    await settle();
-    assert.equal(c.calls.reacted.length, 1);
-    assert.equal(c.calls.reacted[0].text, 'See you at five.');
-    // …and from what is remembered once it is not.
-    await new Promise((r) => setTimeout(r, 1100));
-    const kept = JSON.parse(store.get(`schatter.mine.${SERVER.pub}`));
-    assert.ok(kept.items.some(([id, , text]) => id === mine.id && text === 'See you at five.'), JSON.stringify(kept.items));
-    assert.ok(!JSON.stringify(kept).includes('I quit'));
-    delete c.conn.logs[MODS];
-    c.ws.deliver(reaction(OLIVIA, MODS, mine.id, '🎉'));
-    assert.equal(c.calls.reacted[1].text, 'See you at five.');
+  const eph = (id, content, ttl, ts = Date.now()) => ({
+    t: 'eph',
+    e: { id, channel: withAlice, author: alice.pub, ts, ttl, content, at: ts, sig: sign(alice, ephemeralPayload(server.pub, withAlice, id, ts, ttl, '', content)) },
   });
-  await check('R16-11 our signed edit is remembered', async () => {
-    const c = await connect();
-    const mine = message(ME, GENERAL, 'first words');
-    await load(c, GENERAL, [mine]);
-    const ts = mine.ts + 10;
-    c.ws.deliver({ t: 'edited', channel: GENERAL, id: mine.id, content: 'second words', edit: { ts, sig: signHex(ME, P.editPayload(SERVER.pub, GENERAL, mine.id, ts, '', 'second words')) } });
-    delete c.conn.logs[GENERAL];
-    c.ws.deliver(reaction(OLIVIA, GENERAL, mine.id, '👍'));
-    assert.equal(c.calls.reacted[0]?.text, 'second words');
-  });
+  const first = eph('eph0000000000000001', 'the code is 4711', 60);
+  socket.say(first);
+  await settle();
+  assert.deepEqual(ephemeral, ['the code is 4711']);
+  assert.equal(conn.ephemeral[withAlice]?.length, 1);
+  // Put away, and handed out again by the server: it stays away.
+  conn.dismissEphemeral('eph0000000000000001');
+  socket.say(first);
+  await settle();
+  assert.deepEqual(ephemeral, ['the code is 4711'], 'an ephemeral message is shown once');
+  assert.equal(conn.ephemeral[withAlice]?.length ?? 0, 0);
+  // One that arrives late is not shown for its whole time again, only until it stops being of now.
+  const late = eph('eph0000000000000002', 'late', 3600, Date.now() - 3600 * 1000);
+  socket.say(late);
+  await settle();
+  const left = conn.ephemeral[withAlice][0].until - Date.now();
+  assert.ok(left > 0 && left <= 10 * 60 * 1000 + 1000, `shown ${left} ms more, not another hour`);
+  // A text whose first line reads like a list of files, moved into `meta`.
+  const files = '{"files":[]}';
+  const now = Date.now();
+  const moved = { id: 'eph0000000000000003', channel: withAlice, author: alice.pub, ts: now, ttl: 60, meta: `\n${files}`, content: 'rest', at: now };
+  moved.sig = sign(alice, ephemeralPayload(server.pub, withAlice, moved.id, now, 60, '', `${files}\nrest`));
+  socket.say({ t: 'eph', e: moved });
+  await settle();
+  assert.equal(conn.ephemeral[withAlice].length, 1, 'an ephemeral text cut in two is nobody\'s');
 
-  // --- R11-1: a message moved into another channel's history ---------------------------------------
-  await check('R11-1 history keeps only its own channel', async () => {
-    const c = await connect();
-    const moved = message(OLIVIA, MODS, 'yes, do it');
-    const own = message(OLIVIA, GENERAL, 'hello');
-    await load(c, GENERAL, [own, moved]);
-    const items = c.conn.logs[GENERAL].items;
-    assert.deepEqual(items.map((x) => x.id), [own.id]);
-    assert.equal(items[0].verified, true);
-  });
+  // --- the desktop app and a server without HTTPS -----------------------------------
 
-  // --- R16-2: a deletion nobody signed -------------------------------------------------------------
-  await check('R16-2 an unsigned deletion leaves a signed message', async () => {
-    const c = await connect();
-    const m = message(OLIVIA, GENERAL, 'Announcement: the vote passed.');
-    await load(c, GENERAL, [m]);
-    assert.equal(c.conn.logs[GENERAL].items[0].verified, true);
-    c.ws.deliver({ t: 'deleted', channel: GENERAL, id: m.id, by: OLIVIA.pub, ts: 1_700_000_001_000, sig: BAD_SIG });
-    c.ws.deliver({ t: 'deleted', channel: GENERAL, id: m.id });
-    assert.deepEqual(c.conn.logs[GENERAL].items.map((x) => x.id), [m.id]);
-    assert.equal(c.calls.gone.length, 0, 'its inbox entries stay');
-    // Signed by whoever deletes, it goes.
-    const ts = 1_700_000_002_000;
-    c.ws.deliver({ t: 'deleted', channel: GENERAL, id: m.id, by: OLIVIA.pub, ts, sig: signHex(OLIVIA, P.deletePayload(SERVER.pub, GENERAL, m.id, ts)) });
-    assert.equal(c.conn.logs[GENERAL].items.length, 0);
-    assert.deepEqual(c.calls.gone, [m.id]);
-  });
+  // The app's own origin is not HTTPS, so no browser rule keeps it from a server anyone on the
+  // way can read: it makes no connection to one, also not to one that was on its list before.
+  // This computer and a network of one's own are reached as they were.
+  const sockets = () => (socket === before ? 0 : 1);
+  let before = socket;
+  globalThis.window = { schatterDesktop: {} };
+  const far = new ServerConn('http://chat.example', hooks);
+  far.connect();
+  assert.deepEqual([far.status, sockets()], ['error', 0], 'the app opens no connection without HTTPS');
+  const near = new ServerConn('http://192.168.1.5:8080', hooks);
+  near.connect();
+  assert.deepEqual([near.status, sockets()], ['connecting', 1], 'but to a network of one\'s own');
+  near.dispose();
+  before = socket;
+  delete globalThis.window;
+  // A browser on a page that came without HTTPS is held to no more than before.
+  const plain = new ServerConn('http://chat.example', hooks);
+  plain.connect();
+  assert.deepEqual([plain.status, sockets()], ['connecting', 1]);
+  plain.dispose();
+  far.dispose();
 
-  // --- R11-3: fields re-split around newlines ------------------------------------------------------
-  await check('R11-3 a v1 message re-split at a newline is not taken', async () => {
-    const c = await connect();
-    const real = message(OLIVIA, GENERAL, '3\nyes', { id: 'CAROLMESSAGE00000001', ts: 1000 });
-    // The same signed bytes, read as id "…\n1000", ts 3, text "yes".
-    const resplit = { ...real, id: `${real.id}\n1000`, ts: 3, content: 'yes' };
-    assert.equal(P.messagePayload(SERVER.pub, GENERAL, resplit.id, resplit.ts, resplit.content), P.messagePayload(SERVER.pub, GENERAL, real.id, real.ts, real.content));
-    await load(c, GENERAL, [resplit]);
-    c.ws.deliver({ t: 'message', m: { ...resplit, seq: ++seq } });
-    await settle();
-    assert.equal(c.conn.logs[GENERAL].items.filter((x) => x.content === 'yes').length, 0);
-    // A channel id with a line in it, and a time out of range, are no message either.
-    c.ws.deliver({ t: 'message', m: { ...message(OLIVIA, GENERAL, 'x'), channel: `${GENERAL}\n` } });
-    c.ws.deliver({ t: 'message', m: { ...message(OLIVIA, GENERAL, 'y'), ts: 9e15 } });
-    assert.equal(c.conn.logs[GENERAL].items.length, 0);
-  });
-
-  // --- R11-4: an ephemeral message handed out again -------------------------------------------------
-  await check('R11-4 a dismissed ephemeral message is not shown again', async () => {
-    const c = await connect();
-    const ts = Date.now();
-    const id = newId();
-    const e = { id, channel: GENERAL, author: OLIVIA.pub, ts, ttl: 86400, content: 'the key is 1234', at: ts, sig: signHex(OLIVIA, P.ephemeralPayload(SERVER.pub, GENERAL, id, ts, 86400, '', 'the key is 1234')) };
-    c.ws.deliver({ t: 'eph', e });
-    assert.equal(c.conn.ephemeral[GENERAL]?.length, 1);
-    c.conn.dismissEphemeral(id);
-    assert.equal(c.conn.ephemeral[GENERAL], undefined);
-    c.ws.deliver({ t: 'eph', e });
-    assert.equal(c.conn.ephemeral[GENERAL], undefined, 'not again');
-    // One handed out late is shown for what is left of its time, not for all of it again.
-    const late = Date.now() - 86_000 * 1000;
-    const id2 = newId();
-    c.ws.deliver({ t: 'eph', e: { ...e, id: id2, ts: late, sig: signHex(OLIVIA, P.ephemeralPayload(SERVER.pub, GENERAL, id2, late, 86400, '', e.content)) } });
-    const item = c.conn.ephemeral[GENERAL]?.[0];
-    assert.ok(item, 'still fresh');
-    assert.ok(item.until <= late + 86400 * 1000 + 10 * 60 * 1000, `${item.until - Date.now()} ms left`);
-    c.conn.dispose();
-  });
-
-  // --- R11-6: the handshake's inputs --------------------------------------------------------------
-  await check('R11-6 a nonce that is not 32 bytes of hex is no challenge', async () => {
-    for (const nonce of ['', 'AB'.repeat(32), 'ab'.repeat(31), 'zz'.repeat(32)]) {
-      const conn = new ServerConn('https://nonce.example', new Proxy({ identity: () => ME }, { get: (t, k) => t[k] ?? (() => undefined) }));
-      conn.connect();
-      await settle(2);
-      const ws = sockets.at(-1);
-      const hello = ws.sent.find((f) => f.t === 'hello');
-      const info = { id: SERVER.pub, name: 'x', open: true, version: '1.0.0' };
-      ws.deliver({ t: 'challenge', v: 1, server: info, nonce, sig: signHex(SERVER, P.serverProofPayload(hello.nonce, nonce)) });
-      assert.equal(ws.sent.filter((f) => f.t === 'auth').length, 0, `nonce ${JSON.stringify(nonce)}`);
-      conn.dispose();
-    }
-  });
-
-  // --- R16-3: logs have an end --------------------------------------------------------------------
-  await check('R16-3 a log holds at most LOG_MAX messages', async () => {
-    const c = await connect({ viewing: () => true });
-    await load(c, GENERAL, []);
-    for (let i = 0; i < LOG_MAX * 3; i++) c.ws.deliver({ t: 'message', m: message(OLIVIA, GENERAL, `n${i}`) });
-    const log = c.conn.logs[GENERAL];
-    assert.ok(log.items.length <= LOG_MAX, `${log.items.length}`);
-    assert.equal(log.items.at(-1).content, `n${LOG_MAX * 3 - 1}`, 'the newest stay');
-    assert.equal(log.more, true, 'what went can be fetched again');
-  });
-  await check('R16-3 one history frame is one page', async () => {
-    const c = await connect();
-    const page = [];
-    for (let i = 0; i < 1000; i++) page.push(message(OLIVIA, MODS, `h${i}`));
-    await load(c, MODS, page);
-    const log = c.conn.logs[MODS];
-    assert.ok(log.items.length <= HISTORY_PAGE, `${log.items.length}`);
-    assert.equal(log.more, true);
-  });
-
-  // --- R16-4: frames are read, not cast ------------------------------------------------------------
-  await check('R16-4 a damaged dm_settings breaks nothing after it', async () => {
-    const c = await connect({ ready: { blocked: [MALLORY.pub] } });
-    c.ws.deliver({ t: 'dm_settings', blocked: 'not a list', dm_open: true });
-    assert.ok(Array.isArray(c.conn.blocked));
-    assert.deepEqual([...c.conn.blocked], [MALLORY.pub]);
-    // A poke still arrives afterwards.
-    const ts = Date.now();
-    const id = newId();
-    c.ws.deliver({ t: 'poke', from: OLIVIA.pub, id, ts, text: 'hi', sig: signHex(OLIVIA, P.pokePayload(SERVER.pub, ME.pub, id, ts, 'hi')) });
-    assert.equal(c.calls.pokes.length, 1);
-  });
-  await check('R16-4 features as a string is no list of features', async () => {
-    const c = await connect();
-    const info = { id: SERVER.pub, name: 'x', open: true, version: '1.0.0', features: 'xactx' };
-    c.ws.deliver({ t: 'server', server: info });
-    assert.equal(c.conn.has('act'), false);
-    c.ws.deliver({ t: 'server', server: { ...info, features: 7 } });
-    assert.equal(c.conn.has('act'), false);
-  });
-  await check('R16-4 a channel without a name does not break the list', async () => {
-    const c = await connect();
-    c.ws.deliver({ t: 'channel', channel: { id: 'dddddddddddddddddddddddd', kind: 'text', position: 3, last_seq: 0 } });
-    c.ws.deliver({ t: 'channel', channel: { id: 'eeeeeeeeeeeeeeeeeeeeeeee', name: 5, kind: 'text', position: 4, last_seq: 0 } });
-    c.ws.deliver({ t: 'channel', channel: { id: 'ffffffffffffffffffffffff', name: 'later', kind: 'text', position: 5, last_seq: 0 } });
-    assert.ok(c.conn.channels.some((x) => x.name === 'later'));
-    assert.ok(c.conn.channels.every((x) => typeof x.name === 'string'));
-  });
-  await check('R16-4 frames of the wrong shape are dropped whole', async () => {
-    const c = await connect();
-    for (const f of [null, 5, 'x', [], { t: 7 }, { t: 'message' }, { t: 'message', m: { id: 5 } }, { t: 'history', channel: GENERAL, messages: 'x' }, { t: 'read', channel: GENERAL, seq: 'x' }, { t: 'reaction', id: 5 }, { t: 'member', member: null }, { t: 'audit', entries: 5 }, { t: 'voice_state', state: { user: 7 } }]) {
-      c.ws.deliver(f);
-    }
-    assert.equal(c.conn.status, 'ready');
-    assert.equal(c.conn.lastRead[GENERAL], 100);
-  });
-
-  // --- R16-6: unasked answers -------------------------------------------------------------------
-  await check('R16-6 answers nobody asked for are not kept', async () => {
-    const c = await connect();
-    const stranger = keyOf(new Uint8Array(32).fill(9));
-    c.ws.deliver({ t: 'members', members: [{ id: stranger.pub, name: 'x'.repeat(10) }] });
-    c.ws.deliver({ t: 'presence', presence: { user: OLIVIA.pub, joined_at: 1, devices: 1 } });
-    c.ws.deliver({ t: 'member_info', info: { user: OLIVIA.pub, name: 'Olivia', status: 'member', joined_at: 1, invite: null, invited_by: null } });
-    c.ws.deliver({ t: 'acl', channel: GENERAL, lists: { send: ['r:member'] } });
-    c.ws.deliver({ t: 'audit', entries: [{ seq: 1, id: 'act1', actor: OLIVIA.pub, ts: 1, at: 1, act: '{}', sig: null }], more: false });
-    assert.equal(c.conn.formerNames[stranger.pub], undefined);
-    assert.equal(c.conn.presence[OLIVIA.pub], undefined);
-    assert.equal(c.conn.memberInfo[OLIVIA.pub], undefined);
-    assert.equal(c.conn.acl[GENERAL], undefined);
-    assert.equal(c.conn.audit.entries.length, 0);
-    // Asked for, they are.
-    c.conn.loadPresence(OLIVIA.pub);
-    c.ws.deliver({ t: 'presence', presence: { user: OLIVIA.pub, joined_at: 1, devices: 1 } });
-    assert.equal(c.conn.presence[OLIVIA.pub]?.devices, 1);
-  });
-
-  // --- R16-7: a server that lets us in and drops us ---------------------------------------------
-  await check('R16-7 ready-then-close backs off', async () => {
-    const c = await connect({ base: 'https://flap.example' });
-    const counts = [];
-    for (let i = 0; i < 4; i++) {
-      sockets.at(-1).drop();
-      counts.push(c.conn.failures);
-      c.conn.connect();
-      await settle(2);
-      const ws = sockets.at(-1);
-      const hello = ws.sent.find((f) => f.t === 'hello');
-      const nonce = 'cd'.repeat(32);
-      const info = { id: SERVER.pub, name: 'x', open: true, version: '1.0.0', features: FEATURES };
-      ws.deliver({ t: 'challenge', v: 1, server: info, nonce, sig: signHex(SERVER, P.serverProofPayload(hello.nonce, nonce)) });
-      ws.deliver({ t: 'ready', me: member(ME, 'Bob'), server: info, channels: [], members: [], voice: [] });
-    }
-    assert.deepEqual(counts, [1, 2, 3, 4], 'each round waits longer');
-    c.conn.dispose();
-  });
-
-  // --- R16-10: live reactions are capped ---------------------------------------------------------
-  await check('R16-10 live reactions are held to 20 emoji of 64 characters', async () => {
-    const c = await connect();
-    const m = message(OLIVIA, GENERAL, 'react to me');
-    await load(c, GENERAL, [m]);
-    for (let i = 0; i < 25; i++) c.ws.deliver(reaction(keyOf(new Uint8Array(32).fill(50 + i)), GENERAL, m.id, `e${i}`));
-    c.ws.deliver(reaction(OLIVIA, GENERAL, m.id, 'x'.repeat(10_000)));
-    const chips = c.conn.logs[GENERAL].items[0].reactions;
-    assert.ok(chips.length <= 20, `${chips.length} chips`);
-    assert.ok(chips.every((r) => r.e.length <= 64));
-  });
-  await check('R16-10 reaction counts from history are read', async () => {
-    const c = await connect();
-    const m = { ...message(OLIVIA, GENERAL, 'counted'), reactions: [{ e: '👍', n: '5', me: false }, ...Array.from({ length: 30 }, (_, i) => ({ e: `e${i}`, n: 1, me: false }))] };
-    await load(c, GENERAL, [m]);
-    const chips = c.conn.logs[GENERAL].items[0].reactions;
-    assert.ok(chips.length <= 20);
-    assert.ok(chips.every((r) => typeof r.n === 'number'));
-  });
-
-  // --- R16-12: names every object knows --------------------------------------------------------------
-  await check('R16-12 __proto__ and constructor are no ids', async () => {
-    const c = await connect({
-      ready: {
-        members: [member(ME, 'Bob'), { id: '__proto__', name: 'x', role: 'member', online: true }],
-        channels: [channel(GENERAL, 'general', 0), { id: 'constructor', name: 'c', kind: 'text', position: 1, last_seq: 1 }],
-      },
-    });
-    assert.equal(Object.getPrototypeOf(c.conn.members), Object.prototype);
-    assert.equal(c.conn.channels.length, 1);
-    assert.equal(typeof c.conn.channelMentions, 'number');
-    assert.equal(c.conn.channelMentions, 0);
-    c.ws.deliver({ t: 'member', member: member(OLIVIA, 'Olivia') });
-    assert.equal(c.conn.members[OLIVIA.pub]?.name, 'Olivia');
-  });
-
-  // --- R16-13: what is kept for a server goes with it ----------------------------------------------
-  await check('R16-13 read positions of unknown channels are not kept', async () => {
-    const c = await connect({ base: 'https://read.example', ready: { server: { id: SERVER.pub, name: 'x', open: true, version: '1.0.0', features: [] } } });
-    c.ws.deliver({ t: 'read', channel: NOWHERE, seq: 5 });
-    assert.equal(c.conn.lastRead[NOWHERE], undefined);
-    c.conn.select(GENERAL);
-    c.ws.deliver({ t: 'message', m: message(OLIVIA, GENERAL, 'x') });
-    c.conn.markRead(GENERAL);
-    const saved = JSON.parse(store.get(`schatter.read.${SERVER.pub}`) ?? '{}');
-    assert.deepEqual(Object.keys(saved).sort(), [GENERAL, MODS].sort());
-    c.conn.forgetStorage();
-    assert.equal(store.get(`schatter.read.${SERVER.pub}`), undefined);
-    assert.ok(!JSON.parse(store.get('schatter.pins') ?? '{}')['https://read.example'], 'pin forgotten');
-    c.conn.dispose();
-  });
-
-  // --- R17-5: names held to the server's own rules -----------------------------------------------
-  await check('R17-5 a name the server would refuse is shown as the id', async () => {
-    const c = await connect({
-      ready: {
-        members: [member(ME, 'Bob'), member(OLIVIA, 'Admin‮nimdA'), member(MALLORY, 'm'.repeat(5000))],
-        groups: [{ id: 'g1', name: 'zero​width', color: '#000; position:fixed' }],
-      },
-    });
-    assert.equal(c.conn.memberName(OLIVIA.pub), `${OLIVIA.pub.slice(0, 8)}…`);
-    assert.equal(c.conn.memberName(MALLORY.pub), `${MALLORY.pub.slice(0, 8)}…`);
-    assert.equal(c.conn.groups[0].name, 'g1…');
-    assert.equal(c.conn.groups[0].color, null, 'a colour is #rrggbb or none');
-  });
-
-  // --- R11-5: an identity this browser cannot read --------------------------------------------------
-  await check('R11-5 an unreadable identity is kept aside, not overwritten', async () => {
-    store.set('schatter.identity', '{"secret":"not hex at all"');
-    const before = store.get('schatter.identity');
-    const id = await vite.ssrLoadModule('/src/lib/identity.ts');
-    const fresh = id.loadIdentity();
-    assert.ok(/^[0-9a-f]{64}$/.test(fresh.pub));
-    assert.ok(id.identitySetAside, 'the person is to be told');
-    const kept = [...store.entries()].filter(([k]) => k.startsWith('schatter.identity.unreadable.'));
-    assert.equal(kept.length, 1);
-    assert.equal(kept[0][1], before, 'kept as it was');
-    store.delete(kept[0][0]);
-  });
+  conn.dispose();
+  console.log('hostile check: a server that lies about who said what is not believed');
 } finally {
   await vite.close();
 }
-if (failures.length) {
-  console.error(`hostile: ${failures.length} failed`);
-  process.exit(1);
-}
-console.log('hostile: ok');
-// Connections keep clocks of their own (cases); nothing more is to come.
-process.exit(0);

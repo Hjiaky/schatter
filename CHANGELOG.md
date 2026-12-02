@@ -3,6 +3,23 @@
 The version number belongs to the desktop app. The web client is served by
 the server and gets the same changes as soon as the server is updated.
 
+## 0.1.13 (2026-12-01)
+
+**Cases**
+- What was in a case really waits for the opening now: it no longer
+  shows on the shelf in the moment before the case starts to turn.
+- When the server refuses to open a case, the collection says why (none
+  left, collection full, cases off), and nothing else it says is taken
+  for a refusal.
+- Backgrounds pick their finish in a new way, so that finishes added
+  later leave the ones there are alone. Many backgrounds change their
+  finish once with this version; tier, colours and heat stay.
+- Liquid metal is drawn smaller in the small tiles of the shelf.
+
+**Profile**
+- The picture behind your card reaches servers that were away when you
+  chose or removed it.
+
 ## 0.1.12 (2026-12-01)
 
 **Cases**

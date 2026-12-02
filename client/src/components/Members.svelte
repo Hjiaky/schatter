@@ -24,7 +24,10 @@
     ),
   );
   // Members ("Mitglied") and above are listed; guests sit folded at the bottom.
-  const isGuest = (m: Member) => rankOf(m.role) < rankOf('regular');
+  // Only where the server has that role: on one without it everybody would be a guest.
+  // Asked once for the list, not once for each row: the answer looks at every member.
+  const hasRegular = $derived(conn.hasRegular);
+  const isGuest = (m: Member) => hasRegular && rankOf(m.role) < rankOf('regular');
   const online = $derived(sorted.filter((m) => m.online && !isGuest(m)));
   const offline = $derived(sorted.filter((m) => !m.online && !isGuest(m)));
   // Online guests first, then the rest by name (sorted already is).
@@ -71,6 +74,9 @@
             >
               <Avatar id={m.id} name={m.name} size={28} dim={!m.online} src={conn.pictureUrl(m.avatar)} />
               <span class="truncate">{m.name}</span>
+              {#if conn.nameTag(m.id)}
+                <span class="mono hint" data-testid="name-key" title={t('people.sameName')}>{conn.nameTag(m.id)}</span>
+              {/if}
               {#each conn.groups.filter((g) => m.groups?.includes(g.id)) as g (g.id)}
                 <span class="swatch small" title={g.name} style:background={cssColour(g.color)}></span>
               {/each}

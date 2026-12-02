@@ -4,6 +4,9 @@
 //!
 //! The damage is drawn from a fixed seed, so a failure can be run again.
 
+// Tests may end on what they did not expect; the code they test may not.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::net::SocketAddr;
 use std::time::Instant;
 
@@ -83,6 +86,13 @@ fn frames() -> Vec<String> {
         r##"{"t":"read","channel":"c1","seq":4}"##.into(),
         r##"{"t":"notify","scope":"server","level":null}"##.into(),
         format!(r##"{{"t":"member","member":{member}}}"##),
+        format!(
+            r##"{{"t":"member","member":{{"id":"{user}","name":"Mia","role":"regular","online":true}}}}"##
+        ),
+        // A role from a later server.
+        format!(
+            r##"{{"t":"member","member":{{"id":"{user}","name":"Max","role":"captain","online":true}}}}"##
+        ),
         format!(r##"{{"t":"channel","channel":{channel}}}"##),
         r##"{"t":"channel_deleted","id":"c1"}"##.into(),
         format!(r##"{{"t":"server","server":{server}}}"##),

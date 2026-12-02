@@ -5,7 +5,22 @@
 //!
 //! A message is a server's to send and may be anything: the parse is
 //! linear in the text apart from a bounded depth of nested marks, and
-//! never indexes outside it.
+//! never indexes outside it. Linear means that nothing is looked for
+//! twice over the same text: where a mark's next closer is, and that a
+//! code block has none, is remembered ([`Closers`], `parse`), or a message
+//! of nothing but opening marks would cost its length squared, and the
+//! log is parsed whenever it is laid out.
+
+// Counts the places looked at where the parse could look twice, so that
+// a test can hold it to the length of the text.
+#[cfg(test)]
+thread_local!(static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+#[inline]
+fn looked() {
+    #[cfg(test)]
+    LOOKS.with(|n| n.set(n.get() + 1));
+}
 
 /// A piece of a line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -330,35 +345,23 @@ fn mention_at(text: &str) -> Option<&str> {
     (ok && text.get(66..67) == Some(">")).then_some(id)
 }
 
-/// What looking for the end of a span found.
-enum Closing {
-    /// The mark does not hug the text after it: it opens nothing.
-    Loose,
-    At(usize),
-    /// Nothing to the end of the text closes it.
-    Never,
-}
-
-/// Where the span opened by `mark` at `from` closes.
-fn closing(text: &str, mark: &str, from: usize) -> Closing {
-    let inner = from + mark.len();
-    // An opening mark hugs the text it opens: `2 * 3` opens nothing.
-    if is_space(text[inner..].chars().next()) {
-        return Closing::Loose;
-    }
-    let first = inner + text[inner..].chars().next().map_or(1, char::len_utf8);
+/// The first place at or after `first` where `mark` can close a span: it
+/// hugs the text it closes. Where that is does not depend on which
+/// opening mark asks.
+fn closer_from(text: &str, mark: &str, first: usize) -> Option<usize> {
     let mut search = first;
     while let Some(found) = text.get(search..).and_then(|s| s.find(mark)) {
+        looked();
         let at = search + found;
         if !is_space(text[..at].chars().next_back()) {
-            return Closing::At(at);
+            return Some(at);
         }
         search = at + 1;
         while !text.is_char_boundary(search) {
             search += 1;
         }
     }
-    Closing::Never
+    None
 }
 
 /// The most formatted pieces (links, mentions, code, bold, italic,
@@ -366,6 +369,38 @@ fn closing(text: &str, mark: &str, from: usize) -> Closing {
 /// holds; past this the rest is text. The same in the web client
 /// (`MAX_PIECES`).
 pub const MAX_PIECES: usize = 100;
+
+/// For each of [`MARKS`] in one text: from where its next closer was
+/// last looked for, and where it was found. Every opening mark between
+/// the two has the same closer, and after a search that found none there
+/// is none for any later one, so the text is gone over once for each
+/// mark however many open (`*a *a *a …` opens one at every word and
+/// closes none).
+#[derive(Default)]
+struct Closers([Option<(usize, Option<usize>)>; MARKS.len()]);
+
+/// Where the span opened by the mark `which` of [`MARKS`] at `from`
+/// closes. Asked with `from` going up, as `inline` does, it costs the
+/// length of the text in all.
+fn closing(text: &str, which: usize, from: usize, known: &mut Closers) -> Option<usize> {
+    let (mark, _) = MARKS.get(which)?;
+    let inner = from + mark.len();
+    // An opening mark hugs the text it opens: `2 * 3` opens nothing.
+    if is_space(text.get(inner..)?.chars().next()) {
+        return None;
+    }
+    let first = inner + text[inner..].chars().next().map_or(1, char::len_utf8);
+    let slot = known.0.get_mut(which)?;
+    if let Some((asked, found)) = *slot
+        && asked <= first
+        && found.is_none_or(|at| at >= first)
+    {
+        return found;
+    }
+    let found = closer_from(text, mark, first);
+    *slot = Some((first, found));
+    found
+}
 
 #[cfg(test)]
 pub fn parse_inline(text: &str) -> Vec<Inline> {
@@ -377,17 +412,14 @@ fn inline(text: &str, depth: usize, budget: &mut usize) -> Vec<Inline> {
     let mut out = Vec::new();
     let mut plain = 0;
     let mut i = 0;
-    // A mark that found no end once finds none later either: what could
-    // close a later one could have closed it. So the text is searched to
-    // its end once per mark, not once per opening (which made `*a *a *a …`
-    // quadratic).
-    let mut never = [false; MARKS.len()];
+    let mut known = Closers::default();
     let flush = |to: usize, plain: usize, out: &mut Vec<Inline>, budget: &mut usize| {
         if to > plain {
             linked(&text[plain..to], out, budget);
         }
     };
     while i < text.len() {
+        looked();
         let rest = &text[i..];
         if rest.starts_with(['h', 'H'])
             && at_word(text, i)
@@ -418,27 +450,15 @@ fn inline(text: &str, depth: usize, budget: &mut usize) -> Vec<Inline> {
             plain = i;
             continue;
         }
-        let mark = if depth < MAX_DEPTH && *budget > 0 {
-            MARKS
-                .iter()
-                .enumerate()
-                .find(|(_, (m, _))| rest.starts_with(m))
+        let which = if depth < MAX_DEPTH && *budget > 0 {
+            MARKS.iter().position(|(m, _)| rest.starts_with(m))
         } else {
             None
         };
-        let end = match mark {
-            Some((n, (m, _))) if !never[n] => match closing(text, m, i) {
-                Closing::At(end) => Some(end),
-                Closing::Loose => None,
-                Closing::Never => {
-                    never[n] = true;
-                    None
-                }
-            },
-            _ => None,
-        };
-        if let Some((_, (m, kind))) = mark
-            && let Some(end) = end
+        let mark = which.and_then(|which| MARKS.get(which));
+        if let Some(which) = which
+            && let Some((m, kind)) = mark
+            && let Some(end) = closing(text, which, i, &mut known)
         {
             flush(i, plain, &mut out, budget);
             *budget = budget.saturating_sub(1);
@@ -453,7 +473,7 @@ fn inline(text: &str, depth: usize, budget: &mut usize) -> Vec<Inline> {
             continue;
         }
         i += match mark {
-            Some((_, (m, _))) => m.len(),
+            Some((m, _)) => m.len(),
             None => rest.chars().next().map_or(1, char::len_utf8),
         };
     }
@@ -487,18 +507,25 @@ pub fn parse(content: &str) -> Vec<Block> {
             run.clear();
         }
     };
-    // The lines that close a fence, found once: each opening takes the
-    // first after it, not a search to the end (quadratic for fences that
-    // never close).
-    let closers: Vec<usize> = (0..lines.len())
-        .filter(|&j| lines[j].trim_end_matches(space) == "```")
-        .collect();
+    // Whether a line that ends a code block was looked for and not found:
+    // then there is none after any later line either, and a message of a
+    // thousand lines that each open one is not gone through a thousand
+    // times.
+    let mut no_fence = false;
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i];
-        if line.starts_with("```")
-            && let Some(&end) = closers.get(closers.partition_point(|&j| j <= i))
-        {
+        let fence = if line.starts_with("```") && !no_fence {
+            let end = (i + 1..lines.len()).find(|&j| {
+                looked();
+                lines[j].trim_end() == "```"
+            });
+            no_fence = end.is_none();
+            end
+        } else {
+            None
+        };
+        if let Some(end) = fence {
             flush(&mut run, quoting, &mut blocks);
             // The rest of the opening line names a language; it is not shown.
             blocks.push(Block::Pre(lines[i + 1..end].join("\n")));
@@ -870,5 +897,116 @@ mod tests {
             parse_inline("nhttp://x*|*"),
             vec![text("nhttp://x"), Italic(vec![text("|")])]
         );
+    }
+
+    /// How many places the parse of `content` looked at.
+    fn looks(content: &str) -> usize {
+        LOOKS.with(|n| n.set(0));
+        let _ = parse(content);
+        LOOKS.with(std::cell::Cell::get)
+    }
+
+    #[test]
+    fn marks_that_open_and_never_close_cost_the_length_of_the_text() {
+        // Each of these opens a span at every word, and none of them ever
+        // closes: every closer there is follows a space. Read mark by mark
+        // to the end, 3 300 marks are five million looks.
+        let whole = |piece: &str| piece.repeat(MAX_TEXT / piece.chars().count());
+        for piece in [
+            "*a ",
+            "**a ",
+            "||a ",
+            "*a **b ||c ",
+            // Inside a span that does close, as deep as marks go.
+            "x",
+            // A code block opened on every line and closed on none.
+            "```a\n",
+            "```\n",
+            // What is looked for in other ways, for good measure.
+            "`a ",
+            "` ",
+            "http://!* ",
+            "h*a ",
+            "<@*a ",
+            "> *a\n",
+            "ü*😀 ",
+        ] {
+            let mut content = whole(piece);
+            if piece == "x" {
+                content = format!("**||*{}*||**", whole("**||*y *a **b ||c "));
+            }
+            let chars = content.chars().count();
+            assert!(chars <= MAX_TEXT + 16);
+            let looked = looks(&content);
+            // Once for every character at each depth, and once more for
+            // each of the three marks: nine deep, that is 36 a character
+            // at the very most.
+            assert!(
+                looked <= 36 * chars.max(1),
+                "{looked} looks for {chars} characters of {piece:?}"
+            );
+        }
+        // Twice the text is twice the work, not four times.
+        let (once, twice) = (looks(&"*a ".repeat(1000)), looks(&"*a ".repeat(2000)));
+        assert!(twice <= 2 * once + 16, "{once} and then {twice}");
+    }
+
+    /// `closing` as it was before it remembered anything: the mark's
+    /// closer looked for anew from every opening mark.
+    fn closing_anew(text: &str, mark: &str, from: usize) -> Option<usize> {
+        let inner = from + mark.len();
+        if is_space(text[inner..].chars().next()) {
+            return None;
+        }
+        let first = inner + text[inner..].chars().next().map_or(1, char::len_utf8);
+        let mut search = first;
+        while let Some(found) = text.get(search..).and_then(|s| s.find(mark)) {
+            let at = search + found;
+            if !is_space(text[..at].chars().next_back()) {
+                return Some(at);
+            }
+            search = at + 1;
+            while !text.is_char_boundary(search) {
+                search += 1;
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn what_is_remembered_of_closers_changes_no_answer() {
+        // Texts of marks, letters and spaces, by a generator that gives
+        // the same ones every time; every opening mark in each, in order
+        // and with gaps, as `inline` asks.
+        const PIECES: [&str; 10] = ["*", "*", "|", "|", "a", " ", "\n", "ü", "`", "**"];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..4000 {
+            let len = 1 + (next() % 40) as usize;
+            let text: String = (0..len)
+                .map(|_| PIECES[(next() % PIECES.len() as u64) as usize])
+                .collect();
+            let skip = 1 + round % 3;
+            let mut known = Closers::default();
+            for (n, (from, _)) in text.char_indices().enumerate() {
+                if n % skip != 0 {
+                    continue;
+                }
+                for (which, (mark, _)) in MARKS.iter().enumerate() {
+                    if text[from..].starts_with(mark) {
+                        assert_eq!(
+                            closing(&text, which, from, &mut known),
+                            closing_anew(&text, mark, from),
+                            "{mark} at {from} in {text:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

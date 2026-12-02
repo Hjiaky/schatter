@@ -43,6 +43,12 @@ impl TokenBucket {
         }
     }
 
+    /// Whether a token could be taken now, without taking it.
+    pub fn has_one(&self) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.refilled(&mut state, Instant::now()) >= 1.0
+    }
+
     /// Brings the bucket up to `now` and returns what is in it.
     fn refilled(&self, state: &mut (f64, Instant), now: Instant) -> f64 {
         let refill = now.duration_since(state.1).as_secs_f64() * self.per_second;
@@ -159,6 +165,11 @@ pub struct Budgets {
     /// ... and sends its bytes, counted as they are asked for (a range
     /// counts what it covers).
     pub download_bytes: TokenBucket,
+    /// Being let in as a member, by a key that is none: new, or one that
+    /// left or was removed. Each time is told to everyone and, with the
+    /// leaving before it, written into the audit log for good, where
+    /// leaving itself is free so that nobody is ever held on a server.
+    pub joins: TokenBucket,
     /// Held by whichever of the member's connections is waiting for its
     /// turn or having it: a member stands in the line once, however many
     /// connections they send from. Everyone else then waits behind as many
@@ -216,6 +227,9 @@ impl Budgets {
             // 512 MB at once (twenty of the largest files), then 2 MB a
             // second, about 7 GB an hour.
             download_bytes: TokenBucket::new(512.0 * 1024.0 * 1024.0, 2.0 * 1024.0 * 1024.0),
+            // Three at once, then one every twenty minutes: joining,
+            // leaving by mistake and coming back, not going in and out.
+            joins: TokenBucket::new(3.0, 1.0 / 1200.0),
             line: tokio::sync::Mutex::new(()),
         }
     }
@@ -243,6 +257,7 @@ impl Budgets {
             &self.logins,
             &self.downloads,
             &self.download_bytes,
+            &self.joins,
         ]
         .iter()
         .all(|b| b.is_full())

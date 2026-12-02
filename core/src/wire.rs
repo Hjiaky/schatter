@@ -19,7 +19,7 @@ pub enum ChannelKind {
     Dm,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Member,
@@ -27,11 +27,65 @@ pub enum Role {
     Mod,
     Admin,
     Owner,
+    /// A role this program does not know. A server may come to have roles
+    /// it was not written for, and a `ready` that names one must still be
+    /// read: such a member ranks below everyone, so nothing is offered or
+    /// shown on the strength of a word that is not understood.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Role {
+    /// Where a role stands: whoever acts on a person by their role acts
+    /// only on someone below them.
+    fn rank(self) -> u8 {
+        match self {
+            Role::Unknown => 0,
+            Role::Member => 1,
+            Role::Regular => 2,
+            Role::Mod => 3,
+            Role::Admin => 4,
+            Role::Owner => 5,
+        }
+    }
+}
+
+impl Ord for Role {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.rank().cmp(&other.rank())
+    }
+}
+
+impl PartialOrd for Role {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// Characters of the line a poke may carry; the server holds senders to
 /// the same.
 pub const MAX_POKE_TEXT: usize = 100;
+
+/// How large the parts of what a server says may be, in bytes, for it to
+/// be kept: several times what an honest server sends (a name is 32
+/// characters there, a text 4000, a topic 200, a member in 50 groups). A
+/// frame may be 16 MB, and a member, a channel and a message are each kept
+/// by the thousand: without these a server could have megabytes kept for
+/// every one of them.
+pub const MAX_ID_BYTES: usize = 64;
+pub const MAX_NAME_BYTES: usize = 512;
+pub const MAX_TOPIC_BYTES: usize = 4096;
+pub const MAX_TEXT_BYTES: usize = 128 * 1024;
+pub const MAX_META_BYTES: usize = 64 * 1024;
+/// Entries of a list within one record: a member's groups, what may be
+/// done in a channel, who watches a screen, the files and the kinds of
+/// reaction of a message.
+pub const MAX_LISTED: usize = 256;
+
+/// Whether these are ids as far as their length goes.
+fn ids<'a>(ids: impl IntoIterator<Item = &'a String>) -> bool {
+    ids.into_iter().all(|id| id.len() <= MAX_ID_BYTES)
+}
 
 // ------------------------------------------------------------------ sent
 
@@ -553,6 +607,23 @@ pub struct Skin {
     pub heat: u32,
 }
 
+impl Member {
+    /// Whether this is no larger than a member can be.
+    pub fn sound(&self) -> bool {
+        ids([&self.id])
+            && self.name.len() <= MAX_NAME_BYTES
+            && self.groups.len() <= MAX_LISTED
+            && ids(&self.groups)
+            && ids(&self.avatar)
+    }
+}
+
+impl MemberName {
+    pub fn sound(&self) -> bool {
+        ids([&self.id]) && self.name.len() <= MAX_NAME_BYTES
+    }
+}
+
 impl Skin {
     /// Whether it is what an item can be.
     pub fn sound(&self) -> bool {
@@ -813,6 +884,15 @@ pub struct Channel {
 }
 
 impl Channel {
+    /// Whether this is no larger than a channel can be.
+    pub fn sound(&self) -> bool {
+        ids([&self.id])
+            && self.name.len() <= MAX_NAME_BYTES
+            && self.topic.len() <= MAX_TOPIC_BYTES
+            && self.can.len() <= MAX_LISTED
+            && ids(&self.can)
+    }
+
     pub fn can(&self, perm: &str) -> bool {
         self.can.iter().any(|p| p == perm)
     }
@@ -872,6 +952,24 @@ pub struct Message {
     /// that puts words in someone's mouth is shown up by this.
     #[serde(skip)]
     pub verified: bool,
+}
+
+impl Message {
+    /// Whether this is no larger than a message can be.
+    pub fn sound(&self) -> bool {
+        ids([&self.id, &self.channel, &self.author])
+            && self.content.len() <= MAX_TEXT_BYTES
+            && self.meta.as_ref().is_none_or(|m| m.len() <= MAX_META_BYTES)
+            && self.sig.len() <= 128
+            && self.edit.as_ref().is_none_or(|e| e.sig.len() <= 128)
+            && self.reactions.len() <= MAX_LISTED
+            && self.reactions.iter().all(|r| r.e.len() <= MAX_ID_BYTES)
+            && self.files.len() <= MAX_LISTED
+            && self
+                .files
+                .iter()
+                .all(|f| ids([&f.id, &f.h]) && f.n.len() <= MAX_NAME_BYTES)
+    }
 }
 
 /// An ephemeral message: passed on to whoever was connected, kept by
@@ -941,6 +1039,21 @@ pub struct VoiceState {
     pub viewers: Vec<String>,
 }
 
+impl VoiceState {
+    pub fn sound(&self) -> bool {
+        ids([&self.user])
+            && ids(&self.channel)
+            && self.viewers.len() <= MAX_LISTED
+            && ids(&self.viewers)
+    }
+}
+
+impl Group {
+    pub fn sound(&self) -> bool {
+        ids([&self.id]) && self.name.len() <= MAX_NAME_BYTES && ids(&self.color)
+    }
+}
+
 /// The m-lines of a `voice_offer` that wait for this client's screen.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ScreenSlots {
@@ -987,14 +1100,26 @@ pub struct Ready {
 }
 
 impl Ready {
-    /// Takes out what cannot be, of every member and of one's own cases
-    /// (see [`Member::mend`]); what is left is as a server without it
-    /// would have said it.
+    /// Takes out what cannot be, of every member, of one's own cases
+    /// (see [`Member::mend`]) and of one's conversations; what is left is
+    /// as a server without it would have said it.
     pub fn mend(&mut self) {
         self.me.mend();
         for member in &mut self.members {
             member.mend();
         }
+        // A conversation has the id its two people give it and no other:
+        // under another id a server could show what someone signed in a
+        // channel as said to one alone.
+        let (server, me) = (&self.server.id, &self.me.id);
+        self.dms
+            .retain(|dm| dm.channel == schatter_proto::dm_channel_id(server, me, &dm.peer));
+        // Nothing larger than it can be: see [`MAX_NAME_BYTES`].
+        self.members.retain(Member::sound);
+        self.channels.retain(Channel::sound);
+        self.voice.retain(VoiceState::sound);
+        self.groups.retain(Group::sound);
+        self.blocked.retain(|id| id.len() <= MAX_ID_BYTES);
         if self.cases.as_ref().is_some_and(|cases| !cases.sound()) {
             self.cases = None;
         }

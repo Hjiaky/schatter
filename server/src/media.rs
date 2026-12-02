@@ -128,12 +128,126 @@ pub fn probe(data: &[u8]) -> Option<(&'static str, u32, u32)> {
     if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
         let w = u16::from_le_bytes(data.get(6..8)?.try_into().ok()?);
         let h = u16::from_le_bytes(data.get(8..10)?.try_into().ok()?);
+        // The header says how large the screen is; each picture in the
+        // file says for itself how large it is and where it lies.
+        if !gif_within(data, w, h) {
+            return None;
+        }
         return Some(("image/gif", w.into(), h.into()));
     }
     if data.starts_with(&[0xff, 0xd8, 0xff]) {
         return jpeg_size(data).map(|(w, h)| ("image/jpeg", w, h));
     }
     None
+}
+
+/// Pictures one GIF may hold: each is drawn in turn by everyone who shows
+/// it.
+const MAX_GIF_FRAMES: usize = 1000;
+
+/// Whether every picture in a GIF lies within the screen its header
+/// declares, and there are at most [`MAX_GIF_FRAMES`] of them. A browser
+/// makes room for what a picture says of itself, so a file whose header
+/// names a small screen and whose first picture names a huge one would
+/// unpack into the huge one. Where the data ends or stops making sense,
+/// the file ends for a decoder as well, and what came before stands.
+fn gif_within(data: &[u8], width: u16, height: u16) -> bool {
+    // A colour table has 3 bytes for each of 2^(n+1) colours.
+    let table = |flags: u8| {
+        if flags & 0x80 == 0 {
+            0
+        } else {
+            3usize << ((flags & 7) + 1)
+        }
+    };
+    // Data comes in blocks of up to 255 bytes, each after its length; an
+    // empty one ends them. `None` where the file ends first.
+    let skip_blocks = |mut at: usize| loop {
+        let len = usize::from(*data.get(at)?);
+        at = at.saturating_add(1).saturating_add(len);
+        if len == 0 {
+            return Some(at);
+        }
+    };
+    let Some(&flags) = data.get(10) else {
+        return true;
+    };
+    let mut at = 13usize.saturating_add(table(flags));
+    let mut frames = 0usize;
+    loop {
+        let Some(&kind) = data.get(at) else {
+            return true;
+        };
+        let next = match kind {
+            // A picture: where it lies, how large it is, its colours, the
+            // size of its codes, its data.
+            0x2c => {
+                let Some(d) = data.get(at.saturating_add(1)..at.saturating_add(10)) else {
+                    return true;
+                };
+                let byte = |i: usize| d.get(i).copied().unwrap_or(0);
+                let word = |i: usize| u32::from(u16::from_le_bytes([byte(i), byte(i + 1)]));
+                frames += 1;
+                if frames > MAX_GIF_FRAMES
+                    || word(0) + word(4) > u32::from(width)
+                    || word(2) + word(6) > u32::from(height)
+                {
+                    return false;
+                }
+                skip_blocks(at.saturating_add(11).saturating_add(table(byte(8))))
+            }
+            // An extension: its kind, then data.
+            0x21 => skip_blocks(at.saturating_add(2)),
+            // The end, or nothing a decoder goes on from.
+            _ => return true,
+        };
+        match next {
+            Some(next) => at = next,
+            None => return true,
+        }
+    }
+}
+
+/// Media type, width and height of a picture whose size can be read: what
+/// [`probe`] reads, and WebP. `None` for anything else.
+pub fn picture(data: &[u8]) -> Option<(&'static str, u32, u32)> {
+    probe(data).or_else(|| webp_size(data).map(|(w, h)| ("image/webp", w, h)))
+}
+
+/// The size a WebP file states, in each of its three forms.
+fn webp_size(data: &[u8]) -> Option<(u32, u32)> {
+    if data.get(..4)? != b"RIFF" || data.get(8..12)? != b"WEBP" {
+        return None;
+    }
+    let le = |at: usize, len: usize| {
+        let bytes = data.get(at..at.checked_add(len)?)?;
+        Some(
+            bytes
+                .iter()
+                .rev()
+                .fold(0u32, |n, b| (n << 8) | u32::from(*b)),
+        )
+    };
+    match data.get(12..16)? {
+        // Lossy: a frame header, its start code, then 14 bits a side.
+        b"VP8 " => {
+            if data.get(23..26)? != [0x9d, 0x01, 0x2a] {
+                return None;
+            }
+            Some((le(26, 2)? & 0x3fff, le(28, 2)? & 0x3fff))
+        }
+        // Lossless: a signature byte, then 14 bits a side, each less one.
+        b"VP8L" => {
+            if *data.get(20)? != 0x2f {
+                return None;
+            }
+            let bits = le(21, 4)?;
+            Some(((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1))
+        }
+        // Extended: the canvas, 24 bits a side, each less one.
+        b"VP8X" => Some((le(24, 3)? + 1, le(27, 3)? + 1)),
+        _ => None,
+    }
 }
 
 /// Media type of an upload from its first bytes, and whether a browser may
@@ -230,7 +344,79 @@ fn jpeg_size(data: &[u8]) -> Option<(u32, u32)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{audio, kind, probe};
+    use super::{MAX_GIF_FRAMES, audio, kind, picture, probe};
+
+    /// A GIF of 64 by 48 pixels with three pictures, as a library writes it.
+    const GIF: &str = "4749463839614000300081000000000000000000000000000021f904000a0000002c000000004000300000085a0001081c48b0a0c18308132a5cc8b0a1c38710234a9c48b1a2c58b18336adcc8b1a3c78f20438a1c49b2a4c9932853aa5cc9b2a5cb973063ca9c49b3a6cd9b3873eadcc9b3a7cf9f40830a1d4ab4a8d1a348932a5dcab469d1800021f904010a0001002c000000004000300081280000000000000000000000085a0001081c48b0a0c18308132a5cc8b0a1c38710234a9c48b1a2c58b18336adcc8b1a3c78f20438a1c49b2a4c9932853aa5cc9b2a5cb973063ca9c49b3a6cd9b3873eadcc9b3a7cf9f40830a1d4ab4a8d1a348932a5dcab469d1800021f904010a0001002c000000004000300081500000000000000000000000085a0001081c48b0a0c18308132a5cc8b0a1c38710234a9c48b1a2c58b18336adcc8b1a3c78f20438a1c49b2a4c9932853aa5cc9b2a5cb973063ca9c49b3a6cd9b3873eadcc9b3a7cf9f40830a1d4ab4a8d1a348932a5dcab469d180003b";
+
+    /// Every picture in a GIF says for itself how large it is, and a
+    /// browser makes room for it: only the header was read before.
+    #[test]
+    fn a_gif_is_as_large_as_its_largest_picture() {
+        let gif = hex::decode(GIF).unwrap();
+        assert_eq!(probe(&gif), Some(("image/gif", 64, 48)));
+        // Cut off anywhere, it is what it was up to there.
+        for end in 10..gif.len() {
+            assert_eq!(probe(&gif[..end]), Some(("image/gif", 64, 48)), "{end}");
+        }
+        // The first picture starts after the header, the colours and one
+        // extension: at byte 33. Its width and height follow its place.
+        assert_eq!(gif[33], 0x2c);
+        for (at, value) in [
+            (38, [0x80, 0x3e]),
+            (40, [0x80, 0x3e]),
+            (34, [1, 0]),
+            (36, [1, 0]),
+        ] {
+            let mut huge = gif.clone();
+            huge[at..at + 2].copy_from_slice(&value);
+            assert_eq!(probe(&huge), None, "byte {at}");
+        }
+        // The same in a later picture.
+        let second = gif.iter().rposition(|b| *b == 0x2c).unwrap();
+        let mut huge = gif.clone();
+        huge[second + 5..second + 7].copy_from_slice(&[0xff, 0xff]);
+        assert_eq!(probe(&huge), None);
+        // And only so many of them.
+        let picture = &gif[33..gif[34..].iter().position(|b| *b == 0x21).unwrap() + 34];
+        let mut many = gif[..33].to_vec();
+        for _ in 0..MAX_GIF_FRAMES {
+            many.extend_from_slice(picture);
+        }
+        assert!(probe(&many).is_some());
+        many.extend_from_slice(picture);
+        assert_eq!(probe(&many), None);
+    }
+
+    /// The first bytes of WebP files a library wrote, in the three forms
+    /// there are.
+    #[test]
+    fn a_webp_states_its_size_in_three_ways() {
+        let head = |hex: &str| hex::decode(hex).unwrap();
+        let lossy = head("52494646b00000005745425056503820a40000007010009d012a2c01c8003e6d");
+        let lossless = head("5249464624000000574542505650384c180000002f2bc1310007508a2ad4a3ff");
+        let extended = head("52494646dc00000057454250565038580a000000100000002c0100c60000414c");
+        assert_eq!(picture(&lossy), Some(("image/webp", 300, 200)));
+        assert_eq!(picture(&lossless), Some(("image/webp", 300, 200)));
+        assert_eq!(picture(&extended), Some(("image/webp", 301, 199)));
+        // Cut short or of another kind, it has no size, and is no picture
+        // whose size is known.
+        for (file, needs) in [(&lossy, 30), (&lossless, 25), (&extended, 30)] {
+            for end in 0..needs {
+                assert_eq!(picture(&file[..end]), None, "{end}");
+            }
+        }
+        assert_eq!(
+            picture(b"RIFF\x10\0\0\0WEBPXXXX\0\0\0\0\0\0\0\0\0\0\0\0\0\0"),
+            None
+        );
+        assert_eq!(picture(b"\0\0\0\x20ftypavif\0\0\0\0"), None);
+        // What `probe` reads, it reads too.
+        assert_eq!(
+            picture(b"GIF89a\x40\x00\x20\x00rest"),
+            Some(("image/gif", 64, 32))
+        );
+    }
 
     #[test]
     fn sounds_are_known_by_their_first_bytes() {

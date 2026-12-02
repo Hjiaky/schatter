@@ -1,6 +1,13 @@
 //! Who said what. Every message, edit, reaction, poke, deletion and action
 //! carries its maker's signature; these check them. A [`crate::Session`]
 //! does so for everything that passes through it.
+//!
+//! A signed string is lines, and only its last field may hold a line
+//! break. Whoever signs keeps to that; a server need not. So every field
+//! that stands before the last is held to one line here ([`lines`]) before
+//! a signature counts: otherwise a server could move the first lines of
+//! someone's text into `meta`, or into the id and the time, and what is
+//! left would still pass as signed.
 
 use schatter_proto as proto;
 

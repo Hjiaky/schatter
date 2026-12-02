@@ -45,6 +45,10 @@ pub const PIECE_OVERHEAD: u64 = 128;
 pub const BEHIND: usize = 1024 * 1024;
 /// ... for at most this long; then the transfer goes on without them.
 pub const WAIT: Duration = Duration::from_secs(15);
+/// Unread bytes with which a connection is sent no further piece of any
+/// transfer: half of what ends a connection (`app::MAX_BACKLOG_BYTES`), so
+/// that pieces alone, from however many senders, never reach that.
+pub const FULL: usize = crate::app::MAX_BACKLOG_BYTES / 2;
 
 struct File {
     size: u64,
@@ -89,6 +93,11 @@ pub enum Refused {
     NoFile,
     /// The file is elsewhere; this is where.
     WrongOffset(u64),
+    /// Shorter than a piece and not the end of its file. Every piece is a
+    /// frame to everyone who receives, while what was paid for is the
+    /// bytes the files were said to have: in pieces of a byte each, a
+    /// small file would be a great many frames.
+    Short,
     /// More than the file has, or not the bytes that were signed. The
     /// transfer cannot end well and is over.
     Damaged,
@@ -158,6 +167,9 @@ impl Transfer {
         let got = f.got.checked_add(len).ok_or(Refused::Damaged)?;
         if got > f.size {
             return Err(Refused::Damaged);
+        }
+        if data.len() < PIECE && got < f.size {
+            return Err(Refused::Short);
         }
         f.hasher.update(data);
         f.got = got;
@@ -339,13 +351,35 @@ mod tests {
 
     #[test]
     fn pieces_in_order_complete_the_files() {
-        let mut t = transfer(&[b"hello world", b"x"]);
-        assert_eq!(t.take(0, 0, b"hello "), Ok(Took::More));
-        assert_eq!(t.take(0, 0, b"hello "), Err(Refused::WrongOffset(6)));
-        assert_eq!(t.take(0, 6, b"world"), Ok(Took::More));
-        assert_eq!(t.take(0, 11, b"!"), Err(Refused::WrongOffset(11)));
+        let long = vec![7u8; PIECE + 5];
+        let mut t = transfer(&[&long, b"x"]);
+        assert_eq!(t.take(0, 0, &long[..PIECE]), Ok(Took::More));
+        assert_eq!(
+            t.take(0, 0, &long[..PIECE]),
+            Err(Refused::WrongOffset(PIECE as u64))
+        );
+        assert_eq!(t.take(0, PIECE as u64, &long[PIECE..]), Ok(Took::More));
+        assert_eq!(
+            t.take(0, long.len() as u64, b"!"),
+            Err(Refused::WrongOffset(long.len() as u64))
+        );
         assert_eq!(t.take(2, 0, b"x"), Err(Refused::NoFile));
         assert_eq!(t.take(1, 0, b"x"), Ok(Took::Done));
+    }
+
+    #[test]
+    fn a_piece_is_whole_unless_it_ends_its_file() {
+        let long = vec![7u8; 2 * PIECE + 5];
+        let mut t = transfer(&[&long]);
+        for short in [1, PIECE - 1] {
+            assert_eq!(t.take(0, 0, &long[..short]), Err(Refused::Short));
+        }
+        assert_eq!(t.take(0, 0, &long[..PIECE]), Ok(Took::More));
+        let at = PIECE as u64;
+        assert_eq!(t.take(0, at, &long[PIECE..PIECE + 4]), Err(Refused::Short));
+        assert_eq!(t.take(0, at, &long[PIECE..2 * PIECE]), Ok(Took::More));
+        // The end may be as short as it is.
+        assert_eq!(t.take(0, 2 * at, &long[2 * PIECE..]), Ok(Took::Done));
     }
 
     #[test]

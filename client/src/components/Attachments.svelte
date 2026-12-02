@@ -6,6 +6,7 @@
 
 <script lang="ts">
   import type { ServerConn, ShownFile, UiMessage } from '../lib/server.svelte';
+  import { CHECKED_MAX, mediaType } from '../lib/files';
   import { formatBytes } from '../lib/util';
   import { t } from '../lib/i18n.svelte';
   import Icon from './Icon.svelte';
@@ -35,13 +36,62 @@
           preview: () => conn.checkedUrl(f.t!, f.name),
           load: () => conn.checkedOriginal(f.h, f.name),
           release: (url) => URL.revokeObjectURL(url),
-          download: conn.fileUrl(f.h, f.name),
+          // Saved from what was checked for showing; one too large for that fails to show, and is had from the server.
+          download: f.s > CHECKED_MAX ? conn.fileUrl(f.h, f.name) : undefined,
           external: conn.fileUrl(f.h, f.name),
         }),
       ),
   );
   const start = $derived(pictures.findIndex((p) => p.key === viewing));
   // `w` and `ht` are the original's size: the box in the chat is at most 400 by 300.
+
+  // Sound, film and downloads come from the server's address, where it can send anything. Up to
+  // `CHECKED_MAX` they are fetched whole first and held against the hash their sender signed,
+  // like pictures; larger ones are not played here, and their download says it is not checked.
+  // Opening the link by another way than a click (a new tab, "save link as") still asks the server.
+  const checkable = (f: ShownFile) => f.s <= CHECKED_MAX;
+  const playable = (f: ShownFile) => checkable(f) && mediaType(f.m) !== null;
+  /** What was asked of each file by hash: being checked, played from a checked address, or refused. */
+  let asked = $state<Record<string, { busy?: boolean; url?: string; error?: string }>>({});
+  // What is played is held until the message is no longer shown: up to `CHECKED_MAX` each.
+  const played: string[] = [];
+  $effect(() => () => played.forEach((url) => URL.revokeObjectURL(url)));
+
+  /** A checked address of the file, or null while one is being fetched or when it is not what was signed. */
+  async function checked(f: ShownFile, fetchIt: () => Promise<string>): Promise<string | null> {
+    const before = asked[f.h];
+    if (before?.busy) return null;
+    asked[f.h] = { url: before?.url, busy: true };
+    try {
+      const url = await fetchIt();
+      asked[f.h] = { url: before?.url };
+      return url;
+    } catch (e) {
+      asked[f.h] = { url: before?.url, error: e instanceof Error ? e.message : String(e) };
+      return null;
+    }
+  }
+
+  async function play(f: ShownFile) {
+    const url = await checked(f, () => conn.checkedMedia(f.h, f.name, f.m));
+    if (!url) return;
+    played.push(url);
+    asked[f.h] = { url };
+  }
+
+  async function save(e: MouseEvent, f: ShownFile) {
+    if (!checkable(f)) return;
+    e.preventDefault();
+    const url = await checked(f, () => conn.checkedOriginal(f.h, f.name));
+    if (!url) return;
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = f.name;
+    a.click();
+    // Let go of once the browser has had time to start saving it.
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+
   const boxWidth = (f: ShownFile) => (f.w && f.ht ? Math.round(f.w * Math.min(1, 400 / f.w, 300 / f.ht)) : undefined);
 </script>
 
@@ -72,27 +122,47 @@
                 <span class="error-text">{e.message}</span>
               {/await}
             </button>
-          {:else if f.m.startsWith('video/')}
-            <!-- svelte-ignore a11y_media_has_caption -->
-            <video controls preload="none" src={conn.fileUrl(f.h, f.name)}></video>
-          {:else if f.m.startsWith('audio/')}
-            <audio controls preload="none" src={conn.fileUrl(f.h, f.name)}></audio>
           {:else}
-            <div class="tile" data-testid="file-tile">
-              <Icon name="file" size={24} />
-              <span class="name truncate">{f.name}</span>
-              <span class="hint">{formatBytes(f.s)}</span>
-              <a
-                class="icon-btn"
-                data-testid="file-download"
-                aria-label={t('chat.file.download', { name: f.name })}
-                href={conn.fileUrl(f.h, f.name)}
-                download={f.name}
-                target="_blank"
-                rel="noopener"
-              >
-                <Icon name="download" />
-              </a>
+            {@const state = asked[f.h]}
+            <div class="file">
+              {#if state?.url && f.m.startsWith('video/')}
+                <!-- svelte-ignore a11y_media_has_caption -->
+                <video controls autoplay src={state.url} data-testid="file-video"></video>
+              {:else if state?.url}
+                <audio controls autoplay src={state.url} data-testid="file-audio"></audio>
+              {/if}
+              <div class="tile" data-testid="file-tile">
+                <Icon name="file" size={24} />
+                <span class="about">
+                  <span class="name truncate">{f.name}</span>
+                  {#if f.filed}<span class="hint truncate" data-testid="file-filed">{t('chat.file.filedAs', { name: f.filed })}</span>{/if}
+                </span>
+                <span class="hint">{formatBytes(f.s)}</span>
+                {#if state?.busy}
+                  <span class="hint" data-testid="file-checking">{t('chat.file.checking')}</span>
+                {:else if !checkable(f)}
+                  <span class="hint" data-testid="file-unchecked" title={t('chat.file.uncheckedWhy')}>{t('chat.file.unchecked')}</span>
+                {/if}
+                {#if playable(f) && !state?.url}
+                  <button class="icon-btn" data-testid="file-play" aria-label={t('chat.file.play', { name: f.name })} disabled={state?.busy} onclick={() => play(f)}>
+                    <Icon name="play" />
+                  </button>
+                {/if}
+                <!-- The address stays for a file too large to check; a click on any other saves what was checked. -->
+                <a
+                  class="icon-btn"
+                  data-testid="file-download"
+                  aria-label={t('chat.file.download', { name: f.name })}
+                  href={conn.fileUrl(f.h, f.name)}
+                  download={f.name}
+                  target="_blank"
+                  rel="noopener"
+                  onclick={(e) => save(e, f)}
+                >
+                  <Icon name="download" />
+                </a>
+              </div>
+              {#if state?.error}<span class="error-text" data-testid="file-error">{state.error}</span>{/if}
             </div>
           {/if}
           </div>
@@ -157,6 +227,19 @@
     background: var(--surface);
     border-radius: var(--radius-s);
     max-width: 360px;
+  }
+
+  .file {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s1);
+    max-width: 100%;
+  }
+
+  .about {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
   }
 
   .name {

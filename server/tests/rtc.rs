@@ -11,6 +11,9 @@
 //! order, both channels of a share's sound apart, and pictures that read
 //! back as the frames that were sent.
 
+// Tests may end on what they did not expect; the code they test may not.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -74,6 +77,11 @@ trait Source {
     fn picture(&mut self, n: u32, keyframe: bool) -> Option<Vec<u8>>;
     fn sound(&mut self, n: u32) -> Vec<u8>;
     fn video_codec(&self) -> Codec;
+    /// The size this client keeps its packets within, where it is not the
+    /// usual one.
+    fn mtu(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// What one remote m-line carried to this client.
@@ -155,12 +163,15 @@ impl Peer {
         let local = socket.local_addr().unwrap();
         // A client is the controlling ICE agent; the server is ICE-lite. The
         // codecs are the ones a browser offers that the server forwards.
-        let mut rtc = Rtc::builder()
+        let mut config = Rtc::builder()
             .clear_codecs()
             .enable_opus(true, false)
             .enable_vp8(true)
-            .enable_h264(true)
-            .build(Instant::now());
+            .enable_h264(true);
+        if let Some(mtu) = source.mtu() {
+            config = config.set_mtu(mtu..=usize::MAX);
+        }
+        let mut rtc = config.build(Instant::now());
         rtc.add_local_candidate(Candidate::host(local, "udp").unwrap());
         let mut peer = Peer {
             ws,
@@ -1086,4 +1097,77 @@ async fn a_share_started_again_keeps_its_viewers_tracks() {
         ) >= 60
     );
     assert_eq!(mo.closed, None);
+}
+
+/// The most a client of this library can be told to put in a datagram.
+const SWOLLEN_MTU: usize = 1500;
+
+/// A client that does not keep its packets small: while `swell` is set,
+/// each frame of its voice goes out as one RTP packet that carries 1410
+/// bytes, more than the server passes on.
+struct Swollen {
+    swell: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Source for Swollen {
+    fn voice(&mut self, n: u32) -> Vec<u8> {
+        if !self.swell.load(std::sync::atomic::Ordering::Relaxed) {
+            return format!("voice olivia {n}").into_bytes();
+        }
+        let mut frame = format!("swollen {n} ").into_bytes();
+        frame.resize(1410, 0x5a);
+        frame
+    }
+
+    fn picture(&mut self, _: u32, _: bool) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn sound(&mut self, _: u32) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn video_codec(&self) -> Codec {
+        Codec::Vp8
+    }
+
+    fn mtu(&self) -> Option<usize> {
+        Some(SWOLLEN_MTU)
+    }
+}
+
+/// A packet is passed on with a longer header than it came with, into a
+/// buffer of fixed size on every listener's connection. One too large for
+/// that must cost nobody their connection, least of all the listeners: it
+/// is not passed on.
+#[tokio::test]
+async fn a_packet_too_large_is_not_passed_on_and_costs_no_listener_the_call() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let swell = Arc::new(AtomicBool::new(false));
+    let source = Box::new(Swollen {
+        swell: swell.clone(),
+    });
+    let (_server, mut olivia, mut mo, _lounge) = two_in_voice(source, marked("mo")).await;
+    let o_id = olivia.id.clone();
+    let m_id = mo.id.clone();
+    swell.store(true, Ordering::Relaxed);
+    run_both(&mut olivia, &mut mo, Duration::from_millis(1500)).await;
+    assert_eq!(mo.closed, None, "the listener was put out of the call");
+    assert_eq!(olivia.closed, None);
+    let heard = mo.track(&o_id, MediaKind::Audio);
+    assert!(
+        heard
+            .frames
+            .iter()
+            .all(|f| f.starts_with(b"voice olivia ") && f.len() < 100),
+        "a packet too large was passed on"
+    );
+    // What she says in packets of a usual size is heard as before, and so
+    // is he.
+    let before = heard.frames.len();
+    let before_him = olivia.track(&m_id, MediaKind::Audio).frames.len();
+    swell.store(false, Ordering::Relaxed);
+    run_both(&mut olivia, &mut mo, Duration::from_millis(600)).await;
+    assert!(mo.track(&o_id, MediaKind::Audio).frames.len() > before + 10);
+    assert!(olivia.track(&m_id, MediaKind::Audio).frames.len() > before_him + 10);
 }

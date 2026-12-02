@@ -501,11 +501,11 @@
           {t('people.makeAdmin')}
         </button>
       {:else if isOwner && !aboutSelf && about.role === 'admin'}
-        <button class="menu-item" role="menuitem" data-testid="remove-admin" onclick={() => setRole('regular')}>
+        <button class="menu-item" role="menuitem" data-testid="remove-admin" onclick={() => setRole(conn.hasRegular ? 'regular' : 'member')}>
           {t('people.removeAdmin')}
         </button>
       {/if}
-      {#if !aboutSelf && myRank >= rankOf('mod') && rankOf(about.role) < myRank && rankOf(about.role) <= rankOf('regular')}
+      {#if conn.hasRegular && !aboutSelf && myRank >= rankOf('mod') && rankOf(about.role) < myRank && rankOf(about.role) <= rankOf('regular')}
         {#if about.role === 'member'}
           <button class="menu-item" role="menuitem" data-testid="make-regular" onclick={() => setRole('regular')}>
             {t('people.makeRegular')}
@@ -522,7 +522,7 @@
             {t('people.makeMod')}
           </button>
         {:else if about.role === 'mod'}
-          <button class="menu-item" role="menuitem" data-testid="remove-mod" onclick={() => setRole('regular')}>
+          <button class="menu-item" role="menuitem" data-testid="remove-mod" onclick={() => setRole(conn.hasRegular ? 'regular' : 'member')}>
             {t('people.removeMod')}
           </button>
         {/if}

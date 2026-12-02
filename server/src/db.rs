@@ -1502,6 +1502,18 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Up to where `user` has read `channel`, if that was ever said.
+    pub fn read_seq(&self, user: &str, channel: &str) -> Result<Option<i64>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT seq FROM read_state WHERE user = ?1 AND channel = ?2",
+                [user, channel],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// Remembers how far `user` has read `channel`. It only moves forward,
     /// and not past what exists in that channel: the newest message of the
     /// whole server is nothing a member is told. Returns where it stands,
@@ -1799,21 +1811,13 @@ impl Db {
         Ok(Some(n > 0))
     }
 
-    /// Every reaction to a message with its signature, oldest first.
-    pub fn reactions(&self, msg_id: &str) -> Result<Vec<Reaction>> {
-        Ok(self.reactions_upto(msg_id, usize::MAX)?.0)
-    }
-
-    /// The first `most` reactions to a message, oldest first, and whether
-    /// there are more (fix-05, R02-4): an answer has an end, whoever
-    /// reacted.
-    pub fn reactions_upto(&self, msg_id: &str, most: usize) -> Result<(Vec<Reaction>, bool)> {
+    /// Who reacted to a message, oldest first, at most `limit`.
+    pub fn reactions(&self, msg_id: &str, limit: usize) -> Result<Vec<Reaction>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare_cached(
-            "SELECT user, emoji, ts, sig FROM reactions WHERE msg_id = ?1
-             ORDER BY ts, user, emoji LIMIT ?2",
+        let mut stmt = conn.prepare(
+            "SELECT user, emoji, ts, sig FROM reactions WHERE msg_id = ?1 ORDER BY ts LIMIT ?2",
         )?;
-        let limit = i64::try_from(most).unwrap_or(i64::MAX).saturating_add(1);
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let rows = stmt.query_map(params![msg_id, limit], |r| {
             Ok(Reaction {
                 user: r.get(0)?,
@@ -1822,10 +1826,7 @@ impl Db {
                 sig: r.get(3)?,
             })
         })?;
-        let mut items: Vec<Reaction> = rows.collect::<rusqlite::Result<_>>()?;
-        let more = items.len() > most;
-        items.truncate(most);
-        Ok((items, more))
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Returns the hashes of the blobs to unlink once this is committed.
@@ -2959,7 +2960,8 @@ mod tests {
             db.set_reaction("id6", "u", "👍", false, 5, "s", 2).unwrap(),
             Some(true)
         );
-        assert_eq!(db.reactions("id6").unwrap().len(), 2);
+        assert_eq!(db.reactions("id6", 10).unwrap().len(), 2);
+        assert_eq!(db.reactions("id6", 1).unwrap().len(), 1);
         assert_eq!(db.channel("c").unwrap().unwrap().last_seq, 7);
     }
 
