@@ -261,9 +261,9 @@ lightness and lift, `--on-accent`, the four surfaces); the theme check holds it 
 | `dawn` | Dawn | Light, peach ground, plum accent |
 | `oxblood` | Oxblood | Deep red ground, controls in #550101, gold accent |
 
-The last three are the "colourful" ones. Their grounds carry a hue at a chroma of about 0.04;
+Plum, Tide and Dawn are the "colourful" ones. Their grounds carry a hue at a chroma of about 0.04;
 writing and controls are tinted the same way, so the room is coloured evenly rather than
-decorated (L3).
+decorated (L3). Oxblood, added later, goes further: its ground is a deep red, not a tint.
 
 ### 7.6 Colours that people choose
 
@@ -632,7 +632,7 @@ Decided by the builder, open to objection:
    readable. Written from the rules of CSS; not seen in such a browser.
 3. **Reactions on the edge with many reactions.** Several lines of chips wrap inside the row and
    only the last line rides the edge. Seen with one line; not yet with three.
-4. **The three colourful themes for hours.** They pass every contrast rule. Whether a tinted
+4. **The three colourful themes, and Oxblood, for hours.** They pass every contrast rule. Whether a tinted
    ground stays pleasant through an evening is a thing only use tells.
 
 ## 14. Not built
