@@ -268,10 +268,13 @@ fn a_duel_starts_in_the_small_arena_with_everyone_standing() {
         assert_eq!(f.hp, 100);
         assert_eq!(f.team, i / 2);
     }
-    // Mirrored places: neither side stands better.
-    let (a, b) = (w.fighter(0).unwrap(), w.fighter(3).unwrap());
-    assert_eq!(a.x + b.x, w.w * CELL);
-    assert_eq!(a.y, b.y);
+    // Both teams have one machine on either side.
+    for team in 0..2 {
+        let left = w.fighter(team * 2).unwrap();
+        let right = w.fighter(team * 2 + 1).unwrap();
+        assert!(left.x < w.w * CELL / 2);
+        assert!(right.x >= w.w * CELL / 2);
+    }
     // Two of the three items, a charge each.
     assert_eq!(w.inv[0].iter().map(|n| u32::from(*n)).sum::<u32>(), 2);
     assert_eq!(t.games[0].hash_of(0), t.games[1].hash_of(0));
@@ -847,13 +850,11 @@ fn crates_come_by_the_round_and_are_picked_up_once_a_turn() {
     assert!(!w.crates[0].on);
     let after: u32 = w.inv[usize::from(team)].iter().map(|n| u32::from(*n)).sum();
     assert_eq!(after, before + 1);
-    // The walk used budget, and the turn is still this machine's.
     assert_eq!(w.cur, me);
-    assert!(w.moved > 0 && w.moved <= BUDGET);
 }
 
 #[test]
-fn walking_ends_with_the_budget() {
+fn walking_and_jumping_can_exceed_the_old_limit() {
     let (mut t, team) = duel(2, 141);
     let me = team * 2;
     for g in &mut t.games {
@@ -879,7 +880,7 @@ fn walking_ends_with_the_budget() {
     t.rest();
     t.agree();
     let w = &t.games[0].world;
-    assert_eq!(w.fighters[usize::from(me)].x - from, BUDGET);
+    assert!(w.fighters[usize::from(me)].x - from > 12 * U);
     assert_eq!(w.turn, turn);
 }
 

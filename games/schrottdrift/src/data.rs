@@ -129,8 +129,8 @@ pub const ITEM_HELP: [(&str, &str); ITEMS] = [
         "Fängt bis zu 30 Schaden des nächsten Treffers auf eine eigene Maschine ab",
     ),
     (
-        "A sticky field 3 U wide: 2 U less to walk",
-        "Klebriges Feld, 3 U breit: 2 U weniger Laufweg",
+        "A sticky field 3 U wide: slows walking and sideways jumps",
+        "Klebriges Feld, 3 U breit: bremst Laufen und Seitwärtssprünge",
     ),
     (
         "A cloud of 3 U in which no flight path is shown",
@@ -207,6 +207,15 @@ pub fn aim_of(act: u8, model: u8) -> u8 {
             .get(usize::from(act - ACT_ITEM))
             .copied()
             .unwrap_or(AIM_NONE),
+    }
+}
+
+/// Attacks and traps commit the turn; support leaves it open.
+pub fn ends_turn(act: u8, model: u8) -> bool {
+    match act {
+        ACT_SHOT => true,
+        ACT_ABILITY => matches!(model, LOTSE | PULS),
+        _ => matches!(act - ACT_ITEM, BOHR | IMPULS | MAGNET | SPLITTER | HARZ | SPULE),
     }
 }
 

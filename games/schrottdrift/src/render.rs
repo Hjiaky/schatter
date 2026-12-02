@@ -524,8 +524,8 @@ impl Game {
             DIM,
             tr(
                 lg,
-                "Each machine moves once a round: walk up to 5 U, then one action. 20 seconds a turn.",
-                "Jede Maschine ist einmal je Runde dran: bis zu 5 U laufen, dann eine Aktion. 20 Sekunden je Zug.",
+                "Each machine moves once a round. Use tools, then attack. 30 seconds a turn.",
+                "Jede Maschine ist einmal je Runde dran. Erst Werkzeuge, dann Angriff. 30 Sekunden je Zug.",
             ),
         );
     }
@@ -1399,11 +1399,9 @@ impl Game {
         } else if mine {
             if let Some(f) = w.fighter(fi) {
                 ink = INK;
-                let free = (w.budget - w.moved).max(0);
-                t.num(i64::from(free / U))
-                    .push(".")
-                    .num(i64::from(free * 10 / U % 10))
-                    .push(tr(lg, " U to walk  |  ", " U Laufweg  |  "));
+                if w.slowed {
+                    t.push(tr(lg, "Slowed  |  ", "Gebremst  |  "));
+                }
                 if self.act == ACT_ABILITY && !w.ability_ready(f) {
                     t.push(ABILITY_NAME[usize::from(f.model) % MODELS])
                         .push(tr(lg, ": ready from round ", ": bereit ab Runde "))

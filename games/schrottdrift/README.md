@@ -58,8 +58,8 @@ At one window each seat does so in turn. The match begins when all have.
 turns; a team with no machine left to move is passed over, so the larger
 team may move several times at the end of a round. Who opens is drawn for
 round 1 and goes on by one team each round. A turn is: pick a machine of
-one's own that has not moved (until its first step), walk and jump up to
-5 U, then one action. It lasts 20 seconds; then the turn ends where the
+one's own that has not moved (until its first step), walk, jump and use tools,
+then attack. It lasts 30 seconds; then the turn ends where the
 machine stands, for the first machine that could have moved if none was
 picked. What flies and falls is played out before the next turn.
 
@@ -116,7 +116,7 @@ the first three (1, 2 or 3 charges each for teams of up to 2, 5, 8):
 | Reparaturdrohne | 25 for one of one's own within 6 U, to 100 at most |
 | Seilwinde | pulls one of one's own in sight up to 3 U nearer |
 | Schrottschirm | takes up to 30 of the next hit on one of one's own, until the next round ends |
-| Klebeharz | a field 3 U wide: a machine that starts its turn in it walks 2 U less |
+| Klebeharz | a field 3 U wide: a machine that starts its turn in it walks and jumps sideways more slowly |
 | Störnebel | a cloud of 3 U in which no flight is drawn |
 | Ortungsboje | the team's next shot from within 5 U of it shows 1.25 s of its flight |
 | Lichtbogenspule | a straight arc of 5 U: 25 to the first enemy, 10 to another within 2 U of that one |
@@ -145,14 +145,13 @@ draw.
 
 ## Not from the handout, and not there
 
-- As many teams as players (2 to 8), not two; places are taken along the
-  arena, a team beside the next.
+- As many teams as players (2 to 8), not two; seeded spawn order interleaves teams across the arena.
 - **No unlocks and no points between matches**: a module keeps nothing.
   Every team picks from the three start items, and crates bring all
   twelve.
 - **No rematch** inside a match: a new invitation is a new match, and who
   opens is drawn again.
-- A turn's 20 seconds are counted by the client whose turn it is, which
+- A turn's 30 seconds are counted by the client whose turn it is, which
   ends the turn itself. The others end it after 10 seconds more, so that a
   player who left does not hold the match. Nothing checks either clock: a
   client that was changed can take its time, or end another's turn early.
