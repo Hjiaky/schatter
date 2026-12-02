@@ -741,6 +741,22 @@ fn a_boom_comes_down_when_its_supports_are_gone() {
     // Echo stands on the deck by the joint and marks it; the strut is too far.
     for g in &mut t.games {
         let w = &mut g.world;
+        // Leave the left deck clear for this shot even when the arena
+        // normally interleaves teams.
+        let mut spectators = (0..w.nf).filter(|&i| i != me && i != me + 1);
+        for slot in 8..usize::from(w.nspawn) {
+            let Some(i) = spectators.next() else { break };
+            let (sx, sy) = w.spawns[slot];
+            let x = i32::from(sx) * CELL + CELL / 2;
+            let mut y = i32::from(sy) * CELL;
+            while !w.fits(x, y) || !w.grounded(x, y) {
+                y += CELL;
+            }
+            let f = &mut w.fighters[usize::from(i)];
+            f.x = x;
+            f.y = y;
+            f.fall_from = y;
+        }
         for (i, x) in [(me, 60), (me + 1, 92)] {
             let f = &mut w.fighters[usize::from(i)];
             f.model = ECHO;
