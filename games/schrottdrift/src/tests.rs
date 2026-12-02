@@ -1086,7 +1086,10 @@ fn the_airstrike_drops_three_charges_and_spends_one() {
     let seat = usize::from(team);
     let turn = t.games[seat].world.turn;
     let x = 58 * CELL;
-    t.say(team, act(turn, team * 2, ACT_ITEM + SCHROTTREGEN, 0, 0, x, 0));
+    t.say(
+        team,
+        act(turn, team * 2, ACT_ITEM + SCHROTTREGEN, 0, 0, x, 0),
+    );
     for g in &t.games {
         let columns: Vec<_> = g.world.projs.iter().filter(|p| p.on).map(|p| p.x).collect();
         assert_eq!(columns, g.world.air_columns(x));
@@ -1095,5 +1098,9 @@ fn the_airstrike_drops_three_charges_and_spends_one() {
     t.agree();
     assert_eq!(t.games[seat].world.turn, turn + 1);
     assert_eq!(t.games[seat].world.inv[seat][usize::from(SCHROTTREGEN)], 0);
-    assert!(t.hosts.iter().all(|host| host.sounds.contains(&9) && host.sounds.contains(&5)));
+    assert!(
+        t.hosts
+            .iter()
+            .all(|host| host.sounds.contains(&9) && host.sounds.contains(&5))
+    );
 }

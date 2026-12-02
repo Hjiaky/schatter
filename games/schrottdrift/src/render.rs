@@ -1138,8 +1138,16 @@ impl Game {
             AIM_BALLISTIC => {
                 let mut path = [(0i32, 0i32); 78];
                 let steps = w.preview_steps(fi).min(path.len());
-                let power = if kind == P_DRONE { self.power.max(400) } else { self.power };
-                let steps = if kind == P_DRONE { steps.min(24) } else { steps };
+                let power = if kind == P_DRONE {
+                    self.power.max(400)
+                } else {
+                    self.power
+                };
+                let steps = if kind == P_DRONE {
+                    steps.min(24)
+                } else {
+                    steps
+                };
                 let n = w.preview(fi, kind, self.angle, power, &mut path[..steps]);
                 for (k, at) in path[..n].iter().enumerate() {
                     if k % 2 == 1 {
@@ -1436,7 +1444,11 @@ impl Game {
                     s,
                     b,
                     CHIP,
-                    if w.drone_waiting().is_some() { tr(lg, "Detonate", "Sprengen") } else { tr(lg, "End turn", "Zug Ende") },
+                    if w.drone_waiting().is_some() {
+                        tr(lg, "Detonate", "Sprengen")
+                    } else {
+                        tr(lg, "End turn", "Zug Ende")
+                    },
                     if mine { INK } else { DIM },
                     54,
                 ),
@@ -1444,7 +1456,11 @@ impl Game {
                     s,
                     b,
                     if mine { rgb(0xb8, 0x3a, 0x2a) } else { CHIP },
-                    if w.drone_waiting().is_some() { tr(lg, "Steer", "Lenken") } else { tr(lg, "Fire", "Feuer") },
+                    if w.drone_waiting().is_some() {
+                        tr(lg, "Steer", "Lenken")
+                    } else {
+                        tr(lg, "Fire", "Feuer")
+                    },
                     if mine { INK } else { DIM },
                     72,
                 ),
@@ -1463,7 +1479,11 @@ impl Game {
         } else if mine {
             if w.drone_waiting().is_some() {
                 ink = INK;
-                t.push(tr(lg, "Aim from the drone. Space steers, P detonates.", "Von der Drohne aus zielen. Leertaste lenkt, P sprengt."));
+                t.push(tr(
+                    lg,
+                    "Aim from the drone. Space steers, P detonates.",
+                    "Von der Drohne aus zielen. Leertaste lenkt, P sprengt.",
+                ));
             } else if w.fighter(fi).is_some() {
                 ink = INK;
                 if w.slowed {

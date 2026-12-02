@@ -837,7 +837,13 @@ impl World {
         p.vy = (p.vy + gravity).min(4 * CELL);
         p.vx = (p.vx + self.wind_on(p.kind)).clamp(-4 * CELL, 4 * CELL);
         for e in &self.env {
-            if !matches!(p.kind, P_DRONE | P_AIR_CHARGE) && e.kind != 0 && p.x >= e.x0 && p.x < e.x1 && p.y >= e.y0 && p.y < e.y1 {
+            if !matches!(p.kind, P_DRONE | P_AIR_CHARGE)
+                && e.kind != 0
+                && p.x >= e.x0
+                && p.x < e.x1
+                && p.y >= e.y0
+                && p.y < e.y1
+            {
                 match e.kind {
                     E_UPDRAFT => p.vy -= GRAVITY * 2,
                     E_RIGHT => p.vx += 500,

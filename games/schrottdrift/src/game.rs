@@ -430,8 +430,10 @@ impl Game {
             self.queue.copy_within(1..self.queued, 0);
             self.queued -= 1;
             let done = self.world.apply(&c);
-            if c.seat == self.me && (c.kind == C_GUIDE || (c.kind == C_ACT
-                && (!done || !self.world.act_done || c.a == i32::from(ACT_ITEM + DROHNE))))
+            if c.seat == self.me
+                && (c.kind == C_GUIDE
+                    || (c.kind == C_ACT
+                        && (!done || !self.world.act_done || c.a == i32::from(ACT_ITEM + DROHNE))))
             {
                 // Tools and the drone can wait for more input during the same turn.
                 self.act_turn = 0;
@@ -561,7 +563,10 @@ impl Game {
         let (x, y) = self.cam.world(vx, vy);
         self.tx = x;
         self.ty = y;
-        let origin = self.world.drone_waiting().map(|p| (p.x, p.y))
+        let origin = self
+            .world
+            .drone_waiting()
+            .map(|p| (p.x, p.y))
             .or_else(|| self.world.fighter(self.chosen()).map(World::middle));
         if let Some((sx, sy)) = origin {
             let (dx, dy) = (i64::from(x) - i64::from(sx), i64::from(y) - i64::from(sy));

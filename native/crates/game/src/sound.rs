@@ -287,11 +287,27 @@ fn make(kind: Kind, v: usize) -> Vec<f32> {
             ],
         ),
         Kind::DroneMotor => {
-            let mut out = rings(0.24, pitch, &[
-                Ring { hz: 168.0, amp: 0.30, decay: 0.058 },
-                Ring { hz: 501.0, amp: 0.17, decay: 0.038 },
-                Ring { hz: 841.0, amp: 0.12, decay: 0.032 },
-            ]);
+            let mut out = rings(
+                0.24,
+                pitch,
+                &[
+                    Ring {
+                        hz: 168.0,
+                        amp: 0.30,
+                        decay: 0.058,
+                    },
+                    Ring {
+                        hz: 501.0,
+                        amp: 0.17,
+                        decay: 0.038,
+                    },
+                    Ring {
+                        hz: 841.0,
+                        amp: 0.12,
+                        decay: 0.032,
+                    },
+                ],
+            );
             for (i, sample) in out.iter_mut().enumerate() {
                 let phase = i as f32 * TAU * 46.0 / RATE as f32;
                 *sample *= 0.75 + 0.25 * phase.cos();
