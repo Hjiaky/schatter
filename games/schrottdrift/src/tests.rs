@@ -789,7 +789,7 @@ fn a_boom_comes_down_when_its_supports_are_gone() {
     t.rest();
     t.agree();
     let left = t.games[0].world.structs[supports[0]].hp;
-    assert_eq!(left, 22, "12 from the grenade, and half as much again");
+    assert_eq!(left, 7, "22 from the grenade, and half as much again");
     assert_eq!(
         t.games[0].world.segs[0].state, 1,
         "it stands while a support does"
