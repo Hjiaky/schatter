@@ -297,6 +297,75 @@ cloud environment's setup script now installs them.
 
 ## Next
 
+### Fixes
+
+Fourteen fix branches followed, one per area, each with a file in
+[`fixes/`](fixes/) that says per finding what was done, the test that
+shows it and what was left open. They were merged together, and then
+`main`, which had fixed many of the same findings its own way, was merged
+in as the base: where both had a fix, main's was kept, and ours was kept
+or ported on top only where main lacked the protection or ours was
+stricter (merge commits `3e2cd7e` and `b00b5ab` say which, area by area).
+The fixes files describe the branches before that merge; the code and
+`docs/ARCHITECTURE.md` describe what holds now.
+
+Fixed, by area:
+
+- **Server.** Admission: an invite admits only while its maker may
+  invite, in one transaction (R01-1, R03-9); a budget before login
+  (R01-2); HTTP/2 refused (R24-1); main's per-address HTTP limiter; every
+  read on a budget (R05-2). Storage: a share per member
+  (`--storage-member-mb`, R06-1) and download budgets per member (R06-3).
+  Theme C: requests that change nothing are neither written, broadcast
+  nor logged. The icon, sound slots and soundboard are audited (R07-1,
+  unsigned). Bans by rank (R03-6). Voice: a moderator's mute survives a
+  restart (R04-1), one's own mute is enforced (R04-2), share restarts are
+  free for viewers (R04-3), stream ids on trial (R04-4), `voice_sdp`
+  bounded (R04-5). Files: orphans swept, the MP4 sound check, names and
+  caching of downloads (R06-4..R06-11, R21-1). Database: tombstones
+  indexed (R03-1), purges in batches (R03-4), schema 16 for `regular`
+  (R03-10), tables per channel (R14-1), a timeout leaves every table
+  (R19-2).
+- **Core.** Signed strings held to the server's field rules (R11-3, R09-1),
+  byte budgets in `State` (R10-1, R22-1), queues bounded in bytes (R09-2),
+  offers and candidates bounded (R10-2), `Call::leave` bounded (R10-5),
+  ephemeral memory across sessions (R10-7, R11-4).
+- **Native.** The soundboard abort (R13-1), `server.json` under a lock
+  (R12-1, R12-4), one upload per ticket (R12-2), a missing share target
+  never the whole screen (R13-2), per-track gains forgotten (R13-5),
+  main's picture cache with a byte budget (R15-1), downloads two at a time
+  (R12-6), sends per server (R12-5), Opus rate-limited (R13-4), the lock's
+  advisories (R20-2, R20-6), the three checks that failed on `main`.
+- **Web client and desktop.** Verify before acting (R16-1, R16-2, R16-11,
+  R11-1), colours only `#rrggbb` (R17-1), linear markup with link rules
+  (R17-2..R17-4, R23-*), the browser's voice (R18-1, R18-3, R18-4, R18-7),
+  Electron's fuses and the refusal of remote debugging (R18-2), the camera
+  (R18-5).
+- **Games.** Imports paid in fuel (R14-2), the browser's memory (R14-4),
+  invitations only in their channel (R14-6).
+- **Build and tests.** CI on PRs and `main`, releases after every check,
+  the Docker image built, pinned and run as 10001, an advisory scan
+  (R20-1, R20-3..R20-5, R20-7..R20-11, R20-14); tests for checks that had
+  none, and the fuzz and attack crates in the repository (fix-14).
+- **Docs.** Report 19, the Known gaps table above and every fixes file's
+  doc changes, checked against the code (fix-15).
+
+Left open, each in `docs/ARCHITECTURE.md` →
+[Known gaps](../ARCHITECTURE.md#abuse-resistance): address bans (gap 1,
+R01-5), server changes unsigned (10, R07-1), the download key in browser
+history (11, R17-7), the turn under load (12), voice tracks (13, R04-4),
+small leaks (14, R06-8, R07-8, R07-11), purges past a restart (15),
+certificate expiry (18, R06-5), table replay and stopping a game (21,
+R11-9, R14-7), ephemeral slots (25, R05-5), signed mention probes (26,
+R07-5), sound formats and download names (27), unsigned removals (28,
+R10-8, R16-15), older edits after a reload (29, R10-9), small-order keys
+(30, R11-2), and the smaller ones of gap 31 (R21-3, R22-6, R16-6, R17-6,
+R18-11, R12-3, R12-5, R12-6, R13-6, R20-13). Gap 31 also holds one
+regression found while writing these docs: the web client remembers a
+live message as its own before checking its signature (R16-11).
+
+### Before the fixes
+
 1. **Repair three native checks that already fail on `main`** (seen while checking R20-2; none is caused by it). `ui::i18n::every_key_the_window_asks_for_is_there` fails because `members.rs` asks for `people.details`, which has no words. `tests/look.rs` never sees "a game from the button". `interop.sh` waits for a web `member-<id>` test id that the client no longer renders.
 2. **Fix by theme** (A–D above). Each fix comes with a protocol, hostile or damaged
    test that fails when the check is removed, since report 08 shows the
