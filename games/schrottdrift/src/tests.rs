@@ -37,7 +37,7 @@ impl Host for Rec {
         self.finished.push(text.to_owned());
     }
     fn sound(&mut self, kind: i32, volume: i32) {
-        assert!((1..=7).contains(&kind) && (1..=1000).contains(&volume));
+        assert!((1..=9).contains(&kind) && (1..=1000).contains(&volume));
         self.sounds.push(kind);
     }
     fn random(&mut self, out: &mut [u8]) {
@@ -1045,4 +1045,55 @@ fn holding_walk_cannot_extend_the_turn() {
     }
     t.agree();
     assert_eq!(t.games[seat].world.turn, turn + 1);
+}
+
+#[test]
+fn the_drone_waits_for_the_active_team_at_both_waypoints() {
+    let (mut t, team) = duel(2, 241);
+    let seat = usize::from(team);
+    let turn = t.games[seat].world.turn;
+    t.games[seat].act = ACT_ITEM + DROHNE;
+    t.games[seat].angle = 16384;
+    t.games[seat].power = 700;
+    t.key(seat, b' ');
+    t.rest();
+    let drone = *t.games[seat].world.drone_waiting().unwrap();
+    assert_eq!(drone.age, 24);
+    assert!(t.games[seat].my_turn());
+    let angle = 16384u16.to_le_bytes();
+    t.say(1 - team, cmd(MSG_GUIDE, turn, &[24, angle[0], angle[1]]));
+    t.say(team, cmd(MSG_WALK, turn, &[team * 2, 1, 200, 0]));
+    assert_eq!(t.games[seat].world.drone_waiting().unwrap().age, 24);
+
+    t.key(seat, b' ');
+    t.rest();
+    assert_eq!(t.games[seat].world.drone_waiting().unwrap().age, 52);
+    t.say(team, cmd(MSG_GUIDE, turn, &[24, angle[0], angle[1]]));
+    assert_eq!(t.games[seat].world.drone_waiting().unwrap().age, 52);
+    t.key(seat, b'p');
+    t.rest();
+    t.agree();
+    assert_eq!(t.games[seat].world.turn, turn + 1);
+    assert_eq!(t.games[seat].world.inv[seat][usize::from(DROHNE)], 0);
+    for host in &t.hosts {
+        assert_eq!(host.sounds.iter().filter(|&&kind| kind == 8).count(), 2);
+    }
+}
+
+#[test]
+fn the_airstrike_drops_three_charges_and_spends_one() {
+    let (mut t, team) = duel(2, 251);
+    let seat = usize::from(team);
+    let turn = t.games[seat].world.turn;
+    let x = 58 * CELL;
+    t.say(team, act(turn, team * 2, ACT_ITEM + SCHROTTREGEN, 0, 0, x, 0));
+    for g in &t.games {
+        let columns: Vec<_> = g.world.projs.iter().filter(|p| p.on).map(|p| p.x).collect();
+        assert_eq!(columns, g.world.air_columns(x));
+    }
+    t.rest();
+    t.agree();
+    assert_eq!(t.games[seat].world.turn, turn + 1);
+    assert_eq!(t.games[seat].world.inv[seat][usize::from(SCHROTTREGEN)], 0);
+    assert!(t.hosts.iter().all(|host| host.sounds.contains(&9)));
 }

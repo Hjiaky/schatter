@@ -277,6 +277,11 @@ impl Game {
                 add(B_FIGHTER, fi as i8, 20 + i32::from(k) * 300, 1655, 290, 140);
             }
         }
+        if w.drone_waiting().is_some() {
+            add(B_END, 0, 3110, 1655, 430, 140);
+            add(B_FIRE, 0, 3540, 1655, 280, 140);
+            return n;
+        }
         add(B_LEFT, 0, 2450, 1655, 140, 140);
         add(B_JUMP, -1, 2598, 1655, 140, 140);
         add(B_JUMP, 0, 2746, 1655, 140, 140);
@@ -903,6 +908,16 @@ impl Game {
             } else {
                 (u / 6).max(4)
             };
+            if p.kind == P_DRONE {
+                let (x, y) = at;
+                s.line(x - 3 * r, y - r, x + 3 * r, y - r, 5, METAL);
+                s.rect(x - 2 * r, y - r, 4 * r, 2 * r, METAL, 6, 0);
+                s.circle(x, y, (r / 2).max(3), GOOD, 0);
+                if p.waiting_for_heading() {
+                    s.circle(x, y, 4 * r, GOOD, 5);
+                }
+                continue;
+            }
             let col = match p.kind {
                 P_WIND => rgb(0x9a, 0xe4, 0xf4),
                 P_DRILL => METAL,
@@ -917,10 +932,14 @@ impl Game {
                 P_RIVET => INK,
                 P_TIMER => rgb(0xff, 0x60, 0x55),
                 P_MINE => rgb(0xb7, 0x76, 0x49),
+                P_AIR_CHARGE => rgb(0xff, 0xb0, 0x58),
                 _ => rgb(0x30, 0x34, 0x3c),
             };
             s.circle(at.0, at.1, r + 3, INK, 0);
             s.circle(at.0, at.1, r, col, 0);
+            if p.kind == P_AIR_CHARGE {
+                s.line(at.0, at.1 - 4 * r, at.0, at.1 - r, 6, alpha(col, 150));
+            }
             if p.kind == P_BANANA {
                 s.circle(at.0 - r, at.1 - r / 2, r * 2 / 3, col, 0);
                 s.circle(at.0 + r, at.1 - r / 2, r * 2 / 3, col, 0);
@@ -1043,6 +1062,16 @@ impl Game {
         let fi = self.chosen();
         let cam = self.cam;
         let w = &self.world;
+        if let Some(p) = w.drone_waiting() {
+            let from = cam.tv(p.x, p.y);
+            let (cos, sin) = crate::fixed::cos_sin((self.angle as u32) << 16);
+            let reach = i64::from(cam.len(3 * U));
+            let x = from.0 + (reach * cos / crate::fixed::ONE) as i32;
+            let y = from.1 - (reach * sin / crate::fixed::ONE) as i32;
+            self.shapes.line(from.0, from.1, x, y, 7, GOOD);
+            self.shapes.circle(x, y, 16, GOOD, 4);
+            return;
+        }
         let Some(f) = w.fighter(fi) else { return };
         if !w.can(fi, self.act) {
             return;
@@ -1051,6 +1080,15 @@ impl Game {
         let u = cam.len(U).max(8);
         let (sx, sy) = World::middle(f);
         let from = cam.tv(sx, sy);
+        if self.act == ACT_ITEM + SCHROTTREGEN {
+            for x in w.air_columns(self.tx) {
+                let x = cam.tv(x, 0).0;
+                for y in (16..HUD_Y - 36).step_by(56) {
+                    s.line(x, y, x, y + 24, 5, alpha(ACCENT, 150));
+                }
+            }
+            return;
+        }
         let target = cam.tv(self.tx, self.ty);
         let ghost = |s: &mut Shapes, x: i32, y: i32, col: u32| {
             let a = cam.tv(x - HW, y - BH);
@@ -1088,6 +1126,7 @@ impl Game {
                 NIETENSCHROT => P_RIVET,
                 ZEITZUENDER => P_TIMER,
                 ROSTMINE => P_MINE,
+                DROHNE => P_DRONE,
                 HARZ => P_RESIN,
                 NEBEL => P_FOG,
                 BOJE => P_BUOY,
@@ -1099,7 +1138,9 @@ impl Game {
             AIM_BALLISTIC => {
                 let mut path = [(0i32, 0i32); 78];
                 let steps = w.preview_steps(fi).min(path.len());
-                let n = w.preview(fi, kind, self.angle, self.power, &mut path[..steps]);
+                let power = if kind == P_DRONE { self.power.max(400) } else { self.power };
+                let steps = if kind == P_DRONE { steps.min(24) } else { steps };
+                let n = w.preview(fi, kind, self.angle, power, &mut path[..steps]);
                 for (k, at) in path[..n].iter().enumerate() {
                     if k % 2 == 1 {
                         let at = cam.tv(at.0, at.1);
@@ -1395,7 +1436,7 @@ impl Game {
                     s,
                     b,
                     CHIP,
-                    tr(lg, "End turn", "Zug Ende"),
+                    if w.drone_waiting().is_some() { tr(lg, "Detonate", "Sprengen") } else { tr(lg, "End turn", "Zug Ende") },
                     if mine { INK } else { DIM },
                     54,
                 ),
@@ -1403,7 +1444,7 @@ impl Game {
                     s,
                     b,
                     if mine { rgb(0xb8, 0x3a, 0x2a) } else { CHIP },
-                    tr(lg, "Fire", "Feuer"),
+                    if w.drone_waiting().is_some() { tr(lg, "Steer", "Lenken") } else { tr(lg, "Fire", "Feuer") },
                     if mine { INK } else { DIM },
                     72,
                 ),
@@ -1420,7 +1461,10 @@ impl Game {
             ink = ACCENT;
             outcome(&mut t);
         } else if mine {
-            if w.fighter(fi).is_some() {
+            if w.drone_waiting().is_some() {
+                ink = INK;
+                t.push(tr(lg, "Aim from the drone. Space steers, P detonates.", "Von der Drohne aus zielen. Leertaste lenkt, P sprengt."));
+            } else if w.fighter(fi).is_some() {
                 ink = INK;
                 if w.slowed {
                     t.push(tr(lg, "Slowed  |  ", "Gebremst  |  "));

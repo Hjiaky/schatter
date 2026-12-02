@@ -17,7 +17,7 @@ pub const MODEL_NAME: [&str; MODELS] = [
     "Klink", "Mull", "Lotse", "Puls", "Bastion", "Sammler", "Echo", "Baukerl",
 ];
 /// Former class abilities now use team ammunition like the other tools.
-pub const BASE_ITEMS: usize = 19;
+pub const BASE_ITEMS: usize = 21;
 pub const ITEMS: usize = BASE_ITEMS + MODELS;
 
 pub const BOHR: u8 = 0;
@@ -39,6 +39,8 @@ pub const NIETENSCHROT: u8 = 15;
 pub const ZEITZUENDER: u8 = 16;
 pub const ROSTMINE: u8 = 17;
 pub const FALLSEGEL: u8 = 18;
+pub const DROHNE: u8 = 19;
+pub const SCHROTTREGEN: u8 = 20;
 
 pub const ITEM_NAME: [&str; ITEMS] = [
     "Bohrladung",
@@ -60,6 +62,8 @@ pub const ITEM_NAME: [&str; ITEMS] = [
     "Zeitzünderladung",
     "Rostmine",
     "Fallsegel",
+    "Lenkdrohne",
+    "Schrottregen",
     "Hakenlauf",
     "Untergrundpassage",
     "Windschuss",
@@ -148,6 +152,14 @@ pub const ITEM_HELP: [(&str, &str); ITEMS] = [
         "Bremst den nächsten Sturz und verhindert Fallschaden",
     ),
     (
+        "Launch and steer at two waypoints. End turn detonates it.",
+        "Starten, an zwei Wegpunkten lenken. Zug beenden löst die Explosion aus.",
+    ),
+    (
+        "Calls down three charges along the marked columns",
+        "Lässt drei Ladungen entlang der markierten Bahnen fallen",
+    ),
+    (
         "Pulls you to solid ground within 8 U",
         "Zieht dich bis zu 8 U an festes Gelände",
     ),
@@ -210,6 +222,8 @@ pub const ITEM_AIM: [u8; ITEMS] = [
     AIM_BALLISTIC,
     AIM_BALLISTIC,
     AIM_NONE,
+    AIM_BALLISTIC,
+    AIM_PLACE,
     AIM_PLACE,
     AIM_LINE,
     AIM_BALLISTIC,
@@ -234,6 +248,8 @@ pub const FAMILY: [&[u8]; 3] = [
         NIETENSCHROT,
         ZEITZUENDER,
         ROSTMINE,
+        DROHNE,
+        SCHROTTREGEN,
     ],
     &[SCHAUM, MAGNET, WINDE, HARZ],
     &[REPARATUR, SCHIRM, NEBEL, BOJE, FALLSEGEL],
@@ -279,6 +295,8 @@ pub fn ends_turn(act: u8) -> bool {
                     | NIETENSCHROT
                     | ZEITZUENDER
                     | ROSTMINE
+                    | DROHNE
+                    | SCHROTTREGEN
             )
         })
 }

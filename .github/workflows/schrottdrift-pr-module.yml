@@ -1,0 +1,28 @@
+name: Build Schrottdrift air support
+on:
+  pull_request:
+    branches: [codex/schrottdrift-field-kit]
+permissions:
+  contents: write
+jobs:
+  module:
+    if: github.head_ref == 'codex/schrottdrift-air-support'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: rustup toolchain install 1.97.0 --profile minimal --component rustfmt --target wasm32-unknown-unknown
+      - run: cargo +1.97.0 fmt --manifest-path games/schrottdrift/Cargo.toml
+      - run: rustfmt +1.97.0 --edition 2024 native/crates/game/src/sound.rs
+      - run: bash games/schrottdrift/build.sh
+        env:
+          RUSTUP_TOOLCHAIN: 1.97.0
+      - run: cargo test --manifest-path native/crates/game/Cargo.toml --locked --lib sound::tests
+      - name: Commit refreshed modules to the PR branch
+        run: |
+          git add games/schrottdrift/src native/crates/game/src/sound.rs
+          git add native/crates/game/modules/schrottdrift.wasm{,.sha256} client/src/lib/game/schrottdrift.wasm
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Rebuild Schrottdrift for web and desktop'
+          git push origin HEAD:refs/heads/codex/schrottdrift-air-support

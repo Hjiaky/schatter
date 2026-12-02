@@ -54,6 +54,7 @@ pub const MSG_ACT: u8 = 4;
 pub const MSG_END: u8 = 5;
 pub const MSG_SETTLED: u8 = 6;
 pub const MSG_SIZE: u8 = 7;
+pub const MSG_GUIDE: u8 = C_GUIDE;
 pub const READY_LEN: usize = 20;
 
 pub const MIN_SEATS: u8 = 2;
@@ -291,6 +292,7 @@ impl Game {
                     && !self.world.busy()
                     && self.queued == 0
                     && self.act_turn != self.world.turn + 1
+                    && self.end_turn != self.world.turn + 1
             }
         }
     }
@@ -326,7 +328,8 @@ impl Game {
             (STAGE_PLAY, MSG_WALK, 7)
             | (STAGE_PLAY, MSG_JUMP, 5)
             | (STAGE_PLAY, MSG_ACT, 17)
-            | (STAGE_PLAY, MSG_END, 3) => {
+            | (STAGE_PLAY, MSG_END, 3)
+            | (STAGE_PLAY, MSG_GUIDE, 6) => {
                 let mut c = Cmd {
                     kind,
                     seat,
@@ -353,6 +356,10 @@ impl Game {
                         c.power = i32::from(u16_at(bytes, 7));
                         c.tx = i32_at(bytes, 9).clamp(-(1 << 28), 1 << 28);
                         c.ty = i32_at(bytes, 13).clamp(-(1 << 28), 1 << 28);
+                    }
+                    MSG_GUIDE => {
+                        c.a = i32::from(bytes[3]);
+                        c.b = i32::from(u16_at(bytes, 4));
                     }
                     _ => c.fighter = NONE,
                 }
@@ -423,8 +430,10 @@ impl Game {
             self.queue.copy_within(1..self.queued, 0);
             self.queued -= 1;
             let done = self.world.apply(&c);
-            if c.seat == self.me && c.kind == C_ACT && (!done || !self.world.act_done) {
-                // A failed action or a tool leaves the player free to act again.
+            if c.seat == self.me && (c.kind == C_GUIDE || (c.kind == C_ACT
+                && (!done || !self.world.act_done || c.a == i32::from(ACT_ITEM + DROHNE))))
+            {
+                // Tools and the drone can wait for more input during the same turn.
                 self.act_turn = 0;
             }
             self.settled(host);
@@ -498,19 +507,29 @@ impl Game {
     }
 
     fn jump(&mut self, dir: i8, host: &mut dyn Host) {
-        if self.my_turn() {
+        if self.my_turn() && self.world.drone_waiting().is_none() {
             let fi = self.chosen();
             self.command(MSG_JUMP, &[fi, (dir + 1) as u8], host);
         }
     }
 
     fn select_action(&mut self, act: u8) {
+        if self.world.drone_waiting().is_some() {
+            return;
+        }
         self.act = act;
         self.tools_page = !ends_turn(act);
     }
 
     fn fire(&mut self, host: &mut dyn Host) {
         if !self.my_turn() {
+            return;
+        }
+        if let Some(drone) = self.world.drone_waiting() {
+            let [lo, hi] = (self.angle as u16).to_le_bytes();
+            if self.time_left() > 0 && self.command(MSG_GUIDE, &[drone.age as u8, lo, hi], host) {
+                self.act_turn = self.world.turn + 1;
+            }
             return;
         }
         let fi = self.chosen();
@@ -542,8 +561,9 @@ impl Game {
         let (x, y) = self.cam.world(vx, vy);
         self.tx = x;
         self.ty = y;
-        if let Some(f) = self.world.fighter(self.chosen()) {
-            let (sx, sy) = World::middle(f);
+        let origin = self.world.drone_waiting().map(|p| (p.x, p.y))
+            .or_else(|| self.world.fighter(self.chosen()).map(World::middle));
+        if let Some((sx, sy)) = origin {
             let (dx, dy) = (i64::from(x) - i64::from(sx), i64::from(y) - i64::from(sy));
             if dx != 0 || dy != 0 {
                 self.angle = (angle_of(dx, -dy) >> 16) as i32;
@@ -741,6 +761,8 @@ impl Game {
                 (5, SND_CASCADE),
                 (6, SND_CHIME),
                 (7, SND_HEAVY),
+                (8, SND_MOTOR),
+                (9, SND_FLYOVER),
             ] {
                 let v = core::mem::take(&mut self.world.snd[volume]);
                 if v > 0 {

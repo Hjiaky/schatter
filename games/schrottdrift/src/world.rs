@@ -98,6 +98,9 @@ pub const P_ROCKET: u8 = 15;
 pub const P_RIVET: u8 = 16;
 pub const P_TIMER: u8 = 17;
 pub const P_MINE: u8 = 18;
+pub const P_DRONE: u8 = 19;
+pub const P_AIR_CHARGE: u8 = 20;
+const DRONE_FUSE: u16 = 92;
 pub const TIMER_FUSE: u16 = 125;
 pub const RELIC_FUSE: u16 = 188; // 3 seconds, rounded to the nearest 16 ms tick.
 
@@ -106,6 +109,7 @@ pub const C_WALK: u8 = 2;
 pub const C_JUMP: u8 = 3;
 pub const C_ACT: u8 = 4;
 pub const C_END: u8 = 5;
+pub const C_GUIDE: u8 = 8;
 
 // What is shown of what happened; none of it is state.
 pub const FX_BLAST: u8 = 1;
@@ -123,6 +127,8 @@ pub const SND_SHOT: usize = 3;
 pub const SND_CASCADE: usize = 4;
 pub const SND_CHIME: usize = 5;
 pub const SND_HEAVY: usize = 6;
+pub const SND_MOTOR: usize = 7;
+pub const SND_FLYOVER: usize = 8;
 
 #[derive(Clone, Copy)]
 pub struct Fighter {
@@ -164,6 +170,12 @@ pub struct Proj {
     pub dx: i32,
     pub dy: i32,
     pub air: u8,
+}
+
+impl Proj {
+    pub fn waiting_for_heading(&self) -> bool {
+        self.on && self.kind == P_DRONE && matches!(self.age, 24 | 52)
+    }
 }
 
 /// Something of cells with a strength: a brittle support, a walkway, foam.
@@ -375,7 +387,7 @@ pub struct World {
     pub outcome: u8,
     // Below: what the window shows and hears. None of it is hashed.
     pub fx: [Fx; MAX_FX],
-    pub snd: [i32; 7],
+    pub snd: [i32; 9],
     /// The turn just ended and its hash, until the game took it.
     pub settled: bool,
     pub settled_hash: u64,
@@ -809,7 +821,7 @@ impl World {
         let full = i32::from(self.wind) * 17;
         match kind {
             P_WIND => full * 15 / 100,
-            P_ROCKET | P_RIVET => 0,
+            P_ROCKET | P_RIVET | P_DRONE | P_AIR_CHARGE => 0,
             _ => full,
         }
     }
@@ -819,13 +831,13 @@ impl World {
         let was_rising = p.vy < 0;
         let gravity = match p.kind {
             P_ROCKET => GRAVITY / 6,
-            P_RIVET => 0,
+            P_RIVET | P_DRONE => 0,
             _ => GRAVITY,
         };
         p.vy = (p.vy + gravity).min(4 * CELL);
         p.vx = (p.vx + self.wind_on(p.kind)).clamp(-4 * CELL, 4 * CELL);
         for e in &self.env {
-            if e.kind != 0 && p.x >= e.x0 && p.x < e.x1 && p.y >= e.y0 && p.y < e.y1 {
+            if !matches!(p.kind, P_DRONE | P_AIR_CHARGE) && e.kind != 0 && p.x >= e.x0 && p.x < e.x1 && p.y >= e.y0 && p.y < e.y1 {
                 match e.kind {
                     E_UPDRAFT => p.vy -= GRAVITY * 2,
                     E_RIGHT => p.vx += 500,
@@ -896,7 +908,60 @@ impl World {
                 z.kind = 0;
             }
         }
-        self.sound(SND_SHOT, 300 + power.clamp(0, 1000) / 2);
+        if kind == P_DRONE {
+            self.sound(SND_MOTOR, 820);
+        } else {
+            self.sound(SND_SHOT, 300 + power.clamp(0, 1000) / 2);
+        }
+    }
+
+    /// The landing columns are also the aiming guides.
+    pub fn air_columns(&self, x: i32) -> [i32; 3] {
+        let middle = x.clamp(2 * U + CELL, self.w * CELL - 2 * U - CELL);
+        [middle - 2 * U, middle, middle + 2 * U]
+    }
+
+    fn call_airstrike(&mut self, team: u8, target_x: i32) {
+        for (index, x) in self.air_columns(target_x).into_iter().enumerate() {
+            if let Some(slot) = self.projs.iter_mut().find(|p| !p.on) {
+                *slot = Proj {
+                    on: true,
+                    kind: P_AIR_CHARGE,
+                    x,
+                    y: -(index as i32) * 2 * U,
+                    vx: 0,
+                    vy: ups(115),
+                    age: 0,
+                    owner: NONE,
+                    team,
+                    drill: 0,
+                    dx: 0,
+                    dy: 0,
+                    air: 0,
+                };
+            }
+        }
+        self.sound(SND_FLYOVER, 900);
+    }
+
+    pub fn drone_waiting(&self) -> Option<&Proj> {
+        self.projs.iter().find(|p| p.waiting_for_heading())
+    }
+
+    fn guide_drone(&mut self, c: &Cmd) -> bool {
+        let Some(drone) = self.projs.iter_mut().find(|p| p.waiting_for_heading()) else {
+            return false;
+        };
+        if c.seat != self.team || c.a != i32::from(drone.age) {
+            return false;
+        }
+        let (cos, sin) = cos_sin(((c.b & 0xffff) as u32) << 16);
+        let speed = i64::from(ups(135));
+        drone.vx = (cos * speed / ONE) as i32;
+        drone.vy = (-sin * speed / ONE) as i32;
+        drone.age += 1;
+        self.sound(SND_MOTOR, 670);
+        true
     }
 
     /// Where a shot aimed so would fly: its place after each step, until
@@ -1254,6 +1319,14 @@ impl World {
     fn burst(&mut self, p: Proj, hit: u8) {
         match p.kind {
             P_GRENADE | P_ROCKET => self.explode(p.x, p.y, &B_GRENADE, hit, p.team),
+            P_DRONE => {
+                self.explode(p.x, p.y, &B_GRENADE, hit, p.team);
+                self.sound(SND_HEAVY, 560);
+            }
+            P_AIR_CHARGE => {
+                self.explode(p.x, p.y, &B_DRILL, hit, p.team);
+                self.sound(SND_CASCADE, 520);
+            }
             P_TIMER => {
                 self.explode(p.x, p.y, &B_BANANA, NONE, p.team);
                 self.sound(SND_HEAVY, 460);
@@ -1338,7 +1411,7 @@ impl World {
     fn step_projs(&mut self) {
         for k in 0..MAX_PROJ {
             let mut p = self.projs[k];
-            if !p.on {
+            if !p.on || p.waiting_for_heading() {
                 continue;
             }
             if p.drill > 0 {
@@ -1368,6 +1441,10 @@ impl World {
                 }
             }
             match flight {
+                Flight::On if p.kind == P_DRONE && p.age == DRONE_FUSE => {
+                    self.projs[k].on = false;
+                    self.burst(p, NONE);
+                }
                 Flight::On => self.projs[k] = p,
                 Flight::Gone => self.projs[k].on = false,
                 Flight::Fighter(i) => {
@@ -1975,6 +2052,14 @@ impl World {
                         self.launch(fi, P_MINE, angle, power);
                         true
                     }
+                    DROHNE => {
+                        self.launch(fi, P_DRONE, angle, power.max(400));
+                        true
+                    }
+                    SCHROTTREGEN => {
+                        self.call_airstrike(team, tx);
+                        true
+                    }
                     FALLSEGEL if !f.sail => {
                         self.fighters[i].sail = true;
                         self.sound(SND_DROP, 260);
@@ -2096,7 +2181,7 @@ impl World {
     /// Whether nothing moves.
     fn still(&self) -> bool {
         self.walk_dir == 0
-            && !self.projs.iter().any(|p| p.on)
+            && !self.projs.iter().any(|p| p.on && !p.waiting_for_heading())
             && !self.segs.iter().any(|s| s.state == 2)
             && !self.depots.iter().any(|d| d.on && !d.rest)
             && !self.fighters.iter().take(usize::from(self.nf)).any(|f| {
@@ -2106,7 +2191,7 @@ impl World {
 
     /// Whether the arena has steps to do before the next command.
     pub fn busy(&self) -> bool {
-        self.phase == PLAY && (self.act_done || !self.still())
+        self.phase == PLAY && (!self.still() || (self.act_done && self.drone_waiting().is_none()))
     }
 
     /// One step of 16 ms.
@@ -2125,6 +2210,9 @@ impl World {
         self.step_depots();
         if self.still() {
             self.jumping = false;
+            if self.drone_waiting().is_some() {
+                return;
+            }
             if self.act_done {
                 self.end_turn();
             } else {
@@ -2168,8 +2256,16 @@ impl World {
             if c.seat >= self.teams {
                 return false;
             }
+            if let Some(slot) = self.projs.iter().position(|p| p.waiting_for_heading()) {
+                let drone = self.projs[slot];
+                self.projs[slot].on = false;
+                self.burst(drone, NONE);
+            }
             self.act_done = true;
             return true;
+        }
+        if self.drone_waiting().is_some() {
+            return c.kind == C_GUIDE && self.guide_drone(c);
         }
         if c.seat != self.team {
             return false;
@@ -2537,6 +2633,8 @@ impl World {
             team.fill(charges);
             team[usize::from(BANANA)] = 1;
             team[usize::from(RELIC)] = 1;
+            team[usize::from(DROHNE)] = 1;
+            team[usize::from(SCHROTTREGEN)] = 1;
         }
         for at in &mut self.fam_at {
             *at = 0;
