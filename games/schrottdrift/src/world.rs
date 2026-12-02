@@ -29,7 +29,6 @@ pub const TERMINAL: i32 = 3 * CELL;
 /// Half a machine's width and its height, as what meets the ground.
 pub const HW: i32 = 3 * CELL;
 pub const BH: i32 = 9 * CELL;
-pub const BUDGET: i32 = 5 * U;
 /// The most one walk command goes.
 pub const WALK_MOST: i32 = U;
 
@@ -324,8 +323,7 @@ pub struct World {
     pub opener: u8,
     /// The machine whose turn it is, once the team chose it.
     pub cur: u8,
-    pub moved: i32,
-    pub budget: i32,
+    pub slowed: bool,
     pub picked: bool,
     pub act_done: bool,
     pub walk_dir: i8,
@@ -629,12 +627,6 @@ impl World {
                 let nx = f.x + f.vx / n;
                 if nx != f.x {
                     if self.fits(nx, f.y) {
-                        if active && self.jumping {
-                            self.moved += (nx - f.x).abs();
-                            if self.moved >= self.budget {
-                                f.vx = 0;
-                            }
-                        }
                         f.x = nx;
                     } else {
                         f.vx = 0;
@@ -688,7 +680,8 @@ impl World {
             self.walk_dir = 0;
             return;
         };
-        let step = WALK.min(self.walk_left).min(self.budget - self.moved);
+        let speed = if self.slowed { WALK * 3 / 5 } else { WALK };
+        let step = speed.min(self.walk_left);
         if step <= 0 {
             self.walk_dir = 0;
             return;
@@ -735,9 +728,8 @@ impl World {
         }
         f.x = nx;
         f.y = ny;
-        self.moved += step;
         self.walk_left -= step;
-        if self.walk_left <= 0 || self.moved >= self.budget {
+        if self.walk_left <= 0 {
             self.walk_dir = 0;
         }
         self.fighters[i] = f;
@@ -2016,15 +2008,13 @@ impl World {
     /// The first step of a machine's turn.
     fn activate(&mut self, fi: u8) {
         self.cur = fi;
-        self.moved = 0;
         self.picked = false;
         let Some(&f) = self.fighter(fi) else { return };
-        let stuck = self.zones.iter().any(|z| {
+        self.slowed = self.zones.iter().any(|z| {
             z.kind == Z_RESIN
                 && (f.x - z.x).abs() <= U * 3 / 2 + HW
                 && (f.y - BH / 2 - z.y).abs() <= U * 3 / 2
         });
-        self.budget = if stuck { BUDGET - 2 * U } else { BUDGET };
         self.fighters[usize::from(fi)].brace = false;
     }
 
@@ -2066,16 +2056,13 @@ impl World {
                 if fresh {
                     self.activate(fi);
                 }
-                if self.moved >= self.budget {
-                    return fresh;
-                }
                 if c.kind == C_WALK {
                     self.walk_dir = dir as i8;
                     self.walk_left = c.b.clamp(1, WALK_MOST);
                 } else {
                     let f = &mut self.fighters[usize::from(fi)];
                     f.vy = -JUMP_UP;
-                    f.vx = dir * JUMP_ALONG;
+                    f.vx = dir * if self.slowed { JUMP_ALONG * 3 / 5 } else { JUMP_ALONG };
                     if dir != 0 {
                         f.facing = dir as i8;
                     }
@@ -2093,16 +2080,17 @@ impl World {
                 }
                 // What a turn begins with (a brace let go of, resin) does
                 // not count for an action that is then not done.
-                let before = (self.cur, self.moved, self.picked, self.budget);
+                let before = (self.cur, self.picked, self.slowed);
                 let braced = self.fighters.get(usize::from(fi)).is_some_and(|f| f.brace);
                 if fresh {
                     self.activate(fi);
                 }
                 let done = self.act(fi, act, c.b, c.power, c.tx, c.ty);
                 if done {
-                    self.act_done = true;
+                    let model = self.fighters[usize::from(fi)].model;
+                    self.act_done = ends_turn(act, model);
                 } else if fresh {
-                    (self.cur, self.moved, self.picked, self.budget) = before;
+                    (self.cur, self.picked, self.slowed) = before;
                     if let Some(f) = self.fighters.get_mut(usize::from(fi)) {
                         f.brace = braced;
                     }
@@ -2124,7 +2112,6 @@ impl World {
         }
         self.cur = NONE;
         self.act_done = false;
-        self.moved = 0;
         self.picked = false;
         self.walk_dir = 0;
         self.turn = self.turn.saturating_add(1);
@@ -2360,8 +2347,14 @@ impl World {
         };
         crate::arena::build(self);
         self.death_y = (self.h - 14) * CELL;
-        // Places are taken along the list, a team beside the next, the
-        // second half of the list mirroring the first.
+        // Give each team one place per group of adjacent slots. The seed
+        // decides the team order without consuming wind or loot randomness.
+        let mut order = [0u8, 1, 2, 3, 4, 5, 6, 7];
+        let saved_rng = self.rng;
+        for i in (1..usize::from(teams)).rev() {
+            order.swap(i, self.random() as usize % (i + 1));
+        }
+        self.rng = saved_rng;
         let n = i32::from(self.nspawn).max(1);
         let total = i32::from(self.nf);
         for k in 0..total {
@@ -2372,8 +2365,9 @@ impl World {
                 n - 1 - pick(total - 1 - k)
             };
             let (sx, sy) = self.spawns[slot.clamp(0, MAX_SPAWN as i32 - 1) as usize];
-            let team = (k / i32::from(size)) as u8;
-            let member = (k % i32::from(size)) as usize;
+            let team = order[(k % i32::from(teams)) as usize];
+            let member = (k / i32::from(teams)) as usize;
+            let index = usize::from(team) * usize::from(size) + member;
             let x = i32::from(sx) * CELL + CELL / 2;
             let mut y = i32::from(sy) * CELL;
             for _ in 0..self.h {
@@ -2382,7 +2376,7 @@ impl World {
                 }
                 y += CELL;
             }
-            self.fighters[k as usize] = Fighter {
+            self.fighters[index] = Fighter {
                 alive: true,
                 team,
                 model: orders[usize::from(team)][member] % MODELS as u8,
@@ -2427,7 +2421,6 @@ impl World {
         self.opener = (self.random() % u32::from(teams)) as u8;
         self.team = self.opener;
         self.roll_wind();
-        self.budget = BUDGET;
         self.phase = PLAY;
         self.outcome = DRAW;
     }

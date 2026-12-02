@@ -61,7 +61,7 @@ pub const MAX_SEATS: u8 = 8;
 const QUEUE: usize = 48;
 const TURNS: usize = 1024;
 /// A turn's time, and how much longer the others wait before they end it.
-pub const TURN_MS: i64 = 20_000;
+pub const TURN_MS: i64 = 30_000;
 pub const GRACE_MS: i64 = 10_000;
 /// How far one walk command goes while a key is held.
 const CHUNK: i32 = U * 35 / 100;
@@ -437,8 +437,8 @@ impl Game {
             self.queue.copy_within(1..self.queued, 0);
             self.queued -= 1;
             let done = self.world.apply(&c);
-            if c.seat == self.me && c.kind == C_ACT && !done {
-                // It could not be done so: the player may aim again.
+            if c.seat == self.me && c.kind == C_ACT && (!done || !self.world.act_done) {
+                // A failed action or a tool leaves the player free to act again.
                 self.act_turn = 0;
             }
             self.settled(host);
@@ -838,6 +838,7 @@ impl Game {
             self.hold_btn
         };
         if dir == 0
+            || self.time_left() <= 0
             || self.world.phase != PLAY
             || self.world.team != self.me
             || self.act_turn == self.world.turn + 1
@@ -851,7 +852,7 @@ impl Game {
             return;
         }
         let w = &self.world;
-        if w.act_done || w.jumping || (w.cur != NONE && w.moved >= w.budget) {
+        if w.act_done || w.jumping {
             return;
         }
         let walking = w.walk_dir != 0;
