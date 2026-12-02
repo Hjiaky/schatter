@@ -1939,11 +1939,16 @@ try {
     return e?.scale === 1.5 ? e : null;
   }, 20000);
   if (heldAs.fps !== 30 || heldAs.keeps !== 'maintain-resolution') throw new Error(`a share held at the floor is sent as ${JSON.stringify(heldAs)}`);
-  const heldHeight = await waitFor('the smaller picture to arrive', async () => {
-    const h = await heightSeen(gus, oliviaId);
-    return h > 0 && h < wholeHeight ? h : null;
+  // The picture at two thirds, not the first smaller one. On a machine that is short (a runner
+  // with two cores) the browser has shrunk the share by itself before it is held, and that
+  // picture, smaller still, is what arrives while the hold takes effect.
+  let arrives = 0;
+  const heldHeight = await waitFor('the picture at two thirds of its size', async () => {
+    arrives = await heightSeen(gus, oliviaId);
+    return Math.abs(arrives - wholeHeight / 1.5) <= 2 ? arrives : null;
+  }).catch(() => {
+    throw new Error(`held at two thirds of ${wholeHeight}, the picture arrives ${arrives} high`);
   });
-  if (Math.abs(heldHeight - wholeHeight / 1.5) > 2) throw new Error(`held at two thirds of ${wholeHeight}, the picture arrives ${heldHeight} high`);
   // Back to what it was, for what follows.
   await olivia.evaluate(async () => {
     const voice = window.__schatter.voice;
