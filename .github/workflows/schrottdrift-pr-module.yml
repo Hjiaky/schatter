@@ -1,0 +1,24 @@
+name: Build Schrottdrift PR module
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  module:
+    if: github.head_ref == 'codex/schrottdrift-turns-and-spawns'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: rustup toolchain install 1.97.0 --profile minimal --target wasm32-unknown-unknown
+      - run: bash games/schrottdrift/build.sh
+        env:
+          RUSTUP_TOOLCHAIN: 1.97.0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: schrottdrift-module
+          path: |
+            native/crates/game/modules/schrottdrift.wasm
+            native/crates/game/modules/schrottdrift.wasm.sha256
