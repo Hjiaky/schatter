@@ -284,7 +284,9 @@ impl Game {
         add(B_RIGHT, 0, 3042, 1655, 140, 140);
         add(B_END, 0, 3210, 1655, 310, 140);
         add(B_FIRE, 0, 3540, 1655, 280, 140);
-        let mut at = 0;
+        add(B_ARSENAL, 0, 20, 1810, 310, 118);
+        add(B_ARSENAL, 1, 338, 1810, 310, 118);
+        let mut at = 2;
         let mut act = |a: u8| {
             add(
                 B_ACT,
@@ -296,9 +298,14 @@ impl Game {
             );
             at += 1;
         };
-        act(ACT_SHOT);
+        if !self.tools_page {
+            act(ACT_SHOT);
+        }
         for item in 0..ITEMS as u8 {
-            act(ACT_ITEM + item);
+            let a = ACT_ITEM + item;
+            if ends_turn(a) != self.tools_page {
+                act(a);
+            }
         }
         n
     }
@@ -781,6 +788,18 @@ impl Game {
                         0,
                     );
                 }
+                Z_MINE => {
+                    s.rect(
+                        at.0 - u / 4,
+                        at.1 - u / 10,
+                        u / 2,
+                        u / 5,
+                        team_colour(z.team),
+                        4,
+                        0,
+                    );
+                    s.circle(at.0, at.1 - u / 8, (u / 12).max(3), BAD, 0);
+                }
                 Z_BUOY => {
                     s.line(at.0, at.1, at.0, at.1 - u / 2, (u / 12).max(2), METAL);
                     s.circle(at.0, at.1 - u / 2, (u / 6).max(3), team_colour(z.team), 0);
@@ -812,6 +831,16 @@ impl Game {
                 if f.acted { alpha(colour, 150) } else { colour },
                 i32::from(f.facing),
             );
+            if f.sail {
+                s.polygon(
+                    &[
+                        (at.0 - u / 2, at.1 - u * 3 / 2),
+                        (at.0, at.1 - u * 2),
+                        (at.0 + u / 2, at.1 - u * 3 / 2),
+                    ],
+                    colour,
+                );
+            }
             if f.brace {
                 s.rect(
                     at.0 - u * 6 / 10,
@@ -869,7 +898,11 @@ impl Game {
                 continue;
             }
             let at = cam.tv(p.x, p.y);
-            let r = (u / 6).max(4);
+            let r = if p.kind == P_RIVET {
+                (u / 15).max(3)
+            } else {
+                (u / 6).max(4)
+            };
             let col = match p.kind {
                 P_WIND => rgb(0x9a, 0xe4, 0xf4),
                 P_DRILL => METAL,
@@ -880,6 +913,10 @@ impl Game {
                 P_BUOY => GOOD,
                 P_BANANA | P_BANANA_CHARGE | P_BANANA_SHARD => rgb(0xff, 0xd4, 0x45),
                 P_RELIC => rgb(0xd0, 0x9b, 0xf2),
+                P_ROCKET => rgb(0xff, 0x8c, 0x38),
+                P_RIVET => INK,
+                P_TIMER => rgb(0xff, 0x60, 0x55),
+                P_MINE => rgb(0xb7, 0x76, 0x49),
                 _ => rgb(0x30, 0x34, 0x3c),
             };
             s.circle(at.0, at.1, r + 3, INK, 0);
@@ -888,9 +925,14 @@ impl Game {
                 s.circle(at.0 - r, at.1 - r / 2, r * 2 / 3, col, 0);
                 s.circle(at.0 + r, at.1 - r / 2, r * 2 / 3, col, 0);
             }
-            if p.kind == P_RELIC {
+            if matches!(p.kind, P_RELIC | P_TIMER) {
                 let mut count = Text::new();
-                let ms = i64::from(RELIC_FUSE.saturating_sub(p.age)) * 16;
+                let fuse = if p.kind == P_RELIC {
+                    RELIC_FUSE
+                } else {
+                    TIMER_FUSE
+                };
+                let ms = i64::from(fuse.saturating_sub(p.age)) * 16;
                 count.num((ms + 999).div_euclid(1000).min(3));
                 s.circle(at.0, at.1, r * 2, col, 5);
                 s.text(at.0 + r * 2, at.1 - r * 2, 42, INK, count.as_str());
@@ -1042,6 +1084,10 @@ impl Game {
                 SPLITTER => P_SPLITTER,
                 BANANA => P_BANANA,
                 RELIC => P_RELIC,
+                RAKETE => P_ROCKET,
+                NIETENSCHROT => P_RIVET,
+                ZEITZUENDER => P_TIMER,
+                ROSTMINE => P_MINE,
                 HARZ => P_RESIN,
                 NEBEL => P_FOG,
                 BOJE => P_BUOY,
@@ -1279,6 +1325,23 @@ impl Game {
                         team_colour(f.team),
                         5,
                         0,
+                    );
+                }
+                B_ARSENAL => {
+                    let tools = b.arg == 1;
+                    let label = if tools {
+                        tr(lg, "Tools", "Werkzeuge")
+                    } else {
+                        tr(lg, "Weapons", "Waffen")
+                    };
+                    let selected = self.tools_page == tools;
+                    button(
+                        s,
+                        b,
+                        if selected { CHIP_ON } else { CHIP },
+                        label,
+                        if selected { ACCENT } else { INK },
+                        44,
                     );
                 }
                 B_ACT => {

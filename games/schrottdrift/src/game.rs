@@ -87,6 +87,7 @@ pub const B_END: u8 = 8;
 pub const B_FIRE: u8 = 9;
 pub const B_SIZE: u8 = 10;
 pub const B_MODEL: u8 = 11;
+pub const B_ARSENAL: u8 = 12;
 pub const B_READY: u8 = 13;
 
 #[derive(Clone, Copy, Default)]
@@ -171,6 +172,7 @@ pub struct Game {
     fx_owed: i64,
     pub sel: u8,
     pub act: u8,
+    pub tools_page: bool,
     pub angle: i32,
     pub power: i32,
     pub tx: i32,
@@ -190,7 +192,6 @@ pub struct Game {
     cam_set: bool,
     dragging: bool,
     pub lang: u8,
-    /// The machine and the item last pressed in the lobby: what is said about.
     pub shapes: Shapes,
 }
 
@@ -503,6 +504,11 @@ impl Game {
         }
     }
 
+    fn select_action(&mut self, act: u8) {
+        self.act = act;
+        self.tools_page = !ends_turn(act);
+    }
+
     fn fire(&mut self, host: &mut dyn Host) {
         if !self.my_turn() {
             return;
@@ -566,7 +572,17 @@ impl Game {
             }
             B_READY => self.send_ready(host),
             B_FIGHTER if self.my_turn() && self.world.cur == NONE => self.sel = b.arg as u8,
-            B_ACT if self.my_turn() => self.act = b.arg as u8,
+            B_ACT if self.my_turn() => self.select_action(b.arg as u8),
+            B_ARSENAL => {
+                self.tools_page = b.arg == 1;
+                if self.my_turn() && ends_turn(self.act) == self.tools_page {
+                    self.select_action(if self.tools_page {
+                        ACT_ITEM + SCHAUM
+                    } else {
+                        ACT_SHOT
+                    });
+                }
+            }
             B_LEFT => self.hold_btn = -1,
             B_RIGHT => self.hold_btn = 1,
             B_JUMP => self.jump(b.arg, host),
@@ -644,15 +660,15 @@ impl Game {
                 108 => self.angle = (self.angle - 91) & 0xffff,
                 105 => self.power = (self.power + 10).min(1000),
                 107 => self.power = (self.power - 10).max(50),
-                102 if self.my_turn() => self.act = ACT_SHOT,
-                103 if self.my_turn() => self.act = ACT_ITEM + BASE_ITEMS as u8 + KLINK,
+                102 if self.my_turn() => self.select_action(ACT_SHOT),
+                103 if self.my_turn() => self.select_action(ACT_ITEM + BASE_ITEMS as u8 + KLINK),
                 // c cycles through the shared arsenal.
                 99 if self.my_turn() => {
                     let item = self
                         .act
                         .checked_sub(ACT_ITEM)
                         .map_or(0, |item| (item + 1) % ITEMS as u8);
-                    self.act = ACT_ITEM + item;
+                    self.select_action(ACT_ITEM + item);
                 }
                 112 if self.my_turn() => self.end(host),
                 122 => {
@@ -796,7 +812,7 @@ impl Game {
             // A way held from the turn before is not this turn's.
             self.hold_key = 0;
             self.hold_btn = 0;
-            self.act = ACT_SHOT;
+            self.select_action(ACT_SHOT);
             self.sel = self.world.available(self.world.team).unwrap_or(NONE);
         }
         let left = self.time_left();

@@ -64,6 +64,7 @@ pub const S_FOAM: u8 = 3;
 pub const Z_RESIN: u8 = 1;
 pub const Z_FOG: u8 = 2;
 pub const Z_BUOY: u8 = 3;
+pub const Z_MINE: u8 = 4;
 
 pub const E_UPDRAFT: u8 = 1;
 pub const E_RIGHT: u8 = 2;
@@ -93,6 +94,11 @@ pub const P_BANANA: u8 = 11;
 pub const P_BANANA_CHARGE: u8 = 12;
 pub const P_BANANA_SHARD: u8 = 13;
 pub const P_RELIC: u8 = 14;
+pub const P_ROCKET: u8 = 15;
+pub const P_RIVET: u8 = 16;
+pub const P_TIMER: u8 = 17;
+pub const P_MINE: u8 = 18;
+pub const TIMER_FUSE: u16 = 125;
 pub const RELIC_FUSE: u16 = 188; // 3 seconds, rounded to the nearest 16 ms tick.
 
 // Commands.
@@ -134,6 +140,7 @@ pub struct Fighter {
     pub fall_from: i32,
     pub acted: bool,
     pub brace: bool,
+    pub sail: bool,
     pub brace_until: u16,
     pub shield: u8,
     pub shield_until: u16,
@@ -644,7 +651,8 @@ impl World {
             }
         }
         if !f.ground {
-            f.vy = (f.vy + GRAVITY).min(TERMINAL);
+            let fall_speed = if f.sail { ups(22) } else { TERMINAL };
+            f.vy = (f.vy + GRAVITY).min(fall_speed);
             let n = f.vx.abs().max(f.vy.abs()) / (CELL / 2) + 1;
             for _ in 0..n {
                 let nx = f.x + f.vx / n;
@@ -673,8 +681,9 @@ impl World {
                 if (active && self.jumping) || f.vx.abs() < ups(10) {
                     f.vx = 0;
                 }
+                let landed_with_sail = core::mem::take(&mut f.sail);
                 self.fighters[i] = f;
-                if fell >= 3 * U {
+                if fell >= 3 * U && !landed_with_sail {
                     let dmg = (5 * ((fell - 2 * U) / U)).min(25);
                     self.hurt(i, dmg);
                     self.sound(SND_THUD, 500);
@@ -800,6 +809,7 @@ impl World {
         let full = i32::from(self.wind) * 17;
         match kind {
             P_WIND => full * 15 / 100,
+            P_ROCKET | P_RIVET => 0,
             _ => full,
         }
     }
@@ -807,7 +817,12 @@ impl World {
     /// One step of a shot in flight. Changes nothing but the shot.
     fn fly(&self, p: &mut Proj) -> Flight {
         let was_rising = p.vy < 0;
-        p.vy = (p.vy + GRAVITY).min(4 * CELL);
+        let gravity = match p.kind {
+            P_ROCKET => GRAVITY / 6,
+            P_RIVET => 0,
+            _ => GRAVITY,
+        };
+        p.vy = (p.vy + gravity).min(4 * CELL);
         p.vx = (p.vx + self.wind_on(p.kind)).clamp(-4 * CELL, 4 * CELL);
         for e in &self.env {
             if e.kind != 0 && p.x >= e.x0 && p.x < e.x1 && p.y >= e.y0 && p.y < e.y1 {
@@ -843,7 +858,7 @@ impl World {
                 return Flight::Gone;
             }
         }
-        if p.age > 1500 {
+        if p.age > 1500 || (p.kind == P_RIVET && p.age >= 16) {
             return Flight::Gone;
         }
         Flight::On
@@ -1217,9 +1232,40 @@ impl World {
         }
     }
 
+    fn step_mines(&mut self) {
+        let Some(&f) = self.fighter(self.cur) else {
+            return;
+        };
+        let (x, y) = Self::middle(&f);
+        for k in 0..MAX_ZONE {
+            let mine = self.zones[k];
+            if mine.kind == Z_MINE
+                && mine.team != f.team
+                && dist(mine.x, mine.y, x, y) <= U
+                && self.los(mine.x, mine.y, x, y)
+            {
+                self.zones[k].kind = 0;
+                self.explode(mine.x, mine.y, &B_DRILL, NONE, mine.team);
+                self.sound(SND_CASCADE, 520);
+            }
+        }
+    }
+
     fn burst(&mut self, p: Proj, hit: u8) {
         match p.kind {
-            P_GRENADE => self.explode(p.x, p.y, &B_GRENADE, hit, p.team),
+            P_GRENADE | P_ROCKET => self.explode(p.x, p.y, &B_GRENADE, hit, p.team),
+            P_TIMER => {
+                self.explode(p.x, p.y, &B_BANANA, NONE, p.team);
+                self.sound(SND_HEAVY, 460);
+            }
+            P_RIVET if hit != NONE => {
+                self.hurt(usize::from(hit), 7);
+                self.sound(SND_HIT, 430);
+            }
+            P_MINE => {
+                self.add_zone(Z_MINE, p.x, p.y, p.team);
+                self.sound(SND_HIT, 520);
+            }
             P_WIND => self.explode(p.x, p.y, &B_WIND, hit, p.team),
             P_DRILL => self.explode(p.x, p.y, &B_DRILL, hit, p.team),
             P_IMPULSE => self.explode(p.x, p.y, &B_IMPULSE, hit, p.team),
@@ -1300,13 +1346,18 @@ impl World {
                 continue;
             }
             let flight = self.fly(&mut p);
-            if p.kind == P_RELIC && !matches!(flight, Flight::Gone) {
-                if p.age >= RELIC_FUSE {
+            let fuse = match p.kind {
+                P_RELIC => RELIC_FUSE,
+                P_TIMER => TIMER_FUSE,
+                _ => 0,
+            };
+            if fuse > 0 && !matches!(flight, Flight::Gone) {
+                if p.age >= fuse {
                     self.projs[k].on = false;
                     self.burst(p, NONE);
                     continue;
                 }
-                if p.age == 1 || p.age == 63 || p.age == 125 {
+                if p.kind == P_RELIC && matches!(p.age, 1 | 63 | 125) {
                     self.sound(SND_CHIME, 550 + i32::from(p.age) * 2);
                 }
                 if matches!(flight, Flight::Ground | Flight::Fighter(_)) {
@@ -1905,6 +1956,30 @@ impl World {
                         self.launch(fi, P_RELIC, angle, power);
                         true
                     }
+                    RAKETE => {
+                        self.launch(fi, P_ROCKET, angle, power);
+                        true
+                    }
+                    NIETENSCHROT => {
+                        for spread in [-1800, -900, 0, 900, 1800] {
+                            self.launch(fi, P_RIVET, angle + spread, power);
+                        }
+                        self.sound(SND_CASCADE, 380);
+                        true
+                    }
+                    ZEITZUENDER => {
+                        self.launch(fi, P_TIMER, angle, power);
+                        true
+                    }
+                    ROSTMINE => {
+                        self.launch(fi, P_MINE, angle, power);
+                        true
+                    }
+                    FALLSEGEL if !f.sail => {
+                        self.fighters[i].sail = true;
+                        self.sound(SND_DROP, 260);
+                        true
+                    }
                     HARZ => {
                         self.launch(fi, P_RESIN, angle, power);
                         true
@@ -2043,6 +2118,7 @@ impl World {
         for i in 0..usize::from(self.nf).min(MAXF) {
             self.step_fighter(i);
         }
+        self.step_mines();
         self.pick_up();
         self.step_projs();
         self.step_segments();
@@ -2449,6 +2525,7 @@ impl World {
                 fall_from: y,
                 acted: false,
                 brace: false,
+                sail: false,
                 brace_until: 0,
                 shield: 0,
                 shield_until: 0,
@@ -2496,7 +2573,8 @@ impl World {
                 i32::from(f.alive)
                     | i32::from(f.acted) << 1
                     | i32::from(f.brace) << 2
-                    | i32::from(f.ground) << 3,
+                    | i32::from(f.ground) << 3
+                    | i32::from(f.sail) << 4,
             );
             h.int(f.x);
             h.int(f.y);

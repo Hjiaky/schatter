@@ -118,6 +118,11 @@ depot the first time it is broken into.
 | Lichtbogenspule | a straight arc of 5 U: 25 to the first enemy, 10 to another within 2 U of that one |
 | Schrottbanane | bursts on impact and scatters three charges that each release two smaller fragments |
 | Heilige Nietengranate | bounces and chimes over a three-second fuse, then blasts a 4 U radius |
+| Schrottwerfer | a fast rocket on a flatter trajectory |
+| Nietenschrot | five short-range rivets |
+| Zeitzünderladung | bounces and bursts after two seconds |
+| Rostmine | arms on impact and bursts when an enemy comes within 1 U |
+| Fallsegel | slows the next fall and prevents landing damage |
 
 **Crates** come to the steel pedestals from round 2: one every second
 round for teams of up to two, two every second round up to five, two a

@@ -988,3 +988,61 @@ fn the_special_bombs_play_their_sounds_on_every_client() {
         );
     }
 }
+
+#[test]
+fn the_field_weapons_take_a_charge_and_end_the_turn() {
+    for item in [RAKETE, NIETENSCHROT, ZEITZUENDER, ROSTMINE] {
+        let (mut t, team) = duel(2, 211);
+        let turn = t.games[0].world.turn;
+        let angle = if item == ROSTMINE { 49152 } else { 16384 };
+        t.say(team, act(turn, team * 2, ACT_ITEM + item, angle, 300, 0, 0));
+        t.rest();
+        t.agree();
+        let w = &t.games[0].world;
+        assert_eq!(w.turn, turn + 1);
+        assert_eq!(w.inv[usize::from(team)][usize::from(item)], 0);
+        if item == ROSTMINE {
+            assert!(w.zones.iter().any(|z| z.kind == Z_MINE && z.team == team));
+        }
+    }
+}
+
+#[test]
+fn the_fall_sail_leaves_time_to_act_and_breaks_one_fall() {
+    let (mut t, team) = duel(2, 221);
+    let fi = team * 2;
+    let turn = t.games[0].world.turn;
+    t.say(team, act(turn, fi, ACT_ITEM + FALLSEGEL, 0, 0, 0, 0));
+    assert!(t.games[usize::from(team)].my_turn());
+    for g in &mut t.games {
+        let f = &mut g.world.fighters[usize::from(fi)];
+        assert!(f.sail);
+        f.y -= 5 * U;
+        f.fall_from = f.y;
+        f.ground = false;
+    }
+    t.rest();
+    t.agree();
+    let w = &t.games[0].world;
+    let f = w.fighter(fi).unwrap();
+    assert_eq!(w.turn, turn);
+    assert_eq!(f.hp, 100);
+    assert!(f.ground && !f.sail);
+    assert_eq!(w.inv[usize::from(team)][usize::from(FALLSEGEL)], 0);
+}
+
+#[test]
+fn holding_walk_cannot_extend_the_turn() {
+    let (mut t, team) = duel(2, 231);
+    let seat = usize::from(team);
+    let turn = t.games[seat].world.turn;
+    for g in &mut t.games {
+        g.turn_start = g.clock - TURN_MS + 80;
+    }
+    t.key(seat, b'd');
+    for _ in 0..100 {
+        t.frame();
+    }
+    t.agree();
+    assert_eq!(t.games[seat].world.turn, turn + 1);
+}
