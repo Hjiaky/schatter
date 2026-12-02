@@ -16,6 +16,39 @@ use crate::net::Cmd;
 /// rest are not drawn rather than the window standing still.
 const MAX_SHOWN: usize = 500;
 
+/// Higher roles first, then by name whatever its case, then by key. Names
+/// are compared letter by letter, not lowercased into new strings for each
+/// comparison.
+fn by_rank_and_name(a: &Member, b: &Member) -> std::cmp::Ordering {
+    fn lower(m: &Member) -> impl Iterator<Item = char> + '_ {
+        m.name.chars().flat_map(char::to_lowercase)
+    }
+    b.role
+        .cmp(&a.role)
+        .then_with(|| lower(a).cmp(lower(b)))
+        .then_with(|| a.id.cmp(&b.id))
+}
+
+/// The first `n` of those online (or not), in the order they are listed:
+/// chosen from all of them, not from the first so many by key, and in time
+/// that grows with their number, not with its square.
+fn first_shown<'a>(
+    members: impl Iterator<Item = &'a Member>,
+    online: bool,
+    n: usize,
+) -> Vec<&'a Member> {
+    let mut these: Vec<&Member> = members.filter(|m| m.online == online).collect();
+    if n == 0 {
+        return Vec::new();
+    }
+    if these.len() > n {
+        these.select_nth_unstable_by(n - 1, |a, b| by_rank_and_name(a, b));
+        these.truncate(n);
+    }
+    these.sort_by(|a, b| by_rank_and_name(a, b));
+    these
+}
+
 pub fn role_label(role: Role) -> String {
     t(match role {
         Role::Owner => "people.role.owner",
@@ -50,12 +83,6 @@ impl Client {
         };
         let groups = &state.groups;
         let now = time::now_ms();
-        let mut people: Vec<&Member> = state.members.values().take(20_000).collect();
-        people.sort_by(|a, b| {
-            b.role
-                .cmp(&a.role)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
         let open = match &self.menu {
             Some(Menu {
                 at: None,
@@ -65,11 +92,7 @@ impl Client {
         };
         let mut first = true;
         for online in [true, false] {
-            let these: Vec<&Member> = people
-                .iter()
-                .copied()
-                .filter(|m| m.online == online)
-                .collect();
+            let these = first_shown(state.members.values(), online, MAX_SHOWN);
             if these.is_empty() {
                 continue;
             }
@@ -727,4 +750,54 @@ fn fact_table(facts: Vec<(String, String)>, th: &Theme) -> El {
                 .child(small(what, th.text_2))
                 .child(small(value, th.text))
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn member(i: usize, online: bool) -> Member {
+        Member {
+            id: format!("{i:064x}"),
+            name: format!("Name {}", 30_000 - i),
+            role: Role::Member,
+            online,
+            gone: false,
+            muted_until: None,
+            groups: Vec::new(),
+            avatar: None,
+            card: None,
+            skin: None,
+        }
+    }
+
+    // fix-09: R15-6, who is listed is chosen from everyone.
+    #[test]
+    fn someone_online_is_listed_whatever_their_key() {
+        let mut all: Vec<Member> = (0..20_001).map(|i| member(i, false)).collect();
+        // The last by key is the one online.
+        all[20_000].online = true;
+        let online = first_shown(all.iter(), true, MAX_SHOWN);
+        assert_eq!(online.len(), 1);
+        assert_eq!(online[0].id, all[20_000].id);
+        // Those listed are the first in the order shown, in that order.
+        let offline = first_shown(all.iter(), false, MAX_SHOWN);
+        assert_eq!(offline.len(), MAX_SHOWN);
+        let mut expected: Vec<&Member> = all.iter().filter(|m| !m.online).collect();
+        expected.sort_by(|a, b| by_rank_and_name(a, b));
+        assert!(offline.iter().zip(&expected).all(|(a, b)| a.id == b.id));
+        // Case does not decide, and a higher role comes first.
+        let mut a = member(1, true);
+        a.name = "bob".into();
+        let mut b = member(2, true);
+        b.name = "Alice".into();
+        let mut c = member(3, true);
+        c.name = "zed".into();
+        c.role = Role::Admin;
+        let order: Vec<&str> = first_shown([&a, &b, &c].into_iter(), true, 10)
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect();
+        assert_eq!(order, ["zed", "Alice", "bob"]);
+    }
 }

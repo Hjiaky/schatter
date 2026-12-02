@@ -376,6 +376,13 @@ impl Invitation {
         sound.then_some(game)
     }
 
+    /// The invitation a message in `channel` carries. One for a table in
+    /// another channel is none: whoever took it up would sit down somewhere
+    /// other than where it was offered, among whoever can see that channel.
+    pub fn read_in(meta: &str, channel: &str) -> Option<Self> {
+        Self::read(meta).filter(|i| i.channel == channel)
+    }
+
     /// The game of this program the invitation is for, if it has it: the
     /// name, the module's hash, and a number of players the game takes.
     pub fn playable(&self) -> Option<&'static GameInfo> {
@@ -772,5 +779,20 @@ mod tests {
         // Another version of pool reads, and is not playable here.
         let other = with(&|i| i.wasm = "0".repeat(64)).unwrap();
         assert!(other.playable().is_none());
+    }
+
+    // fix-12: games. An invitation is offered only in the channel it is
+    // for (R14-6).
+    #[test]
+    fn an_invitation_is_one_only_in_its_own_channel() {
+        let id = new_table_id().unwrap();
+        let meta = Invitation::to(&GAMES[0], 2, &id, "c0ffee").meta();
+        assert_eq!(
+            Invitation::read_in(&meta, "c0ffee").map(|i| i.table),
+            Some(id)
+        );
+        assert_eq!(Invitation::read_in(&meta, "beef"), None);
+        assert_eq!(Invitation::read_in(&meta, ""), None);
+        assert_eq!(Invitation::read_in("{}", "c0ffee"), None);
     }
 }

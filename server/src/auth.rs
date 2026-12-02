@@ -19,13 +19,23 @@ pub fn random_hex<const N: usize>() -> String {
     hex::encode(random_bytes::<N>())
 }
 
+/// The letters of [`random_code`]: no 0/o, 1/i/l to mix up.
+const CODE_ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+const CODE_LEN: usize = 12;
+
 /// Short human-typable token (invite codes, claim tokens). 60 bits of entropy.
 pub fn random_code() -> String {
-    const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
-    random_bytes::<12>()
+    const ALPHABET: &[u8] = CODE_ALPHABET;
+    random_bytes::<CODE_LEN>()
         .iter()
         .map(|b| ALPHABET[(*b as usize) % ALPHABET.len()] as char)
         .collect()
+}
+
+/// Whether `s` has the form of a code [`random_code`] makes. Whatever does
+/// not is no code there could be, and is refused before anything is asked.
+pub fn is_code(s: &str) -> bool {
+    s.len() == CODE_LEN && s.bytes().all(|b| CODE_ALPHABET.contains(&b))
 }
 
 pub use schatter_proto::{
@@ -99,6 +109,28 @@ mod tests {
         let key = ServerKey::generate();
         let again = ServerKey::from_secret_hex(&key.secret_hex()).unwrap();
         assert_eq!(key.id(), again.id());
+    }
+
+    // fix-01: codes
+    #[test]
+    fn only_what_could_be_a_code_is_one() {
+        for _ in 0..100 {
+            assert!(is_code(&random_code()));
+        }
+        assert!(is_code("abcdefghjkmn"));
+        for bad in [
+            "",
+            "abcdefghjkm",
+            "abcdefghjkmnp",
+            "ABCDEFGHJKMN",
+            "abcdefghjkm0",
+            "abcdefghjkmi",
+            "abcdefghjkm ",
+            "abcdefghjkmé",
+        ] {
+            assert!(!is_code(bad), "{bad:?}");
+        }
+        assert!(!is_code(&"a".repeat(300_000)));
     }
 
     #[test]

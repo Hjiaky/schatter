@@ -58,7 +58,14 @@ pnpm --dir client check
 pnpm --dir client test
 node e2e/smoke.mjs   # needs `pnpm --dir client build` and `cargo build`
 node e2e/older.mjs   # the client against a server that lists fewer features; same needs
+node e2e/hostile.mjs   # the client against a server that lies; same needs
+node e2e/render.mjs   # what a hostile server can make the page draw; same needs
+node e2e/voice-local.mjs   # what the browser's voice keeps running; same needs
 
 # after a change under native/, core/ or proto/ (needs the libraries in native/README.md):
 (cd native && cargo fmt --all && cargo clippy --workspace --all-targets && cargo test --workspace && ./e2e.sh && ./interop.sh)
+
+# after a change under server/, core/ or proto/: the fuzz and attack crates, each its own workspace, still build
+(cd fuzz && cargo check --locked --all-targets) && (cd fuzz-core && cargo check --locked --all-targets)
+(cd fuzz-markup/rust && cargo check --locked --all-targets --features fuzz) && (cd attack && cargo check --locked)
 ```

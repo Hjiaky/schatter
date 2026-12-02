@@ -43,6 +43,10 @@ velocity, roll) and the rules (whose turn, groups, shots, outcome). Every
 shot names the hash of the table it was aimed at; every seated player says
 the hash after each shot. A difference stops the game: "Stopped: your
 games differ after shot N".
+A seated player whose client was changed can say a wrong hash on purpose,
+for any shot up to the current one, and so stop the game for both at any
+moment; it reads as a fault of the game, but is no more than getting up
+from the table.
 
 ## How the balls move
 
@@ -183,7 +187,9 @@ not to shoot, or with the wrong number, is left aside.
 ## Cost
 
 A millisecond of table early in a full break, the dearest there is, takes
-about 160 000 units of fuel in wasmi (some 19 µs in a release build here);
-a frame call simulates at most 40 such milliseconds and draws the table,
-about 6.5 million of the 20 million a call may take. A whole break, 5.7 s
-of table, costs about 330 million in all.
+about 160 000 units of fuel in wasmi; a frame call simulates at most 40
+such milliseconds and draws the table, about 6.4 million of the 20 million
+a call may take. A whole break, 5.7 s of table, costs about 336 million in
+all, and took 131 ms in a release build where it was measured (some 0.4 ns
+a unit, so that 20 million of pool's code are about 8 ms):
+`native/crates/game/tests/pool.rs` (`what_a_shot_costs`) prints it.

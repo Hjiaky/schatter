@@ -31,6 +31,15 @@ pub const MAX_OPEN: usize = 256;
 /// A transfer that has not moved for this long, or is this old, is ended.
 const IDLE: Duration = Duration::from_secs(30);
 const LIFETIME: Duration = Duration::from_secs(15 * 60);
+/// Past its first minute, a transfer that has passed on less than this
+/// many bytes a second over its life is ended: a slot is for moving files,
+/// not for holding. An honest one waits for slow recipients at most
+/// [`WAIT`] a piece, which is still three times as fast.
+const GRACE: Duration = Duration::from_secs(60);
+const MIN_RATE: u64 = 4 * 1024;
+/// What an `eph_piece` frame going out has around its data: the tag, the
+/// id, the file and the offset.
+pub const PIECE_OVERHEAD: u64 = 128;
 /// A recipient with more than this unread is waited for before the sender
 /// is told to go on ...
 pub const BEHIND: usize = 1024 * 1024;
@@ -57,6 +66,11 @@ pub struct Transfer {
     /// The connections it goes to, with whose they are.
     pub to: HashMap<SessionId, String>,
     files: Vec<File>,
+    /// What is paid for of what goes out (see [`sent_cost`]), and not
+    /// passed on yet.
+    paid: u64,
+    /// Bytes of the files taken so far, all files together.
+    moved: u64,
     touched: Instant,
     started: Instant,
     /// The sender has not been told to go on after its last piece.
@@ -87,6 +101,8 @@ pub enum Refused {
     /// More than the file has, or not the bytes that were signed. The
     /// transfer cannot end well and is over.
     Damaged,
+    /// What it would send out is more than the sender may: it is over.
+    Unpaid,
 }
 
 impl Transfer {
@@ -113,11 +129,31 @@ impl Transfer {
                     hasher: Sha256::new(),
                 })
                 .collect(),
+            paid: 0,
+            moved: 0,
             touched: now,
             started: now,
             waiting: false,
             serial: SERIAL.fetch_add(1, Ordering::Relaxed),
         }
+    }
+
+    /// What was paid for, as [`sent_cost`] counts it, when it was sent.
+    pub fn prepaid(mut self, bytes: u64) -> Self {
+        self.paid = bytes;
+        self
+    }
+
+    /// Pays for a frame of `bytes` going out: from what was paid when the
+    /// message was sent, and what that does not cover from `more`. False,
+    /// and nothing paid, if `more` refuses.
+    pub fn pay(&mut self, bytes: u64, more: impl FnOnce(u64) -> bool) -> bool {
+        let short = bytes.saturating_sub(self.paid);
+        if short > 0 && !more(short) {
+            return false;
+        }
+        self.paid = self.paid.saturating_sub(bytes);
+        true
     }
 
     /// Takes the piece `data` of file `file` at `at`. `data` is not empty
@@ -137,6 +173,7 @@ impl Transfer {
         }
         f.hasher.update(data);
         f.got = got;
+        self.moved = self.moved.saturating_add(len);
         if got == f.size && f.hasher.clone().finalize().as_slice() != f.hash {
             return Err(Refused::Damaged);
         }
@@ -155,9 +192,37 @@ impl Transfer {
     }
 
     fn stale(&self, now: Instant) -> bool {
-        (!self.waiting && now.duration_since(self.touched) >= IDLE)
-            || now.duration_since(self.started) >= LIFETIME
+        let age = now.saturating_duration_since(self.started);
+        let owed = age.saturating_sub(GRACE).as_secs().saturating_mul(MIN_RATE);
+        (!self.waiting && now.saturating_duration_since(self.touched) >= IDLE)
+            || age >= LIFETIME
+            || self.moved < owed
     }
+}
+
+/// What passing on files of these sizes costs for each connection they go
+/// to: the frames as they go out, base64 and all, in pieces of [`PIECE`].
+/// Smaller pieces cost more, and are paid for as they come.
+pub fn sent_cost(sizes: impl IntoIterator<Item = u64>) -> u64 {
+    let piece = PIECE as u64;
+    let encoded = |n: u64| n.div_ceil(3).saturating_mul(4);
+    sizes.into_iter().fold(0u64, |sum, size| {
+        let full = size / piece;
+        let rest = size % piece;
+        let mut cost = full.saturating_mul(encoded(piece).saturating_add(PIECE_OVERHEAD));
+        if rest > 0 {
+            cost = cost.saturating_add(encoded(rest).saturating_add(PIECE_OVERHEAD));
+        }
+        sum.saturating_add(cost)
+    })
+}
+
+/// What one piece costs going out, for each connection it goes to: its
+/// data as it came (base64) and its frame.
+pub fn piece_cost(encoded_len: usize) -> u64 {
+    u64::try_from(encoded_len)
+        .unwrap_or(u64::MAX)
+        .saturating_add(PIECE_OVERHEAD)
 }
 
 /// The transfers going on, by message id.
@@ -344,6 +409,54 @@ mod tests {
         let ended = relays.forget_recipient(2);
         assert_eq!(ended.len(), 1);
         assert!(relays.is_empty());
+    }
+
+    // fix-01: relay
+    #[test]
+    fn a_transfer_that_trickles_ends() {
+        let now = Instant::now();
+        let mut t = transfer(&[&[7u8; 1024 * 1024]]);
+        let Some(started) = now.checked_sub(Duration::from_secs(120)) else {
+            return;
+        };
+        t.started = started;
+        // One piece now and then keeps it from being idle, not alive:
+        // pieces are whole (`Refused::Short`), and one in two minutes is
+        // still less than a transfer owes by then.
+        assert_eq!(t.take(0, 0, &[7u8; PIECE]), Ok(Took::More));
+        assert!(t.stale(now), "a minute past the grace with one piece moved");
+        // What an honest transfer moves in that time is plenty.
+        assert_eq!(t.take(0, PIECE as u64, &[7u8; PIECE]), Ok(Took::More));
+        assert!(!t.stale(now));
+        // Still young: nothing is owed yet.
+        let mut young = transfer(&[&[7u8; 2 * PIECE]]);
+        assert_eq!(young.take(0, 0, &[7u8; PIECE]), Ok(Took::More));
+        assert!(!young.stale(Instant::now()));
+    }
+
+    #[test]
+    fn what_goes_out_is_paid_for_as_it_is_sent() {
+        // One full piece and one of a byte: both as base64, both framed.
+        let piece = PIECE as u64;
+        assert_eq!(
+            sent_cost([piece + 1]),
+            piece / 3 * 4 + 4 + 2 * PIECE_OVERHEAD
+        );
+        assert_eq!(sent_cost([]), 0);
+        assert_eq!(sent_cost([u64::MAX, u64::MAX]), u64::MAX);
+        // An honest transfer is covered by what it paid ...
+        let mut t = transfer(&[b"x"]).prepaid(sent_cost([1]));
+        assert!(t.pay(piece_cost(4), |_| false));
+        // ... one in small pieces pays for each one past that.
+        let mut t = transfer(&[b"xx"]).prepaid(sent_cost([2]));
+        assert!(t.pay(piece_cost(4), |_| false));
+        assert!(!t.pay(piece_cost(4), |_| false));
+        let mut asked = 0;
+        assert!(t.pay(piece_cost(4), |n| {
+            asked = n;
+            true
+        }));
+        assert_eq!(asked, piece_cost(4));
     }
 
     #[test]

@@ -15,6 +15,10 @@ export default {
   'native.share.what': 'What is shown',
   'native.share.pointer': 'Show the mouse pointer in the picture',
   'native.share.sound': 'Share the sound of the screen too',
+  'native.share.gone':
+    'What was chosen to share is not there any more. Choose again: right click on “Share your screen”.',
+  'native.share.windowNote':
+    'A window is shared as the part of the screen it covers: whatever lies over it is shared too.',
   'native.share.choose': 'right click: what is shown',
   'native.tray.keep': 'Closing the window keeps Schatter running in the tray',
   'native.share.screen': 'The whole screen',
@@ -30,4 +34,5 @@ export default {
   'native.game.noteMine': 'Your invitation.',
   'native.game.noteHere': 'You are at this table.',
   'native.game.noGame': 'No game to join in this channel.',
+  'native.audit.serverWord': 'not signed: only the server says so',
 };

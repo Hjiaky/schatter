@@ -13,10 +13,30 @@ use schatter_proto as proto;
 
 use crate::wire::{AuditEntry, Edit, Ephemeral, Message, Reaction};
 
-/// Whether each of these is one line, as a field before the last has to be.
-fn lines(fields: &[&str]) -> bool {
-    fields.iter().all(|f| proto::one_line(f))
+// What goes into a signed string is held to the form the server holds a
+// sender to before it is checked: an id is an id, a channel or a meta is
+// one line, a time is one a sender may name. Otherwise the same bytes cut
+// along other lines (an id that takes the time, a time that takes the first
+// line of the text) would pass as what the author signed.
+
+/// A field of a signed string that is not the last: one line.
+fn line(field: &str) -> bool {
+    !field.contains(['\n', '\r'])
 }
+
+/// A channel as a signed string names it: one line, of a sensible length.
+fn channel_ok(channel: &str) -> bool {
+    !channel.is_empty() && channel.len() <= MAX_CHANNEL_LEN && line(channel)
+}
+
+/// A time a sender may name.
+fn time(ts: i64) -> bool {
+    (0..=proto::MAX_TIME_MS).contains(&ts)
+}
+
+/// Longest channel id taken into a signed string. The server's are 24 hex
+/// digits.
+const MAX_CHANNEL_LEN: usize = 64;
 
 /// Whether `m.author` signed this message as it is: its text, or the edit
 /// that replaced it.
@@ -32,7 +52,12 @@ pub fn message(server_id: &str, m: &Message) -> bool {
             edit,
         );
     }
-    if !lines(&[&m.channel, &m.id, m.meta.as_deref().unwrap_or("")]) {
+    if !line(server_id)
+        || !channel_ok(&m.channel)
+        || !proto::valid_id(&m.id)
+        || !time(m.ts)
+        || m.meta.as_deref().is_some_and(|meta| !line(meta))
+    {
         return false;
     }
     let payload = match &m.meta {
@@ -54,10 +79,16 @@ pub fn edited(
     meta: Option<&str>,
     edit: &Edit,
 ) -> bool {
-    if !lines(&[channel, id, meta.unwrap_or("")]) {
+    let meta = meta.unwrap_or("");
+    if !line(server_id)
+        || !channel_ok(channel)
+        || !proto::valid_id(id)
+        || !time(edit.ts)
+        || !line(meta)
+    {
         return false;
     }
-    let payload = proto::edit_payload(server_id, channel, id, edit.ts, meta.unwrap_or(""), content);
+    let payload = proto::edit_payload(server_id, channel, id, edit.ts, meta, content);
     proto::verify(author, &payload, &edit.sig)
 }
 
@@ -73,7 +104,7 @@ pub fn reaction(
     ts: i64,
     sig: &str,
 ) -> bool {
-    if !lines(&[channel, id]) {
+    if !line(server_id) || !channel_ok(channel) || !proto::valid_id(id) || !time(ts) {
         return false;
     }
     let payload = proto::react_payload(server_id, channel, id, ts, on, emoji);
@@ -97,43 +128,77 @@ pub fn poke(
     text: &str,
     sig: &str,
 ) -> bool {
-    lines(&[to, id]) && proto::verify(from, &proto::poke_payload(server_id, to, id, ts, text), sig)
+    if !line(server_id) || !line(to) || !proto::valid_id(id) || !time(ts) {
+        return false;
+    }
+    proto::verify(from, &proto::poke_payload(server_id, to, id, ts, text), sig)
 }
 
 /// Whether `by` signed the deletion of this message.
 pub fn deleted(server_id: &str, channel: &str, id: &str, by: &str, ts: i64, sig: &str) -> bool {
-    lines(&[channel, id])
-        && proto::verify(by, &proto::delete_payload(server_id, channel, id, ts), sig)
+    if !line(server_id) || !channel_ok(channel) || !proto::valid_id(id) || !time(ts) {
+        return false;
+    }
+    proto::verify(by, &proto::delete_payload(server_id, channel, id, ts), sig)
 }
 
-/// Whether the actor signed this entry of the audit log; `None` where it
-/// carries no signature of its own.
+/// Whether the actor stands behind this entry of the audit log.
+///
+/// - `Some(true)`: the actor signed it. Most actions carry the actor's
+///   signature of their own; a moderator's deletion of someone else's
+///   message carries, inside `act`, the moderator's signature over the
+///   deletion, and that is what is checked.
+/// - `Some(false)`: a signature that does not match, or a deletion whose
+///   signature inside is missing, malformed or someone else's.
+/// - `None`: no signature at all. Only the server says the actor did this
+///   (a server of an older version logged actions unsigned), so whoever
+///   shows it must not show it as the actor's word.
 pub fn audit(server_id: &str, e: &AuditEntry) -> Option<bool> {
-    let sig = e.sig.as_deref()?;
-    Some(
-        lines(&[&e.id])
-            && proto::verify(
-                &e.actor,
-                &proto::act_payload(server_id, &e.id, e.ts, &e.act),
-                sig,
-            ),
-    )
+    if let Some(sig) = e.sig.as_deref() {
+        return Some(
+            line(server_id)
+                && proto::valid_id(&e.id)
+                && time(e.ts)
+                && proto::verify(
+                    &e.actor,
+                    &proto::act_payload(server_id, &e.id, e.ts, &e.act),
+                    sig,
+                ),
+        );
+    }
+    let act: serde_json::Value = serde_json::from_str(&e.act).ok()?;
+    if act.get("k").and_then(|k| k.as_str()) != Some("message_delete") {
+        return None;
+    }
+    let field = |name: &str| act.get(name).and_then(|v| v.as_str());
+    let signed = match (
+        field("channel"),
+        field("id"),
+        act.get("ts").and_then(|v| v.as_i64()),
+        field("sig"),
+    ) {
+        // The time shown is the entry's: it has to be the one signed.
+        (Some(channel), Some(id), Some(ts), Some(sig)) if ts == e.ts => {
+            deleted(server_id, channel, id, &e.actor, ts, sig)
+        }
+        _ => false,
+    };
+    Some(signed)
 }
 
 /// Whether `e.author` signed this ephemeral message as it is: its text,
 /// its files, and how long it is to be shown.
 pub fn ephemeral(server_id: &str, e: &Ephemeral) -> bool {
-    if !lines(&[&e.channel, &e.id, e.meta.as_deref().unwrap_or("")]) {
+    let meta = e.meta.as_deref().unwrap_or("");
+    if !line(server_id)
+        || !channel_ok(&e.channel)
+        || !proto::valid_id(&e.id)
+        || !time(e.ts)
+        || !line(meta)
+    {
         return false;
     }
-    let payload = proto::ephemeral_payload(
-        server_id,
-        &e.channel,
-        &e.id,
-        e.ts,
-        e.ttl,
-        e.meta.as_deref().unwrap_or(""),
-        &e.content,
-    );
+    let payload =
+        proto::ephemeral_payload(server_id, &e.channel, &e.id, e.ts, e.ttl, meta, &e.content);
     proto::verify(&e.author, &payload, &e.sig)
 }

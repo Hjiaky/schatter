@@ -87,6 +87,9 @@ pub const MAX_REACTION_EMOJI: usize = 20;
 
 /// People one member can block.
 pub const MAX_BLOCKS: usize = 1000;
+/// Conversations one member is part of that nothing was ever written in.
+/// Opening one more lets the oldest of them go.
+pub const MAX_EMPTY_DMS: usize = 100;
 /// Invites that still work which one person can have made: a member where
 /// members may invite, and a moderator or above.
 pub const MAX_INVITES_PER_MEMBER: usize = 50;
@@ -110,6 +113,11 @@ pub const ROW_COST: usize = 250;
 /// Entries in the list of invites and in the list of bans. Both go out as
 /// one frame, which has to stay far below what a connection may have queued.
 pub const MAX_LIST: usize = 1000;
+
+/// Reactions in one answer to `reactions_get` (fix-05, R02-4). Each takes
+/// about 260 bytes, so the answer stays far below what a connection may
+/// have queued, however many reacted.
+pub const MAX_REACTIONS_LISTED: usize = 2000;
 
 /// Longest timeout a moderator can give, in milliseconds.
 pub const MAX_TIMEOUT_MS: i64 = 28 * 24 * 3600 * 1000;

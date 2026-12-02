@@ -35,8 +35,8 @@ struct Inner {
 #[derive(Clone, Default)]
 pub struct Stage(Arc<Inner>);
 
-/// Screens held at once. One is watched at a time; this is the end a
-/// server cannot push past.
+/// Screens held at once. Up to `ui::MAX_WATCHED` are watched; this is the
+/// end a server cannot push past.
 const MAX_SCREENS: usize = 8;
 
 impl Stage {

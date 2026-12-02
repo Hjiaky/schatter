@@ -187,6 +187,9 @@ impl Session {
     }
 }
 
+/// How finely `presence.active_at` is told (fix-05, R07-8).
+pub const ACTIVE_AT_STEP_MS: i64 = 60_000;
+
 /// How long "also block their network address" lasts. Short and never
 /// written to disk: addresses are shared, and they are personal data.
 const ADDRESS_BLOCK: Duration = Duration::from_secs(24 * 3600);
@@ -211,6 +214,9 @@ struct VoicePresence {
     listen_only: bool,
     /// Who chose to watch this screen, by user id.
     viewers: BTreeSet<String>,
+    /// The engine sent an offer that has not been answered: the one answer
+    /// that is passed on (fix-03, R04-5).
+    asked: bool,
 }
 
 impl VoicePresence {
@@ -240,6 +246,16 @@ impl VoicePresence {
 }
 
 impl Hub {
+    /// An answer of `session` to an offer of the engine: whether one was
+    /// asked for. An answer nobody asked for is not passed on, so each
+    /// answer that reaches the engine was paid for by an offer it made.
+    fn answer(&mut self, session: SessionId) -> bool {
+        self.voice
+            .values_mut()
+            .find(|p| p.session == session)
+            .is_some_and(|p| std::mem::take(&mut p.asked))
+    }
+
     /// Whether `user` has a connection that makes them be here.
     fn here(&self, user: &str) -> bool {
         self.sessions.values().any(|s| s.of(user))
@@ -300,11 +316,6 @@ struct Hub {
     sessions: HashMap<SessionId, Session>,
     /// Keyed by user id: a user is in at most one voice channel.
     voice: HashMap<String, VoicePresence>,
-    /// Users a moderator muted in voice. Lasts until lifted or a restart.
-    // ponytail: in memory only, so restarting the server (every update
-    // does) lifts all of these mutes. The way up is a column beside
-    // `muted_until`, read when someone joins voice.
-    gagged: HashSet<String>,
     member_invites: bool,
     /// Hash of the server's picture.
     icon: Option<String>,
@@ -450,7 +461,6 @@ impl App {
                 name,
                 sessions: HashMap::new(),
                 voice: HashMap::new(),
-                gagged: HashSet::new(),
                 keys: HashMap::new(),
                 member_invites,
             }),
@@ -490,6 +500,14 @@ impl App {
     pub fn budgets(&self, user: &str) -> Arc<Budgets> {
         let mut budgets = self.budgets.lock().unwrap_or_else(|e| e.into_inner());
         budgets.entry(user.to_owned()).or_default().clone()
+    }
+
+    /// The budgets of `user` if the server holds any, without making them:
+    /// for what has to be counted before it is known whether `user` is
+    /// anyone (a login).
+    pub fn known_budgets(&self, user: &str) -> Option<Arc<Budgets>> {
+        let budgets = self.budgets.lock().unwrap_or_else(|e| e.into_inner());
+        budgets.get(user).cloned()
     }
 
     /// Drops the budgets nobody holds and nothing is used of: making them
@@ -571,7 +589,13 @@ impl App {
             user: user.to_owned(),
             joined_at,
             online_since: sessions().map(|s| s.since).min(),
-            active_at: sessions().map(|s| s.active_at).max(),
+            // To the minute (fix-05, R07-8): it moves with writing in
+            // conversations and channels the asker may not see, so the
+            // exact time would let two people's activity be matched.
+            active_at: sessions()
+                .map(|s| s.active_at)
+                .max()
+                .map(|at| at - at.rem_euclid(ACTIVE_AT_STEP_MS)),
             devices: sessions().count(),
             voice,
         }
@@ -1041,11 +1065,6 @@ impl App {
             .collect()
     }
 
-    /// Whether a moderator has muted `user` in voice.
-    pub fn voice_gagged(&self, user: &str) -> bool {
-        self.hub().gagged.contains(user)
-    }
-
     /// Whether nothing `user` sends in voice is passed on: muted by a
     /// moderator, or in a channel that lets them only listen.
     pub fn voice_silenced(&self, user: &str) -> bool {
@@ -1121,6 +1140,7 @@ impl App {
     }
 
     /// `listen_only`: the channel does not let this member speak.
+    /// `by_moderator`: a moderator muted them (as the database says).
     pub fn voice_join(
         &self,
         session: SessionId,
@@ -1128,10 +1148,10 @@ impl App {
         channel: &str,
         offer: String,
         listen_only: bool,
+        by_moderator: bool,
     ) {
-        let (previous, by_moderator, lost) = {
+        let (previous, lost) = {
             let mut hub = self.hub();
-            let by_moderator = hub.gagged.contains(user);
             let gagged = by_moderator || listen_only;
             let tag = self.next_voice.fetch_add(1, Ordering::Relaxed);
             let previous = hub.voice.insert(
@@ -1147,6 +1167,7 @@ impl App {
                     gagged: by_moderator,
                     listen_only,
                     viewers: BTreeSet::new(),
+                    asked: false,
                 },
             );
             // Told to the engine while the lock is held, so that it hears
@@ -1170,19 +1191,40 @@ impl App {
                     gagged: true,
                 });
             }
-            (previous, by_moderator, hub.unwatch_all(user))
+            (previous, hub.unwatch_all(user))
         };
         self.broadcast_states(lost);
-        if let Some(prev) = previous
-            && prev.session != session
-        {
-            // Voice follows the user to the device they joined from last.
-            self.send_to(
-                prev.session,
-                &ServerMsg::VoiceClosed {
-                    reason: "moved".into(),
-                },
-            );
+        // What the others are told changes only if the stay does.
+        let mut same = false;
+        if let Some(prev) = previous {
+            if prev.session != session {
+                // Voice follows the user to the device they joined from last.
+                self.send_to(
+                    prev.session,
+                    &ServerMsg::VoiceClosed {
+                        reason: "moved".into(),
+                    },
+                );
+            }
+            if prev.channel != channel {
+                // Who saw them in the old channel and does not see the new
+                // one is told they left (R07-2); who sees both learns of the
+                // move from the join below.
+                self.tell_moved_out(user, &prev.channel, channel);
+            } else {
+                // The same channel again: a fresh stay is not muted, not
+                // deafened and shares nothing. If the last was the same,
+                // nobody is told anything new (R24-3).
+                same = !prev.muted
+                    && !prev.deafened
+                    && !prev.screen
+                    && prev.gagged == by_moderator
+                    && prev.listen_only == listen_only
+                    && prev.viewers.is_empty();
+            }
+        }
+        if same {
+            return;
         }
         self.broadcast_channel(
             channel,
@@ -1201,15 +1243,40 @@ impl App {
         );
     }
 
-    /// A moderator mutes someone in voice, or lifts it.
+    /// `user` moved from voice channel `old` to `new`: whoever may view
+    /// `old` and not `new` is told that they left.
+    fn tell_moved_out(&self, user: &str, old: &str, new: &str) {
+        let Some(new) = self.audience(new) else {
+            // Everyone sees the new channel.
+            return;
+        };
+        let old = self.audience(old).unwrap_or_else(|| self.online_users());
+        let told: HashSet<String> = old.difference(&new).cloned().collect();
+        if told.is_empty() {
+            return;
+        }
+        self.broadcast_to(
+            &Some(told),
+            &ServerMsg::VoiceState {
+                state: VoiceState {
+                    user: user.to_owned(),
+                    channel: None,
+                    muted: false,
+                    deafened: false,
+                    screen: false,
+                    gagged: false,
+                    listen_only: false,
+                    viewers: Vec::new(),
+                },
+            },
+        );
+    }
+
+    /// A moderator muted someone in voice, or lifted it; the database
+    /// keeps it. This brings a stay in voice in line.
     pub fn voice_gag(&self, user: &str, on: bool) {
         let state = {
             let mut hub = self.hub();
-            if on {
-                hub.gagged.insert(user.to_owned());
-            } else {
-                hub.gagged.remove(user);
-            }
             hub.voice.get_mut(user).map(|p| {
                 p.gagged = on;
                 // Nothing of theirs is passed on from here, their screen
@@ -1305,8 +1372,11 @@ impl App {
             p.deafened = deafened;
             p.state(user)
         };
-        self.voice
-            .send(voice::Cmd::SetDeafened { session, deafened });
+        self.voice.send(voice::Cmd::SetDeafened {
+            session,
+            deafened,
+            muted,
+        });
         if let Some(channel) = &state.channel {
             self.broadcast_channel(
                 channel,
@@ -1329,19 +1399,23 @@ impl App {
             if !share && !p.screen {
                 return true;
             }
+            // A share that starts again (another codec) keeps who watches,
+            // and looks the same to everyone: they are not told again.
+            let changed = p.screen != share;
             p.screen = share;
-            // Not on a start: a share that starts again (another codec) keeps who watches.
             if !share {
                 p.viewers.clear();
             }
-            p.state(user)
+            changed.then(|| p.state(user))
         };
         self.voice.send(if share {
             voice::Cmd::ScreenStart { session, audio }
         } else {
             voice::Cmd::ScreenStop { session }
         });
-        if let Some(channel) = &state.channel {
+        if let Some(state) = &state
+            && let Some(channel) = &state.channel
+        {
             self.broadcast_channel(
                 channel,
                 &ServerMsg::VoiceState {
@@ -1367,11 +1441,18 @@ impl App {
         true
     }
 
+    /// The client's answer to the engine's latest offer. Passed on only if
+    /// an offer waits for one (R04-5), and while the engine is not too far
+    /// behind with what it was handed.
     pub fn voice_answer(&self, session: SessionId, sdp: String) {
-        let in_voice = self.hub().voice.values().any(|p| p.session == session);
-        if in_voice {
+        if self.hub().answer(session) && self.voice.has_room(sdp.len()) {
             self.voice.send(voice::Cmd::Answer { session, sdp });
         }
+    }
+
+    /// Whether the voice engine takes an offer of `bytes` now.
+    pub fn voice_room(&self, bytes: usize) -> bool {
+        self.voice.has_room(bytes)
     }
 
     /// Kicks everyone out of a voice channel that is being deleted.
@@ -1427,6 +1508,9 @@ impl App {
                 screen,
                 ..
             } => {
+                if let Some(p) = self.hub().voice.values_mut().find(|p| p.session == session) {
+                    p.asked = true;
+                }
                 let screen = screen.map(|(video, audio)| ScreenSlots { video, audio });
                 self.send_to(session, &ServerMsg::VoiceOffer { sdp, screen });
             }
@@ -1543,7 +1627,7 @@ impl App {
 
     /// After access lists, groups, roles or channels changed: whoever sits
     /// at a table of a channel they may no longer see, or that is gone, is
-    /// taken off it.
+    /// taken off it. So is whoever is timed out (fix-05, R19-2).
     pub fn tables_reconcile(&self) {
         let seats = self.tables().all_seats();
         let mut gone: HashSet<(String, String)> = HashSet::new();
@@ -1553,9 +1637,9 @@ impl App {
                 .entry(user.clone())
                 .or_insert_with(|| self.db.user(&user).ok().flatten());
             let may = self.db.channel_exists(&channel).unwrap_or(false)
-                && member
-                    .as_ref()
-                    .is_some_and(|m| self.allowed(m, Perm::View, &channel));
+                && member.as_ref().is_some_and(|m| {
+                    m.muted_until.is_none() && self.allowed(m, Perm::View, &channel)
+                });
             if !may {
                 gone.insert((id, user));
             }
@@ -1705,6 +1789,41 @@ impl App {
 mod tests {
     use super::*;
 
+    // fix-03: voice. R04-5: only an answer to an offer the engine made goes
+    // on to it; one nobody asked for, or a second one, does not.
+    #[test]
+    fn only_an_answer_that_was_asked_for_goes_on() {
+        let mut hub = Hub {
+            name: String::new(),
+            sessions: HashMap::new(),
+            voice: HashMap::from([(
+                "a".to_owned(),
+                VoicePresence {
+                    since: 0,
+                    tag: 0,
+                    session: 1,
+                    channel: "x".into(),
+                    muted: false,
+                    deafened: false,
+                    screen: false,
+                    gagged: false,
+                    listen_only: false,
+                    viewers: BTreeSet::new(),
+                    asked: false,
+                },
+            )]),
+            member_invites: false,
+            icon: None,
+            keys: HashMap::new(),
+        };
+        assert!(!hub.answer(1));
+        hub.voice.get_mut("a").unwrap().asked = true;
+        // Not someone else's, and once.
+        assert!(!hub.answer(2));
+        assert!(hub.answer(1));
+        assert!(!hub.answer(1));
+    }
+
     #[test]
     fn viewers_of_a_screen_are_those_who_asked_and_are_still_there() {
         let presence = |session, channel: &str, screen| VoicePresence {
@@ -1718,6 +1837,7 @@ mod tests {
             gagged: false,
             listen_only: false,
             viewers: BTreeSet::new(),
+            asked: false,
         };
         let mut hub = Hub {
             name: String::new(),
@@ -1727,7 +1847,6 @@ mod tests {
                 ("b".to_owned(), presence(2, "x", false)),
                 ("c".to_owned(), presence(3, "y", false)),
             ]),
-            gagged: HashSet::new(),
             member_invites: false,
             icon: None,
             keys: HashMap::new(),
@@ -1767,7 +1886,6 @@ mod tests {
             name: String::new(),
             sessions: HashMap::from([(1, session("u")), (2, session("u")), (3, session("v"))]),
             voice: HashMap::new(),
-            gagged: HashSet::new(),
             member_invites: false,
             icon: None,
             keys: HashMap::new(),

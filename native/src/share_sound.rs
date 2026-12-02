@@ -11,6 +11,7 @@
 
 use std::collections::HashSet;
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +28,8 @@ const MAX_DUMP: usize = 64 << 20;
 pub struct ShareSound {
     stop: Arc<AtomicBool>,
     reader: Option<Child>,
+    /// Where the tools are found; `None` for `PATH`.
+    tools: Option<PathBuf>,
 }
 
 impl Drop for ShareSound {
@@ -36,13 +39,21 @@ impl Drop for ShareSound {
             let _ = reader.kill();
             let _ = reader.wait();
         }
-        unload();
+        unload(self.tools.as_deref());
+    }
+}
+
+/// The tool `name`, from `dir` or else from `PATH`.
+fn tool(dir: Option<&Path>, name: &str) -> Command {
+    match dir {
+        Some(dir) => Command::new(dir.join(name)),
+        None => Command::new(name),
     }
 }
 
 /// Takes away what an earlier run left behind, or this one made.
-fn unload() {
-    let Ok(out) = Command::new("pactl")
+fn unload(tools: Option<&Path>) {
+    let Ok(out) = tool(tools, "pactl")
         .args(["list", "short", "modules"])
         .output()
     else {
@@ -58,7 +69,7 @@ fn unload() {
             .next()
             .filter(|id| id.bytes().all(|b| b.is_ascii_digit()))
         {
-            let _ = Command::new("pactl").args(["unload-module", id]).output();
+            let _ = tool(tools, "pactl").args(["unload-module", id]).output();
         }
     }
 }
@@ -66,9 +77,20 @@ fn unload() {
 impl ShareSound {
     /// Makes the sink, links the programs into it, and calls `frame` with
     /// every 20 ms of it (interleaved stereo) from a thread of its own.
-    pub fn start(mut frame: impl FnMut(&[f32]) + Send + 'static) -> Result<Self, String> {
-        unload();
-        let made = Command::new("pactl")
+    pub fn start(frame: impl FnMut(&[f32]) + Send + 'static) -> Result<Self, String> {
+        Self::start_with(None, frame)
+    }
+
+    /// As [`ShareSound::start`], with the tools from `tools`. Whatever
+    /// fails once the sink is made takes the sink, the links' thread and
+    /// `parec` away again: the half made is held in a `ShareSound` from
+    /// the start, and dropped on the way out.
+    fn start_with(
+        tools: Option<PathBuf>,
+        mut frame: impl FnMut(&[f32]) + Send + 'static,
+    ) -> Result<Self, String> {
+        unload(tools.as_deref());
+        let made = tool(tools.as_deref(), "pactl")
             .args([
                 "load-module",
                 "module-null-sink",
@@ -82,7 +104,12 @@ impl ShareSound {
         if !made.status.success() {
             return Err("no virtual sink for the screen's sound".into());
         }
-        let stop = Arc::new(AtomicBool::new(false));
+        let mut sound = Self {
+            stop: Arc::new(AtomicBool::new(false)),
+            reader: None,
+            tools,
+        };
+        let stop = sound.stop.clone();
         {
             let stop = stop.clone();
             std::thread::Builder::new()
@@ -101,7 +128,7 @@ impl ShareSound {
                 })
                 .map_err(|e| e.to_string())?;
         }
-        let mut reader = Command::new("parec")
+        let reader = tool(sound.tools.as_deref(), "parec")
             .args([
                 "-d",
                 SINK,
@@ -115,6 +142,7 @@ impl ShareSound {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("parec: {e}"))?;
+        let reader = sound.reader.insert(reader);
         let mut out = reader.stdout.take().ok_or("parec gave no output")?;
         {
             let stop = stop.clone();
@@ -140,10 +168,7 @@ impl ShareSound {
                 })
                 .map_err(|e| e.to_string())?;
         }
-        Ok(Self {
-            stop,
-            reader: Some(reader),
-        })
+        Ok(sound)
     }
 }
 
@@ -362,5 +387,46 @@ mod tests {
         // What is not a dump links nothing.
         assert!(links(&json!({"x": 1}), 42).is_empty());
         assert!(links(&json!([]), 42).is_empty());
+    }
+
+    // fix-09: R13-8, a start that fails leaves no sink and no thread.
+    #[test]
+    fn a_start_that_fails_takes_the_sink_and_its_thread_away() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("schatter-share-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("pactl.log");
+        // A `pactl` that makes the sink and lists it; no `parec` at all.
+        let pactl = dir.join("pactl");
+        std::fs::write(
+            &pactl,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nif [ \"$1\" = list ]; then printf '42\\tmodule-null-sink\\tsink_name={SINK}\\n'; fi\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&pactl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let threads = || {
+            std::fs::read_dir("/proc/self/task")
+                .unwrap()
+                .filter_map(|t| std::fs::read_to_string(t.ok()?.path().join("comm")).ok())
+                .filter(|name| name.trim() == "share-links")
+                .count()
+        };
+        let started = ShareSound::start_with(Some(dir.clone()), |_| {});
+        assert!(started.is_err());
+        let said = std::fs::read_to_string(&log).unwrap();
+        let made = said.find("load-module module-null-sink").expect(&said);
+        assert!(
+            said[made..].contains("unload-module 42"),
+            "the sink is left: {said}"
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while threads() > 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(threads(), 0, "the links' thread is left");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

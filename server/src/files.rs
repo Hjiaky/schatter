@@ -12,8 +12,19 @@ use sha2::{Digest, Sha256};
 use crate::db::Db;
 use crate::proto::UPLOAD_CHUNK;
 
-/// How long an upload may take from `file_begin` to its last piece.
+/// How long an upload may take from `file_begin` to its last piece, at
+/// least ...
 const TICKET_LIFETIME: Duration = Duration::from_secs(30 * 60);
+/// ... and for a large file as long as it takes at this many bytes a
+/// second (half a megabit), up to [`TICKET_LIFETIME_MOST`]: a server that
+/// takes large files must give a slow link time for them.
+const TICKET_RATE: u64 = 64 * 1024;
+const TICKET_LIFETIME_MOST: Duration = Duration::from_secs(6 * 3600);
+
+/// How long the ticket for a file of `size` bytes is good for.
+fn ticket_lifetime(size: u64) -> Duration {
+    Duration::from_secs(size / TICKET_RATE).clamp(TICKET_LIFETIME, TICKET_LIFETIME_MOST)
+}
 const TICKETS_PER_MEMBER: usize = 4;
 
 #[derive(Clone)]
@@ -74,11 +85,14 @@ impl Store {
     }
 
     /// Unlinks files whose blob the database dropped. A hash that has a
-    /// blob row again was uploaded since, and its file stays.
-    // ponytail: orphans on disk after a crash between the commit and this
-    // unlink (or between `keep` and its blob row); a sweep at start (list
-    // files, drop those without a blobs row) when it matters.
+    /// blob row again was uploaded since, and its file stays. A crash
+    /// between the commit and this unlink (or between `keep` and its blob
+    /// row) leaves a file that [`Store::sweep`] removes at the next start.
     pub fn remove(&self, db: &Db, hashes: &[String]) {
+        off_the_runtime(|| self.remove_now(db, hashes));
+    }
+
+    fn remove_now(&self, db: &Db, hashes: &[String]) {
         let _held = locked(&self.lock);
         for h in hashes {
             match db.blob(h) {
@@ -96,6 +110,70 @@ impl Store {
                 _ => {}
             }
         }
+    }
+}
+
+impl Store {
+    /// Removes the files under `files/xx/` that no blob row names: what a
+    /// crash left between keeping a file and recording it, or between
+    /// dropping a blob and unlinking its file. Nothing counts them and
+    /// nothing else would ever remove them. Only names the store itself
+    /// gives (64 hex digits, in the directory of their first two) are
+    /// touched. Returns how many went, and how many bytes they held.
+    pub fn sweep(&self, db: &Db) -> io::Result<(usize, u64)> {
+        let _held = locked(&self.lock);
+        let mut gone = (0, 0);
+        let dirs = match std::fs::read_dir(&self.root) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(gone),
+            dirs => dirs?,
+        };
+        for dir in dirs {
+            let dir = dir?;
+            let name = dir.file_name();
+            let Some(prefix) = name.to_str().filter(|n| crate::auth::is_hex(n, 2)) else {
+                continue;
+            };
+            if !dir.file_type()?.is_dir() {
+                continue;
+            }
+            for file in std::fs::read_dir(dir.path())? {
+                let file = file?;
+                let name = file.file_name();
+                let Some(hash) = name
+                    .to_str()
+                    .filter(|h| crate::auth::is_hex(h, 64) && h.starts_with(prefix))
+                else {
+                    continue;
+                };
+                let meta = file.metadata()?;
+                if !meta.is_file() {
+                    continue;
+                }
+                // A database that cannot be asked keeps every file.
+                let named = db.blob(hash).map_err(io::Error::other)?.is_some();
+                if !named {
+                    std::fs::remove_file(file.path())?;
+                    gone.0 += 1;
+                    gone.1 += meta.len();
+                }
+            }
+        }
+        Ok(gone)
+    }
+}
+
+/// Runs `work`, which waits on the disk, the database or the store's lock,
+/// so that the runtime's other tasks are not held up by it: on a runtime
+/// of several threads its thread hands its tasks to another for the time.
+/// Anywhere else (a runtime of one thread, none at all, a thread of the
+/// blocking pool) it simply runs.
+fn off_the_runtime<T>(work: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current() {
+        Ok(h) if h.runtime_flavor() == RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(work)
+        }
+        _ => work(),
     }
 }
 
@@ -120,6 +198,8 @@ struct Open {
     hash: String,
     written: u64,
     started: Instant,
+    /// How long it is good for, from `started`.
+    lifetime: Duration,
     /// Taken while a piece is being appended: that is also how a ticket in
     /// flight is told from one that is idle.
     hasher: Option<Sha256>,
@@ -170,6 +250,8 @@ enum Written {
 pub enum Refused {
     /// What is stored, what open uploads will add and this file pass the quota.
     Full,
+    /// The same for the member's own share of it.
+    Share,
     /// The member has four open already.
     Busy,
 }
@@ -188,10 +270,33 @@ impl Tickets {
         used: u64,
         quota: u64,
     ) -> Result<String, Refused> {
+        self.open_within(user, begin, size, hash, (used, quota), (0, u64::MAX))
+    }
+
+    /// [`Tickets::open`], also within the member's share: `mine.0` of
+    /// `mine.1` bytes are theirs, and what they are uploading counts too.
+    pub fn open_within(
+        &self,
+        user: &str,
+        begin: &str,
+        size: u64,
+        hash: &str,
+        (used, quota): (u64, u64),
+        mine: (u64, u64),
+    ) -> Result<String, Refused> {
         let mut open = locked(&self.open);
-        let pending: u64 = open.values().map(|o| o.size).sum();
+        let pending = open
+            .values()
+            .fold(0u64, |sum, o| sum.saturating_add(o.size));
         if used.saturating_add(pending).saturating_add(size) > quota {
             return Err(Refused::Full);
+        }
+        let pending_mine = open
+            .values()
+            .filter(|o| o.user == user)
+            .fold(0u64, |sum, o| sum.saturating_add(o.size));
+        if mine.0.saturating_add(pending_mine).saturating_add(size) > mine.1 {
+            return Err(Refused::Share);
         }
         if open.values().filter(|o| o.user == user).count() >= TICKETS_PER_MEMBER {
             return Err(Refused::Busy);
@@ -206,6 +311,7 @@ impl Tickets {
                 hash: hash.to_owned(),
                 written: 0,
                 started: Instant::now(),
+                lifetime: ticket_lifetime(size),
                 hasher: Some(Sha256::new()),
                 reading: false,
             },
@@ -265,7 +371,7 @@ impl Tickets {
             // One whose piece is being written is left alone, but not for
             // good: a piece is at most half a megabyte.
             let age = o.started.elapsed();
-            let alive = age < TICKET_LIFETIME || (o.hasher.is_none() && age < 2 * TICKET_LIFETIME);
+            let alive = age < o.lifetime || (o.hasher.is_none() && age < 2 * o.lifetime);
             if !alive {
                 let _ = std::fs::remove_file(store.tmp(ticket));
             }
@@ -289,7 +395,7 @@ impl Tickets {
                 // Another piece of this ticket is being written.
                 return Piece::WrongOffset(written);
             };
-            if o.started.elapsed() >= TICKET_LIFETIME {
+            if o.started.elapsed() >= o.lifetime {
                 open.remove(ticket);
                 let _ = std::fs::remove_file(store.tmp(ticket));
                 return Piece::Unknown;
@@ -369,15 +475,23 @@ impl Tickets {
             Ok(Written::Piece(piece)) => piece,
             Ok(Written::Kept { open, mime }) => {
                 let size = open.size as i64;
-                // Under the store's lock, so an unlink of the same bytes
-                // cannot fall between keeping the file and its blob row.
-                let _held = locked(&store.lock);
-                let done = store
-                    .keep(ticket, &open.hash)
-                    .map_err(anyhow::Error::from)
-                    .and_then(|()| {
-                        db.finish_upload(&open.hash, size, mime, &open.user, crate::db::now_ms())
-                    });
+                let done = off_the_runtime(|| {
+                    // Under the store's lock, so an unlink of the same bytes
+                    // cannot fall between keeping the file and its blob row.
+                    let _held = locked(&store.lock);
+                    store
+                        .keep(ticket, &open.hash)
+                        .map_err(anyhow::Error::from)
+                        .and_then(|()| {
+                            db.finish_upload(
+                                &open.hash,
+                                size,
+                                mime,
+                                &open.user,
+                                crate::db::now_ms(),
+                            )
+                        })
+                });
                 match done {
                     Ok(()) => Piece::Done,
                     Err(e) => {
@@ -419,6 +533,64 @@ mod tests {
             Err(Refused::Busy)
         );
         assert!(tickets.open("c", "b", 1, "h", 0, u64::MAX).is_ok());
+    }
+
+    // fix-01: storage and tickets
+    #[test]
+    fn a_member_has_a_share_and_their_open_tickets_count_in_it() {
+        use super::Refused;
+        let tickets = Tickets::default();
+        let all = (0, u64::MAX);
+        // 4 of their 10 bytes stored: 4 fit, then nothing more of theirs ...
+        assert!(tickets.open_within("a", "b", 4, "h", all, (4, 10)).is_ok());
+        assert_eq!(
+            tickets.open_within("a", "b", 4, "h", all, (4, 10)),
+            Err(Refused::Share)
+        );
+        // ... while someone else has their own.
+        assert!(tickets.open_within("c", "b", 4, "h", all, (4, 10)).is_ok());
+        assert_eq!(
+            tickets.open_within("c", "b", 7, "h", all, (0, 10)),
+            Err(Refused::Share)
+        );
+    }
+
+    #[test]
+    fn a_large_file_has_time_to_arrive() {
+        use super::{Duration, Instant, TICKET_LIFETIME, TICKET_LIFETIME_MOST};
+        let dir =
+            std::env::temp_dir().join(format!("schatter-files-{}", crate::auth::random_hex::<8>()));
+        let store = Store::open(&dir).unwrap();
+        let tickets = Tickets::default();
+        let small = tickets.open("u", "b", 1000, "h", 0, u64::MAX).unwrap();
+        let large = tickets
+            .open("u", "b", 2_000_000_000, "h", 0, u64::MAX)
+            .unwrap();
+        let huge = tickets.open("u", "b", u64::MAX, "h", 0, u64::MAX).unwrap();
+        let Some(old) = Instant::now().checked_sub(TICKET_LIFETIME + Duration::from_secs(60))
+        else {
+            return;
+        };
+        for t in [&small, &large, &huge] {
+            tickets.open.lock().unwrap().get_mut(t).unwrap().started = old;
+        }
+        tickets.expire(&store);
+        {
+            let open = tickets.open.lock().unwrap();
+            assert!(!open.contains_key(&small));
+            assert!(open.contains_key(&large));
+            assert!(open.contains_key(&huge));
+        }
+        // Not for ever, though.
+        let Some(older) =
+            Instant::now().checked_sub(TICKET_LIFETIME_MOST + Duration::from_secs(60))
+        else {
+            return;
+        };
+        tickets.open.lock().unwrap().get_mut(&huge).unwrap().started = older;
+        tickets.expire(&store);
+        assert!(!tickets.open.lock().unwrap().contains_key(&huge));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
@@ -495,6 +667,82 @@ mod tests {
         store.remove(&db, &[hash.to_owned()]);
         assert!(!store.path(hash).exists());
         store.remove(&db, &[hash.to_owned()]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // fix-04: orphans swept at start, blocking work off the runtime.
+
+    #[test]
+    fn the_sweep_takes_only_files_no_blob_names() {
+        let dir =
+            std::env::temp_dir().join(format!("schatter-files-{}", crate::auth::random_hex::<8>()));
+        let store = Store::open(&dir).unwrap();
+        let db = crate::db::Db::in_memory().unwrap();
+        let named = "ab".to_owned() + &"1".repeat(62);
+        let orphan = "ab".to_owned() + &"2".repeat(62);
+        let elsewhere = "cd".to_owned() + &"3".repeat(62);
+        for (t, h) in [("t1", &named), ("t2", &orphan), ("t3", &elsewhere)] {
+            std::fs::write(store.tmp(t), b"four").unwrap();
+            store.keep(t, h).unwrap();
+        }
+        db.finish_upload(&named, 4, "x/y", "u", 1).unwrap();
+        // Not names the store gives: a file in the wrong directory, another name.
+        let misplaced = dir.join("files/ab").join(&elsewhere);
+        std::fs::copy(store.path(&elsewhere), &misplaced).unwrap();
+        std::fs::write(dir.join("files/ab/notes"), b"x").unwrap();
+        assert_eq!(store.sweep(&db).unwrap(), (2, 8));
+        assert!(store.path(&named).exists());
+        assert!(!store.path(&orphan).exists());
+        assert!(!store.path(&elsewhere).exists());
+        assert!(misplaced.exists());
+        assert!(dir.join("files/ab/notes").exists());
+        assert_eq!(store.sweep(&db).unwrap(), (0, 0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A finishing upload that waits for the store's lock (held here by an
+    /// unlink, say) lets the runtime's other tasks go on meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_finishing_upload_that_waits_holds_up_no_other_task() {
+        use super::{Piece, locked};
+        use sha2::Digest as _;
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        let dir =
+            std::env::temp_dir().join(format!("schatter-files-{}", crate::auth::random_hex::<8>()));
+        let store = Store::open(&dir).unwrap();
+        let db = Arc::new(crate::db::Db::in_memory().unwrap());
+        let tickets = Arc::new(Tickets::default());
+        let hash = hex::encode(sha2::Sha256::digest(b"x"));
+        let ticket = tickets.open("u", "b", 1, &hash, 0, 100).unwrap();
+
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let holder = {
+            let store = store.clone();
+            std::thread::spawn(move || {
+                let _held = locked(&store.lock);
+                held_tx.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(1500));
+            })
+        };
+        held_rx.recv().unwrap();
+        let put = {
+            let (store, db, tickets) = (store.clone(), db.clone(), tickets.clone());
+            tokio::spawn(async move { tickets.put(&store, &db, &ticket, 0, b"x").await })
+        };
+        let started = Instant::now();
+        let other = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            started.elapsed()
+        });
+        let waited = other.await.unwrap();
+        assert!(
+            waited < Duration::from_millis(900),
+            "held up for {waited:?}"
+        );
+        assert_eq!(put.await.unwrap(), Piece::Done);
+        holder.join().unwrap();
+        assert!(db.blob(&hash).unwrap().is_some());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -32,6 +32,15 @@ const FIRST_BYTE: Duration = Duration::from_secs(10);
 /// connections ever reach it.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How an HTTP/2 connection starts (`PRI * HTTP/2.0…`). HTTP/1.1 has no
+/// method `PRI`, so these four bytes at the start are HTTP/2 and nothing
+/// else. The server speaks HTTP/1.1 only, and the builder's own switch for
+/// that does not hold where upgrades (the WebSocket) are served: a
+/// connection that starts like this is closed here instead.
+const HTTP2_START: &[u8; 4] = b"PRI ";
+/// [`Guarded::start`] once the connection is known not to be HTTP/2.
+const NOT_HTTP2: u8 = u8::MAX;
+
 pub struct Limits {
     total: Arc<Semaphore>,
     /// `None`: no per-address limit (behind a reverse proxy every
@@ -225,6 +234,7 @@ where
                 Guarded {
                     inner: stream,
                     idle: Box::pin(tokio::time::sleep(FIRST_BYTE)),
+                    start: 0,
                     _admission: admission,
                 },
                 service,
@@ -238,6 +248,8 @@ where
 pub struct Guarded<T> {
     inner: T,
     idle: Pin<Box<Sleep>>,
+    /// How many bytes of [`HTTP2_START`] the connection began with so far.
+    start: u8,
     _admission: Admission,
 }
 
@@ -253,6 +265,22 @@ impl<T: AsyncRead + Unpin> AsyncRead for Guarded<T> {
             Poll::Ready(Ok(())) => {
                 if buf.filled().len() > before {
                     this.idle.as_mut().reset(Instant::now() + IDLE_TIMEOUT);
+                }
+                for &byte in &buf.filled()[before..] {
+                    let Some(&expected) = HTTP2_START.get(usize::from(this.start)) else {
+                        break;
+                    };
+                    if byte != expected {
+                        this.start = NOT_HTTP2;
+                        break;
+                    }
+                    this.start += 1;
+                    if usize::from(this.start) == HTTP2_START.len() {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "HTTP/2 is not served",
+                        )));
+                    }
                 }
                 Poll::Ready(Ok(()))
             }
@@ -341,8 +369,35 @@ mod tests {
         Guarded {
             inner: stream,
             idle: Box::pin(tokio::time::sleep(IDLE_TIMEOUT)),
+            start: 0,
             _admission: limits.admit("10.0.0.1".parse().unwrap()).unwrap(),
         }
+    }
+
+    // fix-01: HTTP/1.1 only
+    #[tokio::test]
+    async fn a_connection_that_starts_as_http2_is_closed() {
+        // In pieces, as a network may deliver it.
+        let (ours, mut theirs) = duplex(256);
+        let mut conn = guarded(ours).await;
+        theirs.write_all(b"PR").await.unwrap();
+        let mut buf = [0; 64];
+        assert_eq!(conn.read(&mut buf).await.unwrap(), 2);
+        theirs
+            .write_all(b"I * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+            .await
+            .unwrap();
+        let err = conn.read(&mut buf).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        // HTTP/1.1 goes through, whatever comes later in it.
+        let (ours, mut theirs) = duplex(256);
+        let mut conn = guarded(ours).await;
+        let request = b"PUT /PRI HTTP/1.1\r\n\r\nPRI * HTTP/2.0";
+        theirs.write_all(request).await.unwrap();
+        let mut got = vec![0; request.len()];
+        conn.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, request);
     }
 
     #[tokio::test(start_paused = true)]

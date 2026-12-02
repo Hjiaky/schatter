@@ -7,6 +7,7 @@
   import type { LocalSound } from '../lib/sounds.svelte';
   import { cleanName, nameError } from '../lib/util';
   import Icon from './Icon.svelte';
+  import { cssColour } from '../lib/colour';
 
   // `anchor` is the voice controls the board is placed by, `opener` the button in them that opens it.
   let {
@@ -172,7 +173,7 @@
             class="pad"
             class:on={voice.playing === key}
             class:open={open === key}
-            style:--c={s.color}
+            style:--c={cssColour(s.color)}
             data-testid="sound-mine"
             aria-pressed={voice.playing === key}
             disabled={!editing && (!canPlay || i >= slots)}
@@ -220,7 +221,7 @@
             class="pad"
             class:on={voice.playing === key}
             class:open={open === key}
-            style:--c={s.color ?? COLORS[7]}
+            style:--c={cssColour(s.color) ?? COLORS[7]}
             data-testid="sound-server"
             aria-pressed={voice.playing === key}
             disabled={editing ? !conn.canManage : !canPlay}

@@ -29,7 +29,8 @@ browser is announced in chat.
 
 - The browser for plain members.
 - Empty folders, drag and drop between folders, selecting several files, search, download as zip.
-- Previews of text, PDF or archives. Video poster frames. Zoom in the picture viewer.
+- Previews of text, PDF or archives. Video poster frames. (Zoom in the picture viewer was built
+  later: `client/src/lib/zoom.ts`.)
 - Resuming an upload after the page was reloaded or the server restarted.
 
 **Anti-goals** (would make it a failure even if it works)
@@ -127,10 +128,11 @@ A blob is needed while a `files` row names it as `hash` or `thumb`, or an `uploa
 Whatever removes `files` rows (deleting a file, editing or deleting a message, purging a member's
 messages, deleting a channel) collects the hashes that are no longer needed in the same
 transaction, deletes their `blobs` rows, and unlinks the files after the commit. `uploads` rows
-older than 24 hours are removed by an hourly task (none exists yet), with the same collection.
+older than 24 hours are removed by an hourly task, with the same collection.
 
-If the server dies between commit and unlink, a file stays on disk without a row.
-<!-- ponytail: orphans on disk after a crash; a sweep at start (list files, drop those without a blobs row) when it matters -->
+If the server dies between commit and unlink, or between keeping a finished upload and recording
+its blob, a file stays on disk without a row. The server removes such files when it next starts,
+and logs how many there were and how many bytes they held.
 
 ## 6. Upload
 
@@ -222,7 +224,8 @@ needs `manage_messages` in the channel: only those who see the tree put things i
   because `<img>` and `<video>` send no headers.
 - The server maps the key to the member and answers only if a `files` row with this `hash` or
   `thumb` is in a channel the member may `view` now. Knowing a hash is not enough.
-- `name` is for the browser's save dialog and is not looked at.
+- `name` is not looked at. The save dialog gets the name of the newest attachment of this hash in
+  a channel the member may view (none for a thumbnail), so a link cannot rename a file.
 - Anything else is 404, never 403: the answer must not say whether the file exists. The 404 is
   empty and carries only `Access-Control-Allow-Origin: *`, so a page from another address can
   tell it from a network error.
@@ -237,9 +240,12 @@ Every answer carries all of these.
 | `Content-Disposition` | `inline` for the types above, `attachment` for everything else. SVG, HTML, XML and PDF are therefore never shown by the server's address. |
 | `Content-Security-Policy` | `default-src 'none'; sandbox` |
 | `X-Content-Type-Options` | `nosniff` |
-| `Cache-Control` | `private, max-age=31536000, immutable` |
+| `Cache-Control` | `private, max-age=600` |
 | `Cross-Origin-Resource-Policy` | `cross-origin` |
 | `Access-Control-Allow-Origin` | `*` |
+
+Ten minutes is as long as a key lives after its member's last session; a browser on a shared
+computer does not keep the file for longer.
 
 The last two are what the existing picture route does, for the same reason: the page may come
 from another server's address. The key in the URL is the protection, not the origin.
@@ -299,7 +305,7 @@ server → file_changed {channel, msg, files: [{id, h, n}]}    to everyone who v
   when uploads are off. `proto::LIMITS` is a constant today and becomes a value built from the
   flags.
 
-<!-- ponytail: files_list returns the whole channel in one frame, capped at 5000 rows, newest first; paging when a channel gets there -->
+<!-- ponytail: files_list returns the whole channel in one frame, capped at 2000 rows (`MAX_FILES_LIST`), newest first; paging when a channel gets there -->
 
 ### 8.3 Names and folders
 
@@ -398,7 +404,7 @@ a slow line, video seeking, phone.
 | `Cross-Origin-Resource-Policy: same-origin` | `cross-origin`, CORS open | One page, several servers. |
 | `message_files(hash, msg_id)` | `files` with folder, name, id | The browser. |
 | Files in direct messages | None | Operator's decision. |
-| Poster frames, zoom | Not built | Not asked for. |
+| Poster frames | Not built | Not asked for. Zoom in the viewer was built later. |
 | Ticket valid 10 minutes | 30 minutes | 25 MB in pieces over a slow line. |
 
 ## 12. Left to the builder

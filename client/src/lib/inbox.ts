@@ -57,12 +57,25 @@ export function snippet(text: string, max = SNIPPET_MAX): string {
 
 /**
  * The list with `entry` added at the top, newest first. The same entry again takes the place of
- * the earlier one, and what is beyond `max` falls off the end. What a server sent is not trusted
- * to have the shape an entry needs: an entry without it is not added.
+ * the earlier one. What is beyond `max` goes from the server that has the most entries, its
+ * oldest first, so that one server cannot push every other server's entries off the list
+ * (fix-10: R16-9). What a server sent is not trusted to have the shape an entry needs: an entry
+ * without it is not added.
  */
 export function addEntry(list: InboxEntry[], entry: Omit<InboxEntry, 'key'>, now = Date.now(), max = INBOX_MAX): InboxEntry[] {
   const e = checkEntry(entry, now);
-  return e ? [e, ...list.filter((x) => x.key !== e.key)].slice(0, max) : list;
+  if (!e) return list;
+  const next = [e, ...list.filter((x) => x.key !== e.key)];
+  const count = new Map<string, number>();
+  for (const x of next) count.set(x.base, (count.get(x.base) ?? 0) + 1);
+  while (next.length > Math.max(0, max)) {
+    const most = Math.max(...count.values());
+    let at = next.length - 1;
+    while (at > 0 && count.get(next[at].base) !== most) at--;
+    const [gone] = next.splice(at, 1);
+    count.set(gone.base, most - 1);
+  }
+  return next;
 }
 
 /** The list without the entries `drop` picks; the same list if there were none. */

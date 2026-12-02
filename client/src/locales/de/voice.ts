@@ -53,6 +53,7 @@ const de: Record<keyof typeof en, string> = {
   'voice.unsupported.browser': 'Dieser Browser unterstützt keinen Sprachchat.',
   'voice.unsupported.secure': 'Der Sprachchat braucht eine sichere Verbindung. Öffne diesen Server über HTTPS (oder über localhost), um das Mikrofon zu nutzen.',
 
+  'voice.mic.lost': 'Das Mikrofon ist weg. Die Sprache nimmt jetzt das, das das System hat.',
   'voice.share.failed': 'Der Bildschirm konnte nicht geteilt werden.',
   'voice.share.noSound': 'Ohne Ton geteilt: Dieses System kann das Gespräch nicht aus dem Ton heraushalten.',
   'voice.share.detail': '{width} × {height} bei {fps} fps, {mbit} Mbit/s, {codec}.',

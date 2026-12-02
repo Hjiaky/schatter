@@ -8,7 +8,7 @@
 // Who sent it is not in it: the relay says that, and the signature has to
 // match.
 
-import { ed25519 } from '@noble/curves/ed25519.js';
+import { verifyBytes } from '../verify.ts';
 import { gamePayload } from '../protocol.ts';
 import { ENDS } from './runtime.ts';
 
@@ -103,12 +103,8 @@ export class Checker {
     const data = sealed.slice(HEAD);
     const text = new TextEncoder().encode(await payload(this.context, n, data));
     const key = unhex(from);
-    let good = false;
-    try {
-      good = key !== null && key.length === 32 && ed25519.verify(sig, text, key);
-    } catch {
-      good = false;
-    }
+    // By the rule the native host checks with (`verify_strict`): one that only one of them takes would split the table.
+    const good = key !== null && key.length === 32 && verifyBytes(sig, text, key);
     if (!good) return { why: 'bad-signature' };
     const expected = this.next.get(from) ?? 1n;
     if (n < expected) return { why: 'repeat' };

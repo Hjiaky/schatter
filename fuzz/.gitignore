@@ -1,0 +1,7 @@
+target/
+corpus/
+coverage/
+logs/
+# Crashes and hangs are kept (minimised) under artifacts/; libFuzzer's
+# leftovers are not.
+fuzz-*.log

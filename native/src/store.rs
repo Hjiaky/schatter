@@ -39,6 +39,39 @@ struct Servers {
 }
 
 impl Servers {
+    /// As it is written: names cut to what is shown, what cannot be ours
+    /// left out, and no more than is kept.
+    fn kept(&self) -> Servers {
+        let fits = |s: &str| s.len() <= MAX_SAVED_FIELD;
+        let mut known: Vec<Saved> = self
+            .known
+            .iter()
+            .filter(|s| fits(&s.address) && fits(&s.server_id))
+            .map(|s| Saved {
+                address: s.address.clone(),
+                server_id: s.server_id.clone(),
+                name: saved_name(&s.name),
+            })
+            .collect();
+        let over = known.len().saturating_sub(MAX_KNOWN);
+        known.drain(..over);
+        let mut list = self
+            .list
+            .as_ref()
+            .map(|list| list.iter().filter(|a| fits(a)).cloned().collect::<Vec<_>>());
+        if let Some(list) = &mut list {
+            let over = list.len().saturating_sub(MAX_LIST);
+            list.drain(..over);
+        }
+        let field = |a: &Option<String>| a.clone().filter(|a| fits(a));
+        Servers {
+            last: field(&self.last),
+            known,
+            list,
+            active: field(&self.active),
+        }
+    }
+
     fn list(&self) -> Vec<String> {
         match &self.list {
             Some(list) => list.clone(),
@@ -49,6 +82,15 @@ impl Servers {
 
 /// Servers in the rail at most.
 pub const MAX_LIST: usize = 32;
+
+/// A server's name as it is kept: what it says of itself is not bounded,
+/// and the window shows no more than this.
+pub fn saved_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_SAVED_NAME)
+        .collect()
+}
 
 /// `settings.json`: how this device is set up, as the web client's
 /// settings are, where they mean the same here. Whatever the file says,
@@ -278,6 +320,9 @@ pub fn canonical(address: &str) -> Result<String, String> {
 
 pub struct Store {
     dir: PathBuf,
+    /// Held across every read, change and write of `server.json`: the
+    /// window's thread and the network's both change it.
+    servers_lock: std::sync::Mutex<()>,
     /// One's own sounds as they were last read or written: they are asked
     /// for with every picture of the soundboard.
     own_sounds: std::sync::Mutex<Option<Vec<OwnSound>>>,
@@ -285,6 +330,13 @@ pub struct Store {
 
 /// Largest file read back: they are a few kilobytes.
 const MAX_FILE: u64 = 256 * 1024;
+/// Largest `server.json` read to mend it: one written before names were
+/// cut can be larger than [`MAX_FILE`], and the keys in it are kept.
+const MAX_MEND: u64 = 32 * 1024 * 1024;
+/// A server's name as it is kept: as much as the window shows.
+pub const MAX_SAVED_NAME: usize = 64;
+/// An address or a key longer than this is none of ours.
+const MAX_SAVED_FIELD: usize = 512;
 /// Largest picture of oneself kept.
 const MAX_PICTURE: u64 = 1024 * 1024;
 
@@ -320,6 +372,7 @@ impl Store {
         private(dir, 0o700);
         Ok(Self {
             dir: dir.to_owned(),
+            servers_lock: Default::default(),
             own_sounds: Default::default(),
         })
     }
@@ -334,7 +387,7 @@ impl Store {
     /// a new key over it.
     pub fn identity(&self, name: &str) -> Result<Identity, String> {
         let path = self.dir.join("identity.json");
-        match read(&path)? {
+        match read(&path).map_err(|e| format!("{}: {e}", path.display()))? {
             Some(text) => Identity::import(&text).map_err(|e| format!("{}: {e}", path.display())),
             None => {
                 let identity = Identity::generate(name).map_err(|e| e.to_string())?;
@@ -348,21 +401,54 @@ impl Store {
         write(&self.dir.join("identity.json"), &identity.export())
     }
 
+    fn lock_servers(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.servers_lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What `server.json` holds. Called with [`Self::lock_servers`] held.
     fn servers(&self) -> Result<Servers, String> {
         let path = self.dir.join("server.json");
-        match read(&path)? {
-            None => Ok(Servers::default()),
-            // A file that cannot be read is not the same as no file: the
-            // keys in it are what a server is known by, and going on
-            // without them would take any key for any server.
-            Some(text) => serde_json::from_str(&text)
-                .map_err(|_| format!("{}: not readable; remove it to start over", path.display())),
+        let unreadable = || format!("{}: not readable; remove it to start over", path.display());
+        let (text, large) = match read(&path) {
+            Ok(None) => return Ok(Servers::default()),
+            Ok(Some(text)) => (text, false),
+            // Written before names were cut: read further, to mend it.
+            Err(Unread::TooLarge) => match read_up_to(&path, MAX_MEND) {
+                Ok(Some(data)) => (String::from_utf8(data).map_err(|_| unreadable())?, true),
+                Ok(None) => return Err(format!("{}: {}", path.display(), Unread::TooLarge)),
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            },
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        if !large && let Ok(servers) = serde_json::from_str::<Servers>(&text) {
+            return Ok(servers);
         }
+        // A file that cannot be read is not the same as no file: the
+        // keys in it are what a server is known by, and going on without
+        // them would take any key for any server. A file torn by two
+        // writers (before there was a lock) is whole up to where the
+        // other's tail begins: what is whole is taken, and written back.
+        let servers = serde_json::Deserializer::from_str(&text)
+            .into_iter::<Servers>()
+            .next()
+            .and_then(Result::ok)
+            .ok_or_else(unreadable)?;
+        log::warn!("{}: mended", path.display());
+        self.save_servers(&servers)?;
+        Ok(servers)
+    }
+
+    /// Whether what is kept of servers can be read: when it cannot, no
+    /// server is gone to, and the person is to be told why.
+    pub fn servers_readable(&self) -> Result<(), String> {
+        let _held = self.lock_servers();
+        self.servers().map(|_| ())
     }
 
     /// The key the server at `address` (canonical) had, if it was ever
     /// reached. An error if what is kept cannot be read.
     pub fn pin(&self, address: &str) -> Result<Option<String>, String> {
+        let _held = self.lock_servers();
         Ok(self
             .servers()?
             .known
@@ -373,11 +459,11 @@ impl Store {
 
     /// Keeps a server that was reached, and makes it the one to go to.
     pub fn save_server(&self, saved: &Saved) -> Result<(), String> {
+        let _held = self.lock_servers();
         let mut servers = self.servers()?;
+        let before = serde_json::to_string(&servers.kept()).ok();
         servers.known.retain(|s| s.address != saved.address);
         servers.known.push(saved.clone());
-        let over = servers.known.len().saturating_sub(MAX_KNOWN);
-        servers.known.drain(..over);
         let mut list = servers.list();
         servers.last = Some(saved.address.clone());
         if !list.contains(&saved.address) {
@@ -386,17 +472,31 @@ impl Store {
             list.drain(..over);
         }
         servers.list = Some(list);
+        // Each connection saves its server: what has not changed is not
+        // written again.
+        if before.is_some() && before == serde_json::to_string(&servers.kept()).ok() {
+            return Ok(());
+        }
         self.save_servers(&servers)
     }
 
+    /// Called with [`Self::lock_servers`] held. What a server named
+    /// itself is cut, and a file that could not be read back is not
+    /// written: what is there stays.
     fn save_servers(&self, servers: &Servers) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(servers).map_err(|e| e.to_string())?;
-        write(&self.dir.join("server.json"), &text)
+        let servers = servers.kept();
+        let text = serde_json::to_string_pretty(&servers).map_err(|e| e.to_string())?;
+        let path = self.dir.join("server.json");
+        if text.len() as u64 > MAX_FILE {
+            return Err(format!("{}: {}", path.display(), Unread::TooLarge));
+        }
+        write(&path, &text)
     }
 
     /// The servers in the rail, in order, with the name each had when it
     /// was last reached.
     pub fn list(&self) -> Vec<(String, String)> {
+        let _held = self.lock_servers();
         let Ok(servers) = self.servers() else {
             return Vec::new();
         };
@@ -418,6 +518,7 @@ impl Store {
 
     /// Puts a server into the rail, last, if it is not there.
     pub fn add(&self, address: &str) -> Result<(), String> {
+        let _held = self.lock_servers();
         let mut servers = self.servers()?;
         let mut list = servers.list();
         if list.iter().any(|a| a == address) {
@@ -432,6 +533,7 @@ impl Store {
 
     /// Takes a server out of the rail. Its key is kept.
     pub fn remove(&self, address: &str) -> Result<(), String> {
+        let _held = self.lock_servers();
         let mut servers = self.servers()?;
         let mut list = servers.list();
         list.retain(|a| a != address);
@@ -447,6 +549,7 @@ impl Store {
 
     /// Forgets the key a server had, so that another may answer there.
     pub fn unpin(&self, address: &str) -> Result<(), String> {
+        let _held = self.lock_servers();
         let mut servers = self.servers()?;
         servers.known.retain(|s| s.address != address);
         self.save_servers(&servers)
@@ -454,10 +557,12 @@ impl Store {
 
     /// The server that was looked at last.
     pub fn active(&self) -> Option<String> {
+        let _held = self.lock_servers();
         self.servers().ok()?.active
     }
 
     pub fn set_active(&self, address: &str) -> Result<(), String> {
+        let _held = self.lock_servers();
         let mut servers = self.servers()?;
         if servers.active.as_deref() == Some(address) {
             return Ok(());
@@ -559,12 +664,7 @@ impl Store {
 
     /// The picture of this person, as it is sent to servers.
     pub fn avatar(&self) -> Option<Vec<u8>> {
-        let path = self.dir.join("avatar");
-        let meta = std::fs::metadata(&path).ok()?;
-        if meta.len() > MAX_PICTURE {
-            return None;
-        }
-        std::fs::read(path).ok()
+        read_up_to(&self.dir.join("avatar"), MAX_PICTURE).ok()?
     }
 
     pub fn save_avatar(&self, data: Option<&[u8]>) -> Result<(), String> {
@@ -627,21 +727,33 @@ impl Store {
     }
 }
 
-fn read(path: &Path) -> Result<Option<String>, String> {
-    match std::fs::metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-        Ok(meta) if meta.len() > MAX_FILE => {
-            return Err(format!(
-                "{}: too large to be what it should be",
-                path.display()
-            ));
+/// Why a file of ours was not read.
+#[derive(Debug)]
+enum Unread {
+    TooLarge,
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unread::TooLarge => f.write_str("too large to be what it should be"),
+            Unread::Io(e) => e.fmt(f),
         }
-        Ok(_) => {}
     }
-    std::fs::read_to_string(path)
-        .map(Some)
-        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// A file of ours, if it is there, of at most [`MAX_FILE`]. Its length is
+/// taken from what is read, not from what it said before it was opened.
+fn read(path: &Path) -> Result<Option<String>, Unread> {
+    match read_up_to(path, MAX_FILE) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Unread::Io(e)),
+        Ok(None) => Err(Unread::TooLarge),
+        Ok(Some(data)) => String::from_utf8(data)
+            .map(Some)
+            .map_err(|e| Unread::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e))),
+    }
 }
 
 /// A file someone chose, if it holds at most `limit` bytes; `None` for a
@@ -650,13 +762,17 @@ fn read(path: &Path) -> Result<Option<String>, String> {
 /// file, a pipe or a device, is not opened at all.
 pub fn read_up_to(path: &Path, limit: u64) -> std::io::Result<Option<Vec<u8>>> {
     use std::io::Read;
+    // Not opened if it is no plain file (a pipe would hold the open);
+    // and what was opened is asked again.
     if !std::fs::metadata(path)?.is_file() {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
+    let file = std::fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
     let mut data = Vec::new();
-    std::fs::File::open(path)?
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut data)?;
+    file.take(limit.saturating_add(1)).read_to_end(&mut data)?;
     Ok((data.len() as u64 <= limit).then_some(data))
 }
 
@@ -665,11 +781,32 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
 }
 
 /// Writes beside the file and renames over it, so a crash leaves the old
-/// file or the new one, never half of one.
+/// file or the new one, never half of one. Each write has a temporary
+/// file of its own: two at once do not write into one.
 fn write_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension("tmp");
-    write_private(&tmp, data)?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = path.with_file_name(format!("{name}.{}.{n}.tmp", std::process::id()));
+    if let Err(e) = write_private(&tmp, data) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{}: {e}", path.display()));
+    }
+    // The rename itself is kept only once the directory is.
+    #[cfg(unix)]
+    if let Some(dir) = path.parent()
+        && let Ok(dir) = std::fs::File::open(dir)
+    {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 /// Writes a file only its owner can read, also where one was there
@@ -984,6 +1121,151 @@ mod tests {
         }
         assert_eq!(store.pin("https://s0.example.org").unwrap(), None);
         assert!(store.pin("https://s5.example.org").unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // fix-08: native storage.
+
+    /// R12-1: a server's name is cut to what is shown; what is written
+    /// can always be read back, and the other servers stay.
+    #[test]
+    fn fix08_a_long_server_name_is_cut_and_the_file_stays_readable() {
+        let dir = scratch("fix08-name");
+        let store = Store::at(&dir).unwrap();
+        let a = Saved {
+            address: "https://a.example.org".into(),
+            server_id: "a".repeat(64),
+            name: "A".into(),
+        };
+        let b = Saved {
+            address: "https://b.example.org".into(),
+            server_id: "b".repeat(64),
+            name: format!("\u{7}{}", "B".repeat(1 << 20)),
+        };
+        store.save_server(&a).unwrap();
+        store.save_server(&b).unwrap();
+        assert_eq!(store.pin(&a.address), Ok(Some(a.server_id.clone())));
+        assert_eq!(store.pin(&b.address), Ok(Some(b.server_id.clone())));
+        let list = store.list();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[1].1, "B".repeat(MAX_SAVED_NAME));
+        assert!(std::fs::metadata(dir.join("server.json")).unwrap().len() <= MAX_FILE);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R12-1: a file written before names were cut, larger than is read,
+    /// is mended with its keys, not refused for ever.
+    #[test]
+    fn fix08_a_file_too_large_from_before_is_mended() {
+        let dir = scratch("fix08-large");
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = format!(
+            r#"{{"known":[{{"address":"https://a.org","server_id":"{}","name":"A"}},{{"address":"https://b.org","server_id":"{}","name":"{}"}}],"list":["https://a.org","https://b.org"],"active":"https://a.org"}}"#,
+            "ab".repeat(32),
+            "cd".repeat(32),
+            "N".repeat(300 * 1024)
+        );
+        std::fs::write(dir.join("server.json"), text).unwrap();
+        let store = Store::at(&dir).unwrap();
+        assert!(store.servers_readable().is_ok());
+        assert_eq!(store.pin("https://a.org"), Ok(Some("ab".repeat(32))));
+        assert_eq!(store.pin("https://b.org"), Ok(Some("cd".repeat(32))));
+        assert_eq!(store.list().len(), 2);
+        assert_eq!(store.active().as_deref(), Some("https://a.org"));
+        assert!(std::fs::metadata(dir.join("server.json")).unwrap().len() <= MAX_FILE);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R12-1: what cannot be read at all is said, so that the person can
+    /// be told, rather than shown an empty rail.
+    #[test]
+    fn fix08_a_file_that_cannot_be_read_is_said() {
+        let dir = scratch("fix08-unreadable");
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::at(&dir).unwrap();
+        assert!(store.servers_readable().is_ok());
+        std::fs::write(dir.join("server.json"), "{").unwrap();
+        let why = store.servers_readable().unwrap_err();
+        assert!(why.contains("server.json"), "{why}");
+        // A larger file than even a mended one may be.
+        let big = vec![b' '; MAX_MEND as usize + 10];
+        std::fs::write(dir.join("server.json"), big).unwrap();
+        assert!(store.servers_readable().is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R12-4: a file torn by two writers (as before there was a lock) is
+    /// whole up to the other's tail: its keys are kept, and it is written
+    /// back whole.
+    #[test]
+    fn fix08_a_torn_file_is_mended_without_losing_pins() {
+        let dir = scratch("fix08-torn");
+        std::fs::create_dir_all(&dir).unwrap();
+        let whole = format!(
+            r#"{{"known":[{{"address":"https://s.org","server_id":"{}","name":"S"}}],"list":["https://s.org"],"active":null}}"#,
+            "ef".repeat(32)
+        );
+        std::fs::write(dir.join("server.json"), format!("{whole}ll\n}}")).unwrap();
+        let store = Store::at(&dir).unwrap();
+        assert_eq!(store.pin("https://s.org"), Ok(Some("ef".repeat(32))));
+        let text = std::fs::read_to_string(dir.join("server.json")).unwrap();
+        assert!(serde_json::from_str::<serde_json::Value>(&text).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R12-4, R12-13: every write has a temporary file of its own, and
+    /// none is left behind.
+    #[test]
+    fn fix08_writes_at_once_leave_whole_files() {
+        let dir = scratch("fix08-writes");
+        let store = std::sync::Arc::new(Store::at(&dir).unwrap());
+        let writers: Vec<_> = (0..4)
+            .map(|w| {
+                let store = store.clone();
+                std::thread::spawn(move || {
+                    for i in 0..200 {
+                        let prefs = Prefs {
+                            theme: if (w + i) % 2 == 0 { "plum" } else { "system" }.into(),
+                            ..Prefs::default()
+                        };
+                        store.save_prefs(&prefs).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        let text = std::fs::read_to_string(dir.join("settings.json")).unwrap();
+        assert!(serde_json::from_str::<Prefs>(&text).is_ok());
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R12-7: a server reached again with nothing new is not written.
+    #[test]
+    fn fix08_a_server_saved_again_unchanged_is_not_written() {
+        let dir = scratch("fix08-unchanged");
+        let store = Store::at(&dir).unwrap();
+        let a = Saved {
+            address: "https://a.org".into(),
+            server_id: "ab".repeat(32),
+            name: "A".into(),
+        };
+        store.save_server(&a).unwrap();
+        let path = dir.join("server.json");
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        store.save_server(&a).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            modified
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

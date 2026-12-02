@@ -1,0 +1,27 @@
+[package]
+name = "schatter-attack"
+description = "Hostile clients against a running Schatter server: budgets, no-ops, resource pressure, survival, voice (review 24)"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+# A workspace of its own: a measuring tool, not part of what is built and
+# tested with the server.
+[workspace]
+
+[dependencies]
+schatter-proto = { path = "../proto" }
+anyhow = "1"
+ed25519-dalek = "3"
+futures-util = "0.3"
+getrandom = "0.4"
+hex = "0.4"
+serde_json = "1"
+sha2 = "0.11"
+str0m = { version = "0.25", default-features = false, features = ["rust-crypto"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "process"] }
+tokio-tungstenite = "0.30"
+
+[profile.release]
+debug = false

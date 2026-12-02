@@ -1,0 +1,86 @@
+[package]
+name = "schatter-fuzz-core"
+version = "0.0.0"
+publish = false
+edition = "2024"
+description = "Fuzz targets for what schatter-core reads from a server, a network or a file (review 22)"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Not a member of the repository's workspace: it needs a nightly compiler
+# and libFuzzer, which the checks in CLAUDE.md do not.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+schatter-core = { path = "../core" }
+schatter-proto = { path = "../proto" }
+serde_json = "1"
+base64 = "0.22"
+hex = "0.4"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "time", "io-util", "sync"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+futures-util = "0.3"
+str0m = { version = "0.25", default-features = false, features = ["rust-crypto"] }
+
+[profile.release]
+debug = 1
+overflow-checks = true
+
+[[bin]]
+name = "frame_parse"
+path = "fuzz_targets/frame_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "state_seq"
+path = "fuzz_targets/state_seq.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "session_seq"
+path = "fuzz_targets/session_seq.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_response"
+path = "fuzz_targets/http_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "address_identity"
+path = "fuzz_targets/address_identity.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ephemeral_files"
+path = "fuzz_targets/ephemeral_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "verify_sigs"
+path = "fuzz_targets/verify_sigs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "voice_sdp"
+path = "fuzz_targets/voice_sdp.rs"
+test = false
+doc = false
+bench = false

@@ -51,6 +51,15 @@ const typingKeys = microphone('typing.wav', mix(typing(12, 6, -20), fan(12, -55)
 let browser;
 let typist;
 
+// Whoever joined with an invite is a guest, and guests sit folded at the
+// bottom of the member list (Members.svelte) until it is opened; it stays
+// open for the page from then on.
+async function openGuests(page) {
+  const fold = page.getByTestId('members-guests');
+  await fold.waitFor();
+  if ((await fold.getAttribute('aria-expanded')) !== 'true') await fold.click();
+}
+
 async function person(name, url, viewport = { width: 1280, height: 800 }, from = browser) {
   const context = await from.newContext({
     viewport,
@@ -733,6 +742,7 @@ try {
   await olivia.getByTestId('channel-hideout').click();
   await say(olivia, 'Welcome to the hideout.');
   // What is done seldom is in a person's menu: a right click away.
+  await openGuests(olivia);
   await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
   await olivia.getByTestId('member-group-crew').check();
   await olivia.keyboard.press('Escape');
