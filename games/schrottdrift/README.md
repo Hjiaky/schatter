@@ -63,7 +63,7 @@ machine stands, for the first machine that could have moved if none was
 picked. What flies and falls is played out before the next turn.
 
 **Moving.** Walking takes slopes of up to two cells a cell; a jump clears
-a ledge of 1 U and a gap of 2 U and counts for the 5 U. Nobody walks off an
+a ledge of 1 U and a gap of 2 U. Resin slows both. Nobody walks off an
 edge more than 2 U deep: that takes a jump. Machines do not stand in each
 other's way.
 
@@ -121,7 +121,7 @@ depot the first time it is broken into.
 | Schrottwerfer | a fast rocket on a flatter trajectory |
 | Nietenschrot | five short-range rivets |
 | Zeitzünderladung | bounces and bursts after two seconds |
-| Rostmine | arms on impact and bursts when an enemy comes within 1 U |
+| Rostmine | arms where it lands; until the next round ends it bursts when an enemy machine, on its own turn, comes within 1 U with no ground between. It is a field: when all twelve are taken it replaces one, as other fields do |
 | Fallsegel | slows the next fall and prevents landing damage |
 | Lenkdrohne | flies to two fixed waypoints, where the player can change heading or detonate it. It also explodes on impact or when its flight limit runs out |
 | Schrottregen | drops three staggered charges into the marked columns, with terrain blocking the hits |

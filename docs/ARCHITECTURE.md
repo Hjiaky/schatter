@@ -1303,8 +1303,9 @@ versions the server does not (`native/README.md`). It runs on Linux
   second, frames at least 4 ms apart. Input is the pointer (moved, pressed,
   let go of), a key pressed and a key let go of, the wheel, and once the
   window's language. A game does not send sound: it names one of
-  the host's few sounds (a ball on a ball, a cushion, a pocket, a cue; made
-  on this machine, from tones and noise) and how loud; at one window, where
+  the host's few sounds (a ball on a ball, a cushion, a pocket, a cue, and
+  Schrottdrift's cascade, fuse chime, heavy blast, drone motor and flyover;
+  made on this machine, from tones and noise) and how loud; at one window, where
   both seats' games compute the same table, one is heard. They are played
   as the tones are, on this machine only and never sent: into the call's
   mixer while there is a call (so that the echo canceller takes them out

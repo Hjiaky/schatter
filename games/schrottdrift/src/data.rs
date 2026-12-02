@@ -144,8 +144,8 @@ pub const ITEM_HELP: [(&str, &str); ITEMS] = [
         "Prallt ab und explodiert nach zwei Sekunden",
     ),
     (
-        "Arms on impact and explodes when an enemy comes close",
-        "Wird beim Aufprall scharf und explodiert in Gegnernähe",
+        "Arms on impact; until next round ends, goes off when an enemy walks close",
+        "Scharf nach Aufprall; zündet bis Ende nächster Runde, wenn ein Gegner herangeht",
     ),
     (
         "Slows the next fall and prevents landing damage",
