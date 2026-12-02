@@ -318,10 +318,20 @@ end-to-end encryption, federation and **scatter mode** — keeping communities
 reachable through relays and mesh networks when servers or the internet are
 blocked.
 
+## Security and contributing
+
+A hole in Schatter is reported in private first:
+[SECURITY.md](SECURITY.md). What a change has to hold to, and how to check
+it, is in [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## License
 
+Copyright © 2026 the Schatter authors.
+
 [AGPL-3.0-or-later](LICENSE). If you run a modified Schatter for others, you
-share your changes with them.
+share your changes with them. The client names where its source is under
+Settings → About; a changed one is built with the address of its own:
+`SCHATTER_SOURCE=https://… pnpm --dir client build`.
 
 The web client contains RNNoise (BSD-3-Clause) as built by Jitsi (Apache-2.0)
 for the voice gate; both licences are in

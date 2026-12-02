@@ -951,6 +951,11 @@
               </T>
             {/if}
           </p>
+          <p class="hint">
+            <T k="settings.about.source">
+              {#snippet source(words: string)}<a href={__APP_SOURCE__} target="_blank" rel="noopener noreferrer" data-testid="source-link">{words}</a>{/snippet}
+            </T>
+          </p>
         </section>
         <section>
           <h3>{t('settings.about.changes')}</h3>
