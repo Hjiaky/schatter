@@ -2172,30 +2172,42 @@ try {
       return video.currentTime - before;
     }, `screen-tile-${gusId}`);
   // What a call receives or sends as video, read twice two seconds apart: when a picture stands
-  // still this says whether nothing arrives, nothing is decoded, or no whole picture was sent.
+  // still this says whether nothing arrives, nothing is decoded, or no whole picture was sent,
+  // and under which payload type and codec; with what the track was agreed to take.
   const videoStats = (page, way) =>
     page.evaluate(async (way) => {
+      const pc = window.__schatter.voice.pc;
       const read = async () => {
         const out = [];
-        const report = await window.__schatter.voice.pc.getStats();
+        const report = await pc.getStats();
         report.forEach((s) => {
           if (s.type !== `${way}-rtp` || s.kind !== 'video') return;
-          const codec = report.get(s.codecId)?.mimeType ?? '?';
+          const codec = report.get(s.codecId);
+          const common = { mid: s.mid, ssrc: s.ssrc, pt: codec?.payloadType, codec: codec?.mimeType ?? '?', pli: s.pliCount ?? 0, nack: s.nackCount ?? 0, fir: s.firCount ?? 0 };
           out.push(
             way === 'inbound'
-              ? { mid: s.mid, codec, packets: s.packetsReceived, decoded: s.framesDecoded ?? 0, key: s.keyFramesDecoded ?? 0, dropped: s.framesDropped ?? 0, pli: s.pliCount ?? 0 }
-              : { mid: s.mid, codec, packets: s.packetsSent, encoded: s.framesEncoded ?? 0, key: s.keyFramesEncoded ?? 0, pli: s.pliCount ?? 0 },
+              ? { ...common, packets: s.packetsReceived, lost: s.packetsLost, discarded: s.packetsDiscarded, frames: s.framesReceived, decoded: s.framesDecoded ?? 0, key: s.keyFramesDecoded ?? 0, dropped: s.framesDropped ?? 0, emitted: s.jitterBufferEmittedCount, decoder: s.decoderImplementation, height: s.frameHeight }
+              : { ...common, packets: s.packetsSent, resent: s.retransmittedPacketsSent, encoded: s.framesEncoded ?? 0, key: s.keyFramesEncoded ?? 0, encoder: s.encoderImplementation, height: s.frameHeight },
           );
         });
         return out;
       };
       const first = await read();
       await new Promise((r) => setTimeout(r, 2000));
-      return JSON.stringify([first, await read()]);
+      const second = await read();
+      // What each video track of this kind was agreed to carry, from the descriptions.
+      const agreed = pc.getTransceivers()
+        .filter((t) => (way === 'inbound' ? t.receiver : t.sender).track?.kind === 'video' && t.mid !== null)
+        .map((t) => ({
+          mid: t.mid,
+          direction: t.currentDirection,
+          codecs: (way === 'inbound' ? t.receiver : t.sender).getParameters().codecs.map((c) => `${c.payloadType}=${c.mimeType.replace('video/', '')}`).join(' '),
+        }));
+      return JSON.stringify({ first, second, agreed });
     }, way);
   await waitFor('the earlier viewer to see the picture move again', async () => (await moving()) >= 0.5).catch(async () => {
-    const [receives, sends] = await Promise.all([videoStats(olivia, 'inbound'), videoStats(gus, 'outbound')]);
-    throw new Error(`the earlier viewer lost the picture when the codec changed; she receives ${receives}; the share sends ${sends}`);
+    const [olivias, meis, sends] = await Promise.all([videoStats(olivia, 'inbound'), videoStats(mei, 'inbound'), videoStats(gus, 'outbound')]);
+    throw new Error(`the earlier viewer lost the picture when the codec changed; she receives ${olivias}; the later viewer receives ${meis}; the share sends ${sends}`);
   });
   await gus.getByTestId('screen-share').click();
   await tile(mei, gusId).waitFor({ state: 'detached' });
