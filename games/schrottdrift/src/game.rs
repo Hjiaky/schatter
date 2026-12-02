@@ -687,13 +687,19 @@ impl Game {
                 107 => self.power = (self.power - 10).max(50),
                 102 if self.my_turn() => self.select_action(ACT_SHOT),
                 103 if self.my_turn() => self.select_action(ACT_ITEM + BASE_ITEMS as u8 + KLINK),
-                // c cycles through the shared arsenal.
+                // c goes through what the team still carries.
                 99 if self.my_turn() => {
-                    let item = self
+                    let team = usize::from(self.world.team).min(MAX_TEAMS - 1);
+                    let from = self
                         .act
                         .checked_sub(ACT_ITEM)
-                        .map_or(0, |item| (item + 1) % ITEMS as u8);
-                    self.select_action(ACT_ITEM + item);
+                        .map_or(0, |item| usize::from(item) + 1);
+                    if let Some(item) = (0..ITEMS)
+                        .map(|k| (from + k) % ITEMS)
+                        .find(|item| self.world.inv[team][*item] > 0)
+                    {
+                        self.select_action(ACT_ITEM + item as u8);
+                    }
                 }
                 112 if self.my_turn() => self.end(host),
                 122 => {

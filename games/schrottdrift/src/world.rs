@@ -2176,8 +2176,14 @@ impl World {
                 }
             }
         };
-        if done && let Some(item) = act.checked_sub(ACT_ITEM) {
-            self.inv[usize::from(team)][usize::from(item)] -= 1;
+        if done
+            && let Some(n) = act.checked_sub(ACT_ITEM).and_then(|item| {
+                self.inv
+                    .get_mut(usize::from(team))
+                    .and_then(|t| t.get_mut(usize::from(item)))
+            })
+        {
+            *n = n.saturating_sub(1);
         }
         done
     }

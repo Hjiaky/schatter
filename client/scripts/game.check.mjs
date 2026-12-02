@@ -11,7 +11,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { readShapes } from '../src/lib/game/shapes.ts';
 import { Checker, hex, seal, sha256 } from '../src/lib/game/seal.ts';
 import { GameThread, QUEUE } from '../src/lib/game/thread.ts';
-import { INPUT, KEY, RATES } from '../src/lib/game/runtime.ts';
+import { INPUT, KEY, RATES, SOUND_KINDS } from '../src/lib/game/runtime.ts';
 import { GAMES, gameById } from '../src/lib/game/games.ts';
 import { invitationIn, invitationMeta, invitationTo, newTableId, playable, readInvitation } from '../src/lib/game/invitation.ts';
 import { make, VARIANTS } from '../src/lib/game/sound.ts';
@@ -138,7 +138,7 @@ const signer = (id) => (text) => hex(ed25519.sign(new TextEncoder().encode(text)
 }
 
 // ---- the sounds are short, quiet enough and not all alike
-for (const kind of ['ball', 'cushion', 'pocket', 'cue']) {
+for (const kind of SOUND_KINDS) {
   const [a, b] = [make(kind, 0), make(kind, 1)];
   assert.ok(a.length > 0 && a.length <= 48000 * 0.3, kind);
   assert.ok(a.every((s) => Number.isFinite(s) && Math.abs(s) < 0.9), kind);
