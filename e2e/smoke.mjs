@@ -2171,8 +2171,31 @@ try {
       await new Promise((r) => setTimeout(r, 1000));
       return video.currentTime - before;
     }, `screen-tile-${gusId}`);
-  await waitFor('the earlier viewer to see the picture move again', async () => (await moving()) >= 0.5).catch(() => {
-    throw new Error('the earlier viewer lost the picture when the codec changed');
+  // What a call receives or sends as video, read twice two seconds apart: when a picture stands
+  // still this says whether nothing arrives, nothing is decoded, or no whole picture was sent.
+  const videoStats = (page, way) =>
+    page.evaluate(async (way) => {
+      const read = async () => {
+        const out = [];
+        const report = await window.__schatter.voice.pc.getStats();
+        report.forEach((s) => {
+          if (s.type !== `${way}-rtp` || s.kind !== 'video') return;
+          const codec = report.get(s.codecId)?.mimeType ?? '?';
+          out.push(
+            way === 'inbound'
+              ? { mid: s.mid, codec, packets: s.packetsReceived, decoded: s.framesDecoded ?? 0, key: s.keyFramesDecoded ?? 0, dropped: s.framesDropped ?? 0, pli: s.pliCount ?? 0 }
+              : { mid: s.mid, codec, packets: s.packetsSent, encoded: s.framesEncoded ?? 0, key: s.keyFramesEncoded ?? 0, pli: s.pliCount ?? 0 },
+          );
+        });
+        return out;
+      };
+      const first = await read();
+      await new Promise((r) => setTimeout(r, 2000));
+      return JSON.stringify([first, await read()]);
+    }, way);
+  await waitFor('the earlier viewer to see the picture move again', async () => (await moving()) >= 0.5).catch(async () => {
+    const [receives, sends] = await Promise.all([videoStats(olivia, 'inbound'), videoStats(gus, 'outbound')]);
+    throw new Error(`the earlier viewer lost the picture when the codec changed; she receives ${receives}; the share sends ${sends}`);
   });
   await gus.getByTestId('screen-share').click();
   await tile(mei, gusId).waitFor({ state: 'detached' });
