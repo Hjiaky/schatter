@@ -35,7 +35,7 @@ pub enum Kind {
     FuseChime = 6,
     HeavyBlast = 7,
     DroneMotor = 8,
-    Flyover = 9;
+    Flyover = 9,
 }
 
 impl Kind {

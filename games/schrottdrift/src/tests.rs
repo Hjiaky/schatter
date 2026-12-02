@@ -1095,5 +1095,5 @@ fn the_airstrike_drops_three_charges_and_spends_one() {
     t.agree();
     assert_eq!(t.games[seat].world.turn, turn + 1);
     assert_eq!(t.games[seat].world.inv[seat][usize::from(SCHROTTREGEN)], 0);
-    assert!(t.hosts.iter().all(|host| host.sounds.contains(&9)));
+    assert!(t.hosts.iter().all(|host| host.sounds.contains(&9) && host.sounds.contains(&5)));
 }
