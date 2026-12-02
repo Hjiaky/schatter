@@ -360,9 +360,14 @@ R11-9, R14-7), ephemeral slots (25, R05-5), signed mention probes (26,
 R07-5), sound formats and download names (27), unsigned removals (28,
 R10-8, R16-15), older edits after a reload (29, R10-9), small-order keys
 (30, R11-2), and the smaller ones of gap 31 (R21-3, R22-6, R16-6, R17-6,
-R18-11, R12-3, R12-5, R12-6, R13-6, R20-13). Gap 31 also holds one
-regression found while writing these docs: the web client remembers a
-live message as its own before checking its signature (R16-11).
+R18-11, R12-3, R12-5, R12-6, R13-6, R20-13). Writing these docs also
+found six things in the code, all fixed since (commit 8b3775d): the web
+client remembered a live message as its own before checking it (R16-11,
+a regression of the merge with main), took older edits within a session
+(R10-9), held offers to 256 KiB where the core takes 512; `tar` under
+electron-builder carried a high advisory (now held to 8.0.5); the
+packaged desktop check ran in no workflow (the release runs it now); and
+three comments were stale.
 
 ### Before the fixes
 
