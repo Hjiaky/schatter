@@ -754,11 +754,14 @@ fn a_boom_comes_down_when_its_supports_are_gone() {
     t.rest();
     {
         let w = &t.games[0].world;
-        assert_eq!(w.turn, turn + 1);
+        assert_eq!(w.turn, turn);
+        assert!(t.games[usize::from(team)].my_turn());
         assert_eq!(w.structs[supports[0]].mark, team + 1);
         assert_eq!(w.structs[supports[1]].mark, 0);
         assert_eq!(w.fighters[usize::from(me)].ready, 4);
     }
+    t.say(team, cmd(MSG_END, turn, &[]));
+    t.rest();
     let w = &t.games[0].world;
     t.say(w.team, cmd(MSG_END, w.turn, &[]));
     t.rest();
