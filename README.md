@@ -49,6 +49,13 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
   on its list. Admins see every channel.
 - **Pictures and a soundboard.** A picture for each member and for the
   server; sounds that play into the voice channel you are in.
+- **Games.** Two small ones to play with the people in a channel: eight-ball
+  pool, and Schrottdrift, turn-based artillery on islands of scrap. Each is a
+  module of a few dozen kilobytes that every player's client runs itself; the
+  server only passes the moves on.
+- **Cards and cases.** Every member has a card. Time in a voice channel earns
+  cases, a case holds an item, and one item can be worn on the card. The
+  owner can switch cases off.
 - **A desktop app** for Linux and Windows around the same client: a tray
   icon, keys for mute and deafen that work in other programs, notifications.
   A server can hand it out; see [below](#desktop-app-releases).
@@ -277,10 +284,20 @@ end-to-end encryption, federation and **scatter mode** — keeping communities
 reachable through relays and mesh networks when servers or the internet are
 blocked.
 
+## Security and contributing
+
+A hole in Schatter is reported in private first:
+[SECURITY.md](SECURITY.md). What a change has to hold to, and how to check
+it, is in [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## License
 
+Copyright © 2026 the Schatter authors.
+
 [AGPL-3.0-or-later](LICENSE). If you run a modified Schatter for others, you
-share your changes with them.
+share your changes with them. The client names where its source is under
+Settings → About; a changed one is built with the address of its own:
+`SCHATTER_SOURCE=https://… pnpm --dir client build`.
 
 The web client contains RNNoise (BSD-3-Clause) as built by Jitsi (Apache-2.0)
 for the voice gate; both licences are in

@@ -1186,6 +1186,9 @@ try {
   await olivia.waitForFunction(() => window.__schatter.voice.micLevel === null);
   const version = await olivia.getByTestId('version').innerText();
   if (!/^Schatter \d+\.\d+\.\d+, build \w+$/.test(version.trim())) throw new Error(`no version in the settings: ${version}`);
+  // Free software says where its source is.
+  const source = await olivia.getByTestId('source-link').getAttribute('href');
+  if (!/^https:\/\/\S+$/.test(source ?? '')) throw new Error(`the settings name no source: ${source}`);
   for (const id of ['profile', 'screen', 'messages', 'look', 'about']) {
     await olivia.getByTestId(`settings-tab-${id}`).click();
     await shot(olivia, `settings-${id}`);

@@ -169,6 +169,7 @@ export default {
 
   'settings.about.version': 'Schatter <mono>{version}</mono>, build <mono>{build}</mono>',
   'settings.about.versionDesktop': 'Schatter <mono>{version}</mono>, build <mono>{build}</mono>, desktop app <mono>{desktop}</mono>',
+  'settings.about.source': 'Schatter is free software under the AGPL, version 3 or later: <source>its source</source> is yours to read, change and pass on.',
   'settings.about.changes': 'What changed',
   'settings.about.changesHint': 'Each version of the desktop app, newest first. The web client gets the same changes when its server is updated.',
   'settings.about.unreleased': 'Not released yet',

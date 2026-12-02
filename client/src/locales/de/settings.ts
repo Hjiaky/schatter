@@ -175,6 +175,7 @@ const de: Record<keyof typeof en, string> = {
   'settings.about.version': 'Schatter <mono>{version}</mono>, Build <mono>{build}</mono>',
   'settings.about.versionDesktop':
     'Schatter <mono>{version}</mono>, Build <mono>{build}</mono>, Desktop-App <mono>{desktop}</mono>',
+  'settings.about.source': 'Schatter ist freie Software unter der AGPL, Version 3 oder später: <source>Der Quelltext</source> steht dir offen, zum Lesen, Ändern und Weitergeben.',
   'settings.about.changes': 'Was sich geändert hat',
   'settings.about.changesHint': 'Jede Version der Desktop-App, die neueste zuerst. Der Web-Client bekommt dieselben Änderungen, sobald sein Server aktualisiert wird.',
   'settings.about.unreleased': 'Noch nicht veröffentlicht',
