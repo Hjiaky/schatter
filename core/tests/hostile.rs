@@ -1704,3 +1704,220 @@ async fn what_is_kept_by_the_thousand_is_no_larger_than_it_can_be() {
         other => panic!("{other:?}"),
     }
 }
+
+/// What a server says once, of itself, of a conversation, of the files of
+/// a message and of an edit, is held to the size it can have like what is
+/// kept by the thousand; and the reactions that come with a message have
+/// the end of those that come one at a time.
+#[tokio::test]
+async fn what_a_server_says_once_has_an_end_too() {
+    use schatter_core::wire::{MAX_ID_BYTES, MAX_NAME_BYTES};
+    let options = server(move |mut ws| async move {
+        let key = me();
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof =
+            schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        say(
+            &mut ws,
+            json!({"t": "challenge", "v": 1, "server": info(key.id()), "nonce": nonce,
+                   "sig": key.sign(&proof)}),
+        )
+        .await;
+        let auth = hear(&mut ws).await;
+        let user = auth["user"].as_str().unwrap().to_owned();
+        let long = "n".repeat(1024 * 1024);
+        // A name that would be cut in the middle of a character.
+        let name = format!("a{}", "é".repeat(600));
+        let peer = me().id().to_owned();
+        let dm = |peer: &str| {
+            json!({"channel": schatter_proto::dm_channel_id(key.id(), &user, peer), "peer": peer})
+        };
+        let mut first = ready(key.id(), &user);
+        first["server"]["name"] = json!(name);
+        first["server"]["version"] = json!(long);
+        first["server"]["build"] = json!(long);
+        first["server"]["icon"] = json!(long);
+        first["server"]["features"] = json!([long, "act"]);
+        first["channels"] = json!([{"id": "c", "name": "c", "kind": "text"}]);
+        first["dms"] = json!([dm(&long), dm(&peer)]);
+        say(&mut ws, first).await;
+
+        let mut renamed = info(key.id());
+        renamed["name"] = json!(long);
+        say(&mut ws, json!({"t": "server", "server": renamed})).await;
+        say(&mut ws, json!({"t": "dm", "dm": dm(&long)})).await;
+        let file = |n: usize, name: &str| json!({"id": format!("f{n}"), "h": "h", "n": name});
+        let many: Vec<Value> = (0..300).map(|n| file(n, "a.png")).collect();
+        say(
+            &mut ws,
+            json!({"t": "file_changed", "channel": "c", "msg": "m1", "files": many}),
+        )
+        .await;
+        say(
+            &mut ws,
+            json!({"t": "file_changed", "channel": "c", "msg": "m1", "files": [file(0, &long)]}),
+        )
+        .await;
+        say(
+            &mut ws,
+            json!({"t": "edited", "channel": "c", "id": "m1", "content": "x",
+                   "edit": {"ts": 7, "sig": long}}),
+        )
+        .await;
+        let reacted = |id: &str, kinds: usize| {
+            let reactions: Vec<Value> =
+                (0..kinds).map(|n| json!({"e": format!("e{n}"), "n": 1})).collect();
+            json!({"seq": 1, "id": id, "channel": "c", "author": "a", "content": "hi",
+                   "ts": 5, "at": 5, "sig": "", "reactions": reactions})
+        };
+        say(
+            &mut ws,
+            json!({"t": "history", "channel": "c", "more": false,
+                   "messages": [reacted("m1", 100), reacted("m2", 300)]}),
+        )
+        .await;
+        park(ws).await;
+    })
+    .await;
+    let mut options = options;
+    // Megabytes at a time, as in the test before this one.
+    options.timeouts.handshake = Duration::from_secs(4);
+    options.timeouts.idle = Duration::from_secs(3);
+    let (mut session, ready) = connect(&options).await.unwrap();
+    let server = &ready.server;
+    assert!(server.name.len() <= MAX_NAME_BYTES && server.name.starts_with("aé"));
+    assert!(server.version.len() <= MAX_NAME_BYTES);
+    assert_eq!((&server.build, &server.icon), (&None, &None));
+    assert_eq!(server.features, ["act"]);
+    assert_eq!(ready.dms.len(), 1);
+    assert!(ready.dms[0].peer.len() <= MAX_ID_BYTES);
+    let mut state = schatter_core::State::new(ready);
+
+    match next(&mut session).await {
+        Event::Frame(Frame::Server { server }) => assert_eq!(server.name.len(), MAX_NAME_BYTES),
+        other => panic!("{other:?}"),
+    }
+    for what in ["dm", "files", "a file's name", "an edit's signature"] {
+        assert!(
+            matches!(next(&mut session).await, Event::Unreadable(_)),
+            "{what}"
+        );
+    }
+    match next(&mut session).await {
+        Event::Frame(frame) => {
+            state.apply(&frame);
+        }
+        other => panic!("{other:?}"),
+    }
+    let log = state.log("c").unwrap();
+    assert_eq!(log.messages.len(), 1);
+    assert_eq!(
+        log.messages[0].reactions.len(),
+        schatter_core::state::MAX_REACTIONS
+    );
+}
+
+/// What an honest server answers to `offer`, and an offer it then makes
+/// with one voice in it.
+fn rtc_server(offer: &str) -> (String, String) {
+    use str0m::change::SdpOffer;
+    use str0m::media::{Direction, MediaKind};
+    use str0m::{Candidate, Rtc};
+    str0m::crypto::from_feature_flags().install_process_default();
+    let mut server = Rtc::builder()
+        .set_ice_lite(true)
+        .set_rtp_mode(true)
+        .clear_codecs()
+        .enable_opus(true, false)
+        .build(std::time::Instant::now());
+    server.add_local_candidate(Candidate::host("127.0.0.1:50000".parse().unwrap(), "udp").unwrap());
+    let answer = server
+        .sdp_api()
+        .accept_offer(SdpOffer::from_sdp_string(offer).unwrap())
+        .unwrap();
+    let mut change = server.sdp_api();
+    change.add_media(
+        MediaKind::Audio,
+        Direction::SendOnly,
+        Some("ab".repeat(32)),
+        None,
+        None,
+    );
+    let (next, _pending) = change.apply().unwrap();
+    (answer.to_sdp_string(), next.to_sdp_string())
+}
+
+/// `sdp` with these addresses named for the server's end as well.
+fn with_candidates(sdp: &str, ports: std::ops::Range<u32>) -> String {
+    let lines: String = ports
+        .map(|port| format!("a=candidate:{port} 1 udp 2130706431 203.0.113.7 {port} typ host\r\n"))
+        .collect();
+    let at = sdp.find("a=ice-ufrag").expect("no place for a candidate");
+    format!("{}{lines}{}", &sdp[..at], &sdp[at..])
+}
+
+/// The engine keeps every address a server names for its end of a call
+/// for as long as the call lasts, and compares each new one with all it
+/// has. A server names its own, the same every time: one that goes on
+/// naming new ones has its call ended, and an honest one can offer as
+/// often as people come and go.
+#[test]
+fn the_addresses_a_server_names_for_a_call_have_an_end() {
+    use schatter_core::voice::{Output, Voice};
+    use std::time::Instant;
+    let local = "127.0.0.1:40000".parse().unwrap();
+    let closed = |voice: &mut Voice| loop {
+        match voice.poll() {
+            Output::Event(VoiceEvent::Closed(why)) => break Some(why),
+            Output::Wait(_) => break None,
+            _ => {}
+        }
+    };
+
+    // The same offer, with the same few addresses, as often as one likes.
+    let mut voice = Voice::new(local, Instant::now()).unwrap();
+    let (answer, next) = rtc_server(&voice.join_offer().unwrap());
+    voice.answer(&answer).unwrap();
+    let few = with_candidates(&next, 1000..1004);
+    let first = Instant::now();
+    voice.offer(&few, None).unwrap();
+    let first = first.elapsed();
+    for _ in 0..200 {
+        voice.offer(&few, None).unwrap();
+    }
+    let last = Instant::now();
+    voice.offer(&few, None).unwrap();
+    let last = last.elapsed();
+    assert!(
+        last < first * 20 + Duration::from_millis(50),
+        "an offer took {first:?} at first and {last:?} after two hundred"
+    );
+    assert_eq!(closed(&mut voice), None);
+
+    // New addresses with every offer: the call ends at the sixty-fifth.
+    let mut voice = Voice::new(local, Instant::now()).unwrap();
+    let (answer, next) = rtc_server(&voice.join_offer().unwrap());
+    voice.answer(&answer).unwrap();
+    let mut taken = 0;
+    let refused = loop {
+        let offer = with_candidates(&next, taken * 10 + 2000..taken * 10 + 2010);
+        match voice.offer(&offer, None) {
+            Ok(_) => taken += 1,
+            Err(e) => break e,
+        }
+        assert!(taken < 10, "offers with new addresses are still taken");
+    };
+    assert!(
+        format!("{refused:?}").contains("too many addresses"),
+        "{refused:?}"
+    );
+    assert!(closed(&mut voice).is_some());
+    assert!(voice.offer(&next, None).is_err());
+
+    // And all at once, in the answer.
+    let mut voice = Voice::new(local, Instant::now()).unwrap();
+    let (answer, _) = rtc_server(&voice.join_offer().unwrap());
+    assert!(voice.answer(&with_candidates(&answer, 3000..3100)).is_err());
+    assert!(closed(&mut voice).is_some());
+}

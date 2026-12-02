@@ -430,7 +430,11 @@ impl State {
 
 /// Puts a message where its `seq` says; one that is there already (by id)
 /// is replaced, so a message heard live and again in a page is one.
-fn insert(log: &mut Log, m: Message) {
+fn insert(log: &mut Log, mut m: Message) {
+    // As for reactions heard one at a time (`react`): the rest is left off.
+    m.reactions
+        .retain(|r| !r.e.is_empty() && r.e.len() <= MAX_EMOJI);
+    m.reactions.truncate(MAX_REACTIONS);
     if let Some(at) = log.messages.iter().position(|known| known.id == m.id) {
         log.messages.remove(at);
     }

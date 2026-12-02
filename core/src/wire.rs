@@ -87,6 +87,17 @@ fn ids<'a>(ids: impl IntoIterator<Item = &'a String>) -> bool {
     ids.into_iter().all(|id| id.len() <= MAX_ID_BYTES)
 }
 
+/// Cuts `text` to at most `most` bytes, where a character ends.
+fn cut(text: &mut String, most: usize) {
+    if text.len() > most {
+        let mut end = most;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+}
+
 // ------------------------------------------------------------------ sent
 
 /// A frame from the client. The signed ones are easier made with the
@@ -505,6 +516,26 @@ pub struct ServerInfo {
 }
 
 impl ServerInfo {
+    /// Cuts what a server says of itself to the size such a thing can
+    /// have. Its name is shown, and a client that remembers its servers
+    /// keeps it in a file: megabytes of it would be megabytes there.
+    pub fn mend(&mut self) {
+        cut(&mut self.name, MAX_NAME_BYTES);
+        cut(&mut self.version, MAX_NAME_BYTES);
+        if self
+            .build
+            .as_ref()
+            .is_some_and(|b| b.len() > MAX_NAME_BYTES)
+        {
+            self.build = None;
+        }
+        if self.icon.as_ref().is_some_and(|i| i.len() > MAX_ID_BYTES) {
+            self.icon = None;
+        }
+        self.features.retain(|f| f.len() <= MAX_ID_BYTES);
+        self.features.truncate(MAX_LISTED);
+    }
+
     pub fn has(&self, feature: &str) -> bool {
         self.features.iter().any(|f| f == feature)
     }
@@ -789,6 +820,13 @@ pub struct Dm {
     pub read_seq: Option<i64>,
 }
 
+impl Dm {
+    /// Whether this is no larger than a conversation can be.
+    pub fn sound(&self) -> bool {
+        ids([&self.channel, &self.peer])
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Group {
     pub id: String,
@@ -963,12 +1001,17 @@ impl Message {
             && self.edit.as_ref().is_none_or(|e| e.sig.len() <= 128)
             && self.reactions.len() <= MAX_LISTED
             && self.reactions.iter().all(|r| r.e.len() <= MAX_ID_BYTES)
-            && self.files.len() <= MAX_LISTED
-            && self
-                .files
-                .iter()
-                .all(|f| ids([&f.id, &f.h]) && f.n.len() <= MAX_NAME_BYTES)
+            && files_sound(&self.files)
     }
+}
+
+/// Whether these are no more files, and none larger, than a message can
+/// have.
+pub fn files_sound(files: &[FileRef]) -> bool {
+    files.len() <= MAX_LISTED
+        && files
+            .iter()
+            .all(|f| ids([&f.id, &f.h]) && f.n.len() <= MAX_NAME_BYTES)
 }
 
 /// An ephemeral message: passed on to whoever was connected, kept by
@@ -1111,9 +1154,11 @@ impl Ready {
         // under another id a server could show what someone signed in a
         // channel as said to one alone.
         let (server, me) = (&self.server.id, &self.me.id);
-        self.dms
-            .retain(|dm| dm.channel == schatter_proto::dm_channel_id(server, me, &dm.peer));
+        self.dms.retain(|dm| {
+            dm.sound() && dm.channel == schatter_proto::dm_channel_id(server, me, &dm.peer)
+        });
         // Nothing larger than it can be: see [`MAX_NAME_BYTES`].
+        self.server.mend();
         self.members.retain(Member::sound);
         self.channels.retain(Channel::sound);
         self.voice.retain(VoiceState::sound);

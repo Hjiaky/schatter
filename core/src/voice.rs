@@ -15,7 +15,7 @@
 //! this voice connection ([`VoiceEvent::Closed`]) and nothing else: join
 //! again.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, OnceLock};
@@ -37,6 +37,11 @@ use crate::wire::{Frame, Request, ScreenSlots};
 /// The largest session description taken from a server. The server ends a
 /// connection before its descriptions come near this.
 const MAX_SDP: usize = 512 * 1024;
+/// Addresses a server may name for its end of one connection, over the
+/// whole of it. An honest server names its own, a handful, and the same in
+/// every description; the engine keeps each new one for as long as the
+/// connection lasts and compares it with all it has.
+const MAX_CANDIDATES: usize = 64;
 /// Tracks one connection can have. The server starts a connection over at
 /// 128 lines.
 const MAX_TRACKS: usize = 512;
@@ -145,6 +150,8 @@ pub struct Voice {
     mic: Option<Mid>,
     screen: Option<Slots>,
     tracks: HashMap<Mid, TrackKind>,
+    /// The addresses the server has named so far (see [`MAX_CANDIDATES`]).
+    candidates: HashSet<String>,
     voice_samples: u64,
     sound_samples: u64,
     video_began: Option<Instant>,
@@ -200,6 +207,7 @@ impl Voice {
             mic: None,
             screen: None,
             tracks: HashMap::new(),
+            candidates: HashSet::new(),
             voice_samples: 0,
             sound_samples: 0,
             video_began: None,
@@ -236,6 +244,9 @@ impl Voice {
             if sdp.len() > MAX_SDP {
                 return Err(v.fail("the server's answer is too long"));
             }
+            if !v.note_candidates(sdp) {
+                return Err(v.fail("the server names too many addresses"));
+            }
             let answer = match SdpAnswer::from_sdp_string(sdp) {
                 Ok(answer) => answer,
                 Err(e) => return Err(v.fail(&format!("the server's answer: {e}"))),
@@ -257,6 +268,9 @@ impl Voice {
             }
             if sdp.len() > MAX_SDP {
                 return Err(v.fail("the server's offer is too long"));
+            }
+            if !v.note_candidates(sdp) {
+                return Err(v.fail("the server names too many addresses"));
             }
             let offer = match SdpOffer::from_sdp_string(sdp) {
                 Ok(offer) => offer,
@@ -543,6 +557,37 @@ impl Voice {
     }
 
     /// Ends the connection for good and says so once.
+    /// Notes the addresses a description of the server names. False when
+    /// they are more, with those of the descriptions before, than a
+    /// connection may have: the description is then not given to the
+    /// engine.
+    fn note_candidates(&mut self, sdp: &str) -> bool {
+        for line in sdp.lines() {
+            let Some(candidate) = line.trim().strip_prefix("a=candidate:") else {
+                continue;
+            };
+            // foundation component transport priority address port typ …
+            // One address is one entry however else its line is written;
+            // a line that is none of this counts as itself.
+            let mut parts = candidate.split_ascii_whitespace().skip(2);
+            let key = match (parts.next(), parts.nth(1), parts.next()) {
+                (Some(transport), Some(address), Some(port))
+                    if transport.len() <= 16 && address.len() <= 64 && port.len() <= 8 =>
+                {
+                    format!("{transport} {address} {port}").to_ascii_lowercase()
+                }
+                _ => brief(candidate, 64),
+            };
+            if !self.candidates.contains(&key) {
+                if self.candidates.len() >= MAX_CANDIDATES {
+                    return false;
+                }
+                self.candidates.insert(key);
+            }
+        }
+        true
+    }
+
     fn fail(&mut self, why: &str) -> Error {
         let why = brief(why, 200);
         if self.dead.is_none() {

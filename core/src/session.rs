@@ -982,14 +982,24 @@ fn check(
         Frame::Message { m } if !m.sound() => {
             return Event::Unreadable("a message larger than one can be".into());
         }
-        Frame::Edited { content, meta, .. }
-            if content.len() > crate::wire::MAX_TEXT_BYTES
-                || meta
-                    .as_ref()
-                    .is_some_and(|m| m.len() > crate::wire::MAX_META_BYTES) =>
+        Frame::Edited {
+            content,
+            meta,
+            edit,
+            ..
+        } if content.len() > crate::wire::MAX_TEXT_BYTES
+            || edit.sig.len() > 128
+            || meta
+                .as_ref()
+                .is_some_and(|m| m.len() > crate::wire::MAX_META_BYTES) =>
         {
             return Event::Unreadable("an edit larger than a message can be".into());
         }
+        Frame::FileChanged { files, .. } if !crate::wire::files_sound(files) => {
+            return Event::Unreadable("more files than a message can have".into());
+        }
+        // What a server says of itself is cut to what it can be.
+        Frame::Server { server } => server.mend(),
         Frame::Members { members } => members.retain(|m| m.sound()),
         Frame::Member { member } => member.mend(),
         Frame::Cases {
@@ -1051,7 +1061,9 @@ fn check(
         // A conversation is known by the id its two people give it; under
         // any other a server could file one person's public words as said
         // in private, or the other way round.
-        Frame::Dm { dm } if dm.channel != proto::dm_channel_id(server_id, me, &dm.peer) => {
+        Frame::Dm { dm }
+            if !dm.sound() || dm.channel != proto::dm_channel_id(server_id, me, &dm.peer) =>
+        {
             return Event::Unreadable("a conversation under an id that is not its own".into());
         }
         Frame::Message { m } => m.verified = verify::message(server_id, m),
