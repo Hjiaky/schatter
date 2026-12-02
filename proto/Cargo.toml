@@ -3,6 +3,7 @@ name = "schatter-proto"
 description = "What Schatter's server and clients must agree on byte for byte: the strings that get signed, and how ids look"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
