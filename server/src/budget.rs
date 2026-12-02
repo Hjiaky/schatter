@@ -122,8 +122,9 @@ pub struct Budgets {
     /// Stricter budgets for things that are stored or fan out to everyone.
     pub messages: TokenBucket,
     pub voice: TokenBucket,
-    /// Answers to the server's offers, and watching a screen or not: each
-    /// makes the voice engine go through a connection's tracks.
+    /// Watching a screen or not: each makes the voice engine go through a
+    /// connection's tracks. (Answers to the server's offers have no budget
+    /// of their own: only one to an offer the engine made reaches it.)
     pub voice_signal: TokenBucket,
     /// Muting and unmuting: told to the whole voice channel each time.
     pub voice_state: TokenBucket,

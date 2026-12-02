@@ -218,6 +218,25 @@ try {
     assert.equal(c.calls.reacted[0]?.text, 'second words');
   });
 
+  await check('R16-11 a live message in our name that we did not sign is not remembered as ours', async () => {
+    const c = await connect();
+    await load(c, GENERAL, []);
+    const forged = { ...message(ME, GENERAL, 'I quit, effective now'), sig: BAD_SIG };
+    c.ws.deliver({ t: 'message', m: forged });
+    delete c.conn.logs[GENERAL];
+    c.ws.deliver(reaction(OLIVIA, GENERAL, forged.id, '👍'));
+    assert.notEqual(c.calls.reacted[0]?.text, 'I quit, effective now');
+  });
+  await check('R10-9 an older signed edit does not replace a newer one', async () => {
+    const c = await connect();
+    const m = message(OLIVIA, GENERAL, 'first');
+    await load(c, GENERAL, [m]);
+    const edit = (ts, text) => ({ t: 'edited', channel: GENERAL, id: m.id, content: text, edit: { ts, sig: signHex(OLIVIA, P.editPayload(SERVER.pub, GENERAL, m.id, ts, '', text)) } });
+    c.ws.deliver(edit(m.ts + 20, 'third'));
+    c.ws.deliver(edit(m.ts + 10, 'second'));
+    assert.equal(c.conn.logs[GENERAL].items[0].content, 'third');
+  });
+
   // --- R11-1: a message moved into another channel's history ---------------------------------------
   await check('R11-1 history keeps only its own channel', async () => {
     const c = await connect();

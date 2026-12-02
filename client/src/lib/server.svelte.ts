@@ -1211,6 +1211,9 @@ export class ServerConn {
         // A text no server takes is not put in the place of one that was signed.
         if (!this.fits(msg)) break;
         const item = this.logs[msg.channel]?.items.find((x) => x.id === msg.id);
+        // An edit older than the one shown does not take its place (R10-9, as the core does): a
+        // server that hands an earlier signed version on again would show it as the latest.
+        if (item?.edit && typeof item.edit.ts === 'number' && !(msg.edit.ts > item.edit.ts)) break;
         const ours = this.mine.get(msg.id);
         // fix-10 (R16-11): what we remember of our own words changes only to what we signed.
         const ourEdit = editPayload(this.info?.id ?? '', msg.channel, msg.id, msg.edit.ts, msg.meta ?? '', msg.content);
@@ -1945,7 +1948,6 @@ export class ServerConn {
     // nothing of it is counted, notified or kept: `markRead` could never clear a count for it.
     // Longer than a server takes from anyone: not put in a log and not announced.
     if (!this.fits(m)) return;
-    this.noteMine(m);
     const ch = this.channels.find((c) => c.id === m.channel);
     if (!ch) return;
     if (m.seq > ch.last_seq) ch.last_seq = m.seq;

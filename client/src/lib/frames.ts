@@ -53,6 +53,8 @@ export const MSG_ID = /^[0-9A-Za-z]{16,40}$/;
 /** Any other id or code a server names (groups, sounds, files, invites, audit entries): one short line. */
 const SHORT = /^[0-9A-Za-z_.:-]{1,64}$/;
 const HASH = /^[0-9a-f]{64}$/;
+/** The longest description a server's offer or answer may be: the core's and voice.svelte.ts's `MAX_SDP`. */
+const MAX_SDP = 512 * 1024;
 const COLOR = /^#[0-9a-fA-F]{6}$/;
 
 /** Characters of a message's text or `meta` this client takes at most: far above what a server allows. */
@@ -631,9 +633,9 @@ export function readFrame(raw: unknown, info: ServerInfo | null = null): ServerM
     case 'table_data':
       return need({ t: 'table_data' as const, id: line(f.id, 64)!, from: userId(f.from)!, data: str(f.data, 8192)! });
     case 'voice_answer':
-      return need({ t: 'voice_answer' as const, sdp: str(f.sdp, 256 * 1024)! });
+      return need({ t: 'voice_answer' as const, sdp: str(f.sdp, MAX_SDP)! });
     case 'voice_offer': {
-      const sdp = str(f.sdp, 256 * 1024);
+      const sdp = str(f.sdp, MAX_SDP);
       if (sdp === undefined) return null;
       if (f.screen === undefined || f.screen === null) return { t: 'voice_offer', sdp };
       if (!isObj(f.screen)) return null;

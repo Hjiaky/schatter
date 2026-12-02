@@ -41,6 +41,10 @@ jobs:
       # --ozone-platform=headless GTK ends the app before the first check.)
       - run: xvfb-run -a npm run check
         working-directory: desktop
+      # The packaged app as it ships: its fuses set, running as Node, remote
+      # debugging and the development switches refused (review R18-2).
+      - run: xvfb-run -a node check.mjs --packaged
+        working-directory: desktop
       # The AppImage as users get it. Extracted rather than mounted: the
       # runner has no FUSE. --no-sandbox as in check.mjs: the runner forbids
       # the user namespaces Electron's sandbox needs.

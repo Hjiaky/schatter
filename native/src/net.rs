@@ -575,8 +575,9 @@ pub const OWN_SCREEN: &str = "own";
 /// The widest and highest a shared screen is sent.
 const SHARE_MAX: (u32, u32) = (1280, 720);
 const SHARE_FPS: u32 = 10;
-/// Video tracks decoded at once: one share is watched at a time, and a
-/// server that sends more gets no more threads for it.
+/// Video tracks decoded at once: as many shares as can be watched
+/// (`ui::MAX_WATCHED`), and a server that sends more gets no more threads
+/// for them.
 const MAX_DECODERS: usize = 4;
 /// Updates the window has not taken yet.
 const UPDATES: usize = 1024;

@@ -218,7 +218,7 @@ itself: the counts that come with history are the server's word, and the
 client shows them as unchecked until it has fetched the signed reactions of
 the messages on screen (`reactions_get`) and counted those. That answer holds
 the oldest 2000 reactions of a message, and says when there are more.
-The Rust core takes no edit older than the one it holds of a verified message, but
+Neither the Rust core nor the web client takes an edit older than the one it holds, but
 a page of history replaces what it holds with whatever signed version the
 page brings, so after a reload an older one can be shown (Known gaps).
 
@@ -801,7 +801,7 @@ Loss concealment, jitter buffering, echo cancellation and noise suppression
 happen in the clients (Opus in-band FEC and DTX are enabled).
 
 The web client takes from a server only what a call can be: an offer or
-answer is a string of at most 256 KiB (`frames.ts`), the screen slots of an
+answer is a string of at most 512 KiB (`frames.ts`, as the core), the screen slots of an
 offer are short strings, and a remote voice or screen stream is kept only
 for a member of that server, at most 64 of each. A microphone that goes away
 mid-call is fetched again and the person told; a microphone or capture
@@ -2126,9 +2126,9 @@ numbers:
     valid deletion signature as a deletion: who may delete a message is
     decided by roles and access lists a client knows only from the server.
 29. A signature proves that the author wrote a version of a message, not
-    that it is the latest. The web client takes any edit its author signed,
-    older than the one it shows or not. The Rust core takes no older one
-    within a session, but a page of history replaces what it holds, so
+    that it is the latest. Neither client takes an edit older than the
+    one it shows within a session, but a page of history replaces what it
+    holds, so
     after a reload a server can show any earlier version, the original
     text included, as verified. Once a message was edited, the
     time of its first writing is not checked either. Closing this needs
@@ -2161,10 +2161,7 @@ numbers:
     runs; one started again while a server could still hand it out shows
     it again, for what is left of its signed time.
 
-    In the web client: a live message under one's own id is remembered as
-    one's own before its signature is checked (`noteMine` in
-    `server.svelte.ts`), so a forged one can be quoted back in a reaction
-    entry behind the bell. `members`, `presence`, `member_info`, `invites`
+    In the web client: `members`, `presence`, `member_info`, `invites`
     and `bans` frames nobody asked for are taken: they replace or add to
     what it shows, held only to counts. The address of a file is still the
     link behind its tile, so opening it in another tab or saving the link
@@ -2183,18 +2180,19 @@ numbers:
     is used instead; a picture or sound from another host tells that host
     the user's address when it is shown.
 
-    In the desktop app: the fuses, the refusal of remote debugging and of
-    the check switches in a packaged app are checked by
-    `node desktop/check.mjs --packaged`, which no workflow runs. The check
-    of the packed archive does nothing on Linux. Over `http://` the app
+    In the desktop app: the check of the packed archive does nothing on
+    Linux (the fuses, the refusal of remote debugging and of the check
+    switches in a packaged app are checked by `node desktop/check.mjs
+    --packaged`, which the release runs on the AppImage it builds). Over `http://` the app
     reaches what is one's own by its address or name (private and
     link-local ranges, 100.64/10, a name without a dot or under `.local`,
     `.lan`, `.internal`, `.home.arpa`, `.fritz.box`) and nothing else,
     with no way to say "this one too": a server at home under a name of
     another kind has to be given HTTPS or one of those names. The build
-    tools carry advisories, none in what is shipped: six of moderate
-    weight (`minimatch` under `electron-builder`) and one of high weight
-    (`tar` 7.5.23), on which `audit.yml` fails.
+    tools carry six advisories of moderate weight, none in what is
+    shipped (`minimatch` under `electron-builder`, for which no compatible
+    fix exists); `tar` is held to 8.0.5 by an override in
+    `desktop/package.json`, since `electron-builder` asks for 7.
 
     In the native client: what is sent to a server for the call (joining
     it, its state, the screen, watching), for tables (joining, leaving, a
