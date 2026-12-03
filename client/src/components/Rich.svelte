@@ -1,11 +1,17 @@
 <script lang="ts">
-  import { parseMarkup, type Inline } from '../lib/markup';
+  import { linkLabel, parseMarkup, type Inline } from '../lib/markup';
   import { copyText } from '../lib/util';
   import { t } from '../lib/i18n.svelte';
+  import { person } from '../lib/people.svelte';
+  import type { ServerConn } from '../lib/server.svelte';
 
   // Shows message text with its formatting. Everything is rendered as
   // elements and text nodes, so nothing in a message can become markup.
-  let { content, nameOf, me }: { content: string; nameOf?: (id: string) => string; me?: string } = $props();
+  // With `conn`, whoever is mentioned opens their card on a click (lib/people.svelte.ts).
+  // A link is drawn left to right and apart from the text around it (`dir="ltr"` isolates it),
+  // so a direction control before it cannot draw one address as another; its host is shown as
+  // the browser goes to it (linkLabel).
+  let { content, nameOf, me, conn }: { content: string; nameOf?: (id: string) => string; me?: string; conn?: ServerConn } = $props();
 
   const blocks = $derived(parseMarkup(content));
   let shown = $state<Record<string, boolean>>({});
@@ -18,11 +24,14 @@
 
 {#snippet inline(nodes: Inline[], path: string)}{#each nodes as n, i}{#if n.t === 'text'}{n.text}{:else if n.t === 'link'}<a
         href={n.href}
+        dir="ltr"
         target="_blank"
-        rel="noopener noreferrer nofollow">{n.text}</a
+        rel="noopener noreferrer nofollow">{linkLabel(n.text)}</a
       >{:else if n.t === 'code'}<code>{n.text}</code>{:else if n.t === 'mention'}<span
         class="at"
-        class:me={n.id === me}>@{nameOf ? nameOf(n.id) : n.id.slice(0, 8)}</span
+        class:me={n.id === me}
+        class:person={!!conn}
+        use:person={conn ? { conn, id: n.id, hover: false } : null}>@{nameOf ? nameOf(n.id) : n.id.slice(0, 8)}</span
       >{:else if n.t === 'b'}<strong
         >{@render inline(n.c, `${path}.${i}`)}</strong
       >{:else if n.t === 'i'}<em>{@render inline(n.c, `${path}.${i}`)}</em>{:else}<span
@@ -115,6 +124,10 @@
     border-radius: var(--radius-xs);
     background: var(--fill);
     font-weight: var(--w-strong);
+  }
+
+  .at.person {
+    cursor: pointer;
   }
 
   .at.me {

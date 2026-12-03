@@ -1,3 +1,5 @@
+import { untrack } from 'svelte';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { sign, verify, type Identity } from './identity';
 import {
   actPayload,
@@ -8,6 +10,8 @@ import {
   HISTORY_PAGE,
   MAX_CONTENT_LEN,
   MAX_POKE_LEN,
+  messageFits,
+  sharedNames,
   MAX_TABLE_DATA,
   MAX_TABLE_USERS,
   messagePayload,
@@ -17,9 +21,13 @@ import {
   rankOf,
   reactPayload,
   serverProofPayload,
+  signedText,
   type Action,
   type AuditEntry,
   type Ban,
+  type CaseItem,
+  type CaseState,
+  type WornSkin,
   type InviteInfo,
   type MemberInfo,
   type Presence,
@@ -46,10 +54,12 @@ import {
   type Storage,
   type VoiceState,
 } from './protocol';
-import { filesLabel, parseMetaFiles, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
+import { CHECKED_MAX, THUMB_MAX, bodyUpTo, filedAs, filesLabel, mediaType, parseMetaFiles, pictureType, safeFileName, sha256Hex, stripMetadata, thumbnail } from './files';
+import { NO_CASES, applyCases, mendMember, readCases, readCasesGroup, readGain, readItem } from './cases';
+import { CHANNEL_ID, MSG_ID, USER_ID, readFrame } from './frames';
 import { snippet } from './inbox';
 import { plainText } from './markup';
-import { forgetJson, formatBytes, loadJson, randomHex, saveJson, ulid } from './util';
+import { forgetJson, formatBytes, loadJson, randomHex, refusedHere, saveJson, shortId, ulid } from './util';
 import { CONNECT_TIMEOUT_MS, RETRY_LIMIT, nextRetry } from './retry';
 import { t, tn } from './i18n.svelte';
 
@@ -96,7 +106,10 @@ interface ReactionJob {
 export interface ShownFile extends MetaFile {
   /** The server's id for it; absent while the message is still being sent. */
   id?: string;
+  /** The name its author signed. */
   name: string;
+  /** The name the server has it under now, where that is another: it was renamed, or so the server says. */
+  filed?: string;
   /** The server no longer has it (deleted or moved away from this message). */
   gone: boolean;
 }
@@ -133,6 +146,8 @@ export interface EphItem {
   sending?: boolean;
   /** Ours: why it was not (wholly) sent. */
   failed?: string;
+  /** Until when, on this device's clock, its id is remembered once it is gone: as long as it could be handed out again (R11-4). */
+  forgetAt?: number;
 }
 
 /** Bytes of other people's ephemeral files this connection holds at once, whatever the server says. */
@@ -144,8 +159,12 @@ const EPH_ITEMS_MAX = 200;
 const EPH_AUTHOR_MAX = 20;
 /** How far an author's clock may be from ours before an ephemeral message counts as old. */
 const EPH_SLACK_MS = 10 * 60 * 1000;
+/** Ephemeral messages remembered as shown, so that none is shown twice. */
+const EPH_SEEN_MAX = 4096;
 const EPH_PIECE_MAX = 192 * 1024;
 const EPH_ACK_MS = 30000;
+/** Ids of ephemeral messages that went (dismissed or run out), remembered while a server could hand them out again (R11-4). */
+const EPH_GONE_MAX = 1000;
 
 function toBase64(bytes: Uint8Array): string {
   let s = '';
@@ -177,10 +196,14 @@ function parseEphFiles(meta: string | undefined): MetaFile[] | null {
 }
 
 /** The id of the conversation of two members, as the server derives it. */
-async function dmChannelId(serverId: string, a: string, b: string): Promise<string> {
+function dmChannelId(serverId: string, a: string, b: string): string {
   const [low, high] = a <= b ? [a, b] : [b, a];
-  return (await sha256Hex(new TextEncoder().encode(`schatter-dm-v1\n${serverId}\n${low}\n${high}`))).slice(0, 24);
+  const digest = sha256(new TextEncoder().encode(`schatter-dm-v1\n${serverId}\n${low}\n${high}`));
+  return Array.from(digest.subarray(0, 12), (x) => x.toString(16).padStart(2, '0')).join('');
 }
+
+/** Whether `key` signed `text`; false where there was nothing that could have been signed (`signedText`). */
+const signedBy = (key: string, text: string | null, sig: string): boolean => text !== null && verify(key, text, sig);
 
 /** Where a file is, as the server states it: folder and name as one string. */
 const placeOf = (f: FileEntry) => (f.folder === '/' ? '' : f.folder) + '/' + f.name;
@@ -305,6 +328,34 @@ export interface ReactionToMine {
  */
 const MINE_MAX = 500;
 
+// What a server can make this side keep. The numbers are the Rust core's (`core/src/session.rs`,
+// `core/src/state.rs`), so that both clients take the same from a server; they are far above
+// what a server has (500 channels, 50 messages a page) and only keep one from growing what is
+// held here one frame at a time, without end.
+/**
+ * The longest frame that is read, in UTF-16 units, which are never more than its bytes. `ready`
+ * lists every member and is the largest by far; a server ends a connection it has more than
+ * 8 MB waiting for (`MAX_BACKLOG_BYTES`), so no frame of an honest one comes near this. The
+ * browser has the frame in memory by the time it is seen here: the bound keeps it from being
+ * parsed into many times that and taken into the state.
+ */
+const MAX_FRAME = 16 * 1024 * 1024;
+const MAX_MEMBERS = 200_000;
+const MAX_CHANNELS = 2_000;
+const MAX_DMS = 10_000;
+/** Names kept of people who are not members, and people asked after on one connection. */
+const MAX_FORMER = 10_000;
+/** Messages kept of a channel as they arrive, and taken from one page. Older ones are let go and can be asked for again. */
+const MAX_LOG = 2_000;
+/** The longest id anything is kept under; a key is 64 characters. */
+const MAX_KEY = 128;
+/** Different reactions kept on one message, and the longest one, as the core keeps. */
+const MAX_REACTIONS = 64;
+const MAX_EMOJI = 64;
+/** The most entries of each list a server adds to one frame at a time. */
+const KEPT = { members: MAX_MEMBERS, formerNames: MAX_FORMER, voice: MAX_MEMBERS, presence: MAX_MEMBERS, memberInfo: MAX_MEMBERS } as const;
+type Kept = keyof typeof KEPT;
+
 /** Pokes shown at once; an older one gives way to a newer. */
 const MAX_POKES_SHOWN = 4;
 /** Tables a connection may hear of at once, as the core keeps; a server seats a member at four. */
@@ -316,6 +367,19 @@ const MAX_POKES_SEEN = 200;
 const POKE_TEXT_OK = /^[^\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]*$/u;
 
 const PINS_KEY = 'schatter.pins';
+/**
+ * Messages one channel's log holds at most (fix-10: R16-3). Past it the end the person is not
+ * looking at goes, and is marked as there to fetch again (`more`, `moreAfter`).
+ */
+export const LOG_MAX = MAX_LOG;
+/** Channels whose logs are kept at once; the one used longest ago goes first. */
+export const LOGS_MAX = 24;
+/** Names of former members held at once (fix-10: R16-6). */
+const FORMER_MAX = 10000;
+/** Members a server may list (`ready` and `member` frames alike). */
+const MEMBERS_MAX = 100_000;
+/** A connection that stays ready this long counts as one that worked: the next failure waits from the start (R16-7). */
+export const READY_STABLE_MS = 30_000;
 const PENDING_SEQ = Number.MAX_SAFE_INTEGER;
 const SEND_TIMEOUT_MS = 15000;
 // Asking who reacted draws on the member's budget for reading (twenty requests at once, eight
@@ -346,6 +410,16 @@ const sortChannels = (list: Channel[]) =>
   [...list].sort((a, b) => a.position - b.position || a.name.localeCompare(b.name));
 
 /** One connection to one Schatter server, with all of its reactive state. */
+/**
+ * A clock that does not by itself keep a program running. A browser has no such thing; under
+ * Node, where the checks make connections and never end them, a running clock would keep a
+ * check from ever finishing.
+ */
+const quiet = <T>(timer: T): T => {
+  (timer as { unref?: () => void }).unref?.();
+  return timer;
+};
+
 export class ServerConn {
   readonly base: string;
   readonly host: string;
@@ -390,7 +464,7 @@ export class ServerConn {
   /** Notification level by scope (`server` or a channel id). */
   prefs = $state<Record<string, NotifyLevel>>({});
   activeChannel = $state<string | null>(null);
-  /** The text channel last open here: where the server's own view goes back to after a conversation. */
+  /** The channel last open here: where the server's own view goes back to after a conversation. */
   lastText: string | null = null;
   /** Most recently created invite code (response to `invite_create`). */
   lastInvite = $state<string | null>(null);
@@ -423,11 +497,35 @@ export class ServerConn {
   fileEntries = $state.raw<Record<string, FileEntry[]>>({});
   /** Bytes kept and allowed; admins only. */
   storage = $state<Storage | null>(null);
+  /** What we have of cases: how many unopened, our items, the one we wear. Read strictly from what the server says. */
+  cases = $state<CaseState>(NO_CASES);
+  /**
+   * Time towards the next case as best known here: what the server last said (it says so only on
+   * `ready` and when a case is earned), plus every second since in which it counts (`casesCounting`).
+   * Kept on the connection, so the timer in the collection does not start over when reopened.
+   */
+  caseMs = $state(0);
+  private caseClock = quiet(
+    setInterval(() => {
+      const most = this.caseStepMs;
+      if (most !== null && this.casesCounting) this.caseMs = Math.min(most, this.caseMs + 1000);
+    }, 1000),
+  );
+  /** The group whose members earn cases, or null while nobody does. */
+  casesGroup = $state<string | null>(null);
+  /** What was in the case opened last from here, until the next one is asked for. */
+  caseOpened = $state<CaseItem | null>(null);
+  /** Why the server did not open the case we asked it to open: its code. Emptied when one is asked for. */
+  caseRefused = $state<string | null>(null);
+  /** The cases that came last, and where from, with a number that goes up each time so that the same news twice is seen twice. */
+  caseGain = $state<{ n: number; by: 'time' | 'gift'; serial: number } | null>(null);
 
   invite: string | undefined;
   claim: string | undefined;
 
   private hooks: ConnHooks;
+  /** How many entries each list in `KEPT` has: counting 200 000 keys on every frame would cost more than the frame. */
+  private held: Record<Kept, number> = { members: 0, formerNames: 0, voice: 0, presence: 0, memberInfo: 0 };
   private ws: WebSocket | null = null;
   private phase: 'hello' | 'auth' | 'ready' = 'hello';
   private clientNonce = '';
@@ -442,7 +540,11 @@ export class ServerConn {
   private timer: ReturnType<typeof setTimeout> | null = null;
   /** Ends an attempt that has not been let in after `CONNECT_TIMEOUT_MS`. */
   private attemptTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Sets `failures` back to 0 once a connection stayed ready for `READY_STABLE_MS`. */
+  private stableTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
+  /** Ephemeral messages shown already (author and id), and until when each still counts as of now. */
+  private ephSeen = new Map<string, number>();
   /** Pieces of ephemeral files on their way in, by message and file. Not reactive: they can be megabytes. */
   private ephParts = new Map<string, Uint8Array[][]>();
   /** Bytes of incoming ephemeral files being held. */
@@ -450,6 +552,8 @@ export class ServerConn {
   /** Bytes of other people's ephemeral files held whole, as `blob:` addresses. */
   private ephKept = 0;
   private ephTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Ephemeral messages that went, by id: until when a server could still hand them out as fresh. */
+  private ephGone = new Map<string, number>();
   /** The answer an ephemeral message of ours waits for: `eph_sent`, then an `eph_ack` per piece. */
   private ephWaits = new Map<string, { ok: (v: { to: number; relay: boolean } | null) => void; fail: (e: Error) => void }>();
   /** Live messages that arrived while the first history page was loading. */
@@ -495,6 +599,13 @@ export class ServerConn {
   private readTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Cursor of the audit log page being loaded; null for the first page. */
   private auditBefore: number | null = null;
+  /** Whether a page of the audit log was asked for and has not come (R16-6). */
+  private auditPending = false;
+  /** Whom we asked how they are connected, and who they are; answers about others are dropped (R16-6). Few at a time. */
+  private presenceAsked = new Set<string>();
+  private infoAsked = new Set<string>();
+  /** Channels whose access lists we asked for. */
+  private aclAsked = new Set<string>();
   /** Where the server says to go on from: past entries it did not show. */
   private auditNext: number | null = null;
   /** Uploads waiting for the server's ticket, by the id of their `file_begin`. */
@@ -555,14 +666,23 @@ export class ServerConn {
     return this.channels.filter((c) => c.kind === 'voice');
   }
 
+  /**
+   * Whether a channel is written in. A voice channel is where the server lists `voice_text`:
+   * it is then a text channel as well, with its history, what is unread in it and its files.
+   */
+  hasChat(c: Channel | undefined): boolean {
+    return !!c && (c.kind !== 'voice' || this.has('voice_text'));
+  }
+
   /** We are an admin or the owner. Whatever asks "admin or above" asks this. */
   get canManage(): boolean {
     return this.me?.role === 'owner' || this.me?.role === 'admin';
   }
 
-  /** Text channels whose files we may manage in the browser. */
+  /** Channels whose files we may manage in the browser: those written in, but no conversation. */
   get managedChannels(): Channel[] {
-    return this.has('files') ? this.textChannels.filter((c) => this.can(c.id, 'manage_messages')) : [];
+    if (!this.has('files')) return [];
+    return this.channels.filter((c) => c.kind !== 'dm' && this.hasChat(c) && this.can(c.id, 'manage_messages'));
   }
 
   /** Whether we may rename, move or delete a file of this uploader: the rule for deleting messages. */
@@ -646,7 +766,7 @@ export class ServerConn {
   }
 
   isUnread(c: Channel): boolean {
-    return c.kind !== 'voice' && (c.last_seq > (this.lastRead[c.id] ?? 0) || !!this.ephUnseen[c.id]);
+    return this.hasChat(c) && (c.last_seq > (this.lastRead[c.id] ?? 0) || !!this.ephUnseen[c.id]);
   }
 
   channel(id: string | null): Channel | undefined {
@@ -689,6 +809,34 @@ export class ServerConn {
     return this.members[id]?.name ?? this.formerNames[id] ?? `${id.slice(0, 8)}…`;
   }
 
+  /** Goes up with every change to who is called what. */
+  private namesChanged = $state(0);
+  private sameNameAt = -1;
+  private sameNameIds = new Set<string>();
+
+  /**
+   * Whose name someone else bears too, among the members and those whose names are kept; see
+   * `sharedNames`. Worked out once per change and not per name that is shown, and without
+   * making whoever asks depend on every name there is.
+   */
+  private get sameName(): Set<string> {
+    const at = this.namesChanged;
+    if (at !== this.sameNameAt) {
+      this.sameNameAt = at;
+      this.sameNameIds = untrack(() => {
+        const names = new Map<string, unknown>(Object.entries(this.formerNames));
+        for (const [id, m] of Object.entries(this.members)) names.set(id, m?.name);
+        return sharedNames(names);
+      });
+    }
+    return this.sameNameIds;
+  }
+
+  /** The start of `id`'s key, to stand beside their name where the name alone does not say who they are. */
+  nameTag(id: string): string | undefined {
+    return this.sameName.has(id) ? shortId(id) : undefined;
+  }
+
   /**
    * Whether the server offers a capability beyond protocol v1. Replies, mentions and files
    * travel in a message's signed `meta`, which is what `msg2` stands for: a server that lists
@@ -700,22 +848,31 @@ export class ServerConn {
     return features.includes('msg2') || !['reply', 'mention', 'files'].includes(feature);
   }
 
+  /**
+   * Whether this server has the role between guest and moderator. One that lists the feature has;
+   * so has one from just before the feature was named, which shows by someone bearing the role.
+   * On any other, nobody is a guest, and taking a role away makes someone a plain member again.
+   */
+  get hasRegular(): boolean {
+    return this.has('regular') || Object.values(this.members).some((m) => m.role === 'regular');
+  }
+
   connect(): void {
     if (this.disposed) return;
     this.clearTimer();
     this.closeSocket();
     this.status = 'connecting';
     this.phase = 'hello';
+    // Also a server that was on the list before the rule was: asked here, where every attempt starts.
+    const refused = refusedHere(this.base);
     let ws: WebSocket;
     try {
+      if (refused) throw new Error(refused);
       ws = new WebSocket(this.wsUrl);
     } catch {
-      const mixed = location.protocol === 'https:' && this.base.startsWith('http:');
       this.fatal(
         'unreachable',
-        mixed
-          ? t('core.conn.httpsOnly')
-          : t('core.conn.badAddress'),
+        refused === 'app' ? t('core.conn.httpsOnlyApp') : refused ? t('core.conn.httpsOnly') : t('core.conn.badAddress'),
       );
       return;
     }
@@ -734,13 +891,15 @@ export class ServerConn {
       this.sendRaw({ t: 'hello', nonce: this.clientNonce });
     };
     ws.onmessage = (ev) => {
-      if (this.ws !== ws || typeof ev.data !== 'string') return;
-      let msg: ServerMsg;
+      if (this.ws !== ws || typeof ev.data !== 'string' || ev.data.length > MAX_FRAME) return;
+      let msg: ServerMsg | null;
       try {
-        msg = JSON.parse(ev.data) as ServerMsg;
+        // Read, not cast: a frame that does not have the shape it says it has is dropped here (frames.ts).
+        msg = readFrame(JSON.parse(ev.data), this.info);
       } catch {
         return;
       }
+      if (!msg) return;
       try {
         this.handle(msg);
       } catch (err) {
@@ -777,7 +936,9 @@ export class ServerConn {
 
   dispose(): void {
     this.disposed = true;
+    clearInterval(this.caseClock);
     this.clearTimer();
+    this.clearStableTimer();
     this.closeSocket();
     for (const t of this.sendTimers.values()) clearTimeout(t);
     this.sendTimers.clear();
@@ -809,8 +970,14 @@ export class ServerConn {
     this.attemptTimer = null;
   }
 
+  private clearStableTimer(): void {
+    if (this.stableTimer) clearTimeout(this.stableTimer);
+    this.stableTimer = null;
+  }
+
   private onClosed(): void {
     this.clearAttemptTimer();
+    this.clearStableTimer();
     // Whatever was asked for on this connection and not answered will not be.
     this.tables.clear();
     this.invitePending = null;
@@ -819,11 +986,12 @@ export class ServerConn {
     this.phase = 'hello';
     for (const m of this.members ? Object.values(this.members) : []) m.online = false;
     this.voice = {};
+    this.held.voice = 0;
     this.failPending(t('core.conn.lostMessage'));
     this.ephBrokeOff();
     if (wasReady) this.hooks.onDisconnected(this);
     if (this.disposed || this.status === 'needs_invite' || this.status === 'error') return;
-    // A connection that was in counts from the start again: `onReady` set `failures` to 0.
+    // A connection that stayed in counts from the start again: `onReady` set `failures` to 0 after a while.
     this.failures = Math.min(this.failures + 1, RETRY_LIMIT);
     const delay = nextRetry(this.failures);
     if (delay === null) {
@@ -866,6 +1034,45 @@ export class ServerConn {
     }
   }
 
+  /**
+   * Puts `value` under `key` in one of the lists a server adds to one frame at a time. Not when the
+   * list is full and the key is new, and not under a key that cannot be an id: says whether it did.
+   */
+  private put<K extends Kept>(which: K, key: unknown, value: ServerConn[K][string]): boolean {
+    if (typeof key !== 'string' || key.length > MAX_KEY || key === '__proto__') return false;
+    const map = this[which] as Record<string, unknown>;
+    if (!Object.hasOwn(map, key)) {
+      if (this.held[which] >= KEPT[which]) return false;
+      this.held[which] += 1;
+    }
+    // Only a name that is new or another counts as a change of names: someone coming online is none.
+    const nameOf = (v: unknown) => (typeof v === 'string' ? v : (v as { name?: unknown } | undefined)?.name);
+    const renamed = (which === 'members' || which === 'formerNames') && nameOf(map[key]) !== nameOf(value);
+    map[key] = value;
+    if (renamed) this.namesChanged += 1;
+    return true;
+  }
+
+  private drop(which: Kept, key: unknown): void {
+    const map = this[which] as Record<string, unknown>;
+    if (typeof key !== 'string' || !Object.hasOwn(map, key)) return;
+    delete map[key];
+    this.held[which] -= 1;
+    if (which === 'members' || which === 'formerNames') this.namesChanged += 1;
+  }
+
+  /** Whether one more channel, or one more conversation, is taken. */
+  private roomFor(kind: 'dm' | 'channel'): boolean {
+    let n = 0;
+    for (const c of this.channels) if ((c.kind === 'dm') === (kind === 'dm')) n += 1;
+    return n < (kind === 'dm' ? MAX_DMS : MAX_CHANNELS);
+  }
+
+  /** Whether a message is of a size a server takes from its author; see `messageFits`. */
+  private fits(m: { content?: unknown; meta?: unknown } | null | undefined): boolean {
+    return !!m && messageFits(this.info, m.content, m.meta);
+  }
+
   private handle(msg: ServerMsg): void {
     if (this.phase === 'hello') {
       if (msg.t === 'challenge') this.onChallenge(msg);
@@ -904,13 +1111,18 @@ export class ServerConn {
         this.onReady(msg, true);
         break;
       case 'acl':
-        this.acl[msg.channel] = msg.lists;
+        // The server's own list, or that of a channel there is: as many as there are channels.
+        if (msg.channel === '' || this.channel(msg.channel)) this.acl[msg.channel] = msg.lists;
         break;
       case 'dm': {
+        // A conversation has the id its two people give it and no other: under a channel's id, what
+        // someone signed for everyone would show as said to us alone.
+        if (!this.info || !this.me || msg.dm?.channel !== dmChannelId(this.info.id, this.me.id, msg.dm.peer)) break;
         const ch = dmChannel(msg.dm);
         const at = this.channels.findIndex((c) => c.id === ch.id);
         if (at >= 0) this.channels[at] = { ...ch, last_seq: Math.max(ch.last_seq, this.channels[at].last_seq) };
-        else this.channels.push(ch);
+        else if (this.roomFor('dm')) this.channels.push(ch);
+        else break;
         if (this.lastRead[ch.id] === undefined) this.lastRead[ch.id] = msg.dm.read_seq ?? 0;
         if (this.pendingDm === msg.dm.peer) {
           this.pendingDm = null;
@@ -960,7 +1172,7 @@ export class ServerConn {
         break;
       }
       case 'files':
-        if (!this.filesOpen) break;
+        if (!this.filesOpen || !this.channel(msg.channel)) break;
         this.fileEntries = { ...this.fileEntries, [msg.channel]: msg.entries };
         for (const e of msg.entries) this.wantName(e.uploader);
         break;
@@ -968,14 +1180,18 @@ export class ServerConn {
         this.onHistory(msg.channel, msg.messages, msg.more, msg.more_after ?? false);
         break;
       case 'read': {
+        // Of a channel there is: a place kept per name a server makes up would be kept without end.
+        const ch = this.channel(msg.channel);
+        if (!ch) break;
         if (msg.seq > (this.lastRead[msg.channel] ?? -1)) this.lastRead[msg.channel] = msg.seq;
-        if (msg.seq >= (this.channel(msg.channel)?.last_seq ?? 0)) {
+        if (msg.seq >= ch.last_seq) {
           this.mentions[msg.channel] = 0;
           this.hooks.onChannelRead(this, msg.channel);
         }
         break;
       }
       case 'notify':
+        if (msg.scope !== 'server' && !this.channel(msg.scope)) break;
         if (msg.level) this.prefs[msg.scope] = msg.level;
         else delete this.prefs[msg.scope];
         break;
@@ -984,7 +1200,7 @@ export class ServerConn {
         // then the reply shows that its original is on the way. Only what was asked for is taken,
         // and only for the channel it was asked in.
         for (const m of msg.messages) {
-          if (this.askedPreviews.get(m.id) !== msg.channel || Object.hasOwn(this.previews, m.id)) continue;
+          if (!this.fits(m) || this.askedPreviews.get(m.id) !== msg.channel || Object.hasOwn(this.previews, m.id)) continue;
           if (this.previewChecks.some((x) => x.id === m.id)) continue;
           this.previewChecks.push({ ...m, channel: msg.channel });
         }
@@ -992,9 +1208,16 @@ export class ServerConn {
         for (const id of msg.gone) if (this.askedPreviews.get(id) === msg.channel) this.previews[id] = null;
         break;
       case 'edited': {
+        // A text no server takes is not put in the place of one that was signed.
+        if (!this.fits(msg)) break;
         const item = this.logs[msg.channel]?.items.find((x) => x.id === msg.id);
+        // An edit older than the one shown does not take its place (R10-9, as the core does): a
+        // server that hands an earlier signed version on again would show it as the latest.
+        if (item?.edit && typeof item.edit.ts === 'number' && !(msg.edit.ts > item.edit.ts)) break;
         const ours = this.mine.get(msg.id);
-        if (ours && ours.channel === msg.channel) {
+        // fix-10 (R16-11): what we remember of our own words changes only to what we signed.
+        const ourEdit = editPayload(this.info?.id ?? '', msg.channel, msg.id, msg.edit.ts, msg.meta ?? '', msg.content);
+        if (ours && ours.channel === msg.channel && this.me && verify(this.me.id, ourEdit, msg.edit.sig)) {
           ours.text = this.wordsOf(msg.content, msg.meta);
           this.saveMineSoon();
         }
@@ -1009,8 +1232,8 @@ export class ServerConn {
         // name the author, the preview does.
         const shown = this.previews[msg.id];
         if (shown && shown !== 'unsigned') {
-          const payload = editPayload(this.info?.id ?? '', msg.channel, msg.id, msg.edit.ts, msg.meta ?? '', msg.content);
-          this.previews[msg.id] = verify(shown.author, payload, msg.edit.sig)
+          const payload = signedText.edit(this.info?.id ?? '', msg.channel, msg.id, msg.edit.ts, msg.meta, msg.content);
+          this.previews[msg.id] = signedBy(shown.author, payload, msg.edit.sig)
             ? { author: shown.author, content: msg.content, meta: msg.meta }
             : 'unsigned';
         }
@@ -1022,8 +1245,9 @@ export class ServerConn {
       }
       case 'reaction': {
         const serverId = this.info?.id ?? '';
-        const payload = reactPayload(serverId, msg.channel, msg.id, msg.ts, msg.on, msg.emoji);
-        if (!verify(msg.user, payload, msg.sig)) break;
+        if (typeof msg.emoji !== 'string' || msg.emoji.length > MAX_EMOJI) break;
+        const payload = signedText.react(serverId, msg.channel, msg.id, msg.ts, msg.on, msg.emoji);
+        if (!signedBy(msg.user, payload, msg.sig)) break;
         const item = this.logs[msg.channel]?.items.find((x) => x.id === msg.id);
         this.reactedToMine(msg, item);
         if (!item) break;
@@ -1042,8 +1266,9 @@ export class ServerConn {
         const list = item.reactions ?? [];
         const at = list.findIndex((r) => r.e === msg.emoji);
         if (msg.on) {
-          if (at < 0) list.push({ e: msg.emoji, n: 1, me: mine });
-          else list[at] = { e: msg.emoji, n: list[at].n + 1, me: list[at].me || mine };
+          if (at < 0) {
+            if (list.length < MAX_REACTIONS) list.push({ e: msg.emoji, n: 1, me: mine });
+          } else list[at] = { e: msg.emoji, n: list[at].n + 1, me: list[at].me || mine };
         } else if (at >= 0) {
           if (list[at].n <= 1) list.splice(at, 1);
           else list[at] = { e: msg.emoji, n: list[at].n - 1, me: list[at].me && !mine };
@@ -1055,16 +1280,17 @@ export class ServerConn {
         break;
       case 'member':
         if (msg.member.gone) {
-          this.formerNames[msg.member.id] = msg.member.name;
-          delete this.members[msg.member.id];
-          delete this.voice[msg.member.id];
+          this.put('formerNames', msg.member.id, msg.member.name);
+          this.drop('members', msg.member.id);
+          this.drop('voice', msg.member.id);
           break;
         }
-        this.members[msg.member.id] = msg.member;
-        if (this.me && msg.member.id === this.me.id) this.me = msg.member;
+        // What it says of their card is held to what that can be. One more than the list holds is not taken.
+        if (!this.put('members', msg.member.id, mendMember(msg.member))) break;
+        if (this.me && msg.member.id === this.me.id) this.me = mendMember(msg.member);
         break;
       case 'members':
-        for (const m of msg.members) this.formerNames[m.id] = m.name;
+        for (const m of msg.members) this.put('formerNames', m?.id, m.name);
         break;
       case 'acted': {
         if (msg.id === this.leaveId) this.hooks.onLeft(this);
@@ -1076,6 +1302,13 @@ export class ServerConn {
       }
       case 'deleted': {
         const log = this.logs[msg.channel];
+        // fix-10 (R16-2): a deletion is signed by whoever deletes. One that is not cannot take back
+        // what was shown as signed: of it, only a message that did not check out is let go.
+        if (!verify(msg.by, deletePayload(this.info?.id ?? '', msg.channel, msg.id, msg.ts), msg.sig)) {
+          console.warn('a deletion nobody signed');
+          if (log) log.items = log.items.filter((x) => x.id !== msg.id || x.verified === true || x.pending || !!x.failed);
+          break;
+        }
         if (log) log.items = log.items.filter((x) => x.id !== msg.id);
         if (this.reactJob?.id === msg.id) this.reactJob.gone = true;
         if (msg.id in this.previews) this.previews[msg.id] = null;
@@ -1101,6 +1334,9 @@ export class ServerConn {
         this.bans = msg.bans;
         break;
       case 'audit': {
+        // A page we asked for, once (R16-6); frames.ts holds it to 200 entries.
+        if (!this.auditPending) break;
+        this.auditPending = false;
         const serverId = this.info?.id ?? '';
         const entries = msg.entries.map((e) => ({ ...e, verified: this.verifyAudit(serverId, e) }));
         for (const e of entries) this.wantName(e.actor);
@@ -1110,17 +1346,21 @@ export class ServerConn {
         break;
       }
       case 'presence':
-        this.presence[msg.presence.user] = msg.presence;
+        this.put('presence', msg.presence?.user, msg.presence);
         break;
       case 'member_info':
-        this.memberInfo[msg.info.user] = msg.info;
+        if (!this.put('memberInfo', msg.info?.user, msg.info)) break;
         if (msg.info.invited_by) this.wantName(msg.info.invited_by);
         break;
       case 'channel': {
+        // A conversation comes as `dm`, under the id its two people give it, and in no other way.
+        if (!msg.channel || msg.channel.kind === 'dm') break;
         const idx = this.channels.findIndex((c) => c.id === msg.channel.id);
         if (idx >= 0) {
+          if (this.channels[idx].kind === 'dm') break;
           this.channels[idx] = msg.channel;
         } else {
+          if (!this.roomFor('channel')) break;
           this.channels.push(msg.channel);
           if (this.lastRead[msg.channel.id] === undefined) {
             this.lastRead[msg.channel.id] = msg.channel.last_seq;
@@ -1139,7 +1379,7 @@ export class ServerConn {
           this.fileEntries = rest;
         }
         for (const [user, v] of Object.entries(this.voice)) {
-          if (v.channel === msg.id) delete this.voice[user];
+          if (v.channel === msg.id) this.drop('voice', user);
         }
         if (this.activeChannel === msg.id) {
           this.activeChannel = null;
@@ -1163,8 +1403,8 @@ export class ServerConn {
       case 'voice_state': {
         const prev = this.voice[msg.state.user];
         const before = prev ? { ...prev } : undefined;
-        if (msg.state.channel === null) delete this.voice[msg.state.user];
-        else this.voice[msg.state.user] = msg.state;
+        if (msg.state.channel === null) this.drop('voice', msg.state.user);
+        else if (!this.put('voice', msg.state.user, msg.state)) break;
         this.hooks.onVoiceState(this, msg.state, before);
         break;
       }
@@ -1187,6 +1427,12 @@ export class ServerConn {
         }
         if (msg.ref && this.tickets.has(msg.ref)) {
           this.tickets.get(msg.ref)!.fail(new Error(msg.message || msg.code));
+          break;
+        }
+        if (msg.ref === 'case_open') {
+          // Our case was not opened, and this is why. Nothing else waits for that answer now.
+          if (this.caseOpening > 0) this.caseOpening -= 1;
+          this.caseRefused = msg.code;
           break;
         }
         if (msg.ref && msg.ref === this.leaveId) this.leaveId = null;
@@ -1257,9 +1503,125 @@ export class ServerConn {
       case 'table_data':
         this.onTableData(msg.id, msg.from, msg.data);
         break;
+      case 'cases': {
+        // A change to what `ready` listed, taken whole or not at all: one that cannot be changes nothing here.
+        const cases = applyCases(this.cases, msg);
+        if (!cases) break;
+        this.cases = cases;
+        this.caseMs = cases.ms;
+        const gain = readGain(msg.gained, msg.by, cases.n);
+        if (gain) this.caseGain = { ...gain, serial: (this.caseGain?.serial ?? 0) + 1 };
+        break;
+      }
+      case 'case_opened': {
+        // Only the answer to a case we asked to open, and only an item that can be.
+        const item = readItem(msg.item);
+        if (!item || this.caseOpening === 0) break;
+        this.caseOpening -= 1;
+        this.caseOpened = item;
+        break;
+      }
       default:
         break;
     }
+  }
+
+  // ------------------------------------------------------------------- cases
+
+  /** How many `case_open` of ours the server has not answered yet. */
+  private caseOpening = 0;
+
+  /** Whether cases are on here: something can be earned and opened. */
+  /** Counted time that makes a case, as the server says; null if it does not. */
+  get caseStepMs(): number | null {
+    const minutes = this.info?.limits?.case_minutes;
+    return typeof minutes === 'number' && Number.isInteger(minutes) && minutes > 0 ? minutes * 60_000 : null;
+  }
+
+  /** Whether the server counts our time towards a case now: as it decides (server/src/cases.rs). */
+  get casesCounting(): boolean {
+    const me = this.me;
+    if (!me || !this.casesOn || rankOf(me.role) < rankOf('regular')) return false;
+    const daily = this.info?.limits?.cases_daily;
+    if (typeof daily === 'number' && this.cases.today >= daily) return false;
+    // Alone counts too (NEEDS_COMPANY = false in server/src/cases.rs).
+    return !!this.voice[me.id]?.channel;
+  }
+
+  get casesOn(): boolean {
+    return this.has('cases');
+  }
+
+  /** Whether we may switch cases, name the group that earns them, and give some away: the owner, on a server that has cases. */
+  get canSwitchCases(): boolean {
+    return this.me?.role === 'owner' && this.has('cases_switch');
+  }
+
+  /** Address of the picture `user` uploaded for the top of their card. A card shows it rather than what they wear. */
+  cardOf(user: string): string | undefined {
+    return this.pictureUrl(this.members[user]?.card);
+  }
+
+  /** The item `user` wears on their card. */
+  skinOf(user: string): WornSkin | undefined {
+    return this.members[user]?.skin;
+  }
+
+  /** Largest picture behind a card this server takes: bytes of the file, pixels wide and high. */
+  get cardLimits(): [number, number, number] {
+    const l = this.info?.limits;
+    const told = (v: unknown, or: number) => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : or);
+    return [told(l?.card, 256 * 1024), told(l?.card_width, 1536), told(l?.card_height, 512)];
+  }
+
+  /** `picture` is a `data:` URL of a wide band, or null to remove the picture. */
+  setCard(picture: string | null): boolean {
+    if (!this.has('card')) return false;
+    return this.send({ t: 'set_card', data: picture?.split(',')[1] });
+  }
+
+  /** Opens one of our cases. What was in it arrives as `caseOpened`; the server rolls. */
+  openCase(): boolean {
+    if (!this.casesOn || this.cases.n === 0) return false;
+    if (!this.send({ t: 'case_open' })) return false;
+    this.caseOpened = null;
+    this.caseRefused = null;
+    this.caseOpening += 1;
+    return true;
+  }
+
+  /** No answer came to a case we asked to open: one that comes later is nobody's any more. */
+  caseGivenUp(): void {
+    this.caseOpening = 0;
+  }
+
+  /** Wears one of our items on our card, or none. */
+  wearItem(id: string | null): boolean {
+    if (!this.has('cases_switch')) return false;
+    if (id !== null && !this.cases.items.some((i) => i.id === id)) return false;
+    return this.send(id === null ? { t: 'case_wear' } : { t: 'case_wear', id });
+  }
+
+  /** Throws one of our items away for good. */
+  dropItem(id: string): boolean {
+    if (!this.has('cases_switch') || !this.cases.items.some((i) => i.id === id)) return false;
+    return this.send({ t: 'case_drop', id });
+  }
+
+  /** The owner gives `user` `n` cases; they are told, nobody else is. */
+  giftCases(user: string, n: number): boolean {
+    if (!this.canSwitchCases || !this.casesOn || !Number.isInteger(n) || n < 1) return false;
+    return this.act({ k: 'case_gift', user, n }) !== null;
+  }
+
+  /** Cases on or off: the owner's. Off, nothing is earned or opened; what people have and wear stays. */
+  setCases(on: boolean): void {
+    if (this.canSwitchCases) this.act({ k: 'cases', on });
+  }
+
+  /** Names the group whose members earn cases, or none: the owner's. */
+  setCasesGroup(group: string | null): void {
+    if (this.canSwitchCases) this.act({ k: 'cases', group: group ?? '' });
   }
 
   // ------------------------------------------------------------------ tables
@@ -1378,7 +1740,15 @@ export class ServerConn {
     if (!this.sameServer(msg.server) || proven === null) return;
     this.phase = 'ready';
     this.clearAttemptTimer();
-    this.failures = 0;
+    // fix-10 (R16-7): a connection counts as one that worked once it stayed up a while. A server
+    // that lets us in and drops us at once is waited for longer each time, and given up on.
+    if (!resync) {
+      this.clearStableTimer();
+      this.stableTimer = setTimeout(() => {
+        this.stableTimer = null;
+        this.failures = 0;
+      }, READY_STABLE_MS);
+    }
     this.error = null;
     this.errorCode = null;
     this.invite = undefined;
@@ -1395,21 +1765,39 @@ export class ServerConn {
     this.storage = msg.storage ?? null;
     this.info = msg.server;
     this.cachedName = msg.server.name;
-    this.me = msg.me;
-    const dms = (msg.dms ?? []).map(dmChannel);
+    this.me = mendMember(msg.me);
+    this.cases = readCases(msg.cases) ?? NO_CASES;
+    this.caseMs = this.cases.ms;
+    this.casesGroup = readCasesGroup(msg.cases_group, msg.groups ?? []);
+    // Only conversations under their own id (see `dm`), and no channel that claims to be one.
+    const dms = (msg.dms ?? [])
+      .filter((d) => typeof d?.peer === 'string' && d.channel === dmChannelId(msg.server.id, msg.me.id, d.peer))
+      .slice(0, MAX_DMS)
+      .map(dmChannel);
+    const listed = new Set(dms.map((d) => d.id));
     // A conversation just opened has no messages yet and is not listed by
     // the server; it stays if the connection never dropped.
-    const fresh = resync ? this.channels.filter((c) => c.kind === 'dm' && !dms.some((d) => d.id === c.id)) : [];
-    this.channels = sortChannels([...msg.channels, ...dms, ...fresh]);
+    const fresh = resync ? this.channels.filter((c) => c.kind === 'dm' && !listed.has(c.id)).slice(0, MAX_DMS - dms.length) : [];
+    const rooms = msg.channels.filter((c) => c.kind !== 'dm' && !listed.has(c.id)).slice(0, MAX_CHANNELS);
+    this.channels = sortChannels([...rooms, ...dms, ...fresh]);
     this.blocked = msg.blocked ?? [];
     this.dmOpen = msg.dm_open ?? true;
-    const members: Record<string, Member> = {};
-    for (const m of msg.members) members[m.id] = m;
-    if (!members[msg.me.id]) members[msg.me.id] = msg.me;
-    this.members = members;
-    const voice: Record<string, VoiceState> = {};
-    for (const v of msg.voice) if (v.channel) voice[v.user] = v;
-    this.voice = voice;
+    // The lists of a `ready` are as long as its frame lets them be, and no longer than they may
+    // grow later. We are on the list whatever it says, and as it says if it names us.
+    // Made beside the state and put there whole: the page hears of one change, not of one per member.
+    const members = new Map<string, Member>([[msg.me.id, mendMember(msg.me)]]);
+    for (const m of msg.members) {
+      if (typeof m?.id === 'string' && m.id.length <= MAX_KEY && (members.size < MAX_MEMBERS || members.has(m.id))) members.set(m.id, mendMember(m));
+    }
+    const voice = new Map<string, VoiceState>();
+    for (const v of msg.voice) {
+      if (v?.channel && typeof v.user === 'string' && v.user.length <= MAX_KEY && voice.size < MAX_MEMBERS) voice.set(v.user, v);
+    }
+    this.members = Object.fromEntries(members);
+    this.voice = Object.fromEntries(voice);
+    this.held.members = members.size;
+    this.namesChanged += 1;
+    this.held.voice = voice.size;
 
     this.groups = msg.groups ?? [];
     if (msg.soundboard) this.soundboard = msg.soundboard;
@@ -1470,7 +1858,7 @@ export class ServerConn {
       // First time we see this channel: do not flag its whole past as unread.
       read[c.id] = local[c.id] ?? c.last_seq;
       if (this.has('read')) {
-        if (c.kind === 'text') this.send({ t: 'read', channel: c.id, seq: read[c.id] });
+        if (this.hasChat(c)) this.send({ t: 'read', channel: c.id, seq: read[c.id] });
       } else if (local[c.id] === undefined) {
         dirty = true;
       }
@@ -1480,7 +1868,7 @@ export class ServerConn {
     if (dirty) this.saveRead();
     if (this.has('archive')) this.moveArchive(proven);
 
-    if (!this.channel(this.activeChannel) || this.channel(this.activeChannel)?.kind === 'voice') {
+    if (!this.hasChat(this.channel(this.activeChannel))) {
       this.activeChannel = this.textChannels[0]?.id ?? null;
     }
     this.status = 'ready';
@@ -1511,7 +1899,6 @@ export class ServerConn {
 
   private toUi(m: Message, verified: boolean | null = null): UiMessage {
     this.wantName(m.author);
-    this.noteMine(m);
     const meta = decodeMeta(m.meta);
     // `here` only pinged those online then, which history knows and we do not.
     const ping = m.ping || (m.author !== this.me?.id && (!!meta.all || !!meta.at?.includes(this.me?.id ?? '')));
@@ -1546,6 +1933,8 @@ export class ServerConn {
   /** Ask once, in one frame per batch of messages, who an unknown author is. */
   private wantName(id: string): void {
     if (this.members[id] || this.askedNames.has(id)) return;
+    // As many as there are former names kept: a server that makes up an author per message is not asked after each.
+    if (typeof id !== 'string' || id.length > MAX_KEY || this.askedNames.size >= MAX_FORMER) return;
     this.askedNames.add(id);
     if (this.nameQueue.push(id) > 1) return;
     setTimeout(() => {
@@ -1555,9 +1944,13 @@ export class ServerConn {
   }
 
   private onMessage(m: Message): void {
-    this.noteMine(m);
+    // fix-10 (R16-1): a channel that is not in the list is none of ours. The server names it, and
+    // nothing of it is counted, notified or kept: `markRead` could never clear a count for it.
+    // Longer than a server takes from anyone: not put in a log and not announced.
+    if (!this.fits(m)) return;
     const ch = this.channels.find((c) => c.id === m.channel);
-    if (ch && m.seq > ch.last_seq) ch.last_seq = m.seq;
+    if (!ch) return;
+    if (m.seq > ch.last_seq) ch.last_seq = m.seq;
 
     const timer = this.sendTimers.get(m.id);
     if (timer) {
@@ -1574,17 +1967,31 @@ export class ServerConn {
       this.insertLive(log, m);
     } else if (log?.loading) {
       const buf = this.buffered.get(m.channel) ?? [];
-      buf.push(m);
+      // A page that never comes is not waited for with more than a log holds.
+      if (buf.push(m) > MAX_LOG) buf.shift();
       this.buffered.set(m.channel, buf);
+    }
+    if (m.author === this.me?.id) {
+      // Remembered as ours only as we signed it (R16-11).
+      if (this.signedNow(m)) this.noteMine(m);
     }
     if (this.hooks.isViewing(this, m.channel) && !log?.moreAfter) {
       this.markRead(m.channel);
-    } else if (m.author !== this.me?.id) {
+    } else if (m.author !== this.me?.id && !this.blocked.includes(m.author) && this.info && this.signed(this.info.id, m)) {
+      // A blocked person's mention raises nothing either (R16-8).
+      // Only what its author signed: a notification shows the text under their name, before
+      // anyone has opened the channel where a check would mark it.
       // In a conversation every message is meant for us.
-      const ping = this.pingsMe(m) || ch?.kind === 'dm';
+      const ping = this.pingsMe(m) || ch.kind === 'dm';
       if (ping) this.mentions[m.channel] = (this.mentions[m.channel] ?? 0) + 1;
       this.hooks.onUnseen(this, m, ping);
     }
+  }
+
+  /** Whether the author signed this message as it stands, checked now. */
+  private signedNow(m: Message): boolean {
+    const serverId = this.info?.id;
+    return !!serverId && this.signed(serverId, m);
   }
 
   /** A few words of a message, for a list: what it says, or the files it carries. */
@@ -1644,9 +2051,14 @@ export class ServerConn {
     if (typeof r.emoji !== 'string' || typeof r.on !== 'boolean') return;
     this.loadMine();
     const known = this.mine.get(r.id);
-    // The server names the channel; a message we know of in another one is not this one.
-    if (item ? item.author !== me : !known || known.channel !== r.channel) return;
-    const text = item ? this.wordsOf(item.content, item.meta) : (known?.text ?? '');
+    // fix-10 (R16-11): ours, and quoted, only as we signed it: a message in the log is checked now
+    // if its check has not run yet; else what we remember of it. The server names the channel; a
+    // message we know of in another one is not this one.
+    if (item && item.verified === null && this.info) item.verified = this.signed(this.info.id, item);
+    const signedItem = item?.verified === true ? item : undefined;
+    const knownHere = known && known.channel === r.channel ? known : undefined;
+    if (signedItem ? signedItem.author !== me : !knownHere) return;
+    const text = signedItem ? this.wordsOf(signedItem.content, signedItem.meta) : (knownHere?.text ?? '');
     this.hooks.onReactionToMine(this, { channel: r.channel, id: r.id, user: r.user, emoji: r.emoji, on: r.on, text });
   }
 
@@ -1667,16 +2079,28 @@ export class ServerConn {
     let at = log.items.length;
     while (at > 0 && (log.items[at - 1].pending || log.items[at - 1].failed || log.items[at - 1].seq > m.seq)) at--;
     log.items.splice(at, 0, this.toUi(m));
+    this.trimLog(log, 'newest');
     this.queueVerify(m.channel, m.id);
+    // A log that is added to as messages come holds so many; the oldest are let go a page at a
+    // time, so that the view moves once and not with every message, and can be asked for again.
+    // Not while its reader has paged further back than that: the oldest are then what is being
+    // read, and would be taken away under them with every message that comes.
+    if (log.items.length === MAX_LOG + 1) {
+      log.items.splice(0, HISTORY_PAGE);
+      log.more = true;
+    }
   }
 
-  private onHistory(channel: string, messages: Message[], more: boolean, moreAfter: boolean): void {
+  private onHistory(channel: string, all: Message[], more: boolean, moreAfter: boolean): void {
     const log = this.logs[channel];
     if (!log) return;
+    // A page belongs to the channel it was asked for. A message signed for another channel would
+    // pass its check there and be shown here: someone's words to one person, as said to all.
+    // And it holds what a log holds at most, of messages no longer than a server takes: we asked for fifty.
+    const messages = (Array.isArray(all) ? all : []).filter((m) => m?.channel === channel && this.fits(m)).slice(0, MAX_LOG);
     const cursor = this.historyCursor.get(channel) ?? 'newest';
     this.historyCursor.delete(channel);
     log.loading = false;
-
     if (cursor === 'around') {
       const items = messages.map((m) => this.toUi(m));
       this.buffered.delete(channel);
@@ -1710,6 +2134,7 @@ export class ServerConn {
       log.more = more;
       log.moreAfter = false;
       log.loaded = true;
+      this.trimLog(log, 'newest');
       for (const m of items) this.queueVerify(channel, m.id);
       return;
     }
@@ -1722,12 +2147,45 @@ export class ServerConn {
       const confirmed = log.items.filter((x) => !x.pending && !x.failed);
       log.items = [...confirmed, ...fresh, ...pending];
       log.moreAfter = moreAfter;
-      if (!moreAfter && this.hooks.isViewing(this, channel)) this.markRead(channel);
+      this.trimLog(log, 'newest');
+      if (!log.moreAfter && this.hooks.isViewing(this, channel)) this.markRead(channel);
     } else {
       log.items = [...fresh, ...log.items];
       log.more = more;
+      this.trimLog(log, 'oldest');
     }
     for (const m of fresh) this.queueVerify(channel, m.id);
+  }
+
+  /**
+   * Holds a log to `LOG_MAX` messages (fix-10: R16-3). `keep` is the end being read: the other
+   * end goes, and the log says there is more there, so that it is fetched again on the way.
+   * What is still being sent stays.
+   */
+  private trimLog(log: ChannelLog, keep: 'newest' | 'oldest'): void {
+    const confirmed = log.items.filter((x) => !x.pending && !x.failed);
+    const over = confirmed.length - LOG_MAX;
+    if (over <= 0) return;
+    const drop = new Set((keep === 'newest' ? confirmed.slice(0, over) : confirmed.slice(-over)).map((x) => x.id));
+    log.items = log.items.filter((x) => !drop.has(x.id));
+    if (keep === 'newest') log.more = true;
+    else log.moreAfter = true;
+  }
+
+  /** Channels by when their log was last asked for, the longest ago first. */
+  private logUse: string[] = [];
+
+  /** A log is about to be (re)made for `channelId`: the logs used longest ago go, past `LOGS_MAX` (R16-3). */
+  private useLog(channelId: string): void {
+    this.logUse = [...this.logUse.filter((c) => c !== channelId), channelId];
+    while (this.logUse.length > LOGS_MAX) {
+      const old = this.logUse.find((c) => c !== this.activeChannel && c !== channelId);
+      if (old === undefined) break;
+      this.logUse = this.logUse.filter((c) => c !== old);
+      delete this.logs[old];
+      this.buffered.delete(old);
+      this.historyCursor.delete(old);
+    }
   }
 
   /** Load the newest page of a channel if it has not been loaded yet. */
@@ -1735,6 +2193,7 @@ export class ServerConn {
     const existing = this.logs[channelId];
     if (existing && (existing.loaded || existing.loading)) return;
     if (!this.connected) return;
+    this.useLog(channelId);
     this.logs[channelId] = {
       items: existing?.items ?? [],
       more: false,
@@ -1786,6 +2245,7 @@ export class ServerConn {
       return;
     }
     if (!this.connected || log?.loading) return;
+    this.useLog(channelId);
     this.logs[channelId] = { items: [], more: false, moreAfter: false, loaded: false, loading: true };
     this.historyCursor.set(channelId, 'around');
     this.jumpTarget = id;
@@ -1970,6 +2430,7 @@ export class ServerConn {
   dismissEphemeral(id: string): void {
     const item = this.ephFind(id);
     if (!item) return;
+    if (item.forgetAt !== undefined) this.rememberEphGone(id, item.forgetAt);
     this.cancelEphemeral(id);
     this.ephDrop(item);
     const timer = this.ephTimers.get(id);
@@ -1983,6 +2444,14 @@ export class ServerConn {
     const list = this.ephemeral[item.channel]?.filter((x) => x.id !== id) ?? [];
     if (list.length) this.ephemeral[item.channel] = list;
     else delete this.ephemeral[item.channel];
+  }
+
+  /** Remembers that an ephemeral message went, until `until`; the oldest go first past `EPH_GONE_MAX`. */
+  private rememberEphGone(id: string, until: number): void {
+    const now = Date.now();
+    for (const [old, at] of this.ephGone) if (at <= now) this.ephGone.delete(old);
+    while (this.ephGone.size >= EPH_GONE_MAX) this.ephGone.delete(this.ephGone.keys().next().value!);
+    this.ephGone.set(id, until);
   }
 
   /** Lets go of the pieces of an incoming message's files that are not whole. */
@@ -2014,15 +2483,28 @@ export class ServerConn {
     if (!info || !this.me || typeof e !== 'object' || e === null) return;
     const now = Date.now();
     // Checked as if no server had looked: it may hand on anything, or something old again.
-    if (typeof e.id !== 'string' || this.ephFind(e.id) || typeof e.content !== 'string') return;
+    // fix-10 (R11-3, R11-4): ids in the form the server holds them to, and one that went (dismissed,
+    // or run out) is not shown again while it would still count as fresh.
+    if (typeof e.id !== 'string' || !MSG_ID.test(e.id) || this.ephFind(e.id) || typeof e.content !== 'string') return;
+    if ((this.ephGone.get(e.id) ?? 0) > now) return;
+    if (typeof e.channel !== 'string' || !CHANNEL_ID.test(e.channel) || typeof e.author !== 'string' || !USER_ID.test(e.author)) return;
     if (!Number.isSafeInteger(e.ttl) || e.ttl < 10 || e.ttl > 86400) return;
     if (!Number.isSafeInteger(e.ts) || e.ts > now + EPH_SLACK_MS || e.ts + e.ttl * 1000 + EPH_SLACK_MS < now) return;
     if (e.content.length > MAX_CONTENT_LEN * 2 || (e.meta !== undefined && typeof e.meta !== 'string')) return;
     const files = parseEphFiles(e.meta);
     if (!files || (!e.content.trim() && !files.length)) return;
     if (typeof e.author !== 'string' || typeof e.channel !== 'string' || typeof e.sig !== 'string') return;
-    if (!verify(e.author, ephemeralPayload(info.id, e.channel, e.id, e.ts, e.ttl, e.meta ?? '', e.content), e.sig)) return;
+    if (!signedBy(e.author, signedText.ephemeral(info.id, e), e.sig)) return;
     if (this.blocked.includes(e.author)) return;
+    // Shown once. The server holds the signed message and could hand it out again after it was
+    // read and put away, for as long as it counts as of now.
+    const once = `${e.author} ${e.id}`;
+    const gone = e.ts + e.ttl * 1000 + EPH_SLACK_MS;
+    if (this.ephSeen.has(once)) return;
+    if (this.ephSeen.size >= EPH_SEEN_MAX) {
+      for (const [key, until] of this.ephSeen) if (until < now) this.ephSeen.delete(key);
+      if (this.ephSeen.size >= EPH_SEEN_MAX) return;
+    }
     const held = Object.values(this.ephemeral).flat();
     if (held.length >= EPH_ITEMS_MAX || held.filter((x) => x.author === e.author && !x.mine).length >= EPH_AUTHOR_MAX) return;
 
@@ -2033,13 +2515,15 @@ export class ServerConn {
       this.ephHeld + total <= EPH_HELD_MAX &&
       this.ephKept + this.ephHeld + total <= EPH_KEPT_MAX;
     const mine = e.author === this.me.id;
+    this.ephSeen.set(once, gone);
     this.ephAdd({
       id: e.id,
       channel: e.channel,
       author: e.author,
       content: e.content,
       at: Number.isSafeInteger(e.at) ? e.at : now,
-      until: now + e.ttl * 1000,
+      // For as long as its author wanted from when it came, and never past when it stops being of now.
+      until: Math.min(now + e.ttl * 1000, gone),
       files: files.map((f) => ({ ...f, got: 0, ...(room ? {} : { error: t('chat.eph.tooMuch') }) })),
       // Even from another device of ours it arrived here; this tab sent nothing.
       mine: false,
@@ -2050,11 +2534,13 @@ export class ServerConn {
     }
     if (this.channel(e.channel)) return this.ephArrived(e);
     // From someone we have no conversation with yet: it is ours if its id says so.
-    void dmChannelId(info.id, this.me.id, e.author).then((id) => {
-      if (id !== e.channel || mine) return this.dismissEphemeral(e.id);
-      if (!this.channel(id)) this.channels.push(dmChannel({ channel: id, peer: e.author, last_seq: 0, read_seq: 0 }));
-      this.ephArrived(e);
-    });
+    const id = dmChannelId(info.id, this.me.id, e.author);
+    if (id !== e.channel || mine) return this.dismissEphemeral(e.id);
+    if (!this.channel(id)) {
+      if (!this.roomFor('dm')) return this.dismissEphemeral(e.id);
+      this.channels.push(dmChannel({ channel: id, peer: e.author, last_seq: 0, read_seq: 0 }));
+    }
+    this.ephArrived(e);
   }
 
   private ephArrived(e: Ephemeral): void {
@@ -2145,12 +2631,16 @@ export class ServerConn {
    * could otherwise show us anything under that name. The type comes from the bytes, not from the
    * server, so a signed file can never become a page.
    */
-  private async checkedBlob(hash: string, name: string): Promise<Blob> {
+  private async checkedBlob(hash: string, name: string, max = CHECKED_MAX, type?: string): Promise<Blob> {
     const res = await fetch(this.fileUrl(hash, name)).catch(() => null);
     if (!res?.ok) throw new Error(t('core.file.notLoaded'));
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    if ((await sha256Hex(bytes)) !== hash) throw new Error(t('core.file.notSigned'));
-    return new Blob([bytes], { type: pictureType(bytes) });
+    // Held whole to be hashed, so only up to a size; the server does not get to say how much that is.
+    // What broke off on the way did not load; only what is too large was not checked.
+    const bytes = await bodyUpTo(res, max).catch(() => undefined);
+    if (bytes === undefined) throw new Error(t('core.file.notLoaded'));
+    if (!bytes) throw new Error(t('core.file.notChecked'));
+    if ((await sha256Hex(bytes as BufferSource)) !== hash) throw new Error(t('core.file.notSigned'));
+    return new Blob([bytes as BlobPart], { type: type ?? pictureType(bytes) });
   }
 
   /** A checked `blob:` address of a thumbnail, fetched and checked once: thumbnails are small and shown again and again. */
@@ -2161,7 +2651,7 @@ export class ServerConn {
     // last message that shows it is no longer loaded, and to refuse a thumbnail above a size.
     let p = this.checked.get(hash);
     if (!p) {
-      p = this.checkedBlob(hash, name).then((blob) => URL.createObjectURL(blob));
+      p = this.checkedBlob(hash, name, THUMB_MAX).then((blob) => URL.createObjectURL(blob));
       p.catch(() => this.checked.delete(hash));
       this.checked.set(hash, p);
     }
@@ -2173,6 +2663,15 @@ export class ServerConn {
     return URL.createObjectURL(await this.checkedBlob(hash, name));
   }
 
+  /**
+   * The same for sound and film, to be played from what was checked and not from the server's
+   * address: under the type its sender signed if that is one of the two, which a player needs
+   * and which makes no page of it.
+   */
+  async checkedMedia(hash: string, name: string, type: string): Promise<string> {
+    return URL.createObjectURL(await this.checkedBlob(hash, name, CHECKED_MAX, mediaType(type) ?? undefined));
+  }
+
   /** The files a message shows: what its signed `meta` lists, joined by hash with what the server still holds. */
   filesOf(m: UiMessage): ShownFile[] {
     const listed = decodeMeta(m.meta).files ?? [];
@@ -2180,7 +2679,9 @@ export class ServerConn {
     const refs = Array.isArray(m.files) ? m.files : [];
     return listed.map((f) => {
       const ref = refs.find((r) => r?.h === f.h);
-      if (ref) return { ...f, id: ref.id, name: typeof ref.n === 'string' ? ref.n : f.n, gone: false };
+      // Shown and saved under the name its author signed. The server's name for it is not signed:
+      // it stands beside the other where it differs, as the server's.
+      if (ref) return { ...f, id: ref.id, name: f.n, filed: filedAs(f.n, ref.n), gone: false };
       // Our own message waits for the server's answer, which carries the refs.
       return { ...f, name: f.n, gone: !m.pending };
     });
@@ -2498,7 +2999,7 @@ export class ServerConn {
       let entry = job.by.find((x) => x.e === r.emoji);
       // The same reaction twice counts once, so the second need not be checked.
       if (entry?.users.includes(r.user) || (!entry && job.by.length >= REACT_EMOJI)) continue;
-      if (!verify(r.user, reactPayload(serverId, job.channel, job.id, r.ts, true, r.emoji), r.sig)) continue;
+      if (!signedBy(r.user, signedText.react(serverId, job.channel, job.id, r.ts, true, r.emoji), r.sig)) continue;
       if (!entry) job.by.push((entry = { e: r.emoji, users: [] }));
       entry.users.push(r.user);
     }
@@ -2528,13 +3029,16 @@ export class ServerConn {
     item.reactions ??= [];
     const list = item.reactions;
     const at = list.findIndex((r) => r.e === emoji);
+    // fix-10 (R16-10): what arrives by itself is held to what a fetch is held to: 64 characters
+    // (frames.ts), `MAX_REACTIONS` different emoji, as the core keeps. Who gave one is counted once.
+    if (at < 0 && (!on || list.length >= MAX_REACTIONS)) return;
     const by = (list[at]?.by ?? []).filter((u) => u !== user);
     if (on) by.push(user);
     if (by.length === 0) {
       if (at >= 0) list.splice(at, 1);
     } else if (at >= 0) {
       list[at] = this.chip(emoji, by);
-    } else {
+    } else if (list.length < MAX_REACTIONS) {
       list.push(this.chip(emoji, by));
     }
   }
@@ -2552,14 +3056,7 @@ export class ServerConn {
 
   /** Whether the author signed this message as it stands: the original, or its last edit. */
   private signed(serverId: string, m: Message): boolean {
-    if (m.edit) {
-      return verify(m.author, editPayload(serverId, m.channel, m.id, m.edit.ts, m.meta ?? '', m.content), m.edit.sig);
-    }
-    const payload =
-      m.meta === undefined
-        ? messagePayload(serverId, m.channel, m.id, m.ts, m.content)
-        : messagePayloadV2(serverId, m.channel, m.id, m.ts, m.meta, m.content);
-    return verify(m.author, payload, m.sig);
+    return signedBy(m.author, signedText.message(serverId, m), m.edit ? m.edit.sig : m.sig);
   }
 
   /** Verify signatures in small time slices so long histories never block the UI. */
@@ -2571,6 +3068,8 @@ export class ServerConn {
       const item = this.logs[job.channel]?.items.find((x) => x.id === job.id);
       if (!item || item.verified !== null) continue;
       item.verified = this.signed(serverId, item);
+      // Ours, as we signed it: remembered for the reactions to it (R16-11).
+      if (item.verified && item.author === this.me?.id) this.noteMine(item);
     }
     // The originals of replies come after what is in the log itself.
     while (serverId && this.previewChecks.length > 0 && performance.now() - start < 8) {
@@ -2590,7 +3089,26 @@ export class ServerConn {
   }
 
   private saveRead(): void {
-    saveJson(this.readKey, $state.snapshot(this.lastRead));
+    // Only the channels there are now: one deleted since is not kept for ever (R16-13).
+    const read: Record<string, number> = {};
+    for (const c of this.channels) if (this.lastRead[c.id] !== undefined) read[c.id] = this.lastRead[c.id];
+    saveJson(this.readKey, read);
+  }
+
+  /**
+   * The server was removed from the list: what this browser kept for it goes too (fix-10: R16-13).
+   * `shared`: another entry of the list is the same server, whose keys by id are left alone.
+   */
+  forgetStorage(shared = false): void {
+    const keys = [`schatter.read.${this.base}`, `schatter.mine.${this.base}`, `schatter.archived.${this.base}`];
+    const id = this.info?.id ?? this.provenId;
+    if (id && !shared) keys.push(`schatter.read.${id}`, `schatter.mine.${id}`, `schatter.archived.${id}`);
+    for (const key of keys) forgetJson(key);
+    const pins = loadJson<Record<string, string>>(PINS_KEY, {});
+    if (pins && typeof pins === 'object' && Object.hasOwn(pins, this.base)) {
+      delete pins[this.base];
+      saveJson(PINS_KEY, pins);
+    }
   }
 
   markRead(channelId: string): void {
@@ -2619,9 +3137,9 @@ export class ServerConn {
 
   select(channelId: string): void {
     const ch = this.channel(channelId);
-    if (!ch || ch.kind === 'voice') return;
+    if (!this.hasChat(ch)) return;
     this.activeChannel = channelId;
-    if (ch.kind === 'text') this.lastText = channelId;
+    if (ch?.kind !== 'dm') this.lastText = channelId;
     this.ensureHistory(channelId);
     if (this.hooks.isViewing(this, channelId)) this.markRead(channelId);
   }
@@ -2642,7 +3160,7 @@ export class ServerConn {
   /** How many sounds of our own our role may keep here. */
   get soundSlots(): number {
     const role = this.me?.role ?? 'member';
-    return this.soundboard.slots[role === 'owner' ? 'admin' : role] ?? 0;
+    return this.soundboard.slots[role === 'owner' ? 'admin' : role === 'regular' ? 'member' : role] ?? 0;
   }
 
   /** `file` is a `data:` URL of the sound. */
@@ -2663,7 +3181,7 @@ export class ServerConn {
   }
 
   loadPresence(user: string): void {
-    if (this.has('presence')) this.send({ t: 'presence_get', user });
+    if (this.has('presence') && this.send({ t: 'presence_get', user })) ServerConn.ask(this.presenceAsked, user);
   }
 
   /** The person here did something just now. */
@@ -2744,12 +3262,12 @@ export class ServerConn {
 
   /** Whether the actor really signed this entry; null if it carries no signature. */
   private verifyAudit(serverId: string, e: AuditEntry): boolean | null {
-    if (e.sig !== null) return verify(e.actor, actPayload(serverId, e.id, e.ts, e.act), e.sig);
+    if (e.sig !== null) return signedBy(e.actor, signedText.act(serverId, e.id, e.ts, e.act), e.sig);
     // A deletion by a moderator is logged with what they signed: the deletion.
     try {
       const a = JSON.parse(e.act) as { k?: string; channel?: string; id?: string; ts?: number; sig?: string };
       if (a.k === 'message_delete' && a.channel && a.id && typeof a.ts === 'number' && a.sig) {
-        return verify(e.actor, deletePayload(serverId, a.channel, a.id, a.ts), a.sig);
+        return signedBy(e.actor, signedText.delete(serverId, a.channel, a.id, a.ts), a.sig);
       }
     } catch {
       /* not JSON: unsigned */
@@ -2830,11 +3348,17 @@ export class ServerConn {
     this.auditBefore = older ? from : null;
     const msg: ClientMsg = { t: 'audit_get' };
     if (this.auditBefore !== null) msg.before = this.auditBefore;
-    this.send(msg);
+    if (this.send(msg)) this.auditPending = true;
   }
 
   loadMemberInfo(user: string): void {
-    this.send({ t: 'member_info', user });
+    if (this.send({ t: 'member_info', user })) ServerConn.ask(this.infoAsked, user);
+  }
+
+  /** Remembers what was asked, at most a few dozen things at a time. */
+  private static ask(asked: Set<string>, what: string): void {
+    if (asked.size >= 64) asked.delete(asked.values().next().value!);
+    asked.add(what);
   }
 
   /** Show the conversation with a member, starting it if there is none. */
@@ -2882,7 +3406,7 @@ export class ServerConn {
     if (!me || !serverId) return;
     if (typeof msg.text !== 'string' || [...msg.text].length > MAX_POKE_LEN || !POKE_TEXT_OK.test(msg.text)) return;
     // Signed by whoever it says, for us: the server cannot make one up or pass one on to someone else.
-    if (!verify(msg.from, pokePayload(serverId, me, msg.id, msg.ts, msg.text), msg.sig)) return;
+    if (!signedBy(msg.from, signedText.poke(serverId, me, msg.id, msg.ts, msg.text), msg.sig)) return;
     if (this.blocked.includes(msg.from) || this.pokesSeen.has(msg.id)) return;
     if (this.pokesSeen.size >= MAX_POKES_SEEN) this.pokesSeen.clear();
     this.pokesSeen.add(msg.id);
@@ -2923,13 +3447,13 @@ export class ServerConn {
   }
 
   loadAcl(channel: string): void {
-    this.send({ t: 'acl_get', channel });
+    if (this.send({ t: 'acl_get', channel })) ServerConn.ask(this.aclAsked, channel);
   }
 
   /** `subjects: null` goes back to the default. */
   setAcl(channel: string, perm: Perm, subjects: string[] | null): void {
     this.act({ k: 'acl_set', channel, perm, subjects });
-    this.send({ t: 'acl_get', channel });
+    this.loadAcl(channel);
   }
 
   createGroup(name: string, color?: string): void {

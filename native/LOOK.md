@@ -36,8 +36,9 @@ purpose, and what still differs.
   noise and level, Deafen and the Super key (Voice), resolution, frame rate
   and bitrate (Screen sharing), the accent (Appearance).
 - **Games**, in both clients, behind one Games button in the channel's
-  header (it replaced the games bar at the foot of the sidebar): pool at
-  this window, inviting the channel, joining the newest invitation, the
+  header (it replaced the games bar at the foot of the sidebar): a row for
+  each game, and under the one picked how many play, its players at
+  this window and inviting the channel; joining the newest invitation, the
   game's sounds, closing it, and where tables are off, why, and switching
   them on for whoever may. The server's settings have "Tables for games"
   here too.

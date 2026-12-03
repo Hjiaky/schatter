@@ -13,8 +13,8 @@
     /** The picture's address; `release` lets go of it once it is no longer shown. */
     load: () => Promise<string>;
     release?: (url: string) => void;
-    /** Where the download points; the file is saved as `name`. */
-    download: string;
+    /** Where the download points; the file is saved as `name`. Absent where what `load` gave is saved: the picture as it was checked. */
+    download?: string;
     /** The file on its own page, for opening in the browser; absent for what only this page holds. */
     external?: string;
   }
@@ -274,7 +274,7 @@
         <button class="icon-btn" data-testid="viewer-in" aria-label={t('chat.viewer.zoomIn')} title={t('chat.viewer.zoomIn')} onclick={() => zoomStep(STEP)}>
           <Icon name="plus" />
         </button>
-        <a class="icon-btn" data-testid="viewer-download" aria-label={t('chat.file.download', { name: pic.name })} title={t('chat.file.download', { name: pic.name })} href={pic.download} download={pic.name} target={pic.external ? '_blank' : undefined} rel="noopener">
+        <a class="icon-btn" data-testid="viewer-download" aria-label={t('chat.file.download', { name: pic.name })} title={t('chat.file.download', { name: pic.name })} href={pic.download ?? fullUrl ?? undefined} download={pic.name} target={pic.download && pic.external ? '_blank' : undefined} rel="noopener">
           <Icon name="download" />
         </a>
         {#if pic.external}

@@ -23,9 +23,10 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
   server, and you can back it up as a file.
 - **Many servers, one client.** Connect to as many servers as you like at
   once.
-- **Drop-in voice.** Click a voice channel and you are talking. Opus audio is
+- **Drop-in voice.** Double-click a voice channel and you are talking. Opus audio is
   forwarded packet by packet, never mixed or buffered on the server. Voice
-  activity or push-to-talk, per-person volume, mute and deafen.
+  activity or push-to-talk, per-person volume, mute and deafen. Every voice
+  channel has a chat of its own as well.
 - **Screen sharing** inside voice channels, with the screen's sound in stereo
   where the browser can capture it. Share as text (kept sharp) or as a game
   (kept smooth, 60 fps); resolution, frame rate and bitrate are your choice.
@@ -41,14 +42,24 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
 - **Direct messages** between two members of a server. No other member sees
   them, whatever their role; they are stored in plain text, so whoever runs
   the server could read them, and the app says so.
+- **Ephemeral messages**, with files, for what should not lie around: they go
+  to whoever is connected at that moment and are kept by nobody, not by the
+  server and not in the browser.
+- **Pokes**, to ask one person for their attention.
 - **Invites, roles and moderation.** Join by link. Owner, admins, moderators,
-  members. Time out, kick, ban; each such step is signed by whoever took it
-  and kept in an audit log.
+  members someone vouched for, and guests. Time out, kick, ban; each such
+  step is signed by whoever took it and kept in an audit log.
 - **Private channels.** For each channel, who may see it, write, react,
   attach, speak or share: everyone, or exactly the people, groups and roles
   on its list. Admins see every channel.
 - **Pictures and a soundboard.** A picture for each member and for the
   server; sounds that play into the voice channel you are in.
+- **Games** at tables: Pool for two and Schrottdrift (artillery on islands
+  of scrap) for two to eight, at one window or with a channel. The server
+  only passes the moves on; an admin switches tables on.
+- **Cards and cases.** Everyone has a card with a background of their own.
+  Members someone vouched for, and everyone above them, earn cases by time
+  in voice and open them for backgrounds to wear; the owner can give cases or switch them off.
 - **A desktop app** for Linux and Windows around the same client: a tray
   icon, keys for mute and deafen that work in other programs, notifications.
   A server can hand it out; see [below](#desktop-app-releases).
@@ -134,7 +145,9 @@ See [what is and is not quantum-resistant](docs/ARCHITECTURE.md#encryption).
 | `--max-upload-mb` | `SCHATTER_MAX_UPLOAD_MB` | `25` | Largest file one upload may carry |
 | `--upload-daily-mb` | `SCHATTER_UPLOAD_DAILY_MB` | `500` | Most one member may start uploading per day (UTC) |
 | `--storage-quota-gb` | `SCHATTER_STORAGE_QUOTA_GB` | `5` | Room for all uploaded files together |
+| `--storage-member-mb` | `SCHATTER_STORAGE_MEMBER_MB` | a tenth of `--storage-quota-gb`, at least `--max-upload-mb` | Room for the files of one member: what they uploaded and attached, and what they are uploading (`0` = no share, so one member can fill the room for everyone) |
 | `--no-uploads` | `SCHATTER_NO_UPLOADS` | off | Refuse all file uploads |
+| `--no-tables` | `SCHATTER_NO_TABLES` | off | Keep tables (the games) off whatever the server's setting says; nobody can switch them on while it is given |
 | `--text-daily-kb` | `SCHATTER_TEXT_DAILY_KB` | `5000` | Most text one member may write per day (UTC), in kB: messages and edits (`0` = no limit) |
 | `--max-bans` | `SCHATTER_MAX_BANS` | `10000` | Most bans in force at one time (`0` = no limit) |
 
@@ -154,6 +167,16 @@ docker run -d --name schatter -p 443:443/tcp -p 443:443/udp -v schatter-data:/da
 `SCHATTER_VOICE_IP` is required in a container, because the server cannot see
 the host's address from inside.
 
+The image runs as UID and GID 10001. For a directory on the host instead of a
+volume, prepare it with
+`sudo install -d -o 10001 -g 10001 -m 700 /srv/schatter`. Its health check
+asks `/api/info` and reads the same variables as the server
+(`SCHATTER_LISTEN`, `SCHATTER_DOMAIN`, `SCHATTER_TLS_SELF_SIGNED`,
+`SCHATTER_TLS_CERT`); a server configured by command-line flags instead needs
+a `--health-cmd` of its own, or `--no-healthcheck`. Under `--domain` it is
+unhealthy until the first certificate is there. The base images are pinned
+by digest; the Dockerfile says how to move them.
+
 ## Desktop app: releases
 
 The desktop app (`desktop/`) is released as an AppImage and a Windows
@@ -162,22 +185,34 @@ installer. To cut a release:
 1. Bump `version` in `desktop/package.json` and commit.
 2. Tag it `v<version>` (it must match, or the workflow fails) and push the tag.
 
-`.github/workflows/release.yml` builds both packages, runs the app's checks on
-Linux, and publishes `Schatter-<version>.AppImage`,
-`Schatter-<version>-setup.exe` and `SHA256SUMS` as a GitHub release. The
-packages are not signed.
+`.github/workflows/release.yml` first runs every check of
+`.github/workflows/ci.yml`. Then it builds both packages, runs the app's
+checks on Linux, starts the AppImage and the installed Windows app once each,
+and publishes `Schatter-<version>.AppImage`, `Schatter-<version>-setup.exe`
+and `SHA256SUMS` as a GitHub release. The packages are not signed.
 
-To verify a download: `sha256sum -c --ignore-missing SHA256SUMS`.
+To verify a download: `sha256sum -c --ignore-missing SHA256SUMS`. That shows a
+broken download, not a replaced one: the sums lie next to what they sum. While
+the repository is public, the release also carries GitHub's build provenance:
+`gh attestation verify <file> --repo <owner>/<repo>` says that the file was
+built by the workflow from the tagged commit. GitHub does not offer this to a
+private repository, so there it is left out.
+
+The app updates itself when its user asks it to: a server that offers a
+newer version (below) is named in a notice with an Update button. It needs
+HTTPS, and on Linux an AppImage in a directory the user may write to.
 
 A server offers the app to its users when the two files are in
 `data/desktop/` next to its database, under exactly these names. The server
 reads that directory at start only: restart it after copying new files.
 
 The native client (`native/`) is offered the same way: its workflow
-(`native.yml`, on a tag `native-v<version>`) makes
+(`native.yml`, on a tag `native-v<version>` that must match
+`native/Cargo.toml`) runs its checks, makes
 `schatter-native-<version>-x86_64.AppImage` and
-`schatter-native-<version>-windows-x86_64-setup.exe`; put them in the same
-directory. Only releases (`n.n.n`) are offered, not release candidates.
+`schatter-native-<version>-windows-x86_64-setup.exe`, and publishes them as a
+GitHub release with `SHA256SUMS` (and provenance, as above); put them in the
+same directory. Only releases (`n.n.n`) are offered, not release candidates.
 
 Distributions that forbid unprivileged user namespaces (Ubuntu 24.04 and
 later) may refuse to start the AppImage, because Electron's sandbox needs
@@ -214,11 +249,14 @@ handshake, and thousands of malformed inputs to the voice engine. The server
 is written for clients that do not behave, since anyone can write one: the
 rules a change to it is held to are in
 [Clients are not trusted](docs/ARCHITECTURE.md#clients-are-not-trusted).
-`pnpm --dir client test` runs the checks of the client that need no browser:
-how messages are formatted, file names and what is taken out of a photo, the
-offer of the desktop app, the patch notes, and the voice gate with made-up sound. Three of them
-import TypeScript files as they are, which Node does without a flag from 22.18
-on; that is where the Node version above comes from.
+`pnpm --dir client test` runs the 19 checks of the client that need no browser
+(`client/scripts/*.check.mjs`, listed in `client/package.json`): among them how
+messages are formatted, names, file names and what is taken out of a photo,
+the offer of the desktop app, the voice gate with made-up sound, the game
+host, the patch notes, cases and cards, and the connection against a server
+that lies. Seventeen of them import TypeScript files as they are, which Node
+does without a flag from 22.18 on; that is where the Node version above comes
+from. Run `pnpm --dir client install` first.
 `pnpm --dir client check` checks the types and holds the stylesheets to the design
 tokens and every theme to readable contrast; how the client looks, and how to add
 a theme, is in [docs/design/identity.md](docs/design/identity.md). The client speaks English
@@ -265,6 +303,13 @@ offers and asks for nothing such a server does not list:
 node e2e/older.mjs
 ```
 
+Three more, with the same needs, put the client in front of a server that
+lies: `node e2e/hostile.mjs` (what nobody signed is not used),
+`node e2e/render.mjs` (what a server's colours, links and marks can make the
+page draw) and `node e2e/voice-local.mjs` (what the browser's voice keeps
+running, and what it takes from a server). What each test covers, and what CI
+runs, is in [docs/testing.md](docs/testing.md).
+
 ## How it works
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) covers the identity model, the
@@ -273,10 +318,20 @@ end-to-end encryption, federation and **scatter mode** — keeping communities
 reachable through relays and mesh networks when servers or the internet are
 blocked.
 
+## Security and contributing
+
+A hole in Schatter is reported in private first:
+[SECURITY.md](SECURITY.md). What a change has to hold to, and how to check
+it, is in [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## License
 
+Copyright © 2026 the Schatter authors.
+
 [AGPL-3.0-or-later](LICENSE). If you run a modified Schatter for others, you
-share your changes with them.
+share your changes with them. The client names where its source is under
+Settings → About; a changed one is built with the address of its own:
+`SCHATTER_SOURCE=https://… pnpm --dir client build`.
 
 The web client contains RNNoise (BSD-3-Clause) as built by Jitsi (Apache-2.0)
 for the voice gate; both licences are in

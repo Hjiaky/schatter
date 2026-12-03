@@ -7,9 +7,13 @@
   import { cleanName, copyText, nameError, preparePicture, settle } from '../lib/util';
   import Modal from './Modal.svelte';
   import ChannelSettings from './ChannelSettings.svelte';
+  import Collection from './Collection.svelte';
+  import GiftCases from './GiftCases.svelte';
   import FileBrowser from './FileBrowser.svelte';
   import Moderation from './Moderation.svelte';
+  import NewDm from './NewDm.svelte';
   import SettingsDialog from './SettingsDialog.svelte';
+  import { cssColour } from '../lib/colour';
 
   const dialog = $derived(app.dialog);
   const close = () => app.closeDialog();
@@ -164,7 +168,7 @@
 </script>
 
 {#if dialog?.kind === 'settings'}
-  <SettingsDialog onclose={close} />
+  <SettingsDialog onclose={close} open={dialog.tab} />
 {:else if dialog?.kind === 'add-server'}
   <Modal title={t('dialogs.addServer.title')} onclose={close}>
     <form onsubmit={addServer}>
@@ -336,6 +340,29 @@
         <p class="hint">{t('dialogs.serverSettings.tablesNote')}</p>
       </div>
     {/if}
+    {#if dialog.conn.canSwitchCases}
+      {@const c = dialog.conn}
+      <!-- Cases: on or off, whose members earn them, and giving some away. The owner's alone. -->
+      <div class="field" data-testid="cases-settings">
+        <label class="check">
+          <input
+            type="checkbox"
+            data-testid="cases-switch"
+            checked={c.casesOn}
+            onchange={(e) => {
+              c.setCases(e.currentTarget.checked);
+              settle(e.currentTarget, () => c.casesOn);
+            }}
+          />
+          <span>{t('dialogs.serverSettings.cases')}</span>
+        </label>
+        <p class="hint">{t('dialogs.serverSettings.casesNote')}</p>
+      </div>
+      <div class="field">
+        <span class="label">{t('dialogs.serverSettings.casesGive')}</span>
+        <GiftCases conn={c} />
+      </div>
+    {/if}
     {#if dialog.conn.has('sound')}
       {@const c = dialog.conn}
       <div class="field">
@@ -364,6 +391,12 @@
       </div>
     {/if}
   </Modal>
+{:else if dialog?.kind === 'collection'}
+  <Collection conn={dialog.conn} onclose={close} />
+{:else if dialog?.kind === 'gift-cases'}
+  <Modal title={t('dialogs.giftCases.title', { name: dialog.conn.memberName(dialog.user) })} onclose={close}>
+    <GiftCases conn={dialog.conn} user={dialog.user} />
+  </Modal>
 {:else if dialog?.kind === 'channel-settings'}
   <ChannelSettings conn={dialog.conn} channel={dialog.channel} onclose={close} />
 {:else if dialog?.kind === 'groups'}
@@ -375,7 +408,7 @@
       </p>
       {#each c.groups as g (g.id)}
         <div class="copy-row">
-          <span class="swatch" style:background={g.color}></span>
+          <span class="swatch" style:background={cssColour(g.color)}></span>
           <span class="truncate grow">{g.name}</span>
           <span class="hint">
             {tn('dialogs.groups.members', Object.values(c.members).filter((m) => m.groups?.includes(g.id)).length)}
@@ -444,9 +477,9 @@
           <span>{t('dialogs.notify.dmOpen')}</span>
         </label>
       {/if}
-      {#each c.textChannels as ch (ch.id)}
+      {#each [...c.textChannels, ...c.voiceChannels.filter((v) => c.hasChat(v))] as ch (ch.id)}
         <label class="field">
-          <span class="label"># {ch.name}</span>
+          <span class="label">{ch.kind === 'voice' ? t('dialogs.notify.voiceChannel', { name: ch.name }) : `# ${ch.name}`}</span>
           <select
             class="select"
             value={c.prefs[ch.id] ?? ''}
@@ -466,6 +499,8 @@
   </Modal>
 {:else if dialog?.kind === 'files'}
   <FileBrowser conn={dialog.conn} channel={dialog.channel} onclose={close} />
+{:else if dialog?.kind === 'new-dm'}
+  <NewDm onclose={close} />
 {:else if dialog?.kind === 'moderation'}
   <Moderation conn={dialog.conn} onclose={close} />
 {:else if dialog?.kind === 'moderate'}

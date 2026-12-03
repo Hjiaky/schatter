@@ -23,7 +23,7 @@ Nothing else is a reason for the app. It is the same client, in its own window.
 | Bridge | `window.schatterDesktop`, set by the preload script, absent in a browser | The client checks for it; no build flag, no second client build. |
 | Platforms | Linux (AppImage) and Windows (installer, `.exe`). macOS: not built. | Operator asked for both. |
 | Build | GitHub Actions, on a tag `v*`: one job on `ubuntu-latest`, one on `windows-latest`, each builds its own package (section 13). | No cross-building, and the same build for everyone. |
-| Updates | No silent update. The app shows "Version x is available" with the download link when a server it is connected to offers a newer one (section 12). | ponytail: a silent updater needs signed releases; add it with code signing. |
+| Updates | No silent update. The app shows "Version x is available from <host>" when a server it is connected to offers a newer one (section 12). On the user's "Update" it loads the package, checks it against the size and hash the server gave, asks before restarting, and installs: the installer on Windows, the AppImage replaced on Linux. Where it cannot (not an AppImage, no HTTPS) the notice carries the download link. | ponytail: a silent updater needs signed releases; add it with code signing. |
 
 ## 3. The bridge
 
@@ -31,7 +31,8 @@ Renderer to main:
 
 - `setVoiceState('off' | 'live' | 'muted' | 'deaf')` — the tray icon and its tooltip.
 - `setUnread(n)` — a dot on the tray icon when `n > 0` (mentions and direct messages only).
-- `setKeys({mute, deafen, talk})` — accelerators, or `null` for none.
+- `setKeys({mute, deafen})` — accelerators, or `null` for none; answers with the names whose
+  accelerator could not be registered.
 - `notify({title, body, tag, server, channel})` — a system notification.
 - `flash(on)` — the taskbar icon blinks (`flashFrame`) or stops. Only `true` starts it, and main
   does not start it on a focused window; focusing the window stops it.
@@ -45,10 +46,15 @@ Renderer to main:
 
 Main to renderer:
 
-- `onKey(fn)` with `'mute' | 'deafen' | 'talk-down' | 'talk-up'`.
+- `onKey(fn)` with `'mute' | 'deafen'` from a global key, or `'leave'` from the tray's menu.
 - `onOpen(fn)` with `{server, channel}` when a notification is clicked.
 
-The preload script exposes exactly these with `contextBridge`. `nodeIntegration` off,
+Besides these, the bridge carries `version`; the screen share's sound on Linux (`shareAudio`,
+`shareSources`, `sharePick`); whether video is encoded on the graphics card (`gpuEncoding`,
+`setGpuEncoding`); and the app updating itself (`canUpdate`, `update`, `restartToUpdate`,
+`onUpdateProgress`). The preload script (`desktop/preload.js`) exposes these and nothing else
+with `contextBridge`, and main takes a message only from the main frame of the app's window at
+`app://schatter`. `nodeIntegration` off,
 `contextIsolation` on, `sandbox` on. The page gets no file access and no Node.
 
 ## 4. Tray
@@ -90,15 +96,17 @@ instead. Whether a taskbar shows the blinking is up to the system.
 
 ## 7. Permissions and safety
 
-- Microphone, camera, screen: granted to `app://schatter/` only, refused for every other origin.
+- Microphone and screen: granted to `app://schatter/` only, refused for every other origin. A
+  camera is refused everywhere: the client never asks for one.
 - Navigation away from `app://schatter/` is refused; links open in the system browser
   (`shell.openExternal`, http and https only).
 - The page's Content-Security-Policy is the server's, set as a header by the `app://` handler.
 - Identity keys stay where the client keeps them now (the page's storage, inside the app's
   profile directory). ponytail: no keyring; add `safeStorage` if the profile directory is ever
   synced or shared.
-- Screen share picker: Electron has none of its own on Wayland beyond the portal's; the portal's
-  dialog is used (`setDisplayMediaRequestHandler` with `useSystemPicker`).
+- Screen share picker: on Wayland the portal's dialog picks (`desktopCapturer.getSources` shows
+  it, and the one source it gives is taken); elsewhere the app shows its own menu of screens,
+  then windows (`setDisplayMediaRequestHandler`).
 
 ## 8. Changes in the client
 
@@ -136,14 +144,16 @@ app out itself.
 - The operator puts the packages into `{data_dir}/desktop/`: `Schatter-<version>.AppImage`,
   `Schatter-<version>-setup.exe`. The server does not contain them (about 100 MB each: they do
   not belong in the binary) and does not build them.
-- `GET /api/info` gains `desktop: {version, linux?: url, windows?: url}`, built from what is in
-  that directory at start. Absent when the directory is empty. Feature `desktop`.
+- `GET /api/info` gains `desktop: {version, linux?, windows?}`, each package as
+  `{url, sha256, size}`, built from what is in that directory at start. Absent when the directory is empty. Feature `desktop`.
 - `GET /desktop/{file}`: no login, streamed, `Content-Disposition: attachment`, only names that
   match the two patterns above. The rate limit of the other public routes applies.
 - Browser client: a "Get the desktop app" entry in the settings dialog (About), shown when the server
   offers a package for the visitor's system. Not shown inside the app.
 - App: on connect, compares its own version with `desktop.version` of each server and shows the
-  notice once per version. It never downloads or installs by itself.
+  notice once per version. It never downloads or installs by itself; on the user's "Update" it
+  does (`desktop/update.js`; the rules are in `docs/ARCHITECTURE.md`, "Desktop app download").
+  The first version with the updater has to be installed by hand once.
 - Hosted server: the deploy copies the packages into `data/desktop/` (a new step in
   `schatter-deploy`'s book: the operator's machine downloads the release with `gh release
   download`, checks `SHA256SUMS`, and sends the files over SSH; the container gets no GitHub
@@ -155,7 +165,9 @@ identity key for every server. So: the client offers the download only from the 
 page it was loaded from, the app's notice names the server that offers the version, and the
 Windows installer is unsigned until there is a certificate (Windows shows a warning on first
 start). Signing both packages and checking the signature in the app is the real fix and is not
-in this design.
+in this design; it weighs more since the app installs what a server offers when its user says
+so. Not tried on a real machine yet: the installer run on Windows (`--updated /S --force-run`)
+and the restart into the new AppImage.
 
 ## 13. Release build on GitHub
 
@@ -174,7 +186,7 @@ What the hashes are good for, and what not:
 - They prove a file is the one the release build produced, to someone who gets `SHA256SUMS`
   from GitHub. That is the operator at deploy time today, and everyone once the repository is
   public.
-- The server lists each package's SHA-256 in `/api/info` (`desktop.linux_sha256`, …) and the
+- The server lists each package's SHA-256 in `/api/info` (`desktop.linux.sha256`, …) and the
   download entry shows it. From the same server that hands out the file this proves nothing
   against that server; it lets a user compare with the release page.
 - They are not a signature. Nobody can check them without a trusted copy of the list.

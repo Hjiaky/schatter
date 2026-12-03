@@ -3,6 +3,7 @@
   import type { EphItem, ServerConn } from '../lib/server.svelte';
   import { formatBytes } from '../lib/util';
   import { t, tn } from '../lib/i18n.svelte';
+  import { person } from '../lib/people.svelte';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import Lightbox, { type Picture } from './Lightbox.svelte';
@@ -35,11 +36,16 @@
 
 <article class="eph" class:mine={e.mine} data-testid="eph" data-id={e.id} data-author={e.author}>
   <div class="gutter">
-    <Avatar id={e.author} name={conn.memberName(e.author)} size={36} src={conn.avatarOf(e.author)} />
+    <span class="face" use:person={{ conn, id: e.author, hover: false, quiet: true }}>
+      <Avatar id={e.author} name={conn.memberName(e.author)} size={36} src={conn.avatarOf(e.author)} />
+    </span>
   </div>
   <div class="body">
     <div class="meta">
-      <span class="author truncate">{conn.memberName(e.author)}</span>
+      <span class="author truncate" use:person={{ conn, id: e.author, hover: false }}>{conn.memberName(e.author)}</span>
+      {#if conn.nameTag(e.author)}
+        <span class="mono hint" title={t('people.sameName')}>{conn.nameTag(e.author)}</span>
+      {/if}
       <span class="tag" title={t('chat.eph.explain')}>
         <Icon name="timer" size={14} />
         <span>{t('chat.eph.label')}</span>
@@ -53,7 +59,7 @@
       </button>
     </div>
     {#if e.content}
-      <div class="text selectable" data-testid="eph-text"><Rich content={e.content} {nameOf} me={conn.me?.id} /></div>
+      <div class="text selectable" data-testid="eph-text"><Rich content={e.content} {nameOf} me={conn.me?.id} {conn} /></div>
     {/if}
     {#if e.files.length}
       <div class="files">
@@ -139,6 +145,23 @@
 
   .author {
     font-weight: var(--w-strong);
+    cursor: pointer;
+    border-radius: var(--radius-xs);
+  }
+
+  /* A person: their card opens on a click (lib/people.svelte.ts). */
+  .author:hover,
+  .author:global([aria-expanded='true']) {
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+  }
+
+  .face {
+    display: grid;
+    align-self: flex-start;
+    border-radius: 50%;
+    cursor: pointer;
   }
 
   .tag {

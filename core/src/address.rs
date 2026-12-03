@@ -13,8 +13,10 @@ pub struct Address {
     ipv6: bool,
 }
 
-/// Longest address read. A host name has at most 253 characters.
+/// Longest address read.
 const MAX_LEN: usize = 300;
+/// Longest host name: no longer one resolves.
+const MAX_HOST: usize = 253;
 
 impl Address {
     /// Reads `https://host`, `http://host:port`, `wss://…` or `ws://…`; a
@@ -64,6 +66,9 @@ impl Address {
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
         if !ipv6 && !plain {
             return Err(Error::Address("not a host name".into()));
+        }
+        if host.len() > MAX_HOST {
+            return Err(Error::Address("too long".into()));
         }
         Ok(Self {
             tls,
@@ -150,5 +155,17 @@ mod tests {
             assert!(Address::parse(bad).is_err(), "{bad:?}");
         }
         assert!(Address::parse(&format!("https://{}", "a".repeat(400))).is_err());
+    }
+
+    // fix-06: the host's own length
+    #[test]
+    fn a_host_is_as_long_as_a_host_may_be_with_a_scheme_or_without() {
+        let longest = "a".repeat(253);
+        assert!(Address::parse(&longest).is_ok());
+        assert!(Address::parse(&format!("https://{longest}:4747/x")).is_ok());
+        for bad in ["a".repeat(254), "a".repeat(296)] {
+            assert!(Address::parse(&bad).is_err(), "{}", bad.len());
+            assert!(Address::parse(&format!("http://{bad}")).is_err());
+        }
     }
 }

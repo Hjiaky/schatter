@@ -172,7 +172,23 @@ struct Session {
     /// Connected since, and when the person last did something (unix ms).
     since: i64,
     active_at: i64,
+    /// The server is ending this connection because its person is no
+    /// longer a member ([`App::close_user`]); it stays until what was
+    /// queued for it is written. From then on it is nobody's being here:
+    /// whoever comes back through an invite meanwhile comes online anew,
+    /// and everyone is told.
+    leaving: bool,
 }
+
+impl Session {
+    /// Whether this is a connection of `user` that makes them be here.
+    fn of(&self, user: &str) -> bool {
+        !self.leaving && self.user == user
+    }
+}
+
+/// How finely `presence.active_at` is told (fix-05, R07-8).
+pub const ACTIVE_AT_STEP_MS: i64 = 60_000;
 
 /// How long "also block their network address" lasts. Short and never
 /// written to disk: addresses are shared, and they are personal data.
@@ -198,6 +214,9 @@ struct VoicePresence {
     listen_only: bool,
     /// Who chose to watch this screen, by user id.
     viewers: BTreeSet<String>,
+    /// The engine sent an offer that has not been answered: the one answer
+    /// that is passed on (fix-03, R04-5).
+    asked: bool,
 }
 
 impl VoicePresence {
@@ -222,6 +241,36 @@ impl VoicePresence {
             gagged: self.gagged,
             listen_only: self.listen_only,
             viewers: self.viewers.iter().cloned().collect(),
+        }
+    }
+}
+
+impl Hub {
+    /// An answer of `session` to an offer of the engine: whether one was
+    /// asked for. An answer nobody asked for is not passed on, so each
+    /// answer that reaches the engine was paid for by an offer it made.
+    fn answer(&mut self, session: SessionId) -> bool {
+        self.voice
+            .values_mut()
+            .find(|p| p.session == session)
+            .is_some_and(|p| std::mem::take(&mut p.asked))
+    }
+
+    /// Whether `user` has a connection that makes them be here.
+    fn here(&self, user: &str) -> bool {
+        self.sessions.values().any(|s| s.of(user))
+    }
+
+    /// Ends every connection of `user`, after what is queued for them and
+    /// `reason`. They stay until that is written and count as nobody's
+    /// being here from now on.
+    fn end(&mut self, user: &str, reason: Option<&Arc<str>>) {
+        for s in self.sessions.values_mut().filter(|s| s.of(user)) {
+            if let Some(reason) = reason {
+                s.out.push(reason.clone());
+            }
+            s.out.close();
+            s.leaving = true;
         }
     }
 }
@@ -267,11 +316,6 @@ struct Hub {
     sessions: HashMap<SessionId, Session>,
     /// Keyed by user id: a user is in at most one voice channel.
     voice: HashMap<String, VoicePresence>,
-    /// Users a moderator muted in voice. Lasts until lifted or a restart.
-    // ponytail: in memory only, so restarting the server (every update
-    // does) lifts all of these mutes. The way up is a column beside
-    // `muted_until`, read when someone joins voice.
-    gagged: HashSet<String>,
     member_invites: bool,
     /// Hash of the server's picture.
     icon: Option<String>,
@@ -312,6 +356,18 @@ impl FileKey {
     }
 }
 
+/// What a `cases` frame is about, apart from the counts every one carries.
+pub enum CaseChange {
+    /// What is worn, and nothing else.
+    Worn,
+    /// So many cases are new, by `time` or as a `gift`.
+    Gained(u32, &'static str),
+    /// An item came out of a case.
+    Add(crate::proto::Item),
+    /// The item of this id was thrown away.
+    Drop(String),
+}
+
 pub struct App {
     pub cfg: Config,
     pub db: Db,
@@ -328,6 +384,8 @@ pub struct App {
     pub ws_limits: Option<Arc<Limits>>,
     /// Addresses refused until the given time.
     blocked: Mutex<HashMap<IpAddr, Instant>>,
+    /// Requests over HTTP, counted by address.
+    pub http: crate::limits::Requests,
     /// When and from where new people were admitted to an open server.
     joins: Mutex<VecDeque<(Instant, Option<IpAddr>)>>,
     hub: Mutex<Hub>,
@@ -341,6 +399,10 @@ pub struct App {
     /// operator keeps them off (`--no-tables`).
     tables_on: AtomicBool,
     tables: Mutex<Tables>,
+    /// Whether cases are on: the owner's setting in the database.
+    cases_on: AtomicBool,
+    /// Whose time in voice was counting at the last look (`cases.rs`).
+    case_counter: Mutex<crate::cases::Counter>,
     next_session: AtomicU64,
     next_voice: AtomicU64,
 }
@@ -350,9 +412,10 @@ pub struct App {
 pub const TABLES_SETTING: &str = "tables";
 
 fn frame(msg: &ServerMsg) -> Arc<str> {
-    serde_json::to_string(msg)
-        .expect("server messages always serialize")
-        .into()
+    // Every message is made of strings, numbers and lists of them, which
+    // always serialize. Should one not, it is not sent as something else:
+    // an empty frame is no frame to any client.
+    serde_json::to_string(msg).unwrap_or_default().into()
 }
 
 impl App {
@@ -375,12 +438,14 @@ impl App {
         let icon = db.meta("icon").ok().flatten();
         let tables_on =
             !cfg.no_tables && db.meta(TABLES_SETTING).ok().flatten().as_deref() == Some("on");
+        let cases_on = db.meta(crate::cases::SETTING).ok().flatten().as_deref() != Some("off");
         let desktop = crate::desktop::scan(&cfg.data_dir.join("desktop"));
         let native =
             crate::desktop::scan_kind(&cfg.data_dir.join("desktop"), crate::desktop::Kind::Native);
         Self {
             ws_limits,
             blocked: Mutex::new(HashMap::new()),
+            http: crate::limits::Requests::new(crate::limits::HTTP_PER_MINUTE),
             joins: Mutex::new(VecDeque::new()),
             cfg,
             db,
@@ -396,7 +461,6 @@ impl App {
                 name,
                 sessions: HashMap::new(),
                 voice: HashMap::new(),
-                gagged: HashSet::new(),
                 keys: HashMap::new(),
                 member_invites,
             }),
@@ -404,6 +468,8 @@ impl App {
             budgets: Mutex::new(HashMap::new()),
             tables_on: AtomicBool::new(tables_on),
             tables: Mutex::new(Tables::default()),
+            cases_on: AtomicBool::new(cases_on),
+            case_counter: Mutex::new(crate::cases::Counter::default()),
             next_session: AtomicU64::new(1),
             next_voice: AtomicU64::new(1),
         }
@@ -436,6 +502,14 @@ impl App {
         budgets.entry(user.to_owned()).or_default().clone()
     }
 
+    /// The budgets of `user` if the server holds any, without making them:
+    /// for what has to be counted before it is known whether `user` is
+    /// anyone (a login).
+    pub fn known_budgets(&self, user: &str) -> Option<Arc<Budgets>> {
+        let budgets = self.budgets.lock().unwrap_or_else(|e| e.into_inner());
+        budgets.get(user).cloned()
+    }
+
     /// Drops the budgets nobody holds and nothing is used of: making them
     /// anew gives the same. Keeps the map from growing with everyone who
     /// was ever connected.
@@ -450,6 +524,7 @@ impl App {
 
     pub fn server_info(&self) -> ServerInfo {
         let tables_on = self.tables_on();
+        let cases_on = self.cases_on();
         let hub = self.hub();
         ServerInfo {
             id: self.key.id().to_owned(),
@@ -466,6 +541,7 @@ impl App {
                 .filter(|f| match *f {
                     "table" => tables_on,
                     "table_switch" => !self.cfg.no_tables,
+                    "cases" => cases_on,
                     _ => true,
                 })
                 .filter(|f| self.cfg.lists(f))
@@ -495,7 +571,7 @@ impl App {
     /// How `user`, a member since `joined_at`, is connected right now.
     pub fn presence(&self, user: &str, joined_at: i64) -> Presence {
         let hub = self.hub();
-        let sessions = || hub.sessions.values().filter(|s| s.user == user);
+        let sessions = || hub.sessions.values().filter(|s| s.of(user));
         let voice = hub.voice.get(user).map(|p| {
             let link = self.voice.link(p.session).unwrap_or_default();
             VoiceLink {
@@ -513,7 +589,13 @@ impl App {
             user: user.to_owned(),
             joined_at,
             online_since: sessions().map(|s| s.since).min(),
-            active_at: sessions().map(|s| s.active_at).max(),
+            // To the minute (fix-05, R07-8): it moves with writing in
+            // conversations and channels the asker may not see, so the
+            // exact time would let two people's activity be matched.
+            active_at: sessions()
+                .map(|s| s.active_at)
+                .max()
+                .map(|at| at - at.rem_euclid(ACTIVE_AT_STEP_MS)),
             devices: sessions().count(),
             voice,
         }
@@ -588,10 +670,13 @@ impl App {
         ip: Option<IpAddr>,
     ) -> Option<(SessionId, bool)> {
         let mut hub = self.hub();
+        // Connections that are being ended still take a place, and are
+        // nobody's being here.
         let existing = hub.sessions.values().filter(|s| s.user == user).count();
         if existing >= MAX_SESSIONS_PER_USER {
             return None;
         }
+        let came_online = !hub.here(user);
         let id = self.next_session.fetch_add(1, Ordering::Relaxed);
         keys_online(&mut hub.keys, user, Instant::now());
         hub.sessions.insert(
@@ -602,9 +687,10 @@ impl App {
                 ip,
                 since: db::now_ms(),
                 active_at: db::now_ms(),
+                leaving: false,
             },
         );
-        Some((id, existing == 0))
+        Some((id, came_online))
     }
 
     /// Removes a connection. Returns whether the user went offline.
@@ -632,7 +718,8 @@ impl App {
         let Some(removed) = hub.sessions.remove(&session) else {
             return false;
         };
-        let offline = !hub.sessions.values().any(|s| s.user == removed.user);
+        // A connection the server ended went offline when it was ended.
+        let offline = !removed.leaving && !hub.here(&removed.user);
         if offline {
             keys_offline(&mut hub.keys, &removed.user, Instant::now());
             drop(hub);
@@ -653,7 +740,7 @@ impl App {
             return key.clone();
         }
         let key = crate::auth::random_hex::<16>();
-        let closed = (!hub.sessions.values().any(|s| s.user == user)).then(Instant::now);
+        let closed = (!hub.here(user)).then(Instant::now);
         hub.keys.insert(
             key.clone(),
             FileKey {
@@ -685,11 +772,15 @@ impl App {
     /// Everyone with a connection right now.
     pub fn online_users(&self) -> HashSet<String> {
         let hub = self.hub();
-        hub.sessions.values().map(|s| s.user.clone()).collect()
+        hub.sessions
+            .values()
+            .filter(|s| !s.leaving)
+            .map(|s| s.user.clone())
+            .collect()
     }
 
     pub fn is_online(&self, user: &str) -> bool {
-        self.hub().sessions.values().any(|s| s.user == user)
+        self.hub().here(user)
     }
 
     /// All members with their live online flag.
@@ -697,7 +788,7 @@ impl App {
         let mut members = self.db.users()?;
         let hub = self.hub();
         for m in &mut members {
-            m.online = hub.sessions.values().any(|s| s.user == m.id);
+            m.online = hub.here(&m.id);
         }
         Ok(members)
     }
@@ -705,7 +796,7 @@ impl App {
     /// For facts about the server as a whole: members, its name, channels.
     pub fn broadcast(&self, msg: &ServerMsg) {
         let frame = frame(msg);
-        for s in self.hub().sessions.values() {
+        for s in self.hub().sessions.values().filter(|s| !s.leaving) {
             s.out.push(frame.clone());
         }
     }
@@ -725,7 +816,7 @@ impl App {
     /// To the sessions of these people; `None`: to everyone.
     pub fn broadcast_to(&self, viewers: &Option<HashSet<String>>, msg: &ServerMsg) {
         let frame = frame(msg);
-        for s in self.hub().sessions.values() {
+        for s in self.hub().sessions.values().filter(|s| !s.leaving) {
             if viewers.as_ref().is_none_or(|v| v.contains(&s.user)) {
                 s.out.push(frame.clone());
             }
@@ -840,18 +931,13 @@ impl App {
         self.tickets.close_user(&self.files, user);
         let mut hub = self.hub();
         hub.keys.retain(|_, k| k.user != user);
-        for s in hub.sessions.values().filter(|s| s.user == user) {
-            if let Some(reason) = &reason {
-                s.out.push(reason.clone());
-            }
-            s.out.close();
-        }
+        hub.end(user, reason.as_ref());
     }
 
     /// For what concerns one person, on all their devices.
     pub fn send_to_user(&self, user: &str, msg: &ServerMsg) {
         let frame = frame(msg);
-        for s in self.hub().sessions.values().filter(|s| s.user == user) {
+        for s in self.hub().sessions.values().filter(|s| s.of(user)) {
             s.out.push(frame.clone());
         }
     }
@@ -862,7 +948,7 @@ impl App {
         self.hub()
             .sessions
             .iter()
-            .filter(|(_, s)| viewers.as_ref().is_none_or(|v| v.contains(&s.user)))
+            .filter(|(_, s)| !s.leaving && viewers.as_ref().is_none_or(|v| v.contains(&s.user)))
             .map(|(id, s)| (*id, s.user.clone()))
             .collect()
     }
@@ -979,11 +1065,6 @@ impl App {
             .collect()
     }
 
-    /// Whether a moderator has muted `user` in voice.
-    pub fn voice_gagged(&self, user: &str) -> bool {
-        self.hub().gagged.contains(user)
-    }
-
     /// Whether nothing `user` sends in voice is passed on: muted by a
     /// moderator, or in a channel that lets them only listen.
     pub fn voice_silenced(&self, user: &str) -> bool {
@@ -1059,6 +1140,7 @@ impl App {
     }
 
     /// `listen_only`: the channel does not let this member speak.
+    /// `by_moderator`: a moderator muted them (as the database says).
     pub fn voice_join(
         &self,
         session: SessionId,
@@ -1066,10 +1148,10 @@ impl App {
         channel: &str,
         offer: String,
         listen_only: bool,
+        by_moderator: bool,
     ) {
-        let (previous, by_moderator, lost) = {
+        let (previous, lost) = {
             let mut hub = self.hub();
-            let by_moderator = hub.gagged.contains(user);
             let gagged = by_moderator || listen_only;
             let tag = self.next_voice.fetch_add(1, Ordering::Relaxed);
             let previous = hub.voice.insert(
@@ -1085,6 +1167,7 @@ impl App {
                     gagged: by_moderator,
                     listen_only,
                     viewers: BTreeSet::new(),
+                    asked: false,
                 },
             );
             // Told to the engine while the lock is held, so that it hears
@@ -1108,19 +1191,40 @@ impl App {
                     gagged: true,
                 });
             }
-            (previous, by_moderator, hub.unwatch_all(user))
+            (previous, hub.unwatch_all(user))
         };
         self.broadcast_states(lost);
-        if let Some(prev) = previous
-            && prev.session != session
-        {
-            // Voice follows the user to the device they joined from last.
-            self.send_to(
-                prev.session,
-                &ServerMsg::VoiceClosed {
-                    reason: "moved".into(),
-                },
-            );
+        // What the others are told changes only if the stay does.
+        let mut same = false;
+        if let Some(prev) = previous {
+            if prev.session != session {
+                // Voice follows the user to the device they joined from last.
+                self.send_to(
+                    prev.session,
+                    &ServerMsg::VoiceClosed {
+                        reason: "moved".into(),
+                    },
+                );
+            }
+            if prev.channel != channel {
+                // Who saw them in the old channel and does not see the new
+                // one is told they left (R07-2); who sees both learns of the
+                // move from the join below.
+                self.tell_moved_out(user, &prev.channel, channel);
+            } else {
+                // The same channel again: a fresh stay is not muted, not
+                // deafened and shares nothing. If the last was the same,
+                // nobody is told anything new (R24-3).
+                same = !prev.muted
+                    && !prev.deafened
+                    && !prev.screen
+                    && prev.gagged == by_moderator
+                    && prev.listen_only == listen_only
+                    && prev.viewers.is_empty();
+            }
+        }
+        if same {
+            return;
         }
         self.broadcast_channel(
             channel,
@@ -1139,15 +1243,40 @@ impl App {
         );
     }
 
-    /// A moderator mutes someone in voice, or lifts it.
+    /// `user` moved from voice channel `old` to `new`: whoever may view
+    /// `old` and not `new` is told that they left.
+    fn tell_moved_out(&self, user: &str, old: &str, new: &str) {
+        let Some(new) = self.audience(new) else {
+            // Everyone sees the new channel.
+            return;
+        };
+        let old = self.audience(old).unwrap_or_else(|| self.online_users());
+        let told: HashSet<String> = old.difference(&new).cloned().collect();
+        if told.is_empty() {
+            return;
+        }
+        self.broadcast_to(
+            &Some(told),
+            &ServerMsg::VoiceState {
+                state: VoiceState {
+                    user: user.to_owned(),
+                    channel: None,
+                    muted: false,
+                    deafened: false,
+                    screen: false,
+                    gagged: false,
+                    listen_only: false,
+                    viewers: Vec::new(),
+                },
+            },
+        );
+    }
+
+    /// A moderator muted someone in voice, or lifted it; the database
+    /// keeps it. This brings a stay in voice in line.
     pub fn voice_gag(&self, user: &str, on: bool) {
         let state = {
             let mut hub = self.hub();
-            if on {
-                hub.gagged.insert(user.to_owned());
-            } else {
-                hub.gagged.remove(user);
-            }
             hub.voice.get_mut(user).map(|p| {
                 p.gagged = on;
                 // Nothing of theirs is passed on from here, their screen
@@ -1243,8 +1372,11 @@ impl App {
             p.deafened = deafened;
             p.state(user)
         };
-        self.voice
-            .send(voice::Cmd::SetDeafened { session, deafened });
+        self.voice.send(voice::Cmd::SetDeafened {
+            session,
+            deafened,
+            muted,
+        });
         if let Some(channel) = &state.channel {
             self.broadcast_channel(
                 channel,
@@ -1267,19 +1399,23 @@ impl App {
             if !share && !p.screen {
                 return true;
             }
+            // A share that starts again (another codec) keeps who watches,
+            // and looks the same to everyone: they are not told again.
+            let changed = p.screen != share;
             p.screen = share;
-            // Not on a start: a share that starts again (another codec) keeps who watches.
             if !share {
                 p.viewers.clear();
             }
-            p.state(user)
+            changed.then(|| p.state(user))
         };
         self.voice.send(if share {
             voice::Cmd::ScreenStart { session, audio }
         } else {
             voice::Cmd::ScreenStop { session }
         });
-        if let Some(channel) = &state.channel {
+        if let Some(state) = &state
+            && let Some(channel) = &state.channel
+        {
             self.broadcast_channel(
                 channel,
                 &ServerMsg::VoiceState {
@@ -1305,11 +1441,18 @@ impl App {
         true
     }
 
+    /// The client's answer to the engine's latest offer. Passed on only if
+    /// an offer waits for one (R04-5), and while the engine is not too far
+    /// behind with what it was handed.
     pub fn voice_answer(&self, session: SessionId, sdp: String) {
-        let in_voice = self.hub().voice.values().any(|p| p.session == session);
-        if in_voice {
+        if self.hub().answer(session) && self.voice.has_room(sdp.len()) {
             self.voice.send(voice::Cmd::Answer { session, sdp });
         }
+    }
+
+    /// Whether the voice engine takes an offer of `bytes` now.
+    pub fn voice_room(&self, bytes: usize) -> bool {
+        self.voice.has_room(bytes)
     }
 
     /// Kicks everyone out of a voice channel that is being deleted.
@@ -1365,6 +1508,9 @@ impl App {
                 screen,
                 ..
             } => {
+                if let Some(p) = self.hub().voice.values_mut().find(|p| p.session == session) {
+                    p.asked = true;
+                }
                 let screen = screen.map(|(video, audio)| ScreenSlots { video, audio });
                 self.send_to(session, &ServerMsg::VoiceOffer { sdp, screen });
             }
@@ -1481,7 +1627,7 @@ impl App {
 
     /// After access lists, groups, roles or channels changed: whoever sits
     /// at a table of a channel they may no longer see, or that is gone, is
-    /// taken off it.
+    /// taken off it. So is whoever is timed out (fix-05, R19-2).
     pub fn tables_reconcile(&self) {
         let seats = self.tables().all_seats();
         let mut gone: HashSet<(String, String)> = HashSet::new();
@@ -1491,9 +1637,9 @@ impl App {
                 .entry(user.clone())
                 .or_insert_with(|| self.db.user(&user).ok().flatten());
             let may = self.db.channel_exists(&channel).unwrap_or(false)
-                && member
-                    .as_ref()
-                    .is_some_and(|m| self.allowed(m, Perm::View, &channel));
+                && member.as_ref().is_some_and(|m| {
+                    m.muted_until.is_none() && self.allowed(m, Perm::View, &channel)
+                });
             if !may {
                 gone.insert((id, user));
             }
@@ -1518,6 +1664,120 @@ impl App {
         });
     }
 
+    // ----------------------------------------------------------- cases
+
+    pub fn cases_on(&self) -> bool {
+        self.cases_on.load(Ordering::Relaxed)
+    }
+
+    /// Cases were switched on or off (the setting is already written).
+    /// Everyone is told what the server can do now. What people hold and
+    /// wear stays as it is.
+    pub fn cases_switched(&self, on: bool) {
+        self.cases_on.store(on, Ordering::Relaxed);
+        self.broadcast(&ServerMsg::Server {
+            server: self.server_info(),
+        });
+    }
+
+    /// The group whose members earn cases, if the owner named one and it
+    /// is still there.
+    pub fn cases_group(&self) -> Result<Option<String>> {
+        let Some(group) = self.db.meta(crate::cases::GROUP_SETTING)? else {
+            return Ok(None);
+        };
+        let there = self.db.groups()?.iter().any(|g| g.id == group);
+        Ok(there.then_some(group))
+    }
+
+    /// Whose time in voice counts towards a case right now: cases are on,
+    /// the member is in the group that earns them, and in a voice channel
+    /// in the company [`crate::cases::counting`] asks for. All of it as
+    /// the database and the server's own list of who is in voice say it
+    /// now; a client says nothing about it.
+    fn cases_counting(&self) -> HashSet<String> {
+        if !self.cases_on() {
+            return HashSet::new();
+        }
+        // One entry per member: a member is in one voice channel at most,
+        // from however many connections they are here.
+        let voice: Vec<(String, String)> = self
+            .hub()
+            .voice
+            .iter()
+            .map(|(user, p)| (user.clone(), p.channel.clone()))
+            .collect();
+        let mut counting =
+            crate::cases::counting(voice.iter().map(|(u, c)| (u.as_str(), c.as_str())));
+        counting.retain(|user| {
+            self.db
+                .user(user)
+                .ok()
+                .flatten()
+                .is_some_and(|m| m.role >= Role::Regular)
+        });
+        counting
+    }
+
+    /// One look at who is in voice: `elapsed` since the last look is
+    /// counted for whoever was counting then and still is, on the UTC day
+    /// of `now_ms`. Whoever that gives a case is told, and nobody else.
+    ///
+    /// Called in turn with the requests ([`App::turn`]), every
+    /// [`crate::cases::TICK`] by the server itself. Time is an argument so
+    /// that a test can let half an hour pass; nothing a client or an
+    /// operator can reach calls this.
+    pub fn cases_tick(&self, elapsed: Duration, now_ms: i64) {
+        let now = self.cases_counting();
+        let counted = self
+            .case_counter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .step(now);
+        let add = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
+        if add == 0 {
+            return;
+        }
+        let day = now_ms.div_euclid(86_400_000);
+        for user in counted {
+            match self.db.count_case_time(&user, day, add) {
+                Ok(0) => {}
+                Ok(gained) => self.tell_cases(&user, day, CaseChange::Gained(gained, "time")),
+                Err(e) => tracing::error!("counting time in voice: {e:#}"),
+            }
+        }
+    }
+
+    /// Tells `user`, on all their devices and nobody else, what changed
+    /// in what they have of cases. The frame is small whatever they hold:
+    /// the items themselves travel in `ready` only.
+    pub fn tell_cases(&self, user: &str, day: i64, change: CaseChange) {
+        let cases = match self.db.case_counts(user, day) {
+            Ok(cases) => cases,
+            Err(e) => {
+                tracing::error!("reading the cases of a member: {e:#}");
+                return;
+            }
+        };
+        let (mut add, mut drop, mut gained, mut by) = (None, None, None, None);
+        match change {
+            CaseChange::Worn => {}
+            CaseChange::Gained(n, from) => (gained, by) = (Some(n), Some(from)),
+            CaseChange::Add(item) => add = Some(item),
+            CaseChange::Drop(id) => drop = Some(id),
+        }
+        self.send_to_user(
+            user,
+            &ServerMsg::Cases {
+                cases,
+                add,
+                drop,
+                gained,
+                by,
+            },
+        );
+    }
+
     pub fn shutdown(&self) {
         for s in self.hub().sessions.values() {
             let _ = s.out.tx.send(Out::Close);
@@ -1528,6 +1788,41 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // fix-03: voice. R04-5: only an answer to an offer the engine made goes
+    // on to it; one nobody asked for, or a second one, does not.
+    #[test]
+    fn only_an_answer_that_was_asked_for_goes_on() {
+        let mut hub = Hub {
+            name: String::new(),
+            sessions: HashMap::new(),
+            voice: HashMap::from([(
+                "a".to_owned(),
+                VoicePresence {
+                    since: 0,
+                    tag: 0,
+                    session: 1,
+                    channel: "x".into(),
+                    muted: false,
+                    deafened: false,
+                    screen: false,
+                    gagged: false,
+                    listen_only: false,
+                    viewers: BTreeSet::new(),
+                    asked: false,
+                },
+            )]),
+            member_invites: false,
+            icon: None,
+            keys: HashMap::new(),
+        };
+        assert!(!hub.answer(1));
+        hub.voice.get_mut("a").unwrap().asked = true;
+        // Not someone else's, and once.
+        assert!(!hub.answer(2));
+        assert!(hub.answer(1));
+        assert!(!hub.answer(1));
+    }
 
     #[test]
     fn viewers_of_a_screen_are_those_who_asked_and_are_still_there() {
@@ -1542,6 +1837,7 @@ mod tests {
             gagged: false,
             listen_only: false,
             viewers: BTreeSet::new(),
+            asked: false,
         };
         let mut hub = Hub {
             name: String::new(),
@@ -1551,7 +1847,6 @@ mod tests {
                 ("b".to_owned(), presence(2, "x", false)),
                 ("c".to_owned(), presence(3, "y", false)),
             ]),
-            gagged: HashSet::new(),
             member_invites: false,
             icon: None,
             keys: HashMap::new(),
@@ -1571,6 +1866,43 @@ mod tests {
         assert_eq!(lost.len(), 1);
         assert!(lost[0].viewers.is_empty());
         assert!(hub.unwatch_all("b").is_empty());
+    }
+
+    /// Someone who left or was removed keeps their connections for as long
+    /// as it takes to write what was queued for them. If those counted as
+    /// their being here, whoever came back through an invite in that time
+    /// would be a member again without anyone being told.
+    #[test]
+    fn a_connection_that_is_being_ended_is_nobodys_being_here() {
+        let session = |user: &str| Session {
+            user: user.into(),
+            out: Outbox::new().0,
+            ip: None,
+            since: 0,
+            active_at: 0,
+            leaving: false,
+        };
+        let mut hub = Hub {
+            name: String::new(),
+            sessions: HashMap::from([(1, session("u")), (2, session("u")), (3, session("v"))]),
+            voice: HashMap::new(),
+            member_invites: false,
+            icon: None,
+            keys: HashMap::new(),
+        };
+        assert!(hub.here("u") && hub.here("v"));
+        hub.end("u", None);
+        assert!(!hub.here("u"), "still here after being removed");
+        assert!(hub.here("v"));
+        // Still in their places until written out, so they count against
+        // how many connections one person may have.
+        assert_eq!(hub.sessions.values().filter(|s| s.user == "u").count(), 2);
+        // Coming back is being here anew, and ending them again leaves the
+        // new connection's fate to itself.
+        hub.sessions.insert(4, session("u"));
+        assert!(hub.here("u"));
+        hub.end("u", None);
+        assert!(!hub.here("u"));
     }
 
     #[test]

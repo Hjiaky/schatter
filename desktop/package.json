@@ -1,6 +1,6 @@
 {
   "name": "schatter-desktop",
-  "version": "0.1.6",
+  "version": "0.1.13",
   "private": true,
   "main": "main.js",
   "desktopName": "schatter-desktop.desktop",
@@ -11,7 +11,7 @@
     "dist": "node build.mjs"
   },
   "devDependencies": {
-    "electron": "^44.0.0",
+    "electron": "^44.11.6",
     "electron-builder": "^26.18.0"
   },
   "build": {
@@ -20,6 +20,7 @@
     "files": [
       "main.js",
       "preload.js",
+      "update.js",
       "icons/*.png",
       "client/**"
     ],
@@ -33,6 +34,17 @@
       "artifactName": "Schatter-${version}-setup.${ext}"
     },
     "publish": null,
-    "icon": "icons/app.png"
+    "icon": "icons/app.png",
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "onlyLoadAppFromAsar": true,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "grantFileProtocolExtraPrivileges": false
+    }
+  },
+  "overrides": {
+    "tar": "^8.0.5"
   }
 }

@@ -16,6 +16,7 @@ const de: Record<keyof typeof en, string> = {
   'sidebar.confirm.deleteTitle': '{name} löschen?',
   'sidebar.confirm.deleteTextBody': 'Der Kanal und alle seine Nachrichten werden für alle entfernt.',
   'sidebar.confirm.deleteVoiceBody': 'Alle im Kanal werden getrennt.',
+  'sidebar.confirm.deleteVoiceTextBody': 'Alle im Kanal werden getrennt, und alle seine Nachrichten werden für alle entfernt.',
   'sidebar.confirm.leaveTitle': '{name} verlassen?',
   'sidebar.confirm.leaveBody': 'Du bist dann kein Mitglied mehr und brauchst eine Einladung, um zurückzukommen. Deine Nachrichten bleiben mit deinem Namen erhalten.',
   'sidebar.confirm.leave': 'Verlassen',
@@ -25,7 +26,11 @@ const de: Record<keyof typeof en, string> = {
   // Sections and channels.
   'sidebar.section.directMessages': 'Direktnachrichten',
   'sidebar.section.archived': 'Archiviert',
-  'sidebar.dm.none': 'Noch keine Direktnachrichten. Öffne eine über das Menü eines Mitglieds.',
+  'sidebar.dm.none': 'Noch keine Direktnachrichten. Beginne eine mit dem Plus oben.',
+  'sidebar.dm.new': 'Neue Direktnachricht',
+  'sidebar.dm.search': 'Mitglied suchen',
+  'sidebar.dm.nobody': 'Niemand gefunden.',
+  'sidebar.channel.joinHint': 'Klick öffnet den Chat, Doppelklick tritt bei',
   'sidebar.dm.pick': 'Wähle links eine Unterhaltung.',
   'sidebar.section.archivedDms': 'Archivierte Direktnachrichten',
   'sidebar.dm.archive': 'Unterhaltung mit {name} archivieren',
@@ -38,6 +43,7 @@ const de: Record<keyof typeof en, string> = {
   'sidebar.section.voiceChannels': 'Sprachkanäle',
   'sidebar.channel.newText': 'Neuer Textkanal',
   'sidebar.channel.newVoice': 'Neuer Sprachkanal',
+  'sidebar.channel.chat': 'Nachrichten von {name}',
   'sidebar.channel.files': 'Dateien von {name}',
   'sidebar.channel.settings': 'Einstellungen von {name}',
   'sidebar.channel.delete': '{name} löschen',
@@ -50,7 +56,6 @@ const de: Record<keyof typeof en, string> = {
   'sidebar.banner.hide': 'Serverbild ausblenden',
 
   // People in a voice channel.
-  'sidebar.occupant.adjustVolume': 'Lautstärke anpassen',
   'sidebar.occupant.mutedByModerator': 'Von einem Moderator stummgeschaltet',
   'sidebar.occupant.listenOnly': 'Darf hier nicht sprechen',
   'sidebar.occupant.deafened': 'Ton ausgeschaltet',
@@ -113,10 +118,20 @@ const de: Record<keyof typeof en, string> = {
 
   // The app's own notices, at the top of the window.
   'sidebar.app.desktopNotice': 'Version {version} der App ist auf {server} verfügbar. <link>Herunterladen</link>',
+  'sidebar.app.updateOffer': 'Version {version} der App ist auf {server} verfügbar.',
+  'sidebar.app.update': 'Aktualisieren',
+  'sidebar.app.updateLoading': 'Version {version} wird von {server} geladen: {part} %',
+  'sidebar.app.updateLoaded': 'Version {version} ist geladen. Die App jetzt neu starten, um sie zu installieren? Ein laufendes Gespräch endet.',
+  'sidebar.app.restart': 'Jetzt neu starten',
+  'sidebar.app.updateFailed': 'Version {version} von {server} konnte nicht installiert werden. <link>Selbst herunterladen</link>',
   'sidebar.app.updateReady': 'Auf diesem Server liegt eine neue Version von Schatter bereit.',
   'sidebar.app.reload': 'Neu laden',
   'sidebar.app.later': 'Später',
   'sidebar.app.closePanel': 'Leiste schließen',
+
+  'sidebar.user.collection': 'Deine Sammlung',
+  'sidebar.user.collectionWaiting_one': 'Deine Sammlung: {count} Kiste zu öffnen',
+  'sidebar.user.collectionWaiting_other': 'Deine Sammlung: {count} Kisten zu öffnen',
 };
 
 export default de;

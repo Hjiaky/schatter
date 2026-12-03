@@ -1,6 +1,9 @@
 //! Voice through the core, against a real server: two clients in a channel
 //! with real Opus, a screen share, leaving, coming back and being removed.
 
+// Tests may end on what they did not expect; the code they test may not.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 mod common;
 
 use std::collections::HashMap;
@@ -366,11 +369,15 @@ async fn a_pause_arrives_as_a_pause() {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     // Ten frames, then as if 50 frames (one second) were not sent, then ten more.
-    while times.len() < 20 {
+    // Until the last of them is here, not until twenty are: the server may
+    // still be setting up the way to Mo when the first one or two are sent,
+    // and those then never arrive.
+    let last = 69 * FRAME as u64;
+    while times.last() != Some(&last) {
         assert!(
             tokio::time::Instant::now() < deadline,
-            "only {} frames arrived",
-            times.len()
+            "the last frame did not arrive; these did: {:?}",
+            times.iter().map(|t| t / FRAME as u64).collect::<Vec<_>>()
         );
         tokio::select! {
             Some(Event::Frame(frame)) = owner.session.next() => { olivia.signal(&frame); }

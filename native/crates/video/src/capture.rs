@@ -62,6 +62,19 @@ pub fn targets() -> Vec<Target> {
     known.0.clone()
 }
 
+/// The target of `key` among `there`: `screen` (or nothing chosen) is the
+/// whole screen; anything else must be there, or it is an error, never the
+/// whole screen in its place.
+pub fn choose(there: Vec<Target>, key: &str) -> Result<Target, String> {
+    if key.is_empty() || key == "screen" {
+        return Ok(Target::Screen);
+    }
+    there
+        .into_iter()
+        .find(|t| t.key() == key)
+        .ok_or_else(|| "what was chosen to share is not there".into())
+}
+
 fn look() -> Result<Vec<Target>, String> {
     // Under Wayland the desktop asks: X11 sees only what runs on XWayland.
     if crate::wayland::is_wayland() {
@@ -206,9 +219,11 @@ impl Capturer {
         Ok(capturer)
     }
 
-    /// From now on reads `target` (its key, as [`Target::key`] makes it;
-    /// what is not there is the whole screen), with the pointer or not.
-    pub fn aim(&mut self, target: &str, pointer: bool) {
+    /// From now on reads `target` (its key, as [`Target::key`] makes it),
+    /// with the pointer or not. What is not there fails: it is never the
+    /// whole screen in its place.
+    pub fn aim(&mut self, target: &str, pointer: bool) -> Result<(), String> {
+        self.target = choose(targets(), target)?;
         self.pointer = pointer
             && self
                 .connection
@@ -216,10 +231,7 @@ impl Capturer {
                 .ok()
                 .and_then(|c| c.reply().ok())
                 .is_some();
-        self.target = targets()
-            .into_iter()
-            .find(|t| t.key() == target)
-            .unwrap_or(Target::Screen);
+        Ok(())
     }
 
     /// The size of the screen as of the last [`Capturer::grab`] (or of
@@ -382,5 +394,28 @@ impl Capturer {
             height: self.height,
             bgra,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // fix-09: R13-2, a target that is not there is never the whole screen.
+    #[test]
+    fn what_is_not_there_is_not_the_whole_screen() {
+        let there = vec![
+            Target::Screen,
+            Target::Window {
+                id: 7,
+                title: "notes".into(),
+            },
+        ];
+        assert_eq!(choose(there.clone(), "screen"), Ok(Target::Screen));
+        assert_eq!(choose(there.clone(), ""), Ok(Target::Screen));
+        assert_eq!(choose(there.clone(), "window:7"), Ok(there[1].clone()));
+        for gone in ["window:999", "monitor:2", "portal", "nonsense"] {
+            assert!(choose(there.clone(), gone).is_err(), "{gone}");
+        }
     }
 }

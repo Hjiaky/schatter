@@ -17,7 +17,17 @@ interface Ring {
   decay: number;
 }
 
-const KIND_NUMBER: Record<SoundKind, number> = { ball: 1, cushion: 2, pocket: 3, cue: 4 };
+const KIND_NUMBER: Record<SoundKind, number> = {
+  ball: 1,
+  cushion: 2,
+  pocket: 3,
+  cue: 4,
+  cascade: 5,
+  'fuse-chime': 6,
+  'heavy-blast': 7,
+  'drone-motor': 8,
+  flyover: 9,
+};
 
 /** A small fixed generator: the same sounds on every run. From -1 to 1. */
 function noise(seed: number): () => number {
@@ -101,6 +111,49 @@ export function make(kind: SoundKind, v: number): Float32Array {
         const start = Math.floor(at * RATE);
         for (let i = 0; i < knock.length && start + i < out.length; i++) out[start + i] += knock[i];
       }
+      return out;
+    }
+    case 'cascade': {
+      const out = rings(0.26, pitch, [
+        { hz: 190, amp: 0.30, decay: 0.034 },
+        { hz: 810, amp: 0.18, decay: 0.017 },
+      ]);
+      for (const [at, gain] of [[0, 1], [2500, 0.75], [5100, 0.6]]) {
+        burst(out.subarray(at), next, 0.34 * gain, 0.013, 0.85);
+      }
+      return out;
+    }
+    case 'fuse-chime':
+      return rings(0.29, pitch, [
+        { hz: 523.25, amp: 0.25, decay: 0.051 },
+        { hz: 659.25, amp: 0.18, decay: 0.047 },
+        { hz: 783.99, amp: 0.13, decay: 0.042 },
+      ]);
+    case 'drone-motor': {
+      const out = rings(0.24, pitch, [
+        { hz: 168, amp: 0.30, decay: 0.058 },
+        { hz: 501, amp: 0.17, decay: 0.038 },
+        { hz: 841, amp: 0.12, decay: 0.032 },
+      ]);
+      for (let i = 0; i < out.length; i++) out[i] *= 0.75 + 0.25 * Math.cos(i * 2 * Math.PI * 46 / RATE);
+      return out;
+    }
+    case 'flyover': {
+      const out = new Float32Array(Math.floor(RATE * 0.30));
+      for (let i = 0; i < out.length; i++) {
+        const t = i / RATE;
+        const envelope = Math.min(t / 0.035, 1) * Math.exp(-t / 0.060);
+        out[i] = 0.48 * envelope * Math.sin(2 * Math.PI * pitch * t * (690 - 760 * t));
+      }
+      burst(out, next, 0.19, 0.042, 0.31);
+      return out;
+    }
+    case 'heavy-blast': {
+      const out = rings(0.30, pitch, [
+        { hz: 54, amp: 0.47, decay: 0.069 },
+        { hz: 118, amp: 0.18, decay: 0.049 },
+      ]);
+      burst(out, next, 0.40, 0.038, 0.27);
       return out;
     }
     case 'cue': {

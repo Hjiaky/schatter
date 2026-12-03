@@ -54,6 +54,7 @@ const de: Record<keyof typeof en, string> = {
   'dialogs.notify.all': 'Jede Nachricht',
   'dialogs.notify.mentions': 'Nur wenn ich erwähnt werde',
   'dialogs.notify.none': 'Nichts',
+  'dialogs.notify.voiceChannel': 'Sprachkanal {name}',
   'dialogs.notify.sameAsServer': 'Wie beim Server',
   'dialogs.notify.dmOpen': 'Mitglieder dürfen mir eine Direktnachricht schreiben',
 
@@ -142,7 +143,8 @@ const de: Record<keyof typeof en, string> = {
   'dialogs.audit.roleOwner': 'hat den Server an {name} übergeben',
   'dialogs.audit.roleAdmin': 'hat {name} zum Admin gemacht',
   'dialogs.audit.roleMod': 'hat {name} zum Moderator gemacht',
-  'dialogs.audit.roleMember': 'hat {name} wieder zum einfachen Mitglied gemacht',
+  'dialogs.audit.roleRegular': 'hat {name} zum Mitglied gemacht',
+  'dialogs.audit.roleMember': 'hat {name} zum Gast gemacht',
   'dialogs.audit.roleOther': 'hat die Rolle von {name} geändert',
   'dialogs.audit.timeout': 'hat {name} bis {date} eine Auszeit gegeben',
   'dialogs.audit.timeoutReason': 'hat {name} bis {date} eine Auszeit gegeben — {reason}',
@@ -192,11 +194,25 @@ const de: Record<keyof typeof en, string> = {
   'dialogs.audit.serverChange': 'hat die Servereinstellungen geändert',
   'dialogs.audit.tablesOn': 'hat Tische für Spiele eingeschaltet',
   'dialogs.audit.tablesOff': 'hat Tische für Spiele ausgeschaltet',
+  'dialogs.audit.casesOn': 'hat Kisten eingeschaltet',
+  'dialogs.audit.casesOff': 'hat Kisten ausgeschaltet',
+  'dialogs.audit.casesChange': 'hat die Einstellungen für Kisten geändert',
+  'dialogs.audit.casesGroup': 'lässt die Gruppe {group} Kisten verdienen',
+  'dialogs.audit.casesGroupGone': 'lässt eine Gruppe Kisten verdienen, die es nicht mehr gibt',
+  'dialogs.audit.casesGroupNone': 'lässt keine Gruppe mehr Kisten verdienen',
+  'dialogs.audit.caseGift': 'hat {name} Kisten geschenkt: {n}',
   'dialogs.audit.fileMove': 'hat die Datei {from} nach {to} verschoben',
   'dialogs.audit.fileDelete': 'hat die Datei {name} gelöscht',
   'dialogs.audit.messageDelete': 'hat eine Nachricht von {name} gelöscht',
   'dialogs.audit.messageDeleteSomeone': 'hat eine Nachricht von jemandem gelöscht',
   'dialogs.audit.unknown': 'hat etwas getan, das diese Version von Schatter nicht kennt',
+
+  // Kisten, in den Servereinstellungen.
+  'dialogs.serverSettings.cases': 'Kisten',
+  'dialogs.serverSettings.casesNote':
+    'Mitglieder (und alle darüber) verdienen Kisten durch Zeit im Sprachkanal, öffnen sie und tragen auf ihrer Karte, was sie darin finden. Ausgeschaltet wird nichts verdient, geöffnet oder geschenkt; was jemand hat und trägt, bleibt.',
+  'dialogs.serverSettings.casesGive': 'Einem Mitglied Kisten schenken',
+  'dialogs.giftCases.title': '{name} Kisten schenken',
 };
 
 export default de;

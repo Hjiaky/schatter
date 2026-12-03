@@ -143,6 +143,9 @@ pub struct Server {
     /// The channel looked at.
     pub selected: Option<String>,
     pub drafts: HashMap<String, String>,
+    /// Who was picked to mention in what is written here, by the name that
+    /// was put in the line: a name alone may be anyone's (`chat::mentioned`).
+    pub mention_picks: Vec<(String, String)>,
     pub pending: Vec<Pending>,
     /// Messages replied to that are not in a log, by id: `None` while
     /// asked for, `Some(None)` when gone.
@@ -160,6 +163,9 @@ pub struct Server {
     pub marked: Option<(String, Instant)>,
     /// Ephemeral messages, in the order they came.
     pub ephemeral: Vec<EphItem>,
+    /// Those that came, while a server could still hand them out again:
+    /// one that ran out or was put away is not shown a second time.
+    pub eph_seen: schatter_core::ephemeral::Seen,
     /// Ephemeral messages that came while another channel was looked at.
     pub eph_unseen: HashMap<String, u32>,
     /// Pokes that came and are not dismissed, newest last, at most
@@ -194,10 +200,7 @@ pub fn poke_line(text: &str) -> Option<String> {
         .chars()
         .take(schatter_core::wire::MAX_POKE_TEXT)
         .collect();
-    let bad = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
-    };
+    let bad = |c: char| c.is_control() || crate::fetch::turns(c);
     (!line.chars().any(bad)).then_some(line)
 }
 
@@ -232,6 +235,7 @@ impl Server {
             storage: None,
             selected: None,
             drafts: HashMap::new(),
+            mention_picks: Vec::new(),
             pending: Vec::new(),
             previews: HashMap::new(),
             asked_previews: HashSet::new(),
@@ -241,6 +245,7 @@ impl Server {
             acting: HashMap::new(),
             marked: None,
             ephemeral: Vec::new(),
+            eph_seen: schatter_core::ephemeral::Seen::new(),
             eph_unseen: HashMap::new(),
             pokes: Vec::new(),
             pokes_seen: HashSet::new(),
@@ -392,7 +397,16 @@ fn total(counts: impl Iterator<Item = u32>) -> u32 {
 enum Pic {
     Loading,
     Ready(fetch::Picture),
-    Missing,
+    /// None came, since then: asked for again after [`MISSING_FOR`]
+    /// (R15-9), not given up on for good.
+    Missing(Instant),
+    /// A thumbnail that had to go because the pictures together were too
+    /// large. It is not fetched again while the pictures kept are more
+    /// than half of what may be kept: a log with more thumbnails than fit
+    /// would otherwise fetch them in a circle, each making the next go.
+    /// Once that much room is free again (the log changed, others were
+    /// let go by their number) it is fetched like one never seen.
+    NoRoom,
 }
 
 /// The pictures the window has, and the order they were last drawn in.
@@ -402,14 +416,126 @@ struct Pictures {
     used: VecDeque<Wanted>,
 }
 
+/// What a picture takes while it is kept: four bytes a pixel.
+fn picture_bytes(p: &fetch::Picture) -> u64 {
+    u64::from(p.width) * u64::from(p.height) * 4
+}
+
+impl Pictures {
+    /// The picture `wanted`, if it is here, and whether it has to be
+    /// fetched. It is the one drawn last from now on.
+    fn want(&mut self, wanted: &Wanted) -> (Option<Pixels>, bool) {
+        if let Some(at) = self.used.iter().position(|w| w == wanted) {
+            self.used.remove(at);
+        }
+        self.used.push_back(wanted.clone());
+        match self.known.get(wanted) {
+            Some(Pic::Ready(p)) => (Some(p.pixels.clone()), false),
+            Some(Pic::NoRoom) if self.bytes() <= MAX_PICTURE_BYTES / 2 => {
+                self.known.insert(wanted.clone(), Pic::Loading);
+                (None, true)
+            }
+            Some(Pic::Missing(at)) if at.elapsed() >= MISSING_FOR => {
+                self.known.insert(wanted.clone(), Pic::Loading);
+                (None, true)
+            }
+            Some(Pic::Loading | Pic::Missing(_) | Pic::NoRoom) => (None, false),
+            None => {
+                while self.known.len() >= MAX_PICTURES {
+                    let Some(oldest) = self.used.pop_front() else {
+                        break;
+                    };
+                    self.known.remove(&oldest);
+                }
+                self.known.insert(wanted.clone(), Pic::Loading);
+                (None, true)
+            }
+        }
+    }
+
+    /// How large the pictures kept are together.
+    fn bytes(&self) -> u64 {
+        self.known
+            .values()
+            .map(|pic| match pic {
+                Pic::Ready(p) => picture_bytes(p),
+                _ => 0,
+            })
+            .sum()
+    }
+
+    /// A picture that was asked for came, or did not. A count alone is no
+    /// end to what they take: a server's thumbnails may be 960 pixels a
+    /// side, and 400 of them 1.5 GB. So when the pictures together are
+    /// more than [`MAX_PICTURE_BYTES`], others go, the one drawn longest
+    /// ago first: first the whole pictures someone looked at, which are
+    /// fetched anew when they are opened again (a person's doing, one at a
+    /// time); then thumbnails, which are remembered as gone
+    /// ([`Pic::NoRoom`]). Faces stay: they are small (160 pixels a side)
+    /// and the count ends them.
+    fn arrived(&mut self, wanted: &Wanted, picture: Option<fetch::Picture>) {
+        // Only one still wanted: what made room meanwhile is in no order
+        // to go by, and would stay for good.
+        let Some(slot) = self.known.get_mut(wanted) else {
+            return;
+        };
+        *slot = match picture {
+            Some(p) => Pic::Ready(p),
+            None => Pic::Missing(Instant::now()),
+        };
+        let mut over = self.bytes().saturating_sub(MAX_PICTURE_BYTES);
+        if over == 0 {
+            return;
+        }
+        let oldest_first: Vec<Wanted> = self.used.iter().cloned().collect();
+        for whole in [true, false] {
+            for other in &oldest_first {
+                if over == 0 {
+                    return;
+                }
+                let kind = match other {
+                    Wanted::Original { .. } => whole,
+                    Wanted::Thumb { .. } => !whole,
+                    Wanted::Avatar { .. } => false,
+                };
+                let Some(Pic::Ready(p)) = self.known.get(other) else {
+                    continue;
+                };
+                if !kind || other == wanted {
+                    continue;
+                }
+                over = over.saturating_sub(picture_bytes(p));
+                if whole {
+                    self.known.remove(other);
+                    self.used.retain(|w| w != other);
+                } else {
+                    self.known.insert(other.clone(), Pic::NoRoom);
+                }
+            }
+        }
+        // Nothing else could go, so this one does.
+        if over > 0 {
+            self.known.insert(wanted.clone(), Pic::NoRoom);
+        }
+    }
+}
+
 /// Screens watched at once: as many as there are decoders.
 pub const MAX_WATCHED: usize = 4;
 
 /// Pictures kept at once. Beyond that the one not drawn longest goes.
 const MAX_PICTURES: usize = 400;
 
+/// How large the pictures kept may be together, decoded (see
+/// [`Pictures::arrived`]).
+const MAX_PICTURE_BYTES: u64 = 256 << 20;
+
 /// Updates of the network thread handed to the window in one go.
 const HANDED_OVER: usize = 64;
+/// A picture that did not come is asked for again after this long: a
+/// server that was busy, or a file still going up, does not leave a hole
+/// for as long as the program runs.
+const MISSING_FOR: Duration = Duration::from_secs(60);
 
 /// Quoted messages kept for a server that are in no log. Beyond that a
 /// quote is shown without its message.
@@ -544,6 +670,9 @@ pub struct Client {
     mention: Option<chat::Mention>,
     revealed: HashSet<String>,
     expanded: HashSet<String>,
+    /// The messages of the rows as parsed, kept from one rebuild to the
+    /// next (`chat::Parsed`).
+    parsed: RefCell<chat::Parsed>,
 
     /// Asked for while drawing, which may not change the window's state:
     /// hence the cell.
@@ -555,6 +684,9 @@ pub struct Client {
     gate: schatter_gate::Settings,
     talk_held: bool,
     want_share: bool,
+    /// The window chosen to share, for this run only: a window's id names
+    /// another window once its program has started again.
+    share_window: Option<String>,
     levels: HashMap<String, f32>,
     /// Who is in the voice channel this client is in, and whose screen is
     /// shared there, as last seen: to play a tone for what changes.
@@ -627,6 +759,11 @@ pub struct Client {
     game_sound: bool,
     /// Whether the game's panel has the keys (it says so itself).
     pub game_keys: bool,
+    /// The game picked in the Games menu (`play::GAMES`), how many each
+    /// was last set to be played by, and the keys the game was told are down.
+    game_pick: &'static str,
+    game_seats: HashMap<&'static str, u32>,
+    game_held: Vec<i32>,
 }
 
 impl Client {
@@ -721,6 +858,7 @@ impl Client {
             mention: None,
             revealed: HashSet::new(),
             expanded: HashSet::new(),
+            parsed: RefCell::default(),
             pictures: RefCell::default(),
             voice: VoiceStatus::default(),
             muted: false,
@@ -728,6 +866,7 @@ impl Client {
             gate: start.gate,
             talk_held: false,
             want_share: false,
+            share_window: None,
             levels: HashMap::new(),
             heard: HashSet::new(),
             watching: Vec::new(),
@@ -750,6 +889,9 @@ impl Client {
             tables: HashMap::new(),
             game_sound: true,
             game_keys: false,
+            game_pick: crate::play::GAMES[0].id,
+            game_seats: HashMap::new(),
+            game_held: Vec::new(),
             screen_muted: Default::default(),
             notes: std::collections::VecDeque::new(),
             next_note: 0,
@@ -1137,14 +1279,16 @@ impl Client {
                 self.rebuild();
             }
             Update::Picture { wanted, picture } => {
-                let pic = match picture {
-                    Some(p) => Pic::Ready(p),
-                    None => Pic::Missing,
-                };
-                // Only one still wanted: what made room meanwhile is in
-                // no order to go by, and would stay for good.
-                if let Some(slot) = self.pictures.get_mut().known.get_mut(&wanted) {
-                    *slot = pic;
+                self.pictures.get_mut().arrived(&wanted, picture);
+            }
+            Update::PictureLater(wanted) => {
+                // Not fetched now (that server's share of the queue was
+                // full): forgotten, and asked for again when it is drawn
+                // next, not left loading for good.
+                let pictures = self.pictures.get_mut();
+                if matches!(pictures.known.get(&wanted), Some(Pic::Loading)) {
+                    pictures.known.remove(&wanted);
+                    pictures.used.retain(|w| w != &wanted);
                 }
             }
             Update::Upload { local, progress } => {
@@ -1396,7 +1540,7 @@ impl Client {
                         _ => false,
                     };
                     if wanted && let Some(state) = &s.state {
-                        let author = state.name_of(&m.author);
+                        let author = shown_name(state, &m.author);
                         let place = match state.channel(&m.channel) {
                             Some(c) => tp(
                                 "core.notify.inChannel",
@@ -1457,6 +1601,13 @@ impl Client {
                 if s.blocked.contains(&e.author) || s.ephemeral.iter().any(|x| x.id == e.id) {
                     return;
                 }
+                // Shown for what is left of its time, counted from when
+                // it was signed, and once.
+                let now = time::now_ms();
+                let left = schatter_core::ephemeral::until(e, now).saturating_sub(now);
+                if left <= 0 || !s.eph_seen.first(e, now) {
+                    return;
+                }
                 // From someone we have no conversation with yet: it is
                 // ours with them if its id says so; else no place of ours.
                 let known = state.channel(&e.channel).is_some()
@@ -1484,7 +1635,7 @@ impl Client {
                     author: e.author.clone(),
                     content: cut(&e.content, markup::MAX_TEXT),
                     at: e.at,
-                    until: Instant::now() + Duration::from_secs(u64::from(e.ttl)),
+                    until: Instant::now() + Duration::from_millis(left.unsigned_abs()),
                     files: files
                         .into_iter()
                         .map(|f| EphFile {
@@ -1513,7 +1664,7 @@ impl Client {
                 };
                 let Some(state) = &s.state else { return };
                 if e.author != me && wanted {
-                    let author = state.name_of(&e.author);
+                    let author = shown_name(state, &e.author);
                     let place = match state.channel(&e.channel) {
                         Some(c) => tp(
                             "core.notify.inChannel",
@@ -1673,7 +1824,7 @@ impl Client {
                     let name = s
                         .state
                         .as_ref()
-                        .map_or_else(String::new, |st| st.name_of(&to));
+                        .map_or_else(String::new, |st| shown_name(st, &to));
                     let reason = if message.is_empty() { code } else { message };
                     self.say_notice(tp(
                         "people.poke.failed",
@@ -1839,6 +1990,43 @@ impl Client {
         }
     }
 
+    /// What a share shows, if it is there to be shown: the window chosen in
+    /// this run, or what the settings keep.
+    fn share_target(&self) -> Option<String> {
+        let there: Vec<String> = schatter_video::capture::targets()
+            .iter()
+            .map(|t| t.key())
+            .collect();
+        share_target_of(
+            self.share_window.as_deref(),
+            &self.prefs.share_target,
+            &there,
+        )
+    }
+
+    /// Starts or stops sharing, as the Share button and Ctrl+S do. What was
+    /// chosen and is not there any more is not shared, nor anything in its
+    /// place: the person is asked to choose again.
+    fn toggle_share(&mut self) {
+        if self.voice.channel.is_none() {
+            return;
+        }
+        if !self.voice.sharing {
+            let Some(target) = self.share_target() else {
+                self.trace(|| "share target gone".into());
+                self.say_notice(t("native.share.gone"));
+                return;
+            };
+            let mut options = self.share_options();
+            options.target = target;
+            self.want_share = true;
+            self.send(Cmd::ShareOptions(options));
+        } else {
+            self.want_share = false;
+        }
+        self.send(Cmd::Share(self.want_share));
+    }
+
     /// How a share is made, as the settings say.
     fn share_options(&self) -> crate::net::ShareOptions {
         let p = &self.prefs;
@@ -1850,7 +2038,10 @@ impl Client {
             _ => (1920, 1080),
         };
         crate::net::ShareOptions {
-            target: p.share_target.clone(),
+            target: self
+                .share_window
+                .clone()
+                .unwrap_or_else(|| p.share_target.clone()),
             pointer: p.share_pointer,
             fps: if motion {
                 p.screen_game_fps
@@ -1942,27 +2133,14 @@ impl Client {
     // ------------------------------------------------------- pictures
 
     /// The picture `wanted`, asked for if it was not.
+    /// When there is no room for it (pictures drawn just now fill it),
+    /// it is not asked for, and is asked for at a later drawing.
     pub fn picture(&self, wanted: Wanted) -> Option<Pixels> {
-        let mut pictures = self.pictures.borrow_mut();
-        if let Some(at) = pictures.used.iter().position(|w| *w == wanted) {
-            pictures.used.remove(at);
+        let (pixels, fetch) = self.pictures.borrow_mut().want(&wanted);
+        if fetch {
+            self.send(Cmd::Fetch(wanted));
         }
-        pictures.used.push_back(wanted.clone());
-        match pictures.known.get(&wanted) {
-            Some(Pic::Ready(p)) => Some(p.pixels.clone()),
-            Some(Pic::Loading | Pic::Missing) => None,
-            None => {
-                while pictures.known.len() >= MAX_PICTURES {
-                    let Some(oldest) = pictures.used.pop_front() else {
-                        break;
-                    };
-                    pictures.known.remove(&oldest);
-                }
-                pictures.known.insert(wanted.clone(), Pic::Loading);
-                self.send(Cmd::Fetch(wanted));
-                None
-            }
-        }
+        pixels
     }
 
     pub fn picture_size(&self, wanted: &Wanted) -> Option<(u32, u32)> {
@@ -1970,6 +2148,14 @@ impl Client {
             Some(Pic::Ready(p)) => Some((p.width, p.height)),
             _ => None,
         }
+    }
+
+    /// Whether `wanted` was asked for and did not come.
+    pub fn picture_failed(&self, wanted: &Wanted) -> bool {
+        matches!(
+            self.pictures.borrow().known.get(wanted),
+            Some(Pic::Missing(_))
+        )
     }
 
     /// The picture of a member of a server, if they have one.
@@ -2274,6 +2460,30 @@ fn touches(frame: &Frame, selected: Option<&str>) -> bool {
 /// At most `max` characters of what a server sent, for showing: the
 /// server's own limits are far below these, and a server that ignores them
 /// does not get to fill the window.
+/// The key of what a share shows: the window chosen in this run, else what
+/// the settings keep, if it is among `there` (the keys of what can be shared
+/// now). The whole screen and the desktop's own choice are always there; a
+/// window kept from an earlier run is not (its id may name another window
+/// now), nor is a monitor that was unplugged.
+fn share_target_of(window: Option<&str>, saved: &str, there: &[String]) -> Option<String> {
+    let key = match window {
+        Some(window) => window,
+        None if saved.starts_with("window:") => return None,
+        None => saved,
+    };
+    if key.is_empty() || key == "screen" || key == "portal" || there.iter().any(|t| t == key) {
+        Some(key.to_string())
+    } else {
+        None
+    }
+}
+
+/// A member's name as the window shows it: a server's, so cut to an end
+/// before anything is laid out of it.
+pub fn shown_name(state: &State, id: &str) -> String {
+    cut(&state.name_of(id), 64)
+}
+
 pub fn cut(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((at, _)) => format!("{}…", &text[..at]),
@@ -2544,20 +2754,14 @@ impl Client {
                         self.trace(|| format!("ephemeral {}", self.eph));
                     }
                 }
-                ('s', true) => {
-                    if self.voice.channel.is_some() {
-                        self.want_share = !self.voice.sharing;
-                        self.send(Cmd::ShareOptions(self.share_options()));
-                        self.send(Cmd::Share(self.want_share));
-                    }
-                }
+                ('s', true) => self.toggle_share(),
                 ('w', true) => self.toggle_watch(None),
                 (',', _) => {
                     let dialog = settings::SettingsDialog::new(self);
                     self.open(Dialog::Settings(dialog), tx);
                 }
-                ('p', true) => self.toggle_pool(tx),
-                ('o', true) => self.invite_pool(tx),
+                ('p', true) => self.toggle_game(tx),
+                ('o', true) => self.invite_game(tx),
                 ('g', true) => self.join_newest_game(),
                 ('k', true) => self.toggle_game_sound(),
                 ('q', false) => tx.quit(),
@@ -2764,6 +2968,59 @@ impl Client {
 mod tests {
     use super::*;
 
+    // fix-09: R15-10, a name from a server is cut before it is shown.
+    #[test]
+    fn a_name_of_any_length_is_shown_cut() {
+        // Longer than is shown, within what the core lets through
+        // (`wire::MAX_NAME`; a longer one never reaches the window).
+        let long = "n".repeat(200);
+        let ready: schatter_core::wire::Ready = serde_json::from_value(serde_json::json!({
+            "me": {"id": "a".repeat(64), "name": "Me", "role": "member"},
+            "server": {"id": "s", "name": "S"},
+            "members": [
+                {"id": "b".repeat(64), "name": long, "role": "member"},
+                {"id": "c".repeat(64), "name": "Ida", "role": "member"},
+            ],
+        }))
+        .unwrap();
+        let state = State::new(ready);
+        // 64 and the mark that it was cut.
+        assert_eq!(shown_name(&state, &"b".repeat(64)).chars().count(), 65);
+        assert_eq!(shown_name(&state, &"c".repeat(64)), "Ida");
+    }
+
+    // fix-09: R13-2, a share target that is gone is asked for again.
+    #[test]
+    fn a_share_target_that_is_gone_is_not_shared_nor_anything_in_its_place() {
+        let there: Vec<String> = ["screen", "monitor:1", "monitor:2", "window:7"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let one: Vec<String> = vec!["screen".into()];
+        assert_eq!(
+            share_target_of(None, "screen", &one).as_deref(),
+            Some("screen")
+        );
+        assert_eq!(
+            share_target_of(None, "portal", &one).as_deref(),
+            Some("portal")
+        );
+        assert_eq!(
+            share_target_of(None, "monitor:2", &there).as_deref(),
+            Some("monitor:2")
+        );
+        // A monitor unplugged since.
+        assert_eq!(share_target_of(None, "monitor:2", &one), None);
+        // A window chosen in this run, there, and gone.
+        assert_eq!(
+            share_target_of(Some("window:7"), "screen", &there).as_deref(),
+            Some("window:7")
+        );
+        assert_eq!(share_target_of(Some("window:7"), "screen", &one), None);
+        // A window kept from an earlier run, even one whose id is taken now.
+        assert_eq!(share_target_of(None, "window:7", &there), None);
+    }
+
     #[test]
     fn a_poke_is_one_line_of_a_length_with_nothing_that_turns_it_around() {
         assert_eq!(poke_line("  tea?  ").as_deref(), Some("tea?"));
@@ -2811,6 +3068,95 @@ mod tests {
         assert!(s.pokes.iter().all(|p| p.id.chars().count() <= 65));
         assert!(s.pokes.iter().all(|p| p.from.chars().count() <= 129));
         assert!(s.pokes_seen.iter().all(|id| id.chars().count() <= 65));
+    }
+
+    fn large(side: u32) -> Option<fetch::Picture> {
+        // As large as it says for the count; the pixels are not needed.
+        Some(fetch::Picture {
+            pixels: Pixels::new(),
+            width: side,
+            height: side,
+        })
+    }
+
+    #[test]
+    fn pictures_are_kept_up_to_so_many_bytes_whatever_a_server_sends() {
+        let thumb = |n: usize| Wanted::Thumb {
+            server: "s".into(),
+            hash: format!("{n:064x}"),
+        };
+        let whole = |n: usize| Wanted::Original {
+            server: "s".into(),
+            hash: format!("{n:064x}"),
+            name: "a.png".into(),
+        };
+        let face = Wanted::Avatar {
+            server: "s".into(),
+            hash: "f".repeat(64),
+        };
+        let mut pictures = Pictures::default();
+        assert!(pictures.want(&face).1);
+        pictures.arrived(&face, large(160));
+
+        // A server whose every thumbnail is as large as one is drawn: 300
+        // of them are 1.1 GB. Each is fetched once and kept while there is
+        // room; the ones drawn longest ago go.
+        let mut fetched = 0;
+        for round in 0..3 {
+            for n in 0..300 {
+                let (_, fetch) = pictures.want(&thumb(n));
+                assert_eq!(fetch, round == 0, "fetched once, not in a circle");
+                if fetch {
+                    fetched += 1;
+                    pictures.arrived(&thumb(n), large(960));
+                }
+                assert!(pictures.bytes() <= MAX_PICTURE_BYTES);
+                assert!(pictures.known.len() <= MAX_PICTURES);
+            }
+        }
+        assert_eq!(fetched, 300);
+        // The newest are there, the oldest are not, and the face stayed.
+        assert!(pictures.want(&thumb(299)).0.is_some());
+        let (oldest, again) = pictures.want(&thumb(0));
+        assert!(oldest.is_none() && !again);
+        assert!(pictures.want(&face).0.is_some());
+        let kept = pictures.bytes();
+        assert!(kept > MAX_PICTURE_BYTES - 2 * 960 * 960 * 4);
+
+        // Whole pictures looked at, one after another: each is shown, the
+        // one before it makes room, and no thumbnail goes for them that
+        // did not have to.
+        for n in 0..10 {
+            assert!(pictures.want(&whole(n)).1);
+            pictures.arrived(&whole(n), large(4096));
+            assert!(
+                pictures.want(&whole(n)).0.is_some(),
+                "the one opened is shown"
+            );
+            assert!(pictures.bytes() <= MAX_PICTURE_BYTES);
+        }
+        // Opened again, it is fetched again: that is a person's doing.
+        assert!(pictures.want(&whole(0)).1);
+
+        // A thumbnail that had to go is asked for again once half of the
+        // room is free, and once only while it loads: it does not stay
+        // blank for as long as it is looked at.
+        let mut pictures = Pictures::default();
+        pictures.known.insert(thumb(0), Pic::NoRoom);
+        assert!(pictures.want(&thumb(0)).1);
+        assert!(!pictures.want(&thumb(0)).1);
+
+        // What is no longer wanted when it comes is not kept.
+        let mut pictures = Pictures::default();
+        pictures.arrived(&thumb(1), large(960));
+        assert_eq!(pictures.bytes(), 0);
+        // More of them than are kept: the count still ends them.
+        for n in 0..2 * MAX_PICTURES {
+            pictures.want(&thumb(n));
+            pictures.arrived(&thumb(n), large(16));
+        }
+        assert_eq!(pictures.known.len(), MAX_PICTURES);
+        assert_eq!(pictures.used.len(), MAX_PICTURES);
     }
 
     #[test]
@@ -2889,5 +3235,30 @@ mod tests {
         assert!(s.eph_file("x", "mallory", 0).is_none());
         assert!(s.eph_file("x", "alice", 0).is_some());
         assert!(s.eph_file("x", "alice", 1).is_none());
+    }
+
+    // fix-08: R15-9, on the picture cache from main.
+
+    fn thumb(n: usize) -> Wanted {
+        Wanted::Thumb {
+            server: "s".into(),
+            hash: format!("{n:064x}"),
+        }
+    }
+
+    /// A picture that did not come is known to have failed, is not asked
+    /// for again at once, and is after a while.
+    #[test]
+    fn fix08_a_failed_picture_is_asked_for_again() {
+        let mut p = Pictures::default();
+        assert!(p.want(&thumb(1)).1);
+        p.arrived(&thumb(1), None);
+        assert!(matches!(p.known[&thumb(1)], Pic::Missing(_)));
+        assert!(!p.want(&thumb(1)).1, "asked for again at once");
+        let Some(long_ago) = Instant::now().checked_sub(MISSING_FOR) else {
+            return;
+        };
+        p.known.insert(thumb(1), Pic::Missing(long_ago));
+        assert!(p.want(&thumb(1)).1, "given up on for good");
     }
 }

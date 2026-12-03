@@ -81,6 +81,15 @@ export async function enter(context, name, url) {
   // Headless browsers have no screen to capture; stand in a moving picture
   // with sound for it.
   await context.addInitScript(fakeScreenCapture);
+  // Guests sit folded at the bottom of the member list; the tests reach for people there, so
+  // every browser starts with that list open.
+  await context.addInitScript(() => {
+    try {
+      if (localStorage.getItem('schatter.guestsOpen') === null) localStorage.setItem('schatter.guestsOpen', '1');
+    } catch {
+      /* no storage on this page */
+    }
+  });
   await askForHandle(context);
   const page = await context.newPage();
   // What the page sends the server and what it is sent, to tell what it asks for and when,

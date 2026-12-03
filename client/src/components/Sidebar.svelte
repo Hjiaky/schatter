@@ -2,9 +2,10 @@
   import { app } from '../lib/app.svelte';
   import { t, tn } from '../lib/i18n.svelte';
   import { dismissable } from '../lib/actions';
+  import { person } from '../lib/people.svelte';
   import type { Channel } from '../lib/protocol';
   import type { ServerConn } from '../lib/server.svelte';
-  import { MAX_VOLUME, type ScreenHint } from '../lib/settings.svelte';
+  import type { ScreenHint } from '../lib/settings.svelte';
   import { shareDetail, shareLine } from '../lib/voice.svelte';
   import { copyText } from '../lib/util';
   import ShareSound from './ShareSound.svelte';
@@ -18,10 +19,6 @@
   const voice = app.voice;
   let menuOpen = $state(false);
   let menuButton = $state<HTMLButtonElement>();
-  /** `${channelId}:${userId}` of the occupant whose volume popover is open. */
-  let volumeFor = $state<string | null>(null);
-  /** The occupants' buttons by the same key: each is the opener of its volume popover. */
-  let occupantButtons = $state<Record<string, HTMLButtonElement | null>>({});
   /** The question what is about to be shared is open. */
   let shareMenu = $state(false);
   let shareButton = $state<HTMLButtonElement>();
@@ -65,6 +62,17 @@
     return () => clearTimeout(timer);
   });
 
+  /**
+   * Whether this click joins a voice channel: the second of a double click with a mouse, so that
+   * a click that missed its mark puts nobody into a call. The first opens what is written there.
+   * A key press (no click counted) and a finger or pen join at once: they have no double click
+   * that is easy to make, and the button beside the row opens the text for them.
+   */
+  function joinOn(e: MouseEvent): boolean {
+    const pointer = (e as PointerEvent).pointerType;
+    return e.detail !== 1 || pointer === 'touch' || pointer === 'pen';
+  }
+
   function menu(run: () => void) {
     menuOpen = false;
     run();
@@ -76,7 +84,12 @@
     app.dialog = {
       kind: 'confirm',
       title: t('sidebar.confirm.deleteTitle', { name: `${c.kind === 'text' ? '#' : ''}${c.name}` }),
-      body: c.kind === 'text' ? t('sidebar.confirm.deleteTextBody') : t('sidebar.confirm.deleteVoiceBody'),
+      body:
+        c.kind === 'text'
+          ? t('sidebar.confirm.deleteTextBody')
+          : target.hasChat(c)
+            ? t('sidebar.confirm.deleteVoiceTextBody')
+            : t('sidebar.confirm.deleteVoiceBody'),
       action: t('common.delete'),
       danger: true,
       run: () => target.deleteChannel(c.id),
@@ -141,6 +154,7 @@
             <button
               class="channel"
               data-testid="dm-{c.peer}"
+              use:person={c.peer ? { conn: on, id: c.peer, click: false } : null}
               aria-current={open ? 'page' : undefined}
               onclick={() => {
                 app.selectServer(on.base);
@@ -177,6 +191,17 @@
   <header>
     {#if app.dmView}
       <span class="title static" data-testid="dms-title">{t('sidebar.section.directMessages')}</span>
+      {#if app.servers.some((s) => s.status === 'ready' && s.has('dm'))}
+        <button
+          class="icon-btn new-dm"
+          data-testid="dm-new"
+          aria-label={t('sidebar.dm.new')}
+          title={t('sidebar.dm.new')}
+          onclick={() => (app.dialog = { kind: 'new-dm' })}
+        >
+          <Icon name="plus" size={16} />
+        </button>
+      {/if}
     {:else if conn}
       <button
         class="title"
@@ -401,11 +426,37 @@
               class="channel"
               data-testid="channel-{c.name}"
               aria-pressed={here}
-              onclick={() => void voice.join(conn, c.id)}
+              title={here ? undefined : t('sidebar.channel.joinHint')}
+              onclick={(e) => {
+                if (joinOn(e)) void voice.join(conn, c.id);
+                else if (conn.hasChat(c)) app.selectChannel(conn, c.id);
+              }}
             >
               <span class="glyph"><Icon name="speaker" size={16} /></span>
               <span class="truncate">{c.name}</span>
             </button>
+            {#if conn.hasChat(c)}
+              <!-- Its text: this opens what is written there, as one click of a mouse on the row does. -->
+              {@const open = c.id === conn.activeChannel}
+              <button
+                class="icon-btn chat"
+                class:open
+                class:unread={conn.isUnread(c)}
+                data-testid="open-chat-{c.name}"
+                aria-label={t('sidebar.channel.chat', { name: c.name })}
+                aria-current={open ? 'page' : undefined}
+                title={t('sidebar.channel.chat', { name: c.name })}
+                onclick={() => app.selectChannel(conn, c.id)}
+              >
+                {#if conn.mentions[c.id]}
+                  <span class="count" data-testid="mention-badge" aria-label={tn('sidebar.mentions', conn.mentions[c.id])}>
+                    {conn.mentions[c.id]}
+                  </span>
+                {/if}
+                <Icon name="chat" size={16} />
+                {#if !conn.mentions[c.id] && conn.isUnread(c)}<span class="dot" aria-label={t('sidebar.unread')}></span>{/if}
+              </button>
+            {/if}
             {#if conn.canManage && conn.has('acl')}
               <button
                 class="icon-btn reveal"
@@ -425,19 +476,15 @@
           <ul class="occupants">
             {#each conn.occupants(c.id) as o (o.user)}
               {@const self = o.user === conn.me?.id}
-              {@const key = `${c.id}:${o.user}`}
               {@const quiet = conn.silenced(o)}
               <li>
                 <div class="occupant-row">
                   <button
                     class="occupant"
                     data-testid="voice-user-{o.user}"
-                    bind:this={occupantButtons[key]}
                     data-speaking={here && voice.speaking[o.user] ? 'true' : 'false'}
                     data-silenced={quiet}
-                    disabled={self || !here}
-                    title={self || !here ? undefined : t('sidebar.occupant.adjustVolume')}
-                    onclick={() => (volumeFor = volumeFor === key ? null : key)}
+                    use:person={{ conn, id: o.user }}
                   >
                     <Avatar
                       id={o.user}
@@ -481,27 +528,6 @@
                     </span>
                   {/if}
                 </div>
-                {#if volumeFor === key}
-                  <div
-                    class="popover volume"
-                    data-testid="voice-volume"
-                    use:dismissable={{ close: () => (volumeFor = null), opener: occupantButtons[key] }}
-                  >
-                    <label class="field">
-                      <span class="label">
-                        {t('sidebar.volume.label', { name: conn.memberName(o.user), percent: Math.round(app.settings.volumeOf(o.user) * 100) })}
-                      </span>
-                      <input
-                        type="range"
-                        min="0"
-                        max={MAX_VOLUME * 100}
-                        step="5"
-                        value={Math.round(app.settings.volumeOf(o.user) * 100)}
-                        oninput={(e) => voice.setUserVolume(o.user, Number(e.currentTarget.value) / 100)}
-                      />
-                    </label>
-                  </div>
-                {/if}
               </li>
             {/each}
           </ul>
@@ -644,17 +670,35 @@
     </button>
   {/if}
 
-  <button class="me" aria-label={t('sidebar.user.settings')} data-testid="open-settings" onclick={() => (app.dialog = { kind: 'settings' })}>
-    <Avatar
-      id={app.identity.pub}
-      name={app.identity.name}
-      size={32}
-      src={app.picture}
-      speaking={!!voice.conn?.me && !!voice.speaking[voice.conn.me.id]}
-    />
-    <span class="truncate">{app.identity.name}</span>
-    <span class="gear"><Icon name="sliders" size={16} /></span>
-  </button>
+  <div class="foot">
+    <button class="me" aria-label={t('sidebar.user.settings')} data-testid="open-settings" onclick={() => (app.dialog = { kind: 'settings' })}>
+      <Avatar
+        id={app.identity.pub}
+        name={app.identity.name}
+        size={32}
+        src={app.picture}
+        speaking={!!voice.conn?.me && !!voice.speaking[voice.conn.me.id]}
+      />
+      <span class="truncate">{app.identity.name}</span>
+      <span class="gear"><Icon name="sliders" size={16} /></span>
+    </button>
+    {#if conn && ready && conn.has('cases_switch')}
+      {@const waiting = conn.casesOn ? conn.cases.n : 0}
+      <!-- What we have of cases on this server. A count where cases wait to be opened: the accent marks what is new (L2). -->
+      <button
+        class="icon-btn shelf"
+        data-testid="open-collection"
+        title={t('sidebar.user.collection')}
+        aria-label={waiting > 0 ? tn('sidebar.user.collectionWaiting', waiting) : t('sidebar.user.collection')}
+        onclick={() => app.openCollection(conn)}
+      >
+        <Icon name="case" size={20} />
+        {#if waiting > 0}
+          <span class="count rides" data-testid="cases-waiting" aria-hidden="true">{waiting}</span>
+        {/if}
+      </button>
+    {/if}
+  </div>
 </div>
 
 <style>
@@ -744,6 +788,17 @@
 
   .title.static {
     cursor: default;
+  }
+
+  /* Beside the title, which gives way to it. */
+  .title.static:not(:last-child) {
+    width: auto;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .new-dm {
+    flex: none;
   }
 
   button.title:hover,
@@ -871,6 +926,40 @@
     margin-left: auto;
   }
 
+  /* The text of a voice channel: always there, since it says what is unread. */
+  .chat {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--s1);
+    width: auto;
+    min-width: 28px;
+    height: var(--h-small);
+    margin-right: var(--s1);
+    padding: 0 var(--s1);
+  }
+
+  .chat.open,
+  .chat.unread {
+    color: var(--text);
+  }
+
+  .chat.open {
+    background: var(--fill);
+  }
+
+  .chat .dot {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    margin: 0;
+  }
+
+  .chat .count {
+    margin: 0;
+  }
+
   /* Secondary controls stay out of sight until they are wanted. */
   .reveal {
     opacity: 0;
@@ -907,7 +996,8 @@
     border-radius: var(--radius-s);
   }
 
-  .occupant-row:has(button:not(:disabled)):hover {
+  .occupant-row:hover,
+  .occupant-row:has(:global([aria-expanded='true'])) {
     background: var(--surface);
   }
 
@@ -942,26 +1032,9 @@
     color: var(--text-2);
   }
 
-  .occupant:disabled {
-    opacity: 1;
-  }
-
-
   .state {
     margin-left: auto;
     color: var(--text-3);
-  }
-
-  .volume {
-    top: 34px;
-    left: 0;
-    right: 0;
-    padding: var(--s3);
-  }
-
-  .volume input {
-    width: 100%;
-    accent-color: var(--accent);
   }
 
   .voice {
@@ -1022,13 +1095,36 @@
     border-top: 1px solid var(--ring);
   }
 
-  .me {
+  .foot {
     flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--s1);
+    margin: var(--s2);
+  }
+
+  /* Centred on the corner of its button, cut out of the list behind it. */
+  .shelf {
+    position: relative;
+    width: var(--h-control);
+    height: var(--h-control);
+  }
+
+  .shelf .count {
+    --ground: var(--surface-side);
+    position: absolute;
+    top: 0;
+    right: 0;
+    transform: translate(25%, -25%);
+  }
+
+  .me {
+    flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: var(--s3);
     height: 48px;
-    margin: var(--s2);
     padding: 0 var(--s2);
     border-radius: var(--radius-s);
     transition: background var(--dur) var(--ease);

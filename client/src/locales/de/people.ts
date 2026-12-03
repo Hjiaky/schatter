@@ -3,10 +3,12 @@ import type en from '../en/people';
 const de: Record<keyof typeof en, string> = {
   'people.group.online': 'Online',
   'people.group.offline': 'Offline',
+  'people.group.guests': 'Gäste',
   'people.role.owner': 'Besitzer',
   'people.role.admin': 'Admin',
   'people.role.mod': 'Moderator',
-  'people.role.member': 'Mitglied',
+  'people.role.member': 'Gast',
+  'people.role.regular': 'Mitglied',
   'people.timedOut': 'Auszeit',
   'people.nameYou': '{name} (du)',
   'people.connectedFor': 'Verbunden seit',
@@ -14,7 +16,6 @@ const de: Record<keyof typeof en, string> = {
   'people.activeNow': 'gerade aktiv',
   'people.connected': 'Verbunden',
   'people.notConnected': 'nein',
-  'people.details': 'Details',
   'people.memberSince': 'Mitglied seit',
   'people.devices': 'Geräte',
   'people.inVoiceFor': 'Im Sprachkanal seit',
@@ -33,6 +34,8 @@ const de: Record<keyof typeof en, string> = {
   'people.removeAdmin': 'Admin-Rechte entziehen',
   'people.makeMod': 'Zum Moderator machen',
   'people.removeMod': 'Moderator-Rechte entziehen',
+  'people.makeRegular': 'Zum Mitglied machen',
+  'people.removeRegular': 'Mitgliedschaft entziehen',
   'people.groups': 'Gruppen',
   'people.voiceMute': 'Im Sprachkanal stummschalten',
   'people.voiceUnmute': 'Wieder sprechen lassen',
@@ -41,6 +44,20 @@ const de: Record<keyof typeof en, string> = {
   'people.timeOut': 'Auszeit geben…',
   'people.kick': 'Vom Server werfen…',
   'people.ban': 'Sperren…',
+
+  'people.connection': 'Verbindungsdetails',
+  'people.card.label': 'Karte von {name}',
+  'people.more': 'Mehr zu {name}',
+  'people.showCard': 'Karte anzeigen',
+  'people.editProfile': 'Profil bearbeiten',
+  'people.status.online': 'Online',
+  'people.status.idle': 'Inaktiv seit {time}',
+  'people.status.notConnected': 'Nicht verbunden',
+  'people.status.gone': 'Kein Mitglied mehr',
+  'people.status.voice': 'In einem Sprachkanal',
+  'people.status.inVoice': 'In {channel}',
+  'people.status.speaking': 'In {channel}, spricht',
+  'people.status.sharing': 'In {channel}, teilt den Bildschirm',
 
   'people.poke': 'Anstupsen',
   'people.poke.placeholder': 'Sag, warum (optional)',
@@ -84,6 +101,13 @@ const de: Record<keyof typeof en, string> = {
 
   'people.viewers.watching': 'Schauen zu: {names}',
   'people.viewers.none': 'Niemand schaut zu',
+
+  // Kisten.
+  'people.collection': 'Sammlung',
+  'people.giveCases': 'Kisten schenken …',
+
+  // Zwei mit demselben Namen.
+  'people.sameName': 'Jemand anderes hier trägt denselben Namen. Das ist der Anfang des Schlüssels dieser Person.',
 };
 
 export default de;

@@ -8,8 +8,9 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::proto::{
-    AuditEntry, Ban, Channel, ChannelKind, Dm, Edit, FileEntry, FileRef, Group, InviteInfo, Member,
-    MemberInfo, MemberName, Message, Reaction, ReactionCount, Role, Sound,
+    AuditEntry, Ban, CaseCounts, CaseState, Channel, ChannelKind, Dm, Edit, FileEntry, FileRef,
+    Group, InviteInfo, Item, Member, MemberInfo, MemberName, Message, Reaction, ReactionCount,
+    Role, Skin, Sound,
 };
 
 // ponytail: one connection behind a lock, and every query runs where it is
@@ -268,7 +269,65 @@ DELETE FROM channel_acl
     r#"
 ALTER TABLE dm_members ADD COLUMN archived INTEGER;
 "#,
+    // 14: the picture behind a member's card (`card`, a file in `avatars`),
+    // and cases (`cases.rs`): how many a member holds unopened, the time
+    // counted towards the next, how many a UTC day gave, the items they
+    // got out of them (in the order of their rows) and the one they wear.
+    r#"
+ALTER TABLE users ADD COLUMN card TEXT;
+ALTER TABLE users ADD COLUMN worn TEXT;
+ALTER TABLE users ADD COLUMN cases      INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN case_ms    INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN case_day   INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN case_today INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE items (
+    id   TEXT PRIMARY KEY,
+    user TEXT NOT NULL,
+    tier INTEGER NOT NULL,
+    seed INTEGER NOT NULL,
+    heat INTEGER NOT NULL,
+    at   INTEGER NOT NULL
+);
+CREATE INDEX items_by_user ON items (user);
+"#,
+    // 15 (fix-03): a moderator's mute in voice, kept across restarts. It
+    // belongs to the person, like a timeout, and outlives leaving.
+    r#"
+ALTER TABLE users ADD COLUMN voice_muted INTEGER NOT NULL DEFAULT 0;
+"#,
+    // 16 (fix-05): what a request must not walk past. The messages that
+    // are not deleted, so that the newest of a channel and a page of its
+    // history do not step over every tombstone behind them; the channels
+    // that are listed, without the conversations; and what one member
+    // wrote, for a purge. This version also marks that `users.role` and
+    // the access lists may hold `regular`, which a binary from before
+    // misreads: such a binary knows fewer migrations, and refuses this.
+    r#"
+CREATE INDEX messages_live ON messages (channel_id, seq) WHERE del_ts IS NULL;
+CREATE INDEX messages_by_author ON messages (author, seq);
+CREATE INDEX channels_listed ON channels (position, created_at) WHERE kind != 'dm';
+"#,
 ];
+
+/// What became of a `case_drop` that found its row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dropped {
+    /// Whether it was an item, one its owner was shown. A row that is no
+    /// item goes all the same, and nobody is told.
+    pub shown: bool,
+    /// Whether they wore it, and wear none now.
+    pub worn: bool,
+}
+
+/// What became of a `case_open`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Opened {
+    Item(Item),
+    /// The member holds no case.
+    NoCase,
+    /// The member holds as many items as one can.
+    Full,
+}
 
 /// What an audited change was about is not there (any more). Returned from
 /// inside the transaction, it undoes the log entry too.
@@ -488,15 +547,34 @@ impl Db {
             .query_row("SELECT COALESCE(SUM(size), 0) FROM blobs", [], |r| r.get(0))?)
     }
 
+    /// Bytes of the complete files that are `user`'s: uploaded and not yet
+    /// attached, or attached by them, each file once. For their share of
+    /// the room for files.
+    pub fn storage_of(&self, user: &str) -> Result<i64> {
+        Ok(self.conn().query_row(
+            "SELECT COALESCE(SUM(b.size), 0) FROM blobs b
+             WHERE b.hash IN (
+                 SELECT hash FROM uploads WHERE user = ?1
+                 UNION SELECT hash FROM files WHERE uploader = ?1
+                 UNION SELECT thumb FROM files WHERE uploader = ?1 AND thumb IS NOT NULL)",
+            [user],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Adds `bytes` to the member's count for `day` (days since the epoch);
     /// false, and nothing changed, if that would pass `max`.
+    ///
+    /// A day is started afresh only when `day` is later than the one
+    /// counted: a clock stepped back keeps the count of the later day it
+    /// was on, and a member gets one fresh day per day, not one per step.
     pub fn count_upload(&self, user: &str, day: i64, bytes: i64, max: i64) -> Result<bool> {
         let n = self.conn().execute(
             "UPDATE users SET
-               upload_bytes = (CASE WHEN upload_day = ?2 THEN upload_bytes ELSE 0 END) + ?3,
-               upload_day = ?2
+               upload_bytes = (CASE WHEN upload_day >= ?2 THEN upload_bytes ELSE 0 END) + ?3,
+               upload_day = MAX(upload_day, ?2)
              WHERE id = ?1
-               AND (CASE WHEN upload_day = ?2 THEN upload_bytes ELSE 0 END) + ?3 <= ?4",
+               AND (CASE WHEN upload_day >= ?2 THEN upload_bytes ELSE 0 END) + ?3 <= ?4",
             params![user, day, bytes, max],
         )?;
         Ok(n > 0)
@@ -505,15 +583,7 @@ impl Db {
     /// The same for the text the member writes: adds `bytes` to their count
     /// for `day`; false, and nothing changed, if that would pass `max`.
     pub fn count_text(&self, user: &str, day: i64, bytes: i64, max: i64) -> Result<bool> {
-        let n = self.conn().execute(
-            "UPDATE users SET
-               text_bytes = (CASE WHEN text_day = ?2 THEN text_bytes ELSE 0 END) + ?3,
-               text_day = ?2
-             WHERE id = ?1
-               AND (CASE WHEN text_day = ?2 THEN text_bytes ELSE 0 END) + ?3 <= ?4",
-            params![user, day, bytes, max],
-        )?;
-        Ok(n > 0)
+        count_text(&self.conn(), user, day, bytes, max)
     }
 
     /// A file is complete on disk: it can be named by its uploader until
@@ -598,6 +668,22 @@ impl Db {
             .collect::<Result<_, _>>()?)
     }
 
+    /// The attachments that name `hash` in a channel that exists, newest
+    /// first: their channel, and their name where `hash` is the file
+    /// itself (`None` where it is the file's thumbnail).
+    pub fn attachments_of_blob(&self, hash: &str) -> Result<Vec<(String, Option<String>)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT f.channel_id, CASE WHEN f.hash = ?1 THEN f.name END
+             FROM files f JOIN channels c ON c.id = f.channel_id
+             WHERE f.hash = ?1 OR f.thumb = ?1
+             ORDER BY f.ts DESC, f.id",
+        )?;
+        Ok(stmt
+            .query_map([hash], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?)
+    }
+
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn()
@@ -626,6 +712,17 @@ impl Db {
                 row_to_member,
             )
             .optional()?)
+    }
+
+    /// Whether a moderator has muted `id` in voice.
+    pub fn voice_muted(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .conn()
+            .query_row("SELECT voice_muted FROM users WHERE id = ?1", [id], |r| {
+                r.get::<_, bool>(0)
+            })
+            .optional()?
+            .unwrap_or(false))
     }
 
     /// Names for ids, including people who are gone: their messages stay.
@@ -672,22 +769,30 @@ impl Db {
     /// back is a plain member; a timeout that still runs comes back with
     /// them, or leaving would be the way out of one.
     pub fn admit_user(&self, id: &str, name: &str, invite: Option<&str>) -> Result<()> {
-        self.conn().execute(
-            "INSERT INTO users (id, name, role, joined_at, invite)
-             VALUES (?1, ?2, 'member', ?3, ?4)
-             ON CONFLICT (id) DO UPDATE SET
-                 name = excluded.name, role = 'member', status = 'member',
-                 muted_until = CASE WHEN muted_until > ?3 THEN muted_until END,
-                 joined_at = excluded.joined_at, invite = excluded.invite",
-            params![id, name, now_ms(), invite],
-        )?;
-        Ok(())
+        admit_user(&self.conn(), id, name, invite)
     }
 
-    pub fn set_user_name(&self, id: &str, name: &str) -> Result<()> {
-        self.conn()
-            .execute("UPDATE users SET name = ?2 WHERE id = ?1", [id, name])?;
-        Ok(())
+    /// Lets `id` in through the invite `code`: one use of it, and the
+    /// member, in one transaction, so that a use is never spent on nobody.
+    /// False, and nothing changed, if the invite does not let anyone in
+    /// (see [`redeem_invite`]).
+    pub fn admit_invited(&self, id: &str, name: &str, code: &str) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if !redeem_invite(&tx, code)? {
+            return Ok(false);
+        }
+        admit_user(&tx, id, name, Some(code))?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// False, and nothing written, if it is the name they have already.
+    pub fn set_user_name(&self, id: &str, name: &str) -> Result<bool> {
+        Ok(self.conn().execute(
+            "UPDATE users SET name = ?2 WHERE id = ?1 AND name IS NOT ?2",
+            [id, name],
+        )? > 0)
     }
 
     pub fn joined_at(&self, id: &str) -> Result<Option<i64>> {
@@ -701,34 +806,223 @@ impl Db {
             .optional()?)
     }
 
-    /// Gives `user` (or, with `None`, the server) the picture `image`
-    /// (hash, media type, file), or takes it away. Pictures nobody uses
-    /// anymore are deleted.
-    pub fn set_avatar(&self, user: Option<&str>, image: Option<(&str, &str, &[u8])>) -> Result<()> {
+    /// Gives `user` the picture `image` (hash, media type, file), or
+    /// takes it away. Pictures nobody uses anymore are deleted. False, and
+    /// nothing written, if it is the one they have already.
+    pub fn set_avatar(&self, user: &str, image: Option<(&str, &str, &[u8])>) -> Result<bool> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let hash = image.map(|(hash, _, _)| hash);
+        let current: Option<String> = tx
+            .query_row("SELECT avatar FROM users WHERE id = ?1", [user], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .flatten();
+        if current.as_deref() == hash {
+            return Ok(false);
+        }
         if let Some((hash, mime, data)) = image {
             tx.execute(
                 "INSERT OR IGNORE INTO avatars (hash, mime, data) VALUES (?1, ?2, ?3)",
                 rusqlite::params![hash, mime, data],
             )?;
         }
-        let hash = image.map(|(hash, _, _)| hash);
-        match (user, hash) {
-            (Some(user), _) => {
-                tx.execute(
-                    "UPDATE users SET avatar = ?2 WHERE id = ?1",
-                    rusqlite::params![user, hash],
-                )?;
-            }
-            (None, Some(hash)) => set_meta(&tx, "icon", hash)?,
-            (None, None) => {
-                tx.execute("DELETE FROM meta WHERE key = 'icon'", [])?;
-            }
-        }
+        tx.execute(
+            "UPDATE users SET avatar = ?2 WHERE id = ?1",
+            rusqlite::params![user, hash],
+        )?;
         drop_unused_files(&tx)?;
         tx.commit()?;
-        Ok(())
+        Ok(true)
+    }
+
+    /// Gives `user` the picture behind their card (hash, media type, file),
+    /// or takes it away. False, and nothing written, if it is the one they
+    /// have already.
+    pub fn set_card(&self, user: &str, image: Option<(&str, &str, &[u8])>) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let hash = image.map(|(hash, _, _)| hash);
+        let current: Option<String> = tx
+            .query_row("SELECT card FROM users WHERE id = ?1", [user], |r| r.get(0))
+            .optional()?
+            .flatten();
+        if current.as_deref() == hash {
+            return Ok(false);
+        }
+        if let Some((hash, mime, data)) = image {
+            tx.execute(
+                "INSERT OR IGNORE INTO avatars (hash, mime, data) VALUES (?1, ?2, ?3)",
+                params![hash, mime, data],
+            )?;
+        }
+        tx.execute(
+            "UPDATE users SET card = ?2 WHERE id = ?1",
+            params![user, hash],
+        )?;
+        drop_unused_files(&tx)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// What `user` has of cases, whole, as `ready` tells them; `day` is
+    /// today. One read of their rows, at most [`crate::cases::MAX_ITEMS`].
+    pub fn case_state(&self, user: &str, day: i64) -> Result<CaseState> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, tier, seed, heat FROM items WHERE user = ?1 ORDER BY rowid LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![user, crate::cases::MAX_ITEMS as i64], item_columns)?;
+        let mut items = Vec::new();
+        for row in rows {
+            // A row that is no item (written by something else) is shown
+            // to nobody, rather than passed on as it is or failing the
+            // whole list.
+            items.extend(row?);
+        }
+        let counts = case_counts(&conn, user, day)?;
+        Ok(CaseState { counts, items })
+    }
+
+    /// What `user` has of cases apart from the items: what a `cases` frame
+    /// says. It costs the same whatever they hold.
+    pub fn case_counts(&self, user: &str, day: i64) -> Result<CaseCounts> {
+        case_counts(&self.conn(), user, day)
+    }
+
+    /// How many unopened cases `user` holds.
+    pub fn case_count(&self, user: &str) -> Result<u32> {
+        let n: Option<i64> = self
+            .conn()
+            .query_row("SELECT cases FROM users WHERE id = ?1", [user], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(u32::try_from(n.unwrap_or(0).max(0)).unwrap_or(u32::MAX))
+    }
+
+    /// Counts `add` milliseconds in voice for the member `user` on `day`
+    /// (see [`crate::cases::Tally`]). Returns the cases that gave.
+    pub fn count_case_time(&self, user: &str, day: i64, add: i64) -> Result<u32> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let row = tx
+            .query_row(
+                "SELECT cases, case_ms, case_day, case_today FROM users
+                 WHERE id = ?1 AND status = 'member'",
+                [user],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((cases, ms, case_day, today)) = row else {
+            return Ok(0);
+        };
+        let small = |n: i64| u32::try_from(n.max(0)).unwrap_or(u32::MAX);
+        let mut tally = crate::cases::Tally {
+            cases: small(cases),
+            ms,
+            day: case_day,
+            today: small(today),
+        };
+        let gained = tally.count(add, day);
+        tx.execute(
+            "UPDATE users SET cases = ?2, case_ms = ?3, case_day = ?4, case_today = ?5
+             WHERE id = ?1",
+            params![user, tally.cases, tally.ms, tally.day, tally.today],
+        )?;
+        tx.commit()?;
+        Ok(gained)
+    }
+
+    /// Takes one case of `user` and gives them the item `id` that `roll`
+    /// says was in it, or changes nothing.
+    pub fn open_case(&self, user: &str, id: &str, roll: crate::cases::Roll) -> Result<Opened> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let cases: i64 = tx
+            .query_row(
+                "SELECT cases FROM users WHERE id = ?1 AND status = 'member'",
+                [user],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        if cases <= 0 {
+            return Ok(Opened::NoCase);
+        }
+        let held: i64 =
+            tx.query_row("SELECT COUNT(*) FROM items WHERE user = ?1", [user], |r| {
+                r.get(0)
+            })?;
+        if held >= crate::cases::MAX_ITEMS as i64 {
+            return Ok(Opened::Full);
+        }
+        tx.execute("UPDATE users SET cases = cases - 1 WHERE id = ?1", [user])?;
+        tx.execute(
+            "INSERT INTO items (id, user, tier, seed, heat, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, user, roll.tier, roll.seed, roll.heat, now_ms()],
+        )?;
+        tx.commit()?;
+        Ok(Opened::Item(Item {
+            id: id.to_owned(),
+            tier: roll.tier,
+            seed: roll.seed,
+            heat: roll.heat,
+        }))
+    }
+
+    /// `user` wears their item `id`, or none. `None`: they have no such
+    /// item. Otherwise whether that changed anything.
+    pub fn wear(&self, user: &str, id: Option<&str>) -> Result<Option<bool>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        // A row that is no item is not there, to wear as to look at.
+        if let Some(id) = id
+            && item_of(&tx, user, id)?.is_none()
+        {
+            return Ok(None);
+        }
+        // What is worn is an item they have: an id left over from an item
+        // that is gone counts as none.
+        let worn = worn_of(&tx, user)?;
+        if worn.as_deref() == id {
+            return Ok(Some(false));
+        }
+        tx.execute(
+            "UPDATE users SET worn = ?2 WHERE id = ?1",
+            params![user, id],
+        )?;
+        tx.commit()?;
+        Ok(Some(true))
+    }
+
+    /// Throws the item `id` of `user` away. `None`: they have no such
+    /// row. Otherwise what it was to them.
+    pub fn drop_item(&self, user: &str, id: &str) -> Result<Option<Dropped>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let shown = item_of(&tx, user, id)?.is_some();
+        let gone = tx.execute("DELETE FROM items WHERE id = ?1 AND user = ?2", [id, user])?;
+        if gone == 0 {
+            return Ok(None);
+        }
+        let worn = tx.execute(
+            "UPDATE users SET worn = NULL WHERE id = ?1 AND worn = ?2",
+            [user, id],
+        )?;
+        tx.commit()?;
+        Ok(Some(Dropped {
+            shown,
+            worn: shown && worn > 0,
+        }))
     }
 
     /// The server's soundboard, in the order the sounds were added.
@@ -747,57 +1041,6 @@ impl Db {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// Adds `sound` with its file (media type, content), unless the board
-    /// already holds `max`. Returns whether it was added.
-    pub fn add_sound(&self, sound: &Sound, mime: &str, data: &[u8], max: usize) -> Result<bool> {
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        let count: u32 = tx.query_row("SELECT count(*) FROM sounds", [], |r| r.get(0))?;
-        if count as usize >= max {
-            return Ok(false);
-        }
-        tx.execute(
-            "INSERT OR IGNORE INTO avatars (hash, mime, data) VALUES (?1, ?2, ?3)",
-            params![sound.file, mime, data],
-        )?;
-        tx.execute(
-            "INSERT INTO sounds (id, name, color, role, file, pos)
-             VALUES (?1, ?2, ?3, ?4, ?5, (SELECT coalesce(max(pos), 0) + 1 FROM sounds))",
-            params![
-                sound.id,
-                sound.name,
-                sound.color,
-                sound.role.as_str(),
-                sound.file
-            ],
-        )?;
-        tx.commit()?;
-        Ok(true)
-    }
-
-    /// Returns whether there was such a sound.
-    pub fn update_sound(
-        &self,
-        id: &str,
-        name: &str,
-        color: Option<&str>,
-        role: Role,
-    ) -> Result<bool> {
-        Ok(self.conn().execute(
-            "UPDATE sounds SET name = ?2, color = ?3, role = ?4 WHERE id = ?1",
-            params![id, name, color, role.as_str()],
-        )? > 0)
-    }
-
-    pub fn delete_sound(&self, id: &str) -> Result<bool> {
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        let found = tx.execute("DELETE FROM sounds WHERE id = ?1", [id])? > 0;
-        drop_unused_files(&tx)?;
-        tx.commit()?;
-        Ok(found)
     }
 
     /// Media type and file of the picture with this hash.
@@ -998,18 +1241,23 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Whether a channel other than `id`, not a conversation, stands at
+    /// `position`: moving `id` there would put it ahead of that one.
+    pub fn position_shared(&self, id: &str, position: i64) -> Result<bool> {
+        Ok(self.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM channels
+                            WHERE position = ?2 AND id != ?1 AND kind != 'dm')",
+            params![id, position],
+            |r| r.get(0),
+        )?)
+    }
+
     /// A channel as such, without anyone's read state or pings. Nearly
     /// every request asks for one, so it counts nothing.
     pub fn channel(&self, id: &str) -> Result<Option<Channel>> {
         Ok(self
             .conn()
-            .prepare_cached(
-                "SELECT c.id, c.name, c.kind, c.position,
-                    COALESCE((SELECT MAX(seq) FROM messages m
-                              WHERE m.channel_id = c.id AND m.del_ts IS NULL), 0),
-                    NULL, 0, c.topic
-                 FROM channels c WHERE c.id = ?1",
-            )?
+            .prepare_cached(CHANNEL_ONE)?
             .query_row([id], row_to_channel)
             .optional()?)
     }
@@ -1023,9 +1271,30 @@ impl Db {
     }
 
     /// Makes sure the conversation of `a` and `b` exists.
-    pub fn open_dm(&self, channel: &str, a: &str, b: &str) -> Result<()> {
+    /// Opens the conversation `channel` of `a` with `b`. If `a` is then
+    /// part of more than `max_empty` conversations nothing was ever written
+    /// in, the oldest of those go: nobody but the one who opened it was
+    /// told of one, and it is opened again as it was.
+    pub fn open_dm(&self, channel: &str, a: &str, b: &str, max_empty: usize) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let empty: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT c.id FROM dm_members d JOIN channels c ON c.id = d.channel
+                 WHERE d.user = ?1 AND c.kind = 'dm' AND c.id != ?2
+                   AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.channel_id = c.id)
+                 ORDER BY c.created_at, c.id",
+            )?;
+            let rows = stmt.query_map([a, channel], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let over = (empty.len() + 1).saturating_sub(max_empty);
+        for old in empty.iter().take(over) {
+            tx.execute("DELETE FROM dm_members WHERE channel = ?1", [old])?;
+            tx.execute("DELETE FROM read_state WHERE channel = ?1", [old])?;
+            tx.execute("DELETE FROM notify_prefs WHERE scope = ?1", [old])?;
+            tx.execute("DELETE FROM channels WHERE id = ?1", [old])?;
+        }
         tx.execute(
             "INSERT OR IGNORE INTO channels (id, name, kind, position, created_at)
              VALUES (?1, '', 'dm', 0, ?2)",
@@ -1103,20 +1372,21 @@ impl Db {
         Ok(changed > 0)
     }
 
-    pub fn set_block(&self, user: &str, blocked: &str, on: bool) -> Result<()> {
+    /// Returns whether anything changed.
+    pub fn set_block(&self, user: &str, blocked: &str, on: bool) -> Result<bool> {
         let conn = self.conn();
-        if on {
+        let changed = if on {
             conn.execute(
                 "INSERT OR IGNORE INTO blocks (user, blocked) VALUES (?1, ?2)",
                 [user, blocked],
-            )?;
+            )?
         } else {
             conn.execute(
                 "DELETE FROM blocks WHERE user = ?1 AND blocked = ?2",
                 [user, blocked],
-            )?;
-        }
-        Ok(())
+            )?
+        };
+        Ok(changed > 0)
     }
 
     /// Everyone `user` has blocked.
@@ -1146,12 +1416,15 @@ impl Db {
         Ok(policy.as_deref() != Some("nobody"))
     }
 
-    pub fn set_dm_open(&self, user: &str, open: bool) -> Result<()> {
-        self.conn().execute(
+    /// Returns whether anything changed: no policy at all is everyone.
+    pub fn set_dm_open(&self, user: &str, open: bool) -> Result<bool> {
+        if self.dm_open(user)? == open {
+            return Ok(false);
+        }
+        Ok(self.conn().execute(
             "UPDATE users SET dm_policy = ?2 WHERE id = ?1",
             [user, if open { "everyone" } else { "nobody" }],
-        )?;
-        Ok(())
+        )? > 0)
     }
 
     /// The subjects that may do `perm` in `channel`: the channel's own
@@ -1229,32 +1502,50 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Up to where `user` has read `channel`, if that was ever said.
+    pub fn read_seq(&self, user: &str, channel: &str) -> Result<Option<i64>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT seq FROM read_state WHERE user = ?1 AND channel = ?2",
+                [user, channel],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// Remembers how far `user` has read `channel`. It only moves forward,
     /// and not past what exists in that channel: the newest message of the
-    /// whole server is nothing a member is told. Returns where it stands.
-    pub fn set_read(&self, user: &str, channel: &str, seq: i64) -> Result<i64> {
+    /// whole server is nothing a member is told. Returns where it stands,
+    /// and whether it moved (or was set for the first time).
+    pub fn set_read(&self, user: &str, channel: &str, seq: i64) -> Result<(i64, bool)> {
         let conn = self.conn();
-        conn.execute(
+        // Nothing is written where the mark would not move.
+        let changed = conn.execute(
             "INSERT INTO read_state (user, channel, seq)
              VALUES (?1, ?2, MIN(?3, (SELECT COALESCE(MAX(seq), 0) FROM messages
                                       WHERE channel_id = ?2)))
-             ON CONFLICT (user, channel) DO UPDATE SET seq = MAX(seq, excluded.seq)",
+             ON CONFLICT (user, channel) DO UPDATE SET seq = excluded.seq
+                 WHERE excluded.seq > seq",
             params![user, channel, seq.max(0)],
         )?;
-        Ok(conn.query_row(
+        let now = conn.query_row(
             "SELECT seq FROM read_state WHERE user = ?1 AND channel = ?2",
             [user, channel],
             |r| r.get(0),
-        )?)
+        )?;
+        Ok((now, changed > 0))
     }
 
-    /// `level: None` goes back to the default for that scope.
-    pub fn set_notify_pref(&self, user: &str, scope: &str, level: Option<&str>) -> Result<()> {
+    /// `level: None` goes back to the default for that scope. Returns
+    /// whether anything changed.
+    pub fn set_notify_pref(&self, user: &str, scope: &str, level: Option<&str>) -> Result<bool> {
         let conn = self.conn();
-        match level {
+        let changed = match level {
             Some(level) => conn.execute(
                 "INSERT INTO notify_prefs (user, scope, level) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (user, scope) DO UPDATE SET level = excluded.level",
+                 ON CONFLICT (user, scope) DO UPDATE SET level = excluded.level
+                     WHERE level IS NOT excluded.level",
                 [user, scope, level],
             )?,
             None => conn.execute(
@@ -1262,7 +1553,7 @@ impl Db {
                 [user, scope],
             )?,
         };
-        Ok(())
+        Ok(changed > 0)
     }
 
     pub fn notify_prefs(&self, user: &str) -> Result<std::collections::BTreeMap<String, String>> {
@@ -1520,12 +1811,14 @@ impl Db {
         Ok(Some(n > 0))
     }
 
-    /// Every reaction to a message with its signature, oldest first.
-    pub fn reactions(&self, msg_id: &str) -> Result<Vec<Reaction>> {
+    /// Who reacted to a message, oldest first, at most `limit`.
+    pub fn reactions(&self, msg_id: &str, limit: usize) -> Result<Vec<Reaction>> {
         let conn = self.conn();
-        let mut stmt = conn
-            .prepare("SELECT user, emoji, ts, sig FROM reactions WHERE msg_id = ?1 ORDER BY ts")?;
-        let rows = stmt.query_map([msg_id], |r| {
+        let mut stmt = conn.prepare(
+            "SELECT user, emoji, ts, sig FROM reactions WHERE msg_id = ?1 ORDER BY ts LIMIT ?2",
+        )?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = stmt.query_map(params![msg_id, limit], |r| {
             Ok(Reaction {
                 user: r.get(0)?,
                 emoji: r.get(1)?,
@@ -1543,6 +1836,16 @@ impl Db {
         let gone = delete_message(&tx, id, by, ts, sig)?;
         tx.commit()?;
         Ok(gone)
+    }
+
+    /// The next batch of a purge that did not fit into one
+    /// ([`purge_messages`]), in a transaction of its own.
+    pub fn purge_more(&self, user: &str, by: &str, cutoff: i64, upto: i64) -> Result<Purge> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let purge = purge_messages(&tx, user, by, cutoff, upto)?;
+        tx.commit()?;
+        Ok(purge)
     }
 
     /// Whether there is an invite with this code, used up or not.
@@ -1591,18 +1894,60 @@ impl Db {
         )?;
         Ok(usize::try_from(n).unwrap_or(0))
     }
+}
 
-    /// Atomically consumes one use of an invite. Returns whether it was valid.
-    pub fn redeem_invite(&self, code: &str) -> Result<bool> {
-        let n = self.conn().execute(
-            "UPDATE invites SET uses = uses + 1
-             WHERE code = ?1
-               AND (max_uses IS NULL OR uses < max_uses)
-               AND (expires_at IS NULL OR expires_at > ?2)",
-            params![code, now_ms()],
-        )?;
-        Ok(n > 0)
-    }
+/// Adds `bytes` to the text `user` wrote on `day` (see
+/// [`Db::count_upload`] for how days are counted); false, and nothing
+/// changed, if that would pass `max`. Takes the connection, so that it can
+/// be counted inside the transaction of what it is counted for.
+pub fn count_text(conn: &Connection, user: &str, day: i64, bytes: i64, max: i64) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE users SET
+           text_bytes = (CASE WHEN text_day >= ?2 THEN text_bytes ELSE 0 END) + ?3,
+           text_day = MAX(text_day, ?2)
+         WHERE id = ?1
+           AND (CASE WHEN text_day >= ?2 THEN text_bytes ELSE 0 END) + ?3 <= ?4",
+        params![user, day, bytes, max],
+    )?;
+    Ok(n > 0)
+}
+
+/// Makes `id` a member, for the first time or again; see [`Db::admit_user`].
+fn admit_user(conn: &Connection, id: &str, name: &str, invite: Option<&str>) -> Result<()> {
+    conn.execute(
+        "INSERT INTO users (id, name, role, joined_at, invite)
+         VALUES (?1, ?2, 'member', ?3, ?4)
+         ON CONFLICT (id) DO UPDATE SET
+             name = excluded.name, role = 'member', status = 'member',
+             muted_until = CASE WHEN muted_until > ?3 THEN muted_until END,
+             joined_at = excluded.joined_at, invite = excluded.invite",
+        params![id, name, now_ms(), invite],
+    )?;
+    Ok(())
+}
+
+/// Consumes one use of an invite. Returns whether it was valid: not used
+/// up, not expired, and made by someone who may make invites now. An
+/// invite stands for its maker, so it lets in only while they could make
+/// it again: a member and not timed out, and a moderator or above unless
+/// the server lets members invite. Taking that right away shuts the
+/// doors they opened; giving it back opens them again.
+fn redeem_invite(conn: &Connection, code: &str) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE invites SET uses = uses + 1
+         WHERE code = ?1
+           AND (max_uses IS NULL OR uses < max_uses)
+           AND (expires_at IS NULL OR expires_at > ?2)
+           AND EXISTS (
+               SELECT 1 FROM users u
+               WHERE u.id = invites.created_by
+                 AND u.status = 'member'
+                 AND (u.muted_until IS NULL OR u.muted_until <= ?2)
+                 AND (u.role IN ('mod', 'admin', 'owner')
+                      OR (SELECT value FROM meta WHERE key = 'invites_by') = 'member'))",
+        params![code, now_ms()],
+    )?;
+    Ok(n > 0)
 }
 
 // What an audited action may change. These take the connection so they can
@@ -1612,6 +1957,7 @@ impl Db {
 fn drop_unused_files(conn: &Connection) -> Result<()> {
     conn.execute(
         "DELETE FROM avatars WHERE hash NOT IN (SELECT avatar FROM users WHERE avatar IS NOT NULL)
+         AND hash NOT IN (SELECT card FROM users WHERE card IS NOT NULL)
          AND hash NOT IN (SELECT value FROM meta WHERE key = 'icon')
          AND hash NOT IN (SELECT file FROM sounds)",
         [],
@@ -1765,8 +2111,12 @@ pub fn set_user_gone(conn: &Connection, id: &str, status: &str) -> Result<()> {
          WHERE created_by = ?1 AND (expires_at IS NULL OR expires_at > ?2)",
         params![id, now_ms()],
     )?;
-    // Their picture is theirs, and nobody is shown it anymore.
-    conn.execute("UPDATE users SET avatar = NULL WHERE id = ?1", [id])?;
+    // Their pictures are theirs, and nobody is shown them anymore. What
+    // they hold of cases and items stays with the key, should it come back.
+    conn.execute(
+        "UPDATE users SET avatar = NULL, card = NULL WHERE id = ?1",
+        [id],
+    )?;
     drop_unused_files(conn)?;
     Ok(())
 }
@@ -1790,6 +2140,81 @@ pub fn set_acl(
         )?;
     }
     Ok(())
+}
+
+/// Adds `sound` with its file (media type, content), unless the board
+/// already holds `max`. Returns whether it was added.
+pub fn add_sound(
+    conn: &Connection,
+    sound: &Sound,
+    mime: &str,
+    data: &[u8],
+    max: usize,
+) -> Result<bool> {
+    let count: u32 = conn.query_row("SELECT count(*) FROM sounds", [], |r| r.get(0))?;
+    if count as usize >= max {
+        return Ok(false);
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO avatars (hash, mime, data) VALUES (?1, ?2, ?3)",
+        params![sound.file, mime, data],
+    )?;
+    conn.execute(
+        "INSERT INTO sounds (id, name, color, role, file, pos)
+         VALUES (?1, ?2, ?3, ?4, ?5, (SELECT coalesce(max(pos), 0) + 1 FROM sounds))",
+        params![
+            sound.id,
+            sound.name,
+            sound.color,
+            sound.role.as_str(),
+            sound.file
+        ],
+    )?;
+    Ok(true)
+}
+
+/// Fails with [`Gone`] if there is no such sound.
+pub fn update_sound(
+    conn: &Connection,
+    id: &str,
+    name: &str,
+    color: Option<&str>,
+    role: Role,
+) -> Result<()> {
+    let found = conn.execute(
+        "UPDATE sounds SET name = ?2, color = ?3, role = ?4 WHERE id = ?1",
+        params![id, name, color, role.as_str()],
+    )?;
+    if found == 0 {
+        return Err(Gone("Sound").into());
+    }
+    Ok(())
+}
+
+/// Fails with [`Gone`] if there is no such sound.
+pub fn delete_sound(conn: &Connection, id: &str) -> Result<()> {
+    if conn.execute("DELETE FROM sounds WHERE id = ?1", [id])? == 0 {
+        return Err(Gone("Sound").into());
+    }
+    drop_unused_files(conn)
+}
+
+/// Gives the server the picture `image` (hash, media type, file), or takes
+/// it away. Pictures nobody uses anymore are deleted.
+pub fn set_icon(conn: &Connection, image: Option<(&str, &str, &[u8])>) -> Result<()> {
+    match image {
+        Some((hash, mime, data)) => {
+            conn.execute(
+                "INSERT OR IGNORE INTO avatars (hash, mime, data) VALUES (?1, ?2, ?3)",
+                params![hash, mime, data],
+            )?;
+            set_meta(conn, "icon", hash)?;
+        }
+        None => {
+            conn.execute("DELETE FROM meta WHERE key = 'icon'", [])?;
+        }
+    }
+    drop_unused_files(conn)
 }
 
 pub fn insert_group(conn: &Connection, id: &str, name: &str, color: Option<&str>) -> Result<()> {
@@ -1816,6 +2241,11 @@ pub fn update_group(
 /// Deletes a group and its memberships. Only for a group no access list
 /// names, see [`Db::group_in_use`].
 pub fn delete_group(conn: &Connection, id: &str) -> Result<()> {
+    // A group that is gone earns nobody anything.
+    conn.execute(
+        "DELETE FROM meta WHERE key = ?1 AND value = ?2",
+        [crate::cases::GROUP_SETTING, id],
+    )?;
     conn.execute("DELETE FROM groups WHERE id = ?1", [id])?;
     conn.execute("DELETE FROM group_members WHERE grp = ?1", [id])?;
     Ok(())
@@ -1851,7 +2281,7 @@ pub fn update_channel(
     )?;
     if let Some(position) = position {
         conn.execute(
-            "UPDATE channels SET position = position + 1 WHERE position >= ?1",
+            "UPDATE channels SET position = position + 1 WHERE position >= ?1 AND kind != 'dm'",
             [position],
         )?;
         conn.execute(
@@ -1876,6 +2306,16 @@ pub fn set_muted_until(conn: &Connection, id: &str, until: Option<i64>) -> Resul
         params![id, until],
     )?;
     Ok(())
+}
+
+/// A moderator mutes `id` in voice (`on`), or lifts it. Returns whether
+/// that changed anything.
+pub fn set_voice_muted(conn: &Connection, id: &str, on: bool) -> Result<bool> {
+    let changed = conn.execute(
+        "UPDATE users SET voice_muted = ?2 WHERE id = ?1 AND voice_muted != ?2",
+        params![id, on],
+    )?;
+    Ok(changed > 0)
 }
 
 pub fn insert_ban(
@@ -1938,45 +2378,97 @@ pub fn delete_message(
     drop_files_of_message(conn, id, &[])
 }
 
-/// Deletes what `user` wrote in channels in the last `seconds`, on the
-/// authority of the moderator `by`. Conversations are not a moderator's to
-/// reach into. Returns the `seq` after which their messages are gone, and
-/// the hashes of the blobs to unlink.
+/// The most of one member's messages a purge walks in one transaction
+/// (fix-05, R03-4). A purge of more goes on in further turns
+/// (`Purge::more`), so that no ban holds the server for long.
+pub const PURGE_BATCH: usize = 1000;
+
+/// What one batch of a purge did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Purge {
+    /// Everything `user` wrote in channels after this `seq` (up to the
+    /// batch's `upto`) is gone now. It is the `seq` of one of their
+    /// own messages, or 0: never one of someone else's.
+    pub since_seq: i64,
+    /// Whether older messages of theirs are left inside the window: the
+    /// next batch goes up to `since_seq`, which is not gone yet.
+    pub more: bool,
+    /// How many messages this batch blanked. A purge that blanks none
+    /// tells nobody (fix-02): there is nothing to take away.
+    pub purged: usize,
+    /// The hashes of the blobs to unlink.
+    pub gone: Vec<String>,
+}
+
+/// Deletes what `user` wrote in channels at or after `cutoff` (ms), up to
+/// and with `seq` `upto`, on the authority of the moderator `by`: at most
+/// [`PURGE_BATCH`] of their messages, newest first. Conversations are not
+/// a moderator's to reach into. Walks only `user`'s own rows
+/// (`messages_by_author`), never the whole table.
 pub fn purge_messages(
     conn: &Connection,
     user: &str,
     by: &str,
-    seconds: i64,
-) -> Result<(i64, Vec<String>)> {
-    let now = now_ms();
-    let cutoff = now.saturating_sub(seconds.saturating_mul(1000));
-    let since_seq: i64 = conn.query_row(
-        "SELECT COALESCE(MAX(seq), 0) FROM messages WHERE at < ?1",
-        [cutoff],
-        |r| r.get(0),
+    cutoff: i64,
+    upto: i64,
+) -> Result<Purge> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT seq, at FROM messages WHERE author = ?1 AND seq <= ?2
+         ORDER BY seq DESC LIMIT ?3",
+    )?;
+    let walk = i64::try_from(PURGE_BATCH)
+        .unwrap_or(i64::MAX)
+        .saturating_add(1);
+    let rows: Vec<(i64, i64)> = stmt
+        .query_map(params![user, upto, walk], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut since_seq = 0;
+    let mut more = false;
+    for (n, (seq, at)) in rows.iter().enumerate() {
+        if *at < cutoff {
+            since_seq = *seq;
+            break;
+        }
+        if n >= PURGE_BATCH {
+            since_seq = *seq;
+            more = true;
+            break;
+        }
+    }
+    const THEIRS: &str = "SELECT {cols} FROM messages m
+         WHERE m.author = ?1 AND m.seq > ?2 AND m.seq <= ?3
+           AND NOT EXISTS (SELECT 1 FROM channels c WHERE c.id = m.channel_id AND c.kind = 'dm')";
+    let theirs = |cols: &str| THEIRS.replace("{cols}", cols);
+    conn.execute(
+        &format!("DELETE FROM reactions WHERE msg_id IN ({})", theirs("m.id")),
+        params![user, since_seq, upto],
     )?;
     conn.execute(
-        "DELETE FROM reactions WHERE msg_id IN
-             (SELECT id FROM messages WHERE author = ?1 AND seq > ?2 AND channel_id NOT IN (SELECT id FROM channels WHERE kind = 'dm'))",
-        params![user, since_seq],
+        &format!(
+            "DELETE FROM mentions WHERE (channel, seq) IN ({})",
+            theirs("m.channel_id, m.seq")
+        ),
+        params![user, since_seq, upto],
     )?;
     conn.execute(
-        "DELETE FROM mentions WHERE (channel, seq) IN
-             (SELECT channel_id, seq FROM messages WHERE author = ?1 AND seq > ?2 AND channel_id NOT IN (SELECT id FROM channels WHERE kind = 'dm'))",
-        params![user, since_seq],
+        &format!("DELETE FROM files WHERE msg_id IN ({})", theirs("m.id")),
+        params![user, since_seq, upto],
     )?;
-    conn.execute(
-        "DELETE FROM files WHERE msg_id IN
-             (SELECT id FROM messages WHERE author = ?1 AND seq > ?2 AND channel_id NOT IN (SELECT id FROM channels WHERE kind = 'dm'))",
-        params![user, since_seq],
+    let purged = conn.execute(
+        &format!(
+            "UPDATE messages SET content = '', meta = NULL, sig = '', edit_sig = NULL,
+                 del_by = ?4, del_ts = ?5
+             WHERE del_ts IS NULL AND seq IN ({})",
+            theirs("m.seq")
+        ),
+        params![user, since_seq, upto, by, now_ms()],
     )?;
-    conn.execute(
-        "UPDATE messages SET content = '', meta = NULL, sig = '', edit_sig = NULL,
-             del_by = ?3, del_ts = ?4
-         WHERE author = ?1 AND seq > ?2 AND channel_id NOT IN (SELECT id FROM channels WHERE kind = 'dm') AND del_ts IS NULL",
-        params![user, since_seq, by, now],
-    )?;
-    Ok((since_seq, unused_blobs(conn)?))
+    Ok(Purge {
+        since_seq,
+        more,
+        purged,
+        gone: unused_blobs(conn)?,
+    })
 }
 
 /// Forgets the invites of `user` that ran out before anyone used them.
@@ -2149,7 +2641,131 @@ fn row_to_ban(r: &rusqlite::Row<'_>) -> rusqlite::Result<Ban> {
 }
 
 const MEMBER_COLUMNS: &str = "id, name, role, muted_until,
-    (SELECT group_concat(grp) FROM group_members WHERE user = users.id), avatar";
+    (SELECT group_concat(grp) FROM group_members WHERE user = users.id), avatar, card,
+    (SELECT tier || ',' || seed || ',' || heat FROM items
+      WHERE items.id = users.worn AND items.user = users.id)";
+
+/// An item's tier, seed and heat as the database holds them, if they are
+/// what an item can be. Anything else is no item: nobody is sent it.
+fn skin_of(tier: i64, seed: i64, heat: i64) -> Option<Skin> {
+    Some(Skin {
+        tier: u32::try_from(tier)
+            .ok()
+            .filter(|t| *t <= crate::cases::MAX_TIER)?,
+        seed: u32::try_from(seed).ok()?,
+        heat: u32::try_from(heat)
+            .ok()
+            .filter(|h| *h <= crate::cases::MAX_HEAT)?,
+    })
+}
+
+/// One row of `items` as `id, tier, seed, heat`, if it is an item. Read
+/// as whatever lies there, so that a row that is none is no error.
+fn item_columns(r: &rusqlite::Row) -> rusqlite::Result<Option<Item>> {
+    use rusqlite::types::Value;
+    let id: String = r.get(0)?;
+    let whole = |at: usize| match r.get::<_, Value>(at) {
+        Ok(Value::Integer(n)) => Some(n),
+        _ => None,
+    };
+    let skin = match (whole(1), whole(2), whole(3)) {
+        (Some(tier), Some(seed), Some(heat)) => skin_of(tier, seed, heat),
+        _ => None,
+    };
+    Ok(skin.map(|skin| Item {
+        id,
+        tier: skin.tier,
+        seed: skin.seed,
+        heat: skin.heat,
+    }))
+}
+
+/// The item `id` of `user`, if they have it and it is one: one row by its
+/// key, however many they hold.
+fn item_of(conn: &Connection, user: &str, id: &str) -> Result<Option<Item>> {
+    Ok(conn
+        .query_row(
+            "SELECT id, tier, seed, heat FROM items WHERE id = ?1 AND user = ?2",
+            [id, user],
+            item_columns,
+        )
+        .optional()?
+        .flatten())
+}
+
+/// The id of the item `user` wears, if it is an item of theirs: what
+/// `users.worn` names may be gone, or no item.
+// The server never writes more rows for a member than `ready` lists
+// (`open_case`), so what is worn is always among the items they were told.
+fn worn_of(conn: &Connection, user: &str) -> Result<Option<String>> {
+    let worn: Option<String> = conn
+        .query_row("SELECT worn FROM users WHERE id = ?1", [user], |r| r.get(0))
+        .optional()?
+        .flatten();
+    Ok(match worn {
+        Some(id) => item_of(conn, user, &id)?.map(|item| item.id),
+        None => None,
+    })
+}
+
+/// See [`Db::case_counts`].
+fn case_counts(conn: &Connection, user: &str, day: i64) -> Result<CaseCounts> {
+    let row = conn
+        .query_row(
+            "SELECT cases, case_ms, case_day, case_today FROM users WHERE id = ?1",
+            [user],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let (cases, ms, case_day, today) = row.unwrap_or((0, 0, 0, 0));
+    let small = |n: i64| u32::try_from(n.max(0)).unwrap_or(u32::MAX);
+    Ok(CaseCounts {
+        n: small(cases),
+        today: if case_day == day { small(today) } else { 0 },
+        ms: small(ms.min(crate::cases::CASE_MS)),
+        worn: worn_of(conn, user)?,
+    })
+}
+
+/// The same from the one string `MEMBER_COLUMNS` reads them as.
+fn skin_from(worn: &str) -> Option<Skin> {
+    let mut parts = worn.split(',');
+    let (tier, seed, heat) = (parts.next()?, parts.next()?, parts.next()?);
+    skin_of(tier.parse().ok()?, seed.parse().ok()?, heat.parse().ok()?)
+}
+
+/// The cases the owner gives `user`; the caller has checked that they fit.
+pub fn give_cases(conn: &Connection, user: &str, n: u32) -> Result<()> {
+    let given = conn.execute(
+        "UPDATE users SET cases = cases + ?2 WHERE id = ?1 AND status = 'member'",
+        params![user, n],
+    )?;
+    if given == 0 {
+        return Err(Gone("Member").into());
+    }
+    Ok(())
+}
+
+/// Names the group whose members earn cases, or none.
+pub fn set_cases_group(conn: &Connection, group: Option<&str>) -> Result<()> {
+    match group {
+        Some(group) => set_meta(conn, crate::cases::GROUP_SETTING, group),
+        None => {
+            conn.execute(
+                "DELETE FROM meta WHERE key = ?1",
+                [crate::cases::GROUP_SETTING],
+            )?;
+            Ok(())
+        }
+    }
+}
 
 fn row_to_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
     let role: String = r.get(2)?;
@@ -2166,8 +2782,21 @@ fn row_to_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
             .map(|g| g.split(',').map(str::to_owned).collect())
             .unwrap_or_default(),
         avatar: r.get(5)?,
+        card: r.get(6)?,
+        skin: r
+            .get::<_, Option<String>>(7)?
+            .as_deref()
+            .and_then(skin_from),
     })
 }
+
+/// One channel as such (`Db::channel`). The newest message is found
+/// through `messages_live`, past no tombstone (fix-05, R03-1).
+const CHANNEL_ONE: &str = "SELECT c.id, c.name, c.kind, c.position,
+    COALESCE((SELECT MAX(seq) FROM messages m
+              WHERE m.channel_id = c.id AND m.del_ts IS NULL), 0),
+    NULL, 0, c.topic
+ FROM channels c WHERE c.id = ?1";
 
 /// For a query over `channels c` left-joined with `read_state rs` of the
 /// reader `?1`.
@@ -2252,10 +2881,11 @@ mod tests {
         assert!(page.iter().all(|m| !m.ping));
 
         // Reading moves forward only, and not past what exists.
-        assert_eq!(db.set_read("v", "c", 2).unwrap(), 2);
-        assert_eq!(db.set_read("v", "c", 1).unwrap(), 2);
+        assert_eq!(db.set_read("v", "c", 2).unwrap(), (2, true));
+        assert_eq!(db.set_read("v", "c", 1).unwrap(), (2, false));
+        assert_eq!(db.set_read("v", "c", 2).unwrap(), (2, false));
         assert_eq!(of("v"), (Some(2), 1));
-        assert_eq!(db.set_read("v", "c", 999).unwrap(), 3);
+        assert_eq!(db.set_read("v", "c", 999).unwrap(), (3, true));
         assert_eq!(of("v"), (Some(3), 0));
         // A deleted ping no longer counts.
         delete_message(&db.conn(), "m3", "u", 1, "s").unwrap();
@@ -2330,7 +2960,8 @@ mod tests {
             db.set_reaction("id6", "u", "👍", false, 5, "s", 2).unwrap(),
             Some(true)
         );
-        assert_eq!(db.reactions("id6").unwrap().len(), 2);
+        assert_eq!(db.reactions("id6", 10).unwrap().len(), 2);
+        assert_eq!(db.reactions("id6", 1).unwrap().len(), 1);
         assert_eq!(db.channel("c").unwrap().unwrap().last_seq, 7);
     }
 
@@ -2693,16 +3324,234 @@ mod tests {
     #[test]
     fn invites_respect_use_limits_and_expiry() {
         let db = Db::in_memory().unwrap();
+        db.admit_user("u", "Ada", None).unwrap();
+        set_user_role(&db.conn(), "u", Role::Mod).unwrap();
         insert_invite(&db.conn(), "once", "u", Some(1), None).unwrap();
-        assert!(db.redeem_invite("once").unwrap());
-        assert!(!db.redeem_invite("once").unwrap());
+        assert!(db.admit_invited("a", "A", "once").unwrap());
+        assert!(!db.admit_invited("b", "B", "once").unwrap());
 
         insert_invite(&db.conn(), "expired", "u", None, Some(now_ms() - 1)).unwrap();
-        assert!(!db.redeem_invite("expired").unwrap());
+        assert!(!db.admit_invited("b", "B", "expired").unwrap());
 
         insert_invite(&db.conn(), "forever", "u", None, None).unwrap();
-        assert!(db.redeem_invite("forever").unwrap());
-        assert!(db.redeem_invite("forever").unwrap());
-        assert!(!db.redeem_invite("nope").unwrap());
+        assert!(db.admit_invited("b", "B", "forever").unwrap());
+        assert!(db.admit_invited("c", "C", "forever").unwrap());
+        assert!(!db.admit_invited("d", "D", "nope").unwrap());
+        assert!(db.user("d").unwrap().is_none());
+    }
+
+    // fix-01: admission and days
+    #[test]
+    fn an_invite_lets_in_only_while_its_maker_may_invite() {
+        let db = Db::in_memory().unwrap();
+        let uses = |code: &str| -> i64 {
+            db.conn()
+                .query_row("SELECT uses FROM invites WHERE code = ?1", [code], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+        };
+        db.admit_user("m", "Mia", None).unwrap();
+        insert_invite(&db.conn(), "mias", "m", None, None).unwrap();
+        // Members make invites only where the server lets them.
+        assert!(!db.admit_invited("a", "A", "mias").unwrap());
+        db.set_meta("invites_by", "member").unwrap();
+        assert!(db.admit_invited("a", "A", "mias").unwrap());
+        // Timed out: the invite waits ...
+        set_muted_until(&db.conn(), "m", Some(now_ms() + 60_000)).unwrap();
+        assert!(!db.admit_invited("b", "B", "mias").unwrap());
+        assert!(db.user("b").unwrap().is_none());
+        assert_eq!(uses("mias"), 1);
+        // ... until the timeout is over.
+        set_muted_until(&db.conn(), "m", Some(now_ms() - 1)).unwrap();
+        assert!(db.admit_invited("b", "B", "mias").unwrap());
+        // A maker who is gone opens nothing.
+        set_user_gone(&db.conn(), "m", "left").unwrap();
+        insert_invite(&db.conn(), "after", "m", None, None).unwrap();
+        assert!(!db.admit_invited("c", "C", "after").unwrap());
+        assert_eq!(uses("after"), 0);
+    }
+
+    #[test]
+    fn a_clock_set_back_starts_no_new_day() {
+        let db = Db::in_memory().unwrap();
+        db.admit_user("u", "Ada", None).unwrap();
+        assert!(db.count_text("u", 10, 600, 1000).unwrap());
+        assert!(db.count_upload("u", 10, 600, 1000).unwrap());
+        // The clock goes back across midnight: still day 10's count.
+        assert!(!db.count_text("u", 9, 600, 1000).unwrap());
+        assert!(!db.count_upload("u", 9, 600, 1000).unwrap());
+        assert!(db.count_text("u", 9, 400, 1000).unwrap());
+        // Back on day 10, nothing new either; day 11 starts afresh.
+        assert!(!db.count_text("u", 10, 1, 1000).unwrap());
+        assert!(db.count_text("u", 11, 1000, 1000).unwrap());
+        assert!(db.count_upload("u", 11, 1000, 1000).unwrap());
+    }
+
+    // fix-05: database costs
+
+    /// The details of the plan SQLite makes for `sql`.
+    fn plan(conn: &Connection, sql: &str) -> String {
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        // Unbound parameters are NULL, which is all a plan needs.
+        let mut rows = stmt.raw_query();
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().unwrap() {
+            out.push(row.get::<_, String>(3).unwrap());
+        }
+        out.join("\n")
+    }
+
+    /// `n` messages of `author` in `channel`, `at` from `at` on, deleted
+    /// or not.
+    fn many(conn: &Connection, channel: &str, author: &str, n: usize, at: i64, deleted: bool) {
+        let tx = conn.unchecked_transaction().unwrap();
+        for i in 0..n {
+            tx.execute(
+                "INSERT INTO messages (id, channel_id, author, content, ts, at, sig, del_ts)
+                 VALUES (?1, ?2, ?3, 'x', 1, ?4, 's', ?5)",
+                params![
+                    crate::auth::random_hex::<16>(),
+                    channel,
+                    author,
+                    at + i as i64,
+                    deleted.then_some(1i64)
+                ],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+
+    /// R03-1: the newest message of a channel, and a page of its history,
+    /// are found without walking the tombstones behind them.
+    #[test]
+    fn tombstones_are_not_walked_for_the_newest_message() {
+        let db = Db::in_memory().unwrap();
+        db.insert_channel("c", "c", ChannelKind::Text).unwrap();
+        let conn = db.conn();
+        many(&conn, "c", "a", 1, 1, false);
+        many(&conn, "c", "a", 5000, 2, true);
+        let one = plan(&conn, CHANNEL_ONE);
+        assert!(one.contains("messages_live"), "{one}");
+        let list = plan(
+            &conn,
+            &format!(
+                "SELECT {CHANNEL_COLUMNS} FROM channels c LEFT JOIN read_state rs ON rs.user = ?1 AND rs.channel = c.id WHERE c.kind != 'dm'"
+            ),
+        );
+        assert!(list.contains("messages_live"), "{list}");
+        // What it costs, in steps of SQLite's machine: about the same with
+        // 5000 tombstones as with none.
+        let mut stmt = conn.prepare(CHANNEL_ONE).unwrap();
+        let last: i64 = stmt.query_row(["c"], |r| r.get(4)).unwrap();
+        assert_eq!(last, 1);
+        let steps = stmt.get_status(rusqlite::StatementStatus::VmStep);
+        assert!(steps < 200, "{steps} steps for one channel");
+        drop(stmt);
+        drop(conn);
+        let page = db.history("c", Page::Newest, 50, "a").unwrap();
+        assert_eq!((page.0.len(), page.1, page.2), (1, false, false));
+    }
+
+    /// R03-11: listing and moving channels walk the channels, not every
+    /// conversation, and moving one leaves the conversations where they are.
+    #[test]
+    fn channels_are_listed_and_moved_without_the_conversations() {
+        let db = Db::in_memory().unwrap();
+        let conn = db.conn();
+        let list = plan(
+            &conn,
+            &format!(
+                "SELECT {CHANNEL_COLUMNS} FROM channels c LEFT JOIN read_state rs ON rs.user = ?1 AND rs.channel = c.id WHERE c.kind != 'dm' ORDER BY c.position, c.created_at"
+            ),
+        );
+        assert!(list.contains("channels_listed"), "{list}");
+        let shift = plan(
+            &conn,
+            "UPDATE channels SET position = position + 1 WHERE position >= ?1 AND kind != 'dm'",
+        );
+        assert!(shift.contains("channels_listed"), "{shift}");
+        conn.execute(
+            "INSERT INTO channels (id, name, kind, position, created_at) VALUES ('dm', '', 'dm', 0, 1)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        db.insert_channel("t", "t", ChannelKind::Text).unwrap();
+        update_channel(&db.conn(), "t", None, None, Some(0)).unwrap();
+        let dm: i64 = db
+            .conn()
+            .query_row("SELECT position FROM channels WHERE id = 'dm'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(dm, 0);
+    }
+
+    /// R03-10: the role `regular` came after schema version 14. A binary
+    /// that knows only up to 14 reads such members as plain members, so it
+    /// must refuse a database that may hold them.
+    #[test]
+    fn a_binary_from_before_regular_refuses_the_database() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn, None, MIGRATIONS).unwrap();
+        let refused = migrate(&mut conn, None, &MIGRATIONS[..14])
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("newer Schatter"), "{refused}");
+    }
+
+    /// R03-4: one batch of a purge walks at most `PURGE_BATCH` of the
+    /// member's messages; the next batches take the rest, and the window
+    /// and conversations are kept to.
+    #[test]
+    fn a_purge_goes_in_batches() {
+        let db = Db::in_memory().unwrap();
+        db.insert_channel("c", "c", ChannelKind::Text).unwrap();
+        let conn = db.conn();
+        conn.execute(
+            "INSERT INTO channels (id, name, kind, position, created_at) VALUES ('dm', '', 'dm', 0, 1)",
+            [],
+        )
+        .unwrap();
+        // Old, then in the window: in the channel, in a conversation, and
+        // someone else's.
+        many(&conn, "c", "bad", 3, 100, false);
+        many(&conn, "c", "bad", PURGE_BATCH + 10, 1000, false);
+        many(&conn, "dm", "bad", 2, 5000, false);
+        many(&conn, "c", "good", 5, 5000, false);
+        let live = |author: &str, channel: &str| -> i64 {
+            conn.query_row(
+                "SELECT COUNT(*) FROM messages WHERE author = ?1 AND channel_id = ?2 AND del_ts IS NULL",
+                [author, channel],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let first = purge_messages(&conn, "bad", "mod", 1000, i64::MAX).unwrap();
+        assert!(first.more);
+        // The walk counts the conversation's two as well.
+        assert_eq!(live("bad", "c"), 3 + 10 + 2);
+        let second = purge_messages(&conn, "bad", "mod", 1000, first.since_seq).unwrap();
+        assert!(!second.more);
+        assert_eq!(live("bad", "c"), 3);
+        assert_eq!(live("bad", "dm"), 2);
+        assert_eq!(live("good", "c"), 5);
+        // Everything of theirs after `since_seq` is gone, and it is one of
+        // their own messages, the newest before the window.
+        let newest_old: i64 = conn
+            .query_row(
+                "SELECT MAX(seq) FROM messages WHERE author = 'bad' AND at < 1000",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(second.since_seq, newest_old);
+        let plan = plan(
+            &conn,
+            "SELECT seq, at FROM messages WHERE author = ?1 AND seq <= ?2 ORDER BY seq DESC LIMIT ?3",
+        );
+        assert!(plan.contains("messages_by_author"), "{plan}");
     }
 }

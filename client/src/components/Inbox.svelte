@@ -3,6 +3,7 @@
   import { app } from '../lib/app.svelte';
   import { dateFormat, t, tn, type Key } from '../lib/i18n.svelte';
   import type { InboxEntry, InboxKind } from '../lib/inbox';
+  import { person } from '../lib/people.svelte';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
 
@@ -87,7 +88,7 @@
             {@const conn = connOf(e)}
             {@const name = conn?.memberName(e.from) ?? `${e.from.slice(0, 8)}…`}
             <li>
-              <button class="entry" class:unread={!e.read} data-testid="inbox-entry" data-kind={e.kind} onclick={() => choose(e)}>
+              <button class="entry" class:unread={!e.read} data-testid="inbox-entry" data-kind={e.kind} use:person={conn ? { conn, id: e.from, click: false } : null} onclick={() => choose(e)}>
                 <Avatar id={e.from} {name} size={32} src={conn?.pictureUrl(conn.members[e.from]?.avatar)} />
                 <span class="words">
                   <span class="what truncate">{t(WHAT[e.kind], { name, emoji: e.emoji })}</span>

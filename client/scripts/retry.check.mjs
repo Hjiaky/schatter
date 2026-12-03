@@ -162,6 +162,8 @@ try {
   assert.equal(hang.errorCode, 'unreachable');
   assert.equal(sockets.length, RETRY_LIMIT);
   assert.equal(pending(), null);
+  // Its clock of cases would otherwise keep this script from ending.
+  hang.dispose();
 
   // Removed in the middle of an attempt: the socket closes and nothing is tried after.
   sockets.length = 0;

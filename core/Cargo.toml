@@ -3,6 +3,7 @@ name = "schatter-core"
 description = "The core of a Schatter client: identity, a connection that checks what the server says, and voice"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
@@ -30,3 +31,6 @@ clap = { version = "4", features = ["derive", "env"] }
 tokio = { version = "1", features = ["rt-multi-thread", "test-util"] }
 opus = "0.4"
 tokio-tungstenite = "0.30"
+
+[lints]
+workspace = true

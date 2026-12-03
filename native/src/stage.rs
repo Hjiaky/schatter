@@ -35,8 +35,8 @@ struct Inner {
 #[derive(Clone, Default)]
 pub struct Stage(Arc<Inner>);
 
-/// Screens held at once. One is watched at a time; this is the end a
-/// server cannot push past.
+/// Screens held at once. Up to `ui::MAX_WATCHED` are watched; this is the
+/// end a server cannot push past.
 const MAX_SCREENS: usize = 8;
 
 impl Stage {
@@ -66,6 +66,11 @@ impl Stage {
     /// Puts up a new picture of `user`'s screen, if it is still wanted
     /// (`live`). Says whether it did.
     pub fn show(&self, user: &str, picture: Picture, live: &std::sync::atomic::AtomicBool) -> bool {
+        // Not wanted any more: none of the work below is done for it. (It
+        // is asked again under the lock, where the answer counts.)
+        if !live.load(Ordering::Relaxed) {
+            return false;
+        }
         let (width, height) = (picture.width, picture.height);
         // A picture that is not as large as it says is not drawn.
         let mut rgba = picture.bgra;

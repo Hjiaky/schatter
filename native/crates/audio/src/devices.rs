@@ -18,6 +18,32 @@ const TICK: Duration = Duration::from_millis(20);
 const TOO_LATE: Duration = Duration::from_secs(1);
 /// How long [`Devices::open`] waits for the sound card to answer.
 const OPEN_WAIT: Duration = Duration::from_secs(3);
+
+/// Sound card threads that have not answered yet. While one hangs in a
+/// sound server that does not answer, no other is started: one thread is
+/// stuck, not one more for every call and every tone.
+static OPENING: AtomicUsize = AtomicUsize::new(0);
+
+/// Counts a card thread as opening until it is dropped.
+struct Opening;
+
+impl Opening {
+    fn start() -> Self {
+        OPENING.fetch_add(1, Ordering::SeqCst);
+        Opening
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        OPENING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// For the tests: holds every card thread before it opens anything, as a
+/// sound server that does not answer would.
+#[cfg(test)]
+static HOLD_CARD: AtomicBool = AtomicBool::new(false);
 /// Ticks without a call from the sound card after which the timer drains
 /// the mixer in its place: 100 ms.
 const QUIET_TICKS: u32 = 5;
@@ -216,6 +242,12 @@ impl Devices {
     /// and a sound server that hangs then holds up that thread only.
     fn open_card(&mut self, mixer: Mixer, on_frame: Option<OnFrame>) {
         let shared = &self.shared;
+        if OPENING.load(Ordering::SeqCst) > 0 {
+            let why = "the sound card does not answer";
+            *lock(&shared.input) = Status::Missing(why.into());
+            *lock(&shared.output) = Status::Missing(why.into());
+            return;
+        }
         *lock(&shared.input) = Status::Missing("still opening".into());
         *lock(&shared.output) = Status::Missing("still opening".into());
         let (frames, captured) = mpsc::sync_channel::<Vec<f32>>(CAPTURE_QUEUE);
@@ -232,9 +264,15 @@ impl Devices {
         let (ready, is_ready) = mpsc::channel::<()>();
         let card = {
             let shared = shared.clone();
+            let opening = Opening::start();
             spawn("schatter-audio-card", move || {
+                #[cfg(test)]
+                while HOLD_CARD.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(10));
+                }
                 let frames = delivered.then_some(frames);
                 let streams = catch_unwind(AssertUnwindSafe(|| card(&shared, mixer, frames)));
+                drop(opening);
                 if streams.is_err() {
                     let why = "the sound card's driver failed";
                     *lock(&shared.input) = Status::Missing(why.into());
@@ -1118,8 +1156,37 @@ mod tests {
         }
     }
 
+    /// The tests that open the system's sound card, one at a time: one of
+    /// them holds the card threads.
+    static SYSTEM: Mutex<()> = Mutex::new(());
+
+    // fix-09: R13-9, a sound card that does not answer holds one thread.
+    #[test]
+    fn a_sound_card_that_does_not_answer_holds_one_thread_not_one_a_call() {
+        let _one = lock(&SYSTEM);
+        HOLD_CARD.store(true, Ordering::SeqCst);
+        let first = Devices::open_playback(Mixer::new(), Backend::System);
+        let started = Instant::now();
+        for _ in 0..10 {
+            let devices = Devices::open_playback(Mixer::new(), Backend::System);
+            assert_eq!(
+                devices.output(),
+                Status::Missing("the sound card does not answer".into())
+            );
+        }
+        // Said at once, not after waiting for each.
+        assert!(started.elapsed() < OPEN_WAIT, "{:?}", started.elapsed());
+        assert!(OPENING.load(Ordering::SeqCst) <= 1);
+        drop(first);
+        HOLD_CARD.store(false, Ordering::SeqCst);
+        eventually("the card thread to answer", || {
+            OPENING.load(Ordering::SeqCst) == 0
+        });
+    }
+
     #[test]
     fn the_system_without_a_sound_card_works() {
+        let _one = lock(&SYSTEM);
         let mixer = Mixer::new();
         let (heard, on_frame) = listener();
         let start = Instant::now();

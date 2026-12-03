@@ -41,6 +41,10 @@ export default defineConfig(({ mode }) => {
   define: {
     __APP_VERSION__: JSON.stringify(JSON.parse(readFileSync('package.json', 'utf8')).version),
     __APP_BUILD__: JSON.stringify(build),
+    // Where the source of this client and its server is, shown under Settings → About. Whoever
+    // runs a changed Schatter for others owes them its source (AGPL, section 13) and names
+    // theirs here: `SCHATTER_SOURCE=https://… pnpm build`.
+    __APP_SOURCE__: JSON.stringify(/^https:\/\//.test(env.SCHATTER_SOURCE ?? '') ? env.SCHATTER_SOURCE : 'https://github.com/hjiaky/schatter'),
   },
   base: '/',
   build: {

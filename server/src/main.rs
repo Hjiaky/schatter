@@ -24,6 +24,7 @@ async fn main() -> Result<()> {
     #[cfg(unix)]
     // SAFETY: only sets a number of the process; nothing reads it but the
     // kernel, when a file is created.
+    #[allow(unsafe_code)]
     unsafe {
         libc::umask(0o077);
     }

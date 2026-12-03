@@ -22,3 +22,16 @@ overflow-checks = true
 lto = "thin"
 codegen-units = 4
 strip = true
+
+# The rules of CLAUDE.md that a machine can hold the code to: nothing a
+# client or a server sends may end the process, so nothing is unwrapped
+# or expected on the way (tests may: `clippy.toml`). That nothing is indexed
+# unchecked is not held by a lint: the voice engine indexes its own lists by
+# numbers it counted itself.
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

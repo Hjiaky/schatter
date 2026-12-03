@@ -8,7 +8,7 @@ use rune::{
 use schatter_core::wire::{Request, Role};
 
 use super::i18n::{t, tp};
-use super::parts::{self, Kind};
+use super::parts::{self, Kind, Named};
 use super::theme::*;
 use super::{Client, cut};
 use crate::net::{Cmd, SoundFrom};
@@ -36,7 +36,8 @@ impl Client {
         match s.role() {
             Role::Owner | Role::Admin => slots.admin,
             Role::Mod => slots.moderator,
-            Role::Member => slots.member,
+            Role::Member | Role::Regular => slots.member,
+            Role::Unknown => 0,
         }
         .min(64) as usize
     }
@@ -241,7 +242,7 @@ impl Client {
                     .child(
                         parts::icon_btn("board-close", "x", false, th)
                             .size(28.0, 28.0)
-                            .help(t("people.closeSoundboard"))
+                            .named(t("people.closeSoundboard"))
                             .on_press(|this: &mut Client| this.board_open = false),
                     ),
             )

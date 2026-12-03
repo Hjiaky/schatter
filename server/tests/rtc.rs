@@ -11,6 +11,9 @@
 //! order, both channels of a share's sound apart, and pictures that read
 //! back as the frames that were sent.
 
+// Tests may end on what they did not expect; the code they test may not.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -74,6 +77,11 @@ trait Source {
     fn picture(&mut self, n: u32, keyframe: bool) -> Option<Vec<u8>>;
     fn sound(&mut self, n: u32) -> Vec<u8>;
     fn video_codec(&self) -> Codec;
+    /// The size this client keeps its packets within, where it is not the
+    /// usual one.
+    fn mtu(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// What one remote m-line carried to this client.
@@ -155,12 +163,15 @@ impl Peer {
         let local = socket.local_addr().unwrap();
         // A client is the controlling ICE agent; the server is ICE-lite. The
         // codecs are the ones a browser offers that the server forwards.
-        let mut rtc = Rtc::builder()
+        let mut config = Rtc::builder()
             .clear_codecs()
             .enable_opus(true, false)
             .enable_vp8(true)
-            .enable_h264(true)
-            .build(Instant::now());
+            .enable_h264(true);
+        if let Some(mtu) = source.mtu() {
+            config = config.set_mtu(mtu..=usize::MAX);
+        }
+        let mut rtc = config.build(Instant::now());
         rtc.add_local_candidate(Candidate::host(local, "udp").unwrap());
         let mut peer = Peer {
             ws,
@@ -980,4 +991,183 @@ async fn real_sound_and_pictures_come_out_as_they_went_in() {
         &mo.track(&o_id, MediaKind::Audio).frames,
         &melody(OLIVIA_NOTES),
     );
+}
+
+// fix-03: voice. Tests for the December 2026 review's voice findings.
+
+/// R04-2 (docs/review/verify-05-call-privacy.md): a member who says it is
+/// muted is shown as muted to everyone; what it still sends must then not
+/// reach them.
+#[tokio::test]
+async fn a_voice_that_says_it_is_muted_is_not_forwarded() {
+    let (_server, mut olivia, mut mo, _lounge) = two_in_voice(marked("olivia"), marked("mo")).await;
+    let o_id = olivia.id.clone();
+
+    // Olivia says she is muted and keeps talking, as any client can.
+    olivia
+        .send(json!({"t": "voice_state", "muted": true, "deafened": false}))
+        .await;
+    run_until(&mut olivia, &mut mo, |_, m| {
+        m.frames.iter().any(|f| {
+            f["t"] == "voice_state" && f["state"]["user"] == o_id && f["state"]["muted"] == true
+        })
+    })
+    .await;
+    // What was on its way when she muted may still come.
+    run_both(&mut olivia, &mut mo, Duration::from_millis(300)).await;
+    let before = mo.track(&o_id, MediaKind::Audio).frames.len();
+    run_both(&mut olivia, &mut mo, Duration::from_secs(1)).await;
+    let during = mo.track(&o_id, MediaKind::Audio).frames.len() - before;
+    assert_eq!(
+        during, 0,
+        "Mo is shown Olivia as muted and got {during} of her voice frames in one second"
+    );
+
+    // Unmuted, she is heard again.
+    olivia
+        .send(json!({"t": "voice_state", "muted": false, "deafened": false}))
+        .await;
+    run_until(&mut olivia, &mut mo, |_, m| {
+        m.track(&o_id, MediaKind::Audio).frames.len() >= before + 20
+    })
+    .await;
+}
+
+/// R04-2: a member's own mute silences their microphone only. Their
+/// screen and its sound still reach whoever watches (a moderator's mute
+/// is what ends a share).
+#[tokio::test]
+async fn a_muted_member_still_shares_their_screen() {
+    let (_server, mut olivia, mut mo, _lounge) = two_in_voice(marked("olivia"), marked("mo")).await;
+    let o_id = olivia.id.clone();
+    olivia
+        .send(json!({"t": "voice_state", "muted": true, "deafened": false}))
+        .await;
+    run_until(&mut olivia, &mut mo, |_, m| {
+        m.frames.iter().any(|f| {
+            f["t"] == "voice_state" && f["state"]["user"] == o_id && f["state"]["muted"] == true
+        })
+    })
+    .await;
+    share_and_watch(&mut olivia, &mut mo, 20).await;
+    let screen = screen_stream(&o_id);
+    assert!(
+        arrived_in_order(
+            &mo.track(&screen, MediaKind::Audio).frames,
+            "screen sound olivia "
+        ) >= 20
+    );
+}
+
+/// R04-3: a share started again while it runs (as a client does to change
+/// codec) comes to its viewers on the tracks they have. New ones at every
+/// restart would grow each viewer's connection until it had to start over.
+#[tokio::test]
+async fn a_share_started_again_keeps_its_viewers_tracks() {
+    let (_server, mut olivia, mut mo, _lounge) = two_in_voice(marked("olivia"), marked("mo")).await;
+    let o_id = olivia.id.clone();
+    share_and_watch(&mut olivia, &mut mo, 10).await;
+    let screen = screen_stream(&o_id);
+    // A join and the first share took two of the ten at once.
+    for round in 0..6 {
+        let old = olivia.screen_video;
+        olivia
+            .send(json!({"t": "screen_start", "audio": true}))
+            .await;
+        run_until(&mut olivia, &mut mo, |o, _| {
+            o.screen_video.is_some() && o.screen_video != old && o.screen_audio.is_some()
+        })
+        .await;
+        let (video, sound) = (
+            mo.track(&screen, MediaKind::Video).frames.len(),
+            mo.track(&screen, MediaKind::Audio).frames.len(),
+        );
+        run_until(&mut olivia, &mut mo, |_, m| {
+            m.track(&screen, MediaKind::Video).frames.len() >= video + 10
+                && m.track(&screen, MediaKind::Audio).frames.len() >= sound + 10
+        })
+        .await;
+        assert_eq!(mo.tracks_of(&screen).len(), 2, "round {round}");
+    }
+    // What came on them came in order, across the restarts.
+    assert!(
+        arrived_in_order(
+            &mo.track(&screen, MediaKind::Audio).frames,
+            "screen sound olivia "
+        ) >= 60
+    );
+    assert_eq!(mo.closed, None);
+}
+
+/// The most a client of this library can be told to put in a datagram.
+const SWOLLEN_MTU: usize = 1500;
+
+/// A client that does not keep its packets small: while `swell` is set,
+/// each frame of its voice goes out as one RTP packet that carries 1410
+/// bytes, more than the server passes on.
+struct Swollen {
+    swell: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Source for Swollen {
+    fn voice(&mut self, n: u32) -> Vec<u8> {
+        if !self.swell.load(std::sync::atomic::Ordering::Relaxed) {
+            return format!("voice olivia {n}").into_bytes();
+        }
+        let mut frame = format!("swollen {n} ").into_bytes();
+        frame.resize(1410, 0x5a);
+        frame
+    }
+
+    fn picture(&mut self, _: u32, _: bool) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn sound(&mut self, _: u32) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn video_codec(&self) -> Codec {
+        Codec::Vp8
+    }
+
+    fn mtu(&self) -> Option<usize> {
+        Some(SWOLLEN_MTU)
+    }
+}
+
+/// A packet is passed on with a longer header than it came with, into a
+/// buffer of fixed size on every listener's connection. One too large for
+/// that must cost nobody their connection, least of all the listeners: it
+/// is not passed on.
+#[tokio::test]
+async fn a_packet_too_large_is_not_passed_on_and_costs_no_listener_the_call() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let swell = Arc::new(AtomicBool::new(false));
+    let source = Box::new(Swollen {
+        swell: swell.clone(),
+    });
+    let (_server, mut olivia, mut mo, _lounge) = two_in_voice(source, marked("mo")).await;
+    let o_id = olivia.id.clone();
+    let m_id = mo.id.clone();
+    swell.store(true, Ordering::Relaxed);
+    run_both(&mut olivia, &mut mo, Duration::from_millis(1500)).await;
+    assert_eq!(mo.closed, None, "the listener was put out of the call");
+    assert_eq!(olivia.closed, None);
+    let heard = mo.track(&o_id, MediaKind::Audio);
+    assert!(
+        heard
+            .frames
+            .iter()
+            .all(|f| f.starts_with(b"voice olivia ") && f.len() < 100),
+        "a packet too large was passed on"
+    );
+    // What she says in packets of a usual size is heard as before, and so
+    // is he.
+    let before = heard.frames.len();
+    let before_him = olivia.track(&m_id, MediaKind::Audio).frames.len();
+    swell.store(false, Ordering::Relaxed);
+    run_both(&mut olivia, &mut mo, Duration::from_millis(600)).await;
+    assert!(mo.track(&o_id, MediaKind::Audio).frames.len() > before + 10);
+    assert!(olivia.track(&m_id, MediaKind::Audio).frames.len() > before_him + 10);
 }

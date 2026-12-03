@@ -36,12 +36,30 @@ const FIRST_ACTIONS = ['invite_create', 'channel_create', 'channel_delete', 'ser
 
 let browser;
 let server;
-const person = async (name, url) => enter(await browser.newContext({ viewport: { width: 1280, height: 800 } }), name, url);
+// Whoever has just joined is a guest, and guests sit folded at the end of the member list.
+const person = async (name, url) => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await context.addInitScript(() => {
+    if (localStorage.getItem('schatter.guestsOpen') === null) localStorage.setItem('schatter.guestsOpen', '1');
+  });
+  return enter(context, name, url);
+};
 const userId = (page) => page.evaluate(() => window.__schatter.identity.pub);
 const sentBy = (page) => page.sent.map((frame) => JSON.parse(frame));
 const sentOf = (page, t) => sentBy(page).filter((frame) => frame.t === t);
 
 // A server that lists `features` and nothing else, and the link that claims it.
+// Whoever joined with an invite is a guest, and guests sit folded at the
+// bottom of the member list (Members.svelte) until it is opened; it stays
+// open for the page from then on.
+async function openGuests(page) {
+  // A server that lists no `regular` role has no guests to fold away (the client draws the fold
+  // only where the server has that role): then there is nothing to open.
+  const fold = page.getByTestId('members-guests');
+  const there = await fold.waitFor({ timeout: 3000 }).then(() => true, () => false);
+  if (there && (await fold.getAttribute('aria-expanded')) !== 'true') await fold.click();
+}
+
 async function serverListing(features, ...args) {
   server = startServer(['--name', 'Old Harbour', '--only-features', features.join(',') || 'none', ...args]);
   const claimLink = await waitFor('the claim link', () => server.log.match(/https?:\/\/\S+#claim=\S+/)?.[0]);
@@ -151,7 +169,7 @@ try {
     step('what was read is kept in the browser, over a reload too, and the server is not told');
 
     for (const [name, page] of [['Olivia', olivia], ['Gus', gus]]) {
-      await offersOnly(page, `the messages of ${name}`, ['message', 'composer'], [/^message-/, 'reaction', 'attach', 'attach-file']);
+      await offersOnly(page, `the messages of ${name}`, ['message', 'composer'], [/^message-/, 'reaction', 'attach', 'attach-file', 'eph-toggle', 'open-collection']);
     }
     // The arrow key that takes one's last message into the composer to change it does nothing.
     await gus.getByTestId('composer').press('ArrowUp');
@@ -161,16 +179,20 @@ try {
     await olivia.getByTestId('server-menu').click();
     await offersOnly(olivia, 'the menu of the owner', ['menu-invite', 'menu-new-text', 'menu-rename'], ['menu-groups', 'menu-notifications', 'menu-moderation', 'open-files']);
     await olivia.getByTestId('menu-rename').click();
-    await offersOnly(olivia, 'the settings of the server', ['server-name'], ['icon-file', /^sound-/]);
+    await offersOnly(olivia, 'the settings of the server', ['server-name'], ['icon-file', /^sound-/, 'tables-switch', 'cases-settings']);
     await olivia.keyboard.press('Escape');
     await gus.getByTestId('server-menu').click();
     await offersOnly(gus, 'the menu of a member', ['menu-leave'], ['menu-notifications', 'menu-moderation', 'open-files']);
     await gus.keyboard.press('Escape');
+    await openGuests(olivia);
     await olivia.getByTestId(`member-${gusId}`).click();
-    await offersOnly(olivia, 'the card of a member', ['make-admin'], [/^presence/, 'member-message', 'member-block', /^member-group-/, /^mod-/, 'make-mod']);
+    await offersOnly(olivia, 'the card of a member', ['person-card', 'member-menu'], [/^presence/, 'member-message', 'member-poke', 'voice-volume']);
+    await olivia.keyboard.press('Escape');
+    await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
+    await offersOnly(olivia, 'the menu of a member', ['make-admin', 'member-copy-id'], [/^presence/, 'member-message', 'member-block', /^member-group-/, /^mod-/, 'make-mod']);
     await olivia.keyboard.press('Escape');
     for (const [name, page] of [['Olivia', olivia], ['Gus', gus]]) {
-      await offersOnly(page, `the lists of ${name}`, ['channel-general', 'channel-Lounge'], [/^channel-settings-/, /^open-files/, /^dm-/, /^dms-/, /^archive-/]);
+      await offersOnly(page, `the lists of ${name}`, ['channel-general', 'channel-Lounge'], [/^channel-settings-/, /^open-files/, /^open-chat-/, /^dm-/, /^dms-/, /^archive-/]);
     }
     step('nothing is offered for access lists, groups, direct messages, presence, moderation, files, notifications or pictures and sounds of the server');
 
@@ -191,9 +213,9 @@ try {
     if ((await olivia.locator(`[data-testid="member-${gusId}"] img`).count()) > 0) throw new Error('a picture is shown on a server that does not list pictures');
     step('a picture chosen in the settings stays in the browser');
 
-    await olivia.getByTestId('channel-Lounge').click();
+    await olivia.getByTestId('channel-Lounge').dblclick();
     await connected(olivia);
-    await gus.getByTestId('channel-Lounge').click();
+    await gus.getByTestId('channel-Lounge').dblclick();
     await connected(gus);
     await hears(olivia, gusId);
     await hears(gus, oliviaId);
@@ -258,7 +280,8 @@ try {
     await olivia.getByTestId('server-name').fill('Older Harbour');
     await olivia.getByTestId('server-name-save').click();
     await asked('server_rename');
-    await olivia.getByTestId(`member-${gusId}`).click();
+    await openGuests(olivia);
+    await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
     await olivia.getByTestId('make-admin').click();
     await asked('set_role');
     // This server takes none of the four, and says so; the page passes that on.
@@ -275,6 +298,118 @@ try {
     step('there too the pages asked for nothing the server did not list');
   }
 
+  {
+    // fix-10 (R16-14): each feature left out of an otherwise full list, one server after the
+    // other, for what an owner is shown without going far: a message of their own, the composer,
+    // the lists, the server's menu and settings, their own settings. What a feature stands for is
+    // not offered where it is not listed, and was offered where everything is (the first round),
+    // so that no line here looks for a control that is never there.
+    const full = startServer(['--name', 'Full Harbour']);
+    await waitFor('the server', () => full.log.match(/#claim=/));
+    const all = (await (await fetch(`http://127.0.0.1:${full.port}/api/info`)).json()).features;
+    full.stop();
+    // What each feature brings, by test id (a pattern for a family), and the frames that are its own.
+    const SHOWS = {
+      msg2: [/^message-reply$/, /^attach$/],
+      mod: [/^menu-moderation$/, /^message-delete$/],
+      edit: [/^message-edit$/],
+      reply: [/^message-reply$/],
+      react: [/^message-react$/],
+      read: [/^menu-notifications$/],
+      mention: [/^mention-list$/],
+      acl: [/^menu-groups$/, /^channel-settings-/],
+      dm: [/^dm-new$/],
+      avatar: [/^icon-file$/],
+      sound: [/^sound-slots-/],
+      files: [/^attach$/, /^open-files$/],
+      eph: [/^eph-toggle$/],
+      table_switch: [/^tables-switch$/],
+      voice_text: [/^open-chat-/],
+      card: [/^card-picture$/],
+      cases_switch: [/^open-collection$/, /^cases-settings$/],
+    };
+    const FRAMES = {
+      act: ['act'],
+      mod: ['delete'],
+      edit: ['edit'],
+      react: ['react', 'reactions_get'],
+      read: ['read', 'notify_set'],
+      acl: ['acl_get'],
+      dm: ['dm_open', 'block', 'dm_policy', 'dm_archive'],
+      presence: ['presence_get', 'active'],
+      avatar: ['set_avatar', 'set_icon'],
+      sound: ['sound_add', 'sound_update', 'sound_delete', 'sound_slots'],
+      files: ['files_list', 'file_begin'],
+      eph: ['eph'],
+      poke: ['poke'],
+      table: ['table_join', 'table_send'],
+      card: ['set_card'],
+      cases: ['case_open', 'case_wear', 'case_drop'],
+    };
+    // Every test id on the page that one of the patterns picks.
+    const shown = (page) =>
+      page.evaluate(
+        (sources) => {
+          const res = sources.map((s) => new RegExp(s));
+          return [...document.querySelectorAll('[data-testid]')].map((e) => e.dataset.testid).filter((id) => res.some((r) => r.test(id)));
+        },
+        [...new Set(Object.values(SHOWS).flat().map((r) => r.source))],
+      );
+    async function look(page) {
+      const seen = new Set();
+      const add = async () => (await shown(page)).forEach((id) => seen.add(id));
+      await say(page, 'A word of my own.');
+      const row = messageRow(page, 'A word of my own.');
+      await row.waitFor();
+      await row.hover();
+      await add();
+      await page.getByTestId('composer').pressSequentially('@e');
+      await page.waitForTimeout(300);
+      await add();
+      await page.getByTestId('composer').fill('');
+      await page.getByTestId('server-menu').click();
+      await add();
+      await page.getByTestId('menu-rename').click();
+      await page.getByTestId('server-name').waitFor();
+      await add();
+      await page.keyboard.press('Escape');
+      await page.getByTestId('open-settings').click();
+      await page.getByTestId('settings-tab-profile').click().catch(() => {});
+      await page.waitForTimeout(200);
+      await add();
+      await page.keyboard.press('Escape');
+      // Direct messages have a view of their own; it is looked at last.
+      await page.getByTestId('rail-dms').click();
+      await page.getByTestId('dms-title').waitFor();
+      await add();
+      return seen;
+    }
+    const picked = (seen, patterns) => [...seen].filter((id) => patterns.some((r) => r.test(id)));
+
+    for (const left of [null, ...all]) {
+      const listed = all.filter((f) => f !== left);
+      const claimLink = await serverListing(listed);
+      const olivia = await person('Olivia', claimLink);
+      const seen = await look(olivia);
+      if (left === null) {
+        for (const [feature, patterns] of Object.entries(SHOWS)) {
+          for (const r of patterns) if (picked(seen, [r]).length === 0) throw new Error(`with every feature listed, nothing for ${feature} matches ${r}`);
+        }
+      } else {
+        // What is left out, and what needs it (reply, mention and files travel in `msg2`).
+        const needs = left === 'msg2' ? ['msg2', 'reply', 'mention', 'files'] : [left];
+        const extra = picked(seen, needs.flatMap((f) => SHOWS[f] ?? []));
+        if (extra.length) throw new Error(`without ${left}: offered ${extra.join(', ')}`);
+        const own = needs.flatMap((f) => FRAMES[f] ?? []);
+        const sent = sentBy(olivia).filter((frame) => own.includes(frame.t) || (left === 'msg2' && frame.t === 'send' && 'meta' in frame));
+        if (sent.length) throw new Error(`without ${left}: sent ${sent.map((f) => f.t).join(', ')}`);
+      }
+      await olivia.context().close();
+      server.stop();
+    }
+    step(`each of ${all.length} features left out of a full list in turn: none of its controls or frames, which a full list shows`);
+  }
+
   console.log(`\nAll ${steps.length} steps passed.`);
 } catch (error) {
   console.error(`\nFAILED after "${steps.at(-1) ?? 'start'}":\n${error.stack ?? error}`);
@@ -284,4 +419,7 @@ try {
   await browser?.close();
   server?.stop();
   rmSync(soundDir, { recursive: true, force: true });
+  // Everything is closed; the rounds of servers started one after another (fix-10's loop) leave
+  // a handle behind that would keep this process from ending, so it ends here.
+  process.exit(process.exitCode ?? 0);
 }

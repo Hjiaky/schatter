@@ -4,9 +4,12 @@
 //! The server is held here to what the author signed: a file named in a
 //! message by its SHA-256 is checked against it before it is shown or
 //! kept. Pictures are decoded on a thread of their own, no larger than
-//! 8192 pixels a side and no more than 256 MB while decoding, and made no
-//! larger than they are drawn. At most [`AT_ONCE`] requests run at a time
-//! and [`QUEUED`] wait; what finds the queue full is not fetched.
+//! 8192 pixels a side and no more than 256 MB each while decoding (with
+//! [`AT_ONCE`] at once, their bodies included, about 1.3 GB at worst),
+//! and made no larger than they are drawn. At most [`AT_ONCE`] requests
+//! run at a time and [`QUEUED`] wait, and of these one server has at most
+//! [`SERVER_AT_ONCE`] and [`SERVER_QUEUED`]: one that is slow holds up
+//! only its own. What finds its queue full is not fetched now.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,6 +24,12 @@ use sha2::{Digest, Sha256};
 pub const AT_ONCE: usize = 4;
 /// Requests waiting, at most.
 pub const QUEUED: usize = 256;
+/// Of these, one server's at most.
+pub const SERVER_AT_ONCE: usize = 2;
+pub const SERVER_QUEUED: usize = 64;
+/// Servers whose share is kept: as many as the rail holds, and the
+/// shares of those with nothing under way are let go of beyond that.
+const SERVERS: usize = crate::store::MAX_LIST;
 
 /// A picture to fetch, which is also what it is known by.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -51,7 +60,8 @@ impl Wanted {
     fn side(&self) -> u32 {
         match self {
             Wanted::Avatar { .. } => 160,
-            Wanted::Thumb { .. } => 960,
+            // Drawn in a box of at most 400 × 300.
+            Wanted::Thumb { .. } => 800,
             Wanted::Original { .. } => 4096,
         }
     }
@@ -106,8 +116,21 @@ impl std::fmt::Debug for Picture {
     }
 }
 
+/// Whether `c` turns the text after it around, or breaks the line: the
+/// characters the server refuses in a file's name and a poke's line
+/// (U+202A to U+202E, U+2066 to U+2069, U+2028, U+2029), and the core in
+/// an ephemeral file's. With one of them `photo<U+202E>gpj.exe` reads
+/// `photoexe.jpg` and is saved as a program.
+pub fn turns(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+}
+
 fn cut_name(name: &str) -> String {
-    let name: String = name.chars().filter(|c| !c.is_control()).take(200).collect();
+    let name: String = name
+        .chars()
+        .filter(|c| !c.is_control() && !turns(*c))
+        .take(200)
+        .collect();
     if name.is_empty() { "file".into() } else { name }
 }
 
@@ -124,6 +147,15 @@ fn hex(bytes: &[u8]) -> String {
 pub struct Fetcher {
     gate: Arc<tokio::sync::Semaphore>,
     waiting: Arc<AtomicUsize>,
+    /// Each server's share: its own gate, and how many of its requests
+    /// are under way or waiting.
+    servers: Arc<std::sync::Mutex<std::collections::HashMap<String, Share>>>,
+}
+
+#[derive(Clone)]
+struct Share {
+    gate: Arc<tokio::sync::Semaphore>,
+    waiting: Arc<AtomicUsize>,
 }
 
 impl Default for Fetcher {
@@ -131,6 +163,7 @@ impl Default for Fetcher {
         Self {
             gate: Arc::new(tokio::sync::Semaphore::new(AT_ONCE)),
             waiting: Arc::new(AtomicUsize::new(0)),
+            servers: Default::default(),
         }
     }
 }
@@ -147,14 +180,25 @@ impl Fetcher {
         wanted: Wanted,
         done: impl FnOnce(Wanted, Option<Picture>) + Send + 'static,
     ) -> bool {
+        let Some(share) = self.share(&address) else {
+            return false;
+        };
+        if share.waiting.fetch_add(1, Ordering::Relaxed) >= SERVER_QUEUED {
+            share.waiting.fetch_sub(1, Ordering::Relaxed);
+            return false;
+        }
         if self.waiting.fetch_add(1, Ordering::Relaxed) >= QUEUED {
             self.waiting.fetch_sub(1, Ordering::Relaxed);
+            share.waiting.fetch_sub(1, Ordering::Relaxed);
             return false;
         }
         let gate = self.gate.clone();
         let waiting = self.waiting.clone();
         tokio::spawn(async move {
             let picture = async {
+                // The server's own turn first: while one server's requests
+                // wait for it, they hold none of the turns of the others.
+                let _its_turn = share.gate.acquire().await.ok()?;
                 let _turn = gate.acquire().await.ok()?;
                 let path = wanted.path(&file_key)?;
                 let limits = Limits::new(wanted.max_bytes(), Duration::from_secs(60));
@@ -176,18 +220,68 @@ impl Fetcher {
             }
             .await;
             waiting.fetch_sub(1, Ordering::Relaxed);
+            share.waiting.fetch_sub(1, Ordering::Relaxed);
             done(wanted, picture);
         });
         true
     }
+
+    /// The share of the server at `address`; `None` when as many servers
+    /// as are kept have requests under way.
+    fn share(&self, address: &str) -> Option<Share> {
+        let mut servers = self.servers.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(share) = servers.get(address) {
+            return Some(share.clone());
+        }
+        if servers.len() >= SERVERS {
+            servers.retain(|_, s| s.waiting.load(Ordering::Relaxed) > 0);
+            if servers.len() >= SERVERS {
+                return None;
+            }
+        }
+        let share = Share {
+            gate: Arc::new(tokio::sync::Semaphore::new(SERVER_AT_ONCE)),
+            waiting: Arc::new(AtomicUsize::new(0)),
+        };
+        servers.insert(address.to_owned(), share.clone());
+        Some(share)
+    }
+}
+
+/// Which kind of picture `bytes` begin as, of the four that are shown:
+/// PNG, JPEG, GIF and WebP, as the web client shows them. The `image`
+/// crate is built with more decoders than these (Rune asks for BMP and
+/// ICO, and cargo gives a crate every feature anyone asked of it), and
+/// guessing would hand a server's bytes to whichever of them fits. Only
+/// these four are ever given bytes that were sent here.
+fn picture_format(bytes: &[u8]) -> Option<image::ImageFormat> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(image::ImageFormat::Png)
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some(image::ImageFormat::Jpeg)
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(image::ImageFormat::Gif)
+    } else if bytes.get(..4) == Some(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some(image::ImageFormat::WebP)
+    } else {
+        None
+    }
+}
+
+/// Something to decode `bytes` with, if they are a picture of a kind that
+/// is shown.
+fn picture_reader(bytes: &[u8]) -> Option<image::ImageReader<std::io::Cursor<&[u8]>>> {
+    let format = picture_format(bytes)?;
+    Some(image::ImageReader::with_format(
+        std::io::Cursor::new(bytes),
+        format,
+    ))
 }
 
 /// A picture made of a file's bytes, no larger than `side` a side; `None`
 /// for what is no picture, or one too large to decode.
 pub fn decode(bytes: &[u8], side: u32) -> Option<Picture> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
+    let mut reader = picture_reader(bytes)?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
@@ -260,12 +354,14 @@ pub struct MetaFile {
 
 /// A file read and made ready to send: the bytes as they go out, and the
 /// thumbnail of a picture.
+///
+/// The bytes are shared with the task that sends them, never copied for it.
 pub struct Prepared {
-    pub data: Vec<u8>,
+    pub data: Arc<Vec<u8>>,
     pub name: String,
     pub mime: String,
     pub size: (Option<u32>, Option<u32>),
-    pub thumb: Option<Vec<u8>>,
+    pub thumb: Option<Arc<Vec<u8>>>,
 }
 
 /// The longest side of a thumbnail, and its largest size.
@@ -295,10 +391,8 @@ pub fn prepare(path: &std::path::Path, max: u64, strip: bool) -> Result<Prepared
     let mut size = (None, None);
     let mut thumb = None;
     if mime.starts_with("image/")
-        && let Ok(reader) =
-            image::ImageReader::new(std::io::Cursor::new(&data)).with_guessed_format()
+        && let Some(mut reader) = picture_reader(&data)
     {
-        let mut reader = reader;
         let mut limits = image::Limits::default();
         limits.max_image_width = Some(16384);
         limits.max_image_height = Some(16384);
@@ -310,11 +404,11 @@ pub fn prepare(path: &std::path::Path, max: u64, strip: bool) -> Result<Prepared
         }
     }
     Ok(Prepared {
-        data,
+        data: Arc::new(data),
         name,
         mime,
         size,
-        thumb,
+        thumb: thumb.map(Arc::new),
     })
 }
 
@@ -331,13 +425,15 @@ fn thumbnail(image: &image::DynamicImage) -> Option<Vec<u8>> {
     None
 }
 
-/// A name a server takes for a file: no path, no control characters, at
-/// most 200 characters.
+/// A name a server takes for a file, and the name a file a server names
+/// is shown and saved under: no path, no control characters, nothing that
+/// turns the text around ([`turns`]), at most 200 characters. What is
+/// shown is what is written, so the name read is the name on the disk.
 pub fn safe_name(name: &str) -> String {
     let name: String = name
         .chars()
         .map(|c| {
-            if c.is_control() || matches!(c, '/' | '\\') {
+            if c.is_control() || turns(c) || matches!(c, '/' | '\\') {
                 '_'
             } else {
                 c
@@ -558,9 +654,17 @@ pub async fn send_pieces(
     let limits = Limits::new(4096, Duration::from_secs(120));
     let mut at = 0usize;
     let mut tries = 0u32;
+    // Every piece twice and a few more: a server that keeps sending the
+    // upload back (204, then 409 at 0, then 204 …) does not keep it going.
+    let most = (data.len() / chunk).saturating_add(1).saturating_mul(2) + 8;
+    let mut sends = 0usize;
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled".into());
+        }
+        sends += 1;
+        if sends > most {
+            return Err("the server lost its place".into());
         }
         let end = (at + chunk).min(data.len());
         let piece = &data[at..end];
@@ -667,6 +771,26 @@ mod tests {
     fn names_and_types() {
         assert_eq!(safe_name("../a/b\n.png"), "_a_b_.png");
         assert_eq!(safe_name(""), "file");
+        // A name that reads `photoexe.jpg` and is a program: every
+        // character that turns text around or breaks the line is taken
+        // out, wherever a server's name for a file is shown, asked for or
+        // offered as the name to save under.
+        assert_eq!(safe_name("photo\u{202E}gpj.exe"), "photo_gpj.exe");
+        assert_eq!(cut_name("photo\u{202E}gpj.exe"), "photogpj.exe");
+        for c in ('\u{202A}'..='\u{202E}')
+            .chain('\u{2066}'..='\u{2069}')
+            .chain(['\u{2028}', '\u{2029}'])
+        {
+            assert!(turns(c));
+            assert_eq!(safe_name(&format!("a{c}b.txt")), "a_b.txt", "{c:?}");
+            assert_eq!(cut_name(&format!("a{c}b.txt")), "ab.txt", "{c:?}");
+            assert_eq!(safe_name(&format!("{c}")), "_");
+            assert_eq!(cut_name(&format!("{c}")), "file");
+        }
+        // What only looks unusual stays: other scripts, and marks that
+        // join and do not turn.
+        assert_eq!(safe_name("שלום-عربى.txt"), "שלום-عربى.txt");
+        assert!(!turns('\u{200D}') && !turns('a'));
         assert_eq!(mime_of(b"\x89PNG\r\n\x1a\nxxxx", "x"), "image/png");
         assert_eq!(mime_of(b"hello", "notes.txt"), "text/plain");
         assert_eq!(mime_of(b"", "x"), "application/octet-stream");
@@ -731,5 +855,185 @@ mod tests {
         for n in (0..png.len()).step_by(7) {
             let _ = decode(&png[..n], 160);
         }
+    }
+
+    // fix-08: fetching.
+
+    /// A server that answers every request after reading its head, as
+    /// `answer` says for the n-th, and counts them.
+    fn fake(
+        answer: impl Fn(usize) -> Option<Vec<u8>> + Send + Sync + 'static,
+    ) -> (String, Arc<AtomicUsize>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", listener.local_addr().unwrap());
+        let count = Arc::new(AtomicUsize::new(0));
+        let counted = count.clone();
+        let answer = Arc::new(answer);
+        std::thread::spawn(move || {
+            for client in listener.incoming().map_while(Result::ok) {
+                let n = counted.fetch_add(1, Ordering::SeqCst);
+                let answer = answer.clone();
+                std::thread::spawn(move || {
+                    let mut client = client;
+                    let mut head = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") {
+                        if client.read(&mut byte).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        head.push(byte[0]);
+                    }
+                    let text = String::from_utf8_lossy(&head).to_ascii_lowercase();
+                    let length = text
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let mut body = vec![0u8; length];
+                    let _ = client.read_exact(&mut body);
+                    match answer(n) {
+                        Some(reply) => {
+                            let _ = client.write_all(&reply);
+                        }
+                        // Never answered.
+                        None => std::thread::sleep(Duration::from_secs(120)),
+                    }
+                });
+            }
+        });
+        (addr, count)
+    }
+
+    /// R12-9: a server that answers 204 and then 409 at 0, again and
+    /// again, does not keep an upload going for ever.
+    #[tokio::test]
+    async fn fix08_an_upload_sent_back_again_and_again_ends() {
+        let (addr, count) = fake(|n| {
+            Some(if n % 2 == 0 {
+                b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_vec()
+            } else {
+                b"HTTP/1.1 409 Conflict\r\nContent-Length: 8\r\nConnection: close\r\n\r\n{\"at\":0}"
+                    .to_vec()
+            })
+        });
+        let data = vec![7u8; 64 * 1024];
+        let cancel = AtomicBool::new(false);
+        let sent = tokio::time::timeout(
+            Duration::from_secs(30),
+            send_pieces(&addr, "/api/upload/t", &data, 16 * 1024, &cancel, |_| {}),
+        )
+        .await;
+        assert!(matches!(sent, Ok(Err(_))), "{sent:?}");
+        assert!(count.load(Ordering::SeqCst) <= 20);
+    }
+
+    fn png(side: u32) -> Vec<u8> {
+        let mut png = Vec::new();
+        let image = image::RgbaImage::from_pixel(side, side, image::Rgba([1, 2, 3, 255]));
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        png
+    }
+
+    /// R12-8: one server's slow pictures hold up only its own share: the
+    /// pictures of another still come.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fix08_a_slow_server_does_not_hold_up_the_pictures_of_another() {
+        let (slow, _) = fake(|_| None);
+        let picture = png(8);
+        let (quick, _) = fake(move |_| {
+            let mut reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                picture.len()
+            )
+            .into_bytes();
+            reply.extend_from_slice(&picture);
+            Some(reply)
+        });
+        let fetcher = Fetcher::default();
+        let hash = |n: usize| format!("{n:064x}");
+        let mut taken = 0;
+        for n in 0..100 {
+            let wanted = Wanted::Avatar {
+                server: slow.clone(),
+                hash: hash(n),
+            };
+            taken += usize::from(fetcher.picture(slow.clone(), String::new(), wanted, |_, _| {}));
+        }
+        assert_eq!(taken, SERVER_QUEUED, "one server's share of the queue");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        for n in 0..3 {
+            let wanted = Wanted::Avatar {
+                server: quick.clone(),
+                hash: hash(n),
+            };
+            let tx = tx.clone();
+            assert!(
+                fetcher.picture(quick.clone(), String::new(), wanted, move |_, p| {
+                    let _ = tx.send(p.is_some());
+                })
+            );
+        }
+        for _ in 0..3 {
+            let came = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+            assert_eq!(came, Ok(Some(true)), "the other server's picture");
+        }
+    }
+
+    /// R15-1: a thumbnail is kept at the size it is drawn at, twice over.
+    #[test]
+    fn fix08_a_thumbnail_is_decoded_no_larger_than_it_is_drawn() {
+        let wanted = Wanted::Thumb {
+            server: "s".into(),
+            hash: "a".repeat(64),
+        };
+        let picture = decode(&png(960), wanted.side()).unwrap();
+        assert!(picture.width <= 800 && picture.height <= 800);
+    }
+
+    #[test]
+    fn only_the_four_kinds_of_picture_reach_a_decoder() {
+        use image::ImageFormat::{Bmp, Gif, Ico, Jpeg, Png, WebP};
+        let small = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            8,
+            8,
+            image::Rgba([1, 2, 3, 255]),
+        ));
+        let written = |format| {
+            let mut out = Vec::new();
+            let picture = match format {
+                Jpeg => image::DynamicImage::ImageRgb8(small.to_rgb8()),
+                _ => small.clone(),
+            };
+            picture
+                .write_to(&mut std::io::Cursor::new(&mut out), format)
+                .unwrap();
+            out
+        };
+        for format in [Png, Jpeg, Gif, WebP] {
+            let bytes = written(format);
+            assert_eq!(picture_format(&bytes), Some(format));
+            let picture = decode(&bytes, 160).unwrap();
+            assert_eq!((picture.width, picture.height), (8, 8), "{format:?}");
+        }
+        // The program is built with decoders for these too, and they are
+        // pictures: a server that sends one as a face or a thumbnail finds
+        // that no decoder is given it.
+        for format in [Bmp, Ico] {
+            let bytes = written(format);
+            assert!(image::load_from_memory(&bytes).is_ok(), "{format:?}");
+            assert_eq!(picture_format(&bytes), None);
+            assert!(decode(&bytes, 160).is_none(), "{format:?}");
+        }
+        // Too short to be anything, and one kind dressed as another.
+        for bytes in [&b""[..], b"RIFF", b"RIFF\0\0\0\0WEB", b"GIF8", b"\xff\xd8"] {
+            assert_eq!(picture_format(bytes), None);
+            assert!(decode(bytes, 160).is_none());
+        }
+        let mut dressed = b"\x89PNG\r\n\x1a\n".to_vec();
+        dressed.extend_from_slice(&written(Bmp));
+        assert!(decode(&dressed, 160).is_none());
     }
 }

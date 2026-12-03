@@ -1,23 +1,25 @@
 import { BLINK_MS, shouldBlink, type AttentionTrigger } from './attention';
-import { importIdentity, loadIdentity, saveIdentity, type Identity } from './identity';
-import { filesLabel } from './files';
+import { identitySetAside, importIdentity, loadIdentity, saveIdentity, type Identity } from './identity';
+import { filesLabel, sha256Hex } from './files';
 import { Inbox } from './inbox.svelte';
 import type { InboxEntry } from './inbox';
 import { t, tn } from './i18n.svelte';
 import { plainText } from './markup';
-import { MAX_NAME_LEN, desktopOffer, limitOf, nameProblem, shouldNotice, type ChannelKind, type DesktopKey, type DesktopWord, type Ephemeral, type Message } from './protocol';
+import { MAX_NAME_LEN, desktopOffer, desktopUpdate, limitOf, nameProblem, newerVersion, shouldNotice, type ChannelKind, type DesktopKey, type DesktopWord, type Ephemeral, type Message } from './protocol';
 import { ServerConn, type ConnHooks, type Poke, type ReactionToMine } from './server.svelte';
 import { LocalSounds } from './sounds.svelte';
 import { Settings } from './settings.svelte';
-import { cleanName, loadJson, parseHashParams, parseServerAddress, saveJson, preparePicture } from './util';
+import { cleanName, hasStored, loadJson, parseHashParams, parseServerAddress, refusedHere, saveJson, prepareCard, preparePicture } from './util';
 import { Voice } from './voice.svelte';
 import { createIdentity } from './identity';
-import { GameSession, loadPool } from './game/session.svelte';
-import { POOL_SEATS, newTableId, poolInvitation } from './game/invitation';
+import { GameSession, loadModule } from './game/session.svelte';
+import { invitationTo, newTableId, type Invitation } from './game/invitation';
+import { GAMES, type GameId, type GameInfo, type Hashes } from './game/games';
 
 const SERVERS_KEY = 'schatter.servers';
 const ACTIVE_KEY = 'schatter.active';
 const AVATAR_KEY = 'schatter.avatar';
+const CARD_KEY = 'schatter.card';
 
 interface SavedServer {
   base: string;
@@ -25,8 +27,9 @@ interface SavedServer {
 }
 
 export type Dialog =
-  | { kind: 'settings' }
+  | { kind: 'settings'; tab?: 'profile' }
   | { kind: 'add-server' }
+  | { kind: 'new-dm' }
   | { kind: 'invite'; conn: ServerConn }
   | { kind: 'create-channel'; conn: ServerConn; channelKind: ChannelKind }
   | { kind: 'server-settings'; conn: ServerConn }
@@ -35,6 +38,10 @@ export type Dialog =
   | { kind: 'notifications'; conn: ServerConn }
   | { kind: 'channel-settings'; conn: ServerConn; channel: string }
   | { kind: 'groups'; conn: ServerConn }
+  /** What we have of cases on a server: the cases, opening one, the items, our card. */
+  | { kind: 'collection'; conn: ServerConn }
+  /** The owner gives a member cases. */
+  | { kind: 'gift-cases'; conn: ServerConn; user: string }
   | { kind: 'files'; conn: ServerConn; channel?: string }
   | { kind: 'confirm'; title: string; body: string; action: string; danger?: boolean; run: () => void };
 
@@ -43,6 +50,17 @@ const UPDATE_CHECK_MS = 5 * 60 * 1000;
 function originBase(): string | null {
   if (location.protocol !== 'http:' && location.protocol !== 'https:') return null;
   return location.origin;
+}
+
+/** A newer version of the app on a server: `server` is its host, `self` whether the app can load and install it itself. */
+export interface AppOffer {
+  version: string;
+  href: string;
+  sha256: string;
+  size: number;
+  server: string;
+  base: string;
+  self: boolean;
 }
 
 export class App {
@@ -68,12 +86,15 @@ export class App {
   game = $state<GameSession | null>(null);
   /** Whether games are heard (for as long as the page is open). */
   gameSound = $state(true);
-  /** The pool module's SHA-256, once it is loaded: which invitations this client can take up. */
-  poolHash = $state<string | null>(null);
+  /** The SHA-256 of each game's module, once they are loaded: which invitations this client can take up. */
+  gameHashes = $state.raw<Hashes | null>(null);
+  /** The game picked in the games menu, and how many it was last set to be played by. */
+  gamePick = $state<GameId>(GAMES[0].id);
+  gameSeats = $state<Partial<Record<GameId, number>>>({});
   /** The table this client sits at, on one server, and who the server last said sits there. */
   /** Whether each server had tables when it last said what it can do. */
   private tablesOn = new WeakMap<ServerConn, boolean>();
-  private atTable = $state.raw<{ conn: ServerConn; id: string; channel: string; users: string[] } | null>(null);
+  private atTable = $state.raw<{ conn: ServerConn; id: string; channel: string; users: string[]; game: GameInfo; seats: number } | null>(null);
   private gameStarting = false;
   /** What games did, newest last (the browser test reads it). */
   gameTrace: string[] = [];
@@ -91,6 +112,8 @@ export class App {
       this.voice.onConnReady(conn);
       // The picture kept here is this identity's: a server that has none of us yet gets it.
       if (this.avatar && !conn.me?.avatar) conn.setAvatar(this.avatar);
+      // And so with the picture behind our card, where the server knows such a thing.
+      void this.syncCard(conn);
     },
     onDisconnected: (conn) => {
       this.voice.onConnDisconnected(conn);
@@ -188,6 +211,16 @@ export class App {
     setInterval(() => void this.checkUpdate(), UPDATE_CHECK_MS);
 
     if (this.identity.name) this.start();
+    // fix-10 (R11-5): a stored identity that could not be read was kept aside, not overwritten; the person is told where.
+    if (identitySetAside) {
+      this.dialog = {
+        kind: 'confirm',
+        title: t('core.identity.setAsideTitle'),
+        body: t('core.identity.setAside', { key: identitySetAside }),
+        action: t('common.close'),
+        run: () => {},
+      };
+    }
   }
 
   /** The browser only: the server this page came from now serves another build of it. */
@@ -215,18 +248,51 @@ export class App {
   /** Saved global keys that the desktop could not register (another program holds them). */
   desktopKeysRefused = $state<DesktopKey[]>([]);
 
-  /** The app only: a newer version some connected server hands out, not yet noticed. */
-  get desktopNotice(): { version: string; href: string; server: string; base: string } | null {
-    const mine = typeof window !== 'undefined' ? window.schatterDesktop?.version : undefined;
-    if (!mine) return null;
+  /** The app only: the newer versions the connected servers hand out, in the order of the servers. */
+  private appOffers(): AppOffer[] {
+    const desktop = typeof window !== 'undefined' ? window.schatterDesktop : undefined;
+    if (!desktop?.version) return [];
+    const offers: AppOffer[] = [];
     for (const s of this.servers) {
-      const o = s.info && desktopOffer(s.info, s.base);
-      if (o && shouldNotice(o.version, mine, this.settings.data.desktopNoticed[s.base] ?? '')) {
-        // The host, not the name: a server chooses its own name.
-        return { version: o.version, href: o.href, server: new URL(s.base).host, base: s.base };
-      }
+      // Only a server reached over HTTPS is heard on this (`desktopUpdate`), so the package comes over HTTPS too.
+      const o = s.info && desktopUpdate(s.info, s.base);
+      if (!o || !newerVersion(o.version, desktop.version)) continue;
+      // The host, not the name: a server chooses its own name.
+      offers.push({ ...o, server: new URL(s.base).host, base: s.base, self: desktop.canUpdate === true && o.href.startsWith('https:') });
     }
-    return null;
+    return offers;
+  }
+
+  /** The app only: a newer version some connected server hands out, not yet noticed. */
+  get desktopNotice(): AppOffer | null {
+    const mine = window.schatterDesktop?.version ?? '';
+    return this.appOffers().find((o) => shouldNotice(o.version, mine, this.settings.data.desktopNoticed[o.base] ?? '')) ?? null;
+  }
+
+  /** The app only: the newest version on offer, noticed or not. */
+  get appOffer(): AppOffer | null {
+    return this.appOffers().reduce<AppOffer | null>((best, o) => (best && !newerVersion(o.version, best.version) ? best : o), null);
+  }
+
+  /** The app only: the version it is loading, or has loaded, to replace itself with. `putOff`: its notice is closed. */
+  appUpdate = $state<{ version: string; server: string; href: string; state: 'loading' | 'ready' | 'failed'; part: number; putOff: boolean } | null>(null);
+
+  /** Loads the offered version. Only ever called from a click: the app replaces itself on the user's word alone. */
+  async loadAppUpdate(o: AppOffer): Promise<void> {
+    const desktop = window.schatterDesktop;
+    if (!desktop?.update || !o.self || this.appUpdate?.state === 'loading' || this.appUpdate?.state === 'ready') return;
+    const mine = { version: o.version, server: o.server, href: o.href, part: 0, putOff: false };
+    this.appUpdate = { ...mine, state: 'loading' };
+    const r = await desktop.update({ url: o.href, sha256: o.sha256, size: o.size, version: o.version }).catch(() => 'failed');
+    // Also when its notice was closed meanwhile: the question about the restart is asked.
+    this.appUpdate = { ...mine, part: 100, state: r === 'ready' ? 'ready' : 'failed' };
+  }
+
+  /** Installs what was loaded and starts the app again; the user said yes to that. */
+  async restartToUpdate(): Promise<void> {
+    if (this.appUpdate?.state !== 'ready') return;
+    const ok = await window.schatterDesktop?.restartToUpdate?.().catch(() => false);
+    if (!ok && this.appUpdate) this.appUpdate = { ...this.appUpdate, state: 'failed', putOff: false };
   }
 
   noticed(base: string, version: string): void {
@@ -277,6 +343,9 @@ export class App {
       });
     });
     void this.applyDesktopKeys(this.settings.data.desktopKeys);
+    desktop.onUpdateProgress?.((part) => {
+      if (this.appUpdate?.state === 'loading' && Number.isFinite(part)) this.appUpdate.part = Math.min(100, Math.max(0, Math.round(part)));
+    });
     desktop.onOpen((o) => {
       const conn = this.servers.find((s) => s.base === o.server);
       if (!conn) return;
@@ -526,7 +595,8 @@ export class App {
     this.selectServer(base);
     const conn = this.active;
     if (conn && conn.channel(conn.activeChannel)?.kind === 'dm') {
-      const back = conn.channel(conn.lastText)?.kind === 'text' ? conn.lastText : conn.textChannels[0]?.id;
+      const last = conn.channel(conn.lastText);
+      const back = last && last.kind !== 'dm' && conn.hasChat(last) ? last.id : conn.textChannels[0]?.id;
       if (back) conn.select(back);
       else conn.activeChannel = null;
     }
@@ -583,6 +653,21 @@ export class App {
     }
   }
 
+  /** News of new cases that was looked at or put away, by server: the `serial` of its `caseGain`. */
+  caseNewsSeen = $state<Record<string, number>>({});
+
+  /** New cases on `conn` have been seen: the notice of them goes. */
+  sawCaseNews(conn: ServerConn): void {
+    const serial = conn.caseGain?.serial ?? 0;
+    if (this.caseNewsSeen[conn.base] !== serial) this.caseNewsSeen[conn.base] = serial;
+  }
+
+  /** Opens what we have of cases on `conn`. */
+  openCollection(conn: ServerConn): void {
+    this.sawCaseNews(conn);
+    this.dialog = { kind: 'collection', conn };
+  }
+
   closeDialog(): void {
     this.dialog = null;
     this.markActiveRead();
@@ -592,9 +677,8 @@ export class App {
   addServer(input: string): string | null {
     const parsed = parseServerAddress(input);
     if (!parsed) return t('core.add.notAddress');
-    if (location.protocol === 'https:' && parsed.base.startsWith('http:')) {
-      return t('core.add.httpsOnly');
-    }
+    const refused = refusedHere(parsed.base);
+    if (refused) return t(refused === 'app' ? 'core.add.httpsOnlyApp' : 'core.add.httpsOnly');
     let conn = this.servers.find((s) => s.base === parsed.base);
     if (conn) {
       if (parsed.invite && conn.status !== 'ready') conn.submitInvite(parsed.invite);
@@ -630,6 +714,12 @@ export class App {
     if (this.atTable?.conn === conn) this.tableGone(t('games.ended.removed'));
     conn.dispose();
     this.inbox.forgetServer(base);
+    // fix-10 (R16-13): what this browser kept for it goes too; by its id only if no other entry is the same server.
+    conn.forgetStorage(this.servers.some((s) => s !== conn && !!s.info && s.info.id === conn.info?.id));
+    if (Object.hasOwn(this.settings.data.desktopNoticed, base)) {
+      delete this.settings.data.desktopNoticed[base];
+      this.settings.save();
+    }
     this.servers = this.servers.filter((s) => s.base !== base);
     this.persistServers();
     if (this.activeBase === base) {
@@ -679,6 +769,66 @@ export class App {
     for (const s of this.servers) if (s.connected) s.setAvatar(picture);
   }
 
+  /**
+   * The picture behind the top of our card as a `data:` URL, as it was last chosen in this
+   * browser; kept and dropped as `avatar` is.
+   */
+  card = $state<string | null>(loadJson<string | null>(CARD_KEY, null));
+  /**
+   * Whether a picture was chosen or taken away in this browser. Only then is a server made to
+   * agree: a browser that never decided leaves what a server holds alone.
+   */
+  private cardDecided = hasStored(CARD_KEY);
+
+  /**
+   * A server that has just said who we are is brought to what was decided here: the picture
+   * chosen, or none. That is how a change reaches a server that was away when it was made.
+   */
+  private async syncCard(conn: ServerConn): Promise<void> {
+    if (!this.cardDecided || !conn.has('card')) return;
+    let ours: string | undefined;
+    try {
+      if (this.card) ours = await sha256Hex(Uint8Array.from(atob(this.card.split(',')[1] ?? ''), (c) => c.charCodeAt(0)));
+    } catch {
+      return;
+    }
+    if (conn.connected && conn.me?.card !== ours) conn.setCard(this.card);
+  }
+
+  /** The servers that take a picture behind a card and are connected. */
+  private get cardServers(): ServerConn[] {
+    return this.servers.filter((s) => s.connected && s.has('card'));
+  }
+
+  /** Whether a picture behind our card can be chosen: a connected server knows such a thing. */
+  get cardOffered(): boolean {
+    return this.cardServers.length > 0;
+  }
+
+  /** The picture behind our card as we are shown it: what the server looked at holds, else the copy kept here. */
+  get cardPicture(): string | undefined {
+    const conn = this.active;
+    const held = conn?.me?.id === this.identity.pub ? conn.cardOf(conn.me.id) : undefined;
+    return held ?? this.card ?? undefined;
+  }
+
+  /** Set or remove the picture behind our card here and on every connected server that takes one. Throws with the reason. */
+  async setCard(file: File | null): Promise<void> {
+    // Prepared for the strictest of the servers, so that all of them take it.
+    const limits = this.cardServers.map((s) => s.cardLimits);
+    const picture = file
+      ? await prepareCard(
+          file,
+          Math.min(256 * 1024, ...limits.map((l) => l[0])),
+          Math.min(1536, ...limits.map((l) => l[1])),
+          Math.min(512, ...limits.map((l) => l[2])),
+        )
+      : null;
+    this.card = picture;
+    this.cardDecided = saveJson(CARD_KEY, picture);
+    for (const s of this.cardServers) s.setCard(picture);
+  }
+
   private lastActive = 0;
 
   /** The person did something. Told to the servers at most twice a minute. */
@@ -716,10 +866,12 @@ export class App {
     if (this.gameTrace.length > 500) this.gameTrace.splice(0, 100);
   }
 
-  /** Learns which game this client has, for invitations; true once it may play. */
-  async loadGame(): Promise<boolean> {
+  /** Learns which games this client has, for invitations; true once it may play. */
+  async loadGames(): Promise<boolean> {
     try {
-      this.poolHash = (await loadPool()).hash;
+      const hashes: Hashes = {};
+      for (const game of GAMES) hashes[game.id] = (await loadModule(game.id)).hash;
+      this.gameHashes = hashes;
       return true;
     } catch (e) {
       if (this.active) this.active.notice = (e as Error).message;
@@ -727,26 +879,32 @@ export class App {
     }
   }
 
-  /** A game of pool for two at this window, in place of any game there was. */
-  async playHere(): Promise<void> {
+  /** How many play `game` when it is started from here: what was set, held to what the game takes. */
+  seatsFor(game: GameInfo): number {
+    const n = this.gameSeats[game.id] ?? game.seats.min;
+    return Math.min(game.seats.max, Math.max(game.seats.min, Math.trunc(n) || game.seats.min));
+  }
+
+  /** A game for `players` at this window, in place of any game there was. */
+  async playHere(info: GameInfo, players = this.seatsFor(info)): Promise<void> {
     this.closeGame();
-    let pool;
+    let module;
     try {
-      pool = await loadPool();
+      module = await loadModule(info.id);
     } catch (e) {
       if (this.active) this.active.notice = (e as Error).message;
       return;
     }
-    this.poolHash = pool.hash;
-    const seats = [createIdentity('Player 1'), createIdentity('Player 2')];
+    const n = Math.min(info.seats.max, Math.max(info.seats.min, players));
+    const seats = Array.from({ length: n }, (_, k) => createIdentity(`Player ${k + 1}`));
     const game: GameSession = new GameSession({
-      where: { k: 'hot-seat' },
-      wasm: pool.bytes,
+      where: { k: 'hot-seat', game: info.id, players: n },
+      wasm: module.bytes,
       server: 'hot-seat',
       table: newTableId(),
-      module: pool.hash,
+      module: module.hash,
       seats: seats.map((s) => s.pub),
-      locals: [0, 1],
+      locals: seats.map((_, k) => k),
       identities: seats,
       // Every client of this table is in this window: what one sends, all get.
       send: (self, seat, sealed) => {
@@ -757,35 +915,40 @@ export class App {
     });
     game.sound = this.gameSound;
     this.game = game;
-    this.traceGame('game started pool hot-seat');
+    this.traceGame(`game started ${info.id} hot-seat`);
   }
 
-  /** Makes a table in `channel`, sits down and invites the channel: the one who invites breaks. */
-  async inviteToPool(conn: ServerConn, channel: string): Promise<void> {
+  /** Makes a table in `channel`, sits down and invites the channel: the one who invites has the first seat. */
+  async invite(conn: ServerConn, channel: string, info: GameInfo, players = this.seatsFor(info)): Promise<void> {
     if (!conn.has('table')) {
       conn.notice = t('games.off');
       return;
     }
-    if (!(await this.loadGame()) || !this.poolHash) return;
+    const hash = (await this.loadGames()) ? this.gameHashes?.[info.id] : undefined;
+    if (!hash) return;
     this.closeGame();
     const id = newTableId();
     if (!conn.tableJoin(id, channel)) {
       conn.notice = t('core.conn.notConnected');
       return;
     }
-    this.atTable = { conn, id, channel, users: [] };
+    const invitation = invitationTo(info, players, id, channel, hash);
+    this.atTable = { conn, id, channel, users: [], game: info, seats: invitation.seats };
     try {
-      conn.sendMessage(channel, t('games.invitationText', { name: this.identity.name, seats: POOL_SEATS }), {
-        game: poolInvitation(id, channel, this.poolHash),
-      });
+      conn.sendMessage(
+        channel,
+        t('games.invitationText', { name: this.identity.name, game: info.name, seats: invitation.seats }),
+        { game: invitation },
+      );
     } catch (e) {
       conn.notice = (e as Error).message;
     }
     this.traceGame(`table invite ${id}`);
   }
 
-  /** Sits down at the table of an invitation. */
-  joinTable(conn: ServerConn, table: string, channel: string): void {
+  /** Sits down at the table of an invitation to `game`, which this client has. */
+  joinTable(conn: ServerConn, invitation: Invitation, game: GameInfo): void {
+    const { table, channel } = invitation;
     const at = this.atTable;
     if (at?.conn === conn && at.id === table) return;
     this.closeGame();
@@ -793,8 +956,14 @@ export class App {
       conn.notice = conn.has('table') ? t('core.conn.notConnected') : t('games.off');
       return;
     }
-    this.atTable = { conn, id: table, channel, users: [] };
+    this.atTable = { conn, id: table, channel, users: [], game, seats: invitation.seats };
     this.traceGame(`game joining ${table}`);
+  }
+
+  /** The game of the table this client waits at, and how many are there of how many it takes. */
+  get waitingFor(): { game: GameInfo; here: number; seats: number } | null {
+    const at = this.atTable;
+    return at && this.game === null ? { game: at.game, here: at.users.length, seats: at.seats } : null;
   }
 
   /** Whether this client sits at a table whose game has not started: it waits for someone to join. */
@@ -819,28 +988,28 @@ export class App {
   }
 
   /**
-   * Starts the game once two sit at the table: the first two the server
-   * named, in the order they sat down, are the seats; anyone after them
-   * watches.
+   * Starts the game once as many sit at the table as its invitation said
+   * play: the first the server named, in the order they sat down, are the
+   * seats; anyone after them watches.
    */
   private async startTableGame(): Promise<void> {
     const at = this.atTable;
-    if (!at || this.gameStarting || at.users.length < POOL_SEATS) return;
+    if (!at || this.gameStarting || at.users.length < at.seats) return;
     if (this.game?.where.k === 'table' && this.game.where.table === at.id) return;
     const serverId = at.conn.info?.id;
     if (!serverId) return;
     this.gameStarting = true;
     try {
-      const pool = await loadPool();
+      const pool = await loadModule(at.game.id);
       if (this.atTable !== at) return;
-      const players = at.users.slice(0, POOL_SEATS);
+      const players = at.users.slice(0, at.seats);
       const mine = players.indexOf(this.identity.pub);
       const seat = mine >= 0 ? mine : null;
       const identities: Identity[] = [];
       if (seat !== null) identities[seat] = this.identity;
       const conn = at.conn;
       const game: GameSession = new GameSession({
-        where: { k: 'table', base: conn.base, table: at.id, seat, seats: players },
+        where: { k: 'table', game: at.game.id, base: conn.base, table: at.id, seat, seats: players },
         wasm: pool.bytes,
         server: serverId,
         table: at.id,
@@ -854,7 +1023,7 @@ export class App {
       game.sound = this.gameSound;
       this.game?.close();
       this.game = game;
-      this.traceGame(`game started pool table seat=${seat ?? -1}`);
+      this.traceGame(`game started ${at.game.id} table seat=${seat ?? -1}`);
     } catch (e) {
       at.conn.notice = (e as Error).message;
     } finally {
@@ -900,6 +1069,14 @@ export class App {
       // The picture kept here was chosen for the identity that goes; it is not the new one's to wear.
       this.avatar = null;
       saveJson(AVATAR_KEY, null);
+      // Nothing is decided for the new one: what its servers hold stays.
+      this.card = null;
+      this.cardDecided = false;
+      try {
+        localStorage.removeItem(CARD_KEY);
+      } catch {
+        /* storage blocked: nothing was kept anyway */
+      }
     }
     this.identity = next;
     saveIdentity(next);

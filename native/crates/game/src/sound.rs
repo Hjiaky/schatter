@@ -31,10 +31,25 @@ pub enum Kind {
     Pocket = 3,
     /// A cue's tip on a ball: a soft tock.
     Cue = 4,
+    Cascade = 5,
+    FuseChime = 6,
+    HeavyBlast = 7,
+    DroneMotor = 8,
+    Flyover = 9,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Ball, Kind::Cushion, Kind::Pocket, Kind::Cue];
+    pub const ALL: [Kind; 9] = [
+        Kind::Ball,
+        Kind::Cushion,
+        Kind::Pocket,
+        Kind::Cue,
+        Kind::Cascade,
+        Kind::FuseChime,
+        Kind::HeavyBlast,
+        Kind::DroneMotor,
+        Kind::Flyover,
+    ];
 
     /// The kind a game named, if it is one.
     pub fn from_i32(kind: i32) -> Option<Kind> {
@@ -47,6 +62,11 @@ impl Kind {
             Kind::Cushion => "cushion",
             Kind::Pocket => "pocket",
             Kind::Cue => "cue",
+            Kind::Cascade => "cascade",
+            Kind::FuseChime => "fuse-chime",
+            Kind::HeavyBlast => "heavy-blast",
+            Kind::DroneMotor => "drone-motor",
+            Kind::Flyover => "flyover",
         }
     }
 }
@@ -223,6 +243,107 @@ fn make(kind: Kind, v: usize) -> Vec<f32> {
             }
             out
         }
+        Kind::Cascade => {
+            let mut out = rings(
+                0.26,
+                pitch,
+                &[
+                    Ring {
+                        hz: 190.0,
+                        amp: 0.30,
+                        decay: 0.034,
+                    },
+                    Ring {
+                        hz: 810.0,
+                        amp: 0.18,
+                        decay: 0.017,
+                    },
+                ],
+            );
+            for (at, gain) in [(0, 1.0), (2500, 0.75), (5100, 0.6)] {
+                burst(&mut out[at..], &mut noise, 0.34 * gain, 0.013, 0.85);
+            }
+            out
+        }
+        Kind::FuseChime => rings(
+            0.29,
+            pitch,
+            &[
+                Ring {
+                    hz: 523.25,
+                    amp: 0.25,
+                    decay: 0.051,
+                },
+                Ring {
+                    hz: 659.25,
+                    amp: 0.18,
+                    decay: 0.047,
+                },
+                Ring {
+                    hz: 783.99,
+                    amp: 0.13,
+                    decay: 0.042,
+                },
+            ],
+        ),
+        Kind::DroneMotor => {
+            let mut out = rings(
+                0.24,
+                pitch,
+                &[
+                    Ring {
+                        hz: 168.0,
+                        amp: 0.30,
+                        decay: 0.058,
+                    },
+                    Ring {
+                        hz: 501.0,
+                        amp: 0.17,
+                        decay: 0.038,
+                    },
+                    Ring {
+                        hz: 841.0,
+                        amp: 0.12,
+                        decay: 0.032,
+                    },
+                ],
+            );
+            for (i, sample) in out.iter_mut().enumerate() {
+                let phase = i as f32 * TAU * 46.0 / RATE as f32;
+                *sample *= 0.75 + 0.25 * phase.cos();
+            }
+            out
+        }
+        Kind::Flyover => {
+            let mut out = rings(0.30, pitch, &[]);
+            for (i, sample) in out.iter_mut().enumerate() {
+                let t = i as f32 / RATE as f32;
+                let envelope = (t / 0.035).min(1.0) * (-t / 0.060).exp();
+                *sample = 0.48 * envelope * (TAU * pitch * t * (690.0 - 760.0 * t)).sin();
+            }
+            burst(&mut out, &mut noise, 0.19, 0.042, 0.31);
+            out
+        }
+        Kind::HeavyBlast => {
+            let mut out = rings(
+                0.30,
+                pitch,
+                &[
+                    Ring {
+                        hz: 54.0,
+                        amp: 0.47,
+                        decay: 0.069,
+                    },
+                    Ring {
+                        hz: 118.0,
+                        amp: 0.18,
+                        decay: 0.049,
+                    },
+                ],
+            );
+            burst(&mut out, &mut noise, 0.40, 0.038, 0.27);
+            out
+        }
         Kind::Cue => {
             // Leather on phenolic: duller than two balls, and shorter.
             let mut out = rings(
@@ -314,7 +435,7 @@ mod tests {
         assert_eq!(Sound::asked(4, i32::MAX).map(|s| s.volume), Some(1000));
         for (kind, volume) in [
             (0, 500),
-            (5, 500),
+            (10, 500),
             (-1, 500),
             (i32::MIN, 1),
             (1, 0),

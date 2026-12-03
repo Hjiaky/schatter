@@ -813,3 +813,152 @@ fn a_module_that_always_says_it_is_behind_is_called_so_often_and_no_more() {
     assert!(handle.running());
     assert!(handle.events().is_empty());
 }
+
+// fix-12: games. The work of the imports is paid for in fuel (R14-2), and
+// a closed game's thread ends within a call.
+
+/// How long a call that loops until its fuel is gone takes here.
+fn a_plain_loop() -> Duration {
+    let mut game = Wat {
+        frame: "(loop $l br $l) i32.const 0".into(),
+        ..Wat::default()
+    }
+    .start()
+    .unwrap();
+    let started = Instant::now();
+    game.frame(0);
+    assert!(game.dead().unwrap().contains("worked too long"));
+    started.elapsed()
+}
+
+#[test]
+fn an_import_called_in_a_loop_is_stopped_as_soon_as_a_plain_loop() {
+    let plain = a_plain_loop();
+    let bound = plain * 4 + Duration::from_millis(50);
+    for (name, call) in [
+        ("draw", "i32.const 0 i32.const 0 call $draw"),
+        ("send", "i32.const 0 i32.const 4096 call $send drop"),
+        ("log", "i32.const 0 i32.const 256 call $log"),
+        ("finish", "i32.const 0 i32.const 256 call $finish"),
+        ("random", "i32.const 0 i32.const 256 call $random"),
+        ("sound", "i32.const 1 i32.const 1 call $sound"),
+    ] {
+        let mut game = Wat {
+            imports: WITH_SOUND,
+            frame: format!("(loop $l {call} br $l) i32.const 0"),
+            ..Wat::default()
+        }
+        .start()
+        .unwrap();
+        let started = Instant::now();
+        let out = game.frame(0);
+        let took = started.elapsed();
+        let dead = game.dead().unwrap_or_else(|| panic!("{name}: {out:?}"));
+        assert!(dead.contains("worked too long"), "{name}: {dead}");
+        assert!(
+            took < bound,
+            "{name}: stopped after {took:?}, a plain loop after {plain:?}"
+        );
+        println!("{name}: stopped after {took:?} (a plain loop: {plain:?})");
+    }
+}
+
+#[test]
+fn what_an_import_costs_goes_by_what_it_handles() {
+    // One call of each, on fuel a test can read: a longer one costs more,
+    // and the costs are the same at every client.
+    let fuel = |call: &str| {
+        let mut game = Wat {
+            imports: WITH_SOUND,
+            frame: format!("{call} i32.const 0"),
+            ..Wat::default()
+        }
+        .start()
+        .unwrap();
+        let out = game.frame(0);
+        assert!(game.dead().is_none(), "{call}");
+        out.fuel
+    };
+    let short = fuel("i32.const 0 i32.const 1 call $log");
+    let long = fuel("i32.const 0 i32.const 256 call $log");
+    assert!(short >= ends::IMPORT, "{short}");
+    assert_eq!(long - short, 255 * ends::IMPORT_BYTE);
+    assert!(fuel("i32.const 0 i32.const 1 call $random") >= ends::RANDOM_CALL);
+    assert!(fuel("i32.const 1 i32.const 1 call $sound") >= ends::IMPORT);
+    assert_eq!(
+        fuel("i32.const 0 i32.const 64 call $send drop"),
+        fuel("i32.const 0 i32.const 64 call $send drop")
+    );
+}
+
+#[test]
+fn a_closed_game_ends_its_thread_within_a_call() {
+    // Every message and every frame takes nearly all of a call's fuel, and
+    // the frame says it is behind: a thread that looked at its stop only
+    // between rounds would run on through every queued message.
+    let burner = |n: u32| -> Vec<u8> {
+        let burn = format!(
+            "(local $i i32) (loop $l local.get $i i32.const 1 i32.add local.tee $i i32.const {n} i32.lt_u br_if $l)"
+        );
+        Wat {
+            message: burn.clone(),
+            frame: format!("{burn} i32.const 0 i32.const 8 call $draw i32.const 5"),
+            ..Wat::default()
+        }
+        .bytes()
+    };
+    let mut probe = Game::start(&burner(1_000_000), 2, Some(0)).unwrap();
+    let per = probe.message(1, b"x").fuel / 1_000_000;
+    let n = u32::try_from(ends::FUEL * 9 / 10 / per.max(1)).unwrap();
+    let wasm = burner(n);
+    let mut one = Game::start(&wasm, 2, Some(0)).unwrap();
+    let started = Instant::now();
+    let out = one.message(1, b"x");
+    let call = started.elapsed();
+    assert!(one.dead().is_none() && out.fuel > ends::FUEL / 2, "{out:?}");
+
+    let (me, other) = (
+        Identity::generate("me").unwrap(),
+        Identity::generate("other").unwrap(),
+    );
+    let context = Context {
+        server: "srv".into(),
+        table: "table0000000000000002".into(),
+        module: hex::encode(sha2::Sha256::digest(&wasm)),
+    };
+    // Sealed before, so that they all wait at once.
+    let sealed: Vec<_> = (1..=200)
+        .map(|n| seal::seal(&context, &other, n, b"m"))
+        .collect();
+    let handle = GameHandle::spawn(
+        Setup {
+            wasm: Arc::from(wasm),
+            server: context.server.clone(),
+            table: context.table.clone(),
+            seats: vec![me.id().to_owned(), other.id().to_owned()],
+            locals: vec![(0, me)],
+        },
+        |_| Box::new(Loopback::new().link()),
+    );
+    let inlet = handle.inlet();
+    for m in sealed {
+        assert!(inlet.deliver(other.id(), m));
+    }
+    std::thread::sleep(call * 2);
+    assert!(handle.running());
+    let closed = Instant::now();
+    drop(handle);
+    let bound = call * 3 + Duration::from_millis(100);
+    while !inlet.closed() {
+        assert!(
+            closed.elapsed() < bound,
+            "the thread runs on {:?} after its game was closed; a call takes {call:?}",
+            closed.elapsed()
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    println!(
+        "gone {:?} after it was closed; a call takes {call:?}",
+        closed.elapsed()
+    );
+}

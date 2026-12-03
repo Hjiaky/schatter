@@ -1,6 +1,6 @@
 // Self-check for src/lib/files.ts: `node scripts/files.check.mjs`.
 import assert from 'node:assert/strict';
-import { safeFileName, sha256Hex, stripMetadata, validFileName, validFolder, folderTree, parseMetaFiles, pictureType, filesLabel } from '../src/lib/files.ts';
+import { safeFileName, sha256Hex, stripMetadata, validFileName, validFolder, folderTree, parseMetaFiles, pictureType, filesLabel, bodyUpTo, mediaType, filedAs, CHECKED_MAX } from '../src/lib/files.ts';
 
 const u8 = (...a) => Uint8Array.from(a.flatMap((x) => (typeof x === 'number' ? [x] : [...x])));
 const seg = (marker, body) => u8(0xff, marker, (body.length + 2) >> 8, (body.length + 2) & 255, body);
@@ -170,6 +170,40 @@ for (const none of [undefined, '', '{}', '{"files":[]}', 'not json', '{"files":"
 {
   assert.equal(validFileName('a\uD800'), false);
   assert.equal(validFileName('a😀'), true);
+}
+
+// What is fetched to be checked is read up to a bound and no further, whatever the answer says
+// of its length, and also when it says nothing and never ends.
+{
+  same(await bodyUpTo(new Response(u8(1, 2, 3)), 3), u8(1, 2, 3));
+  assert.equal(await bodyUpTo(new Response(u8(1, 2, 3, 4)), 3), null);
+  same(await bodyUpTo(new Response(null), 3), u8());
+  let read = 0;
+  let cancelled = false;
+  const endless = () =>
+    new ReadableStream({
+      pull: (c) => (c.enqueue(new Uint8Array(1024)), void (read += 1024)),
+      cancel: () => void (cancelled = true),
+    });
+  assert.equal(await bodyUpTo(new Response(endless()), 64 * 1024), null);
+  assert.ok(cancelled && read < 1024 * 1024, `gave up after ${read} bytes`);
+  // An answer that announces too much is not read at all.
+  read = 0;
+  assert.equal(await bodyUpTo(new Response(endless(), { headers: { 'content-length': String(CHECKED_MAX + 1) } }), CHECKED_MAX), null);
+  assert.ok(read <= 2048, `read ${read} bytes of what was too long from the start`);
+}
+
+// A checked file is played as sound or film, if its sender called it that, and as nothing else.
+assert.equal(mediaType('video/mp4'), 'video/mp4');
+assert.equal(mediaType('Audio/OGG'), 'audio/ogg');
+for (const no of ['text/html', 'image/svg+xml', 'application/octet-stream', 'video/', 'video/mp4; x=<script>', 'video/mp4\n', 'xvideo/mp4', '', 7, undefined]) {
+  assert.equal(mediaType(no), null, String(no));
+}
+
+// The server's name for a file stands beside the signed one only where it differs and is a name.
+assert.equal(filedAs('notes.txt', 'todo.txt'), 'todo.txt');
+for (const no of ['notes.txt', '', 7, undefined, null, 'a/b', '..', 'invoice\u202Efdp.exe', ' padded.txt', 'a\nb', 'x'.repeat(256)]) {
+  assert.equal(filedAs('notes.txt', no), undefined, JSON.stringify(no));
 }
 
 console.log('files.check ok');

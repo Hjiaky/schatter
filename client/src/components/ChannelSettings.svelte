@@ -5,7 +5,8 @@
   /**
    * Everything a list can be kept for: what it is called, the kinds of channel it applies to,
    * and whether everyone may where no list says otherwise (else moderators and up). The audit
-   * log names a changed list by the same words.
+   * log names a changed list by the same words. Where a voice channel is written in (feature
+   * `voice_text`), what applies to a text channel applies to it as well.
    */
   export const PERMS: { perm: Perm; label: Key; kinds: string[]; everyone: boolean }[] = [
     { perm: 'view', label: 'dialogs.perm.view', kinds: ['text', 'voice'], everyone: true },
@@ -46,7 +47,9 @@
     topic = ch?.topic ?? '';
   });
 
-  const perms = $derived(PERMS.filter((p) => !ch || p.kinds.includes(ch.kind)));
+  const perms = $derived(
+    PERMS.filter((p) => !ch || p.kinds.includes(ch.kind) || (ch.kind === 'voice' && conn.hasChat(ch) && p.kinds.includes('text'))),
+  );
 
   function summary(p: (typeof PERMS)[number]): string {
     const list = lists[p.perm];

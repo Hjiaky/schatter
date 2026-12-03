@@ -53,6 +53,7 @@ export default {
   'dialogs.notify.all': 'Every message',
   'dialogs.notify.mentions': 'Only when I am mentioned',
   'dialogs.notify.none': 'Nothing',
+  'dialogs.notify.voiceChannel': 'Voice channel {name}',
   'dialogs.notify.sameAsServer': 'Same as the server',
   'dialogs.notify.dmOpen': 'Members may start a direct message with me',
 
@@ -140,7 +141,8 @@ export default {
   'dialogs.audit.roleOwner': 'handed the server over to {name}',
   'dialogs.audit.roleAdmin': 'made {name} an admin',
   'dialogs.audit.roleMod': 'made {name} a moderator',
-  'dialogs.audit.roleMember': 'made {name} a plain member again',
+  'dialogs.audit.roleRegular': 'made {name} a member',
+  'dialogs.audit.roleMember': 'made {name} a guest',
   'dialogs.audit.roleOther': 'changed the role of {name}',
   'dialogs.audit.timeout': 'timed out {name} until {date}',
   'dialogs.audit.timeoutReason': 'timed out {name} until {date} — {reason}',
@@ -191,9 +193,23 @@ export default {
   'dialogs.audit.serverChange': 'changed the server settings',
   'dialogs.audit.tablesOn': 'switched tables for games on',
   'dialogs.audit.tablesOff': 'switched tables for games off',
+  'dialogs.audit.casesOn': 'switched cases on',
+  'dialogs.audit.casesOff': 'switched cases off',
+  'dialogs.audit.casesChange': 'changed the settings for cases',
+  'dialogs.audit.casesGroup': 'let the group {group} earn cases',
+  'dialogs.audit.casesGroupGone': 'let a group earn cases that no longer exists',
+  'dialogs.audit.casesGroupNone': 'let no group earn cases any more',
+  'dialogs.audit.caseGift': 'gave {name} cases: {n}',
   'dialogs.audit.fileMove': 'moved file {from} to {to}',
   'dialogs.audit.fileDelete': 'deleted file {name}',
   'dialogs.audit.messageDelete': 'deleted a message by {name}',
   'dialogs.audit.messageDeleteSomeone': 'deleted a message by someone',
   'dialogs.audit.unknown': 'did something this version of Schatter does not know',
+
+  // Cases, in the server settings.
+  'dialogs.serverSettings.cases': 'Cases',
+  'dialogs.serverSettings.casesNote':
+    'Members (and everyone above) earn cases by time in voice, open them and wear what they find on their card. Switched off, nothing is earned, opened or given; what people have and wear stays.',
+  'dialogs.serverSettings.casesGive': 'Give cases to a member',
+  'dialogs.giftCases.title': 'Give cases to {name}',
 } as const;

@@ -45,6 +45,8 @@ export interface SettingsData {
   cueVolume: number;
   /** People without a picture get a small face that talks, instead of their initials. */
   faces: boolean;
+  /** Nothing moves that need not: the fire and the faces stand still, nothing fades. */
+  lessMotion: boolean;
   /** The member list beside the chat is folded away (on a wide screen; a narrow one opens it as a drawer). */
   membersFolded: boolean;
   /** The server's picture above the channel list is folded away. */
@@ -107,6 +109,7 @@ const defaults: SettingsData = {
   sounds: true,
   cueVolume: 0.6,
   faces: true,
+  lessMotion: false,
   membersFolded: false,
   bannerFolded: false,
   dmsFolded: false,

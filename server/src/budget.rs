@@ -27,16 +27,26 @@ impl TokenBucket {
         self.take_n(1.0)
     }
 
-    /// Takes `n` tokens at once, or none.
+    /// Takes `n` tokens at once, or none. Taking less than nothing, or
+    /// what is no number, is refused: it must never be a free pass.
     pub fn take_n(&self, n: f64) -> bool {
+        if n.is_nan() || n < 0.0 {
+            return false;
+        }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let tokens = self.refilled(&mut state, Instant::now());
         if n <= tokens {
-            state.0 -= n.max(0.0);
+            state.0 -= n;
             true
         } else {
             false
         }
+    }
+
+    /// Whether a token could be taken now, without taking it.
+    pub fn has_one(&self) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.refilled(&mut state, Instant::now()) >= 1.0
     }
 
     /// Brings the bucket up to `now` and returns what is in it.
@@ -55,7 +65,12 @@ impl TokenBucket {
             state.0 -= 1.0;
             Ok(())
         } else if self.per_second > 0.0 {
-            Err(Duration::from_secs_f64((1.0 - tokens) / self.per_second))
+            // A rate so small that the wait is beyond what a `Duration`
+            // holds waits for ever, rather than ending the process.
+            Err(
+                Duration::try_from_secs_f64((1.0 - tokens) / self.per_second)
+                    .unwrap_or(Duration::MAX),
+            )
         } else {
             Err(Duration::MAX)
         }
@@ -65,6 +80,29 @@ impl TokenBucket {
     pub async fn acquire(&self) {
         while let Err(wait) = self.try_take() {
             tokio::time::sleep(wait).await;
+        }
+    }
+
+    /// Waits until `n` tokens are there and takes them. More than the
+    /// bucket holds is taken as all of it.
+    pub async fn acquire_n(&self, n: f64) {
+        let n = if n >= 0.0 { n.min(self.capacity) } else { 0.0 };
+        loop {
+            let wait = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let tokens = self.refilled(&mut state, Instant::now());
+                if n <= tokens {
+                    state.0 -= n;
+                    return;
+                }
+                if self.per_second > 0.0 {
+                    Duration::try_from_secs_f64((n - tokens) / self.per_second)
+                        .unwrap_or(Duration::MAX)
+                } else {
+                    Duration::MAX
+                }
+            };
+            tokio::time::sleep(wait.min(Duration::from_secs(3600))).await;
         }
     }
 
@@ -84,8 +122,9 @@ pub struct Budgets {
     /// Stricter budgets for things that are stored or fan out to everyone.
     pub messages: TokenBucket,
     pub voice: TokenBucket,
-    /// Answers to the server's offers, and watching a screen or not: each
-    /// makes the voice engine go through a connection's tracks.
+    /// Watching a screen or not: each makes the voice engine go through a
+    /// connection's tracks. (Answers to the server's offers have no budget
+    /// of their own: only one to an offer the engine made reaches it.)
     pub voice_signal: TokenBucket,
     /// Muting and unmuting: told to the whole voice channel each time.
     pub voice_state: TokenBucket,
@@ -102,9 +141,9 @@ pub struct Budgets {
     pub new_dms: TokenBucket,
     /// Pokes: each one rings on someone else's devices.
     pub pokes: TokenBucket,
-    /// Bytes of ephemeral messages handed on, counted once for every
-    /// connection they go to: nothing of them is stored, but each costs
-    /// the server what it sends out.
+    /// Bytes of ephemeral messages handed on, as the frames that carry
+    /// them go out, counted once for every connection they go to: nothing
+    /// of them is stored, but each costs the server what it sends out.
     pub relay: TokenBucket,
     /// Asking for what is large to put together and to send: a page of
     /// history, the files of a channel, the audit log, who reacted.
@@ -115,9 +154,23 @@ pub struct Budgets {
     /// Bytes passed on at tables, decoded, before they are multiplied by
     /// the people there.
     pub table_bytes: TokenBucket,
+    /// Opening a case, wearing an item, throwing one away: each is a write,
+    /// and what is worn is told to everyone.
+    pub cases: TokenBucket,
     /// Connections opened. Each one costs a full `ready`, and the first and
     /// the last tell everyone that the member came or went.
     pub logins: TokenBucket,
+    /// Downloads of files (`/f/…`) with the member's key: each asks the
+    /// database who may see the file and opens it ...
+    pub downloads: TokenBucket,
+    /// ... and sends its bytes, counted as they are asked for (a range
+    /// counts what it covers).
+    pub download_bytes: TokenBucket,
+    /// Being let in as a member, by a key that is none: new, or one that
+    /// left or was removed. Each time is told to everyone and, with the
+    /// leaving before it, written into the audit log for good, where
+    /// leaving itself is free so that nobody is ever held on a server.
+    pub joins: TokenBucket,
     /// Held by whichever of the member's connections is waiting for its
     /// turn or having it: a member stands in the line once, however many
     /// connections they send from. Everyone else then waits behind as many
@@ -149,9 +202,10 @@ impl Budgets {
             // a noise of it. Whoever is poked by someone they do not want
             // to hear from blocks them.
             pokes: TokenBucket::new(3.0, 1.0 / 20.0),
-            // 512 MB at once (8 MB of files to 64 connections), then
-            // 256 kB a second, which is about 900 MB an hour.
-            relay: TokenBucket::new(512.0 * 1024.0 * 1024.0, 256.0 * 1024.0),
+            // 640 MB at once (8 MB of files, as base64 in frames, to
+            // about sixty connections), then 256 kB a second, which is
+            // about 900 MB an hour.
+            relay: TokenBucket::new(640.0 * 1024.0 * 1024.0, 256.0 * 1024.0),
             // Opening a few channels in a row and scrolling back in one.
             reads: TokenBucket::new(20.0, 8.0),
             // A turn of a game is a few small frames; ten a second is far
@@ -159,9 +213,24 @@ impl Budgets {
             // at a full table is about 130 kB a second going out.
             tables: TokenBucket::new(20.0, 10.0),
             table_bytes: TokenBucket::new(32.0 * 1024.0, 8.0 * 1024.0),
+            // Twenty in a row, then one every two seconds: a case is
+            // looked at for longer than that, and whoever holds two
+            // hundred opens them over a few minutes. Each is a write and
+            // a small frame to their own devices, whatever they hold;
+            // wearing is told to everyone.
+            cases: TokenBucket::new(20.0, 0.5),
             // A browser restoring its tabs, or a bad link: twenty at once,
             // then one every two seconds. The client backs off by itself.
             logins: TokenBucket::new(20.0, 0.5),
+            // A few pages of history with a picture in every message, then
+            // twenty a second: scrolling, not fetching in a loop.
+            downloads: TokenBucket::new(240.0, 20.0),
+            // 512 MB at once (twenty of the largest files), then 2 MB a
+            // second, about 7 GB an hour.
+            download_bytes: TokenBucket::new(512.0 * 1024.0 * 1024.0, 2.0 * 1024.0 * 1024.0),
+            // Three at once, then one every twenty minutes: joining,
+            // leaving by mistake and coming back, not going in and out.
+            joins: TokenBucket::new(3.0, 1.0 / 1200.0),
             line: tokio::sync::Mutex::new(()),
         }
     }
@@ -185,7 +254,11 @@ impl Budgets {
             &self.reads,
             &self.tables,
             &self.table_bytes,
+            &self.cases,
             &self.logins,
+            &self.downloads,
+            &self.download_bytes,
+            &self.joins,
         ]
         .iter()
         .all(|b| b.is_full())
@@ -229,6 +302,40 @@ mod tests {
         assert!(bucket.take_n(10.0));
         assert!(!bucket.take_n(1.0));
         assert!(bucket.take_n(0.0));
+    }
+
+    // fix-01: budgets
+    #[test]
+    fn nothing_less_than_nothing_is_taken() {
+        let bucket = TokenBucket::new(10.0, 0.0);
+        assert!(!bucket.take_n(-1.0));
+        assert!(!bucket.take_n(f64::NAN));
+        assert!(!bucket.take_n(f64::INFINITY));
+        assert!(!bucket.take_n(f64::NEG_INFINITY));
+        // Nothing was added by any of them.
+        assert!(bucket.take_n(10.0));
+        assert!(!bucket.take_n(1.0));
+    }
+
+    #[test]
+    fn a_rate_too_small_to_count_waits_for_ever() {
+        let bucket = TokenBucket::new(1.0, 1e-30);
+        assert!(bucket.take());
+        assert_eq!(bucket.try_take(), Err(Duration::MAX));
+    }
+
+    #[tokio::test]
+    async fn bytes_are_waited_for() {
+        let bucket = TokenBucket::new(100.0, 1000.0);
+        let started = std::time::Instant::now();
+        bucket.acquire_n(100.0).await;
+        // Fifty milliseconds for the next fifty; more than it holds is all
+        // of it, and what is no number is nothing.
+        bucket.acquire_n(50.0).await;
+        assert!(started.elapsed() >= Duration::from_millis(45));
+        bucket.acquire_n(f64::NAN).await;
+        bucket.acquire_n(1e12).await;
+        assert!(started.elapsed() >= Duration::from_millis(140));
     }
 
     #[test]

@@ -13,8 +13,9 @@
 //! It knows nothing about WebSockets or permissions; it receives [`Cmd`]s and
 //! emits [`Event`]s keyed by session id.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -51,10 +52,13 @@ pub enum Cmd {
     Leave {
         session: SessionId,
     },
-    /// Deafened participants are not sent any audio.
+    /// Deafened participants are not sent any audio. Muted ones are
+    /// shown to everyone as muted, so their microphone is not passed on
+    /// (their screen and its sound are).
     SetDeafened {
         session: SessionId,
         deafened: bool,
+        muted: bool,
     },
     /// Muted by a moderator: nothing this participant sends is passed on.
     SetGagged {
@@ -116,6 +120,23 @@ pub struct VoiceHandle {
     tx: mpsc::UnboundedSender<Cmd>,
     /// What each connection last measured; read by `link`.
     stats: Arc<Mutex<HashMap<SessionId, Link>>>,
+    /// Bytes of SDP handed to the engine that it has not taken yet.
+    queued: Arc<AtomicUsize>,
+}
+
+/// SDP that may wait for the engine, in bytes. Everything else a client
+/// has sent it is a few bytes, and on a budget. Offers and answers are up
+/// to 32 and 128 kB; when the engine falls behind (a flood of datagrams,
+/// say), more of them are refused rather than kept (R04-5).
+const MAX_QUEUED_SDP: usize = 16 * 1024 * 1024;
+
+/// The SDP a command carries, in bytes.
+fn sdp_bytes(cmd: &Cmd) -> usize {
+    match cmd {
+        Cmd::Join { offer, .. } => offer.len(),
+        Cmd::Answer { sdp, .. } => sdp.len(),
+        _ => 0,
+    }
 }
 
 /// The newest measurement of one voice connection.
@@ -138,7 +159,16 @@ const STATS_EVERY: Duration = Duration::from_secs(2);
 
 impl VoiceHandle {
     pub fn send(&self, cmd: Cmd) {
-        let _ = self.tx.send(cmd);
+        let bytes = sdp_bytes(&cmd);
+        self.queued.fetch_add(bytes, Ordering::Relaxed);
+        if self.tx.send(cmd).is_err() {
+            self.queued.fetch_sub(bytes, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether `bytes` more of SDP may wait for the engine.
+    pub fn has_room(&self, bytes: usize) -> bool {
+        self.queued.load(Ordering::Relaxed).saturating_add(bytes) <= MAX_QUEUED_SDP
     }
 
     /// The newest measurement of the voice connection of `session`.
@@ -168,6 +198,13 @@ pub fn candidate_ips(configured: &[IpAddr]) -> Vec<IpAddr> {
     // Loopback last: lets a browser on the same machine connect.
     ips.push(IpAddr::V4(Ipv4Addr::LOCALHOST));
     ips
+}
+
+/// Whether `offer` is SDP the engine could read at all. Asked before a
+/// join is announced: one that is not would be told to everyone as a join
+/// and then a leave, and end the member's other connection (R04-6).
+pub fn is_offer(offer: &str) -> bool {
+    std::panic::catch_unwind(|| SdpOffer::from_sdp_string(offer).is_ok()).unwrap_or(false)
 }
 
 /// Binds the UDP socket and spawns the engine task.
@@ -207,6 +244,8 @@ pub async fn start(
     let (tx, rx) = mpsc::unbounded_channel();
     let stats = Arc::new(Mutex::new(HashMap::new()));
     let for_engine = stats.clone();
+    let queued = Arc::new(AtomicUsize::new(0));
+    let taken = queued.clone();
     let video_rate = f64::from(screen_max_mbit.max(1)) * 125_000.0;
 
     // A thread and a clock of its own. Voice is the one thing here that
@@ -240,11 +279,11 @@ pub async fn start(
                     video_rate,
                     joins: 0,
                 };
-                engine.run(rx).await;
+                engine.run(rx, taken).await;
             });
         })
         .context("starting the voice engine")?;
-    Ok(VoiceHandle { tx, stats })
+    Ok(VoiceHandle { tx, stats, queued })
 }
 
 struct Engine {
@@ -296,6 +335,11 @@ struct Peer {
     streams: HashSet<u32>,
     new_streams: f64,
     streams_at: Instant,
+    /// Stream ids seen in datagrams from this peer's address that have not
+    /// passed authentication yet, oldest first; see [`Peer::tried_stream`].
+    on_trial: VecDeque<u32>,
+    /// Whether the latest datagram came out of the library authenticated.
+    heard: bool,
     /// The m-line carrying this peer's microphone, once negotiated.
     mid_in: Option<Mid>,
     screen: ScreenIn,
@@ -303,6 +347,7 @@ struct Peer {
     watching: HashSet<SessionId>,
     outs: Vec<TrackOut>,
     deafened: bool,
+    muted: bool,
     gagged: bool,
     close_reason: Option<String>,
     /// Upstream budgets, indexed by [`Kind`]. Whatever a participant sends
@@ -350,6 +395,55 @@ const NEW_STREAMS_AT_ONCE: f64 = 32.0;
 const NEW_STREAMS_PER_SECOND: f64 = 0.5;
 const MAX_STREAMS: usize = 2048;
 
+/// Stream ids kept while they have not proven genuine. Anyone who can
+/// forge a participant's address can send under new ids; what the library
+/// keeps for those is let go of, oldest first, past this many.
+const ON_TRIAL: usize = 16;
+
+/// Bytes of media one RTP packet may carry and still be passed on. A sender
+/// keeps a packet within what a path carries, about 1200 bytes; nothing
+/// honest comes near this. A larger one is not passed on: every receiver's
+/// connection writes it into a buffer of fixed size behind a header that is
+/// longer on the way out than it was on the way in, and one that did not fit
+/// there would end the receivers' connections, not the sender's.
+const MAX_RTP_PAYLOAD: usize = 1400;
+
+/// Streams (SSRCs) and candidates one description of a client may name.
+/// Chrome names a stream only where it sends: one for a microphone, three
+/// for a screen with sound. Firefox names one in every section, also where
+/// it only receives, and a connection has up to [`MAX_LINES`] sections; so
+/// the bound is two for each of them and a few more, not the handful one
+/// browser would need. A candidate is an address the client has, and a
+/// computer with many networks has many. Every stream named is kept and
+/// looked at on each step of the connection, without having sent a packet
+/// and so without counting against [`MAX_STREAMS`]; an answer of the size
+/// the server accepts could name thousands.
+const MAX_SDP_STREAMS: usize = 2 * MAX_LINES + 16;
+const MAX_SDP_CANDIDATES: usize = 256;
+
+/// Whether a client's description names no more streams and candidates
+/// than a client has ([`MAX_SDP_STREAMS`], [`MAX_SDP_CANDIDATES`]). Counted
+/// on the text, before it is parsed: each spelling counts as its own, so
+/// what the parser would take as one can only count as more here.
+fn modest(sdp: &str) -> bool {
+    let mut streams = std::collections::HashSet::new();
+    let mut candidates = std::collections::HashSet::new();
+    for line in sdp.split(['\r', '\n']) {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("a=ssrc:") {
+            streams.insert(rest.split_whitespace().next().unwrap_or(""));
+        } else if let Some(rest) = line.strip_prefix("a=ssrc-group:") {
+            streams.extend(rest.split_whitespace().skip(1));
+        } else if line.starts_with("a=candidate:") {
+            candidates.insert(line);
+        }
+        if streams.len() > MAX_SDP_STREAMS || candidates.len() > MAX_SDP_CANDIDATES {
+            return false;
+        }
+    }
+    true
+}
+
 /// Runs a step on one connection. Whatever a participant sends is parsed
 /// by a great deal of code, here and in the libraries, and with overflow
 /// checks on, a number that runs over is a panic. Should one be reached,
@@ -371,6 +465,18 @@ fn contain<T>(peer: &mut Peer, step: impl FnOnce(&mut Peer) -> T) -> Option<T> {
             None
         }
     }
+}
+
+/// How many lines short of [`MAX_LINES`] a connection starts over, from
+/// 0 to 23. Sessions are numbered in order, so people who joined together
+/// have neighbouring numbers: the number is mixed (SplitMix64's finalizer)
+/// so that neighbours do not get neighbouring thresholds, a join apart.
+fn stagger(session: SessionId) -> usize {
+    let mut z = session.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    (z % 24) as usize
 }
 
 fn weight(kind: MediaKind) -> usize {
@@ -445,6 +551,11 @@ struct ScreenIn {
     audio: bool,
     /// Tear down the current slots and offer fresh ones (a new capture).
     restart: bool,
+    /// A share that starts again (another codec, say) while it runs: its
+    /// viewers keep their tracks and take the new capture on them. New
+    /// tracks would cost each viewer lines (see [`MAX_LINES`]) at every
+    /// restart, until their connections had to start over.
+    carried: bool,
     state: InState,
     last_keyframe_request: Option<Instant>,
     /// The viewer who asked for a keyframe last, passed on or not, and when.
@@ -466,6 +577,7 @@ impl ScreenIn {
             want: false,
             audio: false,
             restart: false,
+            carried: false,
             state: InState::Off,
             last_keyframe_request: None,
             last_ask: None,
@@ -494,6 +606,11 @@ struct TrackOut {
     asks: Asks,
     /// The sharer was told that this viewer cannot take its codec.
     told: bool,
+    /// Added to every number this track sends, and the highest it sent:
+    /// when a new capture comes on the same track, its numbers go on from
+    /// where the last one's ended.
+    carry: u64,
+    sent_last: Option<u64>,
 }
 
 impl TrackOut {
@@ -516,7 +633,20 @@ impl TrackOut {
         let offset = seq_in.checked_sub(base)?;
         self.seq_last = Some(self.seq_last.map_or(seq_in, |last| last.max(seq_in)));
         // The number is the sender's to choose, all 64 bits of it.
-        offset.checked_add(1)
+        let number = offset.checked_add(1)?.checked_add(self.carry)?;
+        self.sent_last = Some(self.sent_last.map_or(number, |last| last.max(number)));
+        Some(number)
+    }
+
+    /// A new capture of the same share comes on this track: its packets
+    /// start a count of their own, and go out after what was sent, in the
+    /// codec they come in.
+    fn carry_on(&mut self) {
+        self.carry = self.sent_last.unwrap_or(self.carry);
+        self.seq_base = None;
+        self.seq_last = None;
+        self.pt = None;
+        self.told = false;
     }
 
     /// The longest gap passed on as one, in packets: well under the 32768 a
@@ -624,7 +754,7 @@ enum Propagated {
 const MAX_BATCH: usize = 64;
 
 impl Engine {
-    async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Cmd>) {
+    async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Cmd>, queued: Arc<AtomicUsize>) {
         let socket = self.socket.clone();
         let mut buf = vec![0u8; 2000];
         loop {
@@ -635,6 +765,7 @@ impl Engine {
             tokio::select! {
                 cmd = rx.recv() => match cmd {
                     Some(cmd) => {
+                        queued.fetch_sub(sdp_bytes(&cmd), Ordering::Relaxed);
                         self.guarded(|engine| engine.handle_cmd(cmd));
                     }
                     None => break,
@@ -760,9 +891,22 @@ impl Engine {
                 if peer.pending.is_none() {
                     return;
                 }
-                let need_keyframes =
+                let (need_keyframes, carried) =
                     contain(peer, |peer| peer.accept_answer(&sdp)).unwrap_or_default();
                 self.dirty = true;
+                // A share started again is open: its viewers' tracks take
+                // the new capture from here.
+                if carried {
+                    for other in &mut self.peers {
+                        for out in &mut other.outs {
+                            if out.origin == session
+                                && matches!(out.kind, Kind::ScreenVideo | Kind::ScreenAudio)
+                            {
+                                out.carry_on();
+                            }
+                        }
+                    }
+                }
                 let now = Instant::now();
                 for origin in need_keyframes {
                     if let Some(origin) = self.peer(origin) {
@@ -771,9 +915,14 @@ impl Engine {
                 }
             }
             Cmd::Leave { session } => self.remove(session),
-            Cmd::SetDeafened { session, deafened } => {
+            Cmd::SetDeafened {
+                session,
+                deafened,
+                muted,
+            } => {
                 if let Some(peer) = self.peer(session) {
                     peer.deafened = deafened;
+                    peer.muted = muted;
                 }
             }
             Cmd::SetGagged { session, gagged } => {
@@ -784,8 +933,10 @@ impl Engine {
             Cmd::ScreenStart { session, audio } => {
                 if let Some(peer) = self.peer(session) {
                     let screen = &mut peer.screen;
-                    // A new capture always gets fresh slots.
+                    // A new capture always gets fresh slots; those who
+                    // watch keep theirs.
                     screen.restart = screen.state != InState::Off;
+                    screen.carried = screen.restart;
                     screen.want = true;
                     screen.audio = audio;
                     self.dirty = true;
@@ -797,6 +948,7 @@ impl Engine {
                 };
                 peer.screen.want = false;
                 peer.screen.restart = false;
+                peer.screen.carried = false;
                 // Whoever watched this share watched this share: the next
                 // one is asked for again, not sent along unasked.
                 for other in &mut self.peers {
@@ -834,6 +986,7 @@ impl Engine {
         offer: &str,
     ) -> Result<String> {
         // Parse first: a request that is not even SDP should cost nothing.
+        anyhow::ensure!(modest(offer), "an offer that names too much");
         let offer = SdpOffer::from_sdp_string(offer).context("parsing offer")?;
         let mut rtc = Rtc::builder()
             .set_dtls_cert(self.dtls_cert.clone())
@@ -871,12 +1024,15 @@ impl Engine {
             streams: HashSet::new(),
             new_streams: NEW_STREAMS_AT_ONCE,
             streams_at: Instant::now(),
+            on_trial: VecDeque::new(),
+            heard: false,
             mid_in: None,
             screen: ScreenIn::new(),
             watching: HashSet::new(),
             outs: Vec::new(),
             deafened: false,
             gagged: false,
+            muted: false,
             close_reason: None,
             budgets: {
                 let now = Instant::now();
@@ -948,18 +1104,27 @@ impl Engine {
             return;
         };
         let peer = &mut self.peers[at];
-        if !peer.takes_stream(data, Instant::now()) {
-            return;
-        }
         let (socket, queue) = (&self.socket, &mut self.queue);
         let polled = contain(peer, |peer| {
+            let fresh = peer.takes_stream(data, Instant::now())?;
+            let declared = fresh.is_some_and(|ssrc| peer.knows_stream(ssrc));
+            peer.heard = false;
             peer.input(input);
             // A connection must be drained after every input: it only holds
             // on to the result of the latest one.
-            peer.poll(socket, queue)
+            let polled = peer.poll(socket, queue);
+            if let Some(ssrc) = fresh {
+                peer.tried_stream(ssrc, declared);
+            }
+            Some(polled)
         });
-        // One that broke goes at the next pass, which this asks for.
-        self.dirty |= polled.is_none_or(|(_, changed)| changed);
+        match polled {
+            // Not taken: nothing happened.
+            Some(None) => {}
+            Some(Some((_, changed))) => self.dirty |= changed,
+            // One that broke goes at the next pass, which this asks for.
+            None => self.dirty = true,
+        }
     }
 
     /// Runs every connection until it has nothing more to do and returns when
@@ -1003,7 +1168,7 @@ impl Engine {
                 let Some(sender) = self.peers.iter().find(|p| p.session == session) else {
                     return;
                 };
-                if sender.gagged {
+                if sender.gagged || (sender.muted && matches!(kind, Kind::Voice)) {
                     return;
                 }
                 let channel = sender.channel.clone();
@@ -1038,7 +1203,13 @@ impl Engine {
                 let codecs = origin.rtc.codec_config().params().to_vec();
                 let tag = origin.tag;
                 for (idx, mid) in stuck {
-                    let accepts = self.peers[idx].takes(mid, &codecs);
+                    // Library code on what a client negotiated: should it
+                    // fail, it costs that viewer, not everyone's voice.
+                    let Some(accepts) =
+                        contain(&mut self.peers[idx], |peer| peer.takes(mid, &codecs))
+                    else {
+                        continue;
+                    };
                     debug!(
                         "voice session {} cannot show the screen of {session}; takes {accepts:?}",
                         self.peers[idx].session
@@ -1089,6 +1260,8 @@ impl Engine {
                 channel: p.channel.clone(),
                 voice: p.mid_in.is_some(),
                 screen: match p.screen.state {
+                    // Starting again: still shared, as far as viewers go.
+                    _ if p.screen.want && p.screen.carried => Some(p.screen.audio),
                     InState::Open(_, audio) => Some(audio.is_some()),
                     _ => None,
                 },
@@ -1174,6 +1347,8 @@ impl TrackOut {
             seq_last: None,
             asks: Asks::default(),
             told: false,
+            carry: 0,
+            sent_last: None,
         }
     }
 
@@ -1208,23 +1383,57 @@ impl Peer {
     /// stream id it has seen and never lets go of it, so a peer sending
     /// each packet under a new id would fill memory at the speed of its
     /// uplink.
-    fn takes_stream(&mut self, data: &[u8], now: Instant) -> bool {
+    ///
+    /// `None` if not taken. Otherwise the id of the stream it would start,
+    /// if any: that is counted only once a packet of it passes
+    /// authentication ([`Peer::tried_stream`]). Whoever can forge this
+    /// peer's address can send under new ids too, and must not use up what
+    /// the peer may start.
+    fn takes_stream(&mut self, data: &[u8], now: Instant) -> Option<Option<u32>> {
         let Some(ssrc) = rtp_ssrc(data) else {
-            return true;
+            return Some(None);
         };
         if ssrc == 0 || self.streams.contains(&ssrc) {
-            return true;
+            return Some(None);
         }
         let since = now.duration_since(self.streams_at).as_secs_f64();
         self.new_streams =
             (self.new_streams + since * NEW_STREAMS_PER_SECOND).min(NEW_STREAMS_AT_ONCE);
         self.streams_at = now;
         if self.new_streams < 1.0 || self.streams.len() >= MAX_STREAMS {
-            return false;
+            return None;
         }
-        self.new_streams -= 1.0;
-        self.streams.insert(ssrc);
-        true
+        Some(Some(ssrc))
+    }
+
+    /// Whether the library already keeps a stream of this id (one the
+    /// client named in its offer).
+    fn knows_stream(&mut self, ssrc: u32) -> bool {
+        self.rtc.direct_api().stream_rx(&ssrc.into()).is_some()
+    }
+
+    /// After a datagram of a stream not yet counted went in. If it passed
+    /// authentication (`heard`), the stream counts against the allowance
+    /// from here on. If not, it is kept on trial: the library may have
+    /// begun to keep something for it, and past [`ON_TRIAL`] such ids the
+    /// oldest is let go of there too. `declared`: the library knew the id
+    /// before, from the client's offer, and it is not ours to let go of.
+    fn tried_stream(&mut self, ssrc: u32, declared: bool) {
+        if self.heard {
+            self.on_trial.retain(|s| *s != ssrc);
+            self.new_streams = (self.new_streams - 1.0).max(0.0);
+            self.streams.insert(ssrc);
+            return;
+        }
+        if declared || self.on_trial.contains(&ssrc) {
+            return;
+        }
+        self.on_trial.push_back(ssrc);
+        if self.on_trial.len() > ON_TRIAL
+            && let Some(oldest) = self.on_trial.pop_front()
+        {
+            self.rtc.direct_api().remove_stream_rx(oldest.into());
+        }
     }
 
     fn kill(&mut self, reason: &str) {
@@ -1303,7 +1512,10 @@ impl Peer {
                         }
                     }
                     RtcEvent::RtpPacket(packet) => {
-                        if let Some((kind, params)) = self.classify(&packet)
+                        // Only what passed authentication gets here.
+                        self.heard = true;
+                        if packet.payload.len() <= MAX_RTP_PAYLOAD
+                            && let Some((kind, params)) = self.classify(&packet)
                             && self.budgets[kind.index()].allow(
                                 packet.payload.len().saturating_add(PACKET_OVERHEAD),
                                 packet.timestamp,
@@ -1497,7 +1709,7 @@ impl Peer {
             };
         // Not the same number for everyone: connections that began together
         // would otherwise all start over at the same moment.
-        let most = MAX_LINES - (self.session % 24) as usize;
+        let most = MAX_LINES - stagger(self.session);
         if self.lines.saturating_add(adding) > most {
             // The client joins again and starts with none.
             self.kill("renegotiate");
@@ -1554,13 +1766,16 @@ impl Peer {
     }
 
     /// Applies the client's answer. Returns the sessions whose screen this
-    /// peer just started receiving and therefore needs a keyframe from.
-    fn accept_answer(&mut self, sdp: &str) -> Vec<SessionId> {
+    /// peer just started receiving and therefore needs a keyframe from,
+    /// and whether a share of its own that started again is open now.
+    fn accept_answer(&mut self, sdp: &str) -> (Vec<SessionId>, bool) {
         let Some((pending, _)) = self.pending.take() else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
-        let result = SdpAnswer::from_sdp_string(sdp)
-            .map_err(|e| e.to_string())
+        let result = modest(sdp)
+            .then_some(sdp)
+            .ok_or_else(|| "an answer that names too much".to_owned())
+            .and_then(|sdp| SdpAnswer::from_sdp_string(sdp).map_err(|e| e.to_string()))
             .and_then(|answer| {
                 self.rtc
                     .sdp_api()
@@ -1570,7 +1785,7 @@ impl Peer {
         if let Err(e) = result {
             debug!("voice session {} bad answer: {e}", self.session);
             self.kill("negotiation_failed");
-            return Vec::new();
+            return (Vec::new(), false);
         }
 
         let mut need_keyframes = Vec::new();
@@ -1584,12 +1799,19 @@ impl Peer {
         }
         self.outs
             .retain(|o| !matches!(o.state, OutState::NegotiatingStop(_)));
+        let mut carried = false;
         self.screen.state = match self.screen.state {
-            InState::Negotiating(video, audio) => InState::Open(video, audio),
+            InState::Negotiating(video, audio) => {
+                // Unless it is to start again once more right away.
+                if !self.screen.restart {
+                    carried = std::mem::take(&mut self.screen.carried);
+                }
+                InState::Open(video, audio)
+            }
             InState::Stopping => InState::Off,
             state => state,
         };
-        need_keyframes
+        (need_keyframes, carried)
     }
 
     /// Forwards one RTP packet from `origin` on the matching downstream track.
@@ -1792,6 +2014,48 @@ mod tests {
         assert!(answer.contains("a=ice-lite"));
         assert!(answer.contains("opus"));
         assert_eq!(engine.peers.len(), 1);
+    }
+
+    /// A description names the streams and addresses a client has, a
+    /// handful. One that names more is not parsed: each stream named would
+    /// be kept and looked at on every step of the connection, without ever
+    /// having sent a packet.
+    #[tokio::test]
+    async fn a_description_that_names_too_much_is_refused() {
+        assert!(modest(OFFER));
+        let named = |line: &dyn Fn(usize) -> String, n: usize| {
+            let mut sdp = OFFER.to_owned();
+            for i in 0..n {
+                sdp.push_str(&line(i));
+            }
+            sdp
+        };
+        let stream = |i: usize| format!("a=ssrc:{} cname:x\r\n", 5000 + i);
+        let group = |i: usize| format!("a=ssrc-group:FID {} {}\r\n", 7000 + 2 * i, 7001 + 2 * i);
+        let candidate = |i: usize| {
+            format!(
+                "a=candidate:{i} 1 udp 1 192.0.2.1 {} typ host\r\n",
+                1024 + i
+            )
+        };
+        // The same line again and again names nothing more.
+        assert!(modest(&named(&|_| stream(0), 5000)));
+        assert!(modest(&named(&|_| candidate(0), 5000)));
+        assert!(modest(&named(&stream, 8)));
+        // Firefox names a stream in every section, also where it only
+        // receives: a call with all its sections is still taken.
+        assert!(modest(&named(&stream, 2 * MAX_LINES)));
+        assert!(!modest(&named(&stream, MAX_SDP_STREAMS + 1)));
+        assert!(!modest(&named(&group, MAX_SDP_STREAMS / 2 + 1)));
+        assert!(!modest(&named(&candidate, MAX_SDP_CANDIDATES + 1)));
+        // Bare line feeds and carriage returns end a line as well.
+        assert!(!modest(&named(&stream, 400).replace("\r\n", "\n")));
+        assert!(!modest(&named(&stream, 400).replace("\r\n", "\r")));
+
+        let mut engine = engine().await;
+        let greedy = named(&stream, 4000);
+        assert!(engine.join(1, "u".into(), "c".into(), &greedy).is_err());
+        assert!(engine.peers.is_empty());
     }
 
     /// Whatever a client sends as SDP, the engine must reject or accept it,
@@ -2024,31 +2288,75 @@ mod tests {
         assert_eq!(out.number(u64::MAX), Some(8));
     }
 
+    /// A datagram from a peer's address as `handle_datagram` takes it:
+    /// whether it goes in, and if it does, whether it passed
+    /// authentication (`heard`).
+    fn offer_datagram(peer: &mut Peer, data: &[u8], now: Instant, heard: bool) -> bool {
+        let Some(fresh) = peer.takes_stream(data, now) else {
+            return false;
+        };
+        peer.heard = heard;
+        if let Some(ssrc) = fresh {
+            let declared = peer.knows_stream(ssrc);
+            peer.tried_stream(ssrc, declared);
+        }
+        true
+    }
+
+    fn rtp(ssrc: u32) -> Vec<u8> {
+        let mut packet = vec![0x80, 111, 0, 1, 0, 0, 0, 0];
+        packet.extend(ssrc.to_be_bytes());
+        packet
+    }
+
     #[tokio::test]
     async fn a_peer_starts_only_so_many_streams() {
         let (mut engine, _seen) = engine_with_events().await;
         engine.join(1, "a".into(), "c".into(), OFFER).unwrap();
         let peer = &mut engine.peers[0];
         let now = Instant::now();
-        let rtp = |ssrc: u32| {
-            let mut packet = vec![0x80, 111, 0, 1, 0, 0, 0, 0];
-            packet.extend(ssrc.to_be_bytes());
-            packet
-        };
+        let take = |peer: &mut Peer, data: &[u8], now| offer_datagram(peer, data, now, true);
         // Thirty-two at once, then no more new ones ...
         for ssrc in 1..=32 {
-            assert!(peer.takes_stream(&rtp(ssrc), now), "{ssrc}");
+            assert!(take(peer, &rtp(ssrc), now), "{ssrc}");
         }
-        assert!(!peer.takes_stream(&rtp(33), now));
+        assert!(!take(peer, &rtp(33), now));
         // ... while those it has go on, and so does what is not RTP.
-        assert!(peer.takes_stream(&rtp(7), now));
-        assert!(peer.takes_stream(&[0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42, 9, 9, 9, 9], now));
+        assert!(take(peer, &rtp(7), now));
+        assert!(take(
+            peer,
+            &[0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42, 9, 9, 9, 9],
+            now
+        ));
         let mut rtcp = rtp(99);
         rtcp[1] = 200;
-        assert!(peer.takes_stream(&rtcp, now));
+        assert!(take(peer, &rtcp, now));
         // Two seconds later one more may start.
-        assert!(peer.takes_stream(&rtp(33), now + Duration::from_secs(2)));
-        assert!(!peer.takes_stream(&rtp(34), now + Duration::from_secs(2)));
+        assert!(take(peer, &rtp(33), now + Duration::from_secs(2)));
+        assert!(!take(peer, &rtp(34), now + Duration::from_secs(2)));
+    }
+
+    // fix-03: voice. R04-4: someone who forges a participant's address can
+    // send datagrams that look like RTP under new stream ids. They do not
+    // pass authentication, and must not use up the streams the participant
+    // may start; nor may what the library keeps for them grow.
+    #[tokio::test]
+    async fn forged_streams_do_not_use_up_a_peers_allowance() {
+        let (mut engine, _seen) = engine_with_events().await;
+        engine.join(1, "a".into(), "c".into(), OFFER).unwrap();
+        let peer = &mut engine.peers[0];
+        let now = Instant::now();
+        for ssrc in 1000..1040 {
+            assert!(offer_datagram(peer, &rtp(ssrc), now, false), "{ssrc}");
+        }
+        assert!(peer.on_trial.len() <= ON_TRIAL, "{}", peer.on_trial.len());
+        assert!(peer.streams.is_empty());
+        // The participant's own new streams, which authenticate, all start.
+        for ssrc in 1..=32 {
+            assert!(offer_datagram(peer, &rtp(ssrc), now, true), "{ssrc}");
+        }
+        assert_eq!(peer.streams.len(), 32);
+        assert!(!offer_datagram(peer, &rtp(33), now, true));
     }
 
     #[tokio::test]
@@ -2169,5 +2477,90 @@ mod tests {
         let later = start + Duration::from_millis(500);
         assert!(budget.allow(500, later));
         assert!(!budget.allow(100, later));
+    }
+
+    // fix-03: voice.
+
+    /// R24-5: people who joined together have neighbouring session
+    /// numbers. Their connections must not start over a line apart, which
+    /// is one join apart: the thresholds are spread.
+    #[test]
+    fn neighbouring_sessions_do_not_start_over_together() {
+        let near = (1..=240u64)
+            .filter(|n| stagger(*n).abs_diff(stagger(n + 1)) <= 1)
+            .count();
+        assert!(
+            near < 60,
+            "{near} of 240 neighbours start over within a line of each other"
+        );
+        // Still between 105 and 128 lines.
+        assert!((0..10_000u64).all(|n| stagger(n) < 24));
+        assert!((0..24).all(|k| (0..10_000u64).any(|n| stagger(n) == k)));
+    }
+
+    /// R04-3: a new capture on the tracks of the last goes out after what
+    /// was sent, in its own numbers, and in whatever codec it comes in.
+    #[test]
+    fn a_new_capture_goes_on_where_the_last_ended() {
+        let published = Published {
+            session: 1,
+            epoch: 1,
+            user: "a".into(),
+            channel: "c".into(),
+            voice: true,
+            screen: Some(true),
+        };
+        let mut out = TrackOut::new(&published, Kind::ScreenVideo);
+        assert_eq!(out.number(40_000), Some(1));
+        assert_eq!(out.number(40_009), Some(10));
+        out.pt = Some((Pt::from(96), Pt::from(102)));
+        out.told = true;
+        out.carry_on();
+        // The new capture counts from somewhere else, lower too.
+        assert_eq!(out.number(7), Some(11));
+        assert_eq!(out.number(8), Some(12));
+        assert_eq!(out.pt, None);
+        assert!(!out.told);
+        // Again, before anything of the last arrived: nothing is reused.
+        out.carry_on();
+        out.carry_on();
+        assert_eq!(out.number(60_000), Some(13));
+    }
+
+    /// R04-5: SDP waits for the engine only up to a cap; what it takes
+    /// makes room again.
+    #[test]
+    fn sdp_waiting_for_the_engine_is_capped() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let handle = VoiceHandle {
+            tx,
+            stats: Arc::default(),
+            queued: Arc::new(AtomicUsize::new(0)),
+        };
+        let answer = "a".repeat(128 * 1024);
+        let mut sent = 0;
+        while handle.has_room(answer.len()) {
+            handle.send(Cmd::Answer {
+                session: 1,
+                sdp: answer.clone(),
+            });
+            sent += 1;
+            assert!(sent <= 1000, "never full");
+        }
+        assert_eq!(sent, MAX_QUEUED_SDP / answer.len());
+        // Small commands are not held back.
+        assert!(handle.has_room(0));
+        // The engine takes one: there is room for one more.
+        let cmd = rx.try_recv().unwrap();
+        handle.queued.fetch_sub(sdp_bytes(&cmd), Ordering::Relaxed);
+        assert!(handle.has_room(answer.len()));
+    }
+
+    /// R04-6: what is not SDP is told apart before anyone hears of a join.
+    #[test]
+    fn an_offer_is_sdp() {
+        assert!(is_offer(OFFER));
+        assert!(!is_offer("x"));
+        assert!(!is_offer(""));
     }
 }

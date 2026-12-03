@@ -18,11 +18,11 @@ emoji list.
 
 | | |
 |---|---|
-| `src/` | the program: `ui.rs` and `ui/` the window (one file per part of the web client: rail, sidebar, chat, members, screens, dialogs, settings, soundboard, emoji), `net.rs` the thread with the connections, the call and the media, `fetch.rs` pictures, files and uploads, `sounds.rs` the soundboard's sounds, `store.rs` what is kept between runs, `stage.rs` the pictures of watched screens, `desktop.rs` notifications, tray and keys outside the window, `play.rs` a game's panel and invitations (`ui/game.rs` where they are shown), `share_sound.rs` the sound of a shared screen (Linux) |
+| `src/` | the program: `ui.rs` and `ui/` the window (one file per part of the web client: rail, sidebar, chat, members, screens, dialogs, settings, soundboard, emoji), `net.rs` the thread with the connections, the call and the media, `fetch.rs` pictures, files and uploads, `sounds.rs` the soundboard's sounds, `store.rs` what is kept between runs, `stage.rs` the pictures of watched screens, `desktop.rs` notifications, tray and keys outside the window, `play.rs` a game's panel and invitations (`ui/game.rs` where they are shown), `share_sound.rs` the sound of a shared screen (Linux), `effects.rs` what the Liquid metal and Clear glass themes draw beyond Rune (`ui/material.rs` marks where), `offer.rs` a newer version a server offers (shown as a link, never downloaded here), `icon.rs` the program's icon and its desktop entry, `main.rs` the arguments and the window |
 | `crates/audio` | Opus, a mixer with a queue per voice and sound of its own (one after another, or a game's, over each other), echo cancellation (WebRTC's AEC3), the sound card (or none) and the choice of device |
 | `crates/video` | H.264 in and out (OpenH264), a decoder guarded against hostile streams, screen capture: X11 (screen, monitor, window, pointer), Wayland (the desktop's portal and PipeWire), Windows (GDI) |
 | `crates/gate` | what of the microphone is sent: a high-pass, noise suppression (RNNoise, compiled in), a voice gate and a level control; and the made-up sounds it is measured with |
-| `crates/game` | the game host: a game module (WebAssembly) in wasmi on a thread of its own, with fuel, a memory limit and the ends of `docs/design/games-proposal.md` §5.4; signing what a game sends and checking what arrives; the few sounds a game may ask for, made here (`cargo run -p schatter-game --example hear -- pool.wav` writes what a break sounds like); pool, built from `../games/pool`, included as `modules/pool.wasm`. Over the server it is wired to a table (`src/net.rs`), at one window to a loopback |
+| `crates/game` | the game host: a game module (WebAssembly) in wasmi on a thread of its own, with fuel, a memory limit and the ends of `docs/design/games-proposal.md` §5.4; signing what a game sends and checking what arrives; the few sounds a game may ask for, made here (`cargo run -p schatter-game --example hear -- pool.wav` writes what a break sounds like); pool and Schrottdrift, built from `../games/pool` and `../games/schrottdrift`, included as `modules/*.wasm`. Over the server it is wired to a table (`src/net.rs`), at one window to a loopback |
 
 ## Build and run
 
@@ -80,8 +80,8 @@ only; the libraries above are the desktop's.
 | Ctrl+Shift+S | share the screen, or stop |
 | Ctrl+Shift+W | watch the screen someone shares, or stop |
 | Ctrl+Tab | next text channel |
-| Ctrl+Shift+P | a game of pool for two at this window, or close it (or the Games button) (in the game: the pointer aims, press and pull back to shoot, Escape lets go without shooting; ← → aim, ↑ ↓ or the wheel power, W S or the dot on the cue ball in the panel where the cue strikes it, space shoots) |
-| Ctrl+Shift+O | invite this channel to a game of pool over the server, or close the game (and get up from its table) (or the Games button) |
+| Ctrl+Shift+P | the game picked in the Games button's list (pool, at first) for its players at this window, or close the game there is (in pool: the pointer aims, press and pull back to shoot, Escape lets go without shooting; ← → aim, ↑ ↓ or the wheel power, W S or the dot on the cue ball in the panel where the cue strikes it, space shoots; in Schrottdrift: A D walk, W jumps, drag aims, space fires, and the rest is said under the panel) |
+| Ctrl+Shift+O | invite this channel to the game picked, over the server, or close the game (and get up from its table) (or the Games button) |
 | Ctrl+Shift+G | join the newest game someone invited to in this channel (or the Games button, or the button under the invitation) |
 | Ctrl+Shift+K | a game's sounds on or off (or the Games button, or the button above the game) |
 | Ctrl+PageDown | next server |
@@ -93,17 +93,21 @@ that work while another program is in front (Settings → Voice). Everything
 is also a button.
 
 **Games** are behind the Games button in the channel's header, here as in
-the web client: pool for two at this window, inviting the channel, joining
-the newest invitation, the game's sounds, closing it; the keys above are
-shortcuts to the same. **Pool with someone else** needs a server that has
+the web client: a row for each game (pool for two, and Schrottdrift, a
+turn-based artillery duel for two to eight: `../games/schrottdrift`), and
+under the one picked how many play, its players at this window, inviting
+the channel; joining the newest invitation, the game's sounds, closing
+it; the keys above are shortcuts to the same. **A game with someone else**
+needs a server that has
 tables on: an owner or admin switches them on, from the Games button or
 in the server's settings ("Tables for games"), and the operator can keep
 them off with `--no-tables`. Where they are off, the Games button says so,
 and so does every invitation.
 An invitation is an ordinary message; clients without games show its text.
-The one who invites breaks and whoever joins first plays; a third who sits
-down before the first shot watches, and one who comes later cannot catch
-up yet (the game stops at the first message it missed).
+The one who invites has the first seat and whoever joins next the others,
+as many as the invitation says play; then the game starts. Who sits down
+after them and before the first move watches, and one who comes later
+cannot catch up yet (the game stops at the first message it missed).
 
 ## This is its own workspace, with a lockfile that matters
 
@@ -124,8 +128,20 @@ whether it builds. Where it did not, the version Rune needs is named in
 `Cargo.toml` (`image`, `zbus`, and `wayland-client`, which this program
 does not use itself), and Cargo moved the lock there. **Do not run
 `cargo update` here**: it moves everything at once, and what then breaks
-is hard to tell apart. The server (a test dependency here) needs `libc`
-0.2.180 or newer; the lock holds 0.2.183.
+is hard to tell apart. Security fixes are taken one crate at a time,
+`cargo update -p <crate> --precise <version>` with the version the root
+`Cargo.lock` has where it has one, checking that nothing moved but that
+crate and what it strictly needs, and then running the checks below
+(as for `rustls`, `bytes`, `url`, `curve25519-dalek`, `tokio` and a few
+more in December 2026). The server is a test dependency here, built
+with this lock's versions; the `native-lock` job of
+`.github/workflows/ci.yml` runs the server's own tests under them and
+fails if that would move any crate this lock holds.
+
+The workspace declares `rust-version` 1.95, which Rune's code needs (it
+uses `if let` guards); `native.yml` checks that it builds with that
+toolchain, and
+moving Rune to another commit may raise it.
 
 ## Checks
 
@@ -140,7 +156,14 @@ cargo test --workspace          # crates and store; no display needed
 ./wayland.sh                    # sharing through the portal, and the window, under Wayland
 ./windows.sh                    # the Windows build under Wine
 ./screens.sh                    # several monitors and twice the scale, on Xorg's dummy driver
+./verify_memory.sh              # the picture cache's memory, measured in the window
+xvfb-run -a -s "-screen 0 1280x720x24" cargo test -p schatter-video --test share_target
 ```
+
+`share_target` checks that a window or monitor that is not there is never
+shared as the whole screen; without a display it says "not run" and
+passes. `verify_memory.sh` fills a server with thumbnails and measures
+the program on Xvfb (it needs `xvfb openbox mesa-vulkan-drivers`).
 
 `e2e.sh` starts a real server, the real binary on a virtual display, and a
 second participant made of the core, and presses keys: messages both ways
@@ -168,12 +191,14 @@ daemon on a bus of its own. It needs `xvfb openbox xdotool imagemagick
 mesa-vulkan-drivers dbus`.
 
 `interop.sh` does the same with the web client in a headless Chromium as
-the other participant (20 checks): text both ways, the browser's voice
+the other participant (24 checks): text both ways, the browser's voice
 heard here and this client's tone measured in the browser at 1000 Hz, mute
 shown and silent there, the browser's screen watched here in the colours
 it was sent in (it starts in VP8 and is told by the server to change to
 H.264, which this client can show), its sound played, this client's screen
-playing in the browser. It also needs Playwright with Chromium and `pnpm`.
+playing in the browser, and a game of pool over the server, which the
+browser starts and both play shot by shot with the same hash until the
+browser switches tables off. It also needs Playwright with Chromium and `pnpm`.
 
 The pool module is built from `../games/pool` (its own cargo project, for
 `wasm32-unknown-unknown`) by `../games/pool/build.sh`, which copies it to

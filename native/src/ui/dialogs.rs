@@ -12,7 +12,7 @@ use schatter_core::wire::{
 
 use super::i18n::{t, tn, tp};
 use super::icons::icon;
-use super::parts::{self, Kind};
+use super::parts::{self, Kind, Named};
 use super::theme::*;
 use super::{Acting, Client, Dialog, MenuKind, cut, time};
 use crate::fetch::{Progress, Wanted};
@@ -1065,16 +1065,31 @@ impl Client {
                 Target::Window { title, .. } => title.clone(),
                 Target::Portal => t("native.share.portal"),
             };
-            let chosen = p.share_target == value;
+            let chosen = self.share_window.as_deref().unwrap_or(&p.share_target) == value;
             targets_list = targets_list.child(
                 parts::check(format!("set-target-{value}"), cut(&label, 60), chosen, th).on_press(
                     move |this: &mut Client| {
-                        this.prefs.share_target = value.clone();
-                        this.save_prefs();
+                        // A window is kept for this run only: its id names
+                        // another window once its program starts again.
+                        if value.starts_with("window:") {
+                            this.share_window = Some(value.clone());
+                        } else {
+                            this.share_window = None;
+                            this.prefs.share_target = value.clone();
+                            this.save_prefs();
+                        }
                         this.trace(|| format!("share target {value}"));
                     },
                 ),
             );
+        }
+        // A window is read from the screen where it stands (X11, Windows):
+        // said where one is chosen, so nobody takes it for the window alone.
+        let windows = schatter_video::capture::targets()
+            .iter()
+            .any(|t| matches!(t, schatter_video::capture::Target::Window { .. }));
+        if windows {
+            targets_list = targets_list.child(parts::hint(t("native.share.windowNote"), th));
         }
         vec![
             col()
@@ -1180,7 +1195,7 @@ impl Client {
             )
             .child(
                 parts::icon_btn("dlg-close", "x", false, th)
-                    .help(t("common.close"))
+                    .named(t("common.close"))
                     .on_press_tx(|s: &mut Client, tx| s.close(tx)),
             )
     }
@@ -1826,11 +1841,8 @@ impl Client {
                 }
                 for (i, e) in d.audit.iter().enumerate() {
                     let what = describe(e, &name_of);
-                    let (mark, colour) = match e.verified {
-                        Some(true) => (t("dialogs.audit.signed"), th.text_3),
-                        Some(false) => (t("dialogs.audit.badSignature"), th.danger),
-                        None => (t("dialogs.audit.unsigned"), th.text_3),
-                    };
+                    let (mark, warn) = audit_mark(e.verified);
+                    let (mark, colour) = (t(mark), if warn { th.danger } else { th.text_3 });
                     list = list.child(
                         col()
                             .key(format!("dlg-audit-{i}"))
@@ -1910,11 +1922,11 @@ impl Client {
                     )
                     .child(parts::hint(tn("dialogs.groups.members", n as i64, &[]), th))
                     .child(
-                        parts::icon_btn(format!("dlg-gdel-{i}"), "trash", false, th).on_press(
-                            move |s: &mut Client| {
+                        parts::icon_btn(format!("dlg-gdel-{i}"), "trash", false, th)
+                            .named(t("common.delete"))
+                            .on_press(move |s: &mut Client| {
                                 s.act(&k, Action::GroupDelete { id: id.clone() }, Acting::Other);
-                            },
-                        ),
+                            }),
                     ),
             );
         }
@@ -2697,7 +2709,12 @@ impl Client {
             let may = e.uploader == me.id || uploader_rank.is_none_or(|r| r < me.role);
             let from = place_of(e);
             let (e_rename, e_move) = (e.clone(), e.clone());
-            let (k, hash, name) = (key.clone(), e.hash.clone(), e.name.clone());
+            let (k, hash, name, fsize) = (
+                key.clone(),
+                e.hash.clone(),
+                e.name.clone(),
+                e.size.max(0) as u64,
+            );
             let (k2, file, name2) = (key.clone(), e.id.clone(), e.name.clone());
             let (channel, msg) = (d.channel.clone().unwrap_or_default(), e.msg.clone());
             let k3 = key.clone();
@@ -2713,7 +2730,10 @@ impl Client {
                     col()
                         .grow(1.0)
                         .min_w(0.0)
-                        .child(parts::words(cut(&e.name, 120), th.text).truncate())
+                        .child(
+                            parts::words(cut(&crate::fetch::safe_name(&e.name), 120), th.text)
+                                .truncate(),
+                        )
                         .child(parts::hint(
                             format!(
                                 "{} · {} · {}",
@@ -2726,14 +2746,14 @@ impl Client {
                 )
                 .child(
                     parts::icon_btn(format!("dlg-fdl-{i}"), "download", false, th)
-                        .help(t("files.download"))
+                        .named(t("files.download"))
                         .on_press_tx(move |s: &mut Client, tx| {
-                            s.save_file(k.clone(), hash.clone(), name.clone(), tx);
+                            s.save_file(k.clone(), hash.clone(), name.clone(), fsize, tx);
                         }),
                 )
                 .child(
                     parts::icon_btn(format!("dlg-fshow-{i}"), "eye", false, th)
-                        .help(t("files.showInChat"))
+                        .named(t("files.showInChat"))
                         .on_press_tx(move |s: &mut Client, tx| {
                             s.dialog = None;
                             s.go_to(k3.clone(), tx);
@@ -2744,21 +2764,21 @@ impl Client {
                 entry = entry
                     .child(
                         parts::icon_btn(format!("dlg-fren-{i}"), "pencil", false, th)
-                            .help(t("files.renameTitle"))
+                            .named(t("files.renameTitle"))
                             .on_press_tx(move |s: &mut Client, tx| {
                                 s.files_ask(FileAsk::Rename(e_rename.clone()), tx);
                             }),
                     )
                     .child(
                         parts::icon_btn(format!("dlg-fmove-{i}"), "file", false, th)
-                            .help(t("files.moveTo"))
+                            .named(t("files.moveTo"))
                             .on_press_tx(move |s: &mut Client, tx| {
                                 s.files_ask(FileAsk::Move(e_move.clone()), tx);
                             }),
                     )
                     .child(
                         parts::icon_btn(format!("dlg-fdel-{i}"), "trash", false, th)
-                            .help(t("common.delete"))
+                            .named(t("common.delete"))
                             .on_press_tx(move |s: &mut Client, tx| {
                                 let confirm = Confirm {
                                     title: tp("files.deleteTitle", &[("name", &cut(&name2, 64))]),
@@ -2843,6 +2863,9 @@ impl Client {
                 .center()
                 .child(match picture {
                     Some(p) => el().size(w, h).pixels_fit(&p, SurfaceFit::Fill),
+                    None if self.picture_failed(wanted) => {
+                        parts::words(t("core.picture.notRead"), th.on_media)
+                    }
                     None => parts::words(t("chat.loading"), th.on_media),
                 }),
         )
@@ -2989,6 +3012,17 @@ fn folder_of(folder: &str) -> String {
 }
 
 /// What an entry of the audit log says, in words.
+/// What is said under an entry of the audit log about who stands behind
+/// it, and whether to say it as a warning: only an entry its actor signed
+/// is shown as theirs, quietly. One nobody signed is the server's word.
+fn audit_mark(verified: Option<bool>) -> (&'static str, bool) {
+    match verified {
+        Some(true) => ("dialogs.audit.signed", false),
+        Some(false) => ("dialogs.audit.badSignature", true),
+        None => ("native.audit.serverWord", true),
+    }
+}
+
 fn describe(e: &AuditEntry, name_of: &dyn Fn(&str) -> String) -> String {
     let Ok(action) = serde_json::from_str::<serde_json::Value>(&e.act) else {
         return String::new();
@@ -3016,7 +3050,7 @@ fn describe(e: &AuditEntry, name_of: &dyn Fn(&str) -> String) -> String {
         "leave" => t("dialogs.audit.leave"),
         "role" => tp(
             "dialogs.audit.role",
-            &[("name", &user()), ("role", &s("role"))],
+            &[("name", &user()), ("role", &cut(&s("role"), 16))],
         ),
         "timeout" => match action.get("until").and_then(|v| v.as_i64()) {
             Some(until) => with(
@@ -3094,6 +3128,16 @@ fn describe(e: &AuditEntry, name_of: &dyn Fn(&str) -> String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // fix-06: an audit entry nobody signed is not shown like a signed one
+    #[test]
+    fn an_entry_nobody_signed_is_shown_as_the_servers_word() {
+        assert_eq!(audit_mark(Some(true)), ("dialogs.audit.signed", false));
+        let (unsigned, warn) = audit_mark(None);
+        assert!(warn, "shown like a signed entry");
+        assert_ne!(t(unsigned), unsigned, "no words for it");
+        assert!(audit_mark(Some(false)).1);
+    }
 
     #[test]
     fn a_number_of_sounds_steps_within_its_bounds_whatever_a_server_said() {

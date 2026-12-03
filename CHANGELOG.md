@@ -3,6 +3,105 @@
 The version number belongs to the desktop app. The web client is served by
 the server and gets the same changes as soon as the server is updated.
 
+## 0.1.13 (2026-12-01)
+
+**Cases**
+- What was in a case really waits for the opening now: it no longer
+  shows on the shelf in the moment before the case starts to turn.
+- When the server refuses to open a case, the collection says why (none
+  left, collection full, cases off), and nothing else it says is taken
+  for a refusal.
+- Backgrounds pick their finish in a new way, so that finishes added
+  later leave the ones there are alone. Many backgrounds change their
+  finish once with this version; tier, colours and heat stay.
+- Liquid metal is drawn smaller in the small tiles of the shelf.
+
+**Profile**
+- The picture behind your card reaches servers that were away when you
+  chose or removed it.
+
+## 0.1.12 (2026-12-01)
+
+**Cases**
+- What was in a case shows on the shelf only once the opening has shown
+  it, no longer while the case is still turning.
+
+## 0.1.11 (2026-12-01)
+
+**Desktop app**
+- The app can update itself. When a server offers a newer version, the
+  notice has an Update button: the app loads the package, checks it, and
+  asks before it restarts. On Windows and for an AppImage on Linux; also
+  under Settings, About. Versions before this one still need the download
+  once.
+
+## 0.1.10 (2026-12-01)
+
+**Cases**
+- Time alone in a voice channel counts too.
+- The timer to the next case keeps running while the collection is
+  closed, and no longer starts over when it is opened again.
+
+## 0.1.9 (2026-12-01)
+
+**People**
+- A new role, Mitglied (member), between guest and moderator. Moderators
+  and above give and take it from a person's menu. Everyone who joins is
+  a guest until then.
+- The member list shows members and above; guests sit folded at the
+  bottom and open with a click.
+
+**Cases**
+- Members and everyone above earn cases. Groups no longer decide it.
+- The collection shows a timer to the next case.
+
+## 0.1.8 (2026-12-01)
+
+**Games**
+- A second game, Schrottdrift: artillery, turn by turn, on floating islands
+  of scrap. Two to eight play, each with a team of up to eight machines
+  that walk, jump, shoot and have an ability of their own; the ground
+  breaks, booms fall, crates bring items. At one window or with a channel,
+  in the web client, the desktop app and the native client.
+- The Games button lists the games, and for the one picked how many play.
+  A game with a channel starts once as many sit down as it was invited
+  for.
+
+**Voice**
+- A voice channel is joined with a double click; a single click opens
+  its chat. A tap or the Enter key joins as before.
+- A tone when you switch your microphone or the sound off or on.
+
+**Direct messages**
+- A plus in the direct messages picks whom to write to, without going
+  back to a server.
+
+**People**
+- Everyone has a card: pointing at a person opens it, a click keeps it
+  open. It has Message, Poke and, in a call, their volume. A right click
+  opens everything else.
+- The background of a card follows from the person's key, or is a
+  picture of one's own (Settings → Profile).
+
+**Cases**
+- Time in a voice channel with someone else earns cases, at most four a
+  day, for the members of a group the owner chooses. A case holds a
+  background for one's card, in one of five tiers; the odds are shown
+  where a case is opened.
+- A collection of one's backgrounds, to wear one or throw one away.
+- The owner can give cases, and switch them off.
+
+## 0.1.7 (2026-11-30)
+
+**Voice**
+- Every voice channel has a chat of its own as well.
+- The page of a voice channel shows who is in it, sitting around a fire
+  that moves; shared screens stand beside it.
+- A setting for less motion.
+
+**Screen sharing**
+- A shared game is never sent smaller than two thirds of its size.
+
 ## 0.1.6 (2026-11-30)
 
 **Look**

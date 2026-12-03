@@ -16,6 +16,7 @@
 
 <div class="welcome">
   <form onsubmit={submit}>
+    <img class="mark" src="/favicon.svg" alt="" width="48" height="48" draggable="false" />
     <h1>Schatter</h1>
     <label class="field">
       <span class="label">{t('sidebar.welcome.name')}</span>

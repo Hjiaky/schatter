@@ -26,6 +26,7 @@
   import EmojiPicker from './EmojiPicker.svelte';
   import Inbox from './Inbox.svelte';
   import Rich from './Rich.svelte';
+  import { person } from '../lib/people.svelte';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import Attachments from './Attachments.svelte';
@@ -34,6 +35,7 @@
   import GamePanel from './GamePanel.svelte';
   import Ephemeral from './Ephemeral.svelte';
   import ScreenStage from './ScreenStage.svelte';
+  import VoiceStage from './VoiceStage.svelte';
   import T from './T.svelte';
 
   let { conn, channel }: { conn: ServerConn; channel: Channel } = $props();
@@ -275,7 +277,7 @@
   const dm = $derived(channel.kind === 'dm');
   /** How long a message may be here, as the server says. */
   const maxContent = $derived(limitOf(conn.info, 'content'));
-  const label =$derived(dm ? conn.channelLabel(channel) : `#${channel.name}`);
+  const label = $derived(dm ? conn.channelLabel(channel) : channel.kind === 'voice' ? channel.name : `#${channel.name}`);
   /** Messages of blocked people the reader chose to look at anyway. */
   let unfolded = $state<Record<string, boolean>>({});
   let expanded = $state<Record<string, boolean>>({});
@@ -704,7 +706,11 @@
     <Icon name="menu" />
   </button>
   <h1 class="truncate" data-testid="channel-title">
-    <span class="glyph">{dm ? '@' : '#'}</span>{conn.channelLabel(channel)}
+    {#if channel.kind === 'voice'}
+      <span class="glyph voice-glyph"><Icon name="speaker" size={16} /></span>{conn.channelLabel(channel)}
+    {:else}
+      <span class="glyph">{dm ? '@' : '#'}</span>{conn.channelLabel(channel)}
+    {/if}
     {#if channel.topic}<span class="topic selectable" data-testid="topic">{channel.topic}</span>{/if}
   </h1>
   <Inbox />
@@ -722,6 +728,7 @@
   {/if}
 </header>
 
+{#if channel.kind === 'voice'}<VoiceStage {conn} {channel} />{/if}
 <ScreenStage />
 <!-- A game stands where a watched screen does: above the messages, the channel goes on below. -->
 {#if app.game}
@@ -736,7 +743,7 @@
       {#if dm}
         <p class="edge" data-testid="dm-notice">{t('chat.dm.notice')}</p>
       {:else}
-        <p class="edge">{t('chat.start', { name: channel.name })}</p>
+        <p class="edge">{t(channel.kind === 'voice' ? 'chat.startVoice' : 'chat.start', { name: channel.name })}</p>
       {/if}
     {:else if log?.loading}
       <p class="edge"><span class="breath" aria-label={t('chat.loading')}></span></p>
@@ -765,13 +772,19 @@
       >
         <div class="gutter">
           {#if head}
-            <Avatar id={m.author} name={conn.memberName(m.author)} size={36} src={conn.avatarOf(m.author)} />
+            <!-- The picture is a second way to the author's card, for the pointer; the name is the button. -->
+            <span class="face" data-testid="author-face" use:person={{ conn, id: m.author, hover: false, quiet: true }}>
+              <Avatar id={m.author} name={conn.memberName(m.author)} size={36} src={conn.avatarOf(m.author)} />
+            </span>
           {/if}
         </div>
         <div class="body">
           {#if head}
             <div class="meta">
-              <span class="author truncate">{conn.memberName(m.author)}</span>
+              <span class="author truncate" data-testid="author" use:person={{ conn, id: m.author, hover: false }}>{conn.memberName(m.author)}</span>
+              {#if conn.nameTag(m.author)}
+                <span class="mono hint" data-testid="author-key" title={t('people.sameName')}>{conn.nameTag(m.author)}</span>
+              {/if}
               <time datetime={new Date(m.at).toISOString()} title={formatFull(m.at)}>{formatTime(m.at)}</time>
             </div>
           {/if}
@@ -792,7 +805,7 @@
             title={head ? undefined : formatFull(m.at)}
             hidden={conn.blocked.includes(m.author) && !unfolded[m.id]}
           >
-            <Rich content={m.content} {nameOf} me={conn.me?.id} />
+            <Rich content={m.content} {nameOf} me={conn.me?.id} {conn} />
             {#if m.edit}
               <span class="edited hint" title={t('chat.editedAt', { time: formatFull(m.edit.ts) })}>{t('chat.edited')}</span>
             {/if}
@@ -1089,6 +1102,11 @@
     margin-right: var(--s1);
   }
 
+  .voice-glyph {
+    display: inline-grid;
+    vertical-align: -2px;
+  }
+
   .topic {
     margin-left: var(--s3);
     font-size: var(--fs-s);
@@ -1353,6 +1371,23 @@
 
   .author {
     font-weight: var(--w-strong);
+    cursor: pointer;
+    border-radius: var(--radius-xs);
+  }
+
+  /* A person: their card opens on a click (lib/people.svelte.ts). */
+  .author:hover,
+  .author:global([aria-expanded='true']) {
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+  }
+
+  .face {
+    display: grid;
+    align-self: flex-start;
+    border-radius: 50%;
+    cursor: pointer;
   }
 
   .meta time {

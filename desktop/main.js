@@ -5,13 +5,25 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { download, intact, newer, offerOk, placeAppImage } from './update.js';
 
 const ORIGIN = 'app://schatter';
-const auto = process.argv.includes('--auto');
-const probe = process.argv.includes('--probe-lock');
+// What a run in development takes from outside: `--auto` and `--probe-lock` for this
+// directory's own check (check.mjs starts Electron on it, never the packaged app), and
+// SCHATTER_CLIENT for another build of the page. The packaged app takes none of them. It shows
+// the page it was packed with: a variable in someone's environment, or an argument in a
+// shortcut, would otherwise put any page in a window that holds their identities.
+const dev = !app.isPackaged;
+// No fuse covers Chromium's remote debugging, so a packaged app asked for it does not start
+// (review R18-2): it would hand the page, its storage and the bridge to whoever connects.
+if (!dev && ['remote-debugging-port', 'remote-debugging-pipe'].some((s) => app.commandLine.hasSwitch(s))) {
+  console.error('Schatter does not start with remote debugging.');
+  process.exit(1);
+}
+const auto = dev && process.argv.includes('--auto');
+const probe = dev && process.argv.includes('--probe-lock');
 const root = path.resolve(
-  process.env.SCHATTER_CLIENT ??
-    (app.isPackaged ? path.join(import.meta.dirname, 'client') : path.join(import.meta.dirname, '../client/dist')),
+  (dev && process.env.SCHATTER_CLIENT) || path.join(import.meta.dirname, dev ? '../client/dist' : 'client'),
 );
 // Linux: the desktop's portal (global keys on Wayland) only serves an app it can find a
 // .desktop file for, under the name in package.json's `desktopName`. An AppImage installs none,
@@ -198,8 +210,40 @@ const isOurs = (url) => {
   }
 };
 
+// Only the app's own page speaks to the main process: the main frame of its window, at the
+// app's own origin. No other frame has the bridge today (the page frames nothing, and the
+// preload is not run in frames); this holds every message to that, should one ever have it.
+// `senderFrame` is null once the frame that sent the message is gone.
+const fromApp = (e) => {
+  const frame = e.senderFrame;
+  return !!frame && frame.parent === null && isOurs(frame.url);
+};
+// What is not from there is dropped; an answer that is waited for is null, or a refusal.
+const ipc = {
+  on: (channel, fn) => ipcMain.on(channel, (e, ...args) => void (fromApp(e) && fn(e, ...args))),
+  sync: (channel, fn) => ipcMain.on(channel, (e) => (e.returnValue = fromApp(e) ? fn() : null)),
+  handle: (channel, fn) =>
+    ipcMain.handle(channel, (e, ...args) => {
+      if (!fromApp(e)) throw new Error('refused');
+      return fn(e, ...args);
+    }),
+};
+
 const allowed = new Set(['media', 'display-capture', 'notifications', 'fullscreen', 'clipboard-sanitized-write']);
-const permit = (permission, url) => allowed.has(permission) && isOurs(url);
+// `media` is the microphone (and, with no device named, a screen the display handler picks):
+// never a camera, which the client never asks for (review R18-5). A request lists what it wants
+// in `mediaTypes`, a check names one `mediaType`.
+const camera = (details) => details?.mediaType === 'video' || (Array.isArray(details?.mediaTypes) && details.mediaTypes.includes('video'));
+const permit = (permission, url, details) => allowed.has(permission) && isOurs(url) && !(permission === 'media' && camera(details));
+
+// Notifications kept for their click and to replace one with the same tag. `close` is not
+// emitted in every case (Windows' Action Center), so the oldest go past this many (review R18-8).
+const SHOWN_MAX = 50;
+function keepShown(shown, tag, note) {
+  shown.delete(tag);
+  shown.set(tag, note);
+  while (shown.size > SHOWN_MAX) shown.delete(shown.keys().next().value);
+}
 
 // A second instance only asks for the lock; it never opens a window.
 if (probe) {
@@ -247,7 +291,85 @@ function takeWords(given) {
   }
   return changed;
 }
+// Updating itself, when the user asks for it. Windows: the installer is loaded and run without
+// its windows; it replaces the files and starts the app again. Linux: only an AppImage in a
+// directory we may write to, which is then replaced by the new one. Anything else (development,
+// an unpacked copy) cannot, and the page shows the link to the download instead.
+const UPDATE_DIR = path.join(app.getPath('userData'), 'update');
+const appImage = process.platform === 'linux' && app.isPackaged ? process.env.APPIMAGE || null : null;
+/** Where the package is loaded to: beside the AppImage, because a rename must not leave the file system. */
+const updateFile = (name) => (appImage ? path.join(path.dirname(appImage), '.schatter-update') : path.join(UPDATE_DIR, name));
+function canUpdate() {
+  if (!app.isPackaged) return false;
+  if (process.platform === 'win32') return true;
+  if (!appImage) return false;
+  try {
+    fs.accessSync(path.dirname(appImage), fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+/** Removes what an earlier download left behind. */
+function sweepUpdate() {
+  try {
+    fs.rmSync(UPDATE_DIR, { recursive: true, force: true });
+    if (appImage) fs.rmSync(updateFile(''), { force: true });
+  } catch {
+    // still held by the installer that just started us: gone before the next download, or that one fails
+  }
+}
+/** The download in progress or done: `{ offer, file, ready }`; null for none. */
+let update = null;
+/** 'ready' when the package of the offer is loaded and is what was said; 'refused' or 'failed' otherwise. */
+async function loadUpdate(given, can, fetchFn, progress) {
+  const offer = can ? offerOk(given, process.platform, app.getVersion()) : null;
+  if (!offer) return 'refused';
+  if (update) return update.ready && update.offer.sha256 === offer.sha256 ? 'ready' : 'refused';
+  const file = updateFile(offer.file);
+  update = { offer, file, ready: false };
+  sweepUpdate();
+  let ok = false;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    ok = await download(offer, file, fetchFn, progress);
+  } catch {
+    // no place to put it
+  }
+  if (ok) update.ready = true;
+  else update = null;
+  return ok ? 'ready' : 'failed';
+}
+/** Puts the loaded package in place and starts it; the app quits. False when there is none or it will not start. */
+async function installUpdate() {
+  if (!update?.ready) return false;
+  const { offer, file } = update;
+  // It lay in a directory of the user's since it was checked: once more, right before it is run.
+  if (!(await intact(offer, file))) {
+    update = null;
+    sweepUpdate();
+    return false;
+  }
+  try {
+    if (process.platform === 'win32') {
+      // The installer's own switches (electron-builder, NSIS): an update, no windows, start the app when done.
+      const child = spawn(file, ['--updated', '/S', '--force-run'], { detached: true, stdio: 'ignore' });
+      await new Promise((resolve, reject) => (child.once('spawn', resolve), child.once('error', reject)));
+      child.unref();
+    } else {
+      app.relaunch({ execPath: placeAppImage(file, appImage, app.getVersion(), offer.version), args: process.argv.slice(1) });
+    }
+  } catch {
+    update = null;
+    return false;
+  }
+  app.quit();
+  return true;
+}
+
 let quitting = false;
+// How many dictionaries Chromium set out to fetch in this run. See where the session is set up.
+let dictionariesAsked = 0;
 const trayLines = [];
 app.on('before-quit', () => (quitting = true));
 
@@ -299,17 +421,17 @@ function setupTray(win) {
   menu();
   render();
 
-  ipcMain.on('voice-state', (_e, s) => {
+  ipc.on('voice-state', (_e, s) => {
     if (STATES.includes(s)) state = s;
     render();
   });
   // The page's language changed, or it has just loaded: the menu and the tooltip follow.
-  ipcMain.on('words', (_e, given) => {
+  ipc.on('words', (_e, given) => {
     if (!takeWords(given)) return;
     menu();
     tray.setToolTip(`Schatter: ${words[state]}`);
   });
-  ipcMain.on('unread', (_e, n) => {
+  ipc.on('unread', (_e, n) => {
     unread = Number(n) || 0;
     render();
   });
@@ -351,6 +473,13 @@ function start() {
     // The default menu has DevTools, Reload and Help links; keep it only in development.
     if (app.isPackaged) Menu.setApplicationMenu(null);
     const ses = session.defaultSession;
+    // Chromium checks spelling with dictionaries it fetches from a server of Google's on Linux
+    // and Windows: one for each language of the session, as soon as the session is there and
+    // whatever a window's `spellcheck` says. Nothing here asks anyone but the servers its user
+    // joined, so the session has no language; the price is no spell check. Each start: a list
+    // left empty is filled again from the system's language the next time.
+    ses.on('spellcheck-dictionary-download-begin', () => dictionariesAsked++);
+    ses.setSpellCheckerLanguages([]);
 
     protocol.handle('app', async (req) => {
       try {
@@ -366,8 +495,8 @@ function start() {
       }
     });
 
-    ses.setPermissionRequestHandler((_wc, permission, cb, details) => cb(permit(permission, details.requestingUrl)));
-    ses.setPermissionCheckHandler((_wc, permission, origin) => permit(permission, origin));
+    ses.setPermissionRequestHandler((_wc, permission, cb, details) => cb(permit(permission, details.requestingUrl, details)));
+    ses.setPermissionCheckHandler((_wc, permission, origin, details) => permit(permission, origin, details));
     const wayland = process.platform === 'linux' && process.env.XDG_SESSION_TYPE === 'wayland';
     ses.setDisplayMediaRequestHandler(async (req, cb) => {
       if (!isOurs(req.frame?.url)) return cb({});
@@ -387,12 +516,17 @@ function start() {
       }
     });
     // Later tasks fill these in; until then the page's messages are dropped.
-    ipcMain.on('version', (e) => (e.returnValue = app.getVersion()));
+    ipc.sync('version', () => app.getVersion());
+    // The app updating itself: only on the user's word, which the page brings. See `loadUpdate`.
+    sweepUpdate();
+    ipc.sync('update-can', () => canUpdate());
+    ipc.handle('update', (_e, offer) => loadUpdate(offer, canUpdate(), (url, init) => net.fetch(url, init), (part) => win?.webContents.send('update-progress', part)));
+    ipc.handle('update-restart', () => installUpdate());
     // Whether video is encoded on the graphics card: as asked for (from the next start on) and as
     // this run does it. Null where there is nothing to ask: elsewhere Chromium does it by itself.
     let gpuWanted = gpuEncoding;
-    ipcMain.on('gpu-encoding', (e) => (e.returnValue = process.platform === 'linux' ? { on: gpuWanted, running: gpuEncoding } : null));
-    ipcMain.handle('gpu-encoding-set', (_e, on) => {
+    ipc.sync('gpu-encoding', () => (process.platform === 'linux' ? { on: gpuWanted, running: gpuEncoding } : null));
+    ipc.handle('gpu-encoding-set', (_e, on) => {
       if (process.platform !== 'linux') return false;
       try {
         fs.writeFileSync(ENCODING_FILE, JSON.stringify({ gpu: on === true }));
@@ -410,7 +544,7 @@ function start() {
       (/^F([1-9]|1\d|2[0-4])$/.test(a) ||
         (/^([A-Z0-9]|F([1-9]|1\d|2[0-4]))$/.test(a.split('+').at(-1)) &&
           a.split('+').slice(0, -1).some((m) => ['Control', 'Alt', 'Super'].includes(m))));
-    ipcMain.handle('keys', (_e, keys) => {
+    ipc.handle('keys', (_e, keys) => {
       const refused = [];
       for (const name of Object.keys(held)) {
         const want = typeof keys?.[name] === 'string' && keys[name] ? keys[name] : null;
@@ -432,14 +566,14 @@ function start() {
     });
     app.on('will-quit', () => globalShortcut.unregisterAll());
     // A pick that cannot be read is no reason to share every program: then no sound.
-    ipcMain.handle('share-audio', (_e, on, pick = null) => (on === true && !pickOk(pick) ? null : shareAudio(on === true, pickOk(pick) ? pick : null)));
+    ipc.handle('share-audio', (_e, on, pick = null) => (on === true && !pickOk(pick) ? null : shareAudio(on === true, pickOk(pick) ? pick : null)));
     // Null where sound cannot be picked by program: not Linux, or no PipeWire.
-    ipcMain.handle('share-sources', async () => {
+    ipc.handle('share-sources', async () => {
       if (process.platform !== 'linux') return null;
       // While a share runs the sweep asks the sound system every two seconds anyway.
       return shareSources((shareTimer && shareDump) || (await pwDump()), ourPids());
     });
-    ipcMain.handle('share-pick', async (_e, pick = null) => {
+    ipc.handle('share-pick', async (_e, pick = null) => {
       if (!pickOk(pick)) return false;
       sharePick = pick;
       await shareSweep?.();
@@ -456,7 +590,7 @@ function start() {
     // What the page sends is untrusted: strings only, cut short; a later notification with the same tag replaces the earlier one.
     const shown = new Map();
     const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
-    ipcMain.on('notify', (_e, n) => {
+    ipc.on('notify', (_e, n) => {
       const title = str(n?.title, 200);
       const body = str(n?.body, 500);
       const tag = str(n?.tag, 100);
@@ -472,13 +606,13 @@ function start() {
       const note = new Notification({ title, body });
       note.on('click', click);
       note.on('close', () => shown.get(tag) === note && shown.delete(tag));
-      shown.set(tag, note);
+      keepShown(shown, tag, note);
       note.show();
     });
 
     // The taskbar icon blinks while the window is away; it stops when the window is focused. The
     // page can only start or stop it, and cannot start it on a window that is in front.
-    ipcMain.on('flash', (_e, on) => {
+    ipc.on('flash', (_e, on) => {
       if (win.isDestroyed()) return;
       win.flashFrame(on === true && !win.isFocused());
     });
@@ -494,7 +628,7 @@ function start() {
     } catch {
       // first start, or a file somebody edited: the default
     }
-    ipcMain.on('background', (_e, colour) => {
+    ipc.on('background', (_e, colour) => {
       if (!colourOk(colour) || colour === background) return;
       background = colour;
       win.setBackgroundColor(colour);
@@ -516,6 +650,9 @@ function start() {
         nodeIntegration: false,
         contextIsolation: true,
         sandbox: true,
+        // No spell check: its dictionaries would come from a server of Google's. What keeps
+        // them from being fetched is the session's empty list of languages, not this.
+        spellcheck: false,
       },
     });
     const external = (url) => {
@@ -569,10 +706,30 @@ async function runChecks(win) {
     return o === ORIGIN ? '' : `origin is ${o}`;
   });
   await check('bridge', async () => {
-    const r = await run(`[typeof window.schatterDesktop?.setVoiceState, typeof window.require, typeof window.schatterDesktop?.setBackground]`);
+    const r = await run(`[typeof window.schatterDesktop?.setVoiceState, typeof window.require, typeof window.schatterDesktop?.setBackground, window.schatterDesktop?.version]`);
     if (r[0] !== 'function' || r[1] !== 'undefined' || r[2] !== 'function') return `got ${r}`;
+    // Asked while the page loads: the main process must know the page as its own by then.
+    if (r[3] !== app.getVersion()) return `version is ${r[3]}`;
     const p = wc.getLastWebPreferences();
-    return !p.nodeIntegration && p.contextIsolation && p.sandbox ? '' : `webPreferences ${JSON.stringify(p)}`;
+    if (p.nodeIntegration || !p.contextIsolation || !p.sandbox) return `webPreferences ${JSON.stringify(p)}`;
+    // Not `p.spellcheck`, which Electron does not report: what counts is that no dictionary was asked for.
+    const languages = wc.session.getSpellCheckerLanguages();
+    return languages.length || dictionariesAsked ? `spell check in ${JSON.stringify(languages)}, ${dictionariesAsked} dictionaries asked for` : '';
+  });
+  await check('ipc-sender', () => {
+    // The page's own frame is heard; a frame inside it, a page from elsewhere and a frame that is gone are not.
+    const ours = { parent: null, url: ORIGIN + '/' };
+    const cases = [
+      [{ senderFrame: wc.mainFrame }, true],
+      [{ senderFrame: ours }, true],
+      [{ senderFrame: { ...ours, parent: ours } }, false],
+      [{ senderFrame: { ...ours, url: 'https://example.org/' } }, false],
+      [{ senderFrame: { ...ours, url: 'app://schatter.example.org/' } }, false],
+      [{ senderFrame: null }, false],
+      [{}, false],
+    ];
+    const wrong = cases.findIndex(([e, want]) => fromApp(e) !== want);
+    return wrong < 0 ? '' : `case ${wrong} is ${!cases[wrong][1]}`;
   });
   await check('permission', async () => {
     const s = await run(`navigator.permissions.query({ name: 'microphone' }).then((p) => p.state)`);
@@ -592,6 +749,22 @@ async function runChecks(win) {
     const after = await run(`schatterDesktop.gpuEncoding()`);
     const ok = kept && during.on === true && during.running === before.running && after.on === before.on;
     return ok ? '' : `before ${JSON.stringify(before)}, kept ${kept}, during ${JSON.stringify(during)}, after ${JSON.stringify(after)}`;
+  });
+  await check('camera', async () => {
+    const ours = ORIGIN + '/';
+    const mic = permit('media', ours, { mediaTypes: ['audio'] }) && permit('media', ours, { mediaType: 'audio' });
+    const screen = permit('media', ours, { mediaTypes: [] });
+    const cam = [{ mediaTypes: ['video'] }, { mediaTypes: ['audio', 'video'] }, { mediaType: 'video' }].filter((d) => permit('media', ours, d));
+    const asked = await run(`navigator.mediaDevices.getUserMedia({ video: true }).then(() => 'granted', (e) => e.name)`);
+    const ok = mic && screen && !cam.length && asked !== 'granted';
+    return ok ? '' : `microphone ${mic}, screen ${screen}, camera granted for ${JSON.stringify(cam)}, asked: ${asked}`;
+  });
+  await check('notify-kept', () => {
+    const shown = new Map();
+    for (let i = 0; i < 1000; i++) keepShown(shown, `tag ${i}`, { i });
+    keepShown(shown, 'tag 990', { again: true });
+    const ok = shown.size === SHOWN_MAX && shown.has('tag 999') && !shown.has('tag 949') && [...shown.keys()].at(-1) === 'tag 990';
+    return ok ? '' : `${shown.size} kept, newest ${[...shown.keys()].at(-1)}`;
   });
   await check('fullscreen', () => {
     const ok = permit('fullscreen', ORIGIN + '/') && permit('clipboard-sanitized-write', ORIGIN + '/');
@@ -813,6 +986,85 @@ async function runChecks(win) {
     }
     // The page itself stops it too when it sees the focus, which may add more of the same.
     return calls.length >= 7 && calls[0] === true && calls.slice(1).every((c) => c === false) ? '' : `flashFrame calls ${calls}`;
+  });
+  await check('update', async () => {
+    const { createHash } = await import('node:crypto');
+    const body = Buffer.from('a package '.repeat(5000));
+    const sha256 = createHash('sha256').update(body).digest('hex');
+    const good = { url: 'https://chat.example/desktop/Schatter-9.0.0.AppImage', sha256, size: body.length, version: '9.0.0' };
+    // What a server may say about a package, and all it may not.
+    if (offerOk(good, 'linux', '0.1.0')?.host !== 'chat.example') return 'a sound offer was refused';
+    const bad = [
+      null, 'text', [], {},
+      { ...good, url: 'http://chat.example/desktop/Schatter-9.0.0.AppImage' },
+      { ...good, url: 'file:///desktop/Schatter-9.0.0.AppImage' },
+      { ...good, url: 'https://chat.example/desktop/Schatter-9.0.0-setup.exe' },
+      { ...good, url: 'https://chat.example/desktop/../desktop/x/Schatter-9.0.0.AppImage?x' },
+      { ...good, url: 'https://chat.example/files/Schatter-9.0.0.AppImage' },
+      { ...good, url: 'https://me:secret@chat.example/desktop/Schatter-9.0.0.AppImage' },
+      { ...good, url: 'https://chat.example/desktop/Schatter-9.0.0.AppImage#x' },
+      { ...good, url: 7 },
+      { ...good, version: '9.0' }, { ...good, version: '0.1.0' }, { ...good, version: '0.0.9' }, { ...good, version: 9 },
+      { ...good, sha256: sha256.slice(1) }, { ...good, sha256: 'z'.repeat(64) }, { ...good, sha256: null },
+      { ...good, size: 0 }, { ...good, size: -1 }, { ...good, size: 1.5 }, { ...good, size: 2 ** 31 }, { ...good, size: '5' },
+    ];
+    const taken = bad.findIndex((o) => offerOk(o, 'linux', '0.1.0') !== null);
+    if (taken >= 0) return `took offer ${JSON.stringify(bad[taken])}`;
+    if (offerOk(good, 'win32', '0.1.0') || !offerOk({ ...good, url: 'https://chat.example/desktop/Schatter-9.0.0-setup.exe' }, 'win32', '0.1.0')) return 'the package of another system';
+    if (!newer('0.10.0', '0.9.0') || newer('1.0.0', '1.0.0') || newer('1.0', '0.1.0')) return 'versions are compared wrongly';
+    // The page: a copy that is not installed cannot update itself, whatever it is handed.
+    const page = await run(`(async () => [schatterDesktop.canUpdate, await schatterDesktop.update(${JSON.stringify(good)}), await schatterDesktop.update(null), await schatterDesktop.restartToUpdate()])()`);
+    if (page.join() !== 'false,refused,refused,false') return `the page got ${page}`;
+    // The download, from senders that keep their word and ones that do not.
+    const dir = fs.mkdtempSync(path.join(app.getPath('temp'), 'schatter-update-check-'));
+    try {
+      const o = offerOk(good, 'linux', '0.1.0');
+      const sends = (chunks, status = 200) => async () => new Response(new ReadableStream({ start: (c) => (chunks.forEach((x) => c.enqueue(x)), c.close()) }), { status });
+      const file = path.join(dir, 'loaded');
+      const parts = [];
+      if (!(await download(o, file, sends([body.subarray(0, 100), body.subarray(100)]), (p) => parts.push(p))) || !(await intact(o, file))) return 'a sound package was not loaded';
+      if (parts.at(-1) !== 100 || parts.length > 101) return `progress ${parts}`;
+      // A file that is there is neither written over nor removed.
+      if ((await download(o, file, sends([body]))) || !fs.existsSync(file)) return 'wrote over a file that was there';
+      fs.rmSync(file);
+      const other = Buffer.from(body);
+      other[7] ^= 1;
+      const cases = {
+        'another content': sends([other]),
+        'too short': sends([body.subarray(1)]),
+        'too long': sends([body, Buffer.from('x')]),
+        'not there': sends([body], 404),
+        'no answer': () => Promise.reject(new Error('down')),
+        'a sender that falls silent': async () => new Response(new ReadableStream({ start: (c) => c.enqueue(body.subarray(0, 10)) })),
+      };
+      for (const [name, fetchFn] of Object.entries(cases)) {
+        if ((await download(o, file, fetchFn, () => {}, 300)) || fs.existsSync(file)) return `${name}: taken, or something was left behind`;
+      }
+      // The whole way but the restart: loaded once, a second offer meanwhile is refused.
+      update = null;
+      const mine = process.platform === 'win32' ? { ...good, url: 'https://chat.example/desktop/Schatter-9.0.0-setup.exe' } : good;
+      const first = await loadUpdate(mine, true, sends([body]), () => {});
+      const again = await loadUpdate(mine, true, sends([other]), () => {});
+      const second = await loadUpdate({ ...mine, sha256: 'b'.repeat(64) }, true, sends([body]), () => {});
+      const kept = update && (await intact(update.offer, update.file));
+      const cannot = await loadUpdate(mine, false, sends([body]), () => {});
+      update = null;
+      sweepUpdate();
+      if (first !== 'ready' || again !== 'ready' || second !== 'refused' || !kept || cannot !== 'refused' || fs.existsSync(UPDATE_DIR)) return `loaded ${first}, again ${again}, another ${second}, kept ${kept}, cannot ${cannot}`;
+      // Linux: the new package takes the place of the old one, under the new version's name if the old one had its own.
+      for (const [name, want] of [['Schatter-0.1.0.AppImage', 'Schatter-9.0.0.AppImage'], ['chat.AppImage', 'chat.AppImage']]) {
+        const current = path.join(dir, name);
+        fs.writeFileSync(current, 'old');
+        fs.writeFileSync(file, body);
+        const dest = placeAppImage(file, current, '0.1.0', '9.0.0');
+        const left = fs.readdirSync(dir);
+        if (dest !== path.join(dir, want) || left.join() !== want || !(await intact(o, dest)) || (process.platform !== 'win32' && !(fs.statSync(dest).mode & 0o100))) return `placed ${name} as ${dest}, directory holds ${left}`;
+        fs.rmSync(dest);
+      }
+      return '';
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
   await check('close', async () => {
     win.show();

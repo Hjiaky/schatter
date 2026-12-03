@@ -3,6 +3,7 @@ import type en from '../en/core';
 const de: Record<keyof typeof en, string> = {
   // The connection to a server
   'core.conn.httpsOnly': 'Diese Seite wird über HTTPS ausgeliefert und kann sich ohne HTTPS nicht mit einem Server verbinden.',
+  'core.conn.httpsOnlyApp': 'Die App verbindet sich ohne HTTPS nur mit diesem Computer oder einem eigenen Netz. Dieser Server braucht eine Adresse, die mit https:// beginnt.',
   'core.conn.badAddress': 'Die Serveradresse ist ungültig.',
   'core.conn.unreachable': '{name} ist nicht erreichbar. Prüfe die Adresse oder versuche es später erneut.',
   'core.conn.lostMessage': 'Die Verbindung ist abgebrochen, bevor der Server diese Nachricht bestätigt hat.',
@@ -27,6 +28,7 @@ const de: Record<keyof typeof en, string> = {
 
   // Files and uploads
   'core.file.notLoaded': 'Die Datei konnte nicht geladen werden.',
+  'core.file.notChecked': 'Diese Datei ist zu groß, um sie mit dem zu vergleichen, was ihr Absender signiert hat.',
   'core.file.notSigned': 'Diese Datei ist nicht die, die ihr Absender signiert hat.',
   'core.file.empty': 'Diese Datei ist leer.',
   'core.file.notAccepted': 'Der Server hat die Datei nicht angenommen.',
@@ -44,10 +46,18 @@ const de: Record<keyof typeof en, string> = {
   'core.picture.notPrepared': 'Das Bild konnte nicht aufbereitet werden.',
   'core.picture.tooLarge': 'Das Bild ist zu groß: höchstens {size} KB.',
   'core.picture.notRead': 'Das Bild konnte nicht gelesen werden.',
+  'core.card.gifShape':
+    'Ein GIF wird gesendet, wie es ist, und muss deshalb von sich aus passen: höchstens {width} mal {height} Pixel und zwei- bis viermal so breit wie hoch.',
+  'core.card.shape': 'Dieses Bild ist zu klein, um ein breites Band daraus zu machen.',
 
   // Identity files
   'core.identity.notFile': 'Das ist keine Schatter-Identitätsdatei.',
   'core.identity.damaged': 'Die Identitätsdatei ist beschädigt.',
+  'core.view.failed': 'Dieser Teil konnte nicht angezeigt werden: Der Server hat etwas geschickt, aus dem er sich nicht zeichnen lässt.',
+  'core.view.again': 'Erneut versuchen',
+  'core.identity.setAsideTitle': 'Deine gespeicherte Identität konnte nicht gelesen werden',
+  'core.identity.setAside':
+    'Dieser Browser hatte eine Identität gespeichert, die sich nicht lesen ließ. Sie wurde unverändert unter „{key}“ im Speicher dieser Seite aufbewahrt, und an ihrer Stelle wurde eine neue erzeugt. Wenn du deine Identität exportiert hast, importiere die Datei in den Einstellungen.',
 
   // Names of people, channels, groups, sounds and the server
   'core.name.empty': 'Ein Name braucht mindestens ein Zeichen.',
@@ -72,6 +82,7 @@ const de: Record<keyof typeof en, string> = {
   // Adding a server
   'core.add.notAddress': 'Das sieht weder nach einer Serveradresse noch nach einem Einladungslink aus.',
   'core.add.httpsOnly': 'Diese Seite wird über HTTPS ausgeliefert und kann sich deshalb nur mit Servern verbinden, die ebenfalls HTTPS nutzen.',
+  'core.add.httpsOnlyApp': 'Die App verbindet sich ohne HTTPS nur mit diesem Computer oder einem eigenen Netz. Nimm eine Adresse, die mit https:// beginnt.',
 
   // Who an access list entry stands for
   'core.acl.deletedGroup': 'eine gelöschte Gruppe',

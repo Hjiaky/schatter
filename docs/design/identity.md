@@ -116,7 +116,7 @@ answers.
 | L4 | **Three sizes of type, two weights.** 13 / 15 / 20 px, weight 400 and 500. Emphasis comes from tone (`--text` against `--text-2`), not from bold or size. | "Should this be bigger or bolder?" No, make the rest quieter. |
 | L5 | **Controls appear when wanted.** Secondary controls are hidden until the pointer or focus is on their object, and are always reachable by keyboard and on touch. | "Where do I put these four buttons?" |
 | L6 | **Small controls ride the edge** of what they belong to (§9). | "Where does the toolbar, the count, the reaction go?" |
-| L7 | **Motion settles.** One duration (140 ms), one curve, movement of at most 4 px. Nothing loops except a waiting indicator. Reduced-motion turns all of it off. | "Should this animate?" Only to show where something came from. |
+| L7 | **Motion settles.** One duration (140 ms), one curve, movement of at most 4 px. Nothing loops except a waiting indicator and the fire of a voice channel (§9.1). Reduced-motion turns all of it off, and so does "Show less motion" in the settings. | "Should this animate?" Only to show where something came from. |
 
 ## 6. Tokens
 
@@ -261,9 +261,9 @@ lightness and lift, `--on-accent`, the four surfaces); the theme check holds it 
 | `dawn` | Dawn | Light, peach ground, plum accent |
 | `oxblood` | Oxblood | Deep red ground, controls in #550101, gold accent |
 
-The last three are the "colourful" ones. Their grounds carry a hue at a chroma of about 0.04;
+Plum, Tide and Dawn are the "colourful" ones. Their grounds carry a hue at a chroma of about 0.04;
 writing and controls are tinted the same way, so the room is coloured evenly rather than
-decorated (L3).
+decorated (L3). Oxblood, added later, goes further: its ground is a deep red, not a tint.
 
 ### 7.6 Colours that people choose
 
@@ -309,8 +309,10 @@ components. A component's own `<style>` holds layout: grid, flex, gaps, position
 | Segmented control | `.seg`: one of a few, all in view |
 | Swatch | `.swatch` (`.small`): a colour somebody chose |
 | Explained term | `Term` (`.term`, `.tip`): a word that needs explaining. See below |
+| Person | `use:person={{ conn, id }}` (`lib/people.svelte.ts`) on whatever shows someone: it opens the one card and the one menu of the app (`PersonCard`, which draws the card with `UserCard` and `SkinBand`). §9.2 |
 | Tabs beside a page | `.seg` as a `tablist`, laid out by the component: in a column beside the page, three to a row above it under 640 px (the settings) |
 | Dialog, avatar, icon, emoji picker | `Modal`, `Avatar`, `Icon`, `EmojiPicker` |
+| A background, the opening of a case, the shelf, giving cases | `SkinBand`, `CaseOpening`, `ItemGrid`, `GiftCases` (§9.3) |
 
 **Explained term.** `<Term tip="…">word</Term>`: a dotted line under the word; its explanation
 is a float that opens on hover, on keyboard focus and on a tap, and closes on leaving, on Escape
@@ -365,6 +367,159 @@ always visible anyway; the toolbar starts below them, not below the row's edge.
 
 **Later candidates**, if they are ever built: a presence dot on an avatar, a "new messages"
 marker. The day label is not one: there is no line between days to ride (L1).
+
+### 9.1 The voice stage
+
+The page of a voice channel (what is written there, feature `voice_text`) shows who is in it,
+above the messages: `VoiceStage.svelte`, on `--surface-rail`. The people sit around a fire
+drawn in letters, as their faces are (`--mono`, `--fs-s`).
+
+- **The fire says what the room does.** Nobody there: it glows, in `--text-3`. People there: it
+  burns low, in `--live`. One of them speaks: it burns high. Only someone in the call is shown
+  who speaks, so from outside the fire burns low whoever talks.
+- **The fire moves.** It is the one thing besides the waiting indicator that loops (L7): three
+  pictures in turn, slowly while it burns low, faster while it burns high. It stands still
+  where the system asks for less motion, and where the settings do (below).
+- **Seats** are columns of three on either side of the fire, the nearest first; as many
+  columns as the width holds. Who finds no seat is counted in the last one ("+2"). Under each
+  disc its name in `--fs-s`, and what the channel list says of them: muted, deafened, sharing.
+- **A shared screen stands beside the fire**, one for each, and whoever watches it sits in
+  front of it and not at the fire; the server says who watches (`viewers`). At most six are
+  shown there, the rest counted. The screen shows a picture only where the picture is here
+  already: one's own share. Video is sent to those who asked for it and to nobody else
+  (ARCHITECTURE.md, "Opt-in"), so to the others it is a dark screen with the sharer's name;
+  for someone in the call it is the button that starts watching.
+- **Watching takes the stage's place.** While a screen is watched the stage is not shown; the
+  channel list still says who is there.
+- **One more action: "Join voice"**, the primary button, for someone who is not in the call.
+  The controls of a call stay under the channel list, where they are on every page.
+- **An empty channel states the fact:** "Nobody is in Lounge."
+
+**Less motion.** Settings → Appearance → "Show less motion" (`lessMotion`, per device) does
+what the system's setting does (`data-less-motion` on `<html>`, `base.css`): no fades, no
+transitions, the fire stands still, and the faces do not move their mouths.
+
+The first screen (`Welcome.svelte`) shows the mark above the name, in its own colours (§4).
+
+### 9.2 A person's card
+
+Wherever a person is shown, they are the same thing to the pointer, the finger and the
+keyboard, and they open the same card. There is one card and one menu in the whole app
+(`PersonCard.svelte`, placed once in `App.svelte`); a place that shows someone marks them with
+`use:person={{ conn, id }}` (`lib/people.svelte.ts`) and builds nothing of its own.
+
+**The three gestures.**
+
+| Gesture | Does | Why |
+|---|---|---|
+| Resting the pointer (400 ms) | Opens the card. It goes when the pointer has left both the person and the card | A look costs nothing |
+| Click, tap, Enter or Space | Opens the card and keeps it, until Escape, a click elsewhere, or a second click on the person | What one does often is one step away |
+| Right click, the menu key, the card's last button | Opens the menu | What one does seldom, and what can hurt, is two steps away |
+
+- **Not on hover: the author of a message and a mention.** Too many pass under the pointer
+  while reading. They open the card on a click.
+- **Where a click already means something else** (a conversation in the list of direct
+  messages, an entry of the inbox) the click keeps its meaning: the card opens on hover, and the
+  menu (right click, menu key) has "Show card" as its first entry, so nothing is reachable by
+  hover alone.
+- **Touch** has no hover: a tap opens the card, and the card's last button (three dots) stands
+  in for the right click.
+- **Doing something in a card that only passed by keeps it:** a press or the focus inside it
+  counts as having asked for it.
+
+**The card** (`UserCard.svelte`, a `.float.ground`, 300 px or the window's width less a margin):
+
+- **The picture** behind the top is, in this order: the picture the person uploaded
+  (`background`), else the item they wear (`seed`, `tier`, `heat`, through `lib/look.ts`), else
+  `SkinBand` with their key as seed and no tier given, so the commonest: the same for that
+  person on every device and to everyone, with nothing stored or sent. **No writing stands on the picture**, so no picture can make a card
+  unreadable. Its colours are data (§7.6).
+- **The avatar rides the picture's lower edge** (L6, `.rides`), then the name in `--fs-l`, the
+  short identity key in `--mono`, the role, and a swatch per group.
+- **One status line**, the first of these that holds: in a voice channel and which one, with
+  "sharing a screen" or "speaking" (who speaks is known only to someone in the same call);
+  no longer a member; not connected; idle for how long; online. A line about now is in `--live`.
+- **What one does often:** "Message" (the primary button), "Poke" (it opens its one-line field
+  in the card), and while both are in the same call, the slider for how loud they are.
+- **One's own card** has neither; it has "Edit profile", which opens the settings on the profile.
+- **The last button** opens the menu.
+
+**The menu** (`.popover`, `role="menu"`): "Show card" where it was not opened from the card,
+"Copy identity key", "Connection details" (the facts open inside the menu), "Block", and for
+those who may: admin and moderator, groups, and the moderation actions, the ones that cannot be
+undone last and in `--danger`. Nothing is offered that the server would refuse; whether it does
+refuse is the server's business alone.
+
+**Where they stand.** Both are fixed to the window (`--z-float`, over a drawer and under a
+dialog). The card stands beside its person: to the right where there is room, else to the left,
+else under or above; never past the window's sides, and it follows its person when the page
+scrolls. The menu stands where the pointer was, or under what opened it. Neither is open over a
+dialog.
+
+**Keyboard and screen reader.** A person that is not a button already becomes one
+(`role="button"`, in the tab order), with `aria-haspopup` and `aria-expanded`. Beside the name
+of a message's author their picture is a second way in for the pointer only, so that nobody
+meets the same person twice. A card that was asked for takes the focus (`role="dialog"`); the
+menu's first entry does, and the arrow keys, Home and End walk it. Escape closes the menu
+first, then the card, and each gives the focus back to what opened it.
+
+**What it costs the server.** A card that only passes by asks nothing. A card that was asked for
+asks once how long the person has been idle. Only "Connection details", open in the menu, asks
+again every few seconds, and one menu is open at a time.
+
+**Where a person is one:** the member list, the people in a voice channel (channel list and
+stage), the author of a message and of an ephemeral one, a mention, a conversation in the list
+of direct messages, an entry of the inbox, a poke. **Where not:** inside the card, in the
+settings and the other dialogs (the moderation lists, the file browser), and on a shared screen,
+where a name is a label on a film.
+
+### 9.3 Backgrounds, cases and the collection
+
+**A background** is drawn by the browser from three things a server stores for an item: a
+tier, a seed and a heat (`lib/skin.ts`; `lib/look.ts` turns the server's numbers into them and
+takes nothing on trust).
+
+- **Five tiers, known by their colour:** grey, green, blue, purple, gold, of a hundred cases
+  60, 25, 10, 4 and 1. A tier's colour (`TIER_COLOUR`) is data, as a group's colour is (§7.6):
+  a bar, a dot, a glow, never writing on a surface. The odds are shown wherever a case is
+  opened.
+- **Each tier has finishes of its own** (`FINISHES`); none is to be had in two tiers. Which
+  finish an item has follows from its seed and the finish's own name, not from its place in
+  the list: a finish is **never renamed and never taken out**, and one that is added takes
+  only the items its own draw wins. The pattern number (0 to 999) and the colours follow from
+  the seed; the heat (0 to 1) says how strong the colours are, and in some finishes more.
+- **Two finishes are one sheet each**, the same for everyone: tempered and liquid metal. The
+  pattern number says which piece of the sheet an item is. Liquid metal is silver and turns
+  to gold only near the top of the heat.
+- **What a tier lays over its pictures** (`SkinBand.svelte`): from green up a gloss where the
+  pointer is; blue, firelight from below; purple and gold, foil that follows the pointer;
+  gold, stars in letters. A small picture among many (`still`) has none of what moves.
+
+**The collection** (`Collection.svelte`, a `Modal`) is reached from the box beside one's name,
+which carries a count while cases wait (the accent: something new, L2), from one's own card,
+and from the notice of a new case. It holds the cases and how they are earned, said from the
+server's limits; the opening; the shelf (`ItemGrid.svelte`), which draws only what is in view
+and so may hold hundreds; the chosen item with "Put it on your card" and "Discard…", which
+asks once more in place; and one's card as others see it.
+
+**Opening a case** (`CaseOpening.svelte`, `lib/unbox.ts`). The button asks the server, and
+**nothing moves until its answer is there**: what was in the case is the server's roll, and the
+picture only shows it. Then the latch, a strip of backgrounds running past a mark and coming
+to rest on the one that was won, a held breath, and the reveal with a glow in the tier's
+colour and sparks in letters. The other tiles of the strip are thrown by the published odds,
+and where on its tile the strip rests says nothing: there are no staged near misses. A
+refusal is said in the interface's words, by the reason the server gives.
+
+- **Motion.** This is the third thing that moves by itself, with the waiting indicator and the
+  fire (L7): about seven seconds, once, on a press. Foil drifts and stars twinkle on the two
+  rarest tiers. With "Show less motion" or the system's setting the reveal comes at once and
+  nothing drifts.
+- **Sound** is made in the browser from tones and noise (`lib/unbox.ts`), no files: a clack for
+  every tile that passes, and at the reveal a knock, a drum and struck notes, deeper, longer
+  and fuller with the tier, never higher. It follows the sound settings.
+
+**The owner's side** is in the server's settings: cases on or off, and giving cases
+(`GiftCases.svelte`, also "Give cases…" in a person's menu). Who earns follows from the role.
 
 ## 10. Keeping it consistent
 
@@ -477,7 +632,7 @@ Decided by the builder, open to objection:
    readable. Written from the rules of CSS; not seen in such a browser.
 3. **Reactions on the edge with many reactions.** Several lines of chips wrap inside the row and
    only the last line rides the edge. Seen with one line; not yet with three.
-4. **The three colourful themes for hours.** They pass every contrast rule. Whether a tinted
+4. **The three colourful themes, and Oxblood, for hours.** They pass every contrast rule. Whether a tinted
    ground stays pleasant through an evening is a thing only use tells.
 
 ## 14. Not built

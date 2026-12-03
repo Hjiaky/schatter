@@ -14,14 +14,17 @@
   import { ACCENT_MAX_CHROMA, ACCENT_PICKS, THEMES, accentColour, accentNow } from '../lib/themes';
   import { LOCALES, formatNumber, t, type Key } from '../lib/i18n.svelte';
   import { cleanName, copyText, formatBytes, nameError, shortId } from '../lib/util';
+  import { cardLook } from '../lib/look';
   import Avatar from './Avatar.svelte';
+  import SkinBand from './SkinBand.svelte';
   import Changelog from './Changelog.svelte';
   import Modal from './Modal.svelte';
   import ShareSound from './ShareSound.svelte';
   import T from './T.svelte';
   import Term from './Term.svelte';
 
-  let { onclose }: { onclose: () => void } = $props();
+  // `open`: the page asked for by whoever opened the settings (one's own card asks for the profile).
+  let { onclose, open }: { onclose: () => void; open?: 'profile' } = $props();
 
   // The names of the themes, which are kept in lib/themes.ts in English. An id not listed here shows its own name.
   const THEME_NAME: Record<string, Key> = {
@@ -62,7 +65,8 @@
       .filter(([id]) => id !== 'screen' || voice.canShare)
       .map(([id, label]) => ({ id, label })),
   );
-  let picked = $state<Tab>(last);
+  // svelte-ignore state_referenced_locally
+  let picked = $state<Tab>(open ?? last);
   const tab = $derived(tabs.some((x) => x.id === picked) ? picked : 'profile');
 
   function pick(id: Tab) {
@@ -187,6 +191,31 @@
     } catch (err) {
       pictureError = (err as Error).message;
     }
+  }
+
+  let cardInput = $state<HTMLInputElement>();
+  let cardError = $state<string | null>(null);
+  /** What the card shows without a picture of one's own: the item worn on the server in view, else the key's picture. */
+  const ownLook = $derived(cardLook(app.identity.pub, app.active?.skinOf(app.identity.pub)));
+
+  const cardBand = $derived(app.cardPicture ? `url(${JSON.stringify(app.cardPicture)})` : undefined);
+
+  async function chooseCard(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    try {
+      cardError = null;
+      await app.setCard(file);
+    } catch (err) {
+      cardError = (err as Error).message;
+    }
+  }
+
+  function removeCard() {
+    cardError = null;
+    void app.setCard(null);
   }
 
   function saveName(e: SubmitEvent) {
@@ -372,6 +401,25 @@
           <p class="hint">{t('settings.picture.hint')}</p>
           {#if pictureError}<p class="error-text" role="alert">{pictureError}</p>{/if}
         </section>
+
+        {#if app.cardOffered}
+          <!-- The picture behind the top of one's card: chosen, seen, removed, as the picture above. -->
+          <section data-testid="card-picture">
+            <h3>{t('settings.card.title')}</h3>
+            <div class="line picture">
+              <span class="band" style:background-image={cardBand}>
+                {#if !app.cardPicture}<SkinBand seed={ownLook.seed} tier={ownLook.tier} heat={ownLook.heat} still />{/if}
+              </span>
+              <button class="btn" data-testid="card-choose" onclick={() => cardInput?.click()}>{t('settings.card.choose')}</button>
+              {#if app.cardPicture}
+                <button class="btn quiet" data-testid="card-remove" onclick={removeCard}>{t('common.remove')}</button>
+              {/if}
+              <input bind:this={cardInput} type="file" accept="image/png,image/jpeg,image/gif" hidden data-testid="card-file" onchange={chooseCard} />
+            </div>
+            <p class="hint">{t(app.cardPicture ? 'settings.card.hintSet' : 'settings.card.hint')}</p>
+            {#if cardError}<p class="error-text" role="alert" data-testid="card-error">{cardError}</p>{/if}
+          </section>
+        {/if}
 
         <section>
           <h3>{t('settings.identity.title')}</h3>
@@ -885,6 +933,10 @@
             <input type="checkbox" data-testid="faces-toggle" bind:checked={s.faces} onchange={() => changed(false)} />
             <span>{t('settings.look.faces')}</span>
           </label>
+          <label class="check">
+            <input type="checkbox" data-testid="less-motion-toggle" bind:checked={s.lessMotion} onchange={() => changed(false)} />
+            <span>{t('settings.look.lessMotion')}</span>
+          </label>
         </section>
       {:else}
         <section>
@@ -899,12 +951,41 @@
               </T>
             {/if}
           </p>
+          <p class="hint">
+            <T k="settings.about.source">
+              {#snippet source(words: string)}<a href={__APP_SOURCE__} target="_blank" rel="noopener noreferrer" data-testid="source-link">{words}</a>{/snippet}
+            </T>
+          </p>
         </section>
         <section>
           <h3>{t('settings.about.changes')}</h3>
           <p class="hint">{t('settings.about.changesHint')}</p>
           <Changelog desktopVersion={desktop?.version} />
         </section>
+        {#if desktop && (app.appUpdate || app.appOffer)}
+          {@const u = app.appUpdate}
+          {@const offer = app.appOffer}
+          <section data-testid="app-update-settings">
+            <h3>{t('settings.about.update')}</h3>
+            {#if u?.state === 'loading'}
+              <p class="hint">{t('sidebar.app.updateLoading', { version: u.version, server: u.server, part: u.part })}</p>
+            {:else if u?.state === 'ready'}
+              <p class="hint">{t('sidebar.app.updateLoaded', { version: u.version })}</p>
+              <button class="btn primary" onclick={() => app.restartToUpdate()}>{t('sidebar.app.restart')}</button>
+            {:else if offer}
+              <p class="hint">{t('sidebar.app.updateOffer', { version: offer.version, server: offer.server })}</p>
+              <p class="hint">{t('settings.about.updateHint', { server: offer.server })}</p>
+              {#if offer.self}
+                <button class="btn" onclick={() => app.loadAppUpdate(offer)}>{t('sidebar.app.update')}</button>
+              {:else}
+                <p class="hint">
+                  <a href={offer.href} target="_blank" rel="noopener">{t('settings.about.download', { version: offer.version })}</a>
+                  ({formatBytes(offer.size)})
+                </p>
+              {/if}
+            {/if}
+          </section>
+        {/if}
         {#if app.homeOffer}
           {@const offer = app.homeOffer}
           <section>
@@ -1002,6 +1083,18 @@
 
   .picture {
     align-items: center;
+  }
+
+  /* The band of a card, at half its size: 150 by 48. */
+  .band {
+    flex: none;
+    width: 150px;
+    aspect-ratio: 300 / 96;
+    overflow: hidden;
+    border-radius: var(--radius-s);
+    background-color: var(--surface-rail);
+    background-size: cover;
+    background-position: center;
   }
 
   .key {

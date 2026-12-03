@@ -23,8 +23,12 @@ and used by the client; not every sentence of a section was held against the cod
 
 Built since, and not described here: pictures of members and of the server (`avatar`; §14 still
 lists avatars as waiting), who is connected and for how long (`presence`), the soundboard
-(`sound`), the codec a screen share falls back to for a viewer who cannot show it (`codecs`), and
-the desktop app ([desktop.md](desktop.md)).
+(`sound`), the codec a screen share falls back to for a viewer who cannot show it (`codecs`),
+conversations put away (`archive`), ephemeral messages (`eph`), pokes (`poke`), games at tables
+(`table`, `table_switch`), writing in a voice channel (`voice_text`), a picture of one's own on
+the card (`card`), cases (`cases`, `cases_switch`), the role between guest and moderator
+(`regular`), and the desktop app ([desktop.md](desktop.md)). The protocol's own document,
+[ARCHITECTURE.md](../ARCHITECTURE.md), describes them.
 
 Roadmap entry, as it read when this was written ([ARCHITECTURE.md](../ARCHITECTURE.md#roadmap)):
 

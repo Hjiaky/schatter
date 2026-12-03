@@ -2,6 +2,7 @@
 export default {
   // The connection to a server
   'core.conn.httpsOnly': 'This page is served over HTTPS and cannot connect to a server without HTTPS.',
+  'core.conn.httpsOnlyApp': 'The app connects without HTTPS only to this computer or a network of your own. This server needs an address that starts with https://.',
   'core.conn.badAddress': 'The server address is not valid.',
   'core.conn.unreachable': '{name} cannot be reached. Check the address, or try again later.',
   'core.conn.lostMessage': 'Connection lost before the server confirmed this message.',
@@ -26,6 +27,7 @@ export default {
 
   // Files and uploads
   'core.file.notLoaded': 'The file could not be loaded.',
+  'core.file.notChecked': 'This file is too large to be checked against what its sender signed.',
   'core.file.notSigned': 'This file is not what its sender signed.',
   'core.file.empty': 'This file is empty.',
   'core.file.notAccepted': 'The server did not accept the file.',
@@ -43,10 +45,18 @@ export default {
   'core.picture.notPrepared': 'The picture could not be prepared.',
   'core.picture.tooLarge': 'The picture is too large: at most {size} KB.',
   'core.picture.notRead': 'The picture could not be read.',
+  'core.card.gifShape':
+    'A GIF is sent as it is, so it has to fit by itself: at most {width} by {height} pixels, and two to four times as wide as it is high.',
+  'core.card.shape': 'This picture is too small to make a wide band of.',
 
   // Identity files
   'core.identity.notFile': 'This is not a Schatter identity file.',
   'core.identity.damaged': 'The identity file is damaged.',
+  'core.view.failed': 'This part could not be shown: the server sent something it cannot be drawn from.',
+  'core.view.again': 'Try again',
+  'core.identity.setAsideTitle': 'Your saved identity could not be read',
+  'core.identity.setAside':
+    'This browser held an identity that could not be read. It was kept as it was, under “{key}” in this site’s storage, and a new identity was made in its place. If you exported your identity, import that file in the settings.',
 
   // Names of people, channels, groups, sounds and the server
   'core.name.empty': 'A name needs at least one character.',
@@ -71,6 +81,7 @@ export default {
   // Adding a server
   'core.add.notAddress': 'That does not look like a server address or invite link.',
   'core.add.httpsOnly': 'This page is served over HTTPS, so it can only connect to servers that use HTTPS too.',
+  'core.add.httpsOnlyApp': 'The app connects without HTTPS only to this computer or a network of your own. Use an address that starts with https://.',
 
   // Who an access list entry stands for
   'core.acl.deletedGroup': 'a deleted group',

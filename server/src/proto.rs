@@ -21,6 +21,14 @@ pub const MAX_MEMBERS_GET: usize = 50;
 pub const MAX_AVATAR_LEN: usize = 256 * 1024;
 /// Largest width and height such a picture may claim.
 pub const MAX_AVATAR_SIDE: u32 = 1024;
+/// Largest picture behind the top of a member's card (feature `card`), in
+/// bytes of the file. No larger than an avatar, so that the largest frame
+/// stays what it was.
+pub const MAX_CARD_LEN: usize = MAX_AVATAR_LEN;
+/// Largest width and height such a picture may claim. It is a wide band:
+/// between twice and four times as wide as it is high.
+pub const MAX_CARD_WIDTH: u32 = 1536;
+pub const MAX_CARD_HEIGHT: u32 = 512;
 /// Most sounds the server's soundboard holds, and most buttons of their own
 /// a role can be given.
 pub const MAX_SOUNDS: usize = 48;
@@ -32,10 +40,12 @@ pub const MAX_FRAME_LEN: usize = MAX_AVATAR_LEN / 3 * 4 + 4096;
 /// feature only if the server lists it, so one client works with servers of
 /// any age. One tag per capability that ships by itself.
 ///
-/// Two are listed only some of the time: `table` while tables are on (an
+/// Some are listed only some of the time: `table` while tables are on (an
 /// admin's setting, `--no-tables` the operator's), and `table_switch`
 /// unless the operator keeps tables off, since only then can the `tables`
-/// action switch anything.
+/// action switch anything; `cases` while cases are on (the owner's
+/// setting), next to `cases_switch`, which says that this server has
+/// cases to switch.
 pub const FEATURES: &[&str] = &[
     "msg2",
     "act",
@@ -57,6 +67,11 @@ pub const FEATURES: &[&str] = &[
     "poke",
     "table",
     "table_switch",
+    "voice_text",
+    "card",
+    "cases",
+    "cases_switch",
+    "regular",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -72,6 +87,9 @@ pub const MAX_REACTION_EMOJI: usize = 20;
 
 /// People one member can block.
 pub const MAX_BLOCKS: usize = 1000;
+/// Conversations one member is part of that nothing was ever written in.
+/// Opening one more lets the oldest of them go.
+pub const MAX_EMPTY_DMS: usize = 100;
 /// Invites that still work which one person can have made: a member where
 /// members may invite, and a moderator or above.
 pub const MAX_INVITES_PER_MEMBER: usize = 50;
@@ -95,6 +113,11 @@ pub const ROW_COST: usize = 250;
 /// Entries in the list of invites and in the list of bans. Both go out as
 /// one frame, which has to stay far below what a connection may have queued.
 pub const MAX_LIST: usize = 1000;
+
+/// Reactions in one answer to `reactions_get` (fix-05, R02-4). Each takes
+/// about 260 bytes, so the answer stays far below what a connection may
+/// have queued, however many reacted.
+pub const MAX_REACTIONS_LISTED: usize = 2000;
 
 /// Longest timeout a moderator can give, in milliseconds.
 pub const MAX_TIMEOUT_MS: i64 = 28 * 24 * 3600 * 1000;
@@ -136,7 +159,10 @@ impl ChannelKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
+    /// A guest: anyone who joined. Listed folded away at the bottom.
     Member,
+    /// "Mitglied": given by a moderator; earns cases.
+    Regular,
     Mod,
     Admin,
     Owner,
@@ -146,6 +172,7 @@ impl Role {
     pub fn as_str(self) -> &'static str {
         match self {
             Role::Member => "member",
+            Role::Regular => "regular",
             Role::Mod => "mod",
             Role::Admin => "admin",
             Role::Owner => "owner",
@@ -154,6 +181,7 @@ impl Role {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "member" => Some(Role::Member),
+            "regular" => Some(Role::Regular),
             "mod" => Some(Role::Mod),
             "admin" => Some(Role::Admin),
             "owner" => Some(Role::Owner),
@@ -220,6 +248,21 @@ pub struct Limits {
     pub eph_files: u64,
     /// Bytes of one piece of such a file, before base64.
     pub eph_piece: usize,
+    /// Bytes of the picture behind a card, and the most pixels it is wide
+    /// and high. It is at least twice and at most four times as wide as
+    /// it is high.
+    pub card: usize,
+    pub card_width: u32,
+    pub card_height: u32,
+    /// Unopened cases and items one member holds at most.
+    pub cases: u32,
+    pub items: usize,
+    /// Minutes of counted time in voice that give a case, and the cases a
+    /// UTC day gives at most.
+    pub case_minutes: u32,
+    pub cases_daily: u32,
+    /// Cases the owner gives with one action at most.
+    pub case_gift: u32,
 }
 
 /// Small enough to pass a proxy that limits bodies to 1 MB.
@@ -247,6 +290,14 @@ pub fn limits(cfg: &Config) -> Limits {
         screen_mbit: cfg.screen_max_mbit.max(1),
         eph_files: crate::ephemeral::MAX_BYTES,
         eph_piece: crate::ephemeral::PIECE,
+        card: MAX_CARD_LEN,
+        card_width: MAX_CARD_WIDTH,
+        card_height: MAX_CARD_HEIGHT,
+        cases: crate::cases::MAX_CASES,
+        items: crate::cases::MAX_ITEMS,
+        case_minutes: (crate::cases::CASE_MS / 60_000) as u32,
+        cases_daily: crate::cases::DAILY_CASES,
+        case_gift: crate::cases::MAX_GIFT,
     }
 }
 
@@ -287,6 +338,59 @@ pub struct Member {
     /// Their picture: `/api/avatar/{avatar}`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
+    /// The picture they uploaded for the top of their card:
+    /// `/api/avatar/{card}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card: Option<String>,
+    /// The item they wear on their card. With `card` as well, a client
+    /// shows the uploaded picture; the server says both.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skin: Option<Skin>,
+}
+
+/// What an item looks like, as far as the server knows: nothing. The
+/// client draws it from these three (`client/src/lib/skin.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Skin {
+    /// Its rank, 0 (the commonest) to 4. What a tier is called is the
+    /// client's business.
+    pub tier: u32,
+    pub seed: u32,
+    /// 0 to 1000, in per mille.
+    pub heat: u32,
+}
+
+/// An item a member got out of a case.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Item {
+    pub id: String,
+    pub tier: u32,
+    pub seed: u32,
+    pub heat: u32,
+}
+
+/// What a member has of cases apart from the items themselves, told to
+/// them alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CaseCounts {
+    /// Unopened cases.
+    pub n: u32,
+    /// Cases earned today (the UTC day), of `limits.cases_daily`.
+    pub today: u32,
+    /// Milliseconds counted towards the next case, as of this frame.
+    pub ms: u32,
+    /// The id of the item they wear.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worn: Option<String>,
+}
+
+/// What a member has of cases, whole: only `ready` carries it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CaseState {
+    #[serde(flatten)]
+    pub counts: CaseCounts,
+    /// Their items, oldest first; at most `limits.items`.
+    pub items: Vec<Item>,
 }
 
 /// A button of the server's soundboard.
@@ -667,6 +771,25 @@ pub enum ClientMsg {
         #[serde(default)]
         data: Option<String>,
     },
+    /// Sets (base64 of a PNG, JPEG or GIF file, a wide band) or removes the
+    /// picture behind the top of the own card (feature `card`).
+    SetCard {
+        #[serde(default)]
+        data: Option<String>,
+    },
+    /// Opens one of my cases (feature `cases`). It names nothing: the
+    /// server rolls. Answered with `case_opened` to this connection, and
+    /// with `cases` to all of mine.
+    CaseOpen,
+    /// Wear the item `id` of mine on my card, or none.
+    CaseWear {
+        #[serde(default)]
+        id: Option<String>,
+    },
+    /// Throw the item `id` of mine away.
+    CaseDrop {
+        id: String,
+    },
     /// A new button on the server's soundboard; `data` is base64 of a sound
     /// file. Admins.
     SoundAdd {
@@ -1029,6 +1152,19 @@ pub enum Action {
     Tables {
         on: bool,
     },
+    /// Cases: switches them on or off (`on`), and names the group whose
+    /// members earn them (`group`; `""` for none). The owner's.
+    Cases {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
+    },
+    /// The owner gives `user` `n` cases.
+    CaseGift {
+        user: String,
+        n: u32,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1101,6 +1237,11 @@ pub enum ServerMsg {
         /// Admins only.
         #[serde(skip_serializing_if = "Option::is_none")]
         storage: Option<Storage>,
+        /// The user's cases and items.
+        cases: CaseState,
+        /// The group whose members earn cases; absent while nobody does.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cases_group: Option<String>,
     },
     Error {
         code: &'static str,
@@ -1157,6 +1298,10 @@ pub enum ServerMsg {
     Reactions {
         id: String,
         items: Vec<Reaction>,
+        /// There are more than these: the list has an end, the reactions
+        /// of a message with everyone's on it need not.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        more: bool,
     },
     /// A conversation exists: the answer to `dm_open`, and what the other
     /// side is told with the first message.
@@ -1296,5 +1441,27 @@ pub enum ServerMsg {
         id: String,
         from: String,
         data: String,
+    },
+    /// What the user has of cases changed, to all their devices and to
+    /// nobody else. It says what changed, never the items they hold:
+    /// `add` is an item that is new (out of a case), `drop` the id of one
+    /// that is gone. `gained`: so many cases are new, `by` time in voice
+    /// (`time`) or from the owner (`gift`).
+    Cases {
+        cases: CaseCounts,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        add: Option<Item>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        drop: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        gained: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        by: Option<&'static str>,
+    },
+    /// To the connection that asked with `case_open`, and to no other:
+    /// what was in the case. The `cases` frame that follows adds the item
+    /// to what they hold, on this device as on their others.
+    CaseOpened {
+        item: Item,
     },
 }

@@ -27,11 +27,17 @@ const colorScheme = schemeAt > 0 ? process.argv[schemeAt + 1] : 'light';
 const themeAt = process.argv.indexOf('--theme');
 const theme = themeAt > 0 ? process.argv[themeAt + 1] : null;
 // A browser that has never been here starts with the theme asked for.
-const wearTheme = (context) =>
-  theme &&
-  context.addInitScript((id) => {
+// Whoever has just joined is a guest, and guests sit folded at the end of the member list: these
+// steps reach people there, so the list starts unfolded unless a step folded it.
+const wearTheme = async (context) => {
+  await context.addInitScript(() => {
+    if (localStorage.getItem('schatter.guestsOpen') === null) localStorage.setItem('schatter.guestsOpen', '1');
+  });
+  if (!theme) return;
+  await context.addInitScript((id) => {
     if (!localStorage.getItem('schatter.settings')) localStorage.setItem('schatter.settings', JSON.stringify({ theme: id }));
   }, theme);
+};
 
 const server = startServer(['--name', 'Still Water']);
 const { port, dataDir } = server;
@@ -44,6 +50,15 @@ const typingKeys = microphone('typing.wav', mix(typing(12, 6, -20), fan(12, -55)
 
 let browser;
 let typist;
+
+// Whoever joined with an invite is a guest, and guests sit folded at the
+// bottom of the member list (Members.svelte) until it is opened; it stays
+// open for the page from then on.
+async function openGuests(page) {
+  const fold = page.getByTestId('members-guests');
+  await fold.waitFor();
+  if ((await fold.getAttribute('aria-expanded')) !== 'true') await fold.click();
+}
 
 async function person(name, url, viewport = { width: 1280, height: 800 }, from = browser) {
   const context = await from.newContext({
@@ -726,7 +741,9 @@ try {
 
   await olivia.getByTestId('channel-hideout').click();
   await say(olivia, 'Welcome to the hideout.');
-  await olivia.getByTestId(`member-${gusId}`).click();
+  // What is done seldom is in a person's menu: a right click away.
+  await openGuests(olivia);
+  await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
   await olivia.getByTestId('member-group-crew').check();
   await olivia.keyboard.press('Escape');
   await gus.getByTestId('channel-hideout').click();
@@ -767,7 +784,14 @@ try {
   await toDms(olivia);
   if ((await olivia.locator('[data-testid="channel-general"]').count()) !== 0) throw new Error('the direct messages show channels');
   await olivia.getByTestId('dm-badge').filter({ hasText: '1' }).waitFor();
-  await olivia.getByTestId(`dm-${gusId}`).click();
+  // Whom to write to is chosen in the direct messages themselves, without going back to a server.
+  await olivia.getByTestId('dm-new').click();
+  await olivia.getByTestId('dm-new-search').fill('zzz');
+  await olivia.getByTestId('dm-new-none').waitFor();
+  await olivia.getByTestId('dm-new-search').fill('gu');
+  if ((await olivia.getByTestId(`dm-new-${meiId}`).count()) !== 0) throw new Error('the search for someone to write to leaves in who does not match');
+  await olivia.getByTestId(`dm-new-${gusId}`).click();
+  await olivia.getByTestId('channel-title').filter({ hasText: 'Gus' }).waitFor();
   await messageRow(olivia, 'Psst, only for you.').waitFor();
   await waitFor('the direct message to verify', async () =>
     (await messageRow(olivia, 'Psst, only for you.').getAttribute('data-verified')) === 'true');
@@ -1053,13 +1077,21 @@ try {
   await waitFor('the name to be back', async () => (await gus.getByTestId('server-menu').innerText()).trim() === 'Still Water');
   step('a server name longer than a person\'s is kept whole; a hidden character in it is refused');
 
-  await olivia.getByTestId(`member-${gusId}`).click();
-  await olivia.getByTestId('presence-online').waitFor();
+  // How someone is connected is asked of the server only once it is asked for here.
+  const askedPresence = () => olivia.sent.filter((f) => f.includes('"presence_get"')).length;
+  const askedBefore = askedPresence();
+  await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
+  await olivia.getByTestId('presence-details').waitFor();
+  if ((await olivia.getByTestId('presence').count()) > 0 || askedPresence() !== askedBefore) {
+    throw new Error('the menu of a member asks how they are connected before anyone wanted to know');
+  }
   await olivia.getByTestId('presence-details').click();
+  await olivia.getByTestId('presence-online').waitFor();
   await olivia.getByText('Member since').waitFor();
   await shot(olivia, 'member-details');
   await olivia.keyboard.press('Escape');
-  step('a member card says since when someone is connected, with details on request');
+  await olivia.getByTestId('person-menu').waitFor({ state: 'detached' });
+  step('the menu of a member says since when someone is connected, with details, on request');
 
   // The settings are groups behind tabs: one is shown, the arrow keys move between them, and
   // the tab that has the focus is the one whose page is there.
@@ -1164,6 +1196,9 @@ try {
   await olivia.waitForFunction(() => window.__schatter.voice.micLevel === null);
   const version = await olivia.getByTestId('version').innerText();
   if (!/^Schatter \d+\.\d+\.\d+, build \w+$/.test(version.trim())) throw new Error(`no version in the settings: ${version}`);
+  // Free software says where its source is.
+  const source = await olivia.getByTestId('source-link').getAttribute('href');
+  if (!/^https:\/\/\S+$/.test(source ?? '')) throw new Error(`the settings name no source: ${source}`);
   for (const id of ['profile', 'screen', 'messages', 'look', 'about']) {
     await olivia.getByTestId(`settings-tab-${id}`).click();
     await shot(olivia, `settings-${id}`);
@@ -1220,7 +1255,7 @@ try {
   await gus.getByText('Pool with Olivia').waitFor();
   // Mei joins from the Games button, which offers the newest invitation in the channel.
   await (await games(mei)).getByTestId('game-join-newest').click();
-  await mei.getByText('Watching pool: Olivia, Gus').waitFor();
+  await mei.getByText('Watching Pool: Olivia, Gus').waitFor();
   await invitation(gus).getByText('You are at this table.').waitFor();
   await shot(olivia, 'pool');
   step('an invitation to pool seats the one who joins; who comes after the two players watches, joining from the Games button');
@@ -1268,9 +1303,66 @@ try {
   }
   step('switching tables off ends the game for everyone at the table, with the reason');
 
+  // The Games button lists every game. Schrottdrift is for as many as its invitation says:
+  // three here, each with a team, and it starts once all three sit. Tables come back on first.
+  const shut = async (page) => {
+    if (await page.getByTestId('games').count()) await page.getByTestId('games-menu').click();
+    await page.getByTestId('games').waitFor({ state: 'detached' });
+  };
+  await (await games(olivia)).getByTestId('tables-on').click();
+  await (await games(olivia)).getByTestId('game-pick-schrottdrift').click();
+  if ((await olivia.getByTestId('game-seats').innerText()) !== '2') throw new Error('Schrottdrift does not start at two players');
+  await olivia.getByTestId('game-seats-more').click();
+  await olivia.getByTestId('game-invite').click();
+  await (await games(olivia)).getByTestId('game-waiting').getByText('1 of 3 are here').waitFor();
+  await shut(olivia);
+  await invitation(gus).getByText('Join the game').waitFor();
+  if ((await invitation(gus).getAttribute('data-game')) !== 'schrottdrift') throw new Error('the invitation is not to Schrottdrift');
+  await invitation(gus).getByTestId('game-join').click();
+  await (await games(gus)).getByTestId('game-waiting').getByText('2 of 3 are here').waitFor();
+  await shut(gus);
+  if (await panel(olivia).count()) throw new Error('a game for three started with two');
+  await invitation(mei).getByTestId('game-join').click();
+  for (const page of [olivia, gus, mei]) await page.locator('[data-testid="game-panel"][data-game="schrottdrift"]').waitFor();
+  await gus.getByText('Schrottdrift with Olivia, Mei').waitFor();
+  // Each picks a team in the lobby (the one it starts with, here) and says ready; then one of
+  // the three is to move, ends the turn, and the arena is the same in every browser.
+  for (const page of [olivia, gus, mei]) {
+    await page.locator('[data-testid="game-panel"]:not([data-turn=""])').waitFor();
+    await panel(page).focus();
+    await page.keyboard.press(' ');
+  }
+  const toMove = async () => {
+    const turns = await Promise.all([olivia, gus, mei].map((page) => panel(page).getAttribute('data-turn')));
+    return turns.filter((t) => t !== '').length === 1 ? [olivia, gus, mei][turns.findIndex((t) => t !== '')] : null;
+  };
+  const mover = await waitFor('one of the three to move', toMove);
+  await shot(mover, 'schrottdrift');
+  // It walks while the key is held, and stops when it is let go of.
+  await mover.keyboard.down('d');
+  await mover.waitForTimeout(400);
+  await mover.keyboard.up('d');
+  await mover.waitForTimeout(600);
+  await mover.keyboard.press('p');
+  const arenas = await Promise.all([olivia, gus, mei].map((page) => settled(page, 1)));
+  if (new Set(arenas).size !== 1) throw new Error(`the arena differs after the first turn: ${arenas}`);
+  if (!/^game log seat=\d settled 1 /m.test(await trace(mover))) throw new Error('the turn was not said');
+  for (const page of [olivia, gus, mei]) {
+    await shut(page);
+    await page.getByTestId('game-panel-close').click();
+    await panel(page).waitFor({ state: 'detached' });
+  }
+  step('the Games button lists the games; Schrottdrift starts once as many sit as it was invited for, and a turn ends alike everywhere');
+
+  // One click with the mouse opens what is written there and joins nothing. Two join, and so does a key.
   await olivia.getByTestId('channel-Lounge').click();
+  await olivia.getByTestId('channel-title').filter({ hasText: 'Lounge' }).waitFor();
+  await olivia.waitForTimeout(600);
+  if (await olivia.evaluate(() => window.__schatter.voice.status) !== 'idle') throw new Error('a single click joined a voice channel');
+  await olivia.getByTestId('channel-Lounge').dblclick();
   await connected(olivia);
-  await gus.getByTestId('channel-Lounge').click();
+  await olivia.getByTestId('channel-general').click();
+  await gus.getByTestId('channel-Lounge').press('Enter');
   await connected(gus);
   await hears(olivia, gusId);
   await hears(gus, oliviaId);
@@ -1284,6 +1376,253 @@ try {
   }
   if (mouths.size < 2) throw new Error(`the face of someone speaking does not move: ${[...mouths]}`);
   step('two people in a voice channel hear each other');
+
+  // A voice channel is written in as well. Its row still joins the call; the button beside it
+  // opens what is written there, and says that something there is unread.
+  const viewing = (page) => page.evaluate(() => window.__schatter.active.activeChannel);
+  const [oliviaWas, gusWas] = [await viewing(olivia), await viewing(gus)];
+  if ((await gus.getByTestId('open-chat-Lounge').getAttribute('class')).includes('unread')) throw new Error('a voice channel nobody wrote in is unread');
+  await olivia.getByTestId('open-chat-Lounge').click();
+  await olivia.getByTestId('channel-title').filter({ hasText: 'Lounge' }).waitFor();
+  await say(olivia, 'Can you hear me now?');
+  const loungeUnread = gus.locator('[data-testid="open-chat-Lounge"].unread');
+  await loungeUnread.waitFor();
+  await gus.getByTestId('open-chat-Lounge').click();
+  await messageRow(gus, 'Can you hear me now?').waitFor();
+  await loungeUnread.waitFor({ state: 'detached' });
+  await say(gus, 'Loud and clear.');
+  await messageRow(olivia, 'Loud and clear.').waitFor();
+  for (const page of [olivia, gus]) {
+    await connected(page);
+    await page.locator('[data-testid="message"][data-verified="true"]').first().waitFor();
+  }
+  await hears(olivia, gusId);
+  // The page of a voice channel shows who is in it, and who of them speaks. Someone in the
+  // call is not offered to join it.
+  for (const id of [oliviaId, gusId]) await olivia.getByTestId(`stage-user-${id}`).waitFor();
+  await olivia.locator(`[data-testid="stage-user-${gusId}"][data-speaking="true"]`).waitFor();
+  if ((await olivia.getByTestId('stage-join').count()) > 0) throw new Error('someone in the call is offered to join it');
+  await shot(olivia, 'voice-stage');
+  // Whoever sits there opens their card, like anywhere: resting on them is enough, and for
+  // someone in the same call it holds their volume.
+  await olivia.getByTestId(`stage-user-${gusId}`).getByRole('button').hover();
+  await olivia.locator(`[data-testid="person-card"][data-user="${gusId}"]`).getByTestId('voice-volume').waitFor();
+  await olivia.getByTestId('card-status').filter({ hasText: 'In Lounge' }).waitFor();
+  await shot(olivia, 'card-stage');
+  await olivia.mouse.move(640, 790);
+  await olivia.getByTestId('person-card').waitFor({ state: 'detached' });
+  // The fire they sit around moves while they are there, and stands still where the settings
+  // ask for less motion.
+  const fire = () => olivia.getByTestId('stage-fire').textContent();
+  const burns = async () => {
+    const seen = new Set();
+    for (let i = 0; i < 12; i++) {
+      seen.add(await fire());
+      await olivia.waitForTimeout(120);
+    }
+    return seen.size > 1;
+  };
+  if (!shots && !(await burns())) throw new Error('the fire does not move with people around it');
+  await olivia.getByTestId('open-settings').click();
+  await olivia.getByTestId('settings-tab-look').click();
+  await olivia.getByTestId('less-motion-toggle').check();
+  await olivia.keyboard.press('Escape');
+  await olivia.waitForFunction(() => document.documentElement.hasAttribute('data-less-motion'));
+  if (await burns()) throw new Error('the fire moves although less motion was asked for');
+  await olivia.getByTestId('open-settings').click();
+  await olivia.getByTestId('settings-tab-look').click();
+  await olivia.getByTestId('less-motion-toggle').uncheck();
+  await olivia.keyboard.press('Escape');
+  await olivia.waitForFunction(() => !document.documentElement.hasAttribute('data-less-motion'));
+  // Read is kept by the server for it as for a text channel: nothing is unread after a look.
+  await waitFor('the server to be told what was read in the voice channel', async () => {
+    const lounge = await viewing(gus);
+    return gus.sent.map((f) => JSON.parse(f)).some((f) => f.t === 'read' && f.channel === lounge);
+  });
+  await olivia.evaluate((id) => window.__schatter.active.select(id), oliviaWas);
+  await gus.evaluate((id) => window.__schatter.active.select(id), gusWas);
+  for (const page of [olivia, gus]) await page.getByTestId('channel-title').filter({ hasNotText: 'Lounge' }).waitFor();
+  step('a voice channel is written in beside the call: what is said there arrives, is unread until looked at, and the call goes on');
+
+  // Cases and the picture behind a card have no screen of their own yet: this drives them
+  // through the connection, as a screen will. The owner gives two cases, the server rolls
+  // what is in one, what is worn and an uploaded picture are told to everyone, and what is
+  // thrown away is gone for everyone.
+  {
+    const mine = (page) => page.evaluate(() => JSON.parse(JSON.stringify(window.__schatter.active.cases)));
+    if (!(await olivia.evaluate(() => window.__schatter.active.casesOn && window.__schatter.active.canSwitchCases))) {
+      throw new Error('the owner is not offered cases on a server that has them');
+    }
+    // A member is not the owner: nothing is sent.
+    if (await gus.evaluate((id) => window.__schatter.active.giftCases(id, 5), gusId)) throw new Error('a member sent a gift of cases');
+    const before = (await mine(gus)).n;
+    await olivia.evaluate((id) => window.__schatter.active.giftCases(id, 2), gusId);
+    await gus.waitForFunction((n) => {
+      const conn = window.__schatter.active;
+      return conn.cases.n === n + 2 && conn.caseGain?.by === 'gift' && conn.caseGain.n === 2;
+    }, before);
+    if ((await mine(olivia)).n !== 0) throw new Error('the owner was told of cases that are someone else\'s');
+
+    if (!(await gus.evaluate(() => window.__schatter.active.openCase()))) throw new Error('a case could not be asked for');
+    await gus.waitForFunction((n) => {
+      const conn = window.__schatter.active;
+      return conn.caseOpened !== null && conn.cases.n === n + 1 && conn.cases.items.some((i) => i.id === conn.caseOpened.id);
+    }, before);
+    const item = await gus.evaluate(() => JSON.parse(JSON.stringify(window.__schatter.active.caseOpened)));
+    const whole = (v, max) => Number.isInteger(v) && v >= 0 && v <= max;
+    if (!whole(item.tier, 4) || !whole(item.seed, 0xffffffff) || !whole(item.heat, 1000)) {
+      throw new Error(`what came out of the case is no item: ${JSON.stringify(item)}`);
+    }
+
+    await gus.evaluate((id) => window.__schatter.active.wearItem(id), item.id);
+    for (const page of [olivia, gus]) {
+      await page.waitForFunction(
+        ([id, item]) => {
+          const skin = window.__schatter.active.skinOf(id);
+          return skin?.tier === item.tier && skin.seed === item.seed && skin.heat === item.heat;
+        },
+        [gusId, item],
+      );
+    }
+    await gus.waitForFunction((id) => window.__schatter.active.cases.worn === id, item.id);
+
+    // A picture of his own for the card, a band three times as wide as high.
+    await gus.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 300;
+      canvas.height = 100;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#335577';
+      ctx.fillRect(0, 0, 300, 100);
+      return window.__schatter.active.setCard(canvas.toDataURL('image/png'));
+    });
+    await olivia.waitForFunction((id) => window.__schatter.active.cardOf(id) !== undefined, gusId);
+    const served = await olivia.evaluate(async (id) => {
+      const response = await fetch(window.__schatter.active.cardOf(id));
+      return `${response.status} ${response.headers.get('content-type')}`;
+    }, gusId);
+    if (served !== '200 image/png') throw new Error(`the picture behind a card is served as: ${served}`);
+    // Both are told: which one a card shows is the card's business.
+    if (!(await olivia.evaluate((id) => window.__schatter.active.skinOf(id) !== undefined, gusId))) {
+      throw new Error('the item someone wears is no longer told once they uploaded a picture');
+    }
+
+    await gus.evaluate(() => window.__schatter.active.setCard(null));
+    await olivia.waitForFunction((id) => window.__schatter.active.cardOf(id) === undefined, gusId);
+    await gus.evaluate((id) => window.__schatter.active.dropItem(id), item.id);
+    await olivia.waitForFunction((id) => window.__schatter.active.skinOf(id) === undefined, gusId);
+    await gus.waitForFunction((id) => !window.__schatter.active.cases.items.some((i) => i.id === id), item.id);
+
+    // The owner's settings: off, nothing is opened and the case stays; and a group is named.
+    await olivia.evaluate(() => window.__schatter.active.setCases(false));
+    await gus.waitForFunction(() => !window.__schatter.active.casesOn);
+    if (await gus.evaluate(() => window.__schatter.active.openCase())) throw new Error('a case was asked for while cases are off');
+    await olivia.evaluate(() => window.__schatter.active.setCases(true));
+    await gus.waitForFunction(() => window.__schatter.active.casesOn);
+    if ((await mine(gus)).n !== before + 1) throw new Error('switching cases off and on changed what someone holds');
+    const group = await olivia.evaluate(() => window.__schatter.active.groups[0]?.id ?? null);
+    if (group !== null) {
+      await olivia.evaluate((id) => window.__schatter.active.setCasesGroup(id), group);
+      await gus.waitForFunction((id) => window.__schatter.active.casesGroup === id, group);
+      await olivia.evaluate(() => window.__schatter.active.setCasesGroup(null));
+      await gus.waitForFunction(() => window.__schatter.active.casesGroup === null);
+    }
+    const opens = gus.sent.map((f) => JSON.parse(f)).filter((f) => f.t === 'case_open');
+    if (opens.length !== 1 || Object.keys(opens[0]).length !== 1) throw new Error(`opening a case sent: ${JSON.stringify(opens)}`);
+  }
+  step('cases are given, opened by the server\'s dice, worn and thrown away, and a card gets a picture of its own; the owner switches them');
+
+  // The same through the screens: the owner's settings and a person's menu, the collection,
+  // the opening, the shelf, and the picture in the settings.
+  {
+    const TIER_NAMES = ['grey', 'green', 'blue', 'purple', 'gold'];
+    const opened = () => gus.received.filter((f) => f.includes('"case_opened"')).length;
+    await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
+    await olivia.getByTestId('member-gift').click();
+    await olivia.getByTestId('gift-count').fill('2');
+    await olivia.getByTestId('gift-give').click();
+    await olivia.getByTestId('gift-given').waitFor();
+    await olivia.keyboard.press('Escape');
+    await gus.locator('[data-testid="case-news"][data-by="gift"]').waitFor();
+    step('the owner gives cases from a person\'s menu, and the member is told');
+
+    // Nothing moves before the server has answered, and what is shown is what it sent.
+    await gus.getByTestId('case-news-show').click();
+    await gus.getByTestId('collection').waitFor();
+    if ((await gus.getByTestId('unbox-won').count()) > 0) throw new Error('something is shown before a case was opened');
+    const answers = opened();
+    await gus.getByTestId('case-open').click();
+    await gus.locator('[data-testid="case-stage"]:not([data-phase="idle"]):not([data-phase="asking"])').waitFor();
+    if (opened() !== answers + 1) throw new Error('the opening began before the server had said what was in the case');
+    await gus.getByTestId('unbox-won').waitFor({ timeout: 20000 });
+    const sent = JSON.parse(gus.received.filter((f) => f.includes('"case_opened"')).at(-1)).item;
+    const shown = await gus.getByTestId('unbox-won').evaluate((el) => ({ ...el.dataset }));
+    if (shown.tier !== TIER_NAMES[sent.tier] || shown.seed !== sent.seed.toString(16) || Number(shown.heat) !== sent.heat / 1000) {
+      throw new Error(`a case showed ${JSON.stringify(shown)}, the server sent ${JSON.stringify(sent)}`);
+    }
+    await shot(gus, 'case-reveal');
+    step('a case is opened in the collection: nothing moves before the answer, and what is shown is what the server sent');
+
+    await gus.getByTestId('case-wear').click();
+    await gus.getByTestId('case-worn').waitFor();
+    await gus.getByTestId('item-worn').waitFor();
+    await olivia.waitForFunction((id) => !!window.__schatter.active.skinOf(id), gusId);
+    await olivia.getByTestId(`member-${gusId}`).click();
+    await olivia.getByTestId('person-card').waitFor();
+    await shot(olivia, 'card-worn');
+    await olivia.keyboard.press('Escape');
+
+    // With less motion what was in the case is there at once.
+    await gus.evaluate(() => (window.__schatter.settings.data.lessMotion = true));
+    await gus.getByTestId('case-open').click();
+    await gus.getByTestId('unbox-won').waitFor({ timeout: 2500 });
+    await gus.evaluate(() => (window.__schatter.settings.data.lessMotion = false));
+
+    const held = Number(await gus.getByTestId('items').getAttribute('data-count'));
+    await gus.getByTestId('item-discard').click();
+    await gus.getByTestId('item-discard-confirm').click();
+    await gus.locator(`[data-testid="items"][data-count="${held - 1}"]`).waitFor();
+    await gus.keyboard.press('Escape');
+    step('an item is worn and seen on the card, comes at once with less motion, and is discarded after a confirming step');
+
+    // A picture behind the card, chosen in the settings, seen by the owner, and taken away.
+    const band = Buffer.from(
+      await gus.evaluate(() => {
+        const c = document.createElement('canvas');
+        c.width = 800;
+        c.height = 600;
+        const g = c.getContext('2d');
+        g.fillStyle = '#204060';
+        g.fillRect(0, 0, 800, 600);
+        g.fillStyle = '#e0b040';
+        g.fillRect(100, 200, 600, 200);
+        return c.toDataURL('image/png').split(',')[1];
+      }),
+      'base64',
+    );
+    await gus.getByTestId('open-settings').click();
+    await gus.getByTestId('settings-tab-profile').click();
+    await gus.getByTestId('card-file').setInputFiles({ name: 'band.png', mimeType: 'image/png', buffer: band });
+    await gus.getByTestId('card-remove').waitFor();
+    await olivia.waitForFunction((id) => !!window.__schatter.active.cardOf(id), gusId);
+    await gus.getByTestId('card-remove').click();
+    await olivia.waitForFunction((id) => !window.__schatter.active.cardOf(id), gusId);
+    await gus.keyboard.press('Escape');
+
+    // Switched off by the owner: nothing is offered to open, and the shelf stays.
+    await olivia.getByTestId('server-menu').click();
+    await olivia.getByTestId('menu-rename').click();
+    await olivia.getByTestId('cases-switch').uncheck();
+    await gus.waitForFunction(() => !window.__schatter.active.casesOn);
+    await gus.getByTestId('open-collection').click();
+    await gus.getByTestId('cases-off').waitFor();
+    if ((await gus.getByTestId('case-open').count()) > 0) throw new Error('a case can be opened while cases are off');
+    await gus.keyboard.press('Escape');
+    await olivia.getByTestId('cases-switch').check();
+    await gus.waitForFunction(() => window.__schatter.active.casesOn);
+    await olivia.keyboard.press('Escape');
+    step('a card picture is chosen and removed in the settings, and with cases off nothing is offered to open');
+  }
 
   // The button of a popover closes it again, as its `aria-expanded` says it would: the press
   // that puts a popover away is not allowed to do so before the button's own click arrives.
@@ -1301,6 +1640,129 @@ try {
     if ((await olivia.getByTestId(inside).count()) > 0) throw new Error(`a second click on ${opener} opened its popover again`);
   }
   step('a second click on the button of a popover closes it');
+
+  // --- a person's card ------------------------------------------------------
+  // One card for wherever someone is shown. Resting the pointer on them in a list opens it,
+  // and it goes when the pointer does.
+  const card = olivia.getByTestId('person-card');
+  const cardOf = (id) => olivia.locator(`[data-testid="person-card"][data-user="${id}"]`);
+  const menuOf = (id) => olivia.locator(`[data-testid="person-menu"][data-user="${id}"]`);
+  const focusOn = () => olivia.evaluate(() => document.activeElement?.dataset.testid ?? document.activeElement?.tagName);
+  const presenceAsked = olivia.sent.filter((f) => f.includes('"presence_get"')).length;
+  await olivia.getByTestId(`member-${gusId}`).hover();
+  await cardOf(gusId).waitFor();
+  for (const inside of ['member-message', 'member-poke', 'member-menu', 'voice-volume']) await cardOf(gusId).getByTestId(inside).waitFor();
+  if (!(await cardOf(gusId).innerText()).includes('Gus')) throw new Error('the card does not say whose it is');
+  if ((await olivia.getByTestId(`member-${gusId}`).getAttribute('aria-expanded')) !== 'true') throw new Error('a member with their card open does not say so');
+  // A card that only passes by asks the server nothing.
+  if (olivia.sent.filter((f) => f.includes('"presence_get"')).length !== presenceAsked) throw new Error('a card opened by resting on someone asked the server how they are connected');
+  await shot(olivia, 'card-member');
+  // From the person onto their card: it stays.
+  await cardOf(gusId).getByTestId('card-status').hover();
+  await olivia.waitForTimeout(500);
+  await cardOf(gusId).waitFor();
+  await olivia.mouse.move(500, 400);
+  await card.waitFor({ state: 'detached' });
+  step('resting the pointer on a member opens their card, and leaving both closes it');
+
+  // The author of a message: too many pass under the pointer for that, so a click it is.
+  const author = olivia.locator(`[data-testid="message"][data-author="${gusId}"] [data-testid="author"]`).last();
+  await author.hover();
+  await olivia.waitForTimeout(900);
+  if ((await card.count()) > 0) throw new Error('resting on the author of a message opened their card');
+  await author.click();
+  await cardOf(gusId).waitFor();
+  await shot(olivia, 'card-author');
+  // It was asked for, so it stays when the pointer goes.
+  await olivia.mouse.move(640, 790);
+  await olivia.waitForTimeout(500);
+  await cardOf(gusId).waitFor();
+  await olivia.keyboard.press('Escape');
+  await card.waitFor({ state: 'detached' });
+  if ((await focusOn()) !== 'author') throw new Error(`after Escape the focus is on ${await focusOn()}, not back on the author`);
+  // Their picture is the same door.
+  await olivia.locator(`[data-testid="message"][data-author="${gusId}"] [data-testid="author-face"]`).last().click();
+  await cardOf(gusId).waitFor();
+  await olivia.getByTestId('composer').click();
+  await card.waitFor({ state: 'detached' });
+  step('the author of a message opens their card on a click and not on hover; a click elsewhere closes it');
+
+  // A right click: the menu, with what is done seldom, and without the card.
+  await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
+  await menuOf(gusId).waitFor();
+  for (const inside of ['member-card', 'member-copy-id', 'presence-details', 'member-block', 'make-admin', 'make-mod', 'mod-voice-mute', 'mod-timeout', 'mod-kick', 'mod-ban']) {
+    await menuOf(gusId).getByTestId(inside).waitFor();
+  }
+  if ((await card.count()) > 0) throw new Error('a right click opened the card as well');
+  if ((await olivia.locator('[data-testid="person-menu"] [data-testid="member-message"]').count()) > 0) throw new Error('the menu repeats what is in the card');
+  await shot(olivia, 'card-menu');
+  await olivia.keyboard.press('Escape');
+  await menuOf(gusId).waitFor({ state: 'detached' });
+  await author.click({ button: 'right' });
+  await menuOf(gusId).waitFor();
+  await olivia.getByTestId('member-card').click();
+  await cardOf(gusId).waitFor();
+  await olivia.keyboard.press('Escape');
+  await card.waitFor({ state: 'detached' });
+  step('a right click on a person opens their menu, and the menu leads to the card');
+
+  // The keyboard: Enter on a person opens the card and the focus goes into it; its last button
+  // opens the menu, the arrow keys walk it, and Escape closes the menu first, then the card,
+  // and gives the focus back each time.
+  await olivia.getByTestId(`member-${gusId}`).focus();
+  await olivia.keyboard.press('Enter');
+  await cardOf(gusId).waitFor();
+  await waitFor('the focus to be in the card', () => olivia.evaluate(() => !!document.activeElement?.closest('[data-testid="person-card"]')));
+  for (const want of ['member-message', 'member-poke', 'member-menu']) {
+    await olivia.keyboard.press('Tab');
+    if ((await focusOn()) !== want) throw new Error(`Tab in the card reached ${await focusOn()}, not ${want}`);
+  }
+  await olivia.keyboard.press('Enter');
+  await menuOf(gusId).waitFor();
+  await waitFor('the first entry of the menu to have the focus', async () => (await focusOn()) === 'member-copy-id');
+  await olivia.keyboard.press('ArrowDown');
+  if ((await focusOn()) !== 'presence-details') throw new Error(`the arrow key moved to ${await focusOn()}`);
+  await olivia.keyboard.press('ArrowUp');
+  await olivia.keyboard.press('ArrowUp');
+  if ((await focusOn()) !== 'mod-ban') throw new Error(`the arrow key up from the first entry moved to ${await focusOn()}, not to the last`);
+  await shot(olivia, 'card-with-menu');
+  await olivia.keyboard.press('Escape');
+  await menuOf(gusId).waitFor({ state: 'detached' });
+  await cardOf(gusId).waitFor();
+  if ((await focusOn()) !== 'member-menu') throw new Error(`after Escape in the menu the focus is on ${await focusOn()}`);
+  await olivia.keyboard.press('Escape');
+  await card.waitFor({ state: 'detached' });
+  if ((await focusOn()) !== `member-${gusId}`) throw new Error(`after Escape in the card the focus is on ${await focusOn()}`);
+  // The menu key on a person is a right click.
+  await olivia.getByTestId(`member-${gusId}`).dispatchEvent('contextmenu', { button: 0 });
+  await menuOf(gusId).waitFor();
+  await olivia.keyboard.press('Escape');
+  await menuOf(gusId).waitFor({ state: 'detached' });
+  step('the keyboard opens the card and the menu, walks the menu, and Escape closes the menu first, then the card');
+
+  // Someone in the same call: their volume is in the card.
+  await olivia.getByTestId(`voice-user-${gusId}`).click();
+  const slider = cardOf(gusId).getByTestId('voice-volume').locator('input');
+  await slider.fill('50');
+  await waitFor('the volume to be kept', () => olivia.evaluate((id) => window.__schatter.settings.volumeOf(id) === 0.5, gusId));
+  await cardOf(gusId).getByTestId('voice-volume').filter({ hasText: '50 %' }).waitFor();
+  await slider.fill('100');
+  await waitFor('the volume to be back', () => olivia.evaluate((id) => window.__schatter.settings.volumeOf(id) === 1, gusId));
+  await olivia.keyboard.press('Escape');
+  await card.waitFor({ state: 'detached' });
+  // One's own card: nothing to write or poke oneself with, and the way to one's profile.
+  await olivia.getByTestId(`member-${oliviaId}`).click();
+  await cardOf(oliviaId).getByTestId('card-profile').waitFor();
+  for (const absent of ['member-message', 'member-poke', 'voice-volume']) {
+    if ((await card.getByTestId(absent).count()) > 0) throw new Error(`one's own card offers ${absent}`);
+  }
+  await shot(olivia, 'card-own');
+  await olivia.getByTestId('card-profile').click();
+  await olivia.locator('[data-testid="settings-tab-profile"][aria-selected="true"]').waitFor();
+  if ((await card.count()) > 0) throw new Error('the card stays open over the settings');
+  await olivia.keyboard.press('Escape');
+  await olivia.getByTestId('settings-panel').waitFor({ state: 'detached' });
+  step("the card of someone in the same call holds their volume; one's own leads to the profile");
 
   // A threshold nothing reaches: the gate closes and the other one hears nothing.
   const gate = (page, db) =>
@@ -1376,8 +1838,18 @@ try {
   await hears(olivia, gusId);
   step('a sound of one\'s own, kept in the browser, plays the same way');
 
-  await mei.getByTestId('channel-Lounge').click();
+  // From the page of the voice channel one sees who is there before joining, and joins.
+  await mei.getByTestId('open-chat-Lounge').click();
+  for (const id of [oliviaId, gusId]) await mei.getByTestId(`stage-user-${id}`).waitFor();
+  if ((await mei.locator('[data-testid^="stage-user-"][data-speaking="true"]').count()) > 0) {
+    throw new Error('someone outside the call is shown who speaks in it');
+  }
+  await mei.getByTestId('stage-join').click();
   await connected(mei);
+  await mei.getByTestId(`stage-user-${meiId}`).waitFor();
+  await mei.getByTestId('stage-join').waitFor({ state: 'detached' });
+  await mei.getByTestId('channel-general').click();
+  await mei.getByTestId('voice-stage').waitFor({ state: 'detached' });
   await hears(mei, oliviaId);
   await hears(mei, gusId);
   await hears(olivia, meiId);
@@ -1438,6 +1910,74 @@ try {
   );
   if (!/^\d+p · \d+ fps · [\d.,]+ Mbit\/s$/.test(line)) throw new Error(`the share says it sends "${line}"`);
   step(`shared as a game it is sent at 60 fps with room to move, and says what it sends (${line})`);
+
+  // A game that shrinks too far is held at two thirds of its size. Nothing is short here, so
+  // the browser is made to say that it sends a small picture, as it would on a weak uplink.
+  const encoding = (page) =>
+    page.evaluate(() => {
+      const params = window.__schatter.voice.screenVideo?.sender.getParameters();
+      const e = params?.encodings[0];
+      return e ? { scale: e.scaleResolutionDownBy ?? 1, fps: e.maxFramerate, keeps: params.degradationPreference } : null;
+    });
+  const heightSeen = (page, id) =>
+    page.evaluate((id) => document.querySelector(`[data-testid="screen-tile-${id}"] video`)?.videoHeight ?? 0, oliviaId);
+  const wholeHeight = await heightSeen(gus, oliviaId);
+  await olivia.evaluate(() => {
+    const sender = window.__schatter.voice.screenVideo.sender;
+    const real = sender.getStats.bind(sender);
+    window.__realStats = real;
+    sender.getStats = async () => {
+      const report = await real();
+      return {
+        forEach: (fn) =>
+          report.forEach((s) => fn(s.type === 'outbound-rtp' && s.kind === 'video' ? { ...s, frameWidth: 320, frameHeight: 180 } : s)),
+      };
+    };
+  });
+  const heldAs = await waitFor('the share to be held', async () => {
+    const e = await encoding(olivia);
+    return e?.scale === 1.5 ? e : null;
+  }, 20000);
+  if (heldAs.fps !== 30 || heldAs.keeps !== 'maintain-resolution') throw new Error(`a share held at the floor is sent as ${JSON.stringify(heldAs)}`);
+  // The picture at two thirds, not the first smaller one. On a machine that is short (a runner
+  // with two cores) the browser has shrunk the share by itself before it is held, and that
+  // picture, smaller still, is what arrives while the hold takes effect.
+  let arrives = 0;
+  const heldHeight = await waitFor('the picture at two thirds of its size', async () => {
+    arrives = await heightSeen(gus, oliviaId);
+    return Math.abs(arrives - wholeHeight / 1.5) <= 2 ? arrives : null;
+  }).catch(() => {
+    throw new Error(`held at two thirds of ${wholeHeight}, the picture arrives ${arrives} high`);
+  });
+  // Back to what it was, for what follows.
+  await olivia.evaluate(async () => {
+    const voice = window.__schatter.voice;
+    voice.screenVideo.sender.getStats = window.__realStats;
+    voice.floor = { held: false, since: 0, holds: 0, goodSince: null, lowSince: null };
+    await voice.applyScreenEncoding();
+  });
+  const freeAs = await encoding(olivia);
+  if (freeAs.scale !== 1 || freeAs.fps !== 60) throw new Error(`a share let go is sent as ${JSON.stringify(freeAs)}`);
+  // The whole picture comes back where the machine has room for it. Where it has none (a runner
+  // with two cores), the browser goes on sending a smaller one: that is its choice once a share
+  // is let go, and what the floor is there for. Wrong is only a picture that is sent whole and
+  // arrives smaller.
+  let cameBack = `${wholeHeight}`;
+  try {
+    await waitFor('the whole picture to arrive again', async () => (await heightSeen(gus, oliviaId)) === wholeHeight);
+  } catch (e) {
+    const sent = await olivia.evaluate(async () => {
+      let height = 0;
+      (await window.__schatter.voice.screenVideo.sender.getStats()).forEach((s) => {
+        if (s.type === 'outbound-rtp' && s.kind === 'video') height = s.frameHeight ?? 0;
+      });
+      return height;
+    });
+    const seen = await heightSeen(gus, oliviaId);
+    if (!(sent > 0 && sent < wholeHeight)) throw new Error(`${e.message}: ${sent} lines are sent, ${seen} arrive`);
+    cameBack = `${seen}, which is what this machine sends of ${wholeHeight}`;
+  }
+  step(`a game that the browser shrinks too far is held at two thirds of its size and 30 fps (${wholeHeight} → ${heldHeight} → ${cameBack}), giving up frames from then on`);
 
   // The made-up screen has its sound on the left only.
   const sides = await waitFor('the sound of the screen', () =>
@@ -1619,16 +2159,56 @@ try {
   await mei.getByTestId(`screen-watch-${gusId}`).click();
   await playing(mei, gusId);
   const second = await waitFor('the share to change its codec', async () => ((await codecOf(gus)) === 'VP8' ? 'VP8' : null));
-  // Whoever was watching already keeps watching through the change.
-  await olivia.waitForTimeout(1500);
+  // Whoever was watching already keeps watching through the change. The picture stands still
+  // until the first whole one in the new codec is here, and a slow machine (a runner with two
+  // cores) takes longer over that than a second and a half: what counts is that it moves again.
   await playing(olivia, gusId);
-  const moving = await olivia.evaluate(async (testId) => {
-    const video = document.querySelector(`[data-testid="${testId}"] video`);
-    const before = video.currentTime;
-    await new Promise((r) => setTimeout(r, 1000));
-    return video.currentTime - before;
-  }, `screen-tile-${gusId}`);
-  if (moving < 0.5) throw new Error('the earlier viewer lost the picture when the codec changed');
+  const moving = () =>
+    olivia.evaluate(async (testId) => {
+      const video = document.querySelector(`[data-testid="${testId}"] video`);
+      if (!video) return 0;
+      const before = video.currentTime;
+      await new Promise((r) => setTimeout(r, 1000));
+      return video.currentTime - before;
+    }, `screen-tile-${gusId}`);
+  // What a call receives or sends as video, read twice two seconds apart: when a picture stands
+  // still this says whether nothing arrives, nothing is decoded, or no whole picture was sent,
+  // and under which payload type and codec; with what the track was agreed to take.
+  const videoStats = (page, way) =>
+    page.evaluate(async (way) => {
+      const pc = window.__schatter.voice.pc;
+      const read = async () => {
+        const out = [];
+        const report = await pc.getStats();
+        report.forEach((s) => {
+          if (s.type !== `${way}-rtp` || s.kind !== 'video') return;
+          const codec = report.get(s.codecId);
+          const common = { mid: s.mid, ssrc: s.ssrc, pt: codec?.payloadType, codec: codec?.mimeType ?? '?', pli: s.pliCount ?? 0, nack: s.nackCount ?? 0, fir: s.firCount ?? 0 };
+          out.push(
+            way === 'inbound'
+              ? { ...common, packets: s.packetsReceived, lost: s.packetsLost, discarded: s.packetsDiscarded, frames: s.framesReceived, decoded: s.framesDecoded ?? 0, key: s.keyFramesDecoded ?? 0, dropped: s.framesDropped ?? 0, emitted: s.jitterBufferEmittedCount, decoder: s.decoderImplementation, height: s.frameHeight }
+              : { ...common, packets: s.packetsSent, resent: s.retransmittedPacketsSent, encoded: s.framesEncoded ?? 0, key: s.keyFramesEncoded ?? 0, encoder: s.encoderImplementation, height: s.frameHeight },
+          );
+        });
+        return out;
+      };
+      const first = await read();
+      await new Promise((r) => setTimeout(r, 2000));
+      const second = await read();
+      // What each video track of this kind was agreed to carry, from the descriptions.
+      const agreed = pc.getTransceivers()
+        .filter((t) => (way === 'inbound' ? t.receiver : t.sender).track?.kind === 'video' && t.mid !== null)
+        .map((t) => ({
+          mid: t.mid,
+          direction: t.currentDirection,
+          codecs: (way === 'inbound' ? t.receiver : t.sender).getParameters().codecs.map((c) => `${c.payloadType}=${c.mimeType.replace('video/', '')}`).join(' '),
+        }));
+      return JSON.stringify({ first, second, agreed });
+    }, way);
+  await waitFor('the earlier viewer to see the picture move again', async () => (await moving()) >= 0.5).catch(async () => {
+    const [olivias, meis, sends] = await Promise.all([videoStats(olivia, 'inbound'), videoStats(mei, 'inbound'), videoStats(gus, 'outbound')]);
+    throw new Error(`the earlier viewer lost the picture when the codec changed; she receives ${olivias}; the later viewer receives ${meis}; the share sends ${sends}`);
+  });
   await gus.getByTestId('screen-share').click();
   await tile(mei, gusId).waitFor({ state: 'detached' });
   await tile(olivia, gusId).waitFor({ state: 'detached' });
@@ -1733,7 +2313,7 @@ try {
   await messageRow(gus, 'please delete me').waitFor({ state: 'detached' });
   step('a moderator deletes a message; it disappears for its author too');
 
-  await olivia.getByTestId(`member-${gusId}`).click();
+  await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
   await olivia.getByTestId('mod-voice-kick').click();
   await olivia.getByTestId(`voice-user-${gusId}`).waitFor({ state: 'detached' });
   await gus.waitForTimeout(3000); // an automatic rejoin would have happened by now
@@ -1741,12 +2321,12 @@ try {
   if (gusVoice !== 'idle' || (await olivia.getByTestId(`voice-user-${gusId}`).count()) > 0) {
     throw new Error(`disconnected from voice by a moderator, but voice is ${gusVoice}`);
   }
-  await gus.getByTestId('channel-Lounge').click();
+  await gus.getByTestId('channel-Lounge').press('Enter');
   await connected(gus);
   await olivia.getByTestId(`voice-user-${gusId}`).waitFor();
   step('a moderator disconnects someone from voice; they stay out until they join again');
 
-  await olivia.getByTestId(`member-${gusId}`).click();
+  await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
   await olivia.getByTestId('mod-timeout').click();
   await olivia.getByTestId('mod-reason').fill('a short break');
   await olivia.getByTestId('mod-submit').click();
@@ -1791,7 +2371,7 @@ try {
   await olivia.keyboard.press('Escape');
   step('the audit log shows who did what, with verified signatures');
 
-  await olivia.getByTestId(`member-${gusId}`).click();
+  await olivia.getByTestId(`member-${gusId}`).click({ button: 'right' });
   await olivia.getByTestId('mod-kick').click();
   await olivia.getByTestId('mod-reason').fill('enough');
   await olivia.getByTestId('mod-submit').click();
@@ -1923,6 +2503,38 @@ try {
     if (clash) throw new Error(`on a phone: ${clash}`);
     step('on a phone the toolbar sits under the reactions');
 
+    // A person on a phone: a tap opens the card, inside the window, and its last button
+    // stands in for the right click.
+    const inWindow = (what) =>
+      page.getByTestId(what).evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight && box.width > 0;
+      });
+    await page.locator('[data-testid="message"] [data-testid="author"]').last().tap();
+    await page.getByTestId('person-card').waitFor();
+    if (!(await inWindow('person-card'))) throw new Error('on a phone the card of an author does not fit the window');
+    await shot(page, 'card-phone-light');
+    await page.getByTestId('member-menu').tap();
+    await page.getByTestId('person-menu').getByTestId('member-copy-id').waitFor();
+    if (!(await inWindow('person-menu'))) throw new Error('on a phone the menu of a person does not fit the window');
+    if (shots) await page.waitForTimeout(300); // the menu fades in
+    await shot(page, 'card-menu-phone-light');
+    // A tap elsewhere puts both away.
+    await page.getByTestId('channel-title').tap();
+    await page.getByTestId('person-card').waitFor({ state: 'detached' });
+    await page.getByTestId('person-menu').waitFor({ state: 'detached' });
+    // In the drawer of the members too.
+    await page.locator('.members-toggle').tap();
+    await page.locator('[data-testid^="member-"]').first().tap();
+    await page.getByTestId('person-card').waitFor();
+    if (!(await inWindow('person-card'))) throw new Error('on a phone the card of a member does not fit the window');
+    if (shots) await page.waitForTimeout(300); // the card fades in
+    await shot(page, 'card-drawer-phone-light');
+    await page.keyboard.press('Escape');
+    await page.getByTestId('person-card').waitFor({ state: 'detached' });
+    await page.evaluate(() => (window.__schatter.drawer = 'none'));
+    step('on a phone a tap opens the card, its button the menu, and both fit the window');
+
     // The settings on a phone: every tab in view without scrolling sideways, and an
     // explanation opens on a tap and stays inside the window.
     await page.keyboard.press('Escape');
@@ -2028,7 +2640,7 @@ try {
   }, [...tone('Slow.wav', 1).buffer]);
   if (leftLoading.loading !== 'mine:slow') throw new Error(`the sound did not start to load: ${JSON.stringify(leftLoading)}`);
   if (leftLoading.later !== null) throw new Error(`voice was left while a sound loaded, and it still counts as playing: ${JSON.stringify(leftLoading)}`);
-  await olivia.getByTestId('channel-Lounge').click();
+  await olivia.getByTestId('channel-Lounge').press('Enter');
   await connected(olivia);
   await olivia.getByTestId('open-soundboard').waitFor();
   if (await olivia.locator('[data-testid="open-soundboard"].sharing').count()) throw new Error('back in voice, the soundboard shows a sound as playing');
@@ -2073,7 +2685,7 @@ try {
     // Voice waits for a server connection that broke for as long as that connection keeps
     // trying. One that gives up (here: the server is not the one this browser remembers) ends
     // the wait. The socket is closed from inside the page; there is no other way to drop it.
-    await nell.getByTestId('channel-Lounge').click();
+    await nell.getByTestId('channel-Lounge').press('Enter');
     await connected(nell);
     await nell.evaluate(() => {
       const conn = window.__schatter.voice.conn;

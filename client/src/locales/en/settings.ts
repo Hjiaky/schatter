@@ -75,7 +75,7 @@ export default {
     'Turns your microphone up while you are quiet and down while you are loud, so the others hear you at an even level.',
 
   'settings.tones.title': 'Tones',
-  'settings.tones.toggle': 'Tone when someone joins, leaves or shares their screen',
+  'settings.tones.toggle': 'Tone when someone joins, leaves or shares their screen, and when you switch your microphone or the sound off or on',
   'settings.tones.volume': 'Volume of these tones',
   'settings.tones.hint': 'How loud one person is: the slider under their name in the voice channel. The soundboard has its own.',
 
@@ -152,6 +152,7 @@ export default {
   'settings.look.accentHint':
     'Any colour works. The theme decides how light it is; a strong colour that does not exist at that lightness, like a deep red on a dark theme, is moved only as far as writing on it and next to it stays readable.',
   'settings.look.faces': 'People without a picture get a small face that talks, instead of their initials',
+  'settings.look.lessMotion': 'Show less motion: the fire and the faces stand still, and nothing fades',
 
   'settings.language.label': 'Language',
   'settings.language.system': 'System language',
@@ -168,14 +169,24 @@ export default {
 
   'settings.about.version': 'Schatter <mono>{version}</mono>, build <mono>{build}</mono>',
   'settings.about.versionDesktop': 'Schatter <mono>{version}</mono>, build <mono>{build}</mono>, desktop app <mono>{desktop}</mono>',
+  'settings.about.source': 'Schatter is free software under the AGPL, version 3 or later: <source>its source</source> is yours to read, change and pass on.',
   'settings.about.changes': 'What changed',
   'settings.about.changesHint': 'Each version of the desktop app, newest first. The web client gets the same changes when its server is updated.',
   'settings.about.unreleased': 'Not released yet',
   'settings.about.current': 'This version',
+  'settings.about.update': 'Update the app',
+  'settings.about.updateHint': 'The new version comes from {server}. Only take it from a server you trust: the app holds your identity for every server.',
   'settings.about.getApp': 'Get the desktop app',
   'settings.about.appHint':
     'Its own window, a tray icon that shows whether you are muted, and keys for muting that work while a game is in front.',
   'settings.about.download': 'Download version {version}',
   'settings.about.hashTip':
     'A fingerprint of the file. Work it out for the file you downloaded (Linux: sha256sum, Windows: certutil -hashfile FILE SHA256). If it is the same as this one, the file arrived unchanged.',
+
+  // The picture behind the top of one's card.
+  'settings.card.title': 'Card picture',
+  'settings.card.choose': 'Choose a card picture',
+  'settings.card.hint':
+    'PNG, JPEG or GIF. A wide band behind the top of your card, which opens wherever someone points at you. A picture that is not wide is cut to its middle. Without one, your card shows the item you wear, or a picture made from your identity key.',
+  'settings.card.hintSet': 'Your card shows this picture on every server that takes one, in place of an item you wear.',
 } as const;

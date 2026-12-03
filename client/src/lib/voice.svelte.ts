@@ -2,6 +2,7 @@ import type { ScreenSlots, VoiceState } from './protocol';
 import type { ServerConn } from './server.svelte';
 import { MAX_VOLUME, type ScreenHint, type ScreenProfile, type Settings } from './settings.svelte';
 import { formatNumber, t, type Key } from './i18n.svelte';
+import { FLOOR_FPS, FLOOR_SCALE, nextFloor, noFloor } from './floor';
 // The voice detector for the gate (RNNoise as WebAssembly), built into the server like every other file of the client.
 import rnnoiseUrl from '@jitsi/rnnoise-wasm/dist/rnnoise.wasm?url';
 
@@ -341,6 +342,9 @@ export class Voice {
   private screenAccepts: Set<string> | null = null;
   /** The share's sender while it is new, and when it stops being that (`SHARE_SETTLE_MS`). */
   private settling: { sender: RTCRtpSender; until: number } | null = null;
+  /** Whether our share for games is held at a size it fell below (`floor.ts`). */
+  private floor = noFloor();
+  private encodingQueue: Promise<void> = Promise.resolve();
   private statsTimer: ReturnType<typeof setInterval> | null = null;
   private statsBefore: { bytes: number; at: number } | null = null;
   private sharePending = false;
@@ -422,9 +426,11 @@ export class Voice {
 
   setMuted(muted: boolean): void {
     if (!muted && this.deafened) {
+      // Its own tone says that we hear and are heard again.
       this.setDeafened(false);
       this.muted = false;
     } else {
+      if (muted !== this.muted) this.cue(muted ? 'mute' : 'unmute');
       this.muted = muted;
     }
     this.applyGate();
@@ -440,6 +446,7 @@ export class Voice {
       this.muted = this.mutedBeforeDeafen;
     }
     this.deafened = deafened;
+    this.cue(deafened ? 'deafen' : 'undeafen');
     for (const [user, r] of this.remotes) this.applyVolume(user, r);
     this.applyGate();
     this.sendState();
@@ -500,14 +507,17 @@ export class Voice {
     const gen = this.gen;
     this.sharePending = true;
     this.notice = null;
+    // The capture, once the picker gave one. Until it is this.capture, every way out stops it
+    // and the desktop app's share sound (on Linux a virtual device and a sweep every 2 s) that
+    // captureDisplay may have set up for it.
+    let stream: MediaStream | null = null;
     try {
       // The capture prompt has to be opened synchronously inside the click.
-      const [stream, codec] = await Promise.all([this.captureDisplay(), this.pickScreenCodec()]);
-      const video = stream.getVideoTracks()[0];
-      if (gen !== this.gen || !this.pc || this.status !== 'connected' || !video) {
-        stream.getTracks().forEach((t) => t.stop());
-        return;
-      }
+      const capturing = this.captureDisplay().then((s) => (stream = s));
+      const [, codec] = await Promise.all([capturing, this.pickScreenCodec()]);
+      const video = stream!.getVideoTracks()[0];
+      if (gen !== this.gen || !this.pc || this.status !== 'connected' || !video) return;
+      stream = stream!;
       video.contentHint = this.screenProfile.hint;
       const audio = stream.getAudioTracks()[0];
       if (audio) audio.contentHint = 'music';
@@ -526,6 +536,12 @@ export class Voice {
       if (!isCancel(err)) this.notice = t('voice.share.failed');
     } finally {
       this.sharePending = false;
+      const dropped: MediaStream | null = stream;
+      if (dropped && this.capture !== dropped) {
+        dropped.getTracks().forEach((t) => t.stop());
+        // Only when no other share of ours still uses the share sound.
+        if (!this.capture && !this.parked) void window.schatterDesktop?.shareAudio(false);
+      }
     }
   }
 
@@ -555,6 +571,7 @@ export class Voice {
     this.screenVideo = null;
     this.screenAudio = null;
     this.settling = null;
+    this.floor = noFloor();
     if (notify && this.pc) this.conn?.send({ t: 'screen_stop' });
   }
 
@@ -704,25 +721,47 @@ export class Voice {
     // the microphone then runs as the settings say.
     const turn = ++this.inputTurn;
     const wanted = () => gen === this.gen && turn === this.inputTurn;
+    // What this fetch got. Whatever of it is not taken into the call is stopped on every path
+    // (left, overtaken, or a step that threw), or the microphone stays on after the call.
+    let stream: MediaStream | null = null;
+    let mic: Mic | null = null;
     try {
-      const stream = await this.acquire();
-      const mic = wanted() ? await this.buildMic(stream) : null;
-      if (!mic || !wanted()) {
-        stream.getTracks().forEach((t) => t.stop());
-        this.closeMic(mic);
-        return;
-      }
+      stream = await this.acquire();
+      mic = wanted() ? await this.buildMic(stream) : null;
+      if (!mic || !wanted()) return;
       await this.sender?.replaceTrack(mic.out);
-      this.stream.getTracks().forEach((t) => t.stop());
+      // The call ended while the track was being replaced: nothing to take it into.
+      const old = this.stream;
+      if (gen !== this.gen || !old) return;
+      old.getTracks().forEach((t) => t.stop());
       this.closeMic(this.mic);
       this.stream = stream;
       this.mic = mic;
+      this.watchMic(stream);
       this.attachLocalMeter(stream);
       this.applyGate();
       this.syncMonitor();
     } catch (err) {
       // A fetch that was overtaken has nothing to report: the later one speaks for the microphone.
       if (wanted()) this.error = describeMediaError(err);
+    } finally {
+      if (stream && this.stream !== stream) stream.getTracks().forEach((t) => t.stop());
+      if (mic && this.mic !== mic) this.closeMic(mic);
+    }
+  }
+
+  /**
+   * A microphone that goes away during a call (unplugged, taken by the system) ends its track,
+   * and the call would go on sending silence. Fetch it again (the default one, if the chosen
+   * one is gone) and say so.
+   */
+  private watchMic(stream: MediaStream): void {
+    for (const track of stream.getAudioTracks()) {
+      track.addEventListener('ended', () => {
+        if (this.stream !== stream) return;
+        this.notice = t('voice.mic.lost');
+        void this.refreshInput();
+      });
     }
   }
 
@@ -731,15 +770,13 @@ export class Voice {
     if (this.stream || this.active) return;
     this.release(false);
     const gen = this.gen;
+    let stream: MediaStream | null = null;
+    let mic: Mic | null = null;
     try {
       this.ensureContext();
-      const stream = await this.acquire();
-      const mic = gen === this.gen ? await this.buildMic(stream) : null;
-      if (!mic || gen !== this.gen) {
-        stream.getTracks().forEach((t) => t.stop());
-        this.closeMic(mic);
-        return;
-      }
+      stream = await this.acquire();
+      mic = gen === this.gen ? await this.buildMic(stream) : null;
+      if (!mic || gen !== this.gen) return;
       this.stream = stream;
       this.mic = mic;
       this.testing = true;
@@ -748,6 +785,10 @@ export class Voice {
       this.syncMonitor();
     } catch (err) {
       this.error = describeMediaError(err);
+    } finally {
+      // Fetched and not kept (stopped meanwhile, or the mixer failed): let it go.
+      if (stream && this.stream !== stream) stream.getTracks().forEach((t) => t.stop());
+      if (mic && this.mic !== mic) this.closeMic(mic);
     }
   }
 
@@ -904,7 +945,7 @@ export class Voice {
   // From here to `onConnRemoved`: what a server connection tells about voice. The app passes
   // it on (`ConnHooks` in server.svelte.ts), for every server; all but the one of this call is dropped.
   onAnswer(conn: ServerConn, sdp: string): void {
-    if (conn !== this.conn || !this.pc) return;
+    if (conn !== this.conn || !this.pc || !isSdp(sdp)) return;
     const pc = this.pc;
     this.enqueue(async () => {
       await pc.setRemoteDescription({ type: 'answer', sdp: tuneOpus(sdp) });
@@ -920,7 +961,7 @@ export class Voice {
   }
 
   onOffer(conn: ServerConn, sdp: string, screen?: ScreenSlots): void {
-    if (conn !== this.conn || !this.pc) return;
+    if (conn !== this.conn || !this.pc || !isSdp(sdp) || !isSlots(screen)) return;
     const pc = this.pc;
     this.enqueue(async () => {
       // The slots only matter while we hold a capture to put into them.
@@ -1089,14 +1130,16 @@ export class Voice {
     this.announced = false;
     this.answered = false;
 
+    let stream: MediaStream | null = null;
+    let mic: Mic | null = null;
     try {
       this.ensureContext();
-      const stream = await this.acquire();
+      stream = await this.acquire();
       if (gen !== this.gen) {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
-      const mic = await this.buildMic(stream);
+      mic = await this.buildMic(stream);
       if (gen !== this.gen) {
         stream.getTracks().forEach((t) => t.stop());
         this.closeMic(mic);
@@ -1104,6 +1147,7 @@ export class Voice {
       }
       this.stream = stream;
       this.mic = mic;
+      this.watchMic(stream);
       const pc = new RTCPeerConnection({ bundlePolicy: 'max-bundle' });
       this.pc = pc;
       const transceiver = pc.addTransceiver(mic.out, {
@@ -1130,6 +1174,9 @@ export class Voice {
         void this.recover(true, t('voice.err.connectFailed'));
       }, 20000);
     } catch (err) {
+      // A microphone fetched before the mixer failed is not the call's: stop it whatever else.
+      if (stream && this.stream !== stream) stream.getTracks().forEach((t) => t.stop());
+      if (mic && this.mic !== mic) this.closeMic(mic);
       if (gen !== this.gen) return;
       this.release(false);
       this.status = 'failed';
@@ -1277,14 +1324,19 @@ export class Voice {
   private onTrack(e: RTCTrackEvent): void {
     const stream = e.streams[0];
     if (!stream) return;
+    // The server names each stream after its member. Only a member of the server it is (not
+    // anything it makes up), and no more of them than a call can hold: what the server sends
+    // decides how many players and meters are built.
     const owner = screenOwner(stream.id);
     if (owner) {
       // A screen: shown by the stage, never treated as a voice.
+      if (!this.mayHold(this.knownScreens, owner)) return;
       this.knownScreens.set(owner, stream);
       if (this.watching[owner]) this.showScreen(owner);
       return;
     }
     const user = stream.id;
+    if (!this.mayHold(this.remotes, user)) return;
     this.removeRemote(user);
     const el = new Audio();
     el.autoplay = true;
@@ -1298,6 +1350,12 @@ export class Voice {
     e.track.addEventListener('ended', () => {
       if (this.remotes.get(user) === remote) this.removeRemote(user);
     });
+  }
+
+  /** Whether a stream of `user` may be kept in `held`: a member of this server, within the bound. */
+  private mayHold(held: Map<string, unknown>, user: string): boolean {
+    if (!/^[0-9a-f]{64}$/.test(user) || !this.conn?.members[user]) return false;
+    return held.has(user) || held.size < MAX_REMOTES;
   }
 
   private removeRemote(user: string): void {
@@ -1524,10 +1582,14 @@ export class Voice {
         powerEfficientEncoder?: boolean;
       };
       let out: Out | null = null;
+      let estimate: number | null = null;
       const codecs = new Map<string, { mimeType?: string; sdpFmtpLine?: string }>();
       report.forEach((s) => {
         if (s.type === 'outbound-rtp' && s.kind === 'video') out = s as Out;
         else if (s.type === 'codec') codecs.set(s.id, s);
+        else if (s.type === 'candidate-pair' && typeof s.availableOutgoingBitrate === 'number') {
+          estimate = Math.max(estimate ?? 0, s.availableOutgoingBitrate);
+        }
       });
       const o = out as Out | null;
       if (!o || typeof o.bytesSent !== 'number') return;
@@ -1547,13 +1609,39 @@ export class Voice {
         hardware: typeof o.powerEfficientEncoder === 'boolean' ? o.powerEfficientEncoder : null,
         limit: o.qualityLimitationReason === 'cpu' || o.qualityLimitationReason === 'bandwidth' ? o.qualityLimitationReason : null,
       };
+      // A share for games that got too small is held at a size (`floor.ts`). While it is new it
+      // holds its size anyway, and what it sends then says nothing yet.
+      const p = this.screenProfile;
+      if (p.hint !== 'motion') {
+        // Text is never held; a share that becomes a game again starts as a new one would.
+        this.floor = noFloor();
+        return;
+      }
+      if (this.settling?.sender !== sender || Date.now() < this.settling.until) return;
+      const floor = nextFloor(
+        this.floor,
+        { asked: sender.track.getSettings().height ?? 0, sent: o.frameHeight, estimate: estimate as number | null, ceiling: p.maxBitrate },
+        Date.now(),
+      );
+      const changed = floor.held !== this.floor.held;
+      this.floor = floor;
+      if (changed) await this.applyScreenEncoding();
     } catch {
       /* nothing to show this time */
     }
   }
 
-  /** Bitrate, frame rate and what to give up first under pressure. */
-  private async applyScreenEncoding(): Promise<void> {
+  /**
+   * Bitrate, frame rate and what to give up first under pressure. One at a time: a browser
+   * refuses parameters that were read before another change of them went through, and what was
+   * decided here (a share held at the floor, say) would then never reach the encoder.
+   */
+  private applyScreenEncoding(): Promise<void> {
+    this.encodingQueue = this.encodingQueue.then(() => this.setScreenEncoding()).catch(() => {});
+    return this.encodingQueue;
+  }
+
+  private async setScreenEncoding(): Promise<void> {
     const p = this.screenProfile;
     const video = this.capture?.getVideoTracks()[0];
     const sender = this.screenVideo?.sender;
@@ -1572,9 +1660,16 @@ export class Voice {
     try {
       const params = sender.getParameters();
       if (!params.encodings?.length) return;
+      // A share for games that fell below the floor is held there: smaller and with fewer
+      // pictures than asked for, and from then on it gives up pictures, not sharpness.
+      const held = p.hint === 'motion' && this.floor.held;
       params.encodings[0].maxBitrate = p.maxBitrate;
-      params.encodings[0].maxFramerate = p.fps;
-      params.degradationPreference = p.hint === 'detail' || !settled ? 'maintain-resolution' : 'maintain-framerate';
+      params.encodings[0].maxFramerate = held ? Math.min(p.fps, FLOOR_FPS) : p.fps;
+      // Left alone where it was never set: a browser that knows nothing of it is told nothing.
+      if (held || params.encodings[0].scaleResolutionDownBy !== undefined) {
+        params.encodings[0].scaleResolutionDownBy = held ? FLOOR_SCALE : 1;
+      }
+      params.degradationPreference = p.hint === 'detail' || !settled || held ? 'maintain-resolution' : 'maintain-framerate';
       await sender.setParameters(params);
     } catch (err) {
       console.warn('[schatter] could not set screen encoding', err);
@@ -1767,8 +1862,12 @@ export class Voice {
     }, 50);
   }
 
-  /** Short tone for someone joining, leaving, starting to share their screen, or poking us. */
-  cue(kind: 'join' | 'leave' | 'stream' | 'poke', at = 0): void {
+  /**
+   * Short tone for someone joining, leaving, starting to share their screen or poking us, and for
+   * our own microphone and headphones going off (falling) and on again (rising), so that a key
+   * pressed without looking is answered. Heard here only: it is not part of what we send.
+   */
+  cue(kind: 'join' | 'leave' | 'stream' | 'poke' | 'mute' | 'unmute' | 'deafen' | 'undeafen', at = 0): void {
     if (!this.settings.data.sounds) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
@@ -1793,6 +1892,10 @@ export class Voice {
         leave: [600, 400, 0.16],
         stream: [440, 880, 0.26],
         poke: [880, 1175, 0.12],
+        mute: [480, 320, 0.11],
+        unmute: [320, 480, 0.11],
+        deafen: [400, 220, 0.16],
+        undeafen: [220, 400, 0.16],
       }[kind];
       // Not part of any voice or screen level: the tones have their own.
       const peak = Math.max(0.0002, CUE_PEAK * Math.min(1, Math.max(0, this.settings.data.cueVolume)));
@@ -1819,6 +1922,25 @@ const CUE_PEAK = 0.5;
  * labelled `screen-` plus the user id as unpadded base64url (a stream id is
  * limited to 64 characters, which rules out a prefix plus the hex id).
  */
+/** The most voices (and screens) of others a call keeps: the server's MAX_VOICE_MEMBERS (50), and room. */
+const MAX_REMOTES = 64;
+/** The longest description a server's offer or answer may be (the core's MAX_SDP). */
+const MAX_SDP = 512 * 1024;
+
+/** A session description, as far as its type and size go; the browser reads the rest. */
+function isSdp(sdp: unknown): sdp is string {
+  return typeof sdp === 'string' && sdp.length > 0 && sdp.length <= MAX_SDP;
+}
+
+/** The screen slots of an offer: none, or a video mid and maybe an audio mid, each a short string. */
+function isSlots(screen: unknown): screen is ScreenSlots | undefined {
+  if (screen === undefined || screen === null) return true;
+  if (typeof screen !== 'object') return false;
+  const { video, audio } = screen as Record<string, unknown>;
+  const mid = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 32;
+  return mid(video) && (audio === undefined || audio === null || mid(audio));
+}
+
 function screenOwner(streamId: string): string | null {
   if (!streamId.startsWith('screen-')) return null;
   try {

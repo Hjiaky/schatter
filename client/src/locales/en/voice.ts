@@ -1,6 +1,9 @@
 // English, the source language. Keys start with `voice.`.
 export default {
   'voice.stage.label': 'Shared screens',
+  'voice.people.label': 'People in {name}',
+  'voice.people.none': 'Nobody is in {name}.',
+  'voice.people.join': 'Join voice',
 
   'voice.tile.waiting': 'Waiting for the screen',
   'voice.tile.volume': 'Volume of the screen of {name}: {percent} %',
@@ -50,6 +53,7 @@ export default {
   'voice.unsupported.browser': 'This browser does not support voice.',
   'voice.unsupported.secure': 'Voice needs a secure connection. Open this server over HTTPS (or via localhost) to use the microphone.',
 
+  'voice.mic.lost': 'The microphone went away. Voice now uses the one the system has.',
   'voice.share.failed': 'The screen could not be shared.',
   'voice.share.noSound': 'Shared without sound: this system cannot keep the call out of it.',
   'voice.share.detail': '{width} × {height} at {fps} fps, {mbit} Mbit/s, {codec}.',

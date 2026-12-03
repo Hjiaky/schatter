@@ -17,6 +17,9 @@ use crate::error::{Error, Result, brief};
 
 /// The longest head of an answer read: status line and headers.
 const MAX_HEAD: usize = 16 * 1024;
+/// Interim answers (`100 Continue` and the like) skipped before the one
+/// that counts.
+const MAX_INTERIM: usize = 4;
 /// The longest line of a chunked body's sizes.
 const MAX_CHUNK_LINE: usize = 1024;
 
@@ -165,38 +168,53 @@ async fn read_response<S: AsyncRead + Unpin>(
     let net = |e: std::io::Error| Error::Network(brief(&e.to_string(), 200));
     let protocol = |why: &str| Error::Protocol(why.to_owned());
     let mut buf = Vec::with_capacity(4096);
-    let end = loop {
-        if let Some(at) = find(&buf, b"\r\n\r\n") {
-            break at;
+    let mut interim = 0;
+    // An interim answer (1xx) is not the answer: the one that counts
+    // follows it.
+    let (end, status, lines) = loop {
+        let end = loop {
+            if let Some(at) = find(&buf, b"\r\n\r\n") {
+                break at;
+            }
+            if buf.len() > MAX_HEAD {
+                return Err(protocol("an answer's head that does not end"));
+            }
+            let mut chunk = [0u8; 4096];
+            let n = io.read(&mut chunk).await.map_err(net)?;
+            if n == 0 {
+                return Err(protocol("an answer that ends in its head"));
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        };
+        let head = std::str::from_utf8(&buf[..end])
+            .map_err(|_| protocol("an answer's head that is not text"))?;
+        let mut lines = head.split("\r\n");
+        let status_line = lines.next().unwrap_or("");
+        let mut words = status_line.splitn(3, ' ');
+        let version = words.next().unwrap_or("");
+        let status = words
+            .next()
+            .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|s| s.parse::<u16>().ok())
+            .ok_or_else(|| protocol("an answer without a status"))?;
+        if !version.starts_with("HTTP/1.") {
+            return Err(protocol("an answer that is not HTTP/1"));
         }
-        if buf.len() > MAX_HEAD {
-            return Err(protocol("an answer's head that does not end"));
+        if !(100..200).contains(&status) {
+            let lines: Vec<String> = lines.map(str::to_owned).collect();
+            break (end, status, lines);
         }
-        let mut chunk = [0u8; 4096];
-        let n = io.read(&mut chunk).await.map_err(net)?;
-        if n == 0 {
-            return Err(protocol("an answer that ends in its head"));
+        interim += 1;
+        if interim > MAX_INTERIM {
+            return Err(protocol("an answer that never comes"));
         }
-        buf.extend_from_slice(&chunk[..n]);
+        buf.drain(..end + 4);
     };
-    let head = std::str::from_utf8(&buf[..end])
-        .map_err(|_| protocol("an answer's head that is not text"))?;
-    let mut lines = head.split("\r\n");
-    let status_line = lines.next().unwrap_or("");
-    let mut words = status_line.splitn(3, ' ');
-    let version = words.next().unwrap_or("");
-    let status = words
-        .next()
-        .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
-        .and_then(|s| s.parse::<u16>().ok())
-        .ok_or_else(|| protocol("an answer without a status"))?;
-    if !version.starts_with("HTTP/1.") {
-        return Err(protocol("an answer that is not HTTP/1"));
-    }
     let mut length: Option<usize> = None;
     let mut chunked = false;
+    let mut encoded = false;
     let mut content_type = None;
-    for line in lines {
+    for line in &lines {
         let Some((name, value)) = line.split_once(':') else {
             return Err(protocol("a header that is not one"));
         };
@@ -212,6 +230,12 @@ async fn read_response<S: AsyncRead + Unpin>(
                 length = Some(n);
             }
             "transfer-encoding" => {
+                // Said twice, or with a length too, two readers could read
+                // two different bodies: what is said is said once.
+                if encoded {
+                    return Err(protocol("two transfer encodings"));
+                }
+                encoded = true;
                 chunked = value
                     .to_ascii_lowercase()
                     .split(',')
@@ -229,9 +253,12 @@ async fn read_response<S: AsyncRead + Unpin>(
             _ => {}
         }
     }
+    if encoded && length.is_some() {
+        return Err(protocol("a length and a transfer encoding"));
+    }
     let mut rest = buf.split_off(end + 4);
     let too_large = || protocol("a body larger than was asked for");
-    let body = if no_body || status == 204 || status == 304 || (100..200).contains(&status) {
+    let body = if no_body || status == 204 || status == 304 {
         Vec::new()
     } else if chunked {
         read_chunked(io, rest, max_body).await?
@@ -320,14 +347,20 @@ async fn read_chunked<S: AsyncRead + Unpin>(
         if body.len().saturating_add(size) > max_body {
             return Err(protocol("a body larger than was asked for"));
         }
-        if !fill(io, &mut pending, size + 2).await.map_err(net)? {
+        // The chunk and the line break after it. No number a server
+        // names is added to without looking: a limit near the largest
+        // number there is would let this one run over.
+        let Some(with_end) = size.checked_add(2) else {
+            return Err(protocol("a body larger than was asked for"));
+        };
+        if !fill(io, &mut pending, with_end).await.map_err(net)? {
             return Err(protocol("a body shorter than it said"));
         }
         body.extend_from_slice(&pending[..size]);
-        if &pending[size..size + 2] != b"\r\n" {
+        if &pending[size..with_end] != b"\r\n" {
             return Err(protocol("a chunk that does not end"));
         }
-        pending.drain(..size + 2);
+        pending.drain(..with_end);
     }
 }
 
@@ -394,6 +427,39 @@ mod tests {
         }
         let endless = vec![b'a'; MAX_HEAD * 2];
         assert!(answer(&endless, 10).await.is_err());
+    }
+
+    // fix-06: headers said twice, interim answers
+    #[tokio::test]
+    async fn a_body_is_framed_one_way_only() {
+        for raw in [
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: identity\r\n\r\n3\r\nabc\r\n0\r\n\r\n"[..],
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\nabc",
+        ] {
+            assert!(
+                answer(raw, 100).await.is_err(),
+                "{}",
+                String::from_utf8_lossy(raw)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_interim_answer_is_not_the_answer() {
+        let r = answer(
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc",
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!((r.status, &r.body[..]), (200, &b"abc"[..]));
+        // Only so many: a server that only ever continues does not answer.
+        let mut endless = b"HTTP/1.1 100 Continue\r\n\r\n".repeat(MAX_INTERIM + 1);
+        endless.extend_from_slice(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        assert!(answer(&endless, 10).await.is_err());
+        // An interim answer alone is no answer.
+        assert!(answer(b"HTTP/1.1 100 Continue\r\n\r\n", 10).await.is_err());
     }
 
     #[test]

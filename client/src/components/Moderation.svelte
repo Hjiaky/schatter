@@ -54,6 +54,7 @@
     owner: 'dialogs.audit.roleOwner',
     admin: 'dialogs.audit.roleAdmin',
     mod: 'dialogs.audit.roleMod',
+    regular: 'dialogs.audit.roleRegular',
     member: 'dialogs.audit.roleMember',
   };
 
@@ -181,6 +182,16 @@
         return t('dialogs.audit.serverChange');
       case 'tables':
         return a.on ? t('dialogs.audit.tablesOn') : t('dialogs.audit.tablesOff');
+      case 'cases': {
+        if (a.on === true && !given(a.group)) return t('dialogs.audit.casesOn');
+        if (a.on === false && !given(a.group)) return t('dialogs.audit.casesOff');
+        if (given(a.on) || !given(a.group)) return t('dialogs.audit.casesChange');
+        if (a.group === '') return t('dialogs.audit.casesGroupNone');
+        const group = groupOf(a.group);
+        return group === null ? t('dialogs.audit.casesGroupGone') : t('dialogs.audit.casesGroup', { group });
+      }
+      case 'case_gift':
+        return t('dialogs.audit.caseGift', { name: who, n: String(Number(a.n) || 0) });
       case 'file_move':
         return t('dialogs.audit.fileMove', {
           from: String(a.from),

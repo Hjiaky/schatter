@@ -66,7 +66,7 @@ fn two_monitors_and_twice_the_scale() {
         else {
             unreachable!()
         };
-        capturer.aim(&monitor.key(), false);
+        capturer.aim(&monitor.key(), false).unwrap();
         let picture = capturer.grab().unwrap();
         println!(
             "{} at x={x}: {}x{}",

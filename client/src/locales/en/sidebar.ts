@@ -15,6 +15,7 @@ export default {
   'sidebar.confirm.deleteTitle': 'Delete {name}?',
   'sidebar.confirm.deleteTextBody': 'The channel and all of its messages are removed for everyone.',
   'sidebar.confirm.deleteVoiceBody': 'Everyone in the channel is disconnected.',
+  'sidebar.confirm.deleteVoiceTextBody': 'Everyone in the channel is disconnected, and all of its messages are removed for everyone.',
   'sidebar.confirm.leaveTitle': 'Leave {name}?',
   'sidebar.confirm.leaveBody': 'You stop being a member and need an invite to come back. Your messages stay, with your name.',
   'sidebar.confirm.leave': 'Leave',
@@ -24,7 +25,11 @@ export default {
   // Sections and channels.
   'sidebar.section.directMessages': 'Direct messages',
   'sidebar.section.archived': 'Archived',
-  'sidebar.dm.none': "No direct messages yet. Open one from a member's menu.",
+  'sidebar.dm.none': 'No direct messages yet. Start one with the plus above.',
+  'sidebar.dm.new': 'New direct message',
+  'sidebar.dm.search': 'Find a member',
+  'sidebar.dm.nobody': 'Nobody found.',
+  'sidebar.channel.joinHint': 'Click opens the chat, double-click joins',
   'sidebar.dm.pick': 'Pick a conversation on the left.',
   'sidebar.section.archivedDms': 'Archived direct messages',
   'sidebar.dm.archive': 'Archive the conversation with {name}',
@@ -37,6 +42,7 @@ export default {
   'sidebar.section.voiceChannels': 'Voice channels',
   'sidebar.channel.newText': 'New text channel',
   'sidebar.channel.newVoice': 'New voice channel',
+  'sidebar.channel.chat': 'Messages of {name}',
   'sidebar.channel.files': 'Files of {name}',
   'sidebar.channel.settings': 'Settings of {name}',
   'sidebar.channel.delete': 'Delete {name}',
@@ -49,7 +55,6 @@ export default {
   'sidebar.banner.hide': 'Hide the server picture',
 
   // People in a voice channel.
-  'sidebar.occupant.adjustVolume': 'Adjust volume',
   'sidebar.occupant.mutedByModerator': 'Muted by a moderator',
   'sidebar.occupant.listenOnly': 'May not speak here',
   'sidebar.occupant.deafened': 'Deafened',
@@ -112,8 +117,18 @@ export default {
 
   // The app's own notices, at the top of the window.
   'sidebar.app.desktopNotice': 'Version {version} of the app is available from {server}. <link>Download</link>',
+  'sidebar.app.updateOffer': 'Version {version} of the app is available from {server}.',
+  'sidebar.app.update': 'Update',
+  'sidebar.app.updateLoading': 'Loading version {version} from {server}: {part} %',
+  'sidebar.app.updateLoaded': 'Version {version} is loaded. Restart the app now to install it? A call you are in ends.',
+  'sidebar.app.restart': 'Restart now',
+  'sidebar.app.updateFailed': 'Version {version} from {server} could not be installed. <link>Download it yourself</link>',
   'sidebar.app.updateReady': 'A new version of Schatter is ready on this server.',
   'sidebar.app.reload': 'Reload',
   'sidebar.app.later': 'Later',
   'sidebar.app.closePanel': 'Close panel',
+
+  'sidebar.user.collection': 'Your collection',
+  'sidebar.user.collectionWaiting_one': 'Your collection: {count} case to open',
+  'sidebar.user.collectionWaiting_other': 'Your collection: {count} cases to open',
 } as const;

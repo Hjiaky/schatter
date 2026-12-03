@@ -1,6 +1,9 @@
 //! The core against a real server: logging in, writing, and every kind of
 //! frame the server answers with.
 
+// Tests may end on what they did not expect; the code they test may not.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 mod common;
 
 use common::{channel, join, start, start_with, wait, with_owner};
@@ -896,4 +899,44 @@ async fn games_are_played_at_a_table_until_tables_are_switched_off() {
     })
     .await;
     assert_eq!(refused, "tables_off");
+}
+
+// fix-06: TLS 1.3 only (R09-8). Every Schatter server speaks only 1.3; an
+// answer in 1.2, with a certificate the client trusts, is still refused.
+#[tokio::test]
+async fn tls_older_than_1_3_is_refused() {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+    // The server only makes the certificate; another speaks 1.2 with it.
+    let made = start_with(&["--open", "--tls-self-signed"]).await;
+    let pem = std::fs::read_to_string(made.dir.join("tls/cert.pem")).unwrap();
+    let der = pem_to_der(&pem);
+    let chain = vec![CertificateDer::from(der.clone())];
+    let key = PrivateKeyDer::from_pem_file(made.dir.join("tls/key.pem")).unwrap();
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS12])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(chain, key)
+        .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (done, agreed) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let _ = done.send(acceptor.accept(tcp).await.is_ok());
+    });
+
+    let olivia = Identity::generate("Olivia").unwrap();
+    let mut options = Options::new(&format!("https://localhost:{port}"));
+    options.extra_roots = vec![der];
+    let refused = Session::connect(&olivia, &options).await;
+    assert!(
+        matches!(&refused, Err(Error::Network(why)) if why.contains("TLS")),
+        "{refused:?}"
+    );
+    assert!(!agreed.await.unwrap(), "a TLS 1.2 connection came up");
 }

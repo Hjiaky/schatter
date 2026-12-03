@@ -78,7 +78,7 @@ const de: Record<keyof typeof en, string> = {
     'Dreht dein Mikrofon auf, wenn du leise bist, und herunter, wenn du laut bist, damit die anderen dich gleichmäßig laut hören.',
 
   'settings.tones.title': 'Töne',
-  'settings.tones.toggle': 'Ton, wenn jemand beitritt, geht oder seinen Bildschirm teilt',
+  'settings.tones.toggle': 'Ton, wenn jemand beitritt, geht oder seinen Bildschirm teilt, und wenn du dein Mikrofon oder den Ton aus- oder einschaltest',
   'settings.tones.volume': 'Lautstärke dieser Töne',
   'settings.tones.hint':
     'Wie laut eine Person ist: der Regler unter ihrem Namen im Sprachkanal. Das Soundboard hat einen eigenen.',
@@ -157,6 +157,7 @@ const de: Record<keyof typeof en, string> = {
   'settings.look.accentHint':
     'Jede Farbe geht. Das Design bestimmt, wie hell sie ist; eine kräftige Farbe, die es in dieser Helligkeit nicht gibt, etwa ein tiefes Rot in einem dunklen Design, wird nur so weit verschoben, dass Schrift auf ihr und neben ihr lesbar bleibt.',
   'settings.look.faces': 'Personen ohne Bild bekommen ein kleines, sprechendes Gesicht statt ihrer Initialen',
+  'settings.look.lessMotion': 'Weniger Bewegung zeigen: Feuer und Gesichter stehen still, nichts blendet ein oder aus',
 
   'settings.language.label': 'Sprache',
   'settings.language.system': 'Systemsprache',
@@ -174,16 +175,26 @@ const de: Record<keyof typeof en, string> = {
   'settings.about.version': 'Schatter <mono>{version}</mono>, Build <mono>{build}</mono>',
   'settings.about.versionDesktop':
     'Schatter <mono>{version}</mono>, Build <mono>{build}</mono>, Desktop-App <mono>{desktop}</mono>',
+  'settings.about.source': 'Schatter ist freie Software unter der AGPL, Version 3 oder später: <source>Der Quelltext</source> steht dir offen, zum Lesen, Ändern und Weitergeben.',
   'settings.about.changes': 'Was sich geändert hat',
   'settings.about.changesHint': 'Jede Version der Desktop-App, die neueste zuerst. Der Web-Client bekommt dieselben Änderungen, sobald sein Server aktualisiert wird.',
   'settings.about.unreleased': 'Noch nicht veröffentlicht',
   'settings.about.current': 'Diese Version',
+  'settings.about.update': 'App aktualisieren',
+  'settings.about.updateHint': 'Die neue Version kommt von {server}. Nimm sie nur von einem Server, dem du vertraust: Die App hält deine Identität für jeden Server.',
   'settings.about.getApp': 'Desktop-App holen',
   'settings.about.appHint':
     'Ein eigenes Fenster, ein Symbol im Infobereich, das zeigt, ob du stumm bist, und Tasten zum Stummschalten, die auch bei einem Spiel im Vordergrund wirken.',
   'settings.about.download': 'Version {version} herunterladen',
   'settings.about.hashTip':
     'Ein Fingerabdruck der Datei. Berechne ihn für die heruntergeladene Datei (Linux: sha256sum, Windows: certutil -hashfile FILE SHA256). Ist er derselbe wie dieser hier, ist die Datei unverändert angekommen.',
+
+  // Das Bild hinter dem Kopf der eigenen Karte.
+  'settings.card.title': 'Kartenbild',
+  'settings.card.choose': 'Kartenbild wählen',
+  'settings.card.hint':
+    'PNG, JPEG oder GIF. Ein breites Band hinter dem Kopf deiner Karte, die sich überall öffnet, wo jemand auf dich zeigt. Ein Bild, das nicht breit ist, wird auf seine Mitte zugeschnitten. Ohne Bild zeigt deine Karte das Stück, das du trägst, oder ein Bild aus deinem Identitätsschlüssel.',
+  'settings.card.hintSet': 'Deine Karte zeigt dieses Bild auf jedem Server, der eines annimmt, anstelle eines Stücks, das du trägst.',
 };
 
 export default de;

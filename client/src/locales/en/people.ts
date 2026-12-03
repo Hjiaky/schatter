@@ -2,10 +2,12 @@
 export default {
   'people.group.online': 'Online',
   'people.group.offline': 'Offline',
+  'people.group.guests': 'Guests',
   'people.role.owner': 'owner',
   'people.role.admin': 'admin',
   'people.role.mod': 'moderator',
-  'people.role.member': 'member',
+  'people.role.member': 'guest',
+  'people.role.regular': 'member',
   'people.timedOut': 'timed out',
   'people.nameYou': '{name} (you)',
   'people.connectedFor': 'Connected for',
@@ -13,7 +15,6 @@ export default {
   'people.activeNow': 'active now',
   'people.connected': 'Connected',
   'people.notConnected': 'no',
-  'people.details': 'Details',
   'people.memberSince': 'Member since',
   'people.devices': 'Devices',
   'people.inVoiceFor': 'In voice for',
@@ -32,6 +33,8 @@ export default {
   'people.removeAdmin': 'Remove admin',
   'people.makeMod': 'Make moderator',
   'people.removeMod': 'Remove moderator',
+  'people.makeRegular': 'Make member',
+  'people.removeRegular': 'Remove member',
   'people.groups': 'Groups',
   'people.voiceMute': 'Mute in voice',
   'people.voiceUnmute': 'Allow to speak again',
@@ -40,6 +43,20 @@ export default {
   'people.timeOut': 'Time out…',
   'people.kick': 'Kick from server…',
   'people.ban': 'Ban…',
+
+  'people.connection': 'Connection details',
+  'people.card.label': 'Card of {name}',
+  'people.more': 'More about {name}',
+  'people.showCard': 'Show card',
+  'people.editProfile': 'Edit profile',
+  'people.status.online': 'Online',
+  'people.status.idle': 'Idle for {time}',
+  'people.status.notConnected': 'Not connected',
+  'people.status.gone': 'No longer a member',
+  'people.status.voice': 'In a voice channel',
+  'people.status.inVoice': 'In {channel}',
+  'people.status.speaking': 'In {channel}, speaking',
+  'people.status.sharing': 'In {channel}, sharing a screen',
 
   'people.poke': 'Poke',
   'people.poke.placeholder': 'Say why (optional)',
@@ -82,4 +99,11 @@ export default {
 
   'people.viewers.watching': 'Watching: {names}',
   'people.viewers.none': 'Nobody is watching',
+
+  // Cases.
+  'people.collection': 'Collection',
+  'people.giveCases': 'Give cases…',
+
+  // Two who bear one name.
+  'people.sameName': 'Someone else here has the same name. This is the start of this person’s key.',
 } as const;

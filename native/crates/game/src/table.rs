@@ -58,6 +58,19 @@ pub trait Link: Send + 'static {
 pub struct Inlet(SyncSender<Cmd>);
 
 impl Inlet {
+    /// Whether the game thread is gone.
+    pub fn closed(&self) -> bool {
+        matches!(
+            self.0.try_send(Cmd::Input(Input {
+                kind: 0,
+                x: 0,
+                y: 0,
+                key: 0
+            })),
+            Err(TrySendError::Disconnected(_))
+        )
+    }
+
     /// `from` as the relay says. False when the message was not taken (too
     /// long, or the game's queue is full or gone): a full queue shows up
     /// later as a gap in the sender's numbers, and the game stops.
@@ -236,15 +249,7 @@ impl GameHandle {
 
     /// Whether the thread is still there.
     pub fn running(&self) -> bool {
-        !matches!(
-            self.inlet.0.try_send(Cmd::Input(Input {
-                kind: 0,
-                x: 0,
-                y: 0,
-                key: 0
-            })),
-            Err(TrySendError::Disconnected(_))
-        )
+        !self.inlet.closed()
     }
 }
 
@@ -254,18 +259,24 @@ impl Drop for GameHandle {
     }
 }
 
-/// Plays a game at one window: two seats, each with an identity made for
-/// this game only, both on this thread, wired together by a loopback.
-pub fn hot_seat(wasm: Arc<[u8]>) -> Result<GameHandle, String> {
-    let a = Identity::generate("Player 1").map_err(|e| e.to_string())?;
-    let b = Identity::generate("Player 2").map_err(|e| e.to_string())?;
-    let table = hex::encode(Sha256::digest(a.id().as_bytes()))[..24].to_owned();
+/// Plays a game at one window: `seats` seats (2 to 16), each with an
+/// identity made for this game only, all on this thread, wired together by
+/// a loopback.
+pub fn hot_seat(wasm: Arc<[u8]>, seats: usize) -> Result<GameHandle, String> {
+    let mut locals = Vec::new();
+    for seat in 0..seats.clamp(2, 16) {
+        let identity =
+            Identity::generate(&format!("Player {}", seat + 1)).map_err(|e| e.to_string())?;
+        locals.push((seat as u32, identity));
+    }
+    let first = locals.first().map_or("", |(_, i)| i.id());
+    let table = hex::encode(Sha256::digest(first.as_bytes()))[..24].to_owned();
     let setup = Setup {
         wasm,
         server: "hot-seat".into(),
         table,
-        seats: vec![a.id().to_owned(), b.id().to_owned()],
-        locals: vec![(0, a), (1, b)],
+        seats: locals.iter().map(|(_, i)| i.id().to_owned()).collect(),
+        locals,
     };
     let hub = Loopback::new();
     let handle = GameHandle::spawn(setup, |_| Box::new(hub.link()));
@@ -364,10 +375,17 @@ impl Thread {
         };
         for (seat, identity) in starts {
             match Game::start(&self.setup.wasm, seats as u32, seat) {
-                Ok(game) => players.push(Seat {
+                Ok(mut game) => players.push(Seat {
+                    // Closed, the game ends inside the call it is in, if
+                    // that calls the host, and is called no more: the
+                    // thread does not outlive the window's game by more
+                    // than a call.
+                    game: {
+                        game.halt_on(self.stop.clone());
+                        game
+                    },
                     seat,
                     identity,
-                    game,
                     sent: 0,
                     flags: 0,
                     shapes: None,
@@ -414,12 +432,23 @@ impl Thread {
             cmds.extend(self.rx.try_iter().take(QUEUE));
             let mut stopped: Option<String> = None;
             for cmd in cmds {
+                if self.stop.load(Ordering::Relaxed) {
+                    return;
+                }
                 match cmd {
                     Cmd::Frame => {
                         asked = true;
                         asked_at = Some(Instant::now());
                     }
                     Cmd::Input(input) if input.kind == 0 => {}
+                    Cmd::Input(input) if input.kind == crate::input::LANGUAGE => {
+                        // Every seat at this window reads the same language.
+                        for (at, p) in players.iter_mut().enumerate() {
+                            let out = p.game.input(input.kind, 0, 0, input.key);
+                            p.dirty = true;
+                            self.took(p, out, &context, &mut finished, at == 0);
+                        }
+                    }
                     Cmd::Input(input) => {
                         // At one window, input goes to the seat whose turn
                         // it is; otherwise to the one shown.
@@ -490,6 +519,9 @@ impl Thread {
                         *newest = Some(Arc::new(picture));
                     }
                 }
+            }
+            if self.stop.load(Ordering::Relaxed) {
+                return;
             }
             if let Some(dead) = players.iter().find_map(|p| p.game.dead()) {
                 stopped.get_or_insert_with(|| dead.to_owned());

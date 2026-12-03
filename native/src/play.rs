@@ -18,10 +18,12 @@ use crate::ui::theme::{rgba, text_of};
 /// Where a game is played.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// Two players at this window.
-    HotSeat,
+    /// So many players at this window.
+    HotSeat { game: &'static str, players: u32 },
     /// At a table on a server, with the people there.
     Table {
+        /// The game's id (`GAMES`).
+        game: &'static str,
         server: crate::net::Key,
         table: String,
         /// This client's seat; `None` for someone who watches.
@@ -92,9 +94,24 @@ pub struct Looked {
 }
 
 impl Play {
-    pub fn hot_seat() -> Result<Self, String> {
-        let handle = schatter_game::hot_seat(Arc::from(schatter_game::POOL))?;
-        Ok(Self::new(Kind::HotSeat, handle))
+    /// `game` for `players` at this window.
+    pub fn hot_seat(game: &'static GameInfo, players: u32) -> Result<Self, String> {
+        let players = game.seats(players);
+        let handle = schatter_game::hot_seat(Arc::from(game.wasm), players as usize)?;
+        Ok(Self::new(
+            Kind::HotSeat {
+                game: game.id,
+                players,
+            },
+            handle,
+        ))
+    }
+
+    /// The id of the game played (`GAMES`).
+    pub fn game(&self) -> &'static str {
+        match &self.kind {
+            Kind::HotSeat { game, .. } | Kind::Table { game, .. } => game,
+        }
     }
 
     pub fn new(kind: Kind, handle: GameHandle) -> Self {
@@ -112,7 +129,7 @@ impl Play {
     pub fn table(&self) -> Option<&str> {
         match &self.kind {
             Kind::Table { table, .. } => Some(table),
-            Kind::HotSeat => None,
+            Kind::HotSeat { .. } => None,
         }
     }
 
@@ -120,7 +137,7 @@ impl Play {
     pub fn server(&self) -> Option<&str> {
         match &self.kind {
             Kind::Table { server, .. } => Some(server),
-            Kind::HotSeat => None,
+            Kind::HotSeat { .. } => None,
         }
     }
 
@@ -210,6 +227,27 @@ impl Play {
         }
     }
 
+    /// A key let go of: a game that goes by how long one is held is told.
+    pub fn key_up(&self, key: i32) {
+        self.handle.input(Input {
+            kind: input::KEY_UP,
+            x: 0,
+            y: 0,
+            key,
+        });
+    }
+
+    /// The window's language, for a game with words of its own: 0 for
+    /// English, 1 for German.
+    pub fn language(&self, language: i32) {
+        self.handle.input(Input {
+            kind: input::LANGUAGE,
+            x: 0,
+            y: 0,
+            key: language,
+        });
+    }
+
     pub fn key(&self, key: i32) {
         self.handle.input(Input {
             kind: input::KEY,
@@ -220,10 +258,56 @@ impl Play {
     }
 }
 
-/// The one game there is, as an invitation names it.
-pub const POOL_NAME: &str = "Pool";
-/// Seats at a game of pool.
-pub const POOL_SEATS: u32 = 2;
+/// A game this program ships: a module built from `games/<id>`, named in
+/// invitations by `name` and by the SHA-256 of its bytes. A new game is a
+/// line in `GAMES`, its module in `crates/game/modules` and its words in
+/// the locales (`games.name.<id>` and the keys beside it).
+pub struct GameInfo {
+    pub id: &'static str,
+    /// As an invitation names it.
+    pub name: &'static str,
+    pub wasm: &'static [u8],
+    sha256: &'static str,
+    /// How many may play: an invitation says how many will.
+    pub min: u32,
+    pub max: u32,
+}
+
+pub static GAMES: [GameInfo; 2] = [
+    GameInfo {
+        id: "pool",
+        name: "Pool",
+        wasm: schatter_game::POOL,
+        sha256: schatter_game::POOL_SHA256,
+        min: 2,
+        max: 2,
+    },
+    GameInfo {
+        id: "schrottdrift",
+        name: "Schrottdrift",
+        wasm: schatter_game::SCHROTTDRIFT,
+        sha256: schatter_game::SCHROTTDRIFT_SHA256,
+        min: 2,
+        max: 8,
+    },
+];
+
+impl GameInfo {
+    /// The SHA-256 of its module, hex.
+    pub fn hash(&self) -> &'static str {
+        self.sha256.trim()
+    }
+
+    /// `n` players, held to how many the game takes.
+    pub fn seats(&self, n: u32) -> u32 {
+        n.clamp(self.min, self.max)
+    }
+}
+
+/// The game with this id, if this program has it.
+pub fn game(id: &str) -> Option<&'static GameInfo> {
+    GAMES.iter().find(|g| g.id == id)
+}
 
 /// An invitation to a game: what `meta.game` of a message says.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -243,15 +327,16 @@ struct Meta {
 }
 
 impl Invitation {
-    /// An invitation to pool, as this client plays it, at `table`.
-    pub fn pool(table: &str, channel: &str) -> Self {
+    /// An invitation to `game` for `seats` players, as this client plays
+    /// it, at `table`.
+    pub fn to(game: &GameInfo, seats: u32, table: &str, channel: &str) -> Self {
         Self {
             v: 1,
-            name: POOL_NAME.into(),
-            wasm: schatter_game::POOL_SHA256.trim().into(),
+            name: game.name.into(),
+            wasm: game.hash().into(),
             table: table.into(),
             channel: channel.into(),
-            seats: POOL_SEATS,
+            seats: game.seats(seats),
         }
     }
 
@@ -263,8 +348,8 @@ impl Invitation {
     /// The text of that message, for clients without games.
     pub fn text(&self, from: &str) -> String {
         format!(
-            "{from} invites you to a game of pool ({} players). Join it from Schatter, on the web or the desktop program.",
-            self.seats
+            "{from} invites you to a game of {} ({} players). Join it from Schatter, on the web or the desktop program.",
+            self.name, self.seats
         )
     }
 
@@ -291,9 +376,19 @@ impl Invitation {
         sound.then_some(game)
     }
 
-    /// Whether this client has the game the invitation is for.
-    pub fn playable(&self) -> bool {
-        self.name == POOL_NAME && self.wasm == schatter_game::POOL_SHA256.trim()
+    /// The invitation a message in `channel` carries. One for a table in
+    /// another channel is none: whoever took it up would sit down somewhere
+    /// other than where it was offered, among whoever can see that channel.
+    pub fn read_in(meta: &str, channel: &str) -> Option<Self> {
+        Self::read(meta).filter(|i| i.channel == channel)
+    }
+
+    /// The game of this program the invitation is for, if it has it: the
+    /// name, the module's hash, and a number of players the game takes.
+    pub fn playable(&self) -> Option<&'static GameInfo> {
+        GAMES.iter().find(|g| {
+            g.name == self.name && g.hash() == self.wasm && (g.min..=g.max).contains(&self.seats)
+        })
     }
 }
 
@@ -627,12 +722,36 @@ mod tests {
     fn an_invitation_says_what_it_says_and_nothing_else() {
         let id = new_table_id().unwrap();
         assert!(schatter_proto::valid_id(&id));
-        let invitation = Invitation::pool(&id, "c0ffee");
+        let invitation = Invitation::to(&GAMES[0], 2, &id, "c0ffee");
         let meta = invitation.meta();
         assert!(!meta.contains('\n'));
         assert_eq!(Invitation::read(&meta), Some(invitation.clone()));
-        assert!(invitation.playable());
-        assert!(invitation.text("Mo").starts_with("Mo invites you"));
+        assert_eq!(invitation.playable().map(|g| g.id), Some("pool"));
+        assert!(
+            invitation
+                .text("Mo")
+                .starts_with("Mo invites you to a game of Pool (2 players)")
+        );
+        // Every game this program ships is one it can be invited to, by
+        // as many as the game takes and no more.
+        for game in &GAMES {
+            assert_eq!(game.hash().len(), 64);
+            for (asked, seats) in [(0, game.min), (game.max, game.max), (99, game.max)] {
+                let i = Invitation::to(game, asked, &id, "c0ffee");
+                assert_eq!(i.seats, seats);
+                assert_eq!(
+                    Invitation::read(&i.meta())
+                        .and_then(|i| i.playable())
+                        .map(|g| g.id),
+                    Some(game.id)
+                );
+            }
+            let mut many = Invitation::to(game, game.max, &id, "c0ffee");
+            many.seats = game.max + 1;
+            assert!(many.playable().is_none(), "{}", game.id);
+            assert_eq!(super::game(game.id).map(|g| g.name), Some(game.name));
+        }
+        assert!(game("chess").is_none());
 
         // What does not read as an invitation is none.
         for bad in [
@@ -659,6 +778,21 @@ mod tests {
         assert_eq!(with(&|i| i.seats = 17), None);
         // Another version of pool reads, and is not playable here.
         let other = with(&|i| i.wasm = "0".repeat(64)).unwrap();
-        assert!(!other.playable());
+        assert!(other.playable().is_none());
+    }
+
+    // fix-12: games. An invitation is offered only in the channel it is
+    // for (R14-6).
+    #[test]
+    fn an_invitation_is_one_only_in_its_own_channel() {
+        let id = new_table_id().unwrap();
+        let meta = Invitation::to(&GAMES[0], 2, &id, "c0ffee").meta();
+        assert_eq!(
+            Invitation::read_in(&meta, "c0ffee").map(|i| i.table),
+            Some(id)
+        );
+        assert_eq!(Invitation::read_in(&meta, "beef"), None);
+        assert_eq!(Invitation::read_in(&meta, ""), None);
+        assert_eq!(Invitation::read_in("{}", "c0ffee"), None);
     }
 }

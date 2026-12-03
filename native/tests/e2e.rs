@@ -1432,7 +1432,7 @@ async fn pool_at_a_table(app: &mut App, bot: &mut Bot, olivia: &Identity, mo: &s
     bot.session
         .say(
             general,
-            "Olivia invites you to a game of pool (2 players).",
+            "Olivia invites you to a game of Pool (2 players).",
             Some(&meta),
         )
         .await
