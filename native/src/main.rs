@@ -192,16 +192,15 @@ fn main() {
     // Clear glass shows what is behind the window, where the desktop hands
     // it over. A window has to be made for that, and is only for that
     // theme: every other one gets the window it always had.
-    let backdrop = ui::theme::backdrop_for(&store.prefs().theme, true);
+    // Blurring it is asked of the desktop later, once it has said that it
+    // can (`ui::view`).
     let mut app = rune::App::new(spec);
-    if backdrop.is_active() {
-        app = app
-            .window_options(rune::WindowOptions {
-                transparent: true,
-                min_size: Some((720.0, 480.0)),
-                ..Default::default()
-            })
-            .window_backdrop(backdrop);
+    if ui::theme::backdrop_for(&store.prefs().theme, true).is_active() && icon::see_through() {
+        app = app.window_options(rune::WindowOptions {
+            transparent: true,
+            min_size: Some((720.0, 480.0)),
+            ..Default::default()
+        });
     }
     let app = app
         // Draws what Rune would, and what two themes are made of: liquid

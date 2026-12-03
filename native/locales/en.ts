@@ -7,7 +7,7 @@ export default {
   'native.theme.glass': 'Glass',
   'native.theme.glassClear': 'Clear glass',
   'native.theme.glassClearHint':
-    'Where the desktop can do it (Windows 11, or Wayland with blur), what is behind the window shows through it, from the next start of Schatter on. Elsewhere the glass keeps its own light.',
+    'From the next start of Schatter on, what is behind the window shows through it, where the desktop lets a window be seen through; blurred where the desktop can blur (Windows 11, some Wayland desktops). Until then the glass keeps its own light.',
   'native.theme.metal': 'Liquid metal',
   'native.identity.file':
     'Your identity is kept in {path}. It is the file the web client exports and imports, so you can be the same person in both.',

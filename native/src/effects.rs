@@ -137,6 +137,8 @@ impl Compositor<Client> for Effects {
     }
 
     fn render(&mut self, f: &mut Frame<'_, Client>) {
+        // Whether the window was made to be seen through, and is.
+        f.rt.state.surface_is(f.rt.transparent);
         let rests = f.rt.state.effects_rest();
         let calm = f.rt.state.effects_calm();
         if !rests && f.dt.is_finite() {

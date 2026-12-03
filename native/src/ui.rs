@@ -637,7 +637,14 @@ pub struct Client {
     /// system asks for less transparency (Glass is plain there).
     system_clear: std::cell::Cell<bool>,
     /// Whether the desktop shows what is behind the window (Clear glass).
-    window_through: std::cell::Cell<bool>,
+    /// `Some(blurred)` where it does.
+    window_through: std::cell::Cell<Option<bool>>,
+    /// Whether the window's own surface lets through what is behind it
+    /// (it was made so, and the desktop took it so): `crate::effects`
+    /// reads it from Rune at every frame.
+    surface_clear: std::cell::Cell<bool>,
+    /// Whether the desktop says it can blur what is behind the window.
+    blur_ok: std::cell::Cell<bool>,
     /// Whether the system asks for less motion: liquid metal stands still.
     system_calm: std::cell::Cell<bool>,
     me: String,
@@ -830,7 +837,9 @@ impl Client {
             // Until the window has drawn once and said otherwise.
             system_dark: std::cell::Cell::new(true),
             system_clear: std::cell::Cell::new(true),
-            window_through: std::cell::Cell::new(false),
+            window_through: std::cell::Cell::new(None),
+            surface_clear: std::cell::Cell::new(false),
+            blur_ok: std::cell::Cell::new(false),
             system_calm: std::cell::Cell::new(false),
             me,
             servers,
@@ -1069,10 +1078,7 @@ impl Client {
     fn apply_look(&mut self, tx: &mut Tx) {
         // Asked of the desktop every time: it is the theme's, and goes
         // with it.
-        tx.set_window_backdrop(theme::backdrop_for(
-            &self.prefs.theme,
-            self.system_clear.get(),
-        ));
+        tx.set_window_backdrop(self.backdrop_wanted());
         self.look = Look {
             theme: self.prefs.theme.clone(),
             accent: self.prefs.accent.map(|a| (a.hue, a.chroma)),
@@ -1085,8 +1091,8 @@ impl Client {
     fn restyle(&mut self) {
         let mut th = Theme::with(&self.look, self.system_dark.get(), self.system_clear.get());
         th.faces = self.prefs.faces;
-        if self.window_through.get() {
-            th = th.seen_through();
+        if let Some(blurred) = self.window_through.get() {
+            th = th.seen_through(blurred);
         }
         self.th = th;
         self.rebuild();
@@ -2492,11 +2498,16 @@ pub fn cut_id(id: &str) -> String {
 
 /// The whole window, drawn from its state.
 pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
-    s.follow_system(
-        cx.system_dark(),
-        !cx.system_reduced_transparency(),
-        cx.window_backdrop().is_active(),
-    );
+    let clear = !cx.system_reduced_transparency();
+    // Clear glass: whether what is behind the window shows, and how.
+    let blur = theme::backdrop_for(&s.prefs.theme, clear);
+    let blur_ok = blur.is_active() && cx.window_backdrop_supported(blur);
+    let blurred = cx.window_backdrop().is_active();
+    // Through the surface as it is, where no blur is to come; while one
+    // is still to come, not yet.
+    let through =
+        (blur.is_active() && s.surface_clear.get() && (blurred || !blur_ok)).then_some(blurred);
+    s.follow_system(cx.system_dark(), clear, through, blur_ok);
     s.system_calm.set(cx.system_reduced_motion());
     cx.focus_ring(2.0, 2.0, s.th.accent);
     let th = &s.th;
@@ -2546,15 +2557,40 @@ impl Client {
     /// The system turned light or dark, or the desktop began or stopped
     /// showing what is behind the window: seen while drawing, which may
     /// change nothing, so the theme follows on the next turn.
-    fn follow_system(&self, dark: bool, clear: bool, through: bool) {
+    fn follow_system(&self, dark: bool, clear: bool, through: Option<bool>, blur_ok: bool) {
         let was = (
             self.system_dark.replace(dark),
             self.system_clear.replace(clear),
             self.window_through.replace(through),
+            self.blur_ok.replace(blur_ok),
         );
-        if was != (dark, clear, through) {
+        if was != (dark, clear, through, blur_ok) {
             // At once: the first picture of a light system would
             // otherwise fade in from the dark.
+            self.app.update(|s: &mut Client, tx| {
+                tx.instant();
+                tx.set_window_backdrop(s.backdrop_wanted());
+                s.restyle();
+            });
+        }
+    }
+
+    /// What the desktop is asked to do with what is behind the window:
+    /// the theme's wish ([`theme::backdrop_for`]), where the desktop says
+    /// it can.
+    fn backdrop_wanted(&self) -> rune::WindowBackdrop {
+        if self.blur_ok.get() {
+            theme::backdrop_for(&self.prefs.theme, self.system_clear.get())
+        } else {
+            rune::WindowBackdrop::None
+        }
+    }
+
+    /// Rune says whether the window's surface lets through what is behind
+    /// it (`crate::effects`, at every frame). The theme follows on the
+    /// next turn.
+    pub fn surface_is(&self, clear: bool) {
+        if self.surface_clear.replace(clear) != clear {
             self.app.update(|s: &mut Client, tx| {
                 tx.instant();
                 s.restyle();

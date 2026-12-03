@@ -5,7 +5,7 @@ export default {
   'native.theme.glass': 'Glas',
   'native.theme.glassClear': 'Klares Glas',
   'native.theme.glassClearHint':
-    'Wo der Desktop es kann (Windows 11, oder Wayland mit Unschärfe), scheint durch das Fenster, was dahinter liegt, ab dem nächsten Start von Schatter. Sonst behält das Glas sein eigenes Licht.',
+    'Ab dem nächsten Start von Schatter scheint durch das Fenster, was dahinter liegt, wo der Desktop ein Fenster durchscheinen lässt; unscharf, wo der Desktop das kann (Windows 11, manche Wayland-Desktops). Bis dahin behält das Glas sein eigenes Licht.',
   'native.theme.metal': 'Flüssiges Metall',
   'native.saved': '{name} ist gespeichert.',
   'native.identity.file':
