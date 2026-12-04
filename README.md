@@ -76,7 +76,9 @@ See the [roadmap](docs/ARCHITECTURE.md#roadmap).
   only passes the moves on; an admin switches tables on.
 - **Cards and cases.** Everyone has a card with a background of their own.
   Members someone vouched for, and everyone above them, earn cases by time
-  in voice and open them for backgrounds to wear; the owner can give cases or switch them off.
+  in voice and open them for backgrounds to wear. Opening a case is a game of
+  chance, so a new server has them off; the owner switches them on in the
+  server's settings, and can give cases.
 - **A desktop app** for Linux and Windows around the same client: a tray
   icon, keys for mute and deafen that work in other programs, notifications.
   A server can hand it out; see [below](#desktop-app-releases).

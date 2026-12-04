@@ -1450,9 +1450,13 @@ try {
   // thrown away is gone for everyone.
   {
     const mine = (page) => page.evaluate(() => JSON.parse(JSON.stringify(window.__schatter.active.cases)));
-    if (!(await olivia.evaluate(() => window.__schatter.active.casesOn && window.__schatter.active.canSwitchCases))) {
-      throw new Error('the owner is not offered cases on a server that has them');
+    // Opening a case is a game of chance: a new server has none until its owner switches them on.
+    if (!(await olivia.evaluate(() => !window.__schatter.active.casesOn && window.__schatter.active.canSwitchCases))) {
+      throw new Error('a new server has cases on, or the owner is not offered the switch');
     }
+    if (await gus.evaluate(() => window.__schatter.active.casesOn)) throw new Error('a member is offered cases on a new server');
+    await olivia.evaluate(() => window.__schatter.active.setCases(true));
+    await gus.waitForFunction(() => window.__schatter.active.casesOn);
     // A member is not the owner: nothing is sent.
     if (await gus.evaluate((id) => window.__schatter.active.giftCases(id, 5), gusId)) throw new Error('a member sent a gift of cases');
     const before = (await mine(gus)).n;

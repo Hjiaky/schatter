@@ -610,7 +610,11 @@ server → cases {cases, add?, drop?, gained?, by?}
   and `cases_switch` always, so a client learns of the switch from the
   `server` frame, as with tables. Off, nothing is earned, opened or
   given; what people hold and wear stays, and they still choose what to
-  wear and what to throw away. A new server has cases on.
+  wear and what to throw away. A new server has cases off: opening one
+  is a game of chance, so a server has them only when its owner went
+  looking for the switch (meta `cases` is `on`; nothing, or anything
+  else, is off). A server from before this default that never had the
+  switch touched has them off after the update too.
 - **Earning** is counted by the server and by nothing else (`cases.rs`,
   `App::cases_tick`): every 20 seconds it looks who is in which voice
   channel, and whoever counted at the last look and still does is

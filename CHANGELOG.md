@@ -3,6 +3,14 @@
 The version number belongs to the desktop app. The web client is served by
 the server and gets the same changes as soon as the server is updated.
 
+## Unreleased
+
+**Cases**
+- Cases are off on a new server. Opening one is a game of chance, so only
+  an owner who goes looking for it switches them on, in the server's
+  settings. A server whose owner never touched the switch has them off
+  after the update too; what people hold and wear stays.
+
 ## 0.1.13 (2026-12-01)
 
 **Cases**

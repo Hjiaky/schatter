@@ -49,8 +49,9 @@ pub const MAX_HEAT: u32 = 1000;
 /// going in and out between two looks earns nothing.
 pub const TICK: Duration = Duration::from_secs(20);
 
-/// The key in `meta` of whether cases are on: `off`, or anything else
-/// (and nothing, on a new server) for on.
+/// The key in `meta` of whether cases are on: `on`, or anything else
+/// (and nothing, on a new server) for off. Opening a case is a game of
+/// chance, so a server has it only when its owner went looking for it.
 pub const SETTING: &str = "cases";
 /// The key in `meta` of the group whose members earn cases.
 pub const GROUP_SETTING: &str = "cases_group";

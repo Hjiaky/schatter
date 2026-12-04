@@ -438,7 +438,7 @@ impl App {
         let icon = db.meta("icon").ok().flatten();
         let tables_on =
             !cfg.no_tables && db.meta(TABLES_SETTING).ok().flatten().as_deref() == Some("on");
-        let cases_on = db.meta(crate::cases::SETTING).ok().flatten().as_deref() != Some("off");
+        let cases_on = db.meta(crate::cases::SETTING).ok().flatten().as_deref() == Some("on");
         let desktop = crate::desktop::scan(&cfg.data_dir.join("desktop"));
         let native =
             crate::desktop::scan_kind(&cfg.data_dir.join("desktop"), crate::desktop::Kind::Native);
