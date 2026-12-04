@@ -91,6 +91,11 @@
   let lastFirst: string | undefined;
   // The view was scrolled away from the newest message: the way back is offered.
   let away = $state(false);
+  // The notice above the composer, the room it leaves behind (see where it fades), and whether
+  // the pointer is on the messages.
+  let noticeLine = $state<HTMLElement>();
+  let noticeRoom = $state(0);
+  let pointerOnMessages = false;
 
   function onScroll() {
     const el = scroller;
@@ -377,6 +382,7 @@
     if (switched) {
       replyTo = null;
       pickerFor = null;
+      noticeRoom = 0;
       cancelEdit();
     }
     lastFirst = first;
@@ -699,6 +705,20 @@
     const timer = setTimeout(() => (conn.notice = null), 5000);
     return () => clearTimeout(timer);
   });
+
+  // The line a notice stood on goes back to the messages when it fades, and all of them move
+  // down by it. Not under a pointer that rests on them: what it was about to press would be
+  // gone from under it, and the toolbar of a message is only there while the pointer is on that
+  // message. The line then stays, empty, until the pointer leaves the messages.
+  $effect.pre(() => {
+    if (conn.notice) {
+      noticeRoom = 0;
+      return;
+    }
+    // Before the page is drawn anew: the line is still there to be measured.
+    const line = untrack(() => noticeLine);
+    if (line?.isConnected && pointerOnMessages) noticeRoom = line.getBoundingClientRect().height;
+  });
 </script>
 
 <header>
@@ -737,7 +757,19 @@
   {/key}
 {/if}
 
-<div class="messages scroll" bind:this={scroller} onscroll={onScroll} oncopy={onCopy} role="log" aria-label={t('chat.log', { label })}>
+<div
+  class="messages scroll"
+  bind:this={scroller}
+  onscroll={onScroll}
+  oncopy={onCopy}
+  onpointerenter={() => (pointerOnMessages = true)}
+  onpointerleave={() => {
+    pointerOnMessages = false;
+    noticeRoom = 0;
+  }}
+  role="log"
+  aria-label={t('chat.log', { label })}
+>
   <div class="inner">
     {#if log?.loaded && !log.more}
       {#if dm}
@@ -939,7 +971,9 @@
     </p>
   {/if}
   {#if conn.notice}
-    <p class="notice" role="status">{conn.notice}</p>
+    <p class="notice" role="status" bind:this={noticeLine}>{conn.notice}</p>
+  {:else if noticeRoom}
+    <div style:height="{noticeRoom}px" data-testid="notice-room"></div>
   {/if}
   {#if timedOutUntil}
     <p class="notice" role="status" data-testid="timed-out">

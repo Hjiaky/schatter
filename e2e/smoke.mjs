@@ -422,6 +422,26 @@ try {
   await olivia.getByTestId('attach-file').setInputFiles(twice);
   await olivia.getByText('That file is already attached.').waitFor();
   await waitFor('one chip for the same file', async () => (await olivia.getByTestId('chip').count()) === 1);
+
+  // That notice fades after five seconds, and the line it stood on goes back to the messages:
+  // they all move down by it. Not under a pointer that rests on one of them and was about to
+  // press something there: the line stays, empty, until the pointer has left the messages.
+  const rested = messageRow(olivia, 'Six parts.');
+  const topOf = (row) => row.evaluate((el) => el.getBoundingClientRect().top);
+  await rested.hover();
+  const restedAt = await topOf(rested);
+  await olivia.getByText('That file is already attached.').waitFor({ state: 'detached' });
+  await olivia.getByTestId('notice-room').waitFor();
+  if ((await topOf(rested)) !== restedAt) {
+    throw new Error(`a notice that faded moved the message under the pointer from ${restedAt} to ${await topOf(rested)}`);
+  }
+  // Its toolbar, there only while the pointer is on the message, can still be pressed.
+  await rested.getByTestId('message-reply').click({ trial: true, timeout: 5000 });
+  await olivia.getByTestId('attach').hover();
+  await olivia.getByTestId('notice-room').waitFor({ state: 'detached' });
+  await waitFor('the messages to take the line back', async () => (await topOf(rested)) > restedAt);
+  step('a notice that fades leaves the messages where they are under a pointer resting on them');
+
   await olivia.getByTestId('composer').fill('Once.');
   await olivia.getByTestId('composer').press('Enter');
   await messageRow(gus, 'Once.').getByTestId('file-tile').waitFor();
