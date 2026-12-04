@@ -2162,14 +2162,18 @@ try {
   // Whoever was watching already keeps watching through the change. The picture stands still
   // until the first whole one in the new codec is here, and a slow machine (a runner with two
   // cores) takes longer over that than a second and a half: what counts is that it moves again.
+  // Moving is new pictures on the element, not only its clock: a share has sound, and in some
+  // versions of the browser the clock of the element goes on with the sound while the picture
+  // stands still.
   await playing(olivia, gusId);
   const moving = () =>
     olivia.evaluate(async (testId) => {
       const video = document.querySelector(`[data-testid="${testId}"] video`);
       if (!video) return 0;
       const before = video.currentTime;
+      const shown = video.getVideoPlaybackQuality().totalVideoFrames;
       await new Promise((r) => setTimeout(r, 1000));
-      return video.currentTime - before;
+      return video.getVideoPlaybackQuality().totalVideoFrames - shown >= 2 ? video.currentTime - before : 0;
     }, `screen-tile-${gusId}`);
   // What a call receives or sends as video, read twice two seconds apart: when a picture stands
   // still this says whether nothing arrives, nothing is decoded, or no whole picture was sent,
