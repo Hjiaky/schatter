@@ -1,12 +1,29 @@
-# Schatter
+<p align="center">
+  <img src="docs/readme/head.png" width="880" alt="Schatter. Voice and text chat for the people you know, on a server you run yourself. Below that, the app: a text channel with a short conversation, and three people in a voice channel next to it.">
+</p>
 
-Voice and text chat for communities — self-hosted, free software, no third
-party involved anywhere.
+Schatter is voice and text chat for communities: self-hosted, free software,
+no third party involved anywhere. One binary holds the server, the voice
+engine and the web client, and there are no accounts: your identity is a key
+made on your own device.
 
-Schatter takes the good parts of TeamSpeak (your own server, an identity you
-own, voice rooms that are simply there and fast) and of Discord (text channels
+It takes the good parts of TeamSpeak (your own server, an identity you own,
+voice rooms that are simply there and fast) and of Discord (text channels
 with history, many communities in one client, join by link) and puts them in
 one small program.
+
+<table>
+  <tr>
+    <td width="33%"><img src="docs/readme/share.png" alt="A shared screen in a voice channel, with one person watching"></td>
+    <td width="33%"><img src="docs/readme/pool.png" alt="A game of pool at a table in a text channel"></td>
+    <td width="33%"><img src="docs/readme/themes.png" alt="The nine themes in the settings"></td>
+  </tr>
+  <tr>
+    <td>Share a screen. Nobody receives it until they click watch.</td>
+    <td>Play a round of pool with a channel.</td>
+    <td>Nine themes, and an accent colour of your own.</td>
+  </tr>
+</table>
 
 **Status: early.** What a community needs every day works end to end: text with
 files, direct messages, voice, screen sharing, moderation, a desktop app. Not

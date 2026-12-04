@@ -48,7 +48,8 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   `node e2e/render.mjs` (5 steps: what a hostile server's colours, links and marks can make the
   page draw); `node e2e/voice-local.mjs` (7 steps: microphones and the share's sound stopped
   when a call no longer uses them, voice offers of the wrong type, streams named after no
-  member). `node e2e/specimen.mjs DIR` is not a test; see "Appearance".
+  member). `node e2e/specimen.mjs DIR` is not a test; see "Appearance". Nor is
+  `node e2e/showcase.mjs`, which takes the pictures of the README (`docs/readme`) again.
 - In `desktop/`, `npm run check` (see "Desktop app") and, after
   `npx electron-builder --linux dir`, `node check.mjs --packaged`.
 - In `native/`, see "The native client" at the end.
