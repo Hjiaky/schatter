@@ -92,6 +92,8 @@ struct Track {
     direction: Option<Direction>,
     codec: Option<Codec>,
     frames: Vec<Arc<[u8]>>,
+    /// The RTP timestamp each of them came with.
+    times: Vec<u32>,
 }
 
 impl Track {
@@ -137,6 +139,11 @@ struct Peer {
     screen_audio: Option<Mid>,
     talking: bool,
     sharing: bool,
+    /// Where the capture being sent counts its time from, in ticks, and
+    /// where the next one will: a browser picks a start at random for each.
+    /// The next one's is taken when the server gives the slots for it.
+    capture_from: u32,
+    next_capture_from: Option<u32>,
     sent: u32,
     keyframe_asked: bool,
     keyframe_requests: usize,
@@ -189,6 +196,8 @@ impl Peer {
             screen_audio: None,
             talking: false,
             sharing: false,
+            capture_from: 0,
+            next_capture_from: None,
             sent: 0,
             keyframe_asked: false,
             keyframe_requests: 0,
@@ -321,6 +330,8 @@ impl Peer {
                         let track = self.tracks.entry(data.mid).or_default();
                         track.codec = Some(data.params.spec().codec);
                         track.frames.push(data.data);
+                        // A timestamp counts in 32 bits.
+                        track.times.push(data.time.numer() as u32);
                     }
                     Event::KeyframeRequest(request) if Some(request.mid) == self.screen_video => {
                         self.keyframe_requests += 1;
@@ -346,7 +357,15 @@ impl Peer {
                 // The slots for a screen capture: the server receives on
                 // them, so str0m answers them send only.
                 let slots = &frame["screen"];
-                self.screen_video = slots["video"].as_str().map(Mid::from);
+                let video = slots["video"].as_str().map(Mid::from);
+                // Other slots are for another capture.
+                if video.is_some()
+                    && video != self.screen_video
+                    && let Some(from) = self.next_capture_from.take()
+                {
+                    self.capture_from = from;
+                }
+                self.screen_video = video;
                 self.screen_audio = slots["audio"].as_str().map(Mid::from);
                 self.send(json!({"t": "voice_sdp", "sdp": answer.to_sdp_string()}))
                     .await;
@@ -367,25 +386,29 @@ impl Peer {
         self.sent += 1;
         let now = Instant::now();
         // Audio counts its samples at 48 kHz, video at 90 kHz.
-        let audio_time = MediaTime::new(u64::from(n) * 960, Frequency::FORTY_EIGHT_KHZ);
-        let video_time = MediaTime::new(u64::from(n) * 1800, Frequency::NINETY_KHZ);
         if self.talking
             && let Some(mic) = self.mic
         {
             let voice = self.source.voice(n);
-            self.write(mic, Codec::Opus, now, audio_time, voice);
+            let time = MediaTime::new(u64::from(n) * 960, Frequency::FORTY_EIGHT_KHZ);
+            self.write(mic, Codec::Opus, now, time, voice);
         }
         if self.sharing
             && let Some(video) = self.screen_video
         {
+            // A capture has a start of its own, and counts in 32 bits.
+            let from = self.capture_from;
+            let since = |step: u32| u64::from(n.wrapping_mul(step).wrapping_add(from));
             if let Some(picture) = self.source.picture(n, self.keyframe_asked) {
                 self.keyframe_asked = false;
                 let codec = self.source.video_codec();
-                self.write(video, codec, now, video_time, picture);
+                let time = MediaTime::new(since(1800), Frequency::NINETY_KHZ);
+                self.write(video, codec, now, time, picture);
             }
             if let Some(audio) = self.screen_audio {
                 let sound = self.source.sound(n);
-                self.write(audio, Codec::Opus, now, audio_time, sound);
+                let time = MediaTime::new(since(960), Frequency::FORTY_EIGHT_KHZ);
+                self.write(audio, Codec::Opus, now, time, sound);
             }
         }
     }
@@ -1095,6 +1118,70 @@ async fn a_share_started_again_keeps_its_viewers_tracks() {
             &mo.track(&screen, MediaKind::Audio).frames,
             "screen sound olivia "
         ) >= 60
+    );
+    assert_eq!(mo.closed, None);
+}
+
+/// A capture counts its time from a start of its own, which a browser
+/// picks at random: the next capture of a share is as often stamped earlier
+/// than the last as later. On the tracks its viewers keep, time goes on all
+/// the same. A browser takes a picture in a new codec that is stamped
+/// earlier than the last one it had for one left over from before, and
+/// shows none of them: every other change of codec, the picture stood still
+/// for those who were watching already.
+#[tokio::test]
+async fn a_share_started_again_goes_on_in_time_on_its_viewers_tracks() {
+    let (_server, mut olivia, mut mo, _lounge) = two_in_voice(marked("olivia"), marked("mo")).await;
+    let o_id = olivia.id.clone();
+    olivia.capture_from = 3_000_000_000;
+    share_and_watch(&mut olivia, &mut mo, 10).await;
+    let screen = screen_stream(&o_id);
+    // The next captures count from far behind the one before, as a receiver
+    // counts in 32 bits, from a little behind it, and from far ahead of it.
+    for from in [2_000_000_000, 1_999_000_000, 3_499_000_000] {
+        let old = olivia.screen_video;
+        olivia.next_capture_from = Some(from);
+        olivia
+            .send(json!({"t": "screen_start", "audio": true}))
+            .await;
+        run_until(&mut olivia, &mut mo, |o, _| {
+            o.screen_video.is_some() && o.screen_video != old && o.screen_audio.is_some()
+        })
+        .await;
+        assert_eq!(olivia.capture_from, from);
+        let (video, sound) = (
+            mo.track(&screen, MediaKind::Video).frames.len(),
+            mo.track(&screen, MediaKind::Audio).frames.len(),
+        );
+        run_until(&mut olivia, &mut mo, |_, m| {
+            m.track(&screen, MediaKind::Video).frames.len() >= video + 10
+                && m.track(&screen, MediaKind::Audio).frames.len() >= sound + 10
+        })
+        .await;
+    }
+    assert_eq!(mo.tracks_of(&screen).len(), 2);
+    for (kind, rate) in [(MediaKind::Video, 90_000u32), (MediaKind::Audio, 48_000)] {
+        let track = mo.track(&screen, kind);
+        assert!(track.times.len() >= 40, "{kind:?}: {}", track.times.len());
+        // Every one later than the one before, as a receiver counts, and by
+        // no more than the time a restart can have taken here.
+        let steps: Vec<u32> = track
+            .times
+            .windows(2)
+            .map(|w| w[1].wrapping_sub(w[0]))
+            .collect();
+        assert!(
+            steps.iter().all(|step| (1..10 * rate).contains(step)),
+            "{kind:?} did not go on in time: {:?}",
+            track.times
+        );
+    }
+    // All of it came in the order it was sent.
+    assert!(
+        arrived_in_order(
+            &mo.track(&screen, MediaKind::Video).frames,
+            "screen olivia "
+        ) >= 40
     );
     assert_eq!(mo.closed, None);
 }

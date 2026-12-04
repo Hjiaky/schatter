@@ -878,7 +878,14 @@ these differences:
   who watches and comes to them on the tracks they already have, numbered
   on from the last packet sent: it costs them no new lines and no new
   offer, and is not announced again. Only the sharer's connection gets
-  fresh slots for the new capture.
+  fresh slots for the new capture. Its timestamps are moved as well. A
+  capture counts time from a start picked at random, a track is one run
+  of time to whoever receives it, and a browser throws a picture in a new
+  codec away as left over when it is stamped earlier than the last one it
+  had: at every other change of codec the picture of those already
+  watching stood still, until they watched anew. So on each viewer's track
+  the first packet of the new capture goes out as long after the last one
+  sent as it came after it, and the rest keep their distance to that.
 
 Negotiation stays server-driven: `screen_start` makes the server offer empty
 slots, which the client fills with its capture. Which codec is sent follows

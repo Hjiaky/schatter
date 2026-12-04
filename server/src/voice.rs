@@ -542,6 +542,15 @@ impl Kind {
             Kind::Voice | Kind::ScreenAudio => MediaKind::Audio,
         }
     }
+
+    /// Ticks per second of the timestamps on such a track: what RTP gives
+    /// video (VP8 and H.264 alike) and Opus, the only codecs enabled.
+    fn clock_rate(self) -> u32 {
+        match self {
+            Kind::ScreenVideo => 90_000,
+            Kind::Voice | Kind::ScreenAudio => 48_000,
+        }
+    }
 }
 
 /// The upstream screen share of a peer.
@@ -611,6 +620,15 @@ struct TrackOut {
     /// where the last one's ended.
     carry: u64,
     sent_last: Option<u64>,
+    /// Added to every timestamp this track sends, and the newest it sent
+    /// with the moment it went out: a new capture counts its time from a
+    /// start of its own, and on the same track it goes on from where the
+    /// last one's ended ([`TrackOut::stamp`]).
+    shift: u32,
+    stamp_last: Option<(u32, Instant)>,
+    /// A new capture comes on this track; its first packet is where its
+    /// time starts.
+    resumed: bool,
 }
 
 impl TrackOut {
@@ -638,20 +656,60 @@ impl TrackOut {
         Some(number)
     }
 
+    /// The timestamp a packet of the sender goes out under: the sender's,
+    /// moved by what this track adds to it. That is nothing until a new
+    /// capture comes on the track ([`TrackOut::carry_on`]). A capture counts
+    /// its time from a start picked at random, so the new one's is as often
+    /// behind the last one's as ahead of it, and a receiver takes one track
+    /// for one run of time: Chrome throws a picture in another codec away
+    /// as left over from before the change unless it is stamped later than
+    /// the last one it put together, and goes on doing so until the new
+    /// count has caught up, which takes hours. So the first packet of a new
+    /// capture goes out as long after the last one sent as it came after
+    /// it, and what follows keeps its distance to that. `rate` is the
+    /// clock of the timestamps, in ticks per second.
+    fn stamp(&mut self, time: u32, rate: u32, now: Instant) -> u32 {
+        if std::mem::take(&mut self.resumed)
+            && let Some((last, at)) = self.stamp_last
+        {
+            let passed = now.saturating_duration_since(at).as_secs_f64() * f64::from(rate);
+            // Later by one tick at least, and never by so much that a
+            // receiver, counting in 32 bits, would take it for earlier.
+            let step = passed.clamp(1.0, Self::LONGEST_STEP) as u32;
+            self.shift = last.wrapping_add(step).wrapping_sub(time);
+        }
+        // The timestamp is the sender's to choose, all 32 bits of it.
+        let time = time.wrapping_add(self.shift);
+        // The newest as a receiver counts: packets may come out of order.
+        if self
+            .stamp_last
+            .is_none_or(|(last, _)| time.wrapping_sub(last) < 1 << 31)
+        {
+            self.stamp_last = Some((time, now));
+        }
+        time
+    }
+
     /// A new capture of the same share comes on this track: its packets
-    /// start a count of their own, and go out after what was sent, in the
-    /// codec they come in.
+    /// start a count of their own, and go out after what was sent, in
+    /// numbers and in time, in the codec they come in.
     fn carry_on(&mut self) {
         self.carry = self.sent_last.unwrap_or(self.carry);
         self.seq_base = None;
         self.seq_last = None;
         self.pt = None;
         self.told = false;
+        self.resumed = true;
     }
 
     /// The longest gap passed on as one, in packets: well under the 32768 a
     /// receiver can tell from going backwards.
     const LONGEST_GAP: u64 = 10_000;
+
+    /// The furthest a new capture is put after the last one, in ticks: a
+    /// quarter of what a timestamp counts, half of what a receiver can tell
+    /// from going backwards.
+    const LONGEST_STEP: f64 = (1u32 << 30) as f64;
 }
 
 /// Rations the keyframe requests of one viewer. A keyframe costs every
@@ -1349,6 +1407,9 @@ impl TrackOut {
             told: false,
             carry: 0,
             sent_last: None,
+            shift: 0,
+            stamp_last: None,
+            resumed: false,
         }
     }
 
@@ -1859,6 +1920,7 @@ impl Peer {
         };
 
         let seq_no: SeqNo = out.number(*packet.seq_no)?.into();
+        let time = out.stamp(packet.header.timestamp, kind.clock_rate(), now);
 
         // Only the audio level survives the hop; transport extensions are
         // specific to each connection.
@@ -1871,17 +1933,11 @@ impl Peer {
         let mut api = self.rtc.direct_api();
         let stream = api.stream_tx_by_mid(mid, None)?;
         stream.write_rtp(
-            RtpWrite::new(
-                pt,
-                seq_no,
-                packet.header.timestamp,
-                now,
-                packet.payload.clone(),
-            )
-            .marker(packet.header.marker)
-            // Lost video packets are worth resending; late audio is not.
-            .nackable(kind == Kind::ScreenVideo)
-            .ext_vals(ext),
+            RtpWrite::new(pt, seq_no, time, now, packet.payload.clone())
+                .marker(packet.header.marker)
+                // Lost video packets are worth resending; late audio is not.
+                .nackable(kind == Kind::ScreenVideo)
+                .ext_vals(ext),
         );
         None
     }
@@ -2525,6 +2581,98 @@ mod tests {
         out.carry_on();
         out.carry_on();
         assert_eq!(out.number(60_000), Some(13));
+    }
+
+    /// A capture stamps its packets from a start picked at random, so a new
+    /// one is as often behind the last as ahead of it. A receiver takes a
+    /// track for one run of time and throws away as old what is stamped
+    /// earlier than what it had: the picture of the viewers who were there
+    /// before the change stood still, every other time.
+    #[test]
+    fn a_new_capture_goes_on_in_time_where_the_last_ended() {
+        let published = Published {
+            session: 1,
+            epoch: 1,
+            user: "a".into(),
+            channel: "c".into(),
+            voice: true,
+            screen: Some(true),
+        };
+        let rate = Kind::ScreenVideo.clock_rate();
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        // Later, as a receiver counts in 32 bits.
+        let later = |a: u32, b: u32| a != b && a.wrapping_sub(b) < 1 << 31;
+
+        let mut out = TrackOut::new(&published, Kind::ScreenVideo);
+        // One capture goes out as it is stamped, wherever it starts.
+        assert_eq!(out.stamp(4_000_000_000, rate, at(0)), 4_000_000_000);
+        assert_eq!(out.stamp(4_000_003_000, rate, at(33)), 4_000_003_000);
+        // So does a packet that comes late, and it is not the last in time.
+        assert_eq!(out.stamp(4_000_000_000, rate, at(40)), 4_000_000_000);
+
+        // The next capture counts from far behind. Half a second after the
+        // last picture its first one goes out, stamped half a second later.
+        out.carry_on();
+        let first = out.stamp(1_000, rate, at(533));
+        assert_eq!(first, 4_000_003_000 + 45_000);
+        // The packets of one picture share a stamp, and the next picture
+        // keeps its distance.
+        assert_eq!(out.stamp(1_000, rate, at(534)), first);
+        assert_eq!(out.stamp(4_000, rate, at(566)), first + 3_000);
+
+        // One that counts from far ahead goes on from here as well, and is
+        // later than the last even when no time has passed at all.
+        out.carry_on();
+        let second = out.stamp(3_000_000_000, rate, at(566));
+        assert_eq!(second, first + 3_001);
+        // Twice before anything arrived is once.
+        out.carry_on();
+        out.carry_on();
+        let third = out.stamp(77, rate, at(1_566));
+        assert_eq!(third, second + 90_000);
+
+        // The count runs over the end of its 32 bits like any other.
+        let mut out = TrackOut::new(&published, Kind::ScreenVideo);
+        assert_eq!(out.stamp(u32::MAX - 10, rate, at(0)), u32::MAX - 10);
+        out.carry_on();
+        let over = out.stamp(2_000_000_000, rate, at(1_000));
+        assert_eq!(over, 89_989);
+        assert!(later(over, u32::MAX - 10));
+        assert_eq!(out.stamp(2_000_003_000, rate, at(1_033)), 92_989);
+
+        // However long nothing went out (a viewer who was deafened hears
+        // nothing of a share's sound), what comes next is later, not so far
+        // on that it would count as earlier.
+        let mut out = TrackOut::new(&published, Kind::ScreenAudio);
+        let rate = Kind::ScreenAudio.clock_rate();
+        assert_eq!(out.stamp(500, rate, at(0)), 500);
+        out.carry_on();
+        let next = out.stamp(3_000_000_000, rate, at(7 * 24 * 3_600_000));
+        assert_eq!(next, 500 + (1 << 30));
+        assert!(later(next, 500));
+
+        // The stamp is the sender's to choose: none of them is a number
+        // that runs over here, before or after a new capture.
+        for (i, time) in [0, 1, 1 << 31, u32::MAX, 0, u32::MAX]
+            .into_iter()
+            .enumerate()
+        {
+            let before = out.stamp_last.map(|(last, _)| last);
+            if i % 2 == 0 {
+                out.carry_on();
+            }
+            let sent = out.stamp(time, rate, at(7 * 24 * 3_600_000 + i as u64));
+            if i % 2 == 0 {
+                assert!(before.is_some_and(|before| later(sent, before)));
+            }
+        }
+
+        // A track nothing was sent on has nothing to go on from.
+        let mut out = TrackOut::new(&published, Kind::ScreenVideo);
+        out.carry_on();
+        assert_eq!(out.stamp(123_456, 90_000, at(0)), 123_456);
+        assert_eq!(out.stamp(126_456, 90_000, at(33)), 126_456);
     }
 
     /// R04-5: SDP waits for the engine only up to a cap; what it takes
