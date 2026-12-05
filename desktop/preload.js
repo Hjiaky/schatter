@@ -1,5 +1,11 @@
 // Sandboxed preload: CommonJS, and the only thing the page gets from Electron.
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
+
+// Main says when the window has been out of sight for a while (`trimLater` in main.js). The page
+// then lets go of what it only holds to be quick: what its JavaScript no longer reaches, decoded
+// pictures, glyphs, and the pages its allocators kept for the next use. Nothing the page shows or
+// knows is lost; what is needed again is made again. Not offered to the page: it has no say in it.
+ipcRenderer.on('trim', () => webFrame.clearCache());
 
 contextBridge.exposeInMainWorld('schatterDesktop', {
   version: ipcRenderer.sendSync('version'),

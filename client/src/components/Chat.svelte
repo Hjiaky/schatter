@@ -1139,6 +1139,12 @@
     pointer-events: none;
   }
 
+  .tools :global(.icon-btn) {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
   .msg:hover .tools,
   .tools:focus-within,
   .tools.open {
@@ -1336,10 +1342,12 @@
     padding: var(--s5) var(--s5) var(--s2);
   }
 
+  /* Flex, here and for the buttons of `.tools`, where a grid would draw the same: Chromium keeps
+     the track sizes of every grid, which came to 41 kB for the five in a row, and a channel holds
+     up to two thousand rows (docs/design/desktop.md, section 14). */
   .msg {
     position: relative;
-    display: grid;
-    grid-template-columns: 36px minmax(0, 1fr);
+    display: flex;
     column-gap: var(--s4);
     padding: 2px var(--s5);
     transition: background var(--dur) var(--ease);
@@ -1359,8 +1367,15 @@
 
   .gutter {
     display: flex;
+    flex: none;
+    width: 36px;
     justify-content: center;
     padding-top: 2px;
+  }
+
+  .body {
+    flex: 1;
+    min-width: 0;
   }
 
   .meta {

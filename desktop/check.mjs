@@ -19,7 +19,7 @@ if (process.argv.includes('--packaged')) {
 const rs = readFileSync(new URL('../server/src/web.rs', import.meta.url), 'utf8');
 const csp = rs.match(/const CSP: &str = "((?:[^"\\]|\\.|\\\n)*)"/)[1].replace(/\\\n\s*/g, '');
 
-const names = ['origin', 'bridge', 'ipc-sender', 'permission', 'booted', 'gpu-encoding', 'fullscreen', 'sources', 'share-audio', 'navigation', 'camera', 'notify-kept', 'csp', 'single', 'tray', 'words', 'keys', 'keys-refused', 'key-event', 'keys-rule', 'notify', 'flash', 'update', 'close'];
+const names = ['origin', 'bridge', 'ipc-sender', 'permission', 'booted', 'gpu-encoding', 'fullscreen', 'sources', 'share-audio', 'navigation', 'camera', 'notify-kept', 'csp', 'single', 'tray', 'words', 'keys', 'keys-refused', 'key-event', 'keys-rule', 'notify', 'flash', 'trim', 'update', 'close'];
 // The window needs a display: CI gives it one with xvfb-run, locally it opens briefly.
 // (Not --ozone-platform=headless: GTK ends the app there for want of a display.)
 // --no-sandbox: ubuntu-latest forbids the unprivileged user namespaces Electron's sandbox needs.

@@ -48,6 +48,8 @@ Main to renderer:
 
 - `onKey(fn)` with `'mute' | 'deafen'` from a global key, or `'leave'` from the tray's menu.
 - `onOpen(fn)` with `{server, channel}` when a notification is clicked.
+- Not on the bridge: `trim`, to the preload script itself, when the window has been out of sight
+  for a while (section 14). The page does not see it.
 
 Besides these, the bridge carries `version`; the screen share's sound on Linux (`shareAudio`,
 `shareSources`, `sharePick`); whether video is encoded on the graphics card (`gpuEncoding`,
@@ -195,3 +197,81 @@ What the hashes are good for, and what not:
 
 Cost: a private repository has 2000 free minutes a month and Windows minutes count double; one
 release is roughly 15 to 20 counted minutes (estimate, not measured).
+
+## 14. Memory
+
+`node desktop/memory.mjs seed DIR` makes a server with a history (400 messages, 24 pictures) and
+an app signed in to it; `node desktop/memory.mjs run DIR` starts the app on a copy of that and
+measures every process in six states, three times, and prints the medians. The numbers are PSS
+from `/proc/<pid>/smaps_rollup` in MB: a page shared by several processes counts in each for its
+share, so the processes add up. Measured on Linux under xvfb with Electron 44.11.6, sandbox on.
+There is no graphics card under xvfb: the GPU process there is Chromium's software renderer, and
+its number says little about a real desktop. Windows was not measured.
+
+Before (0.1.13):
+
+| State | Main | GPU | Network | Zygotes | Audio | Page | Total |
+|---|---|---|---|---|---|---|---|
+| Started, signed in, idle | 95 | 75 | 28 | 29 | – | 79 | 307 |
+| 400 messages scrolled through | 97 | 75 | 29 | 29 | – | 154 | 384 |
+| Then hidden for a minute | 96 | 75 | 29 | 29 | – | 150 | 380 |
+| In a call, watching a screen | 93 | 82 | 26 | 25 | 25 | 226 | 478 |
+| A minute after the call | 94 | 74 | 26 | 26 | 25 | 190 | 435 |
+| Then hidden for a minute | 94 | 74 | 26 | 26 | 25 | 189 | 436 |
+
+After the two changes below, the page and the total (the other processes moved by 2 MB at most):
+
+| State | Page | Total | Change |
+|---|---|---|---|
+| Started, signed in, idle | 81 | 309 | none: within what two runs differ by |
+| 400 messages scrolled through | 137 | 368 | −16 |
+| Then hidden for a minute | 130 | 359 | −21 |
+| In a call, watching a screen | 184 | 431 | −47 |
+| A minute after the call | 164 | 409 | −26 |
+| Then hidden for a minute | 127 | 370 | −65 |
+
+The states follow one another in one run, so a later one also shows what an earlier one left
+behind; the two rows that each change accounts for by itself are named below.
+
+What was changed:
+
+- **The page trims when it is out of sight.** Thirty seconds after the window was hidden or
+  minimised, and only outside voice, main sends `trim` to the preload script, which calls
+  `webFrame.clearCache()`. By itself (without the next change): the page hidden after the call
+  189 → 127, hidden with the long channel open 150 → 147. It is once for each time away; the
+  page is not asked and cannot send or see the message.
+- **A message row is laid out with flex, not grid** (`Chat.svelte`: `.msg` and the four buttons
+  of its toolbar). Chromium keeps the track sizes of every grid, a row had five grids and a
+  channel holds up to 2000 rows. By itself: 400 messages 154 → 137, that is 41 kB a row. The rows are drawn the same to the pixel (screenshots of both builds compared, with the
+  toolbar shown by hover and by focus, and in a narrow window).
+
+What the memory is, for whoever looks next:
+
+- Started and idle, the page's JavaScript holds 5 MB of the 307 after a collection. The rest is Chromium: its code
+  mapped into five processes and what each of them needs to exist. No switch tried changed that
+  by more than 3 MB (`--js-flags=--optimize-for-size` −3, `--enable-low-end-device-mode` −1),
+  and there is no spare renderer to switch off (`SpareRendererForSitePerProcess`: no change).
+- A row of the chat costs about 140 kB (185 kB before): 78 DOM nodes, of which 12 are the four
+  buttons of the toolbar that shows on hover, each with its icon, and about 40 kB of JavaScript
+  (what Svelte keeps to update the row). `content-visibility: auto` on the rows saved 1 MB in
+  400 and is not worth what it does to scrolling.
+- The audio process (25 MB) starts with the first call and stays until the app quits. Neither
+  suspending or closing the page's `AudioContext` nor `--audio-service-quit-timeout-ms` ended it.
+- What a call leaves in the page is garbage, not a leak: after a collection the page's
+  JavaScript holds 7 MB (5 when started, on another channel) and its DOM 1200 nodes (1000).
+
+Looked at and left alone, because each changes something a user sees or weakens the app. The
+numbers are measured unless they say otherwise:
+
+| What | Saves | Costs |
+|---|---|---|
+| One toolbar for the row under the pointer or the focus, not one in every row | 20 MB in 400 rows (51 kB a row; up to 100 MB in a full channel) | The buttons of every row can be reached with Tab today; they would need another way |
+| Fewer rows kept: `LOG_MAX` below 2000, or the rows let go while the window is hidden | 140 kB a row: 35 MB for every 250 | History has to be fetched and drawn again on the way back |
+| Unloading the page while hidden | The page: 80 to 190 MB | No notifications, no voice, no unread dot while in the tray |
+| `--disable-gpu` (no hardware acceleration) | Here 50 MB, with the software renderer; unknown on a graphics card | Drawing and video on the processor |
+| Trimming also while the window is shown, after a call | Estimated up to 60 MB sooner (it is the same garbage) | A pause of the page with the user in front of it |
+| Closing the `AudioContext` after a call | 5 MB and three threads | The tones for a poke or a key come late or not at all until it is open again |
+| The network service inside the main process (`NetworkServiceInProcess2`) | 10 MB | One process less between the network and the rest; not a way Chromium is meant to run on a desktop. Not acceptable |
+| Thumbnails let go of when their message is (`checkedUrl`, a gap the code names) | Up to 64 kB for each thumbnail seen since the start, 1 MB for one from another client. Not measured | Fetched again when scrolled back to |
+| Avatars and faces as flex (`Avatar.svelte`, `.face`) | Estimated 3 to 7 kB for each member listed and each row that begins a speaker's turn. Not measured: the history here has one author | Nothing known; needs the same comparison of screenshots |
+| Dialogs and games loaded when first opened | Estimated 1 MB of the page's 7 | A moment's wait at the first opening |

@@ -764,6 +764,28 @@ checks all of this on the package; the release workflow does not run it.
 Pictures and media come from any http(s) host, as in the browser: each one
 tells its host the user's address.
 
+The app spends most of a day in the tray, so what it holds there counts. When
+the window has been out of sight for thirty seconds (hidden or minimised)
+and the user is not in voice, main tells the preload script to trim, and
+the preload script calls `webFrame.clearCache()`: the page's JavaScript is
+collected, decoded pictures and other caches go, and the allocators hand
+back the pages they kept for later. Chromium does this by itself only when
+the whole machine runs short, so without it the page holds on to its busiest
+moment: a call with a watched screen left 62 MB behind where it was measured.
+Nothing the page shows or knows is lost. The message goes to the preload
+script and not to the page, which can neither send it nor see it. It is not
+sent during a call, where a collection is work beside the sound, and once
+for each time away; a call that ends while the window is away starts the
+wait again. `node desktop/memory.mjs` measures what each process holds
+(PSS) in six states, from a start to a call that is over; the numbers, and
+what was looked at and left alone, are in `docs/design/desktop.md`,
+section 14. Most of what the app holds is Chromium's own and no switch
+changes it: about 305 MB when started and idle, of which the page's
+JavaScript is 5 MB. In the page, a row of the chat is what adds up (about
+140 kB each, up to 2000 in a channel): it is laid out with flex because
+Chromium keeps the track sizes of every grid, and the five grids of a row
+came to 41 kB.
+
 On Linux a screen share gets its sound from a virtual microphone the app makes with `pactl`
 (`schatter_share`); the app links other programs' output into it with `pw-link` and leaves its
 own out, so viewers do not hear themselves. The page asks for on or off (`shareAudio`) and may
