@@ -1661,6 +1661,17 @@ try {
   await cardOf(gusId).getByTestId('card-status').hover();
   await olivia.waitForTimeout(500);
   await cardOf(gusId).waitFor();
+  // On the way from the person to their card the pointer may rest between the two.
+  await olivia.getByTestId(`member-${gusId}`).hover();
+  const between = await olivia.evaluate((id) => {
+    const person = document.querySelector(`[data-testid="member-${id}"]`).getBoundingClientRect();
+    const box = document.querySelector('[data-testid="person-card"]').getBoundingClientRect();
+    return { x: (box.right + person.left) / 2, y: (person.top + person.bottom) / 2, gap: person.left - box.right };
+  }, gusId);
+  if (between.gap < 8) throw new Error(`the card stands ${between.gap}px from its person, which is no room for its arrow`);
+  await olivia.mouse.move(between.x, between.y);
+  await olivia.waitForTimeout(500);
+  await cardOf(gusId).waitFor();
   await olivia.mouse.move(500, 400);
   await card.waitFor({ state: 'detached' });
   step('resting the pointer on a member opens their card, and leaving both closes it');
@@ -1748,6 +1759,42 @@ try {
   await cardOf(gusId).getByTestId('voice-volume').filter({ hasText: '50 %' }).waitFor();
   await slider.fill('100');
   await waitFor('the volume to be back', () => olivia.evaluate((id) => window.__schatter.settings.volumeOf(id) === 1, gusId));
+  // German words are longer: the card keeps them inside its padding all the same, the buttons
+  // give way and the slider ends where the rest does. Its arrow points at whoever it is of.
+  const language = (id) =>
+    olivia.evaluate((id) => {
+      window.__schatter.settings.data.language = id;
+      window.__schatter.settings.save();
+    }, id);
+  await language('de');
+  await cardOf(gusId).getByTestId('member-poke').filter({ hasText: 'Anstupsen' }).waitFor();
+  const cramped = await waitFor('the card to stand by its person', () =>
+    olivia.evaluate((id) => {
+      const card = document.querySelector('[data-testid="person-card"]');
+      const body = card.querySelector('article');
+      if (body.scrollWidth > body.clientWidth) return `the card is ${body.scrollWidth}px wide inside and shows ${body.clientWidth}px`;
+      const arrow = card.querySelector('[data-testid="card-arrow"]')?.getBoundingClientRect();
+      if (!arrow) return null;
+      const box = body.getBoundingClientRect();
+      const pad = parseFloat(getComputedStyle(body).paddingLeft);
+      for (const what of ['member-message', 'member-poke', 'member-menu', 'voice-volume'].flatMap((t) => [...card.querySelectorAll(`[data-testid="${t}"], [data-testid="${t}"] input`)])) {
+        const b = what.getBoundingClientRect();
+        if (b.left < box.left + pad - 0.5 || b.right > box.right - pad + 0.5) return `${what.dataset.testid ?? what.type} runs into the padding of the card`;
+        if (what.matches('button.btn') && what.title !== what.textContent.trim()) return `${what.dataset.testid} does not say in full what may be cut short`;
+      }
+      const person = document.querySelector(`[data-testid="voice-user-${id}"]`).getBoundingClientRect();
+      const middle = (arrow.top + arrow.bottom) / 2;
+      if (card.querySelector('[data-testid="card-arrow"]').dataset.side !== 'left') return 'the arrow is not on the side of the person';
+      // It is a square on its corner, and the half of it outside the card is the arrow.
+      if (Math.abs((arrow.left + arrow.right) / 2 - box.left) > 1 || arrow.left < person.right) return 'the arrow is not between the card and its person';
+      if (middle < person.top || middle > person.bottom) return 'the arrow points past the person';
+      return 'ok';
+    }, gusId),
+  );
+  if (cramped !== 'ok') throw new Error(`in German: ${cramped}`);
+  await shot(olivia, 'card-voice-german');
+  await language('system');
+  await cardOf(gusId).getByTestId('member-poke').filter({ hasText: 'Poke' }).waitFor();
   await olivia.keyboard.press('Escape');
   await card.waitFor({ state: 'detached' });
   // One's own card: nothing to write or poke oneself with, and the way to one's profile.

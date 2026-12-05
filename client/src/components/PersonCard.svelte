@@ -30,7 +30,14 @@
   let cardBox = $state<HTMLDivElement>();
   let menuBox = $state<HTMLDivElement>();
   let moreButton = $state<HTMLButtonElement>();
+  let bridge = $state<HTMLSpanElement>();
   let cardAt = $state({ left: 0, top: 0 });
+  /**
+   * What lies between the card and its person: the edge of the card that faces them, how far
+   * off they are, where along that edge they are and for how long, and where the arrow
+   * stands, if there is one.
+   */
+  let reach = $state<{ side: 'left' | 'right' | 'top' | 'bottom'; room: number; from: number; span: number; arrow: number | null } | null>(null);
   let menuAt = $state({ left: 0, top: 0 });
 
   /** The line of the poke being written, while its field is open. */
@@ -131,12 +138,21 @@
 
   // --- where they stand -----------------------------------------------------
 
+  /** How far a card or a menu stays from the sides of the window, and a menu from what it was opened on. */
   const EDGE = 8;
+  /** How far the card stands from its person: the arrow that points at them is in between. */
+  const GAP = 12;
+  /** How far the arrow reaches out of the card (`.arrow` below is drawn to this). */
+  const ARROW = 8;
   const fit = (at: number, size: number, room: number) => Math.max(EDGE, Math.min(at, room - size - EDGE));
 
   // Beside its person where there is room, to the right first; else under them, or above.
   // Fixed to the window and never past its sides, and it follows its person when the page
-  // scrolls or the window changes.
+  // scrolls or the window changes. An arrow on the edge that faces them points at their
+  // middle, also where the window has pushed the card along; it keeps off the round corners,
+  // and is left out where the card could not get clear of its person. What is between the
+  // two, as far as the person goes along that edge, is the card's for the pointer: on its
+  // way over, it has not left.
   function placeCard() {
     if (!card || !cardBox) return;
     if (!card.anchor.isConnected) return;
@@ -146,10 +162,39 @@
     const h = window.innerHeight;
     let left = a.left;
     let top = a.top;
-    if (a.right + EDGE + b.width + EDGE <= w) left = a.right + EDGE;
-    else if (a.left - EDGE - b.width - EDGE >= 0) left = a.left - EDGE - b.width;
-    else top = a.bottom + EDGE + b.height + EDGE > h && a.top - EDGE - b.height >= EDGE ? a.top - EDGE - b.height : a.bottom + EDGE;
-    cardAt = { left: fit(left, b.width, w), top: fit(top, b.height, h) };
+    let side: NonNullable<typeof reach>['side'];
+    if (a.right + GAP + b.width + EDGE <= w) {
+      left = a.right + GAP;
+      side = 'left';
+    } else if (a.left - GAP - b.width - EDGE >= 0) {
+      left = a.left - GAP - b.width;
+      side = 'right';
+    } else if (a.bottom + GAP + b.height + EDGE > h && a.top - GAP - b.height >= EDGE) {
+      top = a.top - GAP - b.height;
+      side = 'bottom';
+    } else {
+      top = a.bottom + GAP;
+      side = 'top';
+    }
+    left = fit(left, b.width, w);
+    top = fit(top, b.height, h);
+    cardAt = { left, top };
+
+    const room = { left: left - a.right, right: a.left - left - b.width, top: top - a.bottom, bottom: a.top - top - b.height }[side];
+    const beside = side === 'left' || side === 'right';
+    const length = beside ? b.height : b.width;
+    const start = beside ? a.top - top : a.left - left;
+    const size = beside ? a.height : a.width;
+    const from = Math.max(0, start);
+    const span = Math.min(length, start + size) - from;
+    if (room <= 0 || span <= 0) {
+      reach = null;
+      return;
+    }
+    const middle = start + size / 2;
+    const corner = (parseFloat(getComputedStyle(cardBox).borderTopLeftRadius) || 0) + ARROW;
+    const pointed = room >= ARROW && middle >= 0 && middle <= length && length >= 2 * corner;
+    reach = { side, room, from, span, arrow: pointed ? Math.max(corner, Math.min(middle, length - corner)) : null };
   }
 
   function placeMenu() {
@@ -205,7 +250,8 @@
   function onDown(e: PointerEvent) {
     const target = e.target as Node;
     const inMenu = !!menuBox?.contains(target);
-    const inCard = !!cardBox?.contains(target);
+    // What is between a card and its person is not the card: a press there is a press elsewhere.
+    const inCard = !!cardBox?.contains(target) && target !== bridge;
     // A press on the button of a popover is left to the button: its click closes it.
     if (menu && !inMenu && !(menu.fromCard && moreButton?.contains(target))) people.closeMenu();
     if (!card || inMenu) return;
@@ -346,12 +392,12 @@
     >
       {#snippet actions()}
         {#if self}
-          <button class="btn" data-testid="card-profile" onclick={() => act(() => (app.dialog = { kind: 'settings', tab: 'profile' }))}>
-            {t('people.editProfile')}
+          <button class="btn" data-testid="card-profile" title={t('people.editProfile')} onclick={() => act(() => (app.dialog = { kind: 'settings', tab: 'profile' }))}>
+            <span class="truncate">{t('people.editProfile')}</span>
           </button>
           {#if conn.has('cases_switch')}
-            <button class="btn" data-testid="card-collection" onclick={() => act(() => app.openCollection(conn))}>
-              {t('people.collection')}
+            <button class="btn" data-testid="card-collection" title={t('people.collection')} onclick={() => act(() => app.openCollection(conn))}>
+              <span class="truncate">{t('people.collection')}</span>
               {#if conn.casesOn && conn.cases.n > 0}
                 <span class="count" aria-label={tn('cases.waiting', conn.cases.n)}>{conn.cases.n}</span>
               {/if}
@@ -359,11 +405,19 @@
           {/if}
         {:else}
           {#if member && conn.has('dm')}
-            <button class="btn primary" data-testid="member-message" onclick={message}>{t('people.message')}</button>
+            <button class="btn primary" data-testid="member-message" title={t('people.message')} onclick={message}>
+              <span class="truncate">{t('people.message')}</span>
+            </button>
           {/if}
           {#if member?.online && conn.has('poke')}
-            <button class="btn" data-testid="member-poke" aria-expanded={pokeText !== null} onclick={() => (pokeText = pokeText === null ? '' : null)}>
-              {t('people.poke')}
+            <button
+              class="btn"
+              data-testid="member-poke"
+              title={t('people.poke')}
+              aria-expanded={pokeText !== null}
+              onclick={() => (pokeText = pokeText === null ? '' : null)}
+            >
+              <span class="truncate">{t('people.poke')}</span>
             </button>
           {/if}
         {/if}
@@ -419,6 +473,14 @@
         {/if}
       {/snippet}
     </UserCard>
+    {#if reach}
+      {#if !card.pinned}
+        <span class="bridge" aria-hidden="true" data-side={reach.side} style:--room="{reach.room}px" style:--from="{reach.from}px" style:--span="{reach.span}px" bind:this={bridge}></span>
+      {/if}
+      {#if reach.arrow !== null}
+        <span class="arrow" aria-hidden="true" data-testid="card-arrow" data-side={reach.side} style:--at="{reach.arrow}px"></span>
+      {/if}
+    {/if}
   </div>
 {/if}
 
@@ -642,6 +704,82 @@
     outline: none;
   }
 
+  /* Points at whoever the card is of: the half of a square on its corner that is outside the
+     card, 8px out (ARROW), in the card's own surface and ring. It starts at the card's edge,
+     so it covers the ring there and lies on nothing of the card. Only drawn: the pointer
+     goes through it. */
+  .arrow {
+    position: absolute;
+    width: 11.3px;
+    height: 11.3px;
+    margin: -5.65px;
+    background: var(--surface);
+    box-shadow: 0 0 0 1px var(--ring);
+    clip-path: polygon(-2px -2px, -2px calc(100% + 2px), calc(100% + 2px) calc(100% + 2px));
+    pointer-events: none;
+  }
+
+  /* The way from a person to a card that only passes by: nothing to see, and the pointer on
+     it is on the card, so the card does not go while the pointer is on its way over. As long
+     as the person along the card's edge, and no longer: nothing else is covered. */
+  .bridge {
+    position: absolute;
+  }
+
+  .bridge[data-side='left'],
+  .bridge[data-side='right'] {
+    top: var(--from);
+    width: var(--room);
+    height: var(--span);
+  }
+
+  .bridge[data-side='top'],
+  .bridge[data-side='bottom'] {
+    left: var(--from);
+    width: var(--span);
+    height: var(--room);
+  }
+
+  .bridge[data-side='left'] {
+    right: 100%;
+  }
+
+  .bridge[data-side='right'] {
+    left: 100%;
+  }
+
+  .bridge[data-side='top'] {
+    bottom: 100%;
+  }
+
+  .bridge[data-side='bottom'] {
+    top: 100%;
+  }
+
+  .arrow[data-side='left'] {
+    left: 0;
+    top: var(--at);
+    transform: rotate(45deg);
+  }
+
+  .arrow[data-side='top'] {
+    left: var(--at);
+    top: 0;
+    transform: rotate(135deg);
+  }
+
+  .arrow[data-side='right'] {
+    left: 100%;
+    top: var(--at);
+    transform: rotate(225deg);
+  }
+
+  .arrow[data-side='bottom'] {
+    left: var(--at);
+    top: 100%;
+    transform: rotate(315deg);
+  }
+
   .more {
     margin-left: auto;
   }
@@ -658,6 +796,8 @@
 
   .field input {
     width: 100%;
+    /* A slider comes with a margin of its own, which would push it into the padding. */
+    margin-inline: 0;
     accent-color: var(--accent);
   }
 

@@ -456,7 +456,11 @@ refuse is the server's business alone.
 **Where they stand.** Both are fixed to the window (`--z-float`, over a drawer and under a
 dialog). The card stands beside its person: to the right where there is room, else to the left,
 else under or above; never past the window's sides, and it follows its person when the page
-scrolls. The menu stands where the pointer was, or under what opened it. Neither is open over a
+scrolls. It stands 12 px off, and a small arrow in the card's own surface and ring, on the edge
+that faces its person, points at their middle: also where the window has pushed the card along,
+never on a round corner, and not at all where the card could not get clear of them. The arrow
+is only drawn; what lies between a card that passes by and its person counts as the card for
+the pointer, so the card does not go on the way over. The menu has no arrow. The menu stands where the pointer was, or under what opened it. Neither is open over a
 dialog.
 
 **Keyboard and screen reader.** A person that is not a button already becomes one
