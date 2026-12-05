@@ -11,7 +11,7 @@
   import { people } from '../lib/people.svelte';
   import { MAX_POKE_LEN, rankOf, type Role } from '../lib/protocol';
   import { MAX_VOLUME } from '../lib/settings.svelte';
-  import { ONE_DECIMAL, copyText, formatBytes, formatDay, formatSpan, settle, shortId } from '../lib/util';
+  import { ONE_DECIMAL, copyText, formatBytes, formatDate, formatDayShort, formatSpan, settle, shortId } from '../lib/util';
   import Icon from './Icon.svelte';
   import UserCard from './UserCard.svelte';
 
@@ -422,6 +422,31 @@
   </div>
 {/if}
 
+<!-- The name of a fact: in few letters where the whole would not fit one line, and whole on
+     hover and to a screen reader. -->
+{#snippet term(full: string, short: string)}
+  {#if short === full}
+    <dt>{full}</dt>
+  {:else}
+    <dt title={full}><span aria-hidden="true">{short}</span><span class="sr">{full}</span></dt>
+  {/if}
+{/snippet}
+
+<!-- What goes up from them and what comes down to them, in one line. An arrow is a picture: the
+     word is said, and shown on hover. -->
+{#snippet both(up: string, down: string)}
+  <dd class="both">
+    <span class="way" title={t('people.sending')}>
+      <span class="arrow" aria-hidden="true">↑</span><span class="sr">{t('people.sending')}</span>
+      {up}
+    </span>
+    <span class="way" title={t('people.receiving')}>
+      <span class="arrow" aria-hidden="true">↓</span><span class="sr">{t('people.receiving')}</span>
+      {down}
+    </span>
+  </dd>
+{/snippet}
+
 {#if menu}
   {@const conn = menu.conn}
   {@const id = menu.id}
@@ -448,45 +473,71 @@
     {#if about && conn.has('presence')}
       <button class="menu-item" role="menuitem" data-testid="presence-details" aria-expanded={details} onclick={() => (details = !details)}>
         {t('people.connection')}
+        <span class="turn"><Icon name="chevron" size={14} /></span>
       </button>
       {#if details && conn.presence[id]}
         {@const p = conn.presence[id]}
         {@const idle = now - (p.active_at ?? now)}
-        <dl class="facts" data-testid="presence">
-          {#if p.online_since}
-            <dt>{t('people.connectedFor')}</dt>
-            <dd data-testid="presence-online">{formatSpan(now - p.online_since)}</dd>
-            <dt>{t('people.idleFor')}</dt>
-            <dd>{idle < 60_000 ? t('people.activeNow') : formatSpan(idle)}</dd>
-          {:else}
-            <dt>{t('people.connected')}</dt>
-            <dd>{t('people.notConnected')}</dd>
-          {/if}
-          <dt>{t('people.memberSince')}</dt>
-          <dd>{formatDay(p.joined_at)}</dd>
-          {#if p.online_since}
-            <dt>{t('people.devices')}</dt>
-            <dd>{p.devices}</dd>
-          {/if}
+        <!-- One well for all of them, a tone under the menu: they belong to the entry above, and
+             end where the well ends. Every fact is one line: a name too long for it is said in
+             fewer letters, and in full to whoever rests on it or hears it. -->
+        <div class="facts" data-testid="presence">
           {#if p.voice}
-            <dt>{t('people.inVoiceFor')}</dt>
-            <dd>{formatSpan(now - p.voice.since)}</dd>
-            <dt>{t('people.ping')}</dt>
-            <dd>{p.voice.rtt === undefined ? '–' : `${Math.round(p.voice.rtt)} ms`}</dd>
-            <dt>{t('people.lossUp')}</dt>
-            <dd>{percent(p.voice.loss_up)}</dd>
-            <dt>{t('people.lossDown')}</dt>
-            <dd>{percent(p.voice.loss_down)}</dd>
-            <dt>{t('people.sending')}</dt>
-            <dd>{formatBytes(p.voice.rate_up)}/s</dd>
-            <dt>{t('people.receiving')}</dt>
-            <dd>{formatBytes(p.voice.rate_down)}/s</dd>
-            <dt>{t('people.sentInAll')}</dt>
-            <dd>{formatBytes(p.voice.bytes_up)}</dd>
-            <dt>{t('people.receivedInAll')}</dt>
-            <dd>{formatBytes(p.voice.bytes_down)}</dd>
+            <p class="label">{t('people.facts.connection')}</p>
           {/if}
-        </dl>
+          <dl>
+            {#if p.online_since}
+              <div>
+                <dt>{t('people.connectedFor')}</dt>
+                <dd data-testid="presence-online">{formatSpan(now - p.online_since)}</dd>
+              </div>
+              <div>
+                <dt>{t('people.idleFor')}</dt>
+                <dd>{idle < 60_000 ? t('people.activeNow') : formatSpan(idle)}</dd>
+              </div>
+            {:else}
+              <div>
+                <dt>{t('people.connected')}</dt>
+                <dd>{t('people.notConnected')}</dd>
+              </div>
+            {/if}
+            <div>
+              <dt>{t('people.memberSince')}</dt>
+              <dd><time datetime={new Date(p.joined_at).toISOString()} title={formatDate(p.joined_at)}>{formatDayShort(p.joined_at)}</time></dd>
+            </div>
+            {#if p.online_since}
+              <div>
+                <dt>{t('people.devices')}</dt>
+                <dd>{p.devices}</dd>
+              </div>
+            {/if}
+          </dl>
+          {#if p.voice}
+            <p class="label">{t('people.facts.voice')}</p>
+            <dl>
+              <div>
+                {@render term(t('people.inVoiceFor'), t('people.inVoiceFor.short'))}
+                <dd>{formatSpan(now - p.voice.since)}</dd>
+              </div>
+              <div>
+                <dt>{t('people.ping')}</dt>
+                <dd>{p.voice.rtt === undefined ? '–' : `${Math.round(p.voice.rtt)} ms`}</dd>
+              </div>
+              <div>
+                {@render term(t('people.loss'), t('people.loss.short'))}
+                {@render both(percent(p.voice.loss_up), percent(p.voice.loss_down))}
+              </div>
+              <div>
+                {@render term(t('people.rate'), t('people.rate.short'))}
+                {@render both(`${formatBytes(p.voice.rate_up)}/s`, `${formatBytes(p.voice.rate_down)}/s`)}
+              </div>
+              <div>
+                {@render term(t('people.total'), t('people.total.short'))}
+                {@render both(formatBytes(p.voice.bytes_up), formatBytes(p.voice.bytes_down))}
+              </div>
+            </dl>
+          {/if}
+        </div>
       {/if}
     {/if}
     {#if about}
@@ -620,20 +671,93 @@
     padding: var(--s2) var(--s3) 0;
   }
 
+  /* The entry that opens the facts shows which way it stands. */
+  .turn {
+    display: flex;
+    margin-left: auto;
+    color: var(--text-3);
+    transition: transform var(--dur) var(--ease);
+  }
+
+  [aria-expanded='false'] > .turn {
+    transform: rotate(-90deg);
+  }
+
+  /* A well: the darkest surface, a tone under the menu in every theme; in the light ones the
+     step is small, and the hairline holds the edge. It is as wide as a menu gets (288px less
+     the menu's own edge), so that the menu keeps its width while the numbers in it change. */
   .facts {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: 2px var(--s3);
-    margin: 0;
-    padding: var(--s1) var(--s3) var(--s2);
+    width: 272px;
+    max-width: 100%;
+    margin: 2px 0 var(--s1);
+    padding: var(--s2) var(--s3);
+    border-radius: var(--radius-s);
+    background: var(--surface-rail);
+    box-shadow: inset 0 0 0 1px var(--ring);
     font-size: var(--fs-s);
     color: var(--text-2);
   }
 
+  .facts .label {
+    margin: 0 0 var(--s1);
+  }
+
+  .facts dl + .label {
+    margin-top: var(--s3);
+  }
+
+  /* A fact is one line, each for itself: its value keeps its width, and a name that still does
+     not fit beside it is cut short. */
+  .facts dl {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s1);
+    margin: 0;
+  }
+
+  .facts dl > div {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--s3);
+  }
+
+  .facts dt {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .facts dd {
+    flex: none;
     margin: 0;
     text-align: right;
+    white-space: nowrap;
     color: var(--text);
     font-variant-numeric: tabular-nums;
+  }
+
+  .both {
+    display: flex;
+    gap: var(--s2);
+  }
+
+  /* Wide enough for most of what stands there, so that the three lines read as columns. */
+  .way {
+    min-width: 5em;
+  }
+
+  .arrow {
+    color: var(--text-3);
+  }
+
+  /* Said, not shown. */
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 </style>
