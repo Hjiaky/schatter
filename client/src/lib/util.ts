@@ -166,6 +166,7 @@ export function nameError(name: string, max: number): string | null {
 // Dates are written the way the chosen language writes them, not the way the browser's does.
 const timeFmt = () => dateFormat('time', { hour: '2-digit', minute: '2-digit' });
 const dayFmt = () => dateFormat('day', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const shortDayFmt = () => dateFormat('shortDay', { day: 'numeric', month: 'short', year: 'numeric' });
 const fullFmt = () => dateFormat('full', { dateStyle: 'medium', timeStyle: 'medium' });
 
 export const formatTime = (ms: number) => timeFmt().format(ms);
@@ -316,13 +317,18 @@ export function dayKey(ms: number): string {
   return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
 }
 
-export function formatDay(ms: number): string {
+export function formatDay(ms: number, short = false): string {
   const today = new Date();
   const key = dayKey(ms);
   if (key === dayKey(today.getTime())) return t('core.day.today');
   if (key === dayKey(today.getTime() - 86400000)) return t('core.day.yesterday');
-  return dayFmt().format(ms);
+  return (short ? shortDayFmt() : dayFmt()).format(ms);
 }
+
+/** The day in few letters, for where there is one line: `17. Nov. 2026`. */
+export const formatDayShort = (ms: number) => formatDay(ms, true);
+/** The day written out, whichever day it is. */
+export const formatDate = (ms: number) => dayFmt().format(ms);
 
 export { parseHashParams, parseServerAddress, plainHttpRefused, privateHost, refusedHere, type ParsedAddress } from './address';
 

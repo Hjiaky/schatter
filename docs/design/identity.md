@@ -445,7 +445,10 @@ keyboard, and they open the same card. There is one card and one menu in the who
 - **The last button** opens the menu.
 
 **The menu** (`.popover`, `role="menu"`): "Show card" where it was not opened from the card,
-"Copy identity key", "Connection details" (the facts open inside the menu), "Block", and for
+"Copy identity key", "Connection details" (the facts open inside the menu, in a well on
+`--surface-rail` that ends where they end; its chevron turns; each fact is one line, with a
+name in fewer letters where the whole would not fit and the whole in its `title` and to a
+screen reader; what goes up and what comes down share a line, ↑ and ↓), "Block", and for
 those who may: admin and moderator, groups, and the moderation actions, the ones that cannot be
 undone last and in `--danger`. Nothing is offered that the server would refuse; whether it does
 refuse is the server's business alone.
