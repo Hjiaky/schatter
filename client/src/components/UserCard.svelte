@@ -87,6 +87,9 @@
   .card {
     width: min(300px, calc(100vw - 2 * var(--s2)));
     display: grid;
+    /* One column, as wide as the card and no wider: a row of buttons too long for it gives
+       way, and nothing after it runs out under the padding. */
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--s3);
     padding: var(--s4);
     overflow: hidden;
@@ -156,8 +159,12 @@
     gap: var(--s2);
   }
 
+  /* The buttons share the row evenly and give way before the card does; a word too long for
+     its share is cut by whoever wraps it in .truncate (PersonCard.svelte). */
   .actions :global(.btn) {
-    flex: 1;
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0 var(--s2);
   }
 
   .actions :global(.icon-btn) {
