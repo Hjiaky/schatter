@@ -1865,10 +1865,11 @@ export class Voice {
   /**
    * Short tone for someone joining, leaving, starting to share their screen or poking us, and for
    * our own microphone and headphones going off (falling) and on again (rising), so that a key
-   * pressed without looking is answered. Heard here only: it is not part of what we send.
+   * pressed without looking is answered. Heard here only: it is not part of what we send. Do not
+   * disturb silences them all.
    */
   cue(kind: 'join' | 'leave' | 'stream' | 'poke' | 'mute' | 'unmute' | 'deafen' | 'undeafen', at = 0): void {
-    if (!this.settings.data.sounds) return;
+    if (!this.settings.data.sounds || this.settings.data.dnd) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
     // Browsers wake it only after someone used the page: a knock that waits for that is late, and dropped.

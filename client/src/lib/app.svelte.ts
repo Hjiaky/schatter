@@ -383,7 +383,7 @@ export class App {
    * Best effort: some systems show neither.
    */
   private attend(trigger: AttentionTrigger, muted = false): void {
-    if (!shouldBlink(trigger, this.settings.data.attention, this.focused, muted)) return;
+    if (this.settings.data.dnd || !shouldBlink(trigger, this.settings.data.attention, this.focused, muted)) return;
     const desktop = window.schatterDesktop;
     if (desktop?.flash) return desktop.flash(true);
     if (this.blinkTimer) return;
@@ -398,12 +398,17 @@ export class App {
     this.blinking = false;
   }
 
+  /** System notifications are asked for and not held back by do not disturb. */
+  private get notifying(): boolean {
+    return this.settings.data.notifications && !this.settings.data.dnd;
+  }
+
   /** A system notification, if the user asked for them and wants this one. */
   private notify(conn: ServerConn, m: Message, ping: boolean): void {
     const level = conn.notifyLevel(m.channel);
     if (conn.channel(m.channel)?.kind === 'dm') this.attend('dm', level === 'none');
     if (level === 'none' || (level === 'mentions' && !ping)) return;
-    if (!this.settings.data.notifications || this.focused) return;
+    if (!this.notifying || this.focused) return;
     const desktop = window.schatterDesktop;
     if (!desktop && (typeof Notification === 'undefined' || Notification.permission !== 'granted')) return;
     const ch = conn.channel(m.channel);
@@ -461,7 +466,7 @@ export class App {
       at: Date.now(),
       read: seen,
     });
-    if (seen || this.settings.data.notifyReactions !== true || !this.settings.data.notifications || this.focused) return;
+    if (seen || this.settings.data.notifyReactions !== true || !this.notifying || this.focused) return;
     const desktop = window.schatterDesktop;
     if (!desktop && (typeof Notification === 'undefined' || Notification.permission !== 'granted')) return;
     const ch = conn.channel(r.channel);
@@ -522,7 +527,7 @@ export class App {
       at: poke.at,
       read: false,
     });
-    if (!this.settings.data.notifications || this.focused) return;
+    if (!this.notifying || this.focused) return;
     const desktop = window.schatterDesktop;
     if (!desktop && (typeof Notification === 'undefined' || Notification.permission !== 'granted')) return;
     const title = t('people.poke.title', { name: conn.memberName(poke.from), server: conn.name });
@@ -545,7 +550,7 @@ export class App {
     const dm = conn.channel(e.channel)?.kind === 'dm';
     if (dm) this.attend('dm', level === 'none');
     if (level === 'none' || (level === 'mentions' && !dm)) return;
-    if (!this.settings.data.notifications || this.focused) return;
+    if (!this.notifying || this.focused) return;
     const desktop = window.schatterDesktop;
     if (!desktop && (typeof Notification === 'undefined' || Notification.permission !== 'granted')) return;
     const ch = conn.channel(e.channel);

@@ -45,6 +45,7 @@
     external: 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
     case: 'M4 8.5 12 4.5l8 4v7.5l-8 4-8-4V8.5zM4 8.5l8 4 8-4M12 12.5V20',
     bell: 'M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15L6 16zM10 20.5a2 2 0 0 0 4 0',
+    check: 'M5 12.5l4.5 4.5L19 7.5',
   } as const;
   export type IconName = keyof typeof paths;
   /** Every icon there is, for the specimen page. */

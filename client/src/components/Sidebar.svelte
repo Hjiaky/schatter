@@ -19,6 +19,8 @@
   const voice = app.voice;
   let menuOpen = $state(false);
   let menuButton = $state<HTMLButtonElement>();
+  let userMenu = $state(false);
+  let userButton = $state<HTMLButtonElement>();
   /** The question what is about to be shared is open. */
   let shareMenu = $state(false);
   let shareButton = $state<HTMLButtonElement>();
@@ -672,16 +674,50 @@
 
   <div class="foot">
     <button class="me" aria-label={t('sidebar.user.settings')} data-testid="open-settings" onclick={() => (app.dialog = { kind: 'settings' })}>
-      <Avatar
-        id={app.identity.pub}
-        name={app.identity.name}
-        size={32}
-        src={app.picture}
-        speaking={!!voice.conn?.me && !!voice.speaking[voice.conn.me.id]}
-      />
+      <span class="who">
+        <Avatar
+          id={app.identity.pub}
+          name={app.identity.name}
+          size={32}
+          src={app.picture}
+          speaking={!!voice.conn?.me && !!voice.speaking[voice.conn.me.id]}
+        />
+        {#if app.settings.data.dnd}
+          <span class="dnd" data-testid="dnd-on" title={t('sidebar.user.dndOn')}></span>
+        {/if}
+      </span>
       <span class="truncate">{app.identity.name}</span>
       <span class="gear"><Icon name="sliders" size={16} /></span>
     </button>
+    <button
+      class="icon-btn"
+      title={t('sidebar.user.menu')}
+      aria-label={t('sidebar.user.menu')}
+      aria-haspopup="menu"
+      aria-expanded={userMenu}
+      data-testid="user-menu"
+      bind:this={userButton}
+      onclick={() => (userMenu = !userMenu)}
+    >
+      <Icon name="more" size={20} />
+    </button>
+    {#if userMenu}
+      <div class="popover user-menu" role="menu" use:dismissable={{ close: () => (userMenu = false), opener: userButton }}>
+        <button
+          class="menu-item"
+          role="menuitemcheckbox"
+          aria-checked={app.settings.data.dnd}
+          data-testid="menu-dnd"
+          onclick={() => {
+            app.settings.data.dnd = !app.settings.data.dnd;
+            app.settings.save();
+          }}
+        >
+          {t('sidebar.user.dnd')}
+          {#if app.settings.data.dnd}<span class="tick"><Icon name="check" size={16} /></span>{/if}
+        </button>
+      </div>
+    {/if}
     {#if conn && ready && conn.has('cases_switch')}
       {@const waiting = conn.casesOn ? conn.cases.n : 0}
       <!-- What we have of cases on this server. A count where cases wait to be opened: the accent marks what is new (L2). -->
@@ -1096,6 +1132,7 @@
   }
 
   .foot {
+    position: relative;
     flex: none;
     display: flex;
     align-items: center;
@@ -1144,5 +1181,44 @@
   .me:hover .gear,
   .me:focus-visible .gear {
     opacity: 1;
+  }
+
+  .user-menu {
+    bottom: calc(100% + var(--s2));
+    left: 0;
+    right: 0;
+    padding: var(--s1);
+  }
+
+  .user-menu .tick {
+    margin-left: auto;
+    color: var(--accent);
+  }
+
+  /* Do not disturb: a red disc with a bar, on the corner of one's picture. */
+  .who {
+    position: relative;
+    display: flex;
+  }
+
+  .dnd {
+    position: absolute;
+    right: -2px;
+    bottom: -2px;
+    width: 12px;
+    height: 12px;
+    border-radius: var(--radius-full);
+    background: var(--danger);
+    box-shadow: 0 0 0 2px var(--surface-side);
+  }
+
+  .dnd::after {
+    content: '';
+    position: absolute;
+    left: 3px;
+    right: 3px;
+    top: 5px;
+    height: 2px;
+    background: var(--on-danger);
   }
 </style>
