@@ -536,6 +536,18 @@ try {
   await gus.keyboard.press('Escape');
   step('what was read and the notification setting are kept by the server');
 
+  await gus.getByTestId('user-menu').click();
+  await gus.getByTestId('menu-dnd').click();
+  await gus.getByTestId('dnd-on').waitFor();
+  await gus.reload();
+  await gus.getByTestId('dnd-on').waitFor();
+  await gus.getByTestId('user-menu').click();
+  if ((await gus.getByTestId('menu-dnd').getAttribute('aria-checked')) !== 'true') throw new Error('do not disturb is not shown as on');
+  await gus.getByTestId('menu-dnd').click();
+  await gus.getByTestId('dnd-on').waitFor({ state: 'detached' });
+  await gus.keyboard.press('Escape');
+  step('do not disturb is switched in the user panel and kept across a reload');
+
   // Enough messages that the first ones are no longer loaded, then jump back.
   await say(gus, 'An anchor far away.');
   await messageRow(olivia, 'An anchor far away.').hover();
