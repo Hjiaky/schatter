@@ -386,6 +386,10 @@ function choose(win, sources) {
   });
 }
 
+// How long the window is out of sight before the page is told to trim what it holds: long enough
+// that a window closed and opened again in passing costs nothing. (The check does not wait that long.)
+const TRIM_AFTER_MS = auto ? 300 : 30_000;
+
 function setupTray(win) {
   const tray = new Tray(path.join(import.meta.dirname, 'icons/off.png'));
   let state = 'off';
@@ -421,9 +425,28 @@ function setupTray(win) {
   menu();
   render();
 
+  // Out of sight and not in voice: after a while the page is told to let go of what it only keeps
+  // to be quick (preload.js, 'trim'). Chromium frees that by itself only when the whole machine
+  // runs short, and a chat that sits in the tray all day would hold on to its busiest moment.
+  // Not during a call: a collection there is work beside the sound. Once for each time away.
+  let trimTimer = null;
+  const away = () => !win.isDestroyed() && (!win.isVisible() || win.isMinimized()) && state === 'off';
+  const trimLater = () => {
+    clearTimeout(trimTimer);
+    trimTimer = null;
+    if (!away()) return;
+    trimTimer = setTimeout(() => {
+      trimTimer = null;
+      if (away()) win.webContents.send('trim');
+    }, TRIM_AFTER_MS);
+  };
+  for (const event of ['hide', 'show', 'minimize', 'restore']) win.on(event, trimLater);
+
   ipc.on('voice-state', (_e, s) => {
+    const was = state;
     if (STATES.includes(s)) state = s;
     render();
+    if ((was === 'off') !== (state === 'off')) trimLater();
   });
   // The page's language changed, or it has just loaded: the menu and the tooltip follow.
   ipc.on('words', (_e, given) => {
@@ -986,6 +1009,44 @@ async function runChecks(win) {
     }
     // The page itself stops it too when it sees the focus, which may add more of the same.
     return calls.length >= 7 && calls[0] === true && calls.slice(1).every((c) => c === false) ? '' : `flashFrame calls ${calls}`;
+  });
+  await check('trim', async () => {
+    // Out of sight and not in voice, the page is told to trim, once; not in a call, and not when the window is back in time.
+    const told = [];
+    const send = wc.send;
+    wc.send = (channel, ...args) => (told.push(channel), send.call(wc, channel, ...args));
+    const wait = () => new Promise((r) => setTimeout(r, TRIM_AFTER_MS * 3));
+    const trims = () => told.filter((c) => c === 'trim').length;
+    const seen = [];
+    try {
+      await run(`schatterDesktop.setVoiceState('off')`);
+      win.hide();
+      await wait();
+      seen.push(trims()); // 1: away
+      await wait();
+      seen.push(trims()); // 1: and only once
+      await run(`schatterDesktop.setVoiceState('live')`);
+      await wait();
+      seen.push(trims()); // 1: a call began while away
+      await run(`schatterDesktop.setVoiceState('off')`);
+      await wait();
+      seen.push(trims()); // 2: it ended while away
+      win.show();
+      win.hide();
+      win.show();
+      await wait();
+      seen.push(trims()); // 2: back before the time was up
+      await run(`schatterDesktop.setVoiceState('muted')`);
+      win.hide();
+      await wait();
+      seen.push(trims()); // 2: away in a call
+    } finally {
+      wc.send = send;
+      win.show();
+    }
+    // The page is still the page: what it kept is there, and it answers.
+    const alive = await run(`[document.querySelector('#app')?.children.length > 0, typeof schatterDesktop.setVoiceState]`);
+    return seen.join() === '1,1,1,2,2,2' && alive[0] && alive[1] === 'function' ? '' : `trims ${seen}, page ${alive}`;
   });
   await check('update', async () => {
     const { createHash } = await import('node:crypto');
