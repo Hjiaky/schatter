@@ -843,7 +843,26 @@ impl Call {
 
     /// Asks to share the screen; [`VoiceEvent::ScreenReady`] follows.
     pub async fn start_screen(&self, audio: bool) -> Result<()> {
-        self.handle.request(Request::ScreenStart { audio }).await
+        self.handle
+            .request(Request::ScreenStart { audio, title: None })
+            .await
+    }
+
+    /// Says what the running share shows, to everyone who sees the
+    /// channel, or with an empty `title` nothing any more. For a server
+    /// that lists `screen_title`; white space around it is not sent, and
+    /// what no server takes is refused here
+    /// ([`schatter_proto::screen_title_ok`]).
+    pub async fn set_screen_title(&self, title: &str) -> Result<()> {
+        let title = title.trim();
+        if !title.is_empty() && !schatter_proto::screen_title_ok(title) {
+            return Err(Error::Invalid("not a title for a screen share"));
+        }
+        self.handle
+            .request(Request::ScreenTitle {
+                title: title.to_owned(),
+            })
+            .await
     }
 
     pub async fn stop_screen(&self) -> Result<()> {

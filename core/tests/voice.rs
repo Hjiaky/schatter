@@ -256,11 +256,24 @@ async fn two_clients_talk_share_leave_and_come_back() {
         o.screen == Some(true)
     })
     .await;
+    // She says what it shows, and he is told; what no server would take is
+    // not sent.
+    olivia.call.set_screen_title("  Factorio ").await.unwrap();
+    assert!(olivia.call.set_screen_title("two\nlines").await.is_err());
+    assert!(olivia.call.set_screen_title(&"x".repeat(65)).await.is_err());
     tokio::join!(
         olivia.run(Duration::from_millis(400)),
         mo.run(Duration::from_millis(400))
     );
     assert_eq!(mo.tracks.len(), 1, "a screen nobody asked to watch");
+    let title = wait(&mut mo.client, |frame| match frame {
+        Frame::VoiceState { state } if state.user == olivia_id.id() && state.screen => {
+            state.title.clone()
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(title, "Factorio");
 
     // He asks; she is asked for a keyframe; picture and sound arrive whole
     // and in order.

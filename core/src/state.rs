@@ -208,10 +208,13 @@ impl State {
     }
 
     /// Takes in who is in voice, or again, within [`MAX_VOICE_BYTES`].
-    fn put_voice(&mut self, state: VoiceState) {
+    fn put_voice(&mut self, mut state: VoiceState) {
         if state.channel.is_none() || !state.fits() {
             return;
         }
+        // Whoever hands this frames may not be a session: a title that
+        // cannot be is not kept.
+        state.mend();
         let old = self.voice.get(&state.user).map_or(0, weigh_voice);
         let bytes = self.voice_bytes - old + weigh_voice(&state);
         if bytes <= MAX_VOICE_BYTES {
@@ -695,6 +698,7 @@ fn weigh_voice(v: &VoiceState) -> usize {
     std::mem::size_of::<VoiceState>()
         + 2 * v.user.len()
         + v.channel.as_ref().map_or(0, String::len)
+        + v.title.as_ref().map_or(0, String::len)
         + v.viewers
             .iter()
             .map(|u| std::mem::size_of::<String>() + u.len())
@@ -1037,6 +1041,7 @@ mod tests {
                 gagged: false,
                 listen_only: false,
                 viewers: vec![],
+                title: None,
             },
         };
         assert!(state.apply(&voice(Some("voice"))).voice);

@@ -297,8 +297,19 @@ impl Run {
                 "id": user(*id), "name": format!("n{name}"), "role": "member", "gone": gone}})],
             Op::Members(n) => vec![json!({"t": "members", "members": (0..*n).map(|i| json!({
                 "id": format!("{i:064x}"), "name": "n", "gone": true})).collect::<Vec<_>>()})],
+            // What the share is called follows from who it is, so that the
+            // inputs found so far still read as they did: none, one as it
+            // should be, and ones that cannot be.
             Op::VoiceState { user: u, ch: c } => vec![json!({"t": "voice_state",
-                "state": {"user": user(*u), "channel": c.map(ch)}})],
+                "state": {"user": user(*u), "channel": c.map(ch), "screen": u % 2 == 0,
+                    "title": match u % 8 {
+                        0 | 1 => Value::Null,
+                        2 | 3 => json!("Factorio"),
+                        4 => json!("x".repeat(usize::from(*u) * 300)),
+                        5 => json!("exe.\u{202E}gpj"),
+                        6 => json!(" two\nlines "),
+                        _ => json!(7),
+                    }}})],
             Op::Read { ch: c, seq } => vec![json!({"t": "read", "channel": ch(*c), "seq": seq})],
             Op::Server { other } => vec![json!({"t": "server", "server": {
                 "id": if *other { person(7).id() } else { server_key().id() }, "name": "S2"}})],

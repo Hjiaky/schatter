@@ -74,6 +74,8 @@ frames = [
     {"t": "voice_join", "channel": C, "sdp": sdp}, {"t": "voice_sdp", "sdp": sdp},
     {"t": "voice_leave"}, {"t": "voice_state", "muted": True, "deafened": False},
     {"t": "screen_start", "audio": True}, {"t": "screen_stop"},
+    {"t": "screen_start", "audio": False, "title": "Factorio"},
+    {"t": "screen_title", "title": "Factorio"}, {"t": "screen_title", "title": ""},
     {"t": "screen_watch", "user": U, "watch": True},
     {"t": "table_join", "id": "table0000000001", "channel": C},
     {"t": "table_leave", "id": "table0000000001"},

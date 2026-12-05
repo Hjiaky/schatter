@@ -289,10 +289,19 @@ pub enum Request {
         muted: bool,
         deafened: bool,
     },
+    /// `title`: what the share shows, on a server that lists
+    /// `screen_title` ([`schatter_proto::screen_title_ok`]).
     ScreenStart {
         audio: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
     },
     ScreenStop,
+    /// What the running share shows (feature `screen_title`); empty for
+    /// nothing any more.
+    ScreenTitle {
+        title: String,
+    },
     ScreenWatch {
         user: String,
         watch: bool,
@@ -1037,6 +1046,14 @@ pub struct VoiceState {
     pub listen_only: bool,
     #[serde(default)]
     pub viewers: Vec<String>,
+    /// What they say their screen shows. Only ever
+    /// [`schatter_proto::screen_title_ok`] and only while `screen` in a
+    /// channel:
+    /// anything else a server puts here is taken out before it is passed
+    /// on ([`VoiceState::mend`]). The sharer's word, and the server's that
+    /// it is theirs: nobody signs it.
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 impl VoiceState {
@@ -1045,6 +1062,22 @@ impl VoiceState {
             && ids(&self.channel)
             && self.viewers.len() <= MAX_LISTED
             && ids(&self.viewers)
+    }
+
+    /// Takes out a title that cannot be: longer than a title is, not one
+    /// line, with what turns a line around, or of nobody's share (they
+    /// share nothing, or are in no channel). They are then shown as
+    /// sharing without one. A program shows a title beside a name, so it
+    /// is held to what a server holds the sharer to.
+    pub fn mend(&mut self) {
+        let shares = self.screen && self.channel.is_some();
+        if self
+            .title
+            .as_deref()
+            .is_some_and(|title| !shares || !schatter_proto::screen_title_ok(title))
+        {
+            self.title = None;
+        }
     }
 }
 
@@ -1101,7 +1134,8 @@ pub struct Ready {
 
 impl Ready {
     /// Takes out what cannot be, of every member, of one's own cases
-    /// (see [`Member::mend`]) and of one's conversations; what is left is
+    /// (see [`Member::mend`]), of what a share is called
+    /// ([`VoiceState::mend`]) and of one's conversations; what is left is
     /// as a server without it would have said it.
     pub fn mend(&mut self) {
         self.me.mend();
@@ -1118,6 +1152,7 @@ impl Ready {
         self.members.retain(Member::sound);
         self.channels.retain(Channel::sound);
         self.voice.retain(VoiceState::sound);
+        self.voice.iter_mut().for_each(VoiceState::mend);
         self.groups.retain(Group::sound);
         self.blocked.retain(|id| id.len() <= MAX_ID_BYTES);
         if self.cases.as_ref().is_some_and(|cases| !cases.sound()) {
@@ -1595,6 +1630,7 @@ impl Group {
 }
 
 impl VoiceState {
+    /// Its title is [`VoiceState::mend`]ed rather than refused.
     pub fn fits(&self) -> bool {
         id_fits(&self.user)
             && self.channel.as_deref().is_none_or(id_fits)

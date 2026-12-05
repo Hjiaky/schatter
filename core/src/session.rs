@@ -1124,6 +1124,9 @@ fn check(
         }
         Frame::Members { members } => members.retain(|m| m.sound()),
         Frame::Member { member } => member.mend(),
+        // What a share is called is shown beside a name: a title that
+        // cannot be is taken out, and the rest of the state is passed on.
+        Frame::VoiceState { state } => state.mend(),
         Frame::Cases {
             cases,
             add,

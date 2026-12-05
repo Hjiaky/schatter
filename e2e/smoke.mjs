@@ -2182,6 +2182,149 @@ try {
   await tile(mei, gusId).waitFor({ state: 'detached' });
   step('two screens fill the full screen side by side');
 
+  // What a share is called. A browser has no window title to offer, so Olivia's share began
+  // with none; she gives it one, changes it and takes it away, and everyone reads it at once.
+  const captionOf = (page, id) => page.getByTestId(`screen-caption-${id}`);
+  const listedAs = (page, id) => page.getByTestId(`screen-title-${id}`);
+  // The title stands in its sentence set apart from it (U+2068, U+2069); read without those.
+  const plain = (text) => text.replace(/[⁨⁩]/g, '').trim();
+  const called = (page, id, want) =>
+    waitFor(`the share to be called ${JSON.stringify(want)}`, () =>
+      page.evaluate(({ id, want }) => (window.__schatter.active.voice[id]?.title ?? null) === want, { id, want }),
+    );
+  const titleField = olivia.getByTestId('share-title');
+  if (plain(await captionOf(gus, oliviaId).innerText()) !== 'Olivia' || (await listedAs(mei, oliviaId).count()))
+    throw new Error('a share from a browser starts with a title');
+  if ((await titleField.inputValue()) !== '' || (await olivia.getByTestId('share-title-hint').count()))
+    throw new Error('the sharer is shown a title where there is none');
+  await titleField.fill('  Factorio ');
+  await titleField.press('Enter');
+  for (const page of [gus, mei]) await called(page, oliviaId, 'Factorio');
+  const onTile = plain(await captionOf(gus, oliviaId).innerText());
+  const inList = plain(await listedAs(mei, oliviaId).innerText());
+  if (onTile !== 'Olivia is showing: Factorio' || inList !== 'showing: Factorio')
+    throw new Error(`a share called Factorio is shown as "${onTile}" and listed as "${inList}"`);
+  // The sharer goes on seeing what everyone reads, and that the server reads it too.
+  await olivia.getByTestId('share-title-hint').waitFor();
+  if ((await titleField.inputValue()) !== 'Factorio') throw new Error('the sharer does not see the title of their own share');
+  await shot(olivia, 'share-title');
+  await gus.waitForTimeout(300);
+  await shot(gus, 'screen-title');
+  step('a share gets a title from its sharer, read on the tile and in the list');
+
+  // The same title again is not sent: nobody is told what they know.
+  await olivia.evaluate(() => {
+    const conn = window.__schatter.active;
+    window.__sent = [];
+    window.__send = conn.send;
+    conn.send = (frame) => (window.__sent.push(frame.t), window.__send.call(conn, frame));
+  });
+  await titleField.fill('Factorio  ');
+  await titleField.press('Enter');
+  // What a window may be called: more than a line, markup, far too long. It is text, cut to an end.
+  await titleField.fill('Kontoauszug\t–   Firefox');
+  await titleField.press('Enter');
+  await called(gus, oliviaId, 'Kontoauszug – Firefox');
+  const markupTitle = '<img src=x onerror=alert(1)> **bold** [a](https://example.org)';
+  await titleField.fill(markupTitle);
+  await titleField.press('Enter');
+  await called(gus, oliviaId, markupTitle);
+  const titleRead = await captionOf(gus, oliviaId).evaluate((el) => ({ text: el.textContent, made: el.querySelectorAll('*').length }));
+  if (plain(titleRead.text) !== `Olivia is showing: ${markupTitle}` || titleRead.made) throw new Error(`a title was read as markup: ${JSON.stringify(titleRead)}`);
+  const longTitle = 'A window title that goes on and on and on. '.repeat(8);
+  // The field takes no more than a title holds; a window's name comes as long as it likes.
+  await titleField.fill(longTitle);
+  if ((await titleField.inputValue()).length !== 64) throw new Error('the field for a title takes more than a title holds');
+  await titleField.press('Escape');
+  await olivia.evaluate((title) => window.__schatter.voice.setShareTitle(title), longTitle);
+  const shortened = `${[...longTitle].slice(0, 63).join('').trimEnd()}…`;
+  for (const page of [gus, mei]) await called(page, oliviaId, shortened);
+  for (const [page, el] of [[gus, captionOf(gus, oliviaId)], [mei, listedAs(mei, oliviaId)], [olivia, listedAs(olivia, oliviaId)]]) {
+    const titleFit = await el.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const around = (el.closest('figure') ?? el.closest('nav, aside') ?? document.body).getBoundingClientRect();
+      return { inside: box.left >= around.left - 1 && box.right <= around.right + 1, wide: innerWidth >= document.documentElement.scrollWidth, whole: el.title };
+    });
+    if (!titleFit.inside || !titleFit.wide || plain(titleFit.whole) !== `Olivia is showing: ${shortened}`)
+      throw new Error(`a long title does not fit where it is shown: ${JSON.stringify(titleFit)}`);
+  }
+  await shot(gus, 'screen-title-long');
+  // Escape leaves the title as it is; the cross takes it away, for everyone.
+  await titleField.fill('Not this');
+  await titleField.press('Escape');
+  if ((await titleField.inputValue()) !== shortened) throw new Error('Escape did not put back the title that is shown');
+  await olivia.getByTestId('share-title-remove').click();
+  for (const page of [gus, mei]) await called(page, oliviaId, null);
+  await listedAs(mei, oliviaId).waitFor({ state: 'detached' });
+  if (plain(await captionOf(gus, oliviaId).innerText()) !== 'Olivia') throw new Error('a title that was taken away is still on the tile');
+  if ((await titleField.inputValue()) !== '' || (await olivia.getByTestId('share-title-hint').count()))
+    throw new Error('the sharer still sees a title that was taken away');
+  const titlesSent = await olivia.evaluate(() => {
+    window.__schatter.active.send = window.__send;
+    return window.__sent.filter((t) => t === 'screen_title').length;
+  });
+  if (titlesSent !== 4) throw new Error(`three changes and one removal were sent as ${titlesSent} requests`);
+  step('a title is changed and taken away for everyone; it is text, cut to an end, and sent only when it changes');
+
+  // The desktop app hands over what the picked window is called, once: the share starts with
+  // it. Played here by a stand-in for the app's bridge, since a browser has no such thing.
+  const asDesktop = (page, name) =>
+    page.evaluate((name) => {
+      window.__windowTitle = name;
+      const bridge = {
+        version: '0.0.0',
+        canUpdate: false,
+        gpuEncoding: () => null,
+        shareTitle: async () => {
+          const title = window.__windowTitle;
+          window.__windowTitle = null;
+          return title;
+        },
+      };
+      window.schatterDesktop = new Proxy(bridge, { get: (t, k) => (k in t ? t[k] : async () => null) });
+    }, name);
+  const shareIs = (page, id, on) =>
+    waitFor(`the share to be ${on ? 'there' : 'over'}`, () =>
+      page.evaluate(({ id, on }) => window.__schatter.active.voice[id]?.screen === on, { id, on }),
+    );
+  await asDesktop(gus, '  Satisfactory‮ –\tSession 4 ');
+  await shareAs(gus, 'detail');
+  await called(mei, gusId, 'Satisfactory – Session 4');
+  if ((await gus.getByTestId('share-title').inputValue()) !== 'Satisfactory – Session 4') throw new Error('the sharer is not shown the title their share began with');
+  await gus.getByTestId('share-title-hint').waitFor();
+  await gus.getByTestId('screen-share').click();
+  await shareIs(mei, gusId, false);
+  await called(mei, gusId, null);
+  if (await listedAs(mei, gusId).count()) throw new Error('a share that ended is still listed with its title');
+  // Switched off in the settings, the window's title stays where it is: the share starts
+  // without one (and the app is still asked, so that it forgets), and one can be typed.
+  await gus.getByTestId('open-settings').click();
+  await gus.getByTestId('settings-tab-screen').click();
+  await gus.getByTestId('send-window-title').uncheck();
+  await gus.keyboard.press('Escape');
+  await gus.evaluate(() => (window.__windowTitle = 'Kontoauszug – Firefox'));
+  await shareAs(gus, 'detail');
+  await shareIs(mei, gusId, true);
+  const titleKept = await gus.evaluate(() => ({ left: window.__windowTitle, mine: window.__schatter.voice.shareTitle }));
+  const titleSeen = await mei.evaluate((id) => window.__schatter.active.voice[id]?.title ?? null, gusId);
+  if (titleKept.left !== null || titleKept.mine !== '' || titleSeen !== null)
+    throw new Error(`with the setting off: the app keeps ${titleKept.left}, the share is called ${JSON.stringify(titleKept.mine)} and seen as ${titleSeen}`);
+  await gus.getByTestId('share-title').fill('Rechnungen');
+  await gus.getByTestId('share-title').press('Enter');
+  await called(mei, gusId, 'Rechnungen');
+  await gus.getByTestId('screen-share').click();
+  await shareIs(mei, gusId, false);
+  await gus.getByTestId('open-settings').click();
+  await gus.getByTestId('settings-tab-screen').click();
+  await gus.getByTestId('send-window-title').check();
+  await gus.getByTestId('settings-tab-voice').click();
+  await gus.keyboard.press('Escape');
+  await gus.evaluate(() => {
+    delete window.schatterDesktop;
+    window.__schatter.voice.notice = null;
+  });
+  step('the desktop app\'s share starts with the window\'s title, unless that is switched off; it ends with the share');
+
   // A viewer who cannot show the codec of a share. Gus's browser claims a graphics card that
   // encodes H.264, so that is what he sends; Mei's takes VP8 and nothing else.
   const codecOf = (page) => page.evaluate(() => window.__schatter.voice.shareStats?.codec ?? null);

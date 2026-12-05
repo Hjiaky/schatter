@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 
-pub use schatter_proto::{MAX_TIME_MS, PROTOCOL_VERSION};
+pub use schatter_proto::{MAX_SCREEN_TITLE, MAX_TIME_MS, PROTOCOL_VERSION};
 
 pub const MAX_NAME_LEN: usize = 32;
 pub const MAX_CHANNEL_NAME_LEN: usize = 48;
@@ -72,6 +72,7 @@ pub const FEATURES: &[&str] = &[
     "cases",
     "cases_switch",
     "regular",
+    "screen_title",
 ];
 
 pub const MAX_TOPIC_LEN: usize = 200;
@@ -692,6 +693,11 @@ pub struct VoiceState {
     /// Who chose to watch this user's screen, by user id.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub viewers: Vec<String>,
+    /// What the sharer says their screen shows (feature `screen_title`):
+    /// always [`schatter_proto::screen_title_ok`], and only while `screen`.
+    /// Absent when they said nothing, as for a client from before it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 /// Which m-lines of a `voice_offer` are waiting for the client's screen
@@ -990,12 +996,23 @@ pub enum ClientMsg {
     },
     /// Start sharing a screen in the current voice channel. The server
     /// answers with a `voice_offer` carrying `screen` slots. `audio` says
-    /// whether the capture has an audio track.
+    /// whether the capture has an audio track. `title` says what is shown
+    /// (feature `screen_title`); it is taken when a share starts, and a
+    /// share started again while it runs keeps the title it has.
     ScreenStart {
         #[serde(default)]
         audio: bool,
+        #[serde(default)]
+        title: Option<String>,
     },
     ScreenStop,
+    /// What this connection's running share shows (feature `screen_title`):
+    /// one line of at most 64 characters, told to everyone who sees the
+    /// channel. Empty or absent takes the title away.
+    ScreenTitle {
+        #[serde(default)]
+        title: Option<String>,
+    },
     /// Start or stop receiving `user`'s screen. Nobody is sent video they
     /// did not ask for.
     ScreenWatch {

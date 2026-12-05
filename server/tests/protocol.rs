@@ -5034,6 +5034,9 @@ fn some_frame(rng: &mut Rng, known: &Known, who: &Client) -> String {
                         json!({"t": "voice_state", "muted": true, "deafened": false}),
                         json!({"t": "voice_leave"}),
                         json!({"t": "screen_start", "audio": true}),
+                        json!({"t": "screen_start", "audio": true, "title": "Crowd"}),
+                        json!({"t": "screen_title", "title": "Crowds"}),
+                        json!({"t": "screen_title", "title": ""}),
                         json!({"t": "screen_stop"}),
                         json!({"t": "screen_watch", "user": user, "watch": true}),
                         json!({"t": "voice_sdp", "sdp": "v=0\r\n"}),
@@ -10997,6 +11000,304 @@ async fn a_share_started_again_is_not_announced_again() {
     assert_eq!(owner.voice_state_of(&mia.id).await["screen"], false);
 }
 
+impl Client {
+    /// Sends `frame` and returns the error it is answered with.
+    async fn refusal_of(&mut self, frame: Value) -> Value {
+        self.send(frame).await;
+        self.recv_t("error").await
+    }
+}
+
+/// A share's title (feature `screen_title`) is the sharer's word for what
+/// is shown: one short line, set by the connection that shares and nobody
+/// else, told once, and gone with the share.
+#[tokio::test]
+async fn a_share_s_title_is_its_sharer_s_one_short_line() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mia", "Max"]).await;
+    assert!(
+        ready["server"]["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("screen_title"))
+    );
+    let lounge = channel_id(&ready, "voice");
+    let mut max = others.pop().unwrap();
+    let mut mia = others.pop().unwrap();
+    let title = |title: &str| json!({"t": "screen_title", "title": title});
+
+    // Without a share there is nothing to name: refused by name.
+    let refused = mia.refusal_of(title("Factorio")).await;
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+    assert_eq!(refused["ref"], "screen_title", "{refused}");
+    mia.in_voice(&lounge).await;
+    max.in_voice(&lounge).await;
+    assert_eq!(owner.voice_state_of(&max.id).await["screen"], false);
+
+    // A share starts with its title, trimmed; who sees the channel is told
+    // in the one frame that says the share began, and whoever comes later
+    // reads it in `ready`.
+    mia.send(json!({"t": "screen_start", "audio": false, "title": "  Factorio \u{3000}"}))
+        .await;
+    let state = owner.voice_state_of(&mia.id).await;
+    assert_eq!(state["screen"], true, "{state}");
+    assert_eq!(state["title"], "Factorio", "{state}");
+    owner.expect_no("voice_state").await;
+    let (mut phone, ready) = again(&server, &mia.key, "Mia").await;
+    let listed = ready["voice"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["user"] == mia.id.as_str())
+        .unwrap();
+    assert_eq!(listed["title"], "Factorio", "{listed}");
+
+    // The title that stands tells nobody again, however it is spelt; nor
+    // does a share started again while it runs change it.
+    mia.send(title(" Factorio ")).await;
+    mia.send(json!({"t": "screen_start", "audio": false, "title": "Another"}))
+        .await;
+    owner.expect_no("voice_state").await;
+    mia.expect_no("error").await;
+
+    // Changed, it goes to everyone at once.
+    mia.send(title("Satisfactory")).await;
+    let state = owner.voice_state_of(&mia.id).await;
+    assert_eq!(state["title"], "Satisfactory", "{state}");
+    assert_eq!(state["screen"], true, "{state}");
+
+    // It is the share's own connection that names it: not someone else in
+    // the channel, and not another device of the same member.
+    let refused = max.refusal_of(title("Mine")).await;
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+    let refused = phone.refusal_of(title("From the phone")).await;
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+    assert_eq!(refused["ref"], "screen_title", "{refused}");
+    owner.expect_no("voice_state").await;
+
+    // Cleared, the state says nothing of a title, as it did before there
+    // were any.
+    mia.send(title("  ")).await;
+    let state = owner.voice_state_of(&mia.id).await;
+    assert_eq!(state["screen"], true, "{state}");
+    assert_eq!(state["title"], Value::Null, "{state}");
+    assert!(state.as_object().unwrap().get("title").is_none(), "{state}");
+
+    // What a client must not make everyone else show: refused, and the
+    // share keeps the title it had (none, then the longest there is).
+    max.send(json!({"t": "screen_start", "audio": false})).await;
+    assert_eq!(owner.voice_state_of(&max.id).await["screen"], true);
+    for bad in [
+        "x".repeat(65),
+        "two\nlines".into(),
+        "gpj.\u{202E}exe".into(),
+    ] {
+        let refused = max.refusal_of(title(&bad)).await;
+        assert_eq!(refused["code"], "bad_request", "{bad:?}: {refused}");
+        assert_eq!(refused["ref"], "screen_title", "{bad:?}: {refused}");
+        // It does not say back what it was sent.
+        assert!(!refused["message"].as_str().unwrap().contains("gpj"));
+    }
+    owner.expect_no("voice_state").await;
+    let longest = "🦀".repeat(64);
+    max.send(title(&longest)).await;
+    assert_eq!(
+        owner.voice_state_of(&max.id).await["title"],
+        longest.as_str()
+    );
+    // The same holds for the title a `screen_start` carries, also when the
+    // share runs already and the title would not be taken.
+    for bad in [
+        json!("a\u{2028}b"),
+        json!("a\u{2066}b"),
+        json!("a\tb"),
+        json!("\u{200B}\u{2800}"),
+        json!(" ".repeat(257)),
+    ] {
+        let refused = max
+            .refusal_of(json!({"t": "screen_start", "audio": false, "title": bad}))
+            .await;
+        assert_eq!(refused["code"], "bad_request", "{bad}: {refused}");
+        assert_eq!(refused["ref"], "screen_start", "{bad}: {refused}");
+    }
+    // A title that is no text is no frame of this protocol.
+    let refused = max
+        .refusal_of(json!({"t": "screen_title", "title": ["Factorio"]}))
+        .await;
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+    owner.expect_no("voice_state").await;
+    let (_late, ready) = again(&server, &max.key, "Max").await;
+    let listed = ready["voice"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["user"] == max.id.as_str())
+        .unwrap();
+    assert_eq!(listed["title"], longest.as_str(), "{listed}");
+
+    // Nothing of it is kept: not in the database, not in any file.
+    let needle = "Satisfactory".as_bytes();
+    let mut dirs = vec![server.dir.clone()];
+    let mut read = 0;
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                assert!(
+                    !bytes.windows(needle.len()).any(|w| w == needle),
+                    "a title in {}",
+                    path.display()
+                );
+                read += 1;
+            }
+        }
+    }
+    assert!(read > 0);
+}
+
+/// The title goes when the share does: stopped, taken away by a
+/// moderator's mute, left behind with the channel or with the connection.
+#[tokio::test]
+async fn a_share_s_title_ends_with_the_share() {
+    let (server, mut owner, ready, mut others) = server_with(&["Ada"]).await;
+    let lounge = channel_id(&ready, "voice");
+    let mut ada = others.pop().unwrap();
+    let start = |title: &str| json!({"t": "screen_start", "audio": false, "title": title});
+    ada.in_voice(&lounge).await;
+    assert_eq!(owner.voice_state_of(&ada.id).await["screen"], false);
+
+    // Stopped: the next share starts without the last one's title.
+    ada.send(start("One")).await;
+    assert_eq!(owner.voice_state_of(&ada.id).await["title"], "One");
+    ada.send(json!({"t": "screen_stop"})).await;
+    let state = owner.voice_state_of(&ada.id).await;
+    assert_eq!(state["screen"], false, "{state}");
+    assert_eq!(state["title"], Value::Null, "{state}");
+    ada.send(json!({"t": "screen_start", "audio": false})).await;
+    let state = owner.voice_state_of(&ada.id).await;
+    assert_eq!(state["screen"], true, "{state}");
+    assert_eq!(state["title"], Value::Null, "{state}");
+    // Taking away a title that is not there tells nobody, in any spelling.
+    ada.send(json!({"t": "screen_title", "title": ""})).await;
+    ada.send(json!({"t": "screen_title", "title": null})).await;
+    ada.send(json!({"t": "screen_title"})).await;
+    owner.expect_no("voice_state").await;
+    ada.expect_no("error").await;
+
+    // Left: gone with the stay, and not back with the next.
+    ada.send(json!({"t": "screen_title", "title": "Two"})).await;
+    assert_eq!(owner.voice_state_of(&ada.id).await["title"], "Two");
+    ada.send(json!({"t": "voice_leave"})).await;
+    let state = owner.voice_state_of(&ada.id).await;
+    assert_eq!(state["channel"], Value::Null, "{state}");
+    assert_eq!(state["title"], Value::Null, "{state}");
+    ada.in_voice(&lounge).await;
+    let state = owner.voice_state_of(&ada.id).await;
+    assert_eq!(state["screen"], false, "{state}");
+    assert_eq!(state["title"], Value::Null, "{state}");
+
+    // A title that cannot be starts no share.
+    let refused = ada.refusal_of(start(&"x".repeat(65))).await;
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+    assert_eq!(refused["ref"], "screen_start", "{refused}");
+    owner.expect_no("voice_state").await;
+
+    // Muted by a moderator: the share ends in the frame that tells of the
+    // mute, its title with it, and a silenced member names nothing.
+    ada.send(start("Three")).await;
+    assert_eq!(owner.voice_state_of(&ada.id).await["title"], "Three");
+    owner
+        .acted(json!({"k": "voice_mute", "user": ada.id, "on": true}))
+        .await;
+    let state = owner.voice_state_of(&ada.id).await;
+    assert_eq!(state["screen"], false, "{state}");
+    assert_eq!(state["gagged"], true, "{state}");
+    assert_eq!(state["title"], Value::Null, "{state}");
+    let refused = ada
+        .refusal_of(json!({"t": "screen_title", "title": "Four"}))
+        .await;
+    assert_eq!(refused["code"], "forbidden", "{refused}");
+    assert_eq!(refused["ref"], "screen_title", "{refused}");
+    owner
+        .acted(json!({"k": "voice_mute", "user": ada.id, "on": false}))
+        .await;
+    assert_eq!(owner.voice_state_of(&ada.id).await["gagged"], Value::Null);
+    owner.expect_no("voice_state").await;
+
+    // Disconnected: nobody is left in voice, with or without a title.
+    ada.send(start("Five")).await;
+    assert_eq!(owner.voice_state_of(&ada.id).await["title"], "Five");
+    let (key, id) = (ada.key.clone(), ada.id.clone());
+    drop(ada);
+    let state = owner.voice_state_of(&id).await;
+    assert_eq!(state["channel"], Value::Null, "{state}");
+    assert_eq!(state["title"], Value::Null, "{state}");
+    let (_back, ready) = again(&server, &key, "Ada").await;
+    assert_eq!(ready["voice"], json!([]), "{}", ready["voice"]);
+}
+
+/// Each change of a title goes to everyone who sees the channel, so it
+/// draws on a budget of the member's that a second connection does not
+/// refill.
+#[tokio::test]
+async fn a_share_s_title_changes_only_so_often() {
+    let (server, mut owner, ready, mut others) = server_with(&["Mo"]).await;
+    let lounge = channel_id(&ready, "voice");
+    let mut mo = others.pop().unwrap();
+    mo.in_voice(&lounge).await;
+    assert_eq!(owner.voice_state_of(&mo.id).await["screen"], false);
+    mo.send(json!({"t": "screen_start", "audio": false})).await;
+    assert_eq!(owner.voice_state_of(&mo.id).await["screen"], true);
+
+    for n in 0..40 {
+        mo.send(json!({"t": "screen_title", "title": format!("Ticker {n}")}))
+            .await;
+    }
+    mo.send(json!({"t": "expect_no_fence"})).await;
+    let mut limited = 0;
+    loop {
+        let frame = mo.recv().await;
+        if frame["t"] != "error" {
+            continue;
+        }
+        if frame["code"] != "rate_limited" {
+            break;
+        }
+        assert_eq!(frame["ref"], "screen_title", "{frame}");
+        limited += 1;
+    }
+    // Five at once, and one more for every five seconds this took.
+    assert!((30..=35).contains(&limited), "{limited} of 40 refused");
+    // The others were told of those that passed, and of no more.
+    owner.send(json!({"t": "expect_no_fence"})).await;
+    let mut told = 0;
+    loop {
+        let frame = owner.recv().await;
+        if frame["t"] == "error" {
+            break;
+        }
+        if frame["t"] == "voice_state" {
+            told += 1;
+        }
+    }
+    assert_eq!(told, 40 - limited);
+
+    // Another connection of the same member has the same budget.
+    let (mut second, _) = again(&server, &mo.key, "Mo").await;
+    let mut refused = 0;
+    for n in 0..3 {
+        let answer = second
+            .refusal_of(json!({"t": "screen_title", "title": format!("Again {n}")}))
+            .await;
+        if answer["code"] == "rate_limited" {
+            refused += 1;
+        }
+    }
+    assert!(refused >= 2, "a new connection had a full budget");
+}
+
 /// R07-2: who sees the voice channel someone leaves, and not the one they
 /// move to, is told that they left; who sees both, that they moved.
 #[tokio::test]
@@ -12134,7 +12435,7 @@ mod fix14 {
     #[tokio::test]
     async fn every_budget_runs_out_and_a_new_connection_brings_none_back() {
         use base64::Engine as _;
-        let names: Vec<String> = (0..17).map(|n| format!("Spender {n}")).collect();
+        let names: Vec<String> = (0..18).map(|n| format!("Spender {n}")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let (server, mut owner, ready, mut others) = server_with(&names).await;
         let general = channel_id(&ready, "text");
@@ -12220,6 +12521,13 @@ mod fix14 {
             next(),
             "voice: screen_start",
             |_, _| json!({"t": "screen_start", "audio": false}),
+        )
+        .await;
+        runs_out(
+            &server,
+            next(),
+            "screen_title: screen_title",
+            |_, n| json!({"t": "screen_title", "title": format!("Title {n}")}),
         )
         .await;
         runs_out(

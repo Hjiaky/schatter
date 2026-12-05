@@ -86,7 +86,7 @@ pub fn state_bytes<'a>(state: &State, ids: impl Iterator<Item = &'a String>) -> 
     let voice: usize = state
         .voice
         .values()
-        .map(|v| 2 * v.user.len() + v.viewers.iter().map(String::len).sum::<usize>() + 64)
+        .map(|v| 2 * v.user.len() + v.viewers.iter().map(String::len).sum::<usize>() + v.title.as_ref().map_or(0, String::len) + 64)
         .sum();
     let dms: usize = state.dms.iter().map(|d| d.channel.len() + d.peer.len() + 32).sum();
     let logs: usize = ids
@@ -111,6 +111,12 @@ pub fn check_state<'a>(state: &State, ids: impl Iterator<Item = &'a String>) {
     }
     if state.voice.len() > MAX_MEMBERS {
         violated("voice_bound", || format!("{} in voice", state.voice.len()));
+    }
+    for v in state.voice.values() {
+        let kept = v.title.as_deref();
+        if kept.is_some_and(|t| !v.screen || !schatter_proto::screen_title_ok(t)) {
+            violated("voice_title", || format!("a title that cannot be: {kept:?}"));
+        }
     }
     let mut seen = HashSet::new();
     for c in &state.channels {
