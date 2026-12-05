@@ -22,6 +22,13 @@ export default {
   'voice.preview.open': 'Open larger',
   'voice.preview.title': 'Your shared screen',
 
+  'voice.title.showing': '{name} is showing: {title}',
+  'voice.title.short': 'showing: {title}',
+  'voice.title.label': 'What you are showing',
+  'voice.title.placeholder': 'A title, such as the name of the game',
+  'voice.title.hint': 'Everyone who sees this channel reads this title, and so does the server.',
+  'voice.title.remove': 'Remove the title',
+
   'voice.sound.tip': 'Viewers hear these programs along with the picture. Your voice is sent as always and is not part of this.',
   'voice.sound.label': 'With sound from',
   'voice.sound.every': 'Every program',

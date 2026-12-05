@@ -1802,11 +1802,12 @@ impl Client {
             }
             Frame::VoiceState { state: v } if trace => {
                 println!(
-                    "TRACE voicestate {} in={} screen={} viewers={}",
+                    "TRACE voicestate {} in={} screen={} viewers={} title={:?}",
                     state.name_of(&v.user),
                     v.channel.is_some(),
                     v.screen,
-                    v.viewers.len()
+                    v.viewers.len(),
+                    v.title.as_deref().map(|title| cut(title, 64))
                 );
             }
             Frame::Error {

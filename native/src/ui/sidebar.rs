@@ -432,11 +432,37 @@ impl Client {
             let speaking = !v.muted && self.levels.get(&user).copied().unwrap_or(0.0) > 0.02;
             let face = self.face(key, &user);
             let watching = self.watching.contains(&user);
+            // What their share is called, on a line of its own under the name.
+            let showing = v
+                .title
+                .as_deref()
+                .filter(|_| v.screen)
+                .map(|title| cut(title, 64));
+            let who = small(name.clone(), th.text_2).truncate();
+            let who = match &showing {
+                Some(title) => col()
+                    .key(format!("showing-{user}"))
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .help(tp(
+                        "voice.title.showing",
+                        &[("name", &name), ("title", title)],
+                    ))
+                    .child(who)
+                    .child(
+                        small(tp("voice.title.short", &[("title", title)]), th.text_3).truncate(),
+                    ),
+                None => who.grow(1.0).min_w(0.0),
+            };
             let mut row = row()
                 .key(format!("occupant-{user}"))
                 .center_y()
                 .gap(S2)
-                .h(H_ICON)
+                .h(if showing.is_some() {
+                    H_ICON + TEXT_S.line_height
+                } else {
+                    H_ICON
+                })
                 .ml(S5)
                 .px(S2)
                 .radius(RADIUS_S)
@@ -451,12 +477,7 @@ impl Client {
                     },
                     th,
                 ))
-                .child(
-                    small(name.clone(), th.text_2)
-                        .truncate()
-                        .grow(1.0)
-                        .min_w(0.0),
-                );
+                .child(who);
             // Silenced by a moderator, or in a channel where they may not
             // speak: either way nothing of theirs is passed on.
             let quiet = if v.gagged {

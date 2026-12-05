@@ -225,6 +225,23 @@ try {
     step('two people in a voice channel hear each other, and are offered no soundboard');
 
     // Without `codecs` the client leaves the order of the video codecs to the browser.
+    // Without `screen_title` a share has no title: the desktop app (a stand-in for its bridge
+    // here) is still asked what the picked window is called, so that it forgets the name, and
+    // none of it is sent.
+    await olivia.evaluate(() => {
+      window.__windowTitle = 'Kontoauszug – Firefox';
+      const bridge = {
+        version: '0.0.0',
+        canUpdate: false,
+        gpuEncoding: () => null,
+        shareTitle: async () => {
+          const title = window.__windowTitle;
+          window.__windowTitle = null;
+          return title;
+        },
+      };
+      window.schatterDesktop = new Proxy(bridge, { get: (t, k) => (k in t ? t[k] : async () => null) });
+    });
     await olivia.getByTestId('screen-share').click();
     await olivia.getByTestId('screen-share-detail').click();
     await gus.getByTestId(`screen-watch-${oliviaId}`).click();
@@ -234,12 +251,23 @@ try {
         return video && video.videoWidth > 0 && video.currentTime > 0.5 ? `${video.videoWidth}x${video.videoHeight}` : null;
       }, `screen-tile-${oliviaId}`),
     );
+    await olivia.getByTestId('share-preview').waitFor();
+    const untitled = await olivia.evaluate(() => {
+      const voice = window.__schatter.voice;
+      voice.setShareTitle('Factorio');
+      const left = window.__windowTitle;
+      delete window.schatterDesktop;
+      return { left, mine: voice.shareTitle, field: !!document.querySelector('[data-testid="share-title"]') };
+    });
+    const started = sentOf(olivia, 'screen_start');
+    if (untitled.left !== null || untitled.mine !== '' || untitled.field || started.length !== 1 || 'title' in started[0] || sentOf(olivia, 'screen_title').length)
+      throw new Error(`a share on a server without titles: ${JSON.stringify(untitled)}, started as ${JSON.stringify(started)}`);
     await olivia.getByTestId('screen-share').click();
     await gus.getByTestId(`screen-tile-${oliviaId}`).waitFor({ state: 'detached' });
     await gus.getByTestId('voice-mute').click();
     await gus.getByTestId('voice-leave').click();
     await olivia.getByTestId(`voice-user-${gusId}`).waitFor({ state: 'detached' });
-    step(`a shared screen plays for the person who clicked watch (${size})`);
+    step(`a shared screen plays for the person who clicked watch (${size}), with no title asked of this server`);
 
     for (const [name, page] of [['Olivia', olivia], ['Gus', gus]]) keptTo(name, page, [...FIRST, 'act']);
     const stated = sentOf(olivia, 'act').map((frame) => JSON.parse(frame.act).k);
@@ -345,6 +373,7 @@ try {
       table: ['table_join', 'table_send'],
       card: ['set_card'],
       cases: ['case_open', 'case_wear', 'case_drop'],
+      screen_title: ['screen_title'],
     };
     // Every test id on the page that one of the patterns picks.
     const shown = (page) =>

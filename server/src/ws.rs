@@ -1617,9 +1617,10 @@ impl Conn {
                 Ok(())
             }
 
-            ClientMsg::ScreenStart { audio } => (|| {
+            ClientMsg::ScreenStart { audio, title } => (|| {
                 self.limit(&self.budgets.voice)?;
                 active(&me)?;
+                let title = clean_screen_title(title.as_deref())?;
                 // Nothing a silenced member sends is passed on: their share
                 // would be announced to everyone and shown to nobody.
                 if let Some(channel) = app.voice_channel_of(&self.user)
@@ -1629,7 +1630,7 @@ impl Conn {
                 {
                     return Err(Reject::forbidden());
                 }
-                if !app.screen_share(self.session, true, audio) {
+                if !app.screen_share(self.session, true, audio, title) {
                     return Err(Reject::bad("Join a voice channel first."));
                 }
                 Ok(())
@@ -1637,9 +1638,31 @@ impl Conn {
             .map_err(|r: Reject| r.with_ref("screen_start")),
 
             ClientMsg::ScreenStop => {
-                app.screen_share(self.session, false, false);
+                app.screen_share(self.session, false, false, None);
                 Ok(())
             }
+
+            ClientMsg::ScreenTitle { title } => (|| {
+                self.limit(&self.budgets.screen_title)?;
+                active(&me)?;
+                let title = clean_screen_title(title.as_deref())?;
+                // Whoever may not share here now names no share either,
+                // whatever was so when theirs started.
+                if let Some(channel) = app.voice_channel_of(&self.user)
+                    && (!app.allowed(&me, Perm::Share, &channel)
+                        || !app.allowed(&me, Perm::Speak, &channel)
+                        || app.voice_silenced(&self.user))
+                {
+                    return Err(Reject::forbidden());
+                }
+                // The share is this connection's: another device of the
+                // same member, or someone who shares nothing, has none.
+                if !app.screen_title(self.session, title) {
+                    return Err(Reject::bad("Share a screen first."));
+                }
+                Ok(())
+            })()
+            .map_err(|r: Reject| r.with_ref("screen_title")),
 
             ClientMsg::ScreenWatch { user, watch } => {
                 self.limit(&self.budgets.voice_signal)?;
@@ -3928,6 +3951,39 @@ fn check_poke_text(text: &str) -> Reply {
     Ok(())
 }
 
+/// What a sharer says their screen shows, as it is passed on: trimmed, and
+/// none when nothing is left. It stands beside their name for everyone who
+/// sees the channel, so it is one line of at most [`MAX_SCREEN_TITLE`]
+/// characters with nothing that turns it around
+/// ([`schatter_proto::screen_title_ok`]), and has something in it to read:
+/// a title of zero-width characters or blank fillers would say "is
+/// showing:" and then nothing. As sent it is at most four bytes for each
+/// character it may have, white space included.
+fn clean_screen_title(title: Option<&str>) -> Result<Option<String>, Reject> {
+    let Some(title) = title else {
+        return Ok(None);
+    };
+    let refused = || {
+        Reject::bad(format!(
+            "A share's title is one line of at most {MAX_SCREEN_TITLE} characters."
+        ))
+    };
+    if title.len() > MAX_SCREEN_TITLE.saturating_mul(4) {
+        return Err(refused());
+    }
+    let title = title.trim();
+    if title.is_empty() {
+        return Ok(None);
+    }
+    if !schatter_proto::screen_title_ok(title) {
+        return Err(refused());
+    }
+    if title.chars().all(|c| c.is_whitespace() || is_invisible(c)) {
+        return Err(Reject::bad("A share's title needs something to read."));
+    }
+    Ok(Some(title.to_owned()))
+}
+
 /// A time a client names (unix ms): the author's clock in what they sign,
 /// or when something is to end. Whatever passes is a date every client can
 /// show and a number none of them rounds, so a signature the server
@@ -4305,6 +4361,66 @@ mod tests {
         // The reason is shown to whoever was removed.
         assert!(check_reason(Some("spam")).is_ok());
         assert!(check_reason(Some("spam\u{202E}")).is_err());
+    }
+
+    #[test]
+    fn a_share_s_title_is_trimmed_and_held_to_one_short_line() {
+        let clean = |t: &str| clean_screen_title(Some(t)).map_err(|_| ());
+        assert_eq!(clean_screen_title(None).map_err(|_| ()), Ok(None));
+        // Nothing, and nothing but white space, is no title.
+        for none in ["", " ", "\u{3000} \u{a0}"] {
+            assert_eq!(clean(none), Ok(None), "{none:?}");
+        }
+        assert_eq!(clean("  Factorio \u{3000}"), Ok(Some("Factorio".into())));
+        // What belongs to writing stays, as in a topic.
+        for fine in [
+            "می\u{200C}خواهم",
+            "👨\u{200D}👩\u{200D}👧 zu Hause",
+            "Notizen \u{2013} Editor",
+            "שלום\u{200F}!",
+        ] {
+            assert_eq!(clean(fine), Ok(Some(fine.to_owned())), "{fine:?}");
+        }
+        // Sixty-four characters, whatever their bytes; not one more.
+        assert!(matches!(clean(&"x".repeat(64)), Ok(Some(_))));
+        assert!(matches!(clean(&"🦀".repeat(64)), Ok(Some(_))));
+        assert_eq!(clean(&"x".repeat(65)), Err(()));
+        assert_eq!(clean(&"🦀".repeat(65)), Err(()));
+        // As sent, 256 bytes: white space around it counts.
+        assert!(matches!(
+            clean(&format!("{}x", " ".repeat(255))),
+            Ok(Some(_))
+        ));
+        assert_eq!(clean(&format!("{}x", " ".repeat(256))), Err(()));
+        assert_eq!(clean(&" ".repeat(257)), Err(()));
+        for bad in [
+            // More than one line, or what a terminal would act on.
+            "two\nlines",
+            "a\rb",
+            "a\tb",
+            "a\0b",
+            "a\u{1b}[2Jb",
+            "a\u{7f}b",
+            "a\u{85}b",
+            "a\u{2028}b",
+            "a\u{2029}b",
+            // What turns the line around: `Mia is showing: exe.jpg`.
+            "gpj.\u{202E}exe",
+            "a\u{202A}b",
+            "a\u{202B}b",
+            "a\u{202C}b",
+            "a\u{202D}b",
+            "a\u{2066}b",
+            "a\u{2067}b",
+            "a\u{2068}b",
+            "a\u{2069}b",
+            // What shows nothing: "is showing:" and then nothing.
+            "\u{200B}",
+            "\u{2800}\u{3164}",
+            "\u{200D} \u{FEFF}",
+        ] {
+            assert_eq!(clean(bad), Err(()), "{bad:?}");
+        }
     }
 
     #[test]

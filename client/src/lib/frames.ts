@@ -13,6 +13,7 @@ import {
   MAX_CHANNEL_NAME_LEN,
   MAX_NAME_LEN,
   nameProblem,
+  screenTitleOk,
   type AuditEntry,
   type Ban,
   type Channel,
@@ -254,6 +255,10 @@ export function readVoiceState(v: unknown): VoiceState | undefined {
   if (v.listen_only === true) st.listen_only = true;
   const viewers = list(v.viewers, userId, 1000);
   if (viewers) st.viewers = viewers;
+  // What a share is called is shown beside a name. A title no server takes from a sharer (no
+  // text, too long, more than a line, turned around), or of someone who shares nothing, is left
+  // out: they are then shown as sharing without one.
+  if (st.screen && channel !== null && screenTitleOk(v.title)) st.title = v.title;
   return st;
 }
 

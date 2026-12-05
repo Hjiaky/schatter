@@ -1340,6 +1340,128 @@ async fn cards_and_cases_a_server_makes_up_are_not_passed_on() {
     );
 }
 
+/// What a screen share is called is shown beside its sharer's name, and it
+/// is the server's word that the sharer said it. A title that cannot be
+/// (longer than one is, more than a line, turned around, padded, empty,
+/// megabytes, or of someone who shares nothing) is taken out, in `ready`
+/// and in `voice_state`, and the rest of the state is passed on; one that
+/// is no text makes the frame unreadable. Nothing of it ends the session.
+#[tokio::test]
+async fn a_share_s_title_a_server_makes_up_is_not_passed_on() {
+    let ids: Vec<String> = (0..4u8).map(|n| hex::encode([n + 1; 32])).collect();
+    let them = ids.clone();
+    let bad = || {
+        vec![
+            json!("x".repeat(65)),
+            json!("🦀".repeat(65)),
+            json!("two\nlines"),
+            json!("a\u{0}b"),
+            json!("a\u{2028}b"),
+            json!("exe.\u{202E}gpj"),
+            json!("a\u{2066}b"),
+            json!(" padded"),
+            json!("padded\u{3000}"),
+            json!(""),
+            json!("t".repeat(4 * 1024 * 1024)),
+        ]
+    };
+    let no_text = || {
+        vec![
+            json!(5),
+            json!(["Factorio"]),
+            json!({"title": "x"}),
+            json!(true),
+        ]
+    };
+    let (lies, nonsense) = (bad(), no_text());
+    let options = server(move |mut ws| async move {
+        let key = me();
+        let hello = hear(&mut ws).await;
+        let nonce = "ab".repeat(32);
+        let proof =
+            schatter_proto::server_proof_payload(hello["nonce"].as_str().unwrap(), &nonce);
+        let challenge = json!({"t": "challenge", "v": 1, "server": info(key.id()),
+                               "nonce": nonce, "sig": key.sign(&proof)});
+        say(&mut ws, challenge).await;
+        let user = hear(&mut ws).await["user"].as_str().unwrap().to_owned();
+        let state = |user: &str, screen: bool, title: Value| {
+            json!({"user": user, "channel": "v", "screen": screen, "title": title})
+        };
+        // The first `ready` already lies.
+        let mut first = ready(key.id(), &user);
+        first["voice"] = json!([
+            state(&them[0], true, json!("Factorio")),
+            state(&them[1], true, json!("y".repeat(1024 * 1024))),
+            state(&them[2], false, json!("Shares nothing")),
+            state(&them[3], true, json!("exe.\u{202E}gpj")),
+        ]);
+        say(&mut ws, first).await;
+        for title in lies {
+            say(&mut ws, json!({"t": "voice_state", "state": state(&them[0], true, title)})).await;
+        }
+        for title in nonsense {
+            say(&mut ws, json!({"t": "voice_state", "state": state(&them[0], true, title)})).await;
+        }
+        // A title of someone who shares nothing, or who left.
+        say(&mut ws, json!({"t": "voice_state", "state": state(&them[0], false, json!("Hidden"))})).await;
+        say(&mut ws, json!({"t": "voice_state",
+            "state": {"user": them[0], "channel": null, "screen": true, "title": "Gone"}})).await;
+        // As it should be: a word, and the longest there is.
+        for title in [json!("Satisfactory"), json!("🦀".repeat(64)), Value::Null] {
+            say(&mut ws, json!({"t": "voice_state", "state": state(&them[0], true, title)})).await;
+        }
+        park(ws).await;
+    })
+    .await;
+    let (mut session, first) = connect(&options).await.unwrap();
+    let titles: Vec<Option<&str>> = first.voice.iter().map(|v| v.title.as_deref()).collect();
+    assert_eq!(titles, [Some("Factorio"), None, None, None]);
+    // The states themselves are all there: only the title went.
+    assert_eq!(first.voice.len(), 4);
+    assert!(first.voice[1].screen && !first.voice[2].screen);
+
+    let mut state = schatter_core::State::new(first);
+    let mut voice = async |session: &mut Session| match next(session).await {
+        Event::Frame(frame @ Frame::VoiceState { .. }) => {
+            state.apply(&frame);
+            let Frame::VoiceState { state: v } = frame else {
+                unreachable!()
+            };
+            // What a state keeps is what was passed on.
+            assert_eq!(
+                state.voice.get(&v.user).and_then(|k| k.title.clone()),
+                v.title
+            );
+            v
+        }
+        other => panic!("{other:?}"),
+    };
+    for title in bad() {
+        let v = voice(&mut session).await;
+        assert_eq!(
+            (v.user.as_str(), v.screen, v.title),
+            (ids[0].as_str(), true, None),
+            "{title}"
+        );
+    }
+    for title in no_text() {
+        match next(&mut session).await {
+            Event::Unreadable(_) => {}
+            other => panic!("{title}: {other:?}"),
+        }
+    }
+    let v = voice(&mut session).await;
+    assert_eq!((v.screen, v.title), (false, None));
+    let v = voice(&mut session).await;
+    assert_eq!((v.channel, v.title), (None, None));
+    assert_eq!(
+        voice(&mut session).await.title.as_deref(),
+        Some("Satisfactory")
+    );
+    assert_eq!(voice(&mut session).await.title, Some("🦀".repeat(64)));
+    assert_eq!(voice(&mut session).await.title, None);
+}
+
 /// A signed string is lines, and only the text, which comes last, may hold
 /// a line break. A server that moves the first lines of a text into the
 /// field before it hands on the very bytes that were signed, saying
@@ -2477,6 +2599,39 @@ mod fix07 {
             json!({"t": "voice_state", "state": {"user": first}}),
         ));
         assert!(!state.voice.contains_key(&first));
+    }
+
+    /// A state is handed frames by whoever has them, a session or not: a
+    /// title that cannot be is not kept, and one that can is no more than
+    /// a title weighs.
+    #[test]
+    fn a_title_that_cannot_be_is_not_kept() {
+        let mut state = state(0, 0);
+        let voice = |screen: bool, title: Value| {
+            parse(
+                json!({"t": "voice_state", "state": {"user": USER, "channel": "v",
+                "screen": screen, "title": title}}),
+            )
+        };
+        state.apply(&voice(true, json!("Factorio")));
+        assert_eq!(state.voice[USER].title.as_deref(), Some("Factorio"));
+        for title in [
+            json!("x".repeat(65)),
+            json!("t".repeat(1 << 20)),
+            json!("two\nlines"),
+            json!("exe.\u{202E}gpj"),
+            json!(" padded "),
+            json!(""),
+        ] {
+            state.apply(&voice(true, title.clone()));
+            assert_eq!(state.voice[USER].title, None, "{title}");
+            assert!(state.voice[USER].screen);
+        }
+        state.apply(&voice(false, json!("Shares nothing")));
+        assert_eq!(state.voice[USER].title, None);
+        let longest = "🦀".repeat(64);
+        state.apply(&voice(true, json!(longest)));
+        assert_eq!(state.voice[USER].title.as_deref(), Some(longest.as_str()));
     }
 
     #[test]

@@ -23,6 +23,13 @@ const de: Record<keyof typeof en, string> = {
   'voice.preview.open': 'Größer öffnen',
   'voice.preview.title': 'Dein geteilter Bildschirm',
 
+  'voice.title.showing': '{name} zeigt: {title}',
+  'voice.title.short': 'zeigt: {title}',
+  'voice.title.label': 'Was du zeigst',
+  'voice.title.placeholder': 'Ein Titel, etwa der Name des Spiels',
+  'voice.title.hint': 'Alle, die diesen Kanal sehen, lesen diesen Titel, und der Server auch.',
+  'voice.title.remove': 'Titel entfernen',
+
   'voice.sound.tip': 'Zuschauer hören diese Programme zusammen mit dem Bild. Deine Stimme wird wie immer gesendet und ist nicht Teil davon.',
   'voice.sound.label': 'Mit Ton von',
   'voice.sound.every': 'Jedes Programm',

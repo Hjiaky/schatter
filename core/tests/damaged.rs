@@ -46,7 +46,7 @@ fn frames() -> Vec<String> {
         r##"{{"seq":3,"id":"msg0000000000000001","channel":"c1","author":"{user}","content":"hi\nthere","meta":"{{\"reply\":\"x\"}}","ts":5,"at":6,"sig":"{sig}","edit":{{"ts":7,"sig":"{sig}"}},"reactions":[{{"e":"👍","n":2,"me":true}}],"ping":true,"files":[{{"id":"f","h":"h","n":"n"}}]}}"##
     );
     let voice = format!(
-        r##"{{"user":"{user}","channel":"v1","muted":false,"deafened":true,"screen":true,"gagged":true,"listen_only":true,"viewers":["{user}"]}}"##
+        r##"{{"user":"{user}","channel":"v1","muted":false,"deafened":true,"screen":true,"gagged":true,"listen_only":true,"viewers":["{user}"],"title":"Factorio"}}"##
     );
     vec![
         format!(r##"{{"t":"challenge","v":1,"server":{server},"nonce":"abcd","sig":"{sig}"}}"##),
@@ -185,6 +185,9 @@ fn too_large() -> Vec<String> {
             r##"{{"t":"voice_state","state":{{"user":"{user}","channel":"v","viewers":[{}]}}}}"##,
             vec![format!("\"{user}\""); 2000].join(",")
         ),
+        format!(
+            r##"{{"t":"voice_state","state":{{"user":"{user}","channel":"v","screen":true,"title":"{big}"}}}}"##
+        ),
         format!(r##"{{"t":"channel","channel":{{"id":"c1","name":"{big}","kind":"text"}}}}"##),
         format!(r##"{{"t":"dm","dm":{{"channel":"{big}","peer":"{user}"}}}}"##),
         format!(
@@ -248,6 +251,15 @@ fn within_bounds(state: &State) {
     }
     assert!(state.members.values().all(|m| m.fits()));
     assert!(state.voice.values().all(|v| v.fits()));
+    assert!(
+        state
+            .voice
+            .values()
+            .all(|v| v.title.as_deref().is_none_or(|t| v.screen
+                && v.channel.is_some()
+                && schatter_proto::screen_title_ok(t))),
+        "a title that cannot be kept"
+    );
     assert!(
         state.me.name.len() <= MAX_NAME
             && state.me.groups.len() <= MAX_LIST

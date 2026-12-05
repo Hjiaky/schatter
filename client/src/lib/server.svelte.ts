@@ -282,7 +282,7 @@ export interface ConnHooks {
   onScreenCodecs(conn: ServerConn, accepts: string[]): void;
   onVoiceClosed(conn: ServerConn, reason: string): void;
   /** The server would not let us into voice (`join`) or share a screen. */
-  onVoiceRefused(conn: ServerConn, what: 'join' | 'share', message: string): void;
+  onVoiceRefused(conn: ServerConn, what: 'join' | 'share' | 'title', message: string): void;
   onVoiceState(conn: ServerConn, state: VoiceState, prev: VoiceState | undefined): void;
   /** Someone asks for our attention. */
   onPoke(conn: ServerConn, poke: Poke): void;
@@ -1490,8 +1490,8 @@ export class ServerConn {
         }
         // Voice has to know at once, not after waiting for a connection
         // that was never going to come.
-        if (msg.ref === 'voice_join' || msg.ref === 'screen_start') {
-          const what = msg.ref === 'voice_join' ? 'join' : 'share';
+        if (msg.ref === 'voice_join' || msg.ref === 'screen_start' || msg.ref === 'screen_title') {
+          const what = msg.ref === 'voice_join' ? 'join' : msg.ref === 'screen_start' ? 'share' : 'title';
           this.hooks.onVoiceRefused(this, what, msg.message || msg.code);
           break;
         }

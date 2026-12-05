@@ -376,6 +376,46 @@ try {
     assert.equal(c.conn.lastRead[GENERAL], 100);
   });
 
+  // --- what a share is called: the server's word for the sharer's, shown beside a name ----------
+  await check('a title no sharer could have set is not shown', async () => {
+    const VOICE = GENERAL;
+    const u = (...points) => String.fromCodePoint(...points);
+    const state = (who, title, more = {}) => ({ user: who.pub, channel: VOICE, muted: false, deafened: false, screen: true, title, ...more });
+    const c = await connect({
+      ready: {
+        voice: [state(OLIVIA, 'Factorio'), state(MALLORY, 'x'.repeat(65)), state(ME, 'Shares nothing', { screen: false })],
+      },
+    });
+    assert.equal(c.conn.voice[OLIVIA.pub].title, 'Factorio');
+    // Too long, or of someone who shares nothing: they are listed, without it.
+    assert.equal(c.conn.voice[MALLORY.pub].screen, true);
+    assert.equal(c.conn.voice[MALLORY.pub].title, undefined);
+    assert.equal(c.conn.voice[ME.pub].title, undefined);
+    const bad = [
+      5, null, ['Factorio'], { title: 'x' }, true, '', ' ', ' padded', 'padded ', `padded${u(0x3000)}`,
+      'two\nlines', 'a\rb', 'a\tb', `a${u(0)}b`, `a${u(0x7f)}b`, `a${u(0x85)}b`, `a${u(0x2028)}b`, `a${u(0x2029)}b`,
+      `exe.${u(0x202e)}gpj`, `a${u(0x202a)}b`, `a${u(0x2066)}b`, `a${u(0x2069)}b`,
+      'x'.repeat(65), u(0x1f980).repeat(65), 't'.repeat(1 << 20), `half${String.fromCharCode(0xd83e)}`,
+    ];
+    for (const title of bad) {
+      c.ws.deliver({ t: 'voice_state', state: state(OLIVIA, 'Satisfactory') });
+      assert.equal(c.conn.voice[OLIVIA.pub].title, 'Satisfactory');
+      c.ws.deliver({ t: 'voice_state', state: state(OLIVIA, title) });
+      const kept = c.conn.voice[OLIVIA.pub];
+      assert.equal(kept.screen, true, JSON.stringify(title).slice(0, 40));
+      assert.equal(kept.title, undefined, JSON.stringify(title).slice(0, 40));
+    }
+    // As it should be: the longest there is, and what belongs to writing.
+    for (const title of [u(0x1f980).repeat(64), `می${u(0x200c)}خواهم`, 'Baldur’s Gate 3']) {
+      c.ws.deliver({ t: 'voice_state', state: state(OLIVIA, title) });
+      assert.equal(c.conn.voice[OLIVIA.pub].title, title);
+    }
+    // A share that ended has no title, whatever the frame says.
+    c.ws.deliver({ t: 'voice_state', state: state(OLIVIA, 'Hidden', { screen: false }) });
+    assert.equal(c.conn.voice[OLIVIA.pub].title, undefined);
+    assert.equal(c.conn.status, 'ready');
+  });
+
   // --- R16-6: unasked answers -------------------------------------------------------------------
   await check('R16-6 an audit page nobody asked for is not kept', async () => {
     const c = await connect();
