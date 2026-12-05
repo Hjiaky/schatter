@@ -50,6 +50,7 @@ Automated, and not repeated here (the counts are those of 2026-12-02):
   when a call no longer uses them, voice offers of the wrong type, streams named after no
   member). `node e2e/specimen.mjs DIR` is not a test; see "Appearance". Nor is
   `node e2e/showcase.mjs`, which takes the pictures of the README (`docs/readme`) again.
+  `node e2e/perf.mjs` notes what the client costs; see "What the client costs".
 - In `desktop/`, `npm run check` (see "Desktop app") and, after
   `npx electron-builder --linux dir`, `node check.mjs --packaged`.
 - In `native/`, see "The native client" at the end.
@@ -86,6 +87,33 @@ names the version. They also need the client and the server built (`pnpm --dir c
 
 Not in CI: `e2e/hostile.mjs`, `render.mjs` and `voice-local.mjs`; `desktop/check.mjs
 --packaged`; `native/interop.sh`; the fuzz and attack crates below.
+
+## What the client costs
+
+`node e2e/perf.mjs` takes one window through the same scenes every time and notes, for each,
+what the browser's processes used of a processor core, how often the page was drawn in a second
+and what it holds in memory: the window at rest, a person's card open on a picture of every
+finish, a card picture of one's own (still and moving), the collection with 200 items, an item
+picked, and a case being opened. It runs in headless Chromium, which draws with the processor,
+or with `--desktop` in the desktop app from `desktop/` (after `npm ci` there), in a window on
+this screen and drawn by the graphics card. `--shots DIR` saves a picture of every scene. It
+needs what the other browser tests need, and Linux: the numbers of a process are read from
+`/proc`.
+
+Run it after a change to what the client draws or keeps moving (`SkinBand.svelte`, a new
+animation, a timer, a picture that plays), once in each of the two. Every run is added as a
+line to `docs/perf/runs.jsonl`, with the commit, and printed beside the last run of the same
+kind on the same processor; a scene that took half as much again is marked `MORE`. Commit the
+line with the change. The numbers are no check, since they differ from machine to machine. What
+fails the run is a rule that holds anywhere: a window nobody touches, a card on a picture that
+does not move and the settings draw nothing again (`RULES` in the script; the mark in the
+message box blinks, which is two pictures a second).
+
+`--rest` measures only the window at rest. With `--desktop` and `SCHATTER_CLIENT=DIR` (the
+`client/dist` of another build) that works for a client too old to have cards, to set an older
+version beside this one.
+
+Not in CI: a runner's numbers say little, and the desktop run needs a screen.
 
 ## Fuzzing and attack
 
