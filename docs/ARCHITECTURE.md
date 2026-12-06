@@ -1213,6 +1213,33 @@ versions the server does not (`native/README.md`). It runs on Linux
   sound (tones, the soundboard, hearing oneself: at most 10 s). Without a
   sound card the call works all the same, and the window says what is
   missing.
+- **Sound devices in a call** (`crates/audio`: `recover.rs` the rules,
+  `Devices::tend` what does them, five times a second from `net`). The
+  card's thread opens the microphone or the output again in place, each
+  by itself, while everything around the stream stays: the same capture
+  thread hands the next microphone's frames to the same gate, encoder and
+  clock, and the same mixer is played, drained by the timer while no
+  device asks. To the others a break in the microphone is a pause like
+  any other (more than 200 ms without a frame moves the clock on by the
+  time that passed, never back), and the call, its share and what is
+  watched are not touched. So other devices chosen in the settings are
+  taken in the call that runs, the side that changed alone. A device that
+  is lost while in use (unplugged, its driver failed: the stream's error)
+  is opened again at once, the chosen one if it is still there and opens,
+  the system's default otherwise, and the person is told once, with what
+  is used now. While nothing opens it is tried again after 1, 2, 4 s and
+  so on, every 30 s at most, with nothing told again; a side that worked
+  for 30 s starts over. On another device than the chosen one, the list
+  of devices is looked at every five seconds, and the chosen one is gone
+  back to when it is in it again: five times at most with the same
+  waits if it does not open, then not before it was gone from the list
+  or is chosen anew, as each try is a short break in what plays. One
+  opening is under way at a time, on the card's thread; asked more often,
+  it is done once more after. An error of a stream that is no longer the
+  one in use says nothing. Devices opened while another card thread hung
+  get theirs by the same waits once it answers. Outside a call nothing is
+  looked after: a test of the microphone and a tone keep the devices they
+  opened.
 - **Echo cancellation.** While it is on, the mixer keeps a mono copy of
   what it played, at most 300 ms, and the capture thread hands it and each
   10 ms of the microphone to WebRTC's AEC3 (the `aec3` crate), which finds
@@ -1434,8 +1461,8 @@ versions the server does not (`native/README.md`). It runs on Linux
   picture on; another thing to show or the pointer switched makes a new
   look at the screen in the slots the share has; its sound is asked of the
   server again (`screen_stop`, then `screen_start`), since the slots are
-  the server's. Choosing other sound devices still makes the call again;
-  the share is kept through it as through any other.
+  the server's. Choosing other sound devices leaves the call, and the
+  share with it, as they are (see "Sound devices in a call").
 - **What is kept.** `identity.json` (the web client's format, readable by
   its owner only on Unix; on Windows the profile's own permissions);
   `server.json`: the servers in the rail (32 at most) and the key of
@@ -1458,10 +1485,11 @@ It holds to the rules of the core, with these ends of its own:
   `pipewire` under Wayland; while the sound card is open (a call, a test
   of the microphone, a tone or a game's sound),
   `schatter-audio-drain`, `schatter-audio-capture` when the microphone is
-  taken, and `schatter-audio-card`, which holds the card's streams, with
-  the system's sound library's own threads under it (one card thread at
-  a time: while one does not answer, no other is started and the window
-  says why); `schatter-audio-names` now and then for the list of devices,
+  taken, and `schatter-audio-card`, which holds the card's streams and
+  opens them again, with the system's sound library's own threads under
+  it (one card thread at a time: while one does not answer, at first or
+  when it opens a device again, no other is started and the window says
+  why); `schatter-audio-names` now and then for the list of devices,
   one at a time (and `schatter-audio-tone` in place of the card under
   `SCHATTER_AUDIO=tone`, for tests); `notify`, `notify-clicks` and
   `keys`, and the tray's (ksni); `updates` and `asks`, which hand the
@@ -2302,8 +2330,19 @@ numbers:
     signed (and 2 GB); it is not streamed to the file. Under Wayland a
     screen share's portal dialog cannot be cancelled while it is open, and
     switching a share's sound on or off while it runs asks for the screen
-    again there. Other sound devices are taken by making the call again,
-    not in the call that runs: the others hear a gap of about a second. On
+    again there. A sound device that is lost in a call is known by its
+    stream's error alone: one that goes quiet without one (a driver that
+    stops calling) is not made up for, only drained by the timer. Opening
+    the output again does not start the echo canceller over; it finds the
+    new delay by itself, and until then some echo may pass. A chosen
+    device that is listed and does not open is tried five times, each a
+    short break in what plays on the default. A card thread that hangs
+    while it opens a device again is not waited for when the call ends,
+    and until it answers no other is started: the next call then has no
+    sound and says so, and gets it once the thread answers. The fall back
+    to the default device and the way back were tried with ALSA's `null`
+    devices and with a stream's error made up, never by pulling a real
+    plug. On
     X11 and Windows a shared window is read from the screen where it
     stands, so whatever lies over it is shared too; the share menu says
     so. A screen the server takes away is known by a rule that was tested

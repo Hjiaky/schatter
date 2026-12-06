@@ -12,6 +12,11 @@ export default {
   'native.identity.file':
     'Your identity is kept in {path}. It is the file the web client exports and imports, so you can be the same person in both.',
   'native.device.output': 'Speakers or headphones',
+  'native.device.micLost': 'The microphone is gone. Now in use: {name}.',
+  'native.device.micLostNone': 'The microphone is gone, and there is no other one.',
+  'native.device.outLost': 'The speakers or headphones are gone. Now in use: {name}.',
+  'native.device.outLostNone': 'The speakers or headphones are gone, and there are no others.',
+  'native.device.notTaken': '{wanted} could not be opened. Now in use: {name}.',
   'native.share.what': 'What is shown',
   'native.share.pointer': 'Show the mouse pointer in the picture',
   'native.share.sound': 'Share the sound of the screen too',

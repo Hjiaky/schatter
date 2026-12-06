@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use schatter_audio::{Backend, Devices, Mixer, Status, VoiceEncoder};
+use schatter_audio::{Backend, Devices, Mixer, Status, Told, VoiceEncoder};
 use schatter_core::ephemeral::{self, Broken, Incoming, Piece};
 use schatter_core::voice::{Call, Source, TrackId, TrackKind, VideoCodec, VoiceEvent};
 use schatter_core::wire::{Action, Frame, Limits, Ready, Request};
@@ -1351,7 +1351,10 @@ impl Worker {
                     self.rejoin_at = None;
                     self.join().await;
                 }
-                _ = levels.tick() => self.levels(),
+                _ = levels.tick() => {
+                    self.levels();
+                    self.tend();
+                }
                 _ = tick.tick() => {
                     self.uploads_due();
                     self.playback_due();
@@ -2137,11 +2140,11 @@ impl Worker {
             }
             Cmd::Devices { input, output } => {
                 schatter_audio::choose(&input, &output);
-                // The call takes the new devices by being made again.
-                if self.call.is_some() {
-                    self.end_call().await;
-                    self.join().await;
-                }
+                // A call takes them in place and goes on: its sound card
+                // is opened again on the card's own thread, and nothing
+                // here waits for it.
+                self.trace(|| "devices chosen".into());
+                self.tend();
             }
             Cmd::Poke { server, to, text } => {
                 let updates = self.updates.clone();
@@ -3256,6 +3259,26 @@ impl Worker {
         self.send_to(server, |_| call.leave());
     }
 
+    /// Looks after the sound devices of the call (see `Devices::tend`):
+    /// ones chosen anew are taken, one that was lost is made up for by
+    /// the system's default, and the person hears of that once. The call
+    /// goes on through all of it, with the microphone's gate, encoder and
+    /// clock as they are: a break in what is captured is a pause to the
+    /// others like any other.
+    fn tend(&mut self) {
+        let Some(devices) = self.call.as_ref().and_then(|c| c.devices.as_ref()) else {
+            return;
+        };
+        let tended = devices.tend();
+        for told in &tended.told {
+            self.trace(|| format!("devices {told:?}"));
+            self.tell(Update::Notice(device_notice(told)));
+        }
+        if tended.changed {
+            self.voice_status();
+        }
+    }
+
     /// Whether the microphone is taken: not while muted or deafened, and
     /// with push to talk only while its key is held.
     fn capture(&self) {
@@ -3977,6 +4000,35 @@ impl Worker {
             if speaking { 1.0 } else { 0.0 },
         ));
         self.tell(Update::Levels(levels));
+    }
+}
+
+/// What the person is told about a sound device of the call. The names
+/// are the system's, cut to what a notice holds.
+fn device_notice(told: &Told) -> String {
+    use crate::ui::i18n::{t, tp};
+    let short = |name: &str| crate::ui::cut(name, 60);
+    match told {
+        Told::Lost {
+            input: true,
+            now: Some(now),
+        } => tp("native.device.micLost", &[("name", &short(now))]),
+        Told::Lost {
+            input: true,
+            now: None,
+        } => t("native.device.micLostNone"),
+        Told::Lost {
+            input: false,
+            now: Some(now),
+        } => tp("native.device.outLost", &[("name", &short(now))]),
+        Told::Lost {
+            input: false,
+            now: None,
+        } => t("native.device.outLostNone"),
+        Told::NotTaken { wanted, now, .. } => tp(
+            "native.device.notTaken",
+            &[("wanted", &short(wanted)), ("name", &short(now))],
+        ),
     }
 }
 
@@ -5212,6 +5264,111 @@ mod fix_08 {
         }
     }
 
+    /// Other sound devices are taken in the call that runs: it is not
+    /// left and joined again, as it was before.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn other_sound_devices_are_taken_in_the_call_that_runs() {
+        use schatter_core::wire::ChannelKind;
+        let dir = scratch("devices-in-call");
+        let (a, claim) = server(&dir.join("a")).await;
+        let (cmds, mut updates) = thread(&dir.join("me"));
+        let key = format!("http://{a}");
+        cmds.send(Cmd::Connect {
+            address: key.clone(),
+            invite: None,
+            claim,
+        })
+        .unwrap();
+        let ready = online(&mut updates, Duration::from_secs(20)).await;
+        let me = ready.me.id.clone();
+        let voice = ready
+            .channels
+            .iter()
+            .find(|c| c.kind == ChannelKind::Voice)
+            .unwrap()
+            .id
+            .clone();
+        cmds.send(Cmd::JoinVoice {
+            server: key.clone(),
+            channel: voice.clone(),
+        })
+        .unwrap();
+        assert!(connected(&mut updates, &key).await, "no call");
+        while updates.try_recv().is_ok() {}
+        // Chosen again and again, as someone going through the list does.
+        for n in 0..5 {
+            cmds.send(Cmd::Devices {
+                input: format!("microphone {n}"),
+                output: format!("speakers {n}"),
+            })
+            .unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        cmds.send(Cmd::Devices {
+            input: String::new(),
+            output: String::new(),
+        })
+        .unwrap();
+        // The call is still the one it was, and does what it is told: the
+        // server says this side is muted in it, and never said it left.
+        cmds.send(Cmd::SetMuted(true)).unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let mut muted = false;
+        while !muted {
+            match tokio::time::timeout_at(deadline, updates.recv()).await {
+                Ok(Some(Update::Voice(status))) => {
+                    assert!(status.connected, "the call was left: {status:?}");
+                    assert_eq!(status.channel.as_deref(), Some(voice.as_str()));
+                }
+                Ok(Some(Update::Frame { frame, .. })) => {
+                    if let Frame::VoiceState { state } = &*frame
+                        && state.user == me
+                    {
+                        assert_eq!(
+                            state.channel.as_deref(),
+                            Some(voice.as_str()),
+                            "the server saw the call left"
+                        );
+                        muted = state.muted;
+                    }
+                }
+                Ok(Some(_)) => {}
+                _ => panic!("the call no longer does what it is told"),
+            }
+        }
+        drop(cmds);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Passes everything on to `upstream`, until what is returned with
+    /// its address is called: that cuts every connection there is.
+    fn cuttable(upstream: std::net::SocketAddr) -> (std::net::SocketAddr, impl Fn()) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let open = Arc::new(std::sync::Mutex::new(Vec::<TcpStream>::new()));
+        let all = open.clone();
+        std::thread::spawn(move || {
+            for client in listener.incoming().map_while(Result::ok) {
+                let Ok(up) = TcpStream::connect(upstream) else {
+                    continue;
+                };
+                for (from, to) in [(&client, &up), (&up, &client)] {
+                    let (mut from, mut to) = (from.try_clone().unwrap(), to.try_clone().unwrap());
+                    std::thread::spawn(move || {
+                        let _ = std::io::copy(&mut from, &mut to);
+                        let _ = to.shutdown(std::net::Shutdown::Both);
+                    });
+                }
+                all.lock().unwrap().extend([client, up]);
+            }
+        });
+        (addr, move || {
+            for stream in open.lock().unwrap().drain(..) {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+        })
+    }
+
     /// A share that runs takes a new size without being begun again, and
     /// goes on in the call that follows a call made again; what it looks
     /// at differently, it looks at afresh.
@@ -5221,6 +5378,7 @@ mod fix_08 {
         use schatter_core::wire::ChannelKind;
         let dir = scratch("share-kept");
         let (a, claim) = server(&dir.join("a")).await;
+        let (a, cut) = cuttable(a);
         let (cmds, mut updates) = thread(&dir.join("me"));
         let key = format!("http://{a}");
         cmds.send(Cmd::Connect {
@@ -5274,13 +5432,9 @@ mod fix_08 {
         cmds.send(Cmd::ShareOptions(options(400, true))).unwrap();
         let smaller = shared(&mut updates, 400).await.expect("not tuned");
         assert_eq!(SHARES.load(Ordering::SeqCst), before + 1, "{smaller:?}");
-        // The call is made again (the devices were chosen anew): the
-        // share goes on in the next one.
-        cmds.send(Cmd::Devices {
-            input: String::new(),
-            output: String::new(),
-        })
-        .unwrap();
+        // The call is made again (the connection to its server broke):
+        // the share goes on in the next one.
+        cut();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         loop {
             match tokio::time::timeout_at(deadline, updates.recv()).await {

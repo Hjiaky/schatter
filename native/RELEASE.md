@@ -70,7 +70,10 @@ tried", and that list is what stands between this and 0.1.0.
   invite.
 - **Voice.** Joining and leaving, mute, deafen, who is in which channel
   and who speaks. A volume per person. The microphone and speakers of
-  one's choice. Push to talk on a key of one's choice, while the window is
+  one's choice, also changed in a call that runs: the call goes on. A
+  device that is unplugged in a call is made up for by the system's
+  default one, said once, and gone back to when it is there again. Push
+  to talk on a key of one's choice, while the window is
   in front, as in the web client. Tones for joining,
   leaving, muting. A test of the microphone in the settings: its level,
   whether the gate lets it through, and hearing oneself. A call that the
@@ -222,6 +225,13 @@ On Linux, with the real system services and no person:
   is for a real Windows. The Windows CI job is written to do the rest on a
   real Windows: start the program and read its window back, then install
   with the installer, start the installed program and uninstall.
+- **A plug pulled.** That a call goes on with the system's default device
+  when its microphone or headphones are lost, and goes back to the chosen
+  ones when they return, was tried with two of ALSA's `null` devices and
+  with a stream's error made up (`crates/audio`, one test of them
+  `--ignored`), not with a real headset: what a real driver says when its
+  device is gone, and how long the system takes to list it again, was not
+  seen.
 - **A real room and a real voice.** The echo canceller and the voice gate
   ran on sound played by programs, not on a person with speakers and a
   microphone. The gate was measured on made-up speech and noise and on
