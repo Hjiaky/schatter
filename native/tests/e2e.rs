@@ -386,6 +386,8 @@ impl Bot {
                     }
                     Some(VoiceEvent::ScreenEnded) => self.screen_ready = false,
                     Some(VoiceEvent::KeyframeWanted) => self.keyframe = true,
+                    // What the connection carries is the program's to follow.
+                    Some(VoiceEvent::Estimate(_) | VoiceEvent::Link(_)) => {}
                     Some(VoiceEvent::Closed(_)) | None => {
                         self.call = None;
                         self.connected = false;

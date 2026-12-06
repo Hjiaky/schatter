@@ -967,6 +967,20 @@ bot or a command line: no window, no microphone, no codec.
 - **Voice.** The WebRTC connection (str0m, the library the server uses),
   as a state machine without a socket, and a task that runs it on one:
   microphone up, voices and watched screens down, as encoded frames.
+  It measures what the way to the server carries (the engine's estimate
+  from what the server acknowledges, transport-wide) and says so
+  (`VoiceEvent::Estimate`), and once a second how the connection does
+  (`Link`: round trip, loss both ways, bytes). `want_bitrate` says how
+  much a share would send, and the engine looks for that much room with
+  padding; a call with voice alone sends nothing for it (measured: the
+  same bytes with and without). It starts at 1.5 Mbit/s and grows by
+  what is sent: next to 540 kbit/s of pictures it found 5.5 Mbit/s in
+  ten seconds, next to 40 kbit/s it stayed under one. The estimate is the server's word: a
+  server can make a share worse with it than it had to be, and no more.
+  It is passed on when it moved by a twentieth, ten times a second at
+  most, whatever a server acknowledges, and is a number up to 100
+  Mbit/s whatever the engine says; one that finds the queue full is
+  dropped like sound.
   Only Opus, VP8 and H.264 are taken. A STUN request from an address the
   server did not name as a candidate is dropped before the engine sees
   it: the server is ICE-lite and asks nothing, and such a request would
@@ -1235,8 +1249,29 @@ versions the server does not (`native/README.md`). It runs on Linux
   woken only when a screen comes, goes or changes its size. Sharing captures the screen, a monitor or
   a window (X11, or GDI on Windows; under Wayland what the desktop's
   portal hands over through PipeWire), at the size, rate and bit rate the
-  settings give, the web client's table; a viewer's request makes the next
-  picture a whole one. A stream the desktop ends (its own "stop sharing",
+  settings give, the web client's table, as far as the connection carries
+  them (`rate.rs`): the pictures get nine tenths of the core's estimate
+  less a voice and the screen's sound, between 150 kbit/s and the
+  settings' bit rate, and the encoder is told while it runs, without a
+  new one and without a whole picture. Pictures and size are given up
+  only by a share that is short of bits: one that sent seven tenths of
+  what it may in the last second, or whose encoder left a picture out,
+  until it has sent less than four tenths for three seconds. (A screen
+  that stands still sends little, so its estimate is small on any line,
+  and it would be taken for a narrow one.) Short of bits, *text and
+  code* keeps its size and gives up pictures (all of them with half its
+  bit rate or more, then 30, 15, 10, 5 a second), and *games and video*
+  keeps its pictures and is held at the web client's floor
+  (`client/src/lib/floor.ts`: two thirds of width and height, 30 a second
+  at most) once it has had less than four tenths of its bit rate for
+  1.5 s, not in its first five seconds; held,
+  it gives up pictures, and it is let go after ten seconds with half its
+  bit rate or more, 30 s after it was held at the earliest and twice as
+  long each time it fell again (four minutes at most). Once a second the
+  share's thread says what it sent, and the voice panel shows it as the
+  web client does (`1080p · 60 fps · 7.8 Mbit/s`, and on hover whether
+  the processor or the connection keeps it below what was asked). A
+  viewer's request makes the next picture a whole one. A stream the desktop ends (its own "stop sharing",
   a closed window) ends the share; its last picture is not sent on. On
   Linux the screen's sound comes from a sink of its
   own that every other program is linked into (`pactl`, `pw-link`,
@@ -2256,7 +2291,26 @@ numbers:
     in `fuzz/`, `fuzz-core/` and `fuzz-markup/` are neither built nor run
     by CI. Nineteen of the 47 kinds of frame have no case in
     `core/tests/hostile.rs` (among them `eph_piece`, `eph_end`, `files`,
-    `file_ticket`, `presence` and `acl`).
+    `file_ticket`, `presence` and `acl`). That a server cannot make more
+    estimates of a connection than ten a second, or one out of range, is
+    tested on the engine's events in `core/src/voice.rs`, not through a
+    server that acknowledges without end: `hostile.rs` has no such server.
+
+    A share that follows its connection (the native client's `rate.rs`)
+    was tried against the core's estimate on one machine: on a line of
+    2 Mbit/s the estimate stays between 1.8 and 2.3 and nothing is
+    dropped, and it finds a wider line again (`core/tests/voice.rs`).
+    Not tried: a real uplink, loss without a narrow line (Wi-Fi), and
+    what the estimate does next to another call on the same line. A
+    screen that stood still and then moves is sent with what the estimate
+    was until it has grown, some seconds; and on a line that carries
+    less than the 1.5 Mbit/s an estimate starts with, the first second
+    or two of a share are late or lost. A
+    share that is told to send less does so within a few pictures, but
+    OpenH264 at one thread is still what a fast processor encodes of
+    1440p at sixty a second, or is not; the share's line says "the
+    processor cannot keep up" then, and nothing lowers the size for it.
+    What a watched screen receives is not shown, only what a share sends.
 
 ## Encryption
 

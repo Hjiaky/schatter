@@ -684,6 +684,8 @@ pub struct Client {
     gate: schatter_gate::Settings,
     talk_held: bool,
     want_share: bool,
+    /// What the share sends right now, while there is one.
+    share_stats: Option<crate::net::ShareStats>,
     /// The window chosen to share, for this run only: a window's id names
     /// another window once its program has started again.
     share_window: Option<String>,
@@ -866,6 +868,7 @@ impl Client {
             gate: start.gate,
             talk_held: false,
             want_share: false,
+            share_stats: None,
             share_window: None,
             levels: HashMap::new(),
             heard: HashSet::new(),
@@ -1193,9 +1196,13 @@ impl Client {
             }
             Update::Game(started) => self.game_started(*started, tx),
             Update::GameOver { server, table, why } => self.game_over(&server, &table, &why),
+            Update::Share(stats) => self.share_stats = stats,
             Update::Voice(voice) => {
                 if !voice.connected {
                     self.levels.clear();
+                }
+                if !voice.sharing {
+                    self.share_stats = None;
                 }
                 if voice.channel.is_none() {
                     self.want_share = false;
@@ -3260,5 +3267,48 @@ mod tests {
         };
         p.known.insert(thumb(1), Pic::Missing(long_ago));
         assert!(p.want(&thumb(1)).1, "given up on for good");
+    }
+}
+
+/// `1080p · 60 fps · 7.8 Mbit/s`, as the web client writes it.
+pub(crate) fn share_line(stats: &crate::net::ShareStats) -> String {
+    format!(
+        "{}p · {} fps · {} Mbit/s",
+        stats.height,
+        stats.fps,
+        one_decimal(stats.mbit)
+    )
+}
+
+/// A sentence or two with all that is known of what the share sends.
+pub(crate) fn share_detail(stats: &crate::net::ShareStats) -> String {
+    use crate::net::ShareLimit;
+    let (width, height) = (stats.width.to_string(), stats.height.to_string());
+    let (fps, mbit) = (stats.fps.to_string(), one_decimal(stats.mbit));
+    let base = i18n::tp(
+        "voice.share.detailCpu",
+        &[
+            ("width", &width),
+            ("height", &height),
+            ("fps", &fps),
+            ("mbit", &mbit),
+            ("codec", "H.264"),
+        ],
+    );
+    match stats.limit {
+        Some(ShareLimit::Processor) => format!("{base} {}", t("voice.share.limitCpu")),
+        Some(ShareLimit::Connection) => format!("{base} {}", t("voice.share.limitBandwidth")),
+        None => base,
+    }
+}
+
+/// A number with one place after the point, or after the comma in German.
+fn one_decimal(n: f32) -> String {
+    let n = if n.is_finite() { n.max(0.0) } else { 0.0 };
+    let written = format!("{n:.1}");
+    if i18n::language() == "de" {
+        written.replace('.', ",")
+    } else {
+        written
     }
 }

@@ -40,6 +40,7 @@ use schatter_video::{Decoder, Encoder};
 use tokio::sync::mpsc;
 
 use crate::fetch::{self, Fetcher, MetaFile, Progress, Upload, Wanted};
+use crate::rate::{Plan, Rate, Steer};
 use crate::stage::Stage;
 use crate::store::{MAX_LIST, Saved, Store};
 
@@ -412,6 +413,74 @@ pub struct VoiceStatus {
     pub no_output: Option<String>,
 }
 
+/// What a share sends right now, as it was counted here: the web
+/// client's `ShareStats`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShareStats {
+    pub width: u32,
+    pub height: u32,
+    /// Pictures sent in the last second.
+    pub fps: u32,
+    pub mbit: f32,
+    /// What keeps it below what was asked for, if anything does.
+    pub limit: Option<ShareLimit>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareLimit {
+    /// Capturing and encoding take longer than a picture's time.
+    Processor,
+    /// The connection does not carry more.
+    Connection,
+}
+
+/// One second of a share's thread.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Sent {
+    width: u32,
+    height: u32,
+    /// Pictures handed on, and their bytes.
+    pictures: u32,
+    bytes: u64,
+    /// Pictures the encoder left out to hold its bit rate.
+    skipped: u32,
+    /// Time spent looking at the screen and making it the size sent, and
+    /// time spent encoding, in microseconds.
+    grab_us: u64,
+    encode_us: u64,
+    /// Pictures a second it was to send.
+    fps: u32,
+}
+
+impl Sent {
+    /// What the window is told of it. `asked`: pictures a second the
+    /// settings say; `short`: whether the connection holds the share
+    /// below its ceiling.
+    fn stats(&self, asked: u32, plan: Plan, short: bool) -> ShareStats {
+        // The processor is the limit when the work on one picture takes
+        // nearly the time there is for one, and fewer came of it than
+        // were to.
+        let looked = u64::from(self.pictures + self.skipped).max(1);
+        let each = (self.grab_us + self.encode_us) / looked;
+        let slow = each.saturating_mul(u64::from(self.fps)) > 900_000
+            && (self.pictures + self.skipped) * 10 < self.fps * 9;
+        let limit = if slow {
+            Some(ShareLimit::Processor)
+        } else if short || plan.held || plan.fps < asked {
+            Some(ShareLimit::Connection)
+        } else {
+            None
+        };
+        ShareStats {
+            width: self.width,
+            height: self.height,
+            fps: self.pictures,
+            mbit: self.bytes as f32 * 8.0 / 1e6,
+            limit,
+        }
+    }
+}
+
 /// A game at a table, as the window gets it.
 pub struct Started {
     /// The game's id (`play::GAMES`).
@@ -480,6 +549,9 @@ pub enum Update {
         frame: Box<Frame>,
     },
     Voice(VoiceStatus),
+    /// What the share sends, once a second while there is one; `None`
+    /// when it ended.
+    Share(Option<ShareStats>),
     /// How loud each voice is right now (user, 0..1).
     Levels(Vec<(String, f32)>),
     /// Whether the screen of `user` that is watched comes with sound.
@@ -756,6 +828,13 @@ struct Track {
 struct Share {
     stop: Arc<AtomicBool>,
     keyframe: Arc<AtomicBool>,
+    /// What it sends of what the connection carries, and where its
+    /// thread reads that.
+    rate: Rate,
+    steer: Arc<Steer>,
+    /// The most its pictures may take, and how many a second were asked.
+    ceiling: u32,
+    fps: u32,
     /// The screen's sound, while it is shared with it.
     #[cfg(any(target_os = "linux", windows))]
     sound: Option<crate::share_sound::ShareSound>,
@@ -775,6 +854,8 @@ struct InCall {
     connected_at: Option<Instant>,
     tracks: HashMap<TrackId, Track>,
     share: Option<Share>,
+    /// What the way to the server was last thought to carry.
+    estimate: Option<u64>,
     /// The sound card, held only while in a call: no microphone is open
     /// when nobody could hear it. (`None` only while it is being closed.)
     devices: Option<Devices>,
@@ -795,6 +876,8 @@ enum Side {
     ShareFailed(Arc<AtomicBool>, String),
     /// A picture of this track did not decode.
     NeedKeyframe(TrackId),
+    /// What the share's thread did in the second that just ended.
+    ShareSent(Sent),
     /// An upload is ready to be begun: its file read and hashed.
     Prepared(u64, Box<Result<fetch::Prepared, String>>),
     /// Uploading one part (thumbnail or file) ended.
@@ -1885,6 +1968,7 @@ impl Worker {
                         // it comes is still wanted after it.)
                         self.share_stopping = true;
                         call.share = None;
+                        call.call.want_bitrate(0);
                         call.call.stop_screen().await
                     };
                     if asked.is_err() {
@@ -2930,6 +3014,7 @@ impl Worker {
             connected_at: None,
             tracks: HashMap::new(),
             share: None,
+            estimate: None,
             devices: Some(devices),
         });
         self.voice_state().await;
@@ -3269,10 +3354,22 @@ impl Worker {
                     .get(&call.server)
                     .map_or(1, |c| c.limits.screen_mbit.max(1));
                 let options = self.share_options.clone();
-                let bitrate = options.bitrate(mbit);
+                let ceiling = options.bitrate(mbit);
+                let rate = Rate::new(
+                    Instant::now(),
+                    ceiling,
+                    options.fps,
+                    options.motion,
+                    options.sound,
+                    call.estimate,
+                );
+                // The core looks for room for all of it; until it has
+                // found some the share sends what the estimate allows.
+                call.call.want_bitrate(rate.wanted());
                 call.share = Some(share_on_a_thread(
                     self.side_tx.clone(),
-                    bitrate,
+                    rate,
+                    ceiling,
                     options,
                     self.stage.clone(),
                 ));
@@ -3282,6 +3379,8 @@ impl Worker {
             }
             Some(VoiceEvent::ScreenEnded) => {
                 call.share = None;
+                call.call.want_bitrate(0);
+                self.tell(Update::Share(None));
                 self.stage.remove(OWN_SCREEN);
                 if taken_away(&mut self.want_share, &mut self.share_stopping) {
                     self.tell(Update::Notice(
@@ -3294,6 +3393,24 @@ impl Worker {
             Some(VoiceEvent::KeyframeWanted) => {
                 if let Some(share) = &call.share {
                     share.keyframe.store(true, Ordering::Relaxed);
+                }
+            }
+            Some(VoiceEvent::Estimate(bits)) => {
+                call.estimate = Some(bits);
+                if let Some(share) = &mut call.share {
+                    let plan = share.rate.estimate(Instant::now(), bits);
+                    share.steer.set(plan);
+                }
+            }
+            Some(VoiceEvent::Link(link)) => {
+                if self.trace {
+                    println!(
+                        "TRACE link estimate={} rtt={} lost_out={} lost_in={}",
+                        link.estimate.unwrap_or(0),
+                        link.rtt_ms.unwrap_or(0),
+                        link.lost_out.unwrap_or(0),
+                        link.lost_in.unwrap_or(0),
+                    );
                 }
             }
             Some(VoiceEvent::Closed(why)) => {
@@ -3429,6 +3546,8 @@ impl Worker {
                     return;
                 }
                 call.share = None;
+                call.call.want_bitrate(0);
+                self.tell(Update::Share(None));
                 self.stage.remove(OWN_SCREEN);
                 self.want_share = false;
                 self.tell(Update::Notice(format!(
@@ -3437,6 +3556,32 @@ impl Worker {
                 self.voice_status();
             }
             Side::NeedKeyframe(track) => ask_keyframe(call, track),
+            Side::ShareSent(sent) => {
+                let Some(share) = &mut call.share else { return };
+                // Once a second: whether it uses what it may, and a share
+                // that was held may be let go.
+                share.rate.sent(sent.bytes.saturating_mul(8), sent.skipped);
+                let plan = share.rate.tick(Instant::now());
+                share.steer.set(plan);
+                let short = u64::from(plan.bitrate) * 10 < u64::from(share.ceiling) * 9;
+                let stats = sent.stats(share.fps, plan, short);
+                if self.trace {
+                    println!(
+                        "TRACE share {}x{} pictures={} skipped={} kbit={} plan_kbit={} plan_fps={} held={} grab_us={} encode_us={}",
+                        sent.width,
+                        sent.height,
+                        sent.pictures,
+                        sent.skipped,
+                        sent.bytes * 8 / 1000,
+                        plan.bitrate / 1000,
+                        plan.fps,
+                        plan.held,
+                        sent.grab_us / u64::from(sent.pictures + sent.skipped).max(1),
+                        sent.encode_us / u64::from(sent.pictures + sent.skipped).max(1),
+                    );
+                }
+                self.tell(Update::Share(Some(stats)));
+            }
             Side::Prepared(..) | Side::PartDone(..) | Side::Sound(..) => {}
         }
     }
@@ -3685,6 +3830,10 @@ fn decode_on_a_thread(
     Some(tx)
 }
 
+fn micros(time: Duration) -> u64 {
+    u64::try_from(time.as_micros()).unwrap_or(u64::MAX)
+}
+
 /// Where a shared screen comes from.
 enum Screen {
     X11(Box<Capturer>),
@@ -3702,21 +3851,28 @@ impl Screen {
     }
 }
 
-/// A thread that looks at the screen ten times a second and hands over
-/// each look as an encoded picture, until its [`Share`] is dropped.
+/// A thread that looks at the screen as often as its [`Steer`] says and
+/// hands over each look as an encoded picture, until its [`Share`] is
+/// dropped. Once a second it says what it did ([`Side::ShareSent`]).
 fn share_on_a_thread(
     side: mpsc::Sender<Side>,
-    bitrate: u32,
+    mut rate: Rate,
+    ceiling: u32,
     options: ShareOptions,
     stage: Stage,
 ) -> Share {
     let stop = Arc::new(AtomicBool::new(false));
     // The first picture has to be a whole one.
     let keyframe = Arc::new(AtomicBool::new(true));
+    let steer = Arc::new(Steer::new(rate.tick(Instant::now())));
     #[allow(unused_mut)]
     let mut share = Share {
         stop: stop.clone(),
         keyframe: keyframe.clone(),
+        rate,
+        steer: steer.clone(),
+        ceiling,
+        fps: options.fps.clamp(1, 60),
         #[cfg(any(target_os = "linux", windows))]
         sound: None,
     };
@@ -3773,46 +3929,90 @@ fn share_on_a_thread(
                     Err(why) => return fail(why),
                 }
             };
-            let fps = options.fps.clamp(1, 60);
             // A small picture of what is shared, for the window, once a second.
             let live = AtomicBool::new(true);
             let mut previewed: Option<Instant> = None;
             let mut encoder: Option<Encoder> = None;
-            let began = Instant::now();
-            let mut n = 0u32;
+            let mut due = Instant::now();
+            let mut second = Instant::now();
+            let mut sent = Sent::default();
             while !stop.load(Ordering::Relaxed) {
+                let plan = steer.plan();
+                let looked = Instant::now();
                 let picture = match screen.grab() {
-                    Ok(picture) => schatter_video::fit(&picture, options.max.0, options.max.1),
+                    Ok(picture) => {
+                        // Held: two thirds of the width and height it
+                        // would be sent at, whatever the screen's size.
+                        let (mut w, mut h) = options.max;
+                        if plan.held {
+                            let (by, of) = crate::rate::FLOOR_SCALE;
+                            w = w.min(picture.width).saturating_mul(by) / of;
+                            h = h.min(picture.height).saturating_mul(by) / of;
+                        }
+                        schatter_video::fit(&picture, w, h)
+                    }
                     Err(why) => return fail(why),
                 };
+                sent.grab_us += micros(looked.elapsed());
                 if previewed.is_none_or(|at| at.elapsed() > Duration::from_secs(1)) {
                     previewed = Some(Instant::now());
                     stage.show(OWN_SCREEN, schatter_video::fit(&picture, 432, 320), &live);
                 }
                 let size = (picture.width, picture.height);
                 if encoder.as_ref().map(Encoder::size) != Some(size) {
-                    // The screen changed its size: a new encoder, which
-                    // starts with a whole picture.
-                    encoder = match Encoder::new(size.0, size.1, fps as f32, bitrate) {
+                    // The screen changed its size, or the share is held
+                    // or let go: a new encoder, which starts with a whole
+                    // picture.
+                    encoder = match Encoder::new(size.0, size.1, plan.fps as f32, plan.bitrate) {
                         Ok(encoder) => Some(encoder),
                         Err(why) => return fail(why),
                     };
                     keyframe.store(true, Ordering::Relaxed);
                 }
                 if let Some(encoder) = &mut encoder {
-                    match encoder.encode(&picture, keyframe.swap(false, Ordering::Relaxed)) {
+                    // What the connection carries changed: the encoder is
+                    // told, and goes on from the picture it is at. One
+                    // that will not be told goes on as it was.
+                    if encoder.bitrate() != plan.bitrate
+                        && let Err(why) = encoder.set_bitrate(plan.bitrate)
+                    {
+                        log::debug!("the share keeps its bit rate: {why}");
+                    }
+                    if encoder.fps() != plan.fps as f32
+                        && let Err(why) = encoder.set_fps(plan.fps as f32)
+                    {
+                        log::debug!("the share keeps its frame rate: {why}");
+                    }
+                    let began = Instant::now();
+                    let encoded = encoder.encode(&picture, keyframe.swap(false, Ordering::Relaxed));
+                    sent.encode_us += micros(began.elapsed());
+                    match encoded {
                         Ok(frame) if !frame.is_empty() => {
+                            sent.pictures += 1;
+                            sent.bytes += frame.len() as u64;
                             // A connection that cannot take them loses
                             // pictures here, not sound.
                             let _ = side.try_send(Side::Picture(frame));
                         }
-                        Ok(_) => {}
+                        Ok(_) => sent.skipped += 1,
                         Err(why) => return fail(why),
                     }
                 }
-                n += 1;
-                let due = began + Duration::from_micros(u64::from(n) * 1_000_000 / u64::from(fps));
-                std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                if second.elapsed() >= Duration::from_secs(1) {
+                    second = Instant::now();
+                    (sent.width, sent.height, sent.fps) = (size.0, size.1, plan.fps);
+                    // The window can do without one that finds no room.
+                    let _ = side.try_send(Side::ShareSent(std::mem::take(&mut sent)));
+                }
+                // The next picture a picture's time after this one was
+                // due; after one that took longer, from now, so that a
+                // slow moment is not made up for with a burst.
+                due += Duration::from_micros(1_000_000 / u64::from(plan.fps));
+                let now = Instant::now();
+                if due < now {
+                    due = now;
+                }
+                std::thread::sleep(due - now);
             }
         }
     });

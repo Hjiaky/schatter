@@ -97,7 +97,11 @@ tried", and that list is what stands between this and 0.1.0.
   the desktop's own dialog chooses. The screen's sound goes with it: on
   Linux without one's own (PipeWire), on Windows all that is played
   (WASAPI's loopback), as the desktop app does on each. One's own share
-  is shown small in the voice panel. Up to four screens are watched at
+  is shown small in the voice panel, and with it what it sends right now
+  (`1080p · 60 fps · 7.8 Mbit/s`). A share follows its connection: it is
+  told what the way to the server carries and sends that much, "text and
+  code" with fewer pictures, "games and video" smaller, down to the web
+  client's floor. Up to four screens are watched at
   once, one large or side by side, full screen. Each shows who watches. A screen's sound has a volume
   and can be muted. H.264 in both directions.
 - **The desktop.** A tray icon (show, mute, deafen, leave, quit) that the
