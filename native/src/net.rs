@@ -37,7 +37,7 @@ use schatter_game::{GameHandle, Inlet, Link, Setup};
 use schatter_gate::{Gate, Settings};
 use schatter_video::capture::Capturer;
 use schatter_video::{Decoder, Encoder};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::fetch::{self, Fetcher, MetaFile, Progress, Upload, Wanted};
 use crate::stage::Stage;
@@ -605,6 +605,9 @@ const DOWNLOADS_QUEUED: usize = 16;
 /// Sends to one server waiting for room in its queue, at most: past that
 /// it reads nothing, and what is sent to it fails at once.
 const OUTBOX: usize = 64;
+/// How long the leaving of a call is waited for when the window is gone:
+/// it takes at most twice the core's 3 s.
+const LAST_SENDS: Duration = Duration::from_secs(6);
 /// How long a connection has to have lasted for the wait before the next
 /// try to start again from a second.
 const STAYED_UP: Duration = Duration::from_secs(30);
@@ -681,6 +684,10 @@ struct Conn {
     up_at: Option<tokio::time::Instant>,
     /// Sends to this server under way on tasks of their own.
     outbox: Arc<std::sync::atomic::AtomicUsize>,
+    /// Ends when the last of them has ended: the next one waits for it.
+    last_sent: std::cell::Cell<Option<oneshot::Receiver<()>>>,
+    /// Whether a join of a call on this server is under way.
+    joining: bool,
     file_key: String,
     limits: Limits,
     /// Whether this server lists a feature (from `ready`).
@@ -704,6 +711,8 @@ impl Conn {
             retry_wait: Duration::from_secs(1),
             up_at: None,
             outbox: Default::default(),
+            last_sent: Default::default(),
+            joining: false,
             file_key: String::new(),
             limits: Limits::default(),
             features: Vec::new(),
@@ -715,6 +724,9 @@ impl Conn {
         self.generation += 1;
         self.handle = None;
         self.connecting = false;
+        // What is still on its way went to the connection that ends: the
+        // next one's sends do not wait for it.
+        self.last_sent.take();
         if let Some(reader) = self.reader.take() {
             reader.abort();
         }
@@ -730,6 +742,9 @@ impl Drop for Conn {
         self.close();
     }
 }
+
+/// A call as its join ended: the server, its connection, the channel.
+type Joined = (Key, u64, String, Result<Call, Error>);
 
 /// What the tasks of the connections say, with the server and connection
 /// they speak for. Nearly every one is a frame, taken out at once: a box
@@ -801,6 +816,8 @@ enum Side {
     PartDone(u64, Result<(), String>),
     /// A sound of the soundboard, decoded (or not), and how loud to play it.
     Sound(String, Result<Arc<Vec<f32>>, String>, f32),
+    /// One of our ephemeral messages could not be sent, and why.
+    EphFailed(Key, String, String),
 }
 
 /// An upload, from the file chosen to its place in a message.
@@ -846,6 +863,10 @@ struct Worker {
     conns: BTreeMap<Key, Conn>,
     net_tx: mpsc::Sender<(Key, u64, Net)>,
     net_rx: mpsc::Receiver<(Key, u64, Net)>,
+    /// Calls joined on tasks of their own (see `join`), with the server,
+    /// its connection and the channel they are in.
+    joined_tx: mpsc::Sender<Joined>,
+    joined_rx: mpsc::Receiver<Joined>,
     call: Option<InCall>,
     /// The voice channel to be in, across reconnects.
     want_voice: Option<(Key, String)>,
@@ -974,6 +995,9 @@ impl Worker {
         let (side_tx, side_rx) = mpsc::channel(16);
         let (sealed_tx, sealed_rx) = mpsc::channel(SEALED);
         let (net_tx, net_rx) = mpsc::channel(64);
+        // A join is under way on a server at most once at a time, and
+        // servers are at most `MAX_LIST`.
+        let (joined_tx, joined_rx) = mpsc::channel(MAX_LIST);
         let (picture_tx, picture_rx) = mpsc::unbounded_channel();
         let avatar = store.avatar().map(|data| base64(&data));
         let prefs = store.prefs();
@@ -988,6 +1012,8 @@ impl Worker {
             conns: BTreeMap::new(),
             net_tx,
             net_rx,
+            joined_tx,
+            joined_rx,
             call: None,
             want_voice: None,
             muted: false,
@@ -1104,8 +1130,12 @@ impl Worker {
 
     /// Sends to one server on a task of its own: a server that stops
     /// reading fills its own queue and holds up what goes to it, never
-    /// this thread, every other server and the call with it. `false`
-    /// (nothing sent): not connected, or [`OUTBOX`] sends wait for it.
+    /// this thread, every other server and the call with it. They go in
+    /// the order they were made: each waits for the one before it to end,
+    /// so that what takes a while (leaving a call) still comes before what
+    /// is asked next, as it did when this thread waited for it. `false`
+    /// (nothing sent, `send` dropped): not connected, or [`OUTBOX`] sends
+    /// wait for it.
     fn send_to<F, Fut>(&self, server: &str, send: F) -> bool
     where
         F: FnOnce(Handle) -> Fut,
@@ -1126,10 +1156,17 @@ impl Worker {
         {
             return false;
         }
+        let (done, next) = oneshot::channel::<()>();
+        let before = conn.last_sent.replace(Some(next));
         let sending = send(handle);
         tokio::spawn(async move {
+            // Ended, or gone with its task: either way it is this one's turn.
+            if let Some(before) = before {
+                let _ = before.await;
+            }
             sending.await;
             outbox.fetch_sub(1, Ordering::SeqCst);
+            drop(done);
         });
         true
     }
@@ -1159,6 +1196,7 @@ impl Worker {
                 Some((server, generation, net)) = self.net_rx.recv() => {
                     self.net(server, generation, net).await;
                 }
+                Some(joined) = self.joined_rx.recv() => self.joined(joined).await,
                 event = next_voice(&mut self.call) => self.voice_event(event).await,
                 Some(side) = self.side_rx.recv() => self.side(side).await,
                 Some((table, sealed)) = self.sealed_rx.recv() => self.sealed(table, sealed).await,
@@ -1188,7 +1226,20 @@ impl Worker {
                 }
             }
         }
+        let left = self.call.as_ref().map(|c| c.server.clone());
         self.end_call().await;
+        // The leaving of the call, on its way to the server with whatever
+        // went there before it, would end with this thread: it has a few
+        // seconds.
+        let deadline = Instant::now() + LAST_SENDS;
+        while Instant::now() < deadline
+            && left
+                .as_ref()
+                .and_then(|server| self.conns.get(server))
+                .is_some_and(|c| c.outbox.load(Ordering::SeqCst) > 0)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// Puts a server into the rail of this run and connects to it.
@@ -1481,9 +1532,16 @@ impl Worker {
                     // A join the server refuses is said like this, not
                     // with `voice_closed`: nothing is coming, and asking
                     // again would be refused again.
+                    // (It may come before the join's task has handed the
+                    // call over: then that call is left when it is.)
                     Frame::Error { reference, .. }
                         if reference.as_deref() == Some("voice_join")
-                            && self.call.as_ref().is_some_and(|c| c.server == server) =>
+                            && (self.call.as_ref().is_some_and(|c| c.server == server)
+                                || self.conns.get(&server).is_some_and(|c| c.joining)
+                                    && self
+                                        .want_voice
+                                        .as_ref()
+                                        .is_some_and(|(s, _)| *s == server)) =>
                     {
                         self.forget_voice();
                         self.end_call().await;
@@ -1877,18 +1935,28 @@ impl Worker {
                 if let Some(call) = &mut self.call
                     && call.connected
                 {
-                    let asked = if on {
-                        call.call.start_screen(self.share_options.sound).await
+                    let ask = if on {
+                        Request::ScreenStart {
+                            audio: self.share_options.sound,
+                        }
                     } else {
                         // Asked for here, so the end that follows is not
                         // the server's doing. (Share pressed again before
                         // it comes is still wanted after it.)
                         self.share_stopping = true;
                         call.share = None;
-                        call.call.stop_screen().await
+                        Request::ScreenStop
                     };
-                    if asked.is_err() {
-                        self.tell(Update::Notice("The connection is gone.".into()));
+                    let server = call.server.clone();
+                    let updates = self.updates.clone();
+                    let gone = || Update::Notice("The connection is gone.".into());
+                    let asked = self.send_to(&server, |handle| async move {
+                        if handle.request(ask).await.is_err() {
+                            let _ = updates.send(gone()).await;
+                        }
+                    });
+                    if !asked {
+                        self.tell(gone());
                     }
                     self.voice_status();
                 }
@@ -1979,11 +2047,24 @@ impl Worker {
                     return;
                 };
                 self.leave_table().await;
-                let Some(handle) = self.handle(&server) else {
+                // What the core would refuse, refused here: past this, a
+                // join fails only with its connection, and the table with
+                // it (see `lost`).
+                if !schatter_proto::valid_id(&table) {
+                    self.tell(Update::Notice("Not joined: not a table".into()));
                     return;
-                };
-                if let Err(e) = handle.table_join(&table, &channel).await {
-                    self.tell(Update::Notice(format!("Not joined: {e}")));
+                }
+                let updates = self.updates.clone();
+                let (id, at) = (table.clone(), channel);
+                let sending = self.send_to(&server, |handle| async move {
+                    if let Err(e) = handle.table_join(&id, &at).await {
+                        let _ = updates
+                            .send(Update::Notice(format!("Not joined: {e}")))
+                            .await;
+                    }
+                });
+                if !sending {
+                    self.tell(Update::Notice("Not joined: not connected".into()));
                     return;
                 }
                 self.trace(|| format!("table join {table}"));
@@ -2031,7 +2112,15 @@ impl Worker {
             }
             Cmd::Watch { user, on } => {
                 if let Some(call) = &self.call {
-                    let _ = call.call.watch(&user, on).await;
+                    let watch = user.clone();
+                    self.send_to(&call.server, |handle| async move {
+                        let _ = handle
+                            .request(Request::ScreenWatch {
+                                user: watch,
+                                watch: on,
+                            })
+                            .await;
+                    });
                     if !on {
                         // Frames still on their way must not put the
                         // picture back.
@@ -2074,29 +2163,28 @@ impl Worker {
             return;
         };
         self.leave_table().await;
-        let Some(handle) = self.handle(&server) else {
-            return;
-        };
         let Some(id) = crate::play::new_table_id() else {
             self.tell(Update::Notice("This system has no random numbers.".into()));
             return;
         };
         let invitation = crate::play::Invitation::to(game, seats, &id, &channel);
         // Seated before the invitation goes out: the one who invites has
-        // the first seat.
-        let said = match handle.table_join(&id, &channel).await {
-            Ok(()) => handle
-                .say(
-                    &channel,
-                    &invitation.text(&self.identity.name),
-                    Some(&invitation.meta()),
-                )
-                .await
-                .map(|_| ()),
-            Err(e) => Err(e),
-        };
-        if let Err(e) = said {
-            self.tell(Update::Notice(format!("No game: {e}")));
+        // the first seat. Both on one task, in this order; past the id
+        // made here, they fail only with the connection, and the table
+        // with it (see `lost`).
+        let (text, meta) = (invitation.text(&self.identity.name), invitation.meta());
+        let (table, updates) = (id.clone(), self.updates.clone());
+        let sending = self.send_to(&server, |handle| async move {
+            let said = match handle.table_join(&table, &channel).await {
+                Ok(()) => handle.say(&channel, &text, Some(&meta)).await.map(|_| ()),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = said {
+                let _ = updates.send(Update::Notice(format!("No game: {e}"))).await;
+            }
+        });
+        if !sending {
+            self.tell(Update::Notice("No game: not connected".into()));
             return;
         }
         self.trace(|| format!("table invite {id}"));
@@ -2111,10 +2199,11 @@ impl Worker {
     }
 
     async fn leave_table(&mut self) {
-        if let Some(table) = self.table.take()
-            && let Some(handle) = self.handle(&table.server)
-        {
-            let _ = handle.table_leave(&table.id).await;
+        if let Some(table) = self.table.take() {
+            let id = table.id.clone();
+            self.send_to(&table.server, |handle| async move {
+                let _ = handle.table_leave(&id).await;
+            });
             self.trace(|| format!("table left {}", table.id));
         }
     }
@@ -2187,10 +2276,19 @@ impl Worker {
         if at.id != table {
             return;
         }
-        if let Some(handle) = self.handle(&at.server)
-            && handle.table_send(&table, &sealed).await.is_err()
-        {
-            self.tell(Update::Notice("The connection is gone.".into()));
+        // In turn with the moves before it (see `send_to`). With as many
+        // sends waiting as there may be, the server reads nothing: the
+        // move is lost, as one is when the game's own queue is full (see
+        // `TableLink`), and the person is told.
+        let updates = self.updates.clone();
+        let gone = || Update::Notice("The connection is gone.".into());
+        let sending = self.send_to(&at.server, |handle| async move {
+            if handle.table_send(&table, &sealed).await.is_err() {
+                let _ = updates.send(gone()).await;
+            }
+        });
+        if !sending && self.handle(&at.server).is_some() {
+            self.tell(Update::Notice("The server is not taking anything.".into()));
         }
     }
 
@@ -2516,7 +2614,7 @@ impl Worker {
         picks: Vec<EphPick>,
         ttl: u32,
     ) -> Result<(), String> {
-        let (Some(handle), Some(conn)) = (self.handle(server), self.conns.get(server)) else {
+        let (Some(_), Some(conn)) = (self.handle(server), self.conns.get(server)) else {
             return Err("Not connected.".into());
         };
         let most = conn.limits.eph_files.min(ephemeral::MAX_BYTES);
@@ -2560,10 +2658,24 @@ impl Worker {
             });
             datas.push(data);
         }
-        handle
-            .ephemeral_as(id, channel, text, &files, ttl)
-            .await
-            .map_err(|e| e.to_string())?;
+        // On a task of its own (see `send_to`); its files are kept from
+        // now on, for the server cannot say it passed the message on
+        // before it has it. Should sending fail, they are let go of in
+        // `side`.
+        let side = self.side_tx.clone();
+        let (key, eph_id) = (server.clone(), id.to_owned());
+        let (channel, text) = (channel.to_owned(), text.to_owned());
+        let sending = self.send_to(server, |handle| async move {
+            if let Err(e) = handle
+                .ephemeral_as(&eph_id, &channel, &text, &files, ttl)
+                .await
+            {
+                let _ = side.send(Side::EphFailed(key, eph_id, e.to_string())).await;
+            }
+        });
+        if !sending {
+            return Err("The server is not taking anything.".into());
+        }
         if !datas.is_empty() {
             self.eph_out.insert(
                 (server.clone(), id.to_owned()),
@@ -2787,20 +2899,69 @@ impl Worker {
         };
         // A call takes the microphone from a test.
         self.end_test();
-        let Some(handle) = self.handle(&server) else {
+        let Some(conn) = self.conns.get(&server).filter(|c| c.handle.is_some()) else {
             // Not connected yet: joined when it is.
             self.voice_status();
             return;
         };
-        // Only what this client can show: the server tells whoever shares
-        // in another codec to send this one.
-        let joined = Call::join_with_video(&handle, &channel, &[VideoCodec::H264]).await;
+        // One join on a server at a time: what is wanted now is joined
+        // once the one under way is answered (see `joined`), after its
+        // call was left, if it is not the one wanted.
+        if conn.joining {
+            return;
+        }
+        // On a task of its own, in turn with what else goes to the server
+        // (see `send_to`): its call is handed back to `joined`.
+        let generation = conn.generation;
+        let (tx, key, at) = (self.joined_tx.clone(), server.clone(), channel.clone());
+        let sending = self.send_to(&server, |handle| async move {
+            // Only what this client can show: the server tells whoever
+            // shares in another codec to send this one.
+            let joined = Call::join_with_video(&handle, &at, &[VideoCodec::H264]).await;
+            let _ = tx.send((key, generation, at, joined)).await;
+        });
+        if sending {
+            if let Some(conn) = self.conns.get_mut(&server) {
+                conn.joining = true;
+            }
+        } else {
+            self.forget_voice();
+            self.tell(Update::Notice(
+                "Voice: the server is not taking anything.".into(),
+            ));
+        }
+        self.voice_status();
+    }
+
+    /// A join's task ended. Its call is taken if it is still the one
+    /// wanted, on the connection that is up, and no other was taken
+    /// meanwhile; otherwise it is left, and what is wanted now joined.
+    async fn joined(&mut self, (server, generation, channel, joined): Joined) {
+        let current = match self.conns.get_mut(&server) {
+            Some(conn) => {
+                conn.joining = false;
+                conn.generation == generation
+            }
+            None => false,
+        };
+        let wanted = current
+            && self.call.is_none()
+            && self.want_voice.as_ref() == Some(&(server.clone(), channel.clone()));
         let call = match joined {
-            Ok(call) => call,
-            Err(e) => {
+            Ok(call) if wanted => call,
+            Err(e) if wanted => {
                 self.forget_voice();
                 self.tell(Update::Notice(format!("Voice: {e}")));
                 self.voice_status();
+                return;
+            }
+            outdated => {
+                if let Ok(call) = outdated {
+                    self.leave(&server, call);
+                }
+                if self.call.is_none() {
+                    self.join().await;
+                }
                 return;
             }
         };
@@ -2914,7 +3075,7 @@ impl Worker {
         .await;
         let Ok(devices) = opened else {
             self.forget_voice();
-            call.leave().await;
+            self.leave(&server, call);
             self.tell(Update::Notice("Voice: the sound system failed.".into()));
             self.voice_status();
             return;
@@ -2940,8 +3101,22 @@ impl Worker {
         self.mixer.set_silent(self.deafened);
         self.capture();
         if let Some(call) = &self.call {
-            let _ = call.call.set_state(self.muted, self.deafened).await;
+            let (muted, deafened) = (self.muted, self.deafened);
+            self.send_to(&call.server, |handle| async move {
+                let _ = handle
+                    .request(Request::VoiceState { muted, deafened })
+                    .await;
+            });
         }
+    }
+
+    /// Leaves a call on a task of its own, in turn with what else goes to
+    /// its server (see `send_to`): what is asked of the server next, a
+    /// join among it, comes after the leaving and is not undone by it. Not
+    /// connected, or the server takes nothing: the call is dropped, which
+    /// leaves it too, only not in turn with anything.
+    fn leave(&self, server: &str, call: Call) {
+        self.send_to(server, |_| call.leave());
     }
 
     /// Whether the microphone is taken: not while muted or deafened, and
@@ -3111,7 +3286,7 @@ impl Worker {
             if let Some(devices) = call.devices.take() {
                 tokio::task::spawn_blocking(move || drop(devices));
             }
-            call.call.leave().await;
+            self.leave(&call.server, call.call);
             self.trace(|| "voice left".into());
         }
     }
@@ -3123,7 +3298,11 @@ impl Worker {
                 call.connected = true;
                 call.connected_at = Some(Instant::now());
                 if self.want_share {
-                    let _ = call.call.start_screen(self.share_options.sound).await;
+                    // After the join, which went before it to this server.
+                    let (server, audio) = (call.server.clone(), self.share_options.sound);
+                    self.send_to(&server, |handle| async move {
+                        let _ = handle.request(Request::ScreenStart { audio }).await;
+                    });
                 }
                 self.trace(|| "voice connected".into());
                 self.voice_status();
@@ -3258,7 +3437,10 @@ impl Worker {
                 // screen is the person's to show, not the server's to
                 // take. Nothing is captured, and the server is told to
                 // take the slots back.
-                let _ = call.call.stop_screen().await;
+                let server = call.server.clone();
+                self.send_to(&server, |handle| async move {
+                    let _ = handle.request(Request::ScreenStop).await;
+                });
             }
             // The core says it once for each time the slots come; a screen
             // that is being captured is not captured a second time.
@@ -3401,6 +3583,11 @@ impl Worker {
                 }
                 return;
             }
+            Side::EphFailed(server, id, why) => {
+                self.eph_out.remove(&(server.clone(), id.clone()));
+                self.tell(Update::EphFailed { server, id, why });
+                return;
+            }
             _ => {}
         }
         let Some(call) = &mut self.call else { return };
@@ -3437,7 +3624,7 @@ impl Worker {
                 self.voice_status();
             }
             Side::NeedKeyframe(track) => ask_keyframe(call, track),
-            Side::Prepared(..) | Side::PartDone(..) | Side::Sound(..) => {}
+            Side::Prepared(..) | Side::PartDone(..) | Side::Sound(..) | Side::EphFailed(..) => {}
         }
     }
 
@@ -4647,6 +4834,208 @@ mod fix_08 {
             "server B never stopped taking: the test tests nothing"
         );
         assert!(came, "server A's message did not come within 10 s");
+    }
+
+    /// Waits for the call on `server` to be connected.
+    async fn connected(updates: &mut mpsc::Receiver<Update>, server: &str) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            match tokio::time::timeout_at(deadline, updates.recv()).await {
+                Ok(Some(Update::Voice(status)))
+                    if status.connected && status.server.as_deref() == Some(server) =>
+                {
+                    return true;
+                }
+                Ok(Some(_)) => {}
+                _ => return false,
+            }
+        }
+    }
+
+    /// What a call and a table ask of a server that stops reading holds
+    /// up only that server: what goes to another one still comes through
+    /// at once, and a call is joined there.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_that_stops_reading_holds_up_no_call_table_or_other_server() {
+        use schatter_core::wire::ChannelKind;
+        let dir = scratch("deaf-call");
+        let (a, a_claim) = server(&dir.join("a")).await;
+        let (b, b_claim) = server(&dir.join("b")).await;
+        let deaf = Arc::new(AtomicBool::new(false));
+        let b = proxy(b, None, deaf.clone(), Arc::default());
+        let (cmds, mut updates) = thread(&dir.join("me"));
+        let channel_of = |ready: &Ready, kind: ChannelKind| {
+            ready
+                .channels
+                .iter()
+                .find(|c| c.kind == kind)
+                .unwrap()
+                .id
+                .clone()
+        };
+        let (a_key, b_key) = (format!("http://{a}"), format!("http://{b}"));
+        cmds.send(Cmd::Connect {
+            address: a_key.clone(),
+            invite: None,
+            claim: a_claim,
+        })
+        .unwrap();
+        let ready = online(&mut updates, Duration::from_secs(20)).await;
+        let (a_text, a_voice) = (
+            channel_of(&ready, ChannelKind::Text),
+            channel_of(&ready, ChannelKind::Voice),
+        );
+        cmds.send(Cmd::Connect {
+            address: b_key.clone(),
+            invite: None,
+            claim: b_claim,
+        })
+        .unwrap();
+        let ready = online(&mut updates, Duration::from_secs(20)).await;
+        let (b_text, b_voice) = (
+            channel_of(&ready, ChannelKind::Text),
+            channel_of(&ready, ChannelKind::Voice),
+        );
+        // In a call on B.
+        cmds.send(Cmd::JoinVoice {
+            server: b_key.clone(),
+            channel: b_voice,
+        })
+        .unwrap();
+        assert!(connected(&mut updates, &b_key).await, "no call on B");
+        // B stops reading. What is sent to it fills the connection's
+        // buffers, then its queue, then the sends that wait for room: B is
+        // full once it refuses messages sent after a pause, which were sent
+        // while fewer than half of the waiting ones could have gone.
+        deaf.store(true, Ordering::SeqCst);
+        let text = "x".repeat(32 * 1024);
+        let mut full = false;
+        for _ in 0..100 {
+            for _ in 0..OUTBOX / 2 {
+                cmds.send(Cmd::Say {
+                    server: b_key.clone(),
+                    channel: b_text.clone(),
+                    id: schatter_core::new_id().unwrap(),
+                    text: text.clone(),
+                    meta: None,
+                })
+                .unwrap();
+            }
+            let pause = tokio::time::Instant::now() + Duration::from_millis(200);
+            while let Ok(Some(update)) = tokio::time::timeout_at(pause, updates.recv()).await {
+                full |= matches!(update, Update::NotSent { server, .. } if server == b_key);
+            }
+            if full {
+                break;
+            }
+        }
+        assert!(
+            full,
+            "server B never stopped taking: the test tests nothing"
+        );
+        // Everything the call and a table ask of B: each of these was
+        // waited for on the thread every server shares.
+        for cmd in [
+            Cmd::SetMuted(true),
+            Cmd::Watch {
+                user: "someone".into(),
+                on: true,
+            },
+            Cmd::Share(true),
+            Cmd::Share(false),
+            Cmd::JoinTable {
+                server: b_key.clone(),
+                table: schatter_core::new_id().unwrap(),
+                channel: b_text.clone(),
+                game: "pool",
+                seats: 2,
+            },
+            Cmd::LeaveTable,
+            Cmd::Ephemeral {
+                server: b_key.clone(),
+                channel: b_text.clone(),
+                id: schatter_core::new_id().unwrap(),
+                text: "soon gone".into(),
+                files: Vec::new(),
+                ttl: ephemeral::MIN_TTL,
+            },
+            Cmd::LeaveVoice,
+            Cmd::JoinVoice {
+                server: a_key.clone(),
+                channel: a_voice,
+            },
+        ] {
+            cmds.send(cmd).unwrap();
+        }
+        let id = schatter_core::new_id().unwrap();
+        cmds.send(Cmd::Say {
+            server: a_key.clone(),
+            channel: a_text,
+            id: id.clone(),
+            text: "still here".into(),
+            meta: None,
+        })
+        .unwrap();
+        let asked = Instant::now();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let (mut came, mut joined) = (false, false);
+        while !(came && joined) {
+            match tokio::time::timeout_at(deadline, updates.recv()).await {
+                Ok(Some(Update::Frame { server, frame })) if server == a_key => {
+                    came |= matches!(&*frame, Frame::Message { m } if m.id == id);
+                }
+                Ok(Some(Update::Voice(status))) => {
+                    joined |= status.connected && status.server.as_deref() == Some(&a_key);
+                }
+                Ok(Some(_)) => {}
+                _ => break,
+            }
+        }
+        eprintln!(
+            "server A's message came: {came}, a call on A: {joined}, after {:?}",
+            asked.elapsed()
+        );
+        deaf.store(false, Ordering::SeqCst);
+        drop(cmds);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(came, "server A's message did not come within 10 s");
+        assert!(joined, "no call on server A within 10 s");
+    }
+
+    /// Sends to one server go in the order they were made, even when one
+    /// takes a while (as leaving a call does) and the next would not.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sends_to_a_server_keep_their_order() {
+        let dir = scratch("order");
+        let (addr, claim) = server(&dir.join("server")).await;
+        let (tx, _rx) = mpsc::channel(UPDATES);
+        let mut worker = worker_alone(&dir.join("me"), tx);
+        let key = format!("http://{addr}");
+        let mut options = Options::new(&key);
+        options.claim = claim;
+        let (session, _) = Session::connect(&worker.identity, &options).await.unwrap();
+        let mut conn = Conn::new(None, None, None);
+        conn.handle = Some(session.handle());
+        worker.conns.insert(key.clone(), conn);
+        let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+        for (n, wait) in [(1, 300), (2, 0), (3, 100), (4, 0)] {
+            let order = order.clone();
+            assert!(worker.send_to(&key, |_| async move {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                order.lock().unwrap().push(n);
+            }));
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let outbox = worker.conns[&key].outbox.clone();
+        while (order.lock().unwrap().len() < 4 || outbox.load(Ordering::SeqCst) > 0)
+            && Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(*order.lock().unwrap(), [1, 2, 3, 4]);
+        assert_eq!(outbox.load(Ordering::SeqCst), 0);
+        drop(session);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ------------------------------------------------------------- R12-6

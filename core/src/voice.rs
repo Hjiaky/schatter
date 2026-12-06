@@ -898,6 +898,11 @@ async fn run(
     let began = Instant::now();
     let mut connected = false;
     let mut told_server = false;
+    // The answer to an offer, until the session has room for it. The call
+    // goes on meanwhile: a server that stops reading holds up its answer,
+    // not the media. One at a time: a server that offers again before it
+    // could have read the answer to the last offer is not negotiating.
+    let mut answer: Option<String> = None;
     let mut buf = vec![0u8; 2000];
     'life: loop {
         if overrun.load(Ordering::Acquire) {
@@ -949,10 +954,10 @@ async fn run(
                     let _ = voice.answer(&sdp);
                 }
                 Some(Cmd::Offer(sdp, screen)) => {
-                    if let Ok(answer) = voice.offer_at(Instant::now(), &sdp, screen.as_ref())
-                        && handle.request(Request::VoiceSdp { sdp: answer }).await.is_err()
-                    {
-                        voice.fail("the session is closed");
+                    if answer.is_some() {
+                        voice.fail("overrun");
+                    } else if let Ok(sdp) = voice.offer_at(Instant::now(), &sdp, screen.as_ref()) {
+                        answer = Some(sdp);
                     }
                 }
                 Some(Cmd::Voice(frame, samples, at)) => {
@@ -976,6 +981,12 @@ async fn run(
                     voice.fail(&reason);
                 }
                 Some(Cmd::Leave) | None => voice.close(),
+            },
+            room = handle.reserve(), if answer.is_some() => match (room, answer.take()) {
+                (Ok(room), Some(sdp)) => room.send(Request::VoiceSdp { sdp }),
+                _ => {
+                    voice.fail("the session is closed");
+                }
             },
             _ = tokio::time::sleep_until(wake) => voice.tick(Instant::now()),
         }

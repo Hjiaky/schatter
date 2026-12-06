@@ -1003,7 +1003,10 @@ It holds the server to what the server holds clients to:
    every write have a time; a server that says nothing for 70 seconds (it
    pings every 25) is left. Leaving a call takes at most six seconds,
    whatever the call's task is waiting for: should it not end within
-   three, it is stopped and the server is told from here.
+   three, it is stopped and the server is told from here. A call's answer
+   to an offer waits for room in a connection the server does not read,
+   the call does not: its media and signalling go on, and a second offer
+   before the answer could be read ends it (`overrun`).
 4. **What would break a signature is not sent, and not believed.** A line
    break in a field that is signed as one line is refused here before it
    is signed. Before a signature that comes back counts, each field of the
@@ -1168,13 +1171,21 @@ versions the server does not (`native/README.md`). It runs on Linux
   that lasted 30 seconds (or when the person connects), so a server that
   lets one in and closes at once is tried ever more slowly. What the
   window sends to a server (messages, edits, reactions, pokes, requests,
-  the pieces of an ephemeral transfer) goes on a task of its own, at most
-  64 waiting for each server, past which it fails at once: one that stops
-  reading holds up only what goes to it. Joining and leaving a call or a
-  table, what the call is told (mute, screen, watching), a game's moves
-  and an ephemeral message itself are still awaited on this thread. Media
-  never crosses the window's thread, except the newest picture of a
-  watched screen, which the window takes when it draws.
+  ephemeral messages and the pieces of their transfers, joining and
+  leaving a call or a table, what the call is told: mute, screen,
+  watching; a game's moves) goes on a task of its own, at most 64 waiting
+  for each server, past which it fails at once: one that stops reading
+  holds up only what goes to it. What goes to one server goes in the
+  order it was asked for, each task waiting for the one before it, so
+  that a leaving that takes its time (the core gives it up to twice 3 s)
+  still comes before the join asked after it. A joined call is handed
+  back to this thread and taken only if it is still the one wanted, on
+  the connection it was asked on; otherwise it is left. One join is under
+  way on a server at a time. In the call itself the answer to a server's
+  offer waits for room in the connection without holding up the media,
+  and a server that offers again before that answer could be read ends
+  the call. Media never crosses the window's thread, except the newest
+  picture of a watched screen, which the window takes when it draws.
 - **Sound.** The microphone is opened when a call is joined (or the
   microphone is tested) and closed when it is left. It is encoded where it
   is captured and dropped there when the connection cannot take it: late
@@ -2228,12 +2239,15 @@ numbers:
     fix exists); `tar` is held to 8.0.5 by an override in
     `desktop/package.json`, since `electron-builder` asks for 7.
 
-    In the native client: what is sent to a server for the call (joining
-    it, its state, the screen, watching), for tables (joining, leaving, a
-    game's moves) and an ephemeral message itself are still awaited on the
-    network thread, so a server that stops reading while one of these is
-    sent holds the other servers for as long as its connection may stay
-    silent (about 70 s). A download is held in memory until its hash is
+    In the native client: once 64 sends wait for a server that stops
+    reading, what else goes to it is refused, a game's move among it (the
+    person is told) and the leaving of a call, which is then left by
+    dropping it, out of turn with whatever follows. In the core's call, an
+    event that is not media (connected, a track, the end) waits for room
+    in the call's queue of events, and the media wait with it; that queue
+    is emptied by the network thread, which waits for no server any more
+    but still for the window when a server floods it with frames, and for
+    a sound card being opened. A download is held in memory until its hash is
     checked, at most two at once, each no larger than the size its message
     signed (and 2 GB); it is not streamed to the file. Under Wayland a
     screen share's portal dialog cannot be cancelled while it is open. On
