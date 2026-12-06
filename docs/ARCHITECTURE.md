@@ -1245,8 +1245,8 @@ versions the server does not (`native/README.md`). It runs on Linux
   canceller about 0.3 ms more.
 - **Screens.** Video is H.264 only, both ways, with OpenH264: the client
   says so when it joins, and the server tells whoever shares in another
-  codec to change (`screen_codecs`). Up to four screens are watched at
-  once; each has a decoder thread of its own, counted for as long as it
+  codec to change (`screen_codecs`). Up to six screens are watched at
+  once, and a seventh is refused with a word why; each has a decoder thread of its own, counted for as long as it
   runs and gone with its track, so that screens which come and go start
   no more of them (what was still queued for a track that ended is
   dropped, not decoded); frames it cannot keep up

@@ -101,8 +101,9 @@ tried", and that list is what stands between this and 0.1.0.
   (`1080p · 60 fps · 7.8 Mbit/s`). A share follows its connection: it is
   told what the way to the server carries and sends that much, "text and
   code" with fewer pictures, "games and video" smaller, down to the web
-  client's floor. Up to four screens are watched at
-  once, one large or side by side, full screen. Each shows who watches. A screen's sound has a volume
+  client's floor. Up to six screens are watched at
+  once, one large or beside each other in one or two rows. One of them, or
+  all, fills the screen (its button, or a double click; Escape goes back). Each shows who watches. A screen's sound has a volume
   and can be muted. H.264 in both directions.
 - **The desktop.** A tray icon (show, mute, deafen, leave, quit) that the
   window can be closed into. Keys that mute and deafen while another

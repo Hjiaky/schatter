@@ -19,6 +19,7 @@ export default {
   'native.people.lossDown': 'Packets lost, receiving',
   'native.people.sentInAll': 'Sent in all',
   'native.people.receivedInAll': 'Received in all',
+  'native.watch.most': 'No more than {n} screens are watched at once.',
   'native.share.gone':
     'What was chosen to share is not there any more. Choose again: right click on “Share your screen”.',
   'native.share.windowNote':

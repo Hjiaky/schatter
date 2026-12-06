@@ -650,7 +650,7 @@ const SHARE_FPS: u32 = 10;
 /// Video tracks decoded at once: as many shares as can be watched
 /// (`ui::MAX_WATCHED`), and a server that sends more gets no more threads
 /// for them.
-const MAX_DECODERS: usize = 4;
+const MAX_DECODERS: usize = 6;
 /// Updates the window has not taken yet.
 const UPDATES: usize = 1024;
 /// Updates of this side's own kept while the window takes nothing: the

@@ -18,6 +18,7 @@ export default {
   'native.people.lossDown': 'Pakete verloren beim Empfangen',
   'native.people.sentInAll': 'Insgesamt gesendet',
   'native.people.receivedInAll': 'Insgesamt empfangen',
+  'native.watch.most': 'Mehr als {n} Bildschirme werden nicht gleichzeitig angesehen.',
   'native.share.gone':
     'Was zum Teilen gewählt war, ist nicht mehr da. Wähle neu: Rechtsklick auf „Bildschirm teilen“.',
   'native.share.windowNote':

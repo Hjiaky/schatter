@@ -1117,6 +1117,21 @@ async fn the_program_from_the_outside() {
     })
     .await;
     screenshot("5-watching-blue");
+    // A double click on it fills the screen with it; Escape goes back.
+    xdotool(&["mousemove", "900", "400"]);
+    xdotool(&["click", "--repeat", "2", "--delay", "80", "1"]);
+    app.expect(&mut bot, "her screen filling the screen", |l| {
+        l == "TRACE stage full true"
+    })
+    .await;
+    std::thread::sleep(Duration::from_millis(2500));
+    screenshot("5b-full-screen");
+    xdotool(&["key", "Escape"]);
+    app.expect(&mut bot, "the window again", |l| {
+        l == "TRACE stage full false"
+    })
+    .await;
+    std::thread::sleep(Duration::from_millis(500));
     // She stops; the program stops watching by itself.
     bot.call.as_ref().unwrap().stop_screen().await.unwrap();
     bot.screen = None;

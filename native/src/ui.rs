@@ -521,7 +521,7 @@ impl Pictures {
 }
 
 /// Screens watched at once: as many as there are decoders.
-pub const MAX_WATCHED: usize = 4;
+pub const MAX_WATCHED: usize = 6;
 
 /// Pictures kept at once. Beyond that the one not drawn longest goes.
 const MAX_PICTURES: usize = 400;
@@ -698,6 +698,8 @@ pub struct Client {
     watching: Vec<String>,
     /// One screen large, the others left out of the stage.
     stage_focus: Option<String>,
+    /// The watched screens fill the window, which fills the screen.
+    pub(crate) stage_full: bool,
     /// What the stage counted when the window last looked (`Stage::changes`).
     stage_seen: u64,
 
@@ -874,6 +876,7 @@ impl Client {
             heard: HashSet::new(),
             watching: Vec::new(),
             stage_focus: None,
+            stage_full: false,
             dialog: None,
             menu: None,
             card_details: false,
@@ -2254,6 +2257,17 @@ impl Client {
         }
     }
 
+    /// The watched screens over the whole screen, `user`'s alone or all
+    /// of them, or back into the window.
+    pub(crate) fn fill_screen(&mut self, user: Option<String>, on: bool, tx: &mut Tx) {
+        self.stage_full = on && !self.watching.is_empty();
+        if self.stage_full {
+            self.stage_focus = user;
+        }
+        self.trace(|| format!("stage full {}", self.stage_full));
+        tx.set_full_screen(self.stage_full);
+    }
+
     /// Stops watching every screen.
     fn unwatch(&mut self) {
         for user in std::mem::take(&mut self.watching) {
@@ -2305,6 +2319,10 @@ impl Client {
                 on: true,
             });
             self.watching.push(user);
+        } else {
+            // Each one is decoded on a thread of its own: said, where
+            // there is no more room.
+            self.say_notice(tp("native.watch.most", &[("n", &MAX_WATCHED.to_string())]));
         }
     }
 
@@ -2553,6 +2571,10 @@ pub fn view(s: &Client, cx: &mut Cx<Client>) -> El {
     let show_members = s.prefs.members_open
         && s.active_server()
             .is_some_and(|s| s.state.is_some() && s.status == ConnStatus::Online);
+    // Screens that fill the screen stand alone in the window.
+    if let Some(stage) = s.stage_full.then(|| s.stage_view(cx)).flatten() {
+        return root.child(stage);
+    }
     let main = s.main_view(cx);
     let mut root = root.child(s.rail(cx)).child(s.sidebar(cx)).child(main);
     if show_members {
@@ -2628,6 +2650,11 @@ impl Client {
     /// drawn.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
+        // Nothing left to fill the screen with: back into the window.
+        if self.stage_full && self.watching.is_empty() {
+            self.fill_screen(None, false, tx);
+            changed = true;
+        }
         // The title says how many mentions wait, as the web client's tab.
         let waiting = total(self.servers.iter().map(Server::mentions));
         if waiting != self.title_count {
@@ -2975,6 +3002,10 @@ impl Client {
     /// whether there was anything to close.
     fn cancel(&mut self, tx: &mut Tx) -> bool {
         if self.mention.take().is_some() || self.menu.take().is_some() {
+            return true;
+        }
+        if self.stage_full {
+            self.fill_screen(None, false, tx);
             return true;
         }
         if self.dialog.is_some() {
